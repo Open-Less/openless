@@ -27,7 +27,7 @@ pub fn place(window: &winit::window::Window, bounds: [i32; 4]) {
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    configure_early, configure_event_loop, configure_native, font_slots, reduce_motion,
+    configure_early, configure_event_loop, configure_native, fallback_fonts, font_slots, reduce_motion,
     update_input_regions,
 };
 
@@ -35,7 +35,7 @@ pub use macos::{
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{
-    configure_early, configure_event_loop, configure_native, font_slots, reduce_motion,
+    configure_early, configure_event_loop, configure_native, fallback_fonts, font_slots, reduce_motion,
     update_input_regions,
 };
 

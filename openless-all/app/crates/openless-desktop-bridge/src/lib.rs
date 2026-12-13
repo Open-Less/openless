@@ -30,7 +30,10 @@ pub enum Panel {
 
 impl Panel {
     pub fn passive(self) -> bool {
-        matches!(self, Self::VoiceEdit | Self::Vocabulary | Self::InsertFallback | Self::Capsule)
+        matches!(
+            self,
+            Self::VoiceEdit | Self::Vocabulary | Self::InsertFallback | Self::Capsule
+        )
     }
 }
 

@@ -4,6 +4,10 @@ use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
 #[cfg(test)]
 mod bus_tests;
 mod sleep_delay;
+#[cfg(feature = "qa-harness")]
+mod qa_session;
+#[cfg(feature = "qa-harness")]
+pub use qa_session::isolated_desktop;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, Weak,
@@ -240,24 +244,37 @@ fn owner_changed(name: &str, old: &str, new: &str, owner: &str) -> bool {
     name == "org.freedesktop.login1" && old == owner && new != owner
 }
 fn watch_once(
+    notify: impl FnMut(SessionEvent),
+    stop: Arc<AtomicBool>,
+    desktop: bool,
+) -> Result<(), dbus::Error> {
+    #[cfg(feature = "qa-harness")]
+    if desktop && isolated_desktop() {
+        return qa_session::watch(notify, stop);
+    }
+    observe(SyncConnection::new_system()?, "org.freedesktop.login1", notify, stop, desktop)
+}
+
+fn observe(
+    connection: SyncConnection,
+    service: &str,
     mut notify: impl FnMut(SessionEvent),
     stop: Arc<AtomicBool>,
     desktop: bool,
 ) -> Result<(), dbus::Error> {
-    let connection = SyncConnection::new_system()?;
     let timeout = Duration::from_secs(2);
     let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", timeout);
     let owner_result: Result<(String,), dbus::Error> = bus.method_call(
-        "org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.login1",),
+        "org.freedesktop.DBus", "GetNameOwner", (service,),
     );
     let (owner,) = match owner_result {
         Ok(owner) => owner,
         Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => {
             let (names,): (Vec<String>,) = bus.method_call("org.freedesktop.DBus", "ListActivatableNames", ())?;
-            if names.iter().any(|name| name == "org.freedesktop.login1") { return Err(error); }
+            if names.iter().any(|name| name == service) { return Err(error); }
             // Do not label a daemon that appeared during the activation query
             // as absent, even in the headless-only degradation path.
-            let current: Result<(String,), dbus::Error> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.login1",));
+            let current: Result<(String,), dbus::Error> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", (service,));
             match current {
                 Ok(owner) => owner,
                 Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => return Err(dbus::Error::new_custom(LOGIN_ABSENT, "login1 is neither running nor activatable")),
@@ -369,7 +386,7 @@ fn watch_once(
             let (current,): (String,) = bus.method_call(
                 "org.freedesktop.DBus",
                 "GetNameOwner",
-                ("org.freedesktop.login1",),
+                (service,),
             )?;
             if current != owner || lost.load(Ordering::Acquire) {
                 return Err(dbus::Error::new_failed("login1 owner changed"));

@@ -8,7 +8,10 @@ pub fn style_icon_png(source: &str) -> Option<Vec<u8>> {
         return None;
     }
     let lower = source.to_ascii_lowercase();
-    if ["<!doctype", "<!entity", "@import"].iter().any(|tag| lower.contains(tag)) {
+    if ["<!doctype", "<!entity", "@import"]
+        .iter()
+        .any(|tag| lower.contains(tag))
+    {
         return None;
     }
     let options = usvg::Options {

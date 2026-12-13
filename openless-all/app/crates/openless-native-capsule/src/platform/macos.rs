@@ -203,3 +203,20 @@ pub fn font_slots() -> Vec<Slot> {
     slots.push(same("/System/Library/Fonts/Apple Symbols.ttf", [0; 3]));
     slots
 }
+
+pub fn fallback_fonts(character: char) -> Vec<std::path::PathBuf> {
+    let names: &[&str] = match character as u32 {
+        0x0590..=0x05ff => &["SFHebrew.ttf", "ArialHB.ttc", "Supplemental/Arial.ttf"],
+        0x0600..=0x06ff | 0x0750..=0x077f | 0x08a0..=0x08ff => {
+            &["SFArabic.ttf", "GeezaPro.ttc", "NotoNastaliq.ttc"]
+        }
+        0x0900..=0x097f => &["Kohinoor.ttc", "Supplemental/Devanagari Sangam MN.ttc"],
+        0x0980..=0x09ff => &["KohinoorBangla.ttc", "Supplemental/Bangla Sangam MN.ttc"],
+        0x0b80..=0x0bff => &["Supplemental/Tamil Sangam MN.ttc", "Supplemental/Tamil MN.ttc"],
+        0x0c00..=0x0c7f => &["KohinoorTelugu.ttc", "Supplemental/Telugu Sangam MN.ttc"],
+        0x0e00..=0x0e7f => &["ThonburiUI.ttc", "Supplemental/Thonburi.ttc"],
+        _ => return Vec::new(),
+    };
+    let directory = std::path::Path::new("/System/Library/Fonts");
+    names.iter().map(|name| directory.join(name)).collect()
+}

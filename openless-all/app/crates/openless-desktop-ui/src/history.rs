@@ -146,7 +146,10 @@ impl History {
         }
         let mut right = card(ui, detail, 16.0, "detail");
         if narrow {
-            if right.button(view.t("history.backToList")).clicked() {
+            let back = right.add(
+                egui::Button::new(format!("‹  {}", view.t("history.backToList"))).frame(false),
+            );
+            if back.clicked() {
                 self.narrow_list_requested = true;
                 ui.ctx().request_repaint();
                 return;

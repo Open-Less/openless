@@ -139,18 +139,26 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
         "voice_edit_window_open" => reply(coord.show_voice_edit()),
         "get_voice_edit_state" => reply(Ok(coord.voice_edit_session_snapshot())),
         "start_voice_edit_session" => reply(coord.start_voice_edit_session().await),
-        "finalize_voice_edit_dictation" => {
-            reply(coord.finish_voice_edit_dictation(argument(args, "sessionId")?).await)
-        }
-        "start_voice_edit_instruction" => {
-            reply(coord.start_voice_edit_instruction(argument(args, "sessionId")?).await)
-        }
-        "finalize_voice_edit_instruction" => {
-            reply(coord.finish_voice_edit_instruction(argument(args, "sessionId")?).await)
-        }
-        "commit_voice_edit_session" => {
-            reply(coord.commit_voice_edit_session(argument(args, "sessionId")?).await)
-        }
+        "finalize_voice_edit_dictation" => reply(
+            coord
+                .finish_voice_edit_dictation(argument(args, "sessionId")?)
+                .await,
+        ),
+        "start_voice_edit_instruction" => reply(
+            coord
+                .start_voice_edit_instruction(argument(args, "sessionId")?)
+                .await,
+        ),
+        "finalize_voice_edit_instruction" => reply(
+            coord
+                .finish_voice_edit_instruction(argument(args, "sessionId")?)
+                .await,
+        ),
+        "commit_voice_edit_session" => reply(
+            coord
+                .commit_voice_edit_session(argument(args, "sessionId")?)
+                .await,
+        ),
         "cancel_voice_edit_session" => {
             let session: Option<openless_core::SessionId> = argument(args, "sessionId")?;
             if session.is_none() && coord.voice_edit_session_snapshot().is_some() {
@@ -208,13 +216,17 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
             } else {
                 dialog.add_filter("SVG", &["svg"])
             };
-            let selected = dialog.blocking_pick_file()
+            let selected = dialog
+                .blocking_pick_file()
                 .map(|path| path.into_path().map_err(|error| error.to_string()))
                 .transpose()?;
             reply(Ok(selected))
         }
         "pick_quick_note_directory" => {
-            let folder = app.dialog().file().blocking_pick_folder()
+            let folder = app
+                .dialog()
+                .file()
+                .blocking_pick_folder()
                 .map(|path| path.into_path().map_err(|error| error.to_string()))
                 .transpose()?;
             reply(Ok(folder))
@@ -222,7 +234,8 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
         "pick_style_pack_zip" | "pick_style_pack_zip_target" => {
             let file = app.dialog().file().add_filter("Style Pack ZIP", &["zip"]);
             let selected = if command == "pick_style_pack_zip_target" {
-                file.set_file_name(args["fileName"].as_str().unwrap_or("style-pack.zip")).blocking_save_file()
+                file.set_file_name(args["fileName"].as_str().unwrap_or("style-pack.zip"))
+                    .blocking_save_file()
             } else {
                 file.blocking_pick_file()
             };
@@ -342,11 +355,18 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
             reply(commands::delete_history_entry(core, argument(args, "id")?))
         }
         "clear_history" => reply(commands::clear_history(core)),
-        "read_history_reference_image" => reply(commands::read_history_reference_image(
-            core, argument(args, "sessionId")?, argument(args, "fileName")?,
-        ).await),
+        "read_history_reference_image" => reply(
+            commands::read_history_reference_image(
+                core,
+                argument(args, "sessionId")?,
+                argument(args, "fileName")?,
+            )
+            .await,
+        ),
         "delete_history_reference_image" => reply(commands::delete_history_reference_image(
-            core, argument(args, "sessionId")?, argument(args, "sequence")?,
+            core,
+            argument(args, "sessionId")?,
+            argument(args, "sequence")?,
         )),
         "export_audio_recording" => reply(
             commands::export_audio_recording(app.clone(), core, argument(args, "sessionId")?).await,

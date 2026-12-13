@@ -116,8 +116,8 @@ pub(super) async fn wait_and_shutdown(host: Arc<crate::Host>, signals: Option<Si
     }
 }
 
-/// Optional login1 integration. Initial absence is non-fatal; owner loss
-/// revokes targets while the host adapter rebinds and verifies a fresh session.
+/// Desktop capture requires a verified login. Only a headless host can tolerate
+/// proven initial service absence. Revocation applies to both on owner loss.
 pub(super) fn watch_login(host: Arc<crate::Host>) {
     use openless_linux_host::session_lifecycle as login;
     // Do not publish recording readiness before the initial login1 snapshot.
@@ -133,7 +133,7 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
                 self as login, SessionEvent, SessionState,
             };
             let mut state = SessionState::pending(!host.headless);
-            let mut restore_access = !host.headless;
+            let mut restore_access = !host.headless && !crate::desktop::isolated_qa();
             let stop = Arc::new(AtomicBool::new(false));
             let sequence=Arc::new(std::sync::atomic::AtomicU64::new(0));
             let mut apply = |event| {
@@ -189,7 +189,7 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
                         runtime.spawn_blocking(move||{drop(meter);wallet.finish();if let Some(ask)=ask{ask.finish_revoke();}});
                     }
                 } else if was_blocked && !host.shutdown.is_requested() {
-                    let access=host.text_access.clone();let probe_access=restore_access&&!host.headless;restore_access=false;
+                    let access=host.text_access.clone();let probe_access=restore_access&&!host.headless && !crate::desktop::isolated_qa();restore_access=false;
                     if let Some(runtime)=&host.runtime{
                         let current=sequence.clone();
                         runtime.spawn_blocking(move||{

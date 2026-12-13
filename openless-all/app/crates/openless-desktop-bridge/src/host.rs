@@ -208,7 +208,10 @@ impl NativeWindow {
     }
 
     pub fn show(&self) -> io::Result<()> {
-        let mut current = self.signals.lock().unwrap_or_else(|error| error.into_inner());
+        let mut current = self
+            .signals
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if self.failed.load(Ordering::Acquire) {
             return Err(io::Error::other(
                 "desktop helper unavailable for this session",
@@ -256,9 +259,16 @@ impl NativeWindow {
     }
 
     pub fn fn_pressed(&self) {
-        let owner = self.shortcut_owner.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        let owner = self
+            .shortcut_owner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
         let Some(owner) = owner else { return };
-        let signals = self.signals.lock().unwrap_or_else(|error| error.into_inner());
+        let signals = self
+            .signals
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if let Some(sender) = signals.as_ref() {
             let _ = sender.try_send(Message::FnPressed { owner });
         }
@@ -533,13 +543,18 @@ async fn serve(
         let core = backend.clone();
         // Record step transitions in input order, even when a user immediately
         // goes back or leaves the guide while the preceding write is in flight.
-        if matches!(request.command.as_str(),
-            "get_desktop_onboarding_state" | "save_desktop_guide_progress" | "set_desktop_onboarding_finished")
-        {
+        if matches!(
+            request.command.as_str(),
+            "get_desktop_onboarding_state"
+                | "save_desktop_guide_progress"
+                | "set_desktop_onboarding_finished"
+        ) {
             let id = request.id;
             let result = tokio::task::spawn_blocking(move || {
                 guide_progress(&core, &handler, &request.command, &request.args)
-            }).await.map_err(io::Error::other)?;
+            })
+            .await
+            .map_err(io::Error::other)?;
             send(&mut output, Message::Reply { id, result }).await?;
             continue;
         }
@@ -678,12 +693,23 @@ fn save_rule(core: &OpenLessBackend, args: &Value) -> Result<Value, String> {
     let id = args["id"].as_str();
     let pattern = args["pattern"].as_str().ok_or("missing pattern")?;
     let replacement = args["replacement"].as_str().ok_or("missing replacement")?;
-    let rule = core.save_correction_rule(id, pattern.to_owned(), replacement.to_owned(), args["enabled"].as_bool())
+    let rule = core
+        .save_correction_rule(
+            id,
+            pattern.to_owned(),
+            replacement.to_owned(),
+            args["enabled"].as_bool(),
+        )
         .map_err(|error| error.to_string())?;
     serde_json::to_value(rule).map_err(|error| error.to_string())
 }
 
-fn guide_progress(core: &OpenLessBackend, handler: &Arc<Dispatch>, command: &str, args: &Value) -> Result<Value, String> {
+fn guide_progress(
+    core: &OpenLessBackend,
+    handler: &Arc<Dispatch>,
+    command: &str,
+    args: &Value,
+) -> Result<Value, String> {
     let path = core.data_dir().join("desktop-guide-progress.json");
     if command == "get_desktop_onboarding_state" {
         let mut state = handler(command, args)?;
@@ -699,7 +725,8 @@ fn guide_progress(core: &OpenLessBackend, handler: &Arc<Dispatch>, command: &str
         if progress["version"] != 1 || bytes.len() > 4096 {
             return Err("Invalid guide progress".into());
         }
-        openless_core::fs_ops::write_private_atomic(&path, &bytes).map_err(|error| error.to_string())?;
+        openless_core::fs_ops::write_private_atomic(&path, &bytes)
+            .map_err(|error| error.to_string())?;
     }
     if command == "set_desktop_onboarding_finished" {
         return handler(command, args);
@@ -708,27 +735,38 @@ fn guide_progress(core: &OpenLessBackend, handler: &Arc<Dispatch>, command: &str
 }
 
 fn history_learning(core: &OpenLessBackend, command: &str, args: &Value) -> Result<Value, String> {
-    let text = |field: &str| args[field].as_str().ok_or_else(|| format!("missing {field}"));
+    let text = |field: &str| {
+        args[field]
+            .as_str()
+            .ok_or_else(|| format!("missing {field}"))
+    };
     match command {
         "begin_history_learning" => serde_json::to_value(
-            core.begin_history_learning(text("historyId")?).map_err(|error| error.message)?
+            core.begin_history_learning(text("historyId")?)
+                .map_err(|error| error.message)?,
         ),
         "submit_history_learning" => serde_json::to_value(
             core.submit_history_learning(
                 text("token")?,
                 text("correctedText")?.to_owned(),
-                args["requestVocabulary"].as_bool().ok_or("missing requestVocabulary")?,
-                args["requestExpression"].as_bool().ok_or("missing requestExpression")?,
-            ).map_err(|error| error.message)?
+                args["requestVocabulary"]
+                    .as_bool()
+                    .ok_or("missing requestVocabulary")?,
+                args["requestExpression"]
+                    .as_bool()
+                    .ok_or("missing requestExpression")?,
+            )
+            .map_err(|error| error.message)?,
         ),
         "accept_history_learning" => serde_json::to_value(
             core.accept_history_learning(text("token")?, text("candidateId")?)
-                .map_err(|error| error.message)?
+                .map_err(|error| error.message)?,
         ),
         "cancel_history_learning" => {
             core.cancel_history_learning(text("token")?);
             return Ok(Value::Null);
         }
         _ => return Err("Unsupported learning command".into()),
-    }.map_err(|error| error.to_string())
+    }
+    .map_err(|error| error.to_string())
 }

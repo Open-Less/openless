@@ -116,9 +116,28 @@ pub fn update_input_regions(
     let _ = window.set_cursor_hittest(hit);
 }
 
+fn font_directory() -> PathBuf {
+    PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
+        .join("Fonts")
+}
+
+pub fn fallback_fonts(character: char) -> Vec<PathBuf> {
+    let names: &[&str] = match character as u32 {
+        0x0590..=0x06ff | 0x0750..=0x077f | 0x08a0..=0x08ff | 0x0e00..=0x0e7f => {
+            &["segoeui.ttf", "tahoma.ttf", "arial.ttf"]
+        }
+        0x0900..=0x097f => &["Nirmala.ttf", "mangal.ttf"],
+        0x0980..=0x09ff => &["Nirmala.ttf", "vrinda.ttf"],
+        0x0b80..=0x0bff => &["Nirmala.ttf", "latha.ttf"],
+        0x0c00..=0x0c7f => &["Nirmala.ttf", "gautami.ttf"],
+        _ => return Vec::new(),
+    };
+    let directory = font_directory();
+    names.iter().map(|name| directory.join(name)).collect()
+}
+
 pub fn font_slots() -> Vec<Slot> {
-    let fonts = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
-        .join("Fonts");
+    let fonts = font_directory();
     let face = |file: &str| (fonts.join(file), 0);
     vec![
         [

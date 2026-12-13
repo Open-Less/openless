@@ -1,6 +1,6 @@
-use super::{controls::card, Settings};
-use crate::View;
-use egui::{Key, Modifiers, Ui};
+use super::Settings;
+use crate::{icons, ui as design, View};
+use egui::{vec2, Align, Button, Key, Layout, Modifiers, RichText, Ui};
 use serde_json::{json, Value};
 
 fn primary(key: Key) -> &'static str {
@@ -49,7 +49,11 @@ pub(super) struct Shortcuts {
 fn tags(modifiers: Modifiers) -> Vec<&'static str> {
     let mut tags = Vec::new();
     if modifiers.mac_cmd {
-        tags.push("cmd");
+        tags.push(if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "super"
+        });
     }
     if modifiers.ctrl {
         tags.push("ctrl");
@@ -75,6 +79,48 @@ fn binding_name(binding: &Value) -> String {
         .join(" + ")
 }
 
+fn keycap(binding: &Value, view: &View<'_>) -> String {
+    let mac = cfg!(target_os = "macos");
+    let label = |key: &str| match key {
+        "cmd" | "Command" if mac => "⌘".to_owned(),
+        "ctrl" | "Control" if mac => "⌃".to_owned(),
+        "alt" | "Option" if mac => "⌥".to_owned(),
+        "shift" | "Shift" if mac => "⇧".to_owned(),
+        "LeftOption" | "alt-left" if mac => {
+            view.t("hotkey.triggers.leftOption").replace("Option", "⌥")
+        }
+        "RightOption" | "alt-right" if mac => {
+            view.t("hotkey.triggers.rightOption").replace("Option", "⌥")
+        }
+        "LeftCommand" | "cmd-left" if mac => view
+            .t("hotkey.triggers.leftCommand")
+            .replace("Command", "⌘"),
+        "RightCommand" | "cmd-right" if mac => view
+            .t("hotkey.triggers.rightCommand")
+            .replace("Command", "⌘"),
+        "LeftControl" | "ctrl-left" => view.t("hotkey.triggers.leftControl").to_owned(),
+        "RightControl" | "ctrl-right" => view.t("hotkey.triggers.rightControl").to_owned(),
+        "RightAlt" => view.t("hotkey.triggers.rightAlt").to_owned(),
+        "LeftShift" | "shift-left" => view.t("hotkey.triggers.leftShift").to_owned(),
+        "RightShift" | "shift-right" => view.t("hotkey.triggers.rightShift").to_owned(),
+        "ctrl" => "Ctrl".to_owned(),
+        "alt" => "Alt".to_owned(),
+        "shift" => "Shift".to_owned(),
+        "super" if cfg!(windows) => "Win".to_owned(),
+        value => value.to_owned(),
+    };
+    binding["modifiers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(binding["primary"].as_str())
+        .filter(|key| !key.is_empty() && *key != "ModifierChord")
+        .map(label)
+        .collect::<Vec<_>>()
+        .join(if mac { " " } else { "+" })
+}
+
 fn default_binding(command: &str) -> Option<Value> {
     let mac = cfg!(target_os = "macos");
     let primary = match command {
@@ -86,7 +132,6 @@ fn default_binding(command: &str) -> Option<Value> {
             }
         }
         "set_selection_polish_hotkey" => "RightAlt",
-        "set_translation_hotkey" => "Shift",
         "set_open_app_hotkey" => "O",
         "set_switch_style_hotkey" => "S",
         _ => return None,
@@ -151,22 +196,35 @@ impl Settings {
         self.capture_visible |= recording;
         let listener = &view.store.shortcut;
         let enabled = !view.busy(command) && !view.loading("get_settings_snapshot");
-        let display = binding_name(binding);
+        let display = keycap(binding, view);
         let mut result = None;
         ui.horizontal_wrapped(|ui| {
-            if display.is_empty() {
-                ui.weak(view.t("uiRefinement.unassigned"));
+            ui.spacing_mut().item_spacing.x = 9.0;
+            let can_record = enabled && (self.capture.is_none() || recording);
+            let button = if recording {
+                ui.button(view.t("settings.recording.comboRecordHint"))
+            } else if display.is_empty() {
+                design::icon_button(
+                    ui,
+                    "plus",
+                    view.t("settings.recording.comboRecordBtn"),
+                    28.0,
+                    can_record,
+                )
             } else {
-                ui.monospace(display.as_str());
-            }
-            let button = ui.add_enabled(
-                enabled && (self.capture.is_none() || recording),
-                egui::Button::new(view.t(if recording {
-                    "settings.recording.comboRecordHint"
-                } else {
-                    "settings.recording.comboRecordBtn"
-                })),
-            );
+                let hint = view.t("settings.recording.comboRecordBtn");
+                let key = Button::new(RichText::new(&display).font(design::medium(12.0)))
+                    .fill(ui.visuals().widgets.inactive.weak_bg_fill)
+                    .stroke(egui::Stroke::new(
+                        0.8,
+                        ui.visuals().widgets.hovered.weak_bg_fill,
+                    ))
+                    .corner_radius(9);
+                let response = ui.add_enabled(can_record, key).on_hover_text(hint);
+                #[cfg(feature = "desktop-qa")]
+                crate::qa::button(ui.ctx(), hint, &response);
+                response
+            };
             if !recording && button.clicked() {
                 self.capture = Some(id);
                 self.capture_visible = true;
@@ -176,6 +234,7 @@ impl Settings {
                 self.shortcuts.invalid = None;
                 listener.fn_pressed();
                 button.request_focus();
+                ui.ctx().request_repaint();
             }
             if recording {
                 ui.memory_mut(|memory| {
@@ -195,26 +254,35 @@ impl Settings {
                 if ui.button(view.t("common.cancel")).clicked() {
                     self.capture = None;
                 }
-            } else if self.capture.is_none() && enabled {
-                if !display.is_empty()
-                    && ui
-                        .small_button(view.t(if command == PACKS {
-                            "settings.shortcuts.stylePackRemove"
-                        } else {
-                            "settings.shortcuts.disable"
-                        }))
-                        .clicked()
-                {
-                    result = Some(Value::Null);
-                }
+            } else {
                 if let Some(default) = default_binding(command) {
-                    if &default != binding
-                        && ui
-                            .small_button(view.t("settings.recording.comboResetBtn"))
-                            .clicked()
+                    if design::icon_button(
+                        ui,
+                        "refresh",
+                        view.t("settings.recording.comboResetBtn"),
+                        26.0,
+                        can_record,
+                    )
+                    .clicked()
                     {
                         result = Some(default);
                     }
+                }
+                let remove = if command == PACKS {
+                    "settings.shortcuts.stylePackRemove"
+                } else {
+                    "settings.shortcuts.disable"
+                };
+                if design::icon_button(
+                    ui,
+                    "x",
+                    view.t(remove),
+                    26.0,
+                    can_record && !display.is_empty(),
+                )
+                .clicked()
+                {
+                    result = Some(Value::Null);
                 }
             }
         });
@@ -322,157 +390,236 @@ impl Settings {
 
     pub(super) fn shortcuts(&mut self, ui: &mut Ui, view: &mut View<'_>) {
         view.read("list_style_packs");
-        card(ui, view.t("settings.shortcuts.title"), |ui| {
-            ui.add_enabled_ui(!self.capturing(), |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.shortcuts.query)
-                        .hint_text(view.t("uiRefinement.shortcutsSearch"))
-                        .desired_width(f32::INFINITY),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(view.t("uiRefinement.category"));
-                    for (index, label) in [
-                        "uiRefinement.all",
-                        "uiRefinement.recording",
-                        "uiRefinement.styles",
-                        "uiRefinement.system",
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        ui.selectable_value(&mut self.shortcuts.category, index, view.t(label));
+        let wide = ui.available_width() >= 560.0;
+        let width = ui.available_width();
+        let counter = ui
+            .horizontal(|ui| {
+                let response = egui::Frame::new()
+                    .fill(ui.visuals().window_fill())
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(12, 4))
+                    .show(ui, |ui| {
+                        ui.set_width((width - 130.0).clamp(100.0, 650.0));
+                        ui.horizontal(|ui| {
+                            icons::icon(ui, "search", 15.0, ui.visuals().weak_text_color());
+                            ui.add_enabled(
+                                !self.capturing(),
+                                egui::TextEdit::singleline(&mut self.shortcuts.query)
+                                    .hint_text(view.t("uiRefinement.shortcutsSearch"))
+                                    .frame(false)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                    });
+                response.response.rect.right_center() + vec2(12.0, 0.0)
+            })
+            .inner;
+        let mut count = 0;
+        let mut total = 0;
+        let layout = if wide {
+            Layout::left_to_right(Align::Min)
+        } else {
+            Layout::top_down(Align::Min)
+        };
+        ui.with_layout(layout, |ui| {
+            ui.vertical(|ui| {
+                if wide {
+                    ui.set_width(144.0);
+                }
+                ui.add_enabled_ui(!self.capturing(), |ui| {
+                    filter(
+                        ui,
+                        view,
+                        wide,
+                        &mut self.shortcuts.category,
+                        "uiRefinement.category",
+                        &[
+                            "uiRefinement.all",
+                            "uiRefinement.recording",
+                            "uiRefinement.styles",
+                            "uiRefinement.system",
+                        ],
+                    );
+                    if wide {
+                        ui.add_space(13.0);
                     }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(view.t("uiRefinement.status"));
-                    for (index, label) in [
-                        "uiRefinement.all",
-                        "uiRefinement.assigned",
-                        "uiRefinement.unassigned",
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        ui.selectable_value(&mut self.shortcuts.status, index, view.t(label));
-                    }
+                    filter(
+                        ui,
+                        view,
+                        wide,
+                        &mut self.shortcuts.status,
+                        "uiRefinement.status",
+                        &[
+                            "uiRefinement.all",
+                            "uiRefinement.assigned",
+                            "uiRefinement.unassigned",
+                        ],
+                    );
                 });
             });
-            ui.weak(view.t("uiRefinement.shortcutHint"));
-            let mut count = 0;
-            let mut total = 0;
-            for (field, label, command, group) in [
-                (
-                    "dictationHotkey",
-                    "settings.shortcuts.startStop",
-                    DICTATION,
-                    1,
-                ),
-                (
-                    "translationHotkey",
-                    "translation.title",
-                    "set_translation_hotkey",
-                    1,
-                ),
-                (
-                    "skipAutoStyleHotkey",
-                    "settings.shortcuts.skipAutoStyle",
-                    "set_skip_auto_style_hotkey",
-                    1,
-                ),
-                (
-                    "quickNoteHotkey",
-                    "settings.shortcuts.quickNote",
-                    "set_quick_note_hotkey",
-                    1,
-                ),
-                (
-                    "selectionPolishHotkey",
-                    "settings.shortcuts.agentPolish",
-                    "set_selection_polish_hotkey",
-                    1,
-                ),
-                (
-                    "switchStyleHotkey",
-                    "settings.shortcuts.switchStyle",
-                    "set_switch_style_hotkey",
-                    2,
-                ),
-                (
-                    "openAppHotkey",
-                    "settings.shortcuts.openApp",
-                    "set_open_app_hotkey",
-                    3,
-                ),
-            ] {
-                if field == "skipAutoStyleHotkey" && !cfg!(any(windows, target_os = "macos")) {
-                    continue;
-                }
-                total += 1;
-                let binding = &view.prefs()[field];
-                if !self
-                    .shortcuts
-                    .matches(group, view.t(label), &binding_name(binding))
-                {
-                    continue;
-                }
-                count += 1;
-                ui.push_id(field, |ui| {
-                    ui.separator();
-                    ui.strong(view.t(label));
-                    if let Some(next) = self.recorder(ui, view, command, binding) {
-                        view.run(command, json!({"binding":next}), REFRESH);
-                    }
-                    if field == "skipAutoStyleHotkey" {
-                        self.toggle(
-                            ui,
-                            view,
-                            "/skipAutoStylePickerEnabled",
-                            "settings.shortcuts.skipAutoStylePicker",
-                            None,
-                        );
-                    }
-                });
+            if wide {
+                ui.add_space(8.0);
             }
-            for (label, key) in [
-                ("settings.shortcuts.cancel", "Esc"),
-                (
-                    "settings.shortcuts.confirm",
-                    view.t("settings.shortcuts.confirmHint"),
-                ),
-            ] {
-                if !cfg!(target_os = "macos") && key != "Esc" {
-                    continue;
-                }
-                total += 1;
-                if self.shortcuts.matches(3, view.t(label), key) {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.weak(view.t("uiRefinement.shortcutHint"));
+                for (field, label, command, group) in [
+                    (
+                        "dictationHotkey",
+                        "settings.shortcuts.startStop",
+                        DICTATION,
+                        1,
+                    ),
+                    (
+                        "translationHotkey",
+                        "translation.title",
+                        "set_translation_hotkey",
+                        1,
+                    ),
+                    (
+                        "skipAutoStyleHotkey",
+                        "settings.shortcuts.skipAutoStyle",
+                        "set_skip_auto_style_hotkey",
+                        1,
+                    ),
+                    (
+                        "quickNoteHotkey",
+                        "settings.shortcuts.quickNote",
+                        "set_quick_note_hotkey",
+                        1,
+                    ),
+                    (
+                        "selectionPolishHotkey",
+                        "settings.selectionWorkspace.polishHotkey",
+                        "set_selection_polish_hotkey",
+                        1,
+                    ),
+                    (
+                        "switchStyleHotkey",
+                        "settings.shortcuts.switchStyle",
+                        "set_switch_style_hotkey",
+                        2,
+                    ),
+                    (
+                        "openAppHotkey",
+                        "settings.shortcuts.openApp",
+                        "set_open_app_hotkey",
+                        3,
+                    ),
+                ] {
+                    if field == "skipAutoStyleHotkey" && !cfg!(any(windows, target_os = "macos")) {
+                        continue;
+                    }
+                    total += 1;
+                    let binding = &view.prefs()[field];
+                    let title = view.t(label);
+                    let mut searchable = format!("{} {}", title, keycap(binding, view));
+                    if field == "skipAutoStyleHotkey" {
+                        searchable.push_str(view.t("settings.shortcuts.skipAutoStylePicker"));
+                    }
+                    if binding["primary"].as_str().unwrap_or_default().is_empty() {
+                        searchable.push_str(view.t("uiRefinement.unassigned"));
+                    }
+                    if !self
+                        .shortcuts
+                        .matches(group, &searchable, &binding_name(binding))
+                    {
+                        continue;
+                    }
                     count += 1;
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(view.t(label));
-                        ui.weak(key);
+                    ui.push_id(field, |ui| {
+                        ui.separator();
+                        let single_line = ui.available_width() > 365.0 && !self.capturing();
+                        let row = if single_line {
+                            Layout::left_to_right(Align::Center)
+                        } else {
+                            Layout::top_down(Align::Min)
+                        };
+                        ui.with_layout(row, |ui| {
+                            ui.set_min_height(46.0);
+                            let label_width = (ui.available_width() - 210.0).max(120.0);
+                            ui.vertical(|ui| {
+                                if single_line {
+                                    ui.set_width(label_width);
+                                }
+                                ui.label(RichText::new(title).font(design::medium(13.0)));
+                                if field == "dictationHotkey" {
+                                    let suffix = match view.prefs()["hotkey"]["mode"].as_str() {
+                                        Some("hold") => "hotkey.modeHoldSuffix",
+                                        Some("auto") => "hotkey.modeAutoSuffix",
+                                        Some("doubleClick") => "hotkey.modeDoubleClickSuffix",
+                                        _ => "hotkey.modeToggleSuffix",
+                                    };
+                                    ui.small(view.t(suffix));
+                                }
+                            });
+                            let controls = |ui: &mut Ui| {
+                                if let Some(next) = self.recorder(ui, view, command, binding) {
+                                    view.run(command, json!({"binding":next}), REFRESH);
+                                }
+                            };
+                            if single_line {
+                                ui.with_layout(Layout::right_to_left(Align::Center), controls);
+                            } else {
+                                ui.scope(controls);
+                            }
+                        });
+                        if field == "skipAutoStyleHotkey" {
+                            self.toggle(
+                                ui,
+                                view,
+                                "/skipAutoStylePickerEnabled",
+                                "settings.shortcuts.skipAutoStylePicker",
+                                None,
+                            );
+                        }
                     });
                 }
-            }
-            if matches!(self.shortcuts.category, 0 | 2) {
-                count += self.pack_shortcuts(ui, view);
-            }
-            total += view.prefs()["stylePackHotkeys"]
-                .as_array()
-                .map_or(0, Vec::len);
-            if count > 0 && count <= total {
-                ui.weak(format!("{count} / {total}"));
-            }
-            if count == 0
-                && (!self.shortcuts.query.is_empty()
-                    || self.shortcuts.category != 0
-                    || self.shortcuts.status != 0)
-            {
-                ui.weak(view.t("uiRefinement.noResults"));
-                if ui.button(view.t("emptyStates.clearFilters")).clicked() {
-                    self.shortcuts = Shortcuts::default();
+                for (label, key) in [
+                    ("settings.shortcuts.cancel", "Esc"),
+                    (
+                        "settings.shortcuts.confirm",
+                        view.t("settings.shortcuts.confirmHint"),
+                    ),
+                ] {
+                    if !cfg!(target_os = "macos") && key != "Esc" {
+                        continue;
+                    }
+                    total += 1;
+                    if self.shortcuts.matches(3, view.t(label), key) {
+                        count += 1;
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(view.t(label));
+                            ui.weak(key);
+                        });
+                    }
                 }
-            }
+                if matches!(self.shortcuts.category, 0 | 2) {
+                    count += self.pack_shortcuts(ui, view);
+                }
+                total += view.prefs()["stylePackHotkeys"]
+                    .as_array()
+                    .map_or(0, Vec::len);
+                if count == 0
+                    && (!self.shortcuts.query.is_empty()
+                        || self.shortcuts.category != 0
+                        || self.shortcuts.status != 0)
+                {
+                    ui.weak(view.t("uiRefinement.noResults"));
+                    if ui.button(view.t("emptyStates.clearFilters")).clicked() {
+                        self.shortcuts = Shortcuts::default();
+                    }
+                }
+            });
         });
+        ui.painter().text(
+            counter,
+            egui::Align2::LEFT_CENTER,
+            format!("{count} / {total}"),
+            egui::FontId::proportional(12.0),
+            ui.visuals().weak_text_color(),
+        );
     }
 
     fn pack_shortcuts(&mut self, ui: &mut Ui, view: &mut View<'_>) -> usize {
@@ -591,4 +738,34 @@ impl Settings {
         }
         count
     }
+}
+
+fn filter(
+    ui: &mut Ui,
+    view: &View<'_>,
+    wide: bool,
+    selection: &mut usize,
+    title: &str,
+    labels: &[&str],
+) {
+    ui.small(view.t(title));
+    let layout = if wide {
+        Layout::top_down(Align::Min)
+    } else {
+        Layout::left_to_right(Align::Center).with_main_wrap(true)
+    };
+    ui.with_layout(layout, |ui| {
+        for (index, key) in labels.iter().enumerate() {
+            let selected = index == *selection;
+            let mut choice = Button::new(RichText::new(view.t(key)).size(13.0))
+                .frame(selected)
+                .corner_radius(16);
+            if wide {
+                choice = choice.min_size(vec2(144.0, 34.0));
+            }
+            if ui.add(choice).clicked() {
+                *selection = index;
+            }
+        }
+    });
 }

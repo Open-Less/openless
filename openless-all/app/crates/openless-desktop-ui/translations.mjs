@@ -62,7 +62,12 @@ for (const locale of SUPPORTED_LOCALES) {
   }
   for (const name of Object.keys(messages.settings.providers.presets)) literals.add(`settings.providers.presets.${name}`);
   for (const state of Object.keys(messages.siwc.states)) literals.add(`siwc.states.${state}`);
-  const selected = {};
+  const selected = {
+    'hotkey.modeDoubleClickSuffix': {
+      'zh-CN': '（双击）', 'zh-TW': '（按兩下）', en: '(Double press)', ja: '（2回押す）',
+      ko: '(두 번 누르기)', es: '(Doble pulsación)', fr: '(Double pression)', de: '(Zweimal drücken)',
+    }[locale],
+  };
   const month = new Intl.DateTimeFormat(locale, { month: 'short', timeZone: 'UTC' });
   for (let index = 1; index <= 12; index++) {
     selected[`months.${index}`] = month.format(new Date(Date.UTC(2024, index - 1, 1)));

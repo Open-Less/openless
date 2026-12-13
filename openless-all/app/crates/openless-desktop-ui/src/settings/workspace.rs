@@ -205,8 +205,13 @@ fn rail_row(
     }
 }
 
+const MODEL_ENTRY: Entry = Entry {
+    id: "models", section:"services", title:"modal.serviceViews.models", description:"localAsr.desc", icon:"mic", keywords:"local models asr sherpa foundry 本地模型 下载",
+};
+
 fn available(entry: &Entry, view: &View<'_>) -> bool {
     match entry.id {
+        "models" => crate::services::models_available(view),
         "shortcuts" => view.data("get_platform_capabilities")["supportsDesktopHotkey"] != false,
         "dictationReferences" => {
             cfg!(any(target_os = "macos", target_os = "windows"))
@@ -224,6 +229,7 @@ fn search(view: &View<'_>, query: &str) -> Vec<&'static Entry> {
     for entry in SECTIONS
         .iter()
         .chain(PAGES)
+        .chain(std::iter::once(&MODEL_ENTRY))
         .filter(|entry| available(entry, view))
     {
         let title = view.t(entry.title).to_lowercase();
@@ -418,7 +424,11 @@ impl Settings {
                 entry.section
             };
             self.navigation.page = (!entry.section.is_empty()).then_some(entry.id);
-            if let Some(kind) = ["asr", "llm", "omni"].iter().position(|id| *id == entry.id) {
+            if let Some(kind) = match entry.id {
+                "asr" => Some(0), "llm" => Some(1), "omni" => Some(2),
+                "models" => Some(crate::services::MODELS), "connections" => Some(crate::services::CONNECTIONS),
+                _ => None,
+            } {
                 self.services.select(kind);
                 self.navigation.page = None;
             }
@@ -437,7 +447,7 @@ impl Settings {
             "shortcuts" => self.shortcuts(ui, view),
             "services" => {
                 self.services.show(ui, view);
-                self.network(ui, view);
+                if self.services.connections() {self.network(ui, view); }
             }
             "connections" => self.network(ui, view),
             "startupDiagnostics" => {

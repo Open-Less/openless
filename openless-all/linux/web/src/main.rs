@@ -179,7 +179,7 @@ fn main() {
     let control_lease = ctl::spawn_server(host.clone());
     // 自动接入已运行的 AT-SPI2 辅助功能总线（仅监听焦点元数据，不弹窗、不读文档、不激活服务），
     // 让非 Fcitx5 插入与全字段语音编辑开箱即用，无需用户手动到设置页找开关。
-    if !cli_headless {
+    if !cli_headless && !desktop::isolated_qa() {
         let text_access = host.text_access.clone();
         let shutdown = host.shutdown.clone();
         std::thread::Builder::new()
@@ -1806,7 +1806,9 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             let prefs = backend.get_preferences();
             if openless_linux_host::session_lifecycle::capture_blocked() { return Err("Login session is suspended".into()); }
             if !prefs.voice_edit_enabled { return Err("Enable voice editing first".into()); }
-            if host.text_access.status()["enabled"] == true {
+            // The isolated desktop can display the real empty editor without an
+            // AT-SPI target. Capture actions still require a real text lease.
+            if host.text_access.status()["enabled"] == true || desktop::isolated_qa() {
                 let _ = host.host_events.send(("voice-edit:show".into(), "{}".into()));
                 return Ok(Value::Null);
             }
@@ -2459,6 +2461,10 @@ fn handle_qa_request(host: &Host, method: &str, path: &str, body: &[u8]) -> Valu
                 "value": qa.snapshot_json(backend, json!({
                     "platform": "linux",
                     "headless": host.headless,
+                    "isolatedDesktop": desktop::isolated_qa(),
+                    "captureBlocked": openless_linux_host::session_lifecycle::capture_blocked(),
+                    "voiceEditPid": host.desktop.get().and_then(|desktop| desktop.panel_pid(openless_desktop_bridge::Panel::VoiceEdit)),
+                    "capsulePid": host.desktop.get().and_then(|desktop| desktop.panel_pid(openless_desktop_bridge::Panel::Capsule)),
                 })),
             })
         }

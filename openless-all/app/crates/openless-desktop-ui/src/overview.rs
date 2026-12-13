@@ -289,9 +289,10 @@ impl Overview {
                 }
                 let desired_width = ui.available_width().max(1.0);
                 let column_width = desired_width / bars.len().max(1) as f32;
-                let bar_width = (column_width * 0.84).max(1.0);
+                let bar_width =
+                    (column_width - if self.period_days == 7 { 4.0 } else { 2.0 }).max(1.0);
                 let chart_height =
-                    (content_height - (ui.next_widget_position().y - content_top)).max(100.0);
+                    (content_height - (ui.next_widget_position().y - content_top)).max(80.0);
                 let (rect, _) = ui.allocate_exact_size(
                     Vec2::new(desired_width, chart_height),
                     egui::Sense::hover(),
@@ -324,7 +325,7 @@ impl Overview {
                     painter.rect_filled(bar, 3.0, color);
                     if self.period_days == 7 && total > 0 {
                         painter.text(
-                            egui::pos2(left + bar_width / 2.0, bar.top() - 6.0),
+                            egui::pos2(left + bar_width / 2.0, chart_top - 4.0),
                             egui::Align2::CENTER_BOTTOM,
                             Self::period_value(view, *value, self.metric),
                             egui::FontId::proportional(10.0),
@@ -383,7 +384,14 @@ impl Overview {
             .height()
     }
 
-    fn heatmap(&mut self, ui: &mut egui::Ui, view: &mut View<'_>, today: &str) {
+    fn heatmap(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &mut View<'_>,
+        today: &str,
+        vertical: bool,
+        height: f32,
+    ) {
         let Some((year, _, _)) = parse_date(today) else {
             return;
         };
@@ -397,15 +405,8 @@ impl Overview {
             return;
         };
         let width = ui.available_width();
-        let vertical = width >= 956.0;
         let padding = if vertical { 16.0 } else { 12.0 };
-        let height = if vertical {
-            256.0
-        } else if width < 500.0 {
-            252.0
-        } else {
-            214.0
-        };
+        self.ranking.refresh(ui, view, year);
         let extra = self.ranking.extra_height();
         let (_, area) = ui.allocate_space(egui::vec2(width, height + extra));
         ui.painter()
@@ -414,15 +415,20 @@ impl Overview {
         let mut grid = inner;
         let mut summary = inner;
         if vertical {
-            grid.max.x -= 180.0;
-            summary.min.x = grid.max.x + 30.0;
+            grid.max.x -= 184.0;
+            summary.min.x = grid.max.x + 16.0;
             summary.max.y = inner.top() + height - padding * 2.0;
         } else if width < 500.0 {
             summary.min.y = inner.bottom() - extra - 52.0;
             summary.max.y = inner.bottom() - extra;
             grid.max.y -= 60.0;
         } else {
-            summary.min.x = inner.right() - (width * 0.4).min(260.0);
+            summary.min.x = inner.right()
+                - (width * 0.48).min(if view.locale.starts_with("zh") {
+                    207.0
+                } else {
+                    300.0
+                });
             summary.max.y = inner.top() + 44.0;
         }
         let mut ranking = grid;
@@ -442,7 +448,6 @@ impl Overview {
         self.ranking.show(
             &mut design::child(ui, ranking, "app-ranking"),
             view,
-            year,
             vertical,
         );
         Self::year_summary(
@@ -458,7 +463,7 @@ impl Overview {
             view,
             "overview.activityCount",
             "{{count}}",
-            &Self::number(view, activity.year_total),
+            &activity.year_total.to_string(),
         );
         let shared_header = heading_width < ui.available_width() - 1.0;
         let (_, heading_rect) = ui.allocate_space(egui::vec2(
@@ -482,7 +487,7 @@ impl Overview {
                 let start_weekday = weekday(activity.year, 1, 1) as usize;
                 let columns = (start_weekday + days_in_year(activity.year)).div_ceil(7);
                 let stride = (ui.available_width() / columns as f32).clamp(6.0, max_stride);
-                let side = stride - 2.0;
+                let side = stride * 11.0 / 14.0;
                 let width = ui.available_width().max(stride * columns as f32);
                 let (bounds, response) = ui.allocate_exact_size(
                     Vec2::new(width, stride * 7.0 + month_height),
@@ -491,7 +496,7 @@ impl Overview {
                 if !ui.is_rect_visible(bounds) {
                     return;
                 }
-                let offset = ((width - stride * columns as f32) / 2.0).max(0.0);
+                let offset = ((width - stride * columns as f32 + stride - side) / 2.0).max(0.0);
                 let origin = bounds.min + egui::vec2(offset, month_height);
                 let accent = egui::Color32::from_rgb(59, 130, 246);
                 let neutral = if ui.visuals().dark_mode {
@@ -501,7 +506,7 @@ impl Overview {
                 };
                 let palette = [
                     neutral,
-                    neutral.lerp_to_gamma(accent, 0.28),
+                    neutral.lerp_to_gamma(accent, 0.30),
                     neutral.lerp_to_gamma(accent, 0.52),
                     neutral.lerp_to_gamma(accent, 0.76),
                     accent,
@@ -573,8 +578,23 @@ impl Overview {
             ),
         ];
         let ink = ui.visuals().text_color();
-        if compact && bounds.width() >= 220.0 {
-            let year = egui::Rect::from_min_size(bounds.min, egui::vec2(52.0, 40.0));
+        if !compact || bounds.width() >= 200.0 {
+            ui.painter()
+                .vline(bounds.left(), bounds.y_range(), ui.visuals().window_stroke);
+            bounds.min.x += if compact { 12.0 } else { 18.0 };
+        }
+        if compact && bounds.width() >= 188.0 {
+            let year = egui::Rect::from_min_size(
+                bounds.min,
+                egui::vec2(
+                    if view.locale.starts_with("zh") {
+                        36.0
+                    } else {
+                        55.0
+                    },
+                    38.0,
+                ),
+            );
             design::line(
                 ui,
                 year,
@@ -582,7 +602,7 @@ impl Overview {
                 design::medium(11.0),
                 ink,
             );
-            bounds.min.x += 52.0;
+            bounds.min.x = year.right();
         } else if !compact {
             let title = egui::Rect::from_min_size(bounds.min, egui::vec2(bounds.width(), 22.0));
             design::line(
@@ -603,13 +623,16 @@ impl Overview {
             let top = if compact {
                 0.0
             } else {
-                31.0 + index as f32 * (bounds.height() - 80.0) / 2.0
+                34.0 + index as f32 * (bounds.height() - 81.0) / 2.0
             };
             let title = egui::Rect::from_min_size(
                 bounds.min + egui::vec2(left, top),
-                egui::vec2(width, 27.0),
+                egui::vec2(width - 4.0, if compact { 22.0 } else { 27.0 }),
             );
-            let label = egui::Rect::from_min_size(title.left_bottom(), egui::vec2(width, 20.0));
+            let label = egui::Rect::from_min_size(
+                title.left_bottom(),
+                egui::vec2(width - 4.0, if compact { 16.0 } else { 20.0 }),
+            );
             design::line(
                 ui,
                 title,
@@ -771,22 +794,23 @@ impl Overview {
             return;
         }
         ui.spacing_mut().item_spacing.y = 0.0;
+        let row_height = (ui.available_height() / 2.0).clamp(64.0, 74.0);
         egui::ScrollArea::vertical()
             .id_salt("overview-recent")
             .auto_shrink([false, false])
-            .show_rows(ui, 74.0, items.len(), |ui, rows| {
+            .show_rows(ui, row_height, items.len(), |ui, rows| {
                 if rows.end == items.len() {
                     view.more_history();
                 }
                 for index in rows {
                     let item = &items[index];
-                    let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), 74.0));
+                    let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), row_height));
                     let muted = ui.visuals().weak_text_color();
                     let ink = design::secondary(ui);
                     let stamp = crate::history::presentation::time_of_day(item, view);
-                    let origin = row.min + egui::vec2(0.0, 13.0);
+                    let origin = row.min + egui::vec2(0.0, (row_height - 44.0) / 2.0);
                     ui.painter()
-                        .hline(row.x_range(), row.top(), ui.visuals().window_stroke);
+                        .hline(area.x_range(), row.top(), ui.visuals().window_stroke);
                     ui.painter().text(
                         origin,
                         egui::Align2::LEFT_TOP,
@@ -799,9 +823,16 @@ impl Overview {
                         view,
                     );
                     let meta_width = 72.0;
+                    let badge_width = (ui
+                        .painter()
+                        .layout_no_wrap(mode.clone(), design::medium(10.0), ink)
+                        .size()
+                        .x
+                        + 16.0)
+                        .min(meta_width - 9.0);
                     let badge = egui::Rect::from_min_size(
                         origin + egui::vec2(0.0, 21.0),
-                        egui::vec2(meta_width - 9.0, 23.0),
+                        egui::vec2(badge_width, 23.0),
                     );
                     ui.painter()
                         .rect_filled(badge, 11, ui.visuals().widgets.inactive.weak_bg_fill);
@@ -815,7 +846,7 @@ impl Overview {
                     let value =
                         Self::duration(view, item["durationMs"].as_u64().unwrap_or_default());
                     let duration = ui.painter().text(
-                        row.right_top() + egui::vec2(0.0, 13.0),
+                        egui::pos2(row.right(), origin.y),
                         egui::Align2::RIGHT_TOP,
                         value,
                         egui::FontId::monospace(12.0),
@@ -838,16 +869,19 @@ impl Overview {
                     for section in &mut preview.sections {
                         section.format.line_height = Some(22.0);
                     }
-                    let start = origin + egui::vec2(meta_width, 0.0);
-                    ui.painter_at(row)
-                        .galley(start, ui.painter().layout_job(preview), ink);
+                    let galley = ui.painter().layout_job(preview);
+                    let start = egui::pos2(
+                        row.left() + meta_width,
+                        row.center().y - galley.size().y / 2.0,
+                    );
+                    ui.painter_at(row).galley(start, galley, ink);
                     let id = item["id"].as_str().unwrap_or_default();
                     let copied = self
                         .copied_record
                         .as_ref()
                         .is_some_and(|(session, end)| session == id && ui.ctx().time() < *end);
                     let button = egui::Rect::from_min_size(
-                        row.right_bottom() - egui::vec2(27.0, 39.0),
+                        egui::pos2(row.right() - 27.0, origin.y + 18.0),
                         Vec2::splat(26.0),
                     );
                     let mut child = design::child(ui, button, id);
@@ -894,24 +928,18 @@ impl Overview {
             self.activity_cache = None;
         }
         let heatmap = view.prefs()["showOverviewActivityHeatmap"] != false;
-        let compact = ui.available_height() < 600.0
-            || (ui.available_width() < 956.0 && ui.available_height() < 740.0);
+        let compact = ui.available_height() < 650.0
+            || (ui.available_width() < 956.0 && ui.available_height() <= 740.0);
         let metric_height = if compact { 78.0 } else { 110.0 };
-        let chart_space = ui.available_height()
-            - metric_height
-            - 52.0
-            - if heatmap {
-                if ui.available_width() < 500.0 {
-                    260.0
-                } else if ui.available_width() < 956.0 {
-                    222.0
-                } else {
-                    264.0
-                }
-            } else {
-                0.0
-            };
-        let panel_height = chart_space.max(if compact { 184.0 } else { 230.0 });
+        let vertical_year = ui.available_height() >= 600.0 && ui.available_width() >= 956.0;
+        let year_height = if vertical_year {
+            246.0
+        } else if ui.available_width() < 500.0 {
+            252.0
+        } else {
+            214.0
+        };
+        let bottom = ui.next_widget_position().y + ui.available_height();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1098,6 +1126,13 @@ impl Overview {
                         }
                     }
                 }
+                let reserved = if heatmap {
+                    year_height + ui.spacing().item_spacing.y
+                } else {
+                    0.0
+                };
+                let panel_height = (bottom - ui.next_widget_position().y - reserved - 1.0)
+                    .max(if compact { 178.0 } else { 230.0 });
                 let content_width = ui.available_width();
                 let wide_layout = content_width >= 600.0;
                 if wide_layout {
@@ -1127,7 +1162,7 @@ impl Overview {
                     self.recent(ui, view, 250.0);
                 }
                 if heatmap {
-                    self.heatmap(ui, view, today);
+                    self.heatmap(ui, view, today, vertical_year, year_height);
                 }
             });
     }

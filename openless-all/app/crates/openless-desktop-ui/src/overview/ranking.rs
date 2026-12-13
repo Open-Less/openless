@@ -16,13 +16,13 @@ const ICONS: &str = "get_activity_app_icons";
 impl Ranking {
     pub(super) fn extra_height(&self) -> f32 {
         if self.expanded {
-            34.0 * self.rows.len().max(1) as f32 + 8.0
+            34.0 * self.rows.len() as f32 + 8.0
         } else {
             0.0
         }
     }
 
-    fn refresh(&mut self, ui: &Ui, view: &mut View<'_>, year: i32) {
+    pub(super) fn refresh(&mut self, ui: &Ui, view: &mut View<'_>, year: i32) {
         view.query(APPS, APPS, json!({"year":year}));
         let rows = view
             .data(APPS)
@@ -44,6 +44,9 @@ impl Ranking {
         );
         self.rows.sort_by_key(|row| std::cmp::Reverse(row.1));
         self.rows.truncate(5);
+        if self.rows.is_empty() {
+            self.expanded = false;
+        }
         for (name, _, texture) in &mut self.rows {
             *texture = view.data(ICONS)[name.as_str()]
                 .as_str()
@@ -51,14 +54,30 @@ impl Ranking {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, view: &mut View<'_>, year: i32, vertical: bool) {
-        self.refresh(ui, view, year);
+    pub(super) fn show(&mut self, ui: &mut Ui, view: &View<'_>, vertical: bool) {
         let header_height = if vertical { 52.0 } else { 44.0 };
         let height = header_height + self.extra_height();
         let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
         ui.painter().rect_filled(area, 15, ui.visuals().panel_fill);
         let mut header = area;
         header.set_height(header_height);
+        if self.rows.is_empty() {
+            let key = if view.loading(APPS) {
+                "common.loading"
+            } else if view.data(APPS).is_array() {
+                "overview.activityAppsLabel"
+            } else {
+                "overview.activityAppsError"
+            };
+            design::line(
+                ui,
+                header.shrink2(vec2(15.0, 0.0)),
+                view.t(key),
+                design::medium(13.0),
+                design::secondary(ui),
+            );
+            return;
+        }
         let button = ui.interact(header, ui.scope_id().with("apps"), Sense::click());
         let label = view.t(if self.expanded {
             "overview.activityAppsHide"
@@ -129,22 +148,6 @@ impl Ranking {
                 );
                 design::line(ui, rect, name, FontId::proportional(13.0), ink);
             }
-        }
-        if self.expanded && self.rows.is_empty() {
-            let message = view.t(if view.loading(APPS) {
-                "common.loading"
-            } else if view.data(APPS).is_array() {
-                "overview.metricNoData"
-            } else {
-                "overview.activityAppsUnavailable"
-            });
-            ui.painter().text(
-                header.left_bottom() + vec2(15.0, 14.0),
-                Align2::LEFT_CENTER,
-                message,
-                FontId::proportional(12.0),
-                muted,
-            );
         }
     }
 }

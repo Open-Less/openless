@@ -24,6 +24,34 @@ fn native_name(value: &str, catalog: &[Value]) -> String {
         .to_owned()
 }
 
+// Keep native names as preference values, even on systems missing a script.
+fn language_label(ui: &egui::Ui, native: &str, code: &str, locale: &str) -> egui::RichText {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let label = ui.fonts_mut(|fonts| {
+        if native.is_ascii() || fonts.has_glyphs(&font, native) {
+            return native;
+        }
+        let (simplified, traditional, english) = match code {
+            "ar" => ("阿拉伯语", "阿拉伯語", "Arabic"),
+            "th" => ("泰语", "泰語", "Thai"),
+            "hi" => ("印地语", "印地語", "Hindi"),
+            "he" => ("希伯来语", "希伯來語", "Hebrew"),
+            "bn" => ("孟加拉语", "孟加拉語", "Bengali"),
+            "ta" => ("泰米尔语", "坦米爾語", "Tamil"),
+            "te" => ("泰卢固语", "泰盧固語", "Telugu"),
+            "ur" => ("乌尔都语", "烏爾都語", "Urdu"),
+            "fa" => ("波斯语", "波斯語", "Persian"),
+            _ => return code,
+        };
+        match locale {
+            "zh-CN" if fonts.has_glyphs(&font, simplified) => simplified,
+            "zh-TW" if fonts.has_glyphs(&font, traditional) => traditional,
+            _ => english,
+        }
+    });
+    egui::RichText::new(label).font(font)
+}
+
 fn shortcut(binding: &Value) -> String {
     let mut parts: Vec<&str> = binding["modifiers"]
         .as_array()
@@ -70,17 +98,31 @@ impl Settings {
                     .to_owned();
                 let translation_shortcut = shortcut(&view.prefs()["translationHotkey"]);
                 let recording_shortcut = shortcut(&view.prefs()["dictationHotkey"]);
-                let mut languages: Vec<String> = catalog
+                let mut languages: Vec<_> = catalog
                     .iter()
-                    .filter_map(|language| language["nativeName"].as_str())
-                    .map(str::to_owned)
+                    .filter_map(|language| {
+                        let name = language["nativeName"].as_str()?;
+                        Some((name, Some(language)))
+                    })
                     .collect();
                 for existing in working.iter().chain(std::iter::once(&target)) {
-                    let native = native_name(existing, catalog);
-                    if !native.is_empty() && !languages.contains(&native) {
-                        languages.push(native);
+                    let name = existing.trim();
+                    if !name.is_empty()
+                        && name == native_name(name, catalog)
+                        && !languages.iter().any(|(known, _)| *known == name)
+                    {
+                        languages.push((name, None));
                     }
                 }
+                let selected_name = native_name(&target, catalog);
+                let working_names: Vec<_> = working
+                    .iter()
+                    .map(|value| native_name(value, catalog))
+                    .collect();
+                let languages: Vec<_> = languages.into_iter().map(|(name, definition)| {
+                    let code = definition.and_then(|entry| entry["code"].as_str()).unwrap_or(name);
+                    (name, definition, language_label(ui, name, code, view.locale))
+                }).collect();
                 ui.add(
                     egui::TextEdit::singleline(&mut self.language_query)
                         .desired_width(ui.available_width().min(360.0))
@@ -97,29 +139,26 @@ impl Settings {
                     let mut matches = 0;
                     ui.add_enabled_ui(!view.busy("update_setting_fields"), |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            for language in &languages {
-                                let definition = catalog.iter().find(|entry| {
-                                    entry["nativeName"].as_str() == Some(language.as_str())
-                                });
-                                let searchable = definition
-                                    .map(Value::to_string)
-                                    .unwrap_or_else(|| language.clone())
-                                    .to_lowercase();
-                                if !searchable.contains(&query) {
+                            for &(language, definition, ref label) in &languages {
+                                if !query.is_empty()
+                                    && !label.text().to_lowercase().contains(&query)
+                                    && !language.to_lowercase().contains(&query)
+                                    && !definition.is_some_and(|entry| {
+                                        entry.to_string().to_lowercase().contains(&query)
+                                    })
+                                {
                                     continue;
                                 }
                                 matches += 1;
-                                let checked = working
-                                    .iter()
-                                    .any(|value| native_name(value, catalog) == *language);
-                                if ui.selectable_label(checked, language).clicked() {
+                                let checked = working_names.iter().any(|name| name == language);
+                                if ui.selectable_label(checked, label.clone()).clicked() {
                                     let mut next = working.clone();
                                     if checked {
                                         next.retain(|value| {
-                                            native_name(value, catalog) != *language
+                                            native_name(value, catalog) != language
                                         });
                                     } else {
-                                        next.push(language.clone());
+                                        next.push(language.to_owned());
                                     }
                                     view.edit("/workingLanguages", json!(next));
                                 }
@@ -144,17 +183,17 @@ impl Settings {
                         .replace("{{shortcut}}", &translation_shortcut);
                     let mut selected = target.clone();
                     ui.add_enabled_ui(!view.busy("update_setting_fields"), |ui| {
+                        let selected_label = languages.iter()
+                            .find(|(name, _, _)| *name == selected_name)
+                            .map(|(_, _, label)| label.clone())
+                            .unwrap_or_else(|| egui::RichText::new(&disabled));
                         egui::ComboBox::from_id_salt("translation-target")
                             .width(ui.available_width().min(360.0))
-                            .selected_text(if target.is_empty() {
-                                disabled.clone()
-                            } else {
-                                native_name(&target, catalog)
-                            })
+                            .selected_text(selected_label)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut selected, String::new(), &disabled);
-                                for language in &languages {
-                                    ui.selectable_value(&mut selected, language.clone(), language);
+                                for &(language, _, ref label) in &languages {
+                                    ui.selectable_value(&mut selected, language.to_owned(), label.clone());
                                 }
                             });
                     });

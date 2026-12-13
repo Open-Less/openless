@@ -46,38 +46,62 @@ impl Usage {
         let records = ledger["records"].as_array();
         ui.heading(view.t("shell.footer.usage"));
         ui.weak(view.t("desktopUsage.description"));
-        ui.add_space(8.0);
-        design::segments(ui, |ui| {
-            ui.selectable_value(
-                &mut self.tab,
-                UsageTab::Overview,
-                view.t("desktopUsage.tabs.overview"),
-            );
-            ui.selectable_value(
-                &mut self.tab,
-                UsageTab::Purpose,
-                view.t("desktopUsage.tabs.purpose"),
-            );
-            ui.selectable_value(
-                &mut self.tab,
-                UsageTab::Services,
-                view.t("desktopUsage.tabs.services"),
-            );
-        });
+        let compact_height = ui.available_height() < 520.0;
+        ui.add_space(if compact_height { 8.0 } else { 16.0 });
+        let periods = [
+            (7, "desktopUsage.periods.last7Days"),
+            (30, "desktopUsage.periods.last30Days"),
+        ];
+        let tabs = [
+            (UsageTab::Overview, "desktopUsage.tabs.overview"),
+            (UsageTab::Purpose, "desktopUsage.tabs.purpose"),
+            (UsageTab::Services, "desktopUsage.tabs.services"),
+        ];
         ui.horizontal_wrapped(|ui| {
             design::segments(ui, |ui| {
-                ui.selectable_value(&mut self.days, 7, view.t("desktopUsage.periods.last7Days"));
-                ui.selectable_value(
-                    &mut self.days,
-                    30,
-                    view.t("desktopUsage.periods.last30Days"),
-                );
+                for (tab, key) in tabs {
+                    ui.selectable_value(&mut self.tab, tab, RichText::new(view.t(key)).size(12.0));
+                }
             });
-            if self.tab == UsageTab::Purpose && records.is_some() {
+            let show_clear = self.tab == UsageTab::Purpose && records.is_some();
+            let label_width = |key| {
+                ui.painter()
+                    .layout_no_wrap(
+                        view.t(key).to_owned(),
+                        egui::FontId::proportional(12.0),
+                        ui.visuals().text_color(),
+                    )
+                    .size()
+                    .x
+            };
+            let right_width = periods
+                .iter()
+                .map(|(_, key)| label_width(*key))
+                .sum::<f32>()
+                + 48.0
+                + if show_clear {
+                    label_width("usage.clear") + 32.0
+                } else {
+                    0.0
+                };
+            ui.add_space((ui.available_rect_before_wrap().width() - right_width).max(0.0));
+            design::segments(ui, |ui| {
+                for (days, key) in periods {
+                    ui.selectable_value(
+                        &mut self.days,
+                        days,
+                        RichText::new(view.t(key)).size(12.0),
+                    );
+                }
+            });
+            if show_clear {
                 let enabled = records.is_some_and(|rows| !rows.is_empty())
                     && !view.busy("clear_service_usage");
                 if ui
-                    .add_enabled(enabled, egui::Button::new(view.t("usage.clear")))
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(RichText::new(view.t("usage.clear")).size(12.0)),
+                    )
                     .clicked()
                 {
                     view.confirm(
@@ -88,15 +112,15 @@ impl Usage {
                     );
                 }
             }
-            if self.cleared != view.success("clear_service_usage") {
-                self.cleared = view.success("clear_service_usage");
-                self.notice_until = ui.ctx().time() + 2.0;
-                ui.ctx().request_repaint_after_secs(2.0);
-            }
-            if ui.ctx().time() < self.notice_until {
-                ui.weak(view.t("usage.cleared"));
-            }
         });
+        if self.cleared != view.success("clear_service_usage") {
+            self.cleared = view.success("clear_service_usage");
+            self.notice_until = ui.ctx().time() + 2.0;
+            ui.ctx().request_repaint_after_secs(2.0);
+        }
+        if ui.ctx().time() < self.notice_until {
+            ui.weak(view.t("usage.cleared"));
+        }
         let now = now_ms();
         let today = view.data("today").as_str().unwrap_or_default();
         let key = (
@@ -148,7 +172,9 @@ impl Usage {
                 }
                 let data = &self.dashboard;
                 match self.tab {
-                    UsageTab::Overview => overview(ui, view, data, history.is_array()),
+                    UsageTab::Overview => {
+                        overview(ui, view, data, history.is_array(), compact_height)
+                    }
                     UsageTab::Purpose if records.is_some() => purposes(ui, view, data),
                     UsageTab::Purpose => (),
                     UsageTab::Services => services(ui, view, data),
@@ -179,7 +205,7 @@ fn percent(rate: Option<f64>, view: &View<'_>) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
-fn overview(ui: &mut Ui, view: &View<'_>, data: &Dashboard, ready: bool) {
+fn overview(ui: &mut Ui, view: &View<'_>, data: &Dashboard, ready: bool, compact_height: bool) {
     let reports = &data.overall;
     let duration = match data.duration {
         Some(ms) if ms > 0 && ms < 60000 => view
@@ -192,127 +218,243 @@ fn overview(ui: &mut Ui, view: &View<'_>, data: &Dashboard, ready: bool) {
         None => "—".into(),
     };
     let metrics = [
-        ("desktopUsage.kinds.asr", ready.then_some(data.counts[0])),
-        ("desktopUsage.processing", ready.then_some(data.counts[1])),
         (
-            "desktopUsage.kinds.multimodal",
+            "mic",
+            "desktopUsage.asrRecords",
+            ready.then_some(data.counts[0]),
+        ),
+        (
+            "sparkle",
+            "desktopUsage.processing",
+            ready.then_some(data.counts[1]),
+        ),
+        (
+            "layout",
+            "desktopUsage.omniRecords",
             ready.then_some(data.counts[2]),
         ),
-        // React reserves the TTS card until there is a comparable usage unit.
-        ("desktopUsage.kinds.tts", None),
-        ("desktopUsage.input", reports.metrics[0].value()),
-        ("desktopUsage.output", reports.metrics[1].value()),
-        ("desktopUsage.rate", None),
-        ("desktopUsage.duration", None),
+        ("play", "desktopUsage.ttsUsage", None),
+        (
+            "download",
+            "desktopUsage.reportedInput",
+            reports.metrics[0].value(),
+        ),
+        (
+            "upload",
+            "desktopUsage.reportedOutput",
+            reports.metrics[1].value(),
+        ),
+        ("bolt", "desktopUsage.rate", None),
+        ("clock", "desktopUsage.duration", None),
     ];
-    let columns = if ui.available_width() >= 740.0 {
+    let columns = if ui.available_width() >= 600.0 {
         4
-    } else if ui.available_width() >= 350.0 {
+    } else if ui.available_width() >= 300.0 {
         2
     } else {
         1
     };
+    let gap = if compact_height { 12.0 } else { 16.0 };
+    let card_height = if compact_height { 82.0 } else { 88.0 };
+    ui.spacing_mut().item_spacing = vec2(gap, gap);
     for row in metrics.chunks(columns) {
-        ui.columns(columns, |panels| {
-            for (panel, &(key, number)) in panels.iter_mut().zip(row) {
-                design::panel(panel).inner_margin(14).show(panel, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.set_min_height(82.0);
-                    ui.weak(view.t(key));
-                    let value = match key {
-                        "desktopUsage.rate" => percent(reports.rate(), view),
-                        "desktopUsage.duration" => duration.clone(),
-                        _ => compact(number),
-                    };
-                    let label = ui.label(RichText::new(value).font(design::semibold(22.0)));
-                    if let Some(n) = number {
-                        label.on_hover_text(n.to_string());
+        let (_, bounds) = ui.allocate_space(vec2(ui.available_width(), card_height));
+        let width = (bounds.width() + gap) / columns as f32 - gap;
+        for (index, &(icon, key, number)) in row.iter().enumerate() {
+            let card = egui::Rect::from_min_size(
+                bounds.min + vec2(index as f32 * (width + gap), 0.0),
+                vec2(width, card_height),
+            );
+            ui.painter()
+                .rect_filled(card, 25, ui.visuals().window_fill());
+            let inner = card.shrink(16.0);
+            let muted = ui.visuals().weak_text_color();
+            let mut label = egui::Rect::from_min_size(inner.min, vec2(inner.width(), 18.0));
+            crate::icons::paint(ui, icon, label.left_center() + vec2(6.0, 0.0), 13.0, muted);
+            label.min.x += 19.0;
+            let mut tooltip = view.t(key).to_owned();
+            let value = match key {
+                "desktopUsage.rate" => {
+                    if view.data(LEDGER)["records"].is_array() {
+                        let counts = format!("{}/{}", reports.comparable.count, reports.records);
+                        let font = design::medium(10.0);
+                        let badge_width = ui
+                            .painter()
+                            .layout_no_wrap(counts.clone(), font.clone(), muted)
+                            .size()
+                            .x
+                            + 12.0;
+                        if badge_width + 30.0 < label.width() {
+                            let badge = egui::Rect::from_min_size(
+                                label.right_top() - vec2(badge_width, 0.0),
+                                vec2(badge_width, 18.0),
+                            );
+                            ui.painter().rect_filled(
+                                badge,
+                                9,
+                                ui.visuals().widgets.inactive.weak_bg_fill,
+                            );
+                            ui.painter().text(
+                                badge.center(),
+                                egui::Align2::CENTER_CENTER,
+                                &counts,
+                                font,
+                                muted,
+                            );
+                            label.max.x = badge.left() - 6.0;
+                        }
+                        tooltip
+                            .push_str(&format!("\n{} · {counts}", view.t("desktopUsage.coverage")));
                     }
-                    if key == "desktopUsage.rate" && view.data(LEDGER)["records"].is_array() {
-                        coverage(ui, view, reports);
-                    }
-                });
-            }
-        });
+                    percent(reports.rate(), view)
+                }
+                "desktopUsage.duration" => duration.clone(),
+                _ => compact(number),
+            };
+            design::line(
+                ui,
+                label,
+                view.t(key),
+                egui::FontId::proportional(12.0),
+                muted,
+            );
+            let amount = egui::Rect::from_min_size(
+                inner.left_bottom() - vec2(0.0, 28.0),
+                vec2(inner.width(), 28.0),
+            );
+            let color = if value == "—" {
+                design::dim(ui)
+            } else {
+                ui.visuals().text_color()
+            };
+            design::line(ui, amount, &value, design::semibold(22.0), color);
+            let exact = number.map(|n| n.to_string()).unwrap_or(value);
+            ui.interact(card, ui.scope_id().with(key), egui::Sense::hover())
+                .on_hover_text(format!("{tooltip}\n{exact}"));
+        }
     }
     if !ready {
         return;
     }
-    design::panel(ui).inner_margin(16).show(ui, |ui| {
-        let peak = data.daily.values().copied().max().unwrap_or_default();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(view.t("desktopUsage.daily"));
-            ui.weak(format!(
-                "{} {} · {} {}",
-                data.daily.values().sum::<u64>(),
-                view.t("desktopUsage.records"),
-                view.t("desktopUsage.peak"),
-                peak
-            ));
-        });
-        let (area, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 160.0), egui::Sense::hover());
-        let step = area.width() / data.daily.len().max(1) as f32;
-        let dense = data.daily.len() > 7 || step < 46.0;
-        for (index, (date, &count)) in data.daily.iter().enumerate() {
-            let x = area.left() + (index as f32 + 0.5) * step;
-            let base = area.bottom() - 24.0;
-            let height =
-                (count as f32 / peak.max(1) as f32 * 110.0).max(if count == 0 { 3.0 } else { 6.0 });
-            let bar = egui::Rect::from_center_size(
-                egui::pos2(x, base - height / 2.0),
-                vec2((step * 0.68).min(42.0), height),
-            );
-            let response = ui.interact(
-                egui::Rect::from_center_size(
-                    egui::pos2(x, area.center().y),
-                    vec2(step, area.height()),
-                ),
-                ui.scope_id().with(date),
-                egui::Sense::hover(),
-            );
-            let color = if count == 0 {
-                design::dim(ui)
-            } else if response.hovered() || index + 1 == data.daily.len() {
-                ui.visuals().hyperlink_color
+    design::panel(ui)
+        .inner_margin(18)
+        .corner_radius(25)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            let peak = data.daily.values().copied().max().unwrap_or_default();
+            let total = data.daily.values().sum::<u64>();
+            let average = total as f64 / data.daily.len().max(1) as f64;
+            let average = if average >= 10.0 {
+                average.round().to_string()
             } else {
-                ui.visuals().selection.bg_fill
+                crate::overview::decimal(average, view.locale)
+                    .trim_end_matches(".0")
+                    .trim_end_matches(",0")
+                    .to_owned()
             };
-            ui.painter().rect_filled(bar, 4, color);
-            response.on_hover_text(format!(
-                "{} · {count}",
-                crate::overview::local_date(date, view.locale, true)
-            ));
-            if !dense {
-                ui.painter().text(
-                    egui::pos2(x, bar.top() - 9.0),
-                    egui::Align2::CENTER_CENTER,
-                    count,
-                    design::medium(11.0),
-                    design::secondary(ui),
-                );
-            }
-            if !dense
-                || index == 0
-                || index == data.daily.len() / 2
-                || index + 1 == data.daily.len()
-            {
-                ui.painter().text(
-                    egui::pos2(
-                        x.clamp(
-                            area.left() + 20.0,
-                            (area.right() - 20.0).max(area.left() + 20.0),
-                        ),
-                        base + 12.0,
+            let summary = view
+                .t("desktopUsage.summary")
+                .replace("{{count}}", &total.to_string())
+                .replace("{{average}}", &average);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(view.t("desktopUsage.daily")).font(design::semibold(14.0)));
+                ui.label(RichText::new(summary).size(12.0).weak());
+                if peak > 0 {
+                    let text = view
+                        .t("desktopUsage.dailyPeak")
+                        .replace("{{count}}", &peak.to_string());
+                    let font = design::medium(11.0);
+                    let color = ui.visuals().weak_text_color();
+                    let width = ui
+                        .painter()
+                        .layout_no_wrap(text.clone(), font.clone(), color)
+                        .size()
+                        .x
+                        + 16.0;
+                    ui.add_space((ui.available_rect_before_wrap().width() - width - 2.0).max(0.0));
+                    let (_, pill) = ui.allocate_space(vec2(width, 20.0));
+                    ui.painter()
+                        .rect_filled(pill, 10, ui.visuals().widgets.inactive.weak_bg_fill);
+                    ui.painter().text(
+                        pill.center(),
+                        egui::Align2::CENTER_CENTER,
+                        text,
+                        font,
+                        color,
+                    );
+                }
+            });
+            let height = if compact_height { 134.0 } else { 160.0 };
+            let (area, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+            let step = area.width() / data.daily.len().max(1) as f32;
+            let dense = data.daily.len() > 7 || step < 46.0;
+            for (index, (date, &count)) in data.daily.iter().enumerate() {
+                let x = area.left() + (index as f32 + 0.5) * step;
+                let base = area.bottom() - 24.0;
+                let track = area.height() - if dense { 30.0 } else { 46.0 };
+                let height = if count == 0 {
+                    3.0
+                } else {
+                    (count as f32 / peak.max(1) as f32).max(0.06) * track
+                };
+                let bar = egui::Rect::from_center_size(
+                    egui::pos2(x, base - height / 2.0),
+                    vec2(
+                        (step - if dense { 4.0 } else { 6.0 }).clamp(1.0, 72.0),
+                        height,
                     ),
-                    egui::Align2::CENTER_CENTER,
-                    crate::overview::local_date(date, view.locale, false),
-                    egui::FontId::proportional(11.0),
-                    design::secondary(ui),
                 );
+                let response = ui.interact(
+                    egui::Rect::from_center_size(
+                        egui::pos2(x, area.center().y),
+                        vec2(step, area.height()),
+                    ),
+                    ui.scope_id().with(date),
+                    egui::Sense::hover(),
+                );
+                let color = if count == 0 {
+                    ui.visuals().widgets.inactive.weak_bg_fill
+                } else if response.hovered() || index + 1 == data.daily.len() {
+                    ui.visuals().hyperlink_color
+                } else {
+                    ui.visuals().weak_text_color().gamma_multiply(0.52)
+                };
+                ui.painter().rect_filled(bar, 4, color);
+                response.on_hover_text(format!(
+                    "{} · {count}",
+                    crate::overview::local_date(date, view.locale, true)
+                ));
+                if !dense {
+                    ui.painter().text(
+                        egui::pos2(x, area.top() + 9.0),
+                        egui::Align2::CENTER_CENTER,
+                        count,
+                        design::medium(11.0),
+                        design::secondary(ui),
+                    );
+                }
+                if !dense
+                    || index == 0
+                    || index == data.daily.len().saturating_sub(1) / 2
+                    || index + 1 == data.daily.len()
+                {
+                    ui.painter().text(
+                        egui::pos2(
+                            x.clamp(
+                                area.left() + 20.0,
+                                (area.right() - 20.0).max(area.left() + 20.0),
+                            ),
+                            base + 12.0,
+                        ),
+                        egui::Align2::CENTER_CENTER,
+                        crate::overview::local_date(date, view.locale, false),
+                        egui::FontId::proportional(11.0),
+                        design::secondary(ui),
+                    );
+                }
             }
-        }
-    });
+        });
 }
 
 fn coverage(ui: &mut Ui, view: &View<'_>, reports: &Reports) {

@@ -146,7 +146,11 @@ impl Journey {
                     .map(|(_, point)| *point)
             });
         let awaiting_panel = step["waitForVoiceEdit"] == true
-            && !self.root.with_file_name("native-qa-VoiceEdit").join("voice-edit.png").exists();
+            && !self
+                .root
+                .with_file_name("native-qa-VoiceEdit")
+                .join("voice-edit.png")
+                .exists();
         let missing = awaiting_panel || (!key.is_empty() && point.is_none());
         if error.is_some() || self.changed.elapsed() > Duration::from_secs(12) {
             capture(context, &self.root, "failure");

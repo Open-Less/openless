@@ -78,14 +78,20 @@ impl History {
         if self.player_open {
             self.playback(ui, view, id);
         }
+        if ui.available_height() > 200.0 {
+            ui.add_space(4.0);
+        }
         pipeline(ui, view, item);
+        if ui.available_height() > 160.0 {
+            ui.add_space(4.0);
+        }
         let (_, content) = ui.allocate_space(ui.available_size().max(Vec2::ZERO));
         if content.height() < 40.0 {
             return;
         }
         ui.painter()
             .rect_filled(content, 14, ui.visuals().panel_fill);
-        let mut body = design::child(ui, content.shrink2(vec2(12.0, 10.0)), ("body", id));
+        let mut body = design::child(ui, content.shrink2(vec2(12.0, 9.0)), ("body", id));
         let ui = &mut body;
         let transcript = view.data("retranscribe_recording");
         let transcribed = transcript["sessionId"] == id
@@ -123,17 +129,31 @@ impl History {
                     transcribed || self.retranscribing,
                 ),
             ] {
-                if visible
-                    && ui
-                        .selectable_label(self.tab == tab, RichText::new(label).size(12.0))
-                        .clicked()
-                {
+                if !visible {
+                    continue;
+                }
+                let color = if self.tab == tab {
+                    ui.visuals().text_color()
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                let button = ui.selectable_label(self.tab == tab, RichText::new(label).size(12.0).color(color));
+                #[cfg(feature = "desktop-qa")]
+                crate::qa::button(ui.ctx(), label, &button);
+                if button.clicked() {
                     self.tab = tab;
                     self.copied = None;
                 }
             }
         });
-        ui.add_space(6.0);
+        let divider = ui.next_widget_position().y + 2.0;
+        ui.painter()
+            .hline(content.x_range(), divider, ui.visuals().window_stroke);
+        ui.add_space(if ui.available_height() > 125.0 {
+            16.0
+        } else {
+            6.0
+        });
         let available = ui.available_height();
         let height = if self.tab == Tab::Repolish {
             available
@@ -196,9 +216,9 @@ impl History {
                     ui.add(
                         egui::Label::new(
                             RichText::new(&text)
-                                .size(13.0)
-                                .line_height(Some(21.0))
-                                .color(design::secondary(ui)),
+                                .size(13.5)
+                                .line_height(Some(22.0))
+                                .color(ui.visuals().text_color()),
                         )
                         .wrap()
                         .selectable(true),
@@ -222,6 +242,11 @@ impl History {
         if self.tab == Tab::Repolish {
             return;
         }
+        ui.painter().hline(
+            content.x_range(),
+            ui.next_widget_position().y - 6.0,
+            ui.visuals().window_stroke,
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let now = ui.input(|input| input.time);
             let copied = self
@@ -545,7 +570,7 @@ fn pipeline(ui: &mut Ui, view: &View<'_>, item: &Value) {
                         rect.right_center(),
                         Align2::RIGHT_CENTER,
                         value,
-                        FontId::proportional(11.0),
+                        FontId::monospace(11.0),
                         color,
                     );
                     rect.max.x = duration.left() - 6.0;

@@ -34,13 +34,31 @@ pub fn run_window(
     install_fonts: fn(&Context),
     reduce_motion: bool,
     options: eframe::NativeOptions,
-    configure: fn(&eframe::CreationContext<'_>) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
+    configure: fn(
+        &eframe::CreationContext<'_>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
 ) -> eframe::Result<()> {
     let started = std::time::Instant::now();
     let welcome = read_message(&mut std::io::stdin())
         .map_err(|error| eframe::Error::AppCreation(error.into()))?;
-    if let Message::OpenPanel { version: VERSION, panel, locale, theme, payload } = welcome {
-        return panels::run(panel, locale, theme, payload, install_fonts, reduce_motion, options, configure);
+    if let Message::OpenPanel {
+        version: VERSION,
+        panel,
+        locale,
+        theme,
+        payload,
+    } = welcome
+    {
+        return panels::run(
+            panel,
+            locale,
+            theme,
+            payload,
+            install_fonts,
+            reduce_motion,
+            options,
+            configure,
+        );
     }
     let Message::Welcome {
         version: VERSION,
@@ -574,7 +592,10 @@ impl Workspace {
                     ui.add_space(12.0);
                     ui::panel(ui).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        if ui.add_enabled(!view.busy("ask_window_open"), egui::Button::new(title)).clicked() {
+                        if ui
+                            .add_enabled(!view.busy("ask_window_open"), egui::Button::new(title))
+                            .clicked()
+                        {
                             view.run("ask_window_open", Value::Null, &[]);
                         }
                         if let Some(error) = view.data("ask_window_open").as_str() {

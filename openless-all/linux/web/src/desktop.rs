@@ -17,6 +17,11 @@ pub(super) struct Desktop {
 }
 
 impl Desktop {
+    #[cfg(feature = "qa-harness")]
+    pub(super) fn panel_pid(&self, panel: openless_desktop_bridge::Panel) -> Option<u32> {
+        self.panels.pid(panel)
+    }
+
     pub(super) fn active(&self) -> bool {
         !self.stopped.load(Ordering::Acquire)
     }
@@ -34,6 +39,17 @@ impl Desktop {
         self.suspend();
         self.main.stop();
         true
+    }
+}
+
+pub(super) fn isolated_qa() -> bool {
+    #[cfg(feature = "qa-harness")]
+    {
+        openless_linux_host::session_lifecycle::isolated_desktop()
+    }
+    #[cfg(not(feature = "qa-harness"))]
+    {
+        false
     }
 }
 

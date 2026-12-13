@@ -283,7 +283,10 @@ impl Store {
         if !self.busy(command) {
             let session = args["sessionId"].as_str().map(str::to_owned);
             let style = args["stylePackId"].as_str().map(str::to_owned);
-            if matches!(command, "repolish" | "retranscribe_recording" | "ask_window_open") {
+            if matches!(
+                command,
+                "repolish" | "retranscribe_recording" | "ask_window_open"
+            ) {
                 self.entries.remove(command);
             }
             self.send(
@@ -420,10 +423,15 @@ impl Store {
                     }
                     if matches!(
                         command,
-                        "repolish" | "retranscribe_recording" | crate::history::PLAYBACK
-                        | "begin_history_learning" | "submit_history_learning"
-                        | "accept_history_learning" | "pick_quick_note_directory"
-                        | "create_style_pack_from_template" | "create_channel"
+                        "repolish"
+                            | "retranscribe_recording"
+                            | crate::history::PLAYBACK
+                            | "begin_history_learning"
+                            | "submit_history_learning"
+                            | "accept_history_learning"
+                            | "pick_quick_note_directory"
+                            | "create_style_pack_from_template"
+                            | "create_channel"
                     ) || command.starts_with("cloud_sync_e2ee_")
                     {
                         if command == "repolish" {

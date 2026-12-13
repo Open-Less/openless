@@ -133,6 +133,10 @@ impl Settings {
                         Some("settings.recording.voiceActivationDesc"),
                     );
                     ui.add_enabled_ui(view.prefs()["voiceActivationEnabled"] == true, |ui| {
+                        if crate::services::models_available(view) && ui.button(view.t("settings.providers.localAsrManage")).clicked() {
+                            self.open(Some(crate::services::MODELS));
+                            ui.ctx().request_repaint();
+                        }
                         self.toggle(
                             ui,
                             view,
@@ -962,13 +966,6 @@ impl Settings {
                 "/useSystemProxy",
                 "settings.network.useSystemProxyLabel",
                 Some("settings.network.useSystemProxyDesc"),
-            );
-            self.toggle(
-                ui,
-                view,
-                "/localAsrFallbackEnabled",
-                "settings.advanced.localAsrFallbackLabel",
-                Some("settings.advanced.localAsrFallbackDesc"),
             );
         });
     }

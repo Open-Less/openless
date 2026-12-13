@@ -164,6 +164,19 @@ fn install_desktop_fonts(ctx: &egui::Context) {
     configure_fonts(ctx, true);
 }
 
+#[derive(Default)]
+struct FontFiles(HashMap<PathBuf, Option<Arc<memmap2::Mmap>>>);
+
+impl FontFiles {
+    fn open(&mut self, path: &std::path::Path) -> Option<Arc<memmap2::Mmap>> {
+        self.0.entry(path.to_owned()).or_insert_with(|| {
+            let file = std::fs::File::open(path).ok()?;
+            // SAFETY: system font files are not truncated while the helper runs.
+            unsafe { memmap2::Mmap::map(&file) }.ok().map(Arc::new)
+        }).clone()
+    }
+}
+
 fn configure_fonts(ctx: &egui::Context, desktop: bool) {
     let mut fonts = egui::FontDefinitions::default();
     let bundled = fonts
@@ -171,20 +184,13 @@ fn configure_fonts(ctx: &egui::Context, desktop: bool) {
         .get(&egui::FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    let mut maps: HashMap<PathBuf, Option<Arc<memmap2::Mmap>>> = HashMap::new();
+    let mut files = FontFiles::default();
     let mut primary_baseline = None;
     let mut chains: [Vec<String>; 3] = Default::default();
     for slot in platform::font_slots() {
         for ((chain, candidates), weight) in chains.iter_mut().zip(slot).zip([400.0, 500.0, 600.0]) {
             let found = candidates.into_iter().find_map(|(path, face)| {
-                let map = maps
-                    .entry(path.clone())
-                    .or_insert_with(|| {
-                        let file = std::fs::File::open(&path).ok()?;
-                        // SAFETY: system font files are not truncated while the helper runs.
-                        unsafe { memmap2::Mmap::map(&file) }.ok().map(Arc::new)
-                    })
-                    .clone()?;
+                let map = files.open(&path)?;
                 let baseline = baseline(&map, face)?;
                 Some((format!("{}#{face}", path.display()), map, face, baseline))
             });
@@ -228,6 +234,30 @@ fn configure_fonts(ctx: &egui::Context, desktop: bool) {
         fonts.families.insert(family, names);
     }
     ctx.set_fonts(fonts);
+
+    // egui requests a face only after the configured chain misses a cluster.
+    // Reuse the same mapping for all families and for scripts sharing a file.
+    let files = Mutex::new(files);
+    ctx.add_font_provider(Arc::new(move |request: &egui::FallbackRequest<'_>| {
+        use skrifa::MetadataProvider;
+        let character = request.cluster.chars().next()?;
+        let mut files = files.lock().ok()?;
+        platform::fallback_fonts(character).into_iter().find_map(|path| {
+            let map = files.open(&path)?;
+            let font = skrifa::FontRef::from_index(&map, 0).ok()?;
+            font.charmap().map(character)?;
+            let offset = baseline(&map, 0)?;
+            let tweak = egui::FontTweak {
+                y_offset_factor: primary_baseline.unwrap_or(offset) - offset,
+                ..Default::default()
+            };
+            Some(egui::FontInsert {
+                name: format!("{}#0", path.display()),
+                data: egui::FontData::from_blob(map, 0).tweak(tweak),
+                families: Vec::new(),
+            })
+        })
+    }));
 }
 
 /// Baseline below the centre of egui's line box for this face, in em: half

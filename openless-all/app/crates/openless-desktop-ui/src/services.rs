@@ -3,6 +3,11 @@ use serde_json::{json, Value};
 
 mod credentials;
 mod tools;
+mod models;
+mod navigation;
+
+pub(crate) const MODELS: usize = 4;
+pub(crate) const CONNECTIONS: usize = 5;
 
 const STATUS: &str = "get_credentials";
 const ASR: &str = "services.channels.asr";
@@ -30,6 +35,7 @@ pub(crate) struct Services {
     siwc_refresh_at: f64,
     siwc_generation: u64,
     initialized: bool,
+    models: models::Models,
 }
 
 pub(crate) fn pipeline(prefs: &Value) -> &'static str {
@@ -71,6 +77,10 @@ impl Services {
         }
     }
 
+    pub(crate) fn connections(&self) -> bool {
+        self.kind == CONNECTIONS
+    }
+
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         self.render(ui, view, false);
     }
@@ -94,67 +104,13 @@ impl Services {
             }
         }
         view.read(STATUS);
-        let current = pipeline(view.prefs());
-        if !self.initialized {
-            self.select(match current {
-                "multimodal" => 2,
-                "deepseek" => 3,
-                _ => 1,
-            });
-        }
         if !setup {
-            ui.add_enabled_ui(
-                !self.pending() && !view.busy("update_setting_fields"),
-                |ui| {
-                    ui.label(view.t("settings.providers.pipelineModeLabel"));
-                    ui.horizontal_wrapped(|ui| {
-                        for (mode, label) in [
-                            ("traditional", "settings.providers.pipelineModeTraditional"),
-                            ("multimodal", "settings.providers.pipelineModeMultimodal"),
-                            ("deepseek", "settings.providers.pipelineModeDeepseek"),
-                        ] {
-                            if ui
-                                .selectable_label(current == mode, view.t(label))
-                                .clicked()
-                                && current != mode
-                            {
-                                self.mode_save = Some(view.success("update_setting_fields"));
-                                activate(view, mode);
-                            }
-                        }
-                    });
-                    ui.weak(view.t("settings.providers.pipelineIsolationNotice"));
-                    if current == "traditional" {
-                        ui.horizontal_wrapped(|ui| {
-                            for (index, label, configured) in [
-                                (1, "settings.providers.llmTitle", "llmConfigured"),
-                                (0, "settings.providers.asrTitle", "asrConfigured"),
-                            ] {
-                                let mut title = view.t(label).to_owned();
-                                if view.data(STATUS)[configured] == false {
-                                    title.push_str(" · ");
-                                    title.push_str(view.t("modal.serviceViews.statusMissing"));
-                                }
-                                if ui.selectable_label(self.kind == index, title).clicked()
-                                    && self.kind != index
-                                {
-                                    self.select(index);
-                                }
-                            }
-                        });
-                    }
-                },
-            );
-            let target = match current {
-                "multimodal" => 2,
-                "deepseek" => 3,
-                _ if self.kind > 1 => 1,
-                _ => self.kind,
-            };
-            if target != self.kind && !self.pending() {
-                self.select(target);
+            self.navigation(ui,view);
+            if self.kind == CONNECTIONS {return;}
+            if self.kind == MODELS {
+                self.models.show(ui,view);
+                return;
             }
-            ui.separator();
         }
         let kind = self.kind_name();
         if self.kind < 3 {
@@ -268,6 +224,15 @@ impl Services {
                         });
                 });
                 ui.add_enabled_ui(!changing, |ui| editor.show(ui, view, descriptor));
+                if !setup && kind == "asr" && models::supported(view) && matches!(editor.provider_type.as_str(), "sherpa-onnx-local" | "foundry-local-whisper") {
+                    let foundry = editor.provider_type == "foundry-local-whisper";
+                    let manage = ui.add_enabled_ui(!changing && !editor.pending(), |ui| self.models.picker(ui,view,foundry)).inner;
+                    if manage {
+                        self.select(MODELS);
+                        ui.ctx().request_repaint();
+                    }
+                    return;
+                }
                 self.tools.show(
                     ui,
                     view,
@@ -294,15 +259,37 @@ impl Services {
             }
             return;
         }
-        if ui.button(view.t("settings.channels.add")).clicked() {
-            self.add_open = !self.add_open;
-        }
+        ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(view.t(if kind=="asr" {"settings.channels.asrTitle"} else {"settings.channels.llmTitle"})).font(crate::ui::semibold(18.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let add = egui::Button::new(RichText::new(format!("＋  {}",view.t("settings.channels.add"))).color(egui::Color32::WHITE))
+                    .fill(egui::Color32::from_rgb(55,126,244)).corner_radius(21).min_size(egui::vec2(124.0,42.0)).wrap();
+                let response=ui.add_enabled(!view.busy("create_channel"),add);
+                #[cfg(feature="desktop-qa")]
+                crate::qa::button(ui.ctx(),view.t("settings.channels.add"),&response);
+                if response.clicked() {self.add_open = !self.add_open;}
+            });
+        });
+        ui.weak(view.t("settings.channels.orderHint"));
+        ui.add_space(18.0);
         if self.add_open {
             ui.add_enabled_ui(!view.busy("create_channel"), |ui| self.add(ui, view));
         }
         let channels = items(view.data(key));
-        if channels.is_empty() {
-            loading(ui, view, key);
+        if channels.is_empty() && !self.add_open {
+            if view.loading(key) {ui.spinner();} else {
+                crate::ui::panel(ui).show(ui,|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        if crate::ui::round_button(ui,if kind=="asr" {"mic"} else {"sparkle"},view.t("settings.channels.add"),false).clicked() {self.add_open=true;}
+                        ui.strong(view.t("emptyStates.firstUse.channelsTitle"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui| {
+                            if ui.add(egui::Button::new(format!("＋  {}",view.t("emptyStates.firstUse.channelsAdd"))).frame(false).wrap()).clicked() {self.add_open=true;}
+                        });
+                    });
+                });
+            }
         }
         let active = view.prefs()[if self.kind == 0 {
             "activeAsrProvider"
@@ -410,6 +397,8 @@ impl Services {
                 });
             });
         }
+        ui.add_space(24.0);
+        ui.weak(view.t("settings.providers.credentialStorageNotice"));
     }
 
     fn retry_editor(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, key: &'static str) {
