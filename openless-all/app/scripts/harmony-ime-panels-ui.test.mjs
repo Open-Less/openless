@@ -82,8 +82,8 @@ test('all settings, editing and clipboard content scrolls inside the unchanged b
     assert.ok(member(name).includes('.width(40).height(HEADER_BODY_HEIGHT)'), `${name}: shared return/tool touch slot`);
   }
   const build = source.slice(source.indexOf('\n  build()'));
-  assert.ok(build.indexOf('this.commitNeedsConfirmation') < build.indexOf('this.utility >= 3'));
-  assert.ok(build.includes('.height(HEADER_HEIGHT).width(this.keyboardWidth)'));
+  assert.ok(build.indexOf('this.commitNeedsConfirmation') < build.indexOf('this.utility >= 2'));
+  assert.ok(build.includes('? HEADER_HEIGHT : HEADER_BODY_HEIGHT + HEADER_SEPARATOR_HEIGHT).width(this.keyboardWidth)'));
 });
 
 test('shared cards and actions use ordinary pre-23 ArkUI attributes, no material APIs', () => {
@@ -92,9 +92,8 @@ test('shared cards and actions use ordinary pre-23 ArkUI attributes, no material
   assert.ok(card.includes('.shadow({ radius: 0.5, color: KEY_SHADOW, offsetX: 0, offsetY: 1 })'));
   assert.ok(member('panelAction').includes('.backgroundColor(PANEL_ELEVATED).borderRadius(22)'));
   assert.ok(!/backgroundBlurStyle|backgroundEffect|visualEffect|LiquidGlass|materialEffect/.test(source));
-  for (const name of ['menuTile', 'expandedCandidates']) {
-    assert.ok(member(name).includes('radius: 0.5, color: KEY_SHADOW, offsetX: 0, offsetY: 1'));
-  }
+  assert.ok(member('menuTile').includes('radius: 0.5, color: KEY_SHADOW, offsetX: 0, offsetY: 1'));
+  assert.doesNotMatch(member('expandedCandidates'), /\.shadow\(|\.keySurface\(/);
 });
 
 test('tiles, touch cells and 40vp tool tabs fit every width from 160 to 1200vp', () => {
@@ -133,7 +132,8 @@ test('tool overview retains navigation, shortcut editing, actual layout and togg
   assert.ok(shortcuts.includes('this.runShortcut(this.toolbarActions[slot])'));
   assert.ok(shortcuts.includes('this.shortcutSlot = slot; this.utility = 3'));
   assert.ok(shortcuts.includes("this.toolbarActions[slot] !== 'settings' || this.fullAccess"));
-  assert.ok(shortcuts.includes('this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit'));
+  assert.ok(shortcuts.includes('ForEach([0, 1, 2, 3]'));
+  assert.doesNotMatch(member('runShortcut'), /case 'voice'/);
   for (const [label, layout] of [['拇指模式', 'split'], ['自动适配', 'standard'], ['悬浮模式', 'floating'], ['单手模式', 'onehand'], ['悬浮语音', 'voice']]) {
     assert.equal(probe({ keyboardLayout: layout }).menuTileSelected(label), true);
     assert.equal(probe({ keyboardLayout: 'other' }).menuTileSelected(label), false);
@@ -260,12 +260,15 @@ test('clipboard keeps the native secure PasteButton, all privacy gates, empty an
   assert.equal(evaluate(pasteGuard, { ...ready, writeInFlight: true }), false);
   assert.match(secure, /PasteButtonOnClickResult\.SUCCESS && this\.fullAccess && !this\.clipboardAutoRead/);
   assert.ok(panel.includes("Text('暂无记录')"));
-  assert.ok((panel.match(/\.panelCard\(\)/g) || []).length >= 3);
+  assert.ok((panel.match(/\.panelCard\(\)/g) || []).length >= 2);
+  assert.match(panel, /\.maxLines\(2\)[\s\S]*\.swipeAction\(\{ end: this.clipboardSwipe/);
+  const swipe = member('clipboardSwipe');
   assert.ok(panel.includes('.enabled(this.fullAccess && this.connected && !this.pendingCommit && !this.commitNeedsConfirmation && !this.writeInFlight)'));
-  assert.ok(panel.includes("'复制记录', () => { inputSession.copyClipboardItem(item.id); }, false, this.fullAccess)"));
-  assert.ok(panel.includes('this.confirmClipboardRemoval(item.id)'));
+  assert.ok(swipe.includes("'复制记录', () => { inputSession.copyClipboardItem(item.id); }, false, this.fullAccess)"));
+  assert.ok(swipe.includes('this.confirmClipboardRemoval(item.id)'));
   assert.ok(panel.includes('this.confirmClipboardRemoval()'));
-  for (const action of ['pinClipboardItem(item.id)', 'refreshClipboard()', 'authorizeClipboard()']) {
+  assert.ok(swipe.includes('inputSession.pinClipboardItem(item.id)'));
+  for (const action of ['refreshClipboard()', 'authorizeClipboard()']) {
     assert.ok(panel.includes(`inputSession.${action}`));
   }
   assert.ok(member('clipboardAction').includes('.enabled(available)'));
@@ -343,11 +346,11 @@ test('number pad retains the backspace event chain with execution-time repeat au
 
 test('expanded candidate cards preserve selection/loading/voice safety and paging', () => {
   const expanded = member('expandedCandidates');
-  assert.ok(expanded.includes('index === 0 ? PANEL_SELECTED : PANEL_ELEVATED'));
+  assert.ok(expanded.includes(".columnsTemplate('1fr 1fr 1fr 1fr')"));
   assert.ok(expanded.includes('Grid(this.expandedScroller)'));
   assert.ok(expanded.includes('this.chooseCandidate(handle)'));
   assert.ok(source.includes('inputSession.selectCandidateHandle(captured)'));
-  assert.ok(expanded.includes("Button('加载更多')"));
+  assert.ok(expanded.includes('else if (!this.actorActive && this.hasNext) inputSession.loadMoreCandidates()'));
   assert.ok(expanded.includes('this.visibleHandles(true)'));
   assert.ok(!expanded.includes('.onReachEnd('), 'bounded pages must not fetch endlessly');
   const gates = expressions(expanded).slice(0, 2);
@@ -366,11 +369,12 @@ test('expanded candidate cards preserve selection/loading/voice safety and pagin
   }
 });
 
-test('first expanded candidate uses INK on selected surface with WCAG AA contrast in both themes', t => {
+test('first expanded candidate uses INK on panel surface with WCAG AA contrast in both themes', t => {
   const expanded = member('expandedCandidates');
   assert.ok(expanded.includes("Text(handle.text).fontSize(this.candidateFont()).fontColor(this.highContrast ? '#000000' : INK)"));
   assert.ok(expanded.includes('.fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)'));
-  assert.ok(expanded.includes(".backgroundColor(this.highContrast ? '#FFFFFF' : index === 0 ? PANEL_SELECTED : PANEL_ELEVATED)"));
+  assert.equal(expanded.match(/\.backgroundColor\(Color.Transparent\)/g)?.length, 2);
+  assert.ok(expanded.includes('.backgroundColor(PANEL_SURFACE)'));
   const resourceName = symbol => {
     const alias = source.match(new RegExp(`const ${symbol}: Resource = ImeTheme\\.([a-zA-Z]+);`));
     assert.ok(alias, `${symbol} must use a semantic token`);
@@ -391,7 +395,7 @@ test('first expanded candidate uses INK on selected surface with WCAG AA contras
     const colors = JSON.parse(readFileSync(new URL(`../../harmony/entry/src/main/resources/${theme}/element/color.json`, import.meta.url), 'utf8')).color;
     const palette = new Map(colors.map(color => [color.name, color.value]));
     const foreground = palette.get(resourceName('INK'));
-    const background = palette.get(resourceName('PANEL_SELECTED'));
+    const background = palette.get(resourceName('PANEL_SURFACE'));
     const a = luminance(foreground);
     const b = luminance(background);
     const contrast = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
@@ -458,13 +462,13 @@ test('Android OpenLess mark and status fit beside Harmony mode controls at every
   }
 });
 
-test('Blank is reserved for Row spacers, not Stack thumbs or fixed-size decorations', () => {
+test('Blank is reserved for linear spacers, not Stack thumbs or fixed-size decorations', () => {
   const spacer = /\bBlank\(\)\.(?:layoutWeight|width)\([\d.]+\)/g;
-  const rowBuilders = ['keyboardToolbar', 'shortcutEditorHeader', 'keyRow', 'bottomRow', 'digitRow', 'toolTabs'];
+  const rowBuilders = ['keyboardToolbar', 'shortcutEditorHeader', 'keyRow', 'bottomRow', 'digitRow', 'toolTabs', 'spaceVoiceFeedback'];
   const allowed = rowBuilders.flatMap(name => [...member(name).matchAll(spacer)].map(match => match[0]));
   assert.deepEqual([...source.matchAll(/\bBlank\(\)/g)].map(match => match.index),
     [...source.matchAll(spacer)].map(match => match.index), 'only simple spacer attributes are used');
-  assert.equal(allowed.length, [...source.matchAll(spacer)].length, 'all spacers are in the known Row builders');
+  assert.equal(allowed.length, [...source.matchAll(spacer)].length, 'all spacers are in known linear builders');
   for (const name of ['keyboardToolbar', 'toolTabs']) {
     assert.match(member(name), /Stack\(\{ alignContent: Alignment\.Start \}\) \{\s*Row\(\) \{\}\.width\(/,
       `${name}: the selection thumb is a decorative Row, not a Blank child of Stack`);
@@ -474,9 +478,9 @@ test('Blank is reserved for Row spacers, not Stack thumbs or fixed-size decorati
   }
 });
 
-test('Android stepped keycaps and centered symbol hints preserve neutral function keys and cherry actions', () => {
-  assert.ok(member('keySurface').includes(".border({ width: this.highContrast ? 2 : 1, color: this.highContrast ? '#000000' : KEY_STROKE, radius: 6 })"));
-  assert.ok(member('keySurface').includes('offsetY: 2'));
+test('Android stepped keycaps and centered symbol hints preserve neutral function keys and slate actions', () => {
+  assert.ok(member('keySurface').includes(".border({ width: this.highContrast ? 2 : 1, color: this.highContrast ? '#000000' : KEY_STROKE, radius: 8 })"));
+  assert.ok(member('keySurface').includes('offsetY: 1'));
   const character = member('characterKey');
   const hint = character.slice(character.indexOf('Text(liveSymbolHint'), character.indexOf('.hitTestBehavior(HitTestMode.None)'));
   assert.match(hint, /textAlign\(TextAlign\.Center\)[\s\S]*padding\(\{ top: 1 \}\)/);
@@ -490,10 +494,10 @@ test('Android stepped keycaps and centered symbol hints preserve neutral functio
   }
 });
 
-test('Android keyboard surfaces and cherry red action palette resolve in both appearances', () => {
+test('Android keyboard surfaces and slate action palette resolve in both appearances', () => {
   const expected = {
-    base: ['#F2F2F6', '#FFFFFF', '#E1E1E4', '#17191C', '#666B72', '#2B5EED', '#D7D7DA', '#33000000', '#991A28'],
-    dark: ['#1A1A1C', '#343436', '#3C3C3C', '#F1F3F6', '#A6ADB8', '#3D7EFF', '#444444', '#00000000', '#991A28'],
+    base: ['#DDE0E5', '#FFFFFF', '#C6CBD3', '#17191C', '#666B72', '#2B5EED', '#D7D7DA', '#24253140', '#374353'],
+    dark: ['#1A1A1C', '#40434A', '#2D3036', '#F1F3F6', '#A6ADB8', '#3D7EFF', '#444444', '#00000000', '#52647A'],
   };
   const keys = ['ime_panel_background', 'ime_key_background', 'ime_function_background', 'ime_foreground',
     'ime_secondary', 'ime_accent', 'ime_separator', 'ime_key_shadow', 'ime_key_action'];

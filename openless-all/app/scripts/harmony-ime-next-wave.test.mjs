@@ -9,6 +9,27 @@ const panel = readFileSync(new URL('ets/pages/InputMethodPanel.ets', root), 'utf
 const session = readFileSync(new URL('ets/inputmethod/InputSession.ets', root), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
 
+const display = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/inputmethod/PanelPresentation.ts', root), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: display });
+
+test('pinyin label follows decoder boundaries, incomplete input and ambiguous syllables without mutating raw commits', () => {
+  for (const [raw, expected] of [['nihao', "ni'hao"], ['nihaom', "ni'hao'm"], ['zhongguo', "zhong'guo"],
+    ['xian', 'xian'], ['xi an', "xi'an"], ["xi'an", "xi'an"], ['ni3', 'ni3'], ['你好', '你好']]) {
+    assert.equal(display.displayPinyin(raw), expected);
+  }
+  assert.ok(panel.includes('inputSession.commitRawPreedit(this.preedit)'));
+});
+
+test('gesture activation and thirds match the overlay at compact, standard and wide sizes', () => {
+  for (const width of [210, 360, 720]) {
+    assert.equal(display.slideIntent(width / 2, 31, width), '');
+    assert.deepEqual([-1, 0, width / 3, 2 * width / 3, width, width + 1].map(x => display.slideIntent(x, 32, width)),
+      ['cancel', 'polish', 'cancel', 'translate', 'translate', 'cancel']);
+  }
+});
+
 function loadHistory() {
   const exports = {};
   vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/inputmethod/ClipboardHistory.ets', root), 'utf8'), {
@@ -76,6 +97,7 @@ test('production viewport helpers bound both panels and long draft without const
   vm.runInNewContext(ts.transpileModule(`export class Probe {
     actorActive=false; candidateHandles=Array.from({length:5000},(_,i)=>i);actorRows=this.candidateHandles;
     candidatePage=100; preedit='字'.repeat(1000);draftCursor=500;
+    ${member(panel,'filteredHandles')} ${member(panel,'filteredActorRows')} ${member(panel,'candidateCount')}
     ${member(panel,'candidatePageIndex')} ${member(panel,'visibleHandles')} ${member(panel,'visibleActorRows')} ${member(panel,'visibleDraftRuns')}
   }`, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,...p});
   const probe=new exports.Probe();
@@ -84,6 +106,31 @@ test('production viewport helpers bound both panels and long draft without const
   probe.actorActive=true; assert.equal(probe.visibleActorRows(true).length,24);
   assert.equal(probe.visibleDraftRuns().length,32);
   assert.ok(probe.visibleDraftRuns().some(row=>row.start===500));
+  const mixed = Array.from({length: 50}, (_, i) => ({ text: i % 2 ? '𠀀' : '词组', id: i }));
+  probe.actorRows = probe.candidateHandles = mixed;
+  probe.singles = true;
+  for (const actor of [false, true]) {
+    probe.actorActive = actor;
+    const rows = actor ? probe.visibleActorRows.bind(probe) : probe.visibleHandles.bind(probe);
+    assert.equal(probe.candidateCount(), 25, 'filter by Unicode scalar, not UTF-16 length');
+    assert.equal(probe.candidatePageIndex(), 1, 'filter clamps page before slicing');
+    assert.equal(rows(true)[0], mixed[49], 'retain the original selection identity');
+    assert.equal(rows(false)[0], mixed[0], 'collapsed row stays unfiltered');
+  }
+});
+test('number pad sends an ASCII decimal through both writers, never the localized punctuation key', () => {
+  const calls = [];
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(`export class Probe { ${member(session, 'insertDecimal', '')} }`,
+    {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText, {exports});
+  const probe = Object.assign(new exports.Probe(), { playKeySound() {}, insert: text => calls.push([text]) });
+  probe.insertDecimal();
+  probe.live = { input: (...args) => calls.push(args) };
+  probe.insertDecimal();
+  probe.liveQuarantined = true;
+  probe.insertDecimal();
+  assert.deepEqual(calls, [['.'], ['.', true]]);
+  assert.match(panel, /Button\('\.'[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*inputSession\.insertDecimal\(\)/);
 });
 test('OTP is contextual, bounded, ephemeral and never saved even from legacy history', () => {
   assert.equal(p.containsOtp('订单 123456'),false);

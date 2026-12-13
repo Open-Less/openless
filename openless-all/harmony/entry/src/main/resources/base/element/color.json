@@ -41,7 +41,7 @@
     },
     {
       "name": "ime_panel_background",
-      "value": "#F2F2F6"
+      "value": "#DDE0E5"
     },
     {
       "name": "ime_key_background",
@@ -49,7 +49,7 @@
     },
     {
       "name": "ime_function_background",
-      "value": "#E1E1E4"
+      "value": "#C6CBD3"
     },
     {
       "name": "ime_foreground",
@@ -69,15 +69,15 @@
     },
     {
       "name": "ime_key_shadow",
-      "value": "#33000000"
+      "value": "#24253140"
     },
     {
       "name": "ime_key_stroke",
-      "value": "#24000000"
+      "value": "#0C18202E"
     },
     {
       "name": "ime_key_action",
-      "value": "#991A28"
+      "value": "#374353"
     },
     {
       "name": "ime_status_ready",

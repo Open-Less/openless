@@ -451,7 +451,12 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             .block_on(b.stop_dictation_session_with_options(
                 Some(serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?),
                 openless_core::DictationStopOptions {
-                    raw_requested: args["streaming"].as_bool().filter(|v| *v),
+                    translation_requested: args["translate"].as_bool(),
+                    raw_requested: if args["translate"].is_boolean() {
+                        Some(false)
+                    } else {
+                        args["streaming"].as_bool().filter(|v| *v)
+                    },
                     ..Default::default()
                 },
                 None

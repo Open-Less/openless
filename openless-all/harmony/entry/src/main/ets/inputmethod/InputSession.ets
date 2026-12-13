@@ -45,7 +45,7 @@ class InputPanelState {
   preedit: string = '';
   candidates: string[] = [];
   candidatesLoading: boolean = false;
-  toolbarActions: string[] = ['layout', 'emoji', 'voice', 'settings'];
+  toolbarActions: string[] = ['layout', 'emoji', 'clipboard', 'settings'];
   keyFontSize: number = 22;
   swipeSymbols: boolean = true;
   keySound: boolean = false;
@@ -336,6 +336,13 @@ class InputSession {
     }
     return accepted;
   }
+  selectFullPinyin(): boolean {
+    const config = this.actorProConfig();
+    if (!config.t9 && (config.scheme || 'full') === 'full') return true;
+    config.t9 = false;
+    config.scheme = 'full';
+    return this.saveActorPro(config);
+  }
   private saveActorPro(config: LiveProConfig, confirmed?: () => void): boolean {
     const value = JSON.stringify(config);
     return this.writeActorSetting('actorPro', value, () => {
@@ -511,6 +518,7 @@ class InputSession {
   private voice: VoiceClient = new VoiceClient(true);
   private voiceGeneration: number = 0;
   private voiceReleaseRequested: boolean = false;
+  private voiceIntent: string = '';
   private observedText?: string;
   private selectionBegin: number = -1;
   private selectionEnd: number = -1;
@@ -762,7 +770,7 @@ class InputSession {
       if (generation !== this.generation || this.client !== client || this.context !== context) return;
       const enabled = await settings.get('enabled', false);
       const publicUpdates = await settings.get('public_updates', true);
-      const toolbar = await settings.get('toolbar_actions', 'layout,emoji,voice,settings');
+      const toolbar = await settings.get('toolbar_actions', 'layout,emoji,clipboard,settings');
       const font = Number(await settings.get('key_font_size', 22));
       const swipe = await settings.get('swipe_symbols', true);
       const sound = await settings.get('key_sound', false);
@@ -804,7 +812,7 @@ class InputSession {
         imeStorage.setOrCreate('keySound', sound === true);
         this.prewarmKeySound();
         if (typeof toolbar === 'string') {
-          const actions = toolbar.split(',');
+          const actions = toolbar.split(',').map((item: string) => item === 'voice' || item === 'hidden' ? 'clipboard' : item);
           if (actions.length === 4 && actions.every((action: string) => this.toolbarActionAllowed(action))) {
             imeStorage.setOrCreate('toolbarActions', actions);
           }
@@ -1162,6 +1170,13 @@ class InputSession {
       (client: inputMethodEngine.InputClient) => this.writeText(client, text, grant), grant);
   }
 
+  insertDecimal(): void {
+    if (this.liveQuarantined) return;
+    if (!this.live) { this.insert('.'); return; }
+    this.playKeySound();
+    this.live.input('.', true);
+  }
+
   insert(text: string): void {
     this.playKeySound();
     if(this.liveQuarantined)return;
@@ -1349,13 +1364,13 @@ class InputSession {
   }
 
   private toolbarActionAllowed(action: string): boolean {
-    return ['hidden','layout', 'emoji', 'voice', 'settings', 'symbols', 'numbers', 'language', 'inputMethods'].includes(action);
+    return ['clipboard','layout', 'emoji', 'settings', 'symbols', 'numbers', 'language', 'inputMethods'].includes(action);
   }
 
   moveToolbarAction(slot: number, delta: number): void {
     const to = slot + delta;
     if (!Number.isInteger(slot) || slot < 0 || slot >= 4 || to < 0 || to >= 4) return;
-    const actions = (imeStorage.get<string[]>('toolbarActions') || ['layout', 'emoji', 'voice', 'settings']).slice();
+    const actions = (imeStorage.get<string[]>('toolbarActions') || ['layout', 'emoji', 'clipboard', 'settings']).slice();
     const value = actions[slot];
     actions[slot] = actions[to];
     actions[to] = value;
@@ -1363,7 +1378,7 @@ class InputSession {
   }
   setToolbarAction(slot: number, action: string): void {
     if (slot < 0 || slot > 3 || !Number.isInteger(slot) || !this.toolbarActionAllowed(action)) return;
-    const actions = (imeStorage.get<string[]>('toolbarActions') || ['layout', 'emoji', 'voice', 'settings']).slice();
+    const actions = (imeStorage.get<string[]>('toolbarActions') || ['layout', 'emoji', 'clipboard', 'settings']).slice();
     actions[slot] = action;
     this.saveToolbarActions(actions);
   }
@@ -1879,6 +1894,7 @@ class InputSession {
     const client = this.client;
     if (!context || !client || !this.voiceAllowed() || imeStorage.get<string>('voicePhase') !== 'idle') return;
     this.voiceWriteConsumed = false;
+    this.voiceIntent = '';
     if (!imeStorage.get<boolean>('editorVerified')) {
       imeStorage.setOrCreate('status', '当前输入框不支持语音，请在系统原生应用中使用');
       return;
@@ -1927,7 +1943,7 @@ class InputSession {
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
           imeStorage.setOrCreate('voicePhase', 'idle');
           imeStorage.setOrCreate('voiceHolding', false);
-          imeStorage.setOrCreate('status', message);
+          imeStorage.setOrCreate('status', '语音提示：' + message);
         }
       }, this.voiceStreaming ? (frame: SpeechFrame): void => {
         const phase = imeStorage.get<string>('voicePhase') || 'idle';
@@ -1947,13 +1963,15 @@ class InputSession {
       if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
         imeStorage.setOrCreate('voicePhase', 'idle');
         imeStorage.setOrCreate('voiceHolding', false);
-        imeStorage.setOrCreate('status', (error as Error).message);
+        imeStorage.setOrCreate('status', '语音提示：' + (error as Error).message);
       }
     }
   }
 
-  releaseVoiceHold(): void {
+  releaseVoiceHold(intent: string = ''): void {
     if (!imeStorage.get<boolean>('voiceHolding')) return;
+    if (intent === 'cancel') { this.cancelVoiceHold(); return; }
+    this.voiceIntent = intent;
     imeStorage.setOrCreate('voiceHolding', false);
     this.voiceReleaseRequested = true;
     if (imeStorage.get<string>('voicePhase') === 'recording') this.stopVoice();
@@ -1972,7 +1990,7 @@ class InputSession {
     imeStorage.setOrCreate('voiceLevel', 0);
     imeStorage.setOrCreate('status', '正在识别');
     try {
-      const result = await this.voice.stop();
+      const result = await this.voice.stop(this.voiceIntent);
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
       if (!this.requireFullAccess('语音输入')) {
         imeStorage.setOrCreate('voicePhase', 'idle');
@@ -1984,13 +2002,13 @@ class InputSession {
       imeStorage.setOrCreate('voiceText', text);
       if (text && !this.canInsertVoice(text)) { this.previewVoice(); return; }
       imeStorage.setOrCreate('voicePhase', text ? 'review' : 'idle');
-      imeStorage.setOrCreate('status', text ? '正在写入识别结果' : '未识别到文字，请重新录音');
-      if (text && !this.voiceStreaming) this.confirmVoice();
+      imeStorage.setOrCreate('status', text ? '正在写入识别结果' : '语音提示：未识别到文字，请重新录音');
+      if (text && !this.voiceStreaming && !this.voiceIntent) this.confirmVoice();
       else if (text) imeStorage.setOrCreate('status','草稿已落定，请确认写入；迟到建议不自动替换');
     } catch (error) {
       if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
         imeStorage.setOrCreate('voicePhase', 'idle');
-        imeStorage.setOrCreate('status', (error as Error).message);
+        imeStorage.setOrCreate('status', '语音提示：' + (error as Error).message);
       }
     }
   }

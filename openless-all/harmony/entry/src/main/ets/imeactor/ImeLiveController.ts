@@ -131,11 +131,12 @@ export class ImeLiveController {
     await this.command({command:'enter_editor',editor:snapshot.state.editor,field:'normal',allow_learning:this.learning,target:'verified'});
     await this.refresh(snapshot);await this.command({command:'configure_pro',config:this.proConfig});await this.command({command:'configure_ux',auto_space_letters:this.autoSpaceLetters,auto_space_digits:this.autoSpaceDigits});await this.predict();
   }); }
-  input(value: string): void { if(this.blocked||!value)return;
+  input(value: string, decimal: boolean = false): void { if(this.blocked||!value)return;
     const sequence=++this.sequence;
     this.enqueue(async()=>{const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}
       const dual=!this.english&&!this.literalDraft&&/^[a-z;]+$/.test(this.raw)&&(this.proConfig.scheme==='microsoft'||this.proConfig.scheme==='sogou'||this.proConfig.scheme==='ziguang')&&this.raw.length%2===1&&(value===';'||value==='；');const text=dual?';':this.formulaDraft(this.raw)?value.replace(/。/g,'.').replace(/（/g,'(').replace(/）/g,')').replace(/×/g,'*').replace(/÷/g,'/').replace(/—/g,'-'):value;
-      if(!this.proConfig.translation&&!dual&&!this.formulaDraft(this.raw+text)&&Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){await this.punctuationNow(text);return;}
+      // The number pad's decimal is literal even before the first digit.
+    if(!(decimal && text === '.')&&!this.proConfig.translation&&!dual&&!this.formulaDraft(this.raw+text)&&Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){await this.punctuationNow(text);return;}
       if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.ink=[];this.lastSpaceAt=0;await this.editDraft(snapshot,literal);await this.query(sequence);});
   }
   private repeatDeletePending: boolean = false;

@@ -233,7 +233,7 @@ export class VoiceClient {
     }
   }
 
-  async stop(): Promise<VoiceResult> {
+  async stop(intent: string = ''): Promise<VoiceResult> {
     const run = this.run;
     if (!run) throw new Error('录音已结束');
     try {
@@ -244,14 +244,21 @@ export class VoiceClient {
         const result = await run.systemResult;
         this.check(run);
         run.systemSpeech.dispose();
+        if (intent) throw new Error('系统离线识别不支持润色或翻译，请切换语音渠道');
         return result;
       }
       await this.dispose(run, false);
       this.check(run);
       if (run.failure) throw new Error(run.failure);
-      const reply: StopReply = JSON.parse(await nativeHost.invokeAsync('stop_dictation', JSON.stringify({session: run.session, streaming: run.speech !== undefined})));
+      const reply: StopReply = JSON.parse(await nativeHost.invokeAsync('stop_dictation', JSON.stringify({session: run.session, streaming: run.speech !== undefined,
+        translate: intent ? intent === 'translate' : undefined})));
       this.check(run);
       if (!reply.ok) throw new Error(reply.error || '识别失败，请检查渠道设置');
+      if (intent) {
+        run.speech?.close();
+        if (!reply.value.polishedText) throw new Error('未获得处理结果，请检查润色或翻译设置');
+        return reply.value;
+      }
       if (run.speech) {
         if (reply.value.rawText.length > 4096) {
           run.speech.close();
@@ -264,7 +271,7 @@ export class VoiceClient {
       }
       return reply.value;
     } catch (error) {
-      if (run.speech && !run.cancelled && this.run === run) {
+      if (!intent && run.speech && !run.cancelled && this.run === run) {
         try {
           await this.dispose(run, true, true);
           this.check(run);

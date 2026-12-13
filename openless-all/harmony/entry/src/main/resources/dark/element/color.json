@@ -45,11 +45,11 @@
     },
     {
       "name": "ime_key_background",
-      "value": "#343436"
+      "value": "#40434A"
     },
     {
       "name": "ime_function_background",
-      "value": "#3C3C3C"
+      "value": "#2D3036"
     },
     {
       "name": "ime_foreground",
@@ -77,7 +77,7 @@
     },
     {
       "name": "ime_key_action",
-      "value": "#991A28"
+      "value": "#52647A"
     },
     {
       "name": "ime_status_ready",

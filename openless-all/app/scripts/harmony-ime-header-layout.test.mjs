@@ -135,7 +135,7 @@ assert.ok(geometry.glyphPrimarySize(20, 80, false) === 20, '高行高下不应�
 // 3) Top-slot builders share 40vp; candidates separately own 42vp, separator 1vp.
 // ---------------------------------------------------------------------------
 assert.ok(
-  source.includes('.height(HEADER_HEIGHT).width(this.keyboardWidth)'),
+  source.includes('? HEADER_HEIGHT : HEADER_BODY_HEIGHT + HEADER_SEPARATOR_HEIGHT).width(this.keyboardWidth)'),
   '头部容器必须用 HEADER_HEIGHT 常量',
 );
 assert.ok(!source.includes('.height(HEADER_HINT_HEIGHT)'), '不得渲染额外空hint槽');
@@ -174,14 +174,14 @@ for (const builder of [
   assert.ok(!body.includes('.height(48)'), `${builder} 不得残留旧48vp内部高度`);
 }
 
-// 头部区域不得受候选展开影响；展开仍只替换 layoutWeight(1) 内容区。
-const headerEnd = source.indexOf('.height(HEADER_HEIGHT).width(this.keyboardWidth)');
+// 展开候选独占头部及内容区，普通键盘保留两行预算。
+const headerEnd = source.indexOf('? HEADER_HEIGHT : HEADER_BODY_HEIGHT + HEADER_SEPARATOR_HEIGHT)');
 const headerStart = source.lastIndexOf('Column({ space: 0 }) {', headerEnd);
 assert.ok(headerStart > 0 && headerEnd > headerStart, '头部 Column 结构缺失');
 const headerRegion = source.slice(headerStart, headerEnd);
 assert.ok(headerRegion.includes('headerHintVisible()'), '提示在固定头区内替换内容');
 assert.ok(
-  headerRegion.indexOf('this.commitNeedsConfirmation') < headerRegion.indexOf('this.utility >= 3'),
+  headerRegion.indexOf('this.commitNeedsConfirmation') < headerRegion.indexOf('this.utility >= 2'),
   '未确认提交恢复必须优先于工具页，不能被关闭提示动作掩盖',
 );
 assert.ok(!headerRegion.includes('expanded'), '候选展开不得改变头部高度');
@@ -190,10 +190,9 @@ assert.ok(
   'child body 必须保持 layoutWeight(1)',
 );
 assert.ok(
-  source.includes(
-    'else if (this.expanded && (this.candidates.length > 0 || this.actorRows.length > 0)) { this.expandedCandidates() }',
-  ),
-  '候选展开仍在 child body 分支内（不改总高）',
+  source.indexOf('this.expandedCandidates()') > source.indexOf('\n  build()') && source.indexOf('this.expandedCandidates()') < headerStart &&
+    source.includes("this.expanded && this.utility === 0 && !this.commitNeedsConfirmation && this.voicePhase === 'idle'"),
+  '候选展开取代工具栏但不能覆盖提交恢复或语音',
 );
 
 // ---------------------------------------------------------------------------
@@ -246,7 +245,7 @@ assert.ok(
   'BASIC 历史记录不可粘贴',
 );
 assert.ok(
-  clipboardPanel.includes(
+  builderBody('clipboardSwipe').includes(
     "'复制记录', () => { inputSession.copyClipboardItem(item.id); }, false, this.fullAccess)",
   ),
   '复制记录按钮需传 available=fullAccess',
@@ -371,7 +370,7 @@ for (const builder of ['characterKey', 'keyRow', 'digitRow', 'bottomRow', 'numbe
 }
 assert.ok(
   builderBody('spaceKey').includes(
-    '.enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady))',
+    '.enabled(this.connected && !this.pendingCommit && !this.actorBlocked && (!this.chinese || this.rimeReady || this.actorActive))',
   ),
   '空格按钮只受连接/提交状态限制，不因 BASIC 灰掉',
 );
@@ -443,18 +442,16 @@ assert.ok(
 assert.ok(source.includes('else if (this.utility === 9) { this.voiceStartPanel() }'));
 assert.ok(source.includes('else if (this.utility === 9) { this.keyboardToolbar() }'));
 assert.ok(
-  builderBody('voiceStartPanel').includes('.onClick(() => { this.voice(); })'),
+  builderBody('voiceStartPanel').includes('TapGesture().onAction(() => { this.voice(); })'),
   'recording requires a separate explicit action',
 );
 assert.ok(
-  builderBody('toolPage').includes('this.toolbarShortcuts()'),
+  !builderBody('toolPage').includes('this.toolbarShortcuts()') && headerRegion.includes('this.toolbarShortcuts()'),
   'custom shortcuts remain reachable',
 );
 assert.ok(builderBody('toolbarShortcuts').includes('this.runShortcut(this.toolbarActions[slot])'));
 assert.ok(
-  builderBody('toolbarShortcuts').includes(
-    'this.fullAccess && this.connected && this.editorVerified',
-  ),
+  !builderBody('toolbarShortcuts').includes("'voice'") && !builderBody('shortcutEditor').includes("'voice'"),
 );
 
 const preeditActionsEnabled = displayMethod('preeditActionsEnabled');
@@ -608,7 +605,7 @@ assert.ok(
 // Screenshot review: keep the iOS navigation contract, while sharing the
 // Android keycap palette and semantic action colors (presentation only).
 const palette = JSON.parse(readFileSync(new URL('../../harmony/entry/src/main/resources/base/element/color.json', import.meta.url), 'utf8'));
-assert.equal(palette.color.find((entry) => entry.name === 'ime_panel_background').value, '#F2F2F6');
+assert.equal(palette.color.find((entry) => entry.name === 'ime_panel_background').value, '#DDE0E5');
 assert.ok(builderBody('keyGap').includes('return 5;'), 'standard horizontal gutters match Android; vertical row gaps stay unchanged');
 assert.ok(builderBody('characterKey').includes('auxiliary ? FUNCTION_KEY : KEY'));
 assert.ok(builderBody('punctuation').includes("this.keyboardLayout === 'split' ? 0.85 : 0.9, false, true"));

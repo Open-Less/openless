@@ -67,6 +67,7 @@ function host(
   let voiceStartup = Promise.resolve(),
     voiceResult = Promise.resolve({ rawText: '语音测试', polishedText: '语音结果' }),
     voiceStops = 0;
+  const intents = [];
   let clipboardText = '本地剪贴板测试',
     clipboardListener,
     clipboardFailure;
@@ -101,7 +102,8 @@ function host(
       recordings++;
       await voiceStartup;
     }
-    async stop() {
+    async stop(intent) {
+      intents.push(intent);
       voiceStops++;
       return voiceResult;
     }
@@ -259,6 +261,7 @@ function host(
       voiceResult = promise;
     },
     voiceStops: () => voiceStops,
+    intents,
     cloudTimers,
     operations,
     beforeRime: (callback) => {
@@ -1162,6 +1165,23 @@ await held.drain();
 assert.equal(held.voiceStops(), 1);
 assert.deepEqual(held.inserted, ['语音结果'], 'release inserts once without a confirmation step');
 assert.equal(held.state.get('voicePhase'), 'idle');
+
+for (const intent of ['polish', 'cancel', 'translate']) {
+  const slide = voiceEditor();
+  await slide.drain();
+  let ready;
+  slide.voiceStartWith(new Promise(resolve => { ready = resolve; }));
+  const start = slide.session.startVoice(true);
+  await slide.pump();
+  slide.session.releaseVoiceHold(intent);
+  slide.session.releaseVoiceHold('translate');
+  ready();
+  await start;
+  await slide.drain();
+  assert.deepEqual(slide.intents, intent === 'cancel' ? [] : [intent]);
+  assert.deepEqual(slide.inserted, [], 'cancel and unreviewed transformations never write');
+  assert.equal(slide.state.get('voicePhase'), intent === 'cancel' ? 'idle' : 'review');
+}
 
 const earlyRelease = voiceEditor();
 await earlyRelease.drain();

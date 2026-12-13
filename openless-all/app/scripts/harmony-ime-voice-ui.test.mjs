@@ -61,8 +61,8 @@ test('voice start: every unsafe state rejects, including preedit and pending rec
     assert.equal(blocked.utility, 9, 'a rejected start must not navigate or clear composition');
     if (patch.preedit) assert.equal(blocked.preedit, patch.preedit);
   }
-  assert.ok(member('voiceStartPanel').includes('.enabled(this.voiceCanStart())'));
-  assert.ok(member('voiceStartPanel').includes('.onClick(() => { this.voice(); })'));
+  assert.ok(member('voiceStartPanel').includes('.enabled(this.voiceCanStart() || this.voiceHolding)'));
+  assert.ok(member('voiceStartPanel').includes('TapGesture().onAction(() => { this.voice(); })'));
   assert.ok(member('voiceCanStart').includes('voiceStartAllowed('));
 });
 
@@ -230,7 +230,9 @@ test('hold overlay is visual-only and original keys remain mounted in a stable S
     assert.ok(!/inputSession\.|keyHold\./.test(body));
   }
   const feedback = member('spaceVoiceFeedback');
-  assert.ok(feedback.includes('松开输入，移出空格取消'));
+  assert.ok(feedback.includes("['polish', 'cancel', 'translate']"));
+  assert.ok(feedback.includes("['润色', '取消', '翻译']"));
+  assert.doesNotMatch(feedback, /Image\(|\.border\(/);
   assert.ok(feedback.includes('this.voiceWaveform(true)'));
   const build = source.slice(source.indexOf('\n  build()'));
   const overlay = build.indexOf('if (this.voiceHolding) { this.spaceVoiceFeedback() }');
