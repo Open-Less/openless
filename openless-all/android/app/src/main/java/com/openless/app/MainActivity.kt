@@ -223,6 +223,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             recording?.setVisible(recordingVisibilityToken, false)
             startupScope?.close(); startupScope = null
             composeHost?.onStop()
+            composeHost?.reconcileStoppedSettingsSave()
             super.onStop()
             return
         }

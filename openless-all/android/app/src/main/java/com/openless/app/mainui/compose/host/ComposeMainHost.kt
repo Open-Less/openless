@@ -115,6 +115,7 @@ class ComposeMainHost(
         if (closed || started) return
         started = true
         try {
+            reconcileStoppedSettingsSave()
             adapter.onStart()
             adapter.dispatch(Issue14UiIntent.Restore(restorationLedger.forStart()))
             activateRegisteredRoute(state.bridge.route)
@@ -148,6 +149,22 @@ class ComposeMainHost(
                 hostError = diagnostic(error, closeFailure, restorationFailure),
             )
         }
+    }
+
+    fun reconcileStoppedSettingsSave() {
+        val settings = state.settings
+        if (settings.feedback is com.openless.app.mainui.compose.routes.settings.SettingsRouteFeedback.Saving &&
+            settings.pendingSave != null
+        ) {
+            dispatch(ComposeHostIntent.Settings(
+                SettingsRouteIntent.SaveFailed(
+                    generation = settings.pendingSave.generation,
+                    failure = com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Error(
+                        "Settings save was interrupted before its outcome was delivered.",
+                    ),
+                ),
+            )
+        )
     }
 
     fun dispatch(intent: ComposeHostIntent) {
@@ -242,8 +259,19 @@ class ComposeMainHost(
             PrimaryNavigationIntent.Back,
         )
         if (!reduction.consumed) return false
-        stateHolder.value = stateHolder.value.copy(primaryNavigation = reduction.state)
-        dispatchPrimaryRoute(reduction.state)
+        val next = if (state.primaryNavigation.backStack.isEmpty() &&
+            state.primaryNavigation.route is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles
+        ) {
+            reduction.state.copy(
+                route = com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Home,
+            )
+        } else {
+            reduction.state
+        }
+        stateHolder.value = stateHolder.value.copy(primaryNavigation = next)
+        val preservedSection = (state.primaryNavigation.route as?
+            com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles)?.section
+        dispatchPrimaryRoute(next, preservedSection?.let { styleSectionBridgeValue(it) })
         return true
     }
 
@@ -345,7 +373,7 @@ class ComposeMainHost(
     }
 
     /** Keep the typed navigation reducer's bounded stack authoritative at the bridge boundary. */
-    private fun dispatchPrimaryRoute(navigation: PrimaryNavigationState) {
+    private fun dispatchPrimaryRoute(navigation: PrimaryNavigationState, sectionOverride: String? = null) {
         val navigate = bridgeIntentForPrimaryRoute(navigation.route) as Issue14UiIntent.Navigate
         val backStack = navigation.backStack.map { route ->
             val previous = bridgeIntentForPrimaryRoute(route) as Issue14UiIntent.Navigate
@@ -354,7 +382,7 @@ class ComposeMainHost(
         val current = state.bridge
         adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
             route = navigate.route,
-            section = navigate.section,
+            section = sectionOverride ?: navigate.section,
             scrollPositions = current.scrollPositions,
             backStack = backStack,
             uncertainMutation = current.uncertainMutation,
@@ -375,6 +403,12 @@ class ComposeMainHost(
         if (state.settings.load is SettingsRouteLoad.Loading) {
             dispatch(ComposeHostIntent.Settings(SettingsRouteIntent.RetryLoad))
         }
+    }
+
+    private fun styleSectionBridgeValue(section: com.openless.app.mainui.components.StyleSection): String = when (section) {
+        com.openless.app.mainui.components.StyleSection.MY_STYLES -> "my-styles"
+        com.openless.app.mainui.components.StyleSection.MARKETPLACE -> "marketplace"
+        com.openless.app.mainui.components.StyleSection.TRANSLATION -> "translation"
     }
 }
 
