@@ -734,7 +734,31 @@ pub struct ModelStore {
     transport: Arc<dyn ModelTransport>,
     progress: Arc<std::sync::RwLock<Option<Arc<dyn DownloadProgressSink>>>>,
     progress_clock: Arc<Mutex<HashMap<LocalAsrTarget, u64>>>,
+    verified_files: Arc<Mutex<HashMap<LocalAsrTarget, Vec<VerifiedFile>>>>,
     active_downloads: Arc<Mutex<HashMap<LocalAsrTarget, Arc<AtomicBool>>>>,
+}
+
+#[derive(PartialEq, Eq)]
+struct VerifiedFile {
+    path: PathBuf,
+    size: u64,
+    modified: std::time::SystemTime,
+}
+
+impl VerifiedFile {
+    fn read(path: PathBuf, size: u64) -> Result<Self, BackendError> {
+        let metadata = crate::fs_ops::symlink_metadata(&path).map_err(platform_error)?;
+        if !metadata.is_file() || metadata.len() != size {
+            return Err(invalid(
+                "pinned model file is missing or has an unexpected size",
+            ));
+        }
+        Ok(Self {
+            path,
+            size,
+            modified: metadata.modified().map_err(platform_error)?,
+        })
+    }
 }
 
 impl ModelStore {
@@ -755,6 +779,7 @@ impl ModelStore {
             transport,
             progress: Arc::new(std::sync::RwLock::new(None)),
             progress_clock: Arc::new(Mutex::new(HashMap::new())),
+            verified_files: Arc::default(),
             active_downloads: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -1386,8 +1411,8 @@ impl ModelStore {
         Ok(primary)
     }
 
-    /// Resolve a pinned installation from the shared model root and recheck its
-    /// contents. Run on a preparation worker, not when listing or starting capture.
+    /// Resolve a pinned installation on a preparation worker. Unchanged files
+    /// reuse successful verification for the lifetime of this store.
     pub fn verified_pinned_model_dir(
         &self,
         target: &LocalAsrTarget,
@@ -1403,15 +1428,118 @@ impl ModelStore {
             ));
         };
         let directory = self.model_dir(target)?;
-        if !entry_is_complete(entry, &directory) {
+        if !crate::fs_ops::is_file(directory.join(MODEL_READY_SENTINEL)) {
             return Err(invalid("pinned model installation is incomplete"));
         }
+        self.verify_pinned_files(target, &directory, files)?;
+        Ok(directory)
+    }
+
+    fn verify_pinned_files(
+        &self,
+        target: &LocalAsrTarget,
+        directory: &Path,
+        files: &[ModelFile],
+    ) -> Result<(), BackendError> {
+        let mut cache = self
+            .verified_files
+            .lock()
+            .expect("model verification lock poisoned");
+        let verified = cache.entry(target.clone()).or_default();
+        verified.retain(|stamp| stamp.path.starts_with(directory));
         for file in files {
-            if file.sha256.is_none() || !file.matches_checksum(&directory.join(&file.path))? {
+            let path = directory.join(&file.path);
+            let stamp = VerifiedFile::read(path.clone(), file.size_bytes);
+            if stamp.as_ref().is_ok_and(|stamp| verified.contains(stamp)) {
+                continue;
+            }
+            verified.retain(|old| old.path != path);
+            let stamp = stamp?;
+            if file.sha256.is_none() || !file.matches_checksum(&path)? {
                 return Err(invalid(format!("checksum mismatch for {}", file.path)));
             }
+            if VerifiedFile::read(path, file.size_bytes)? != stamp {
+                return Err(invalid("pinned model file changed during verification"));
+            }
+            verified.push(stamp);
         }
-        Ok(directory)
+        Ok(())
+    }
+
+    /// Register a trusted, unpacked mobile bundle in the normal Sherpa channel.
+    /// Only catalog-pinned files are copied; callers should use a startup worker.
+    /// Desktop hosts continue to use on-demand downloads.
+    pub fn seed_bundled_model(
+        &self,
+        model_id: &str,
+        source_dir: &Path,
+    ) -> Result<PathBuf, BackendError> {
+        let target = LocalAsrTarget::parse(LocalAsrRuntime::SherpaOnnx, model_id)?;
+        let entry = self
+            .catalog
+            .find(target.runtime, target.model_id())
+            .ok_or_else(|| invalid("unknown local ASR model"))?;
+        let ModelFileSelector::Pinned(files) = &entry.selector else {
+            return Err(invalid("bundled models require catalog-pinned files"));
+        };
+        let (cancelled, _active) = self.begin_active_download(&target)?;
+        let check_cancelled = || {
+            if cancelled.load(Ordering::Acquire) {
+                Err(cancelled_error())
+            } else {
+                Ok(())
+            }
+        };
+        let destination = self.model_dir(&target)?;
+        if self
+            .verify_pinned_files(&target, &destination, files)
+            .is_ok()
+        {
+            check_cancelled()?;
+            let marker = destination.join(MODEL_READY_SENTINEL);
+            if !crate::fs_ops::symlink_metadata(&marker).is_ok_and(|m| m.is_file()) {
+                let temporary = destination.join(format!(".bundle-ready-{}", uuid::Uuid::new_v4()));
+                crate::fs_ops::atomic_write(&temporary, &marker, b"ready\n")
+                    .map_err(platform_error)?;
+            }
+            return Ok(destination);
+        }
+        let stage = destination.with_file_name(format!(".bundle-{}", uuid::Uuid::new_v4()));
+        crate::fs_ops::create_dir_all(&stage).map_err(platform_error)?;
+        let result = (|| {
+            for file in files {
+                check_cancelled()?;
+                let source = source_dir.join(&file.path);
+                VerifiedFile::read(source.clone(), file.size_bytes)?;
+                let output = stage.join(&file.path);
+                crate::fs_ops::create_dir_all(output.parent().expect("staged file parent"))
+                    .map_err(platform_error)?;
+                crate::fs_ops::copy(source, output).map_err(platform_error)?;
+            }
+            self.verify_pinned_files(&target, &stage, files)?;
+            crate::fs_ops::write(stage.join(MODEL_READY_SENTINEL), b"ready\n")
+                .map_err(platform_error)?;
+            check_cancelled()?;
+            commit_staging(&stage, &destination)?;
+            // Rename preserves file metadata; transfer the verified stamps rather
+            // than reading gigabytes again at the first recognizer preparation.
+            let mut cache = self
+                .verified_files
+                .lock()
+                .expect("model verification lock poisoned");
+            if let Some(stamps) = cache.get_mut(&target) {
+                for stamp in stamps {
+                    if let Ok(relative) = stamp.path.strip_prefix(&stage) {
+                        stamp.path = destination.join(relative);
+                    }
+                }
+            }
+            Ok(destination)
+        })();
+        if result.is_err() {
+            let _ = crate::fs_ops::remove_dir_all(&stage);
+        }
+        result
     }
 
     /// File-only status for opt-in pinned packages. Runtime caches, Python
@@ -2051,6 +2179,10 @@ impl ModelStore {
             ));
         }
         let directory = self.model_dir(target)?;
+        self.verified_files
+            .lock()
+            .expect("model verification lock poisoned")
+            .remove(target);
         if crate::fs_ops::exists(&directory).unwrap_or(false) {
             crate::fs_ops::remove_dir_all(directory).map_err(platform_error)?;
         }
@@ -3692,10 +3824,63 @@ mod tests {
         crate::fs_ops::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn seed_bundle_validates_atomically_and_reuses_registered_files() {
+        let root =
+            std::env::temp_dir().join(format!("openless-model-bundle-{}", uuid::Uuid::new_v4()));
+        let bundle = root.join("bundle");
+        crate::fs_ops::create_dir_all(&bundle).unwrap();
+        let target = crate::ime_offline_asr::default_target();
+        let mut entry = ModelCatalog::standard()
+            .find(target.runtime, target.model_id())
+            .unwrap()
+            .clone();
+        let paths = ["tokens.txt", "nested/encoder.onnx"];
+        entry.selector = ModelFileSelector::Pinned(
+            paths
+                .iter()
+                .map(|path| ModelFile {
+                    path: (*path).into(),
+                    url: format!("https://example.test/{path}"),
+                    size_bytes: 4,
+                    sha256: Some(hex::encode(Sha256::digest(b"good"))),
+                })
+                .collect(),
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let store = ModelStore::with_transport(
+            ModelStoreConfig::new(root.join("models")).unwrap(),
+            Arc::new(FakeTransport {
+                calls: calls.clone(),
+                body: Vec::new(),
+                ignore_range: false,
+            }),
+        )
+        .with_test_catalog(vec![entry]);
+        let seed = || store.seed_bundled_model(target.model_id(), &bundle);
+        crate::fs_ops::write(bundle.join(paths[0]), b"good").unwrap();
+        crate::fs_ops::create_dir(bundle.join("nested")).unwrap();
+        crate::fs_ops::write(bundle.join(paths[1]), b"evil").unwrap();
+        assert!(seed().is_err());
+        assert!(!store.model_dir(&target).unwrap().exists());
+        crate::fs_ops::write(bundle.join(paths[1]), b"good").unwrap();
+        let directory = seed().unwrap();
+        assert!(store.is_installed(&target).unwrap());
+        assert_eq!(store.verified_pinned_model_dir(&target).unwrap(), directory);
+        crate::fs_ops::remove_dir_all(&bundle).unwrap();
+        crate::fs_ops::remove_file(directory.join(MODEL_READY_SENTINEL)).unwrap();
+        assert_eq!(seed().unwrap(), directory); // adopt existing files without a bundle
+        assert_eq!(seed().unwrap(), directory); // idempotent once marked ready
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        crate::fs_ops::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn sherpa_download_creates_runtime_parent_before_commit() {
-        let root =
-            std::env::temp_dir().join(format!("openless-sherpa-model-store-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "openless-sherpa-model-store-{}",
+            uuid::Uuid::new_v4()
+        ));
         let body = b"0123456789".to_vec();
         let transport = Arc::new(FakeTransport {
             calls: Arc::new(AtomicUsize::new(0)),

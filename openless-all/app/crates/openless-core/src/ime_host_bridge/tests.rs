@@ -910,6 +910,166 @@ fn shared_pro_recalls_initials_and_single_characters_without_raw_duplicates() {
 }
 
 #[test]
+fn shared_pro_recalls_full_mixed_and_long_candidates_in_top_twenty() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        d.bridge.controller.lexicon = std::sync::Arc::new(lexicon::Lexicon::composition_fixture());
+        for (input, partial, expected) in [
+            ("woxiangyongpython", "我想", "我想用python"),
+            ("dakaigithub", "打开", "打开GitHub"),
+            ("fayigeemail", "发", "发一个email"),
+            ("yongpythonnihao", "用", "用python你好"),
+            (
+                "mingtianzaoshangyiqiqugongyuansanburanhouyiqigongzuohuijiaxiuxi",
+                "明天早上",
+                "明天早上一起去公园散步然后一起工作回家休息",
+            ),
+        ] {
+            d.refresh(input);
+            let plan = d.send(Command::PlanPro {
+                scope: d.bridge.controller.transaction.scope().into(),
+                input: input.into(),
+                english: false,
+            });
+            ok(&plan);
+            let (ticket, queries) = plan
+                .events
+                .iter()
+                .find_map(|event| match event {
+                    Event::ProPlanned {
+                        ticket, queries, ..
+                    } => Some((*ticket, queries)),
+                    _ => None,
+                })
+                .unwrap();
+            let mut results = vec![Vec::new(); queries.len()];
+            results[0] = vec![input.into(), partial.into()];
+            ok(&d.send(Command::PublishPro {
+                ticket,
+                results,
+                evidence: vec![],
+                clock: crate::ime_pro::Clock {
+                    year: 2026,
+                    month: 1,
+                    day: 1,
+                    hour: 0,
+                    minute: 0,
+                },
+            }));
+            let snapshot = d.bridge.controller.transaction.snapshot().unwrap();
+            assert_ne!(snapshot.preferred().text(), input);
+            assert!(snapshot.candidates().iter().all(|c| c.text() != input));
+            assert!(
+                snapshot
+                    .candidates()
+                    .iter()
+                    .take(20)
+                    .any(|c| { c.text() == expected && c.consume_range() == (0..input.len()) }),
+                "{input}: {:?}",
+                snapshot
+                    .candidates()
+                    .iter()
+                    .map(|c| c.text())
+                    .collect::<Vec<_>>()
+            );
+        }
+        d.bridge.executor.assert_zero_violations();
+    }
+}
+
+#[test]
+#[ignore = "requires the external production replay and generated lexicon"]
+fn production_mixed_and_long_recall_replay() {
+    use serde::Deserialize;
+    use std::path::PathBuf;
+
+    #[derive(Deserialize)]
+    struct Row {
+        input: String,
+        text: String,
+        candidates: Vec<String>,
+    }
+    let fixture = PathBuf::from(std::env::var_os("OPENLESS_IME_RECALL_REPLAY").unwrap());
+    let assets = PathBuf::from(std::env::var_os("OPENLESS_IME_TEST_ASSET_DIR").unwrap());
+    if let Some(lm) = std::env::var_os("OPENLESS_TEST_COMPACT_LM") {
+        assert!(crate::ime_compact_lm::install(
+            crate::ime_resources::shared_registry(),
+            &PathBuf::from(lm),
+            "production-recall-replay".into(),
+        )
+        .unwrap());
+    }
+    let mut stats = [(0, 0, 0); 2];
+    let lexicon = lexicon::Lexicon::load(&assets).unwrap();
+    for line in std::fs::read_to_string(fixture).unwrap().lines() {
+        let row: Row = serde_json::from_str(line).unwrap();
+        let mixed = row.text.bytes().any(|b| b.is_ascii_alphabetic())
+            && row
+                .text
+                .chars()
+                .any(|c| ('\u{4e00}'..='\u{9faf}').contains(&c));
+        let long = row.text.chars().count() >= 20;
+        if !mixed && !long {
+            continue;
+        }
+        let mut d = Driver::new(Platform::Android);
+        d.bridge.controller.lexicon = lexicon.clone();
+        d.refresh(&row.input);
+        let plan = d.send(Command::PlanPro {
+            scope: d.bridge.controller.transaction.scope().into(),
+            input: row.input.clone(),
+            english: false,
+        });
+        ok(&plan);
+        let (ticket, count) = plan
+            .events
+            .iter()
+            .find_map(|event| match event {
+                Event::ProPlanned {
+                    ticket, queries, ..
+                } => Some((*ticket, queries.len())),
+                _ => None,
+            })
+            .unwrap();
+        let mut results = vec![Vec::new(); count];
+        results[0].extend(row.candidates.iter().take(16).cloned());
+        ok(&d.send(Command::PublishPro {
+            ticket,
+            results,
+            evidence: vec![], // this replay predates native coverage metadata
+            clock: crate::ime_pro::Clock {
+                year: 2026,
+                month: 1,
+                day: 1,
+                hour: 0,
+                minute: 0,
+            },
+        }));
+        let snapshot = d.bridge.controller.transaction.snapshot().unwrap();
+        let hit = snapshot
+            .candidates()
+            .iter()
+            .take(20)
+            .any(|c| c.text() == row.text);
+        let baseline = row.candidates.iter().take(20).any(|c| c == &row.text);
+        for (selected, stat) in [mixed, long].into_iter().zip(&mut stats) {
+            if selected {
+                stat.0 += 1;
+                stat.1 += usize::from(baseline);
+                stat.2 += usize::from(hit);
+            }
+        }
+    }
+    for (name, (count, baseline, current)) in ["mixed", "long"].into_iter().zip(stats) {
+        println!("{name} Recall@20: {baseline}/{count} -> {current}/{count}");
+        assert!(
+            count > 0 && current > baseline,
+            "{name} recall did not improve"
+        );
+    }
+}
+
+#[test]
 fn mixed_identity_row_is_replaced_by_the_existing_raw_slot() {
     let mut d = Driver::new(Platform::Android);
     d.refresh("用 Docker");

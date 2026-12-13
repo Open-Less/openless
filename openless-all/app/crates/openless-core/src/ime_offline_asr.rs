@@ -17,6 +17,12 @@ pub fn default_target() -> LocalAsrTarget {
         .expect("built-in IME ASR target")
 }
 
+/// Optional staging location for Android/Harmony package installers. Publish the
+/// unpacked directory here before starting the native host. Desktop does not seed.
+pub fn bundled_source_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("bundled-models").join(DEFAULT_MODEL_ID)
+}
+
 /// A validated installation in the shared model root. The host must keep this
 /// generation immutable and alive while constructing/using the recognizer.
 #[derive(Debug)]

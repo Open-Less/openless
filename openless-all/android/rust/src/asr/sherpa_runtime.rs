@@ -235,11 +235,11 @@ impl SherpaOnnxRuntime {
             anyhow::bail!("sherpa-onnx model {alias} is online-only; use streaming API");
         }
         let audio_ms = pcm_duration_ms(pcm);
-        let pcm_chunks = sherpa_offline_chunks(&target, pcm)
+        let chunk_sizes: Vec<_> = sherpa_offline_chunks(&target, pcm)
             .into_iter()
-            .map(|chunk| chunk.to_vec())
-            .collect::<Vec<_>>();
-        let chunk_count = pcm_chunks.len();
+            .map(<[u8]>::len)
+            .collect();
+        let chunk_count = chunk_sizes.len();
         let loaded_alias = self.ensure_loaded(alias, model_dir).await?;
         let loaded = self
             .state
@@ -251,7 +251,8 @@ impl SherpaOnnxRuntime {
         let started = Instant::now();
         let result = transcribe_loaded_model(
             loaded,
-            pcm_chunks,
+            pcm.to_vec(),
+            chunk_sizes,
             language_hint.map(str::to_string),
             audio_timeout,
         )
@@ -510,14 +511,7 @@ async fn load_model(alias: &str, _dir: &Path) -> Result<LoadedModel> {
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
 fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognizer> {
     let mut config = OfflineRecognizerConfig::default();
-    let default_num_threads = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(1, 4) as i32)
-        .unwrap_or(2);
-    config.model_config.num_threads = default_num_threads;
-    #[cfg(target_os = "windows")]
-    {
-        config.model_config.num_threads = 1;
-    }
+    config.model_config.num_threads = mobile_inference_threads();
     config.model_config.provider = Some("cpu".into());
     match sherpa_target(alias)?.sherpa_family() {
         Some(openless_core::SherpaModelFamily::SenseVoice) => {
@@ -555,14 +549,7 @@ fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognize
                 max_new_tokens: QWEN3_ASR_MAX_NEW_TOKENS,
                 ..Default::default()
             };
-            #[cfg(target_os = "windows")]
-            {
-                config.model_config.num_threads = 1;
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                config.model_config.num_threads = 3;
-            }
+            config.model_config.num_threads = config.model_config.num_threads.min(3);
         }
         Some(openless_core::SherpaModelFamily::Zipformer) => {
             anyhow::bail!("zipformer is not supported by offline batch M2")
@@ -579,11 +566,17 @@ fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognize
 }
 
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+fn mobile_inference_threads() -> i32 {
+    // Leave capacity for audio capture, UI and the IME actor on shared cores.
+    std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(2, 4) as i32)
+        .unwrap_or(2)
+}
+
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
 fn create_online_recognizer(alias: &str, dir: &Path) -> Result<OnlineRecognizer> {
     let mut config = OnlineRecognizerConfig::default();
-    config.model_config.num_threads = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(1, 4) as i32)
-        .unwrap_or(2);
+    config.model_config.num_threads = mobile_inference_threads();
     config.model_config.provider = Some("cpu".into());
     config.enable_endpoint = true;
     config.rule1_min_trailing_silence = 2.4;
@@ -619,12 +612,13 @@ fn path_to_string(path: &Path) -> Result<String> {
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
 async fn transcribe_loaded_model(
     loaded: LoadedOfflineModel,
-    pcm_chunks: Vec<Vec<u8>>,
+    pcm: Vec<u8>,
+    chunk_sizes: Vec<usize>,
     language_hint: Option<String>,
     audio_timeout: std::time::Duration,
 ) -> Result<String> {
     let model_alias = loaded.alias.clone();
-    let chunk_count = pcm_chunks.len();
+    let chunk_count = chunk_sizes.len();
     let decode_model_alias = model_alias.clone();
     log::info!(
         "[sherpa-asr] native decode begin model={} chunks={}",
@@ -635,13 +629,17 @@ async fn transcribe_loaded_model(
         Arc::clone(&loaded.decode_gate),
         audio_timeout,
         move |cancelled| {
-            let mut texts = Vec::with_capacity(pcm_chunks.len());
-            for (chunk_index, pcm) in pcm_chunks.into_iter().enumerate() {
+            let mut texts = Vec::with_capacity(chunk_count);
+            let mut samples = Vec::new();
+            let mut remaining = pcm.as_slice();
+            for (chunk_index, size) in chunk_sizes.into_iter().enumerate() {
+                let (pcm, tail) = remaining.split_at(size);
+                remaining = tail;
                 if cancelled.load(Ordering::Acquire) {
                     anyhow::bail!("sherpa-onnx transcribe cancelled");
                 }
                 let chunk_number = chunk_index + 1;
-                let chunk_audio_ms = pcm_duration_ms(&pcm);
+                let chunk_audio_ms = pcm_duration_ms(pcm);
                 log::info!(
                     "[sherpa-asr] native decode chunk model={} chunk={}/{} audio_ms={} stage=chunk_begin",
                     decode_model_alias,
@@ -649,7 +647,7 @@ async fn transcribe_loaded_model(
                     chunk_count,
                     chunk_audio_ms
                 );
-                let samples = pcm_s16le_to_f32(&pcm)?;
+                fill_pcm_samples(pcm, &mut samples)?;
                 log::info!(
                     "[sherpa-asr] native decode chunk model={} chunk={}/{} samples={} stage=stream_create",
                     decode_model_alias,
@@ -724,7 +722,8 @@ async fn transcribe_loaded_model(
 #[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
 async fn transcribe_loaded_model(
     _loaded: LoadedOfflineModel,
-    _pcm_chunks: Vec<Vec<u8>>,
+    _pcm: Vec<u8>,
+    _chunk_sizes: Vec<usize>,
     _language_hint: Option<String>,
     _audio_timeout: std::time::Duration,
 ) -> Result<String> {
@@ -743,6 +742,7 @@ pub struct SherpaOnlineSession {
     committed_text: String,
     last_partial_text: String,
     last_emitted_text: String,
+    samples: Vec<f32>,
     pending_new_segment: bool,
 }
 
@@ -818,8 +818,11 @@ impl SherpaOnlineSession {
         }
         let execution = Arc::clone(&self.execution);
         let _execution = execution.lock();
-        let samples = pcm_s16le_to_f32(pcm)?;
-        self.accept_samples(&samples, on_token)
+        let mut samples = std::mem::take(&mut self.samples);
+        let result = fill_pcm_samples(pcm, &mut samples)
+            .and_then(|()| self.accept_samples(&samples, on_token));
+        self.samples = samples;
+        result
     }
 
     pub fn finish<F>(&mut self, on_token: &F) -> Result<String>
@@ -1069,6 +1072,7 @@ fn create_online_session_from_loaded(loaded: LoadedOnlineModel) -> Result<Sherpa
         committed_text: String::new(),
         last_partial_text: String::new(),
         last_emitted_text: String::new(),
+        samples: Vec::new(),
         pending_new_segment: false,
     })
 }
@@ -1081,18 +1085,26 @@ fn create_online_session_from_loaded(loaded: LoadedOnlineModel) -> Result<Sherpa
         committed_text: String::new(),
         last_partial_text: String::new(),
         last_emitted_text: String::new(),
+        samples: Vec::new(),
         pending_new_segment: false,
     })
 }
 
-fn pcm_s16le_to_f32(pcm: &[u8]) -> Result<Vec<f32>> {
-    if pcm.len() % 2 != 0 {
+fn fill_pcm_samples(pcm: &[u8], samples: &mut Vec<f32>) -> Result<()> {
+    let chunks = pcm.chunks_exact(2);
+    if !chunks.remainder().is_empty() {
         anyhow::bail!("PCM buffer length is not aligned to i16 samples");
     }
-    Ok(pcm
-        .chunks_exact(2)
-        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0)
-        .collect())
+    samples.clear();
+    samples.extend(chunks.map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0));
+    Ok(())
+}
+
+#[cfg(test)]
+fn pcm_s16le_to_f32(pcm: &[u8]) -> Result<Vec<f32>> {
+    let mut samples = Vec::new();
+    fill_pcm_samples(pcm, &mut samples)?;
+    Ok(samples)
 }
 
 #[cfg(test)]

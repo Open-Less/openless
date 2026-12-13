@@ -162,6 +162,8 @@ fn build_host(
         credentials.clone(),
         dependencies.task_spawner.clone(),
     ));
+    let bundle = openless_core::ime_offline_asr::bundled_source_dir(&data);
+    let models_root = data.join("models");
     let backend = Arc::new(
         OpenLessBackend::new(
             BackendConfig {
@@ -177,6 +179,21 @@ fn build_host(
     runtime
         .block_on(backend.start())
         .map_err(|e| e.to_string())?;
+    if bundle.is_dir() {
+        runtime.spawn_blocking(move || {
+            let result = openless_core::ModelStoreConfig::new(models_root)
+                .and_then(openless_core::ModelStore::new)
+                .and_then(|store| {
+                    store.seed_bundled_model(
+                        openless_core::ime_offline_asr::DEFAULT_MODEL_ID,
+                        &bundle,
+                    )
+                });
+            if let Err(error) = result {
+                eprintln!("[model-store] Harmony bundled model registration failed: {error}");
+            }
+        });
+    }
     Ok(Host {
         runtime,
         backend,

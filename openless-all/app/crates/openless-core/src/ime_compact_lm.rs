@@ -150,6 +150,22 @@ impl CompactLm {
         }
         out
     }
+    /// Incremental bounded score for a dictionary edge in the sentence beam.
+    /// Only the last two tokens can affect the model. Avoid rescoring the prefix.
+    pub(crate) fn composition_score(&self, before: &str, text: &str) -> i64 {
+        let start = before.char_indices().rev().nth(3).map_or(0, |(i, _)| i);
+        let mut context = self.tokens(&before[start..]);
+        if context.is_empty() {
+            context.push("<s>");
+        }
+        let mut score = 0.0;
+        for token in self.tokens(text) {
+            score += self.score_token(&context, token).0;
+            context.push(token);
+        }
+        (score * 2.0).round() as i64
+    }
+
     pub fn features(&self, before: &str, text: &str) -> (f32, f32, f32) {
         let mut context = self.tokens(before);
         if context.is_empty() {

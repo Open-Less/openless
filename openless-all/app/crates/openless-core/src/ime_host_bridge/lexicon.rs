@@ -24,6 +24,7 @@ pub(super) struct Lexicon {
     t9: OnceLock<crate::ime_fourteen::T9Vocabulary>,
     words: OnceLock<std::collections::BTreeSet<String>>,
     english: OnceLock<std::collections::BTreeSet<String>>,
+    composition: OnceLock<BTreeMap<String, Vec<usize>>>,
     // Retain actual installed mappings for the actor lifetime. Registry pressure can evict its
     // own refs but never invalidates a live actor's dictionary views.
     owners: Vec<std::sync::Arc<crate::ime_resources::ResourceOwner>>,
@@ -145,6 +146,7 @@ impl Lexicon {
             let _ = data.initial_queries("zz");
             let _ = data.glide(&[center(b'a')], false);
             let _ = data.rank_hits("");
+            let _ = data.composition_index();
             let _ = data.predictions("");
             Ok(data)
         })
@@ -191,6 +193,186 @@ impl Lexicon {
             singles: BTreeMap::from([("ni".into(), vec!["你".into(), "尼".into()]), ("a".into(), vec!["啊".into()])]),
             en: Self::parse("hello\t100\ncomputer\t90\nkeyboard\t80\ntomorrow\t70\nmeeting\t60\n", true).unwrap(), ..Self::default() }
     }
+
+    #[cfg(test)]
+    pub(super) fn composition_fixture() -> Self {
+        let mut data = Self::fixture();
+        data.zh.extend(
+            Self::parse(
+                concat!(
+                    "woxiang\t我想\t100\ndakai\t打开\t100\nyige\t一个\t100\n",
+                    "mingtian\t明天\t100\nzaoshang\t早上\t100\nyiqi\t一起\t100\n",
+                    "qugongyuan\t去公园\t100\nsanbu\t散步\t100\nranhou\t然后\t100\n",
+                    "huijia\t回家\t100\nxiuxi\t休息\t100\n",
+                ),
+                false,
+            )
+            .unwrap(),
+        );
+        data.singles.insert("yong".into(), vec!["用".into()]);
+        data.singles.insert("fa".into(), vec!["发".into()]);
+        data.en
+            .extend(Self::parse("python\t100\nemail\t100\n", true).unwrap());
+        data
+    }
+    fn composition_index(&self) -> &BTreeMap<String, Vec<usize>> {
+        self.composition.get_or_init(|| {
+            let mut index = BTreeMap::<String, Vec<usize>>::new();
+            for (i, term) in self.zh.iter().enumerate() {
+                let rows = index.entry(term.key.clone()).or_default();
+                rows.push(i);
+                rows.sort_unstable_by_key(|&i| (std::cmp::Reverse(self.zh[i].frequency), i));
+                rows.truncate(8);
+            }
+            index
+        })
+    }
+
+    /// Full-cover paths only. Separate beams keep all-pinyin paths from starving
+    /// mixed paths (and keep an initial English token alive until Chinese appears).
+    pub(super) fn composed(&self, input: &str) -> Vec<String> {
+        const WIDTH: usize = 32;
+        if self.zh.is_empty()
+            || !(5..=128).contains(&input.len())
+            || !input.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return Vec::new();
+        }
+        let zh = self.composition_index();
+        let en = self
+            .english
+            .get_or_init(|| self.en.iter().map(|t| t.key.clone()).collect());
+        let long = input.len() >= 16 && !zh.contains_key(input);
+        let lm = long.then(crate::ime_compact_lm::snapshot).flatten();
+        // Technical terms can be shorter than four letters, absent from the
+        // general dictionary, or ambiguous with pinyin (e.g. API).
+        let technical = |key| match key {
+            "api" => Some("API"),
+            "cpu" => Some("CPU"),
+            "docker" => Some("Docker"),
+            "git" => Some("Git"),
+            "github" => Some("GitHub"),
+            "gpu" => Some("GPU"),
+            "http" => Some("HTTP"),
+            "https" => Some("HTTPS"),
+            "ieee" => Some("IEEE"),
+            "javascript" => Some("JavaScript"),
+            "openai" => Some("OpenAI"),
+            "python" => Some("Python"),
+            "rust" => Some("Rust"),
+            "sql" => Some("SQL"),
+            "tcp" => Some("TCP"),
+            "utf" => Some("UTF"),
+            _ => None,
+        };
+        // Don't inject incidental English substrings into valid pinyin sentences.
+        // This uses the syllable inventory, not the size of the local vocabulary.
+        if technical(input).is_some() || en.contains(input) {
+            return Vec::new();
+        }
+        static SYLLABLES: OnceLock<std::collections::BTreeSet<&'static str>> = OnceLock::new();
+        let syllables =
+            SYLLABLES.get_or_init(|| crate::ime_pro::syllables().iter().copied().collect());
+        let mut pinyin = [false; 129];
+        pinyin[0] = true;
+        for end in 1..=input.len() {
+            pinyin[end] = (end.saturating_sub(6)..end)
+                .any(|start| pinyin[start] && syllables.contains(&input[start..end]));
+        }
+        let generic_english = !pinyin[input.len()];
+        if !long
+            && !generic_english
+            && !(0..input.len().saturating_sub(2)).any(|i| {
+                (i + 3..=input.len().min(i + 10)).any(|end| technical(&input[i..end]).is_some())
+            })
+        {
+            return Vec::new();
+        }
+        type Path = (i64, String);
+        let mut beams: Vec<[Vec<Path>; 4]> =
+            (0..=input.len()).map(|_| Default::default()).collect();
+        beams[0][0].push((0, String::new()));
+        for start in 0..input.len() {
+            let source = std::mem::take(&mut beams[start]);
+            if source.iter().all(Vec::is_empty) {
+                continue;
+            }
+            for end in start + 1..=input.len().min(start + 32) {
+                let key = &input[start..end];
+                let mut extend = |kind: usize, text: &str, weight: i64| {
+                    for (state, paths) in source.iter().enumerate() {
+                        // Allow one contiguous English dictionary word per path.
+                        if kind == 2 && state & 2 != 0 {
+                            continue;
+                        }
+                        let dest = &mut beams[end][state | kind];
+                        for (score, prefix) in paths {
+                            let score = score
+                                + weight
+                                + lm.as_ref()
+                                    .filter(|_| (state | kind) == 1)
+                                    .map_or(0, |lm| lm.composition_score(prefix, text));
+                            if dest.len() >= WIDTH && score <= dest[WIDTH - 1].0 {
+                                continue;
+                            }
+                            let candidate = format!("{prefix}{text}");
+                            if let Some(i) = dest.iter().position(|row| row.1 == candidate) {
+                                if dest[i].0 >= score {
+                                    continue;
+                                }
+                                dest.remove(i);
+                            }
+                            let i = dest.partition_point(|row| row.0 >= score);
+                            if i < WIDTH {
+                                dest.insert(i, (score, candidate));
+                                dest.truncate(WIDTH);
+                            }
+                        }
+                    }
+                };
+                if let Some(rows) = zh.get(key) {
+                    for &i in rows {
+                        let term = &self.zh[i];
+                        // Log-frequency prior with a per-edge cost: prefer real phrases
+                        // over spelling a sentence with isolated high-frequency characters.
+                        extend(
+                            1,
+                            &term.text,
+                            i64::from(term.frequency.ilog2().min(24)) - 28,
+                        );
+                    }
+                }
+                if let Some(rows) = self.singles.get(key) {
+                    for (rank, text) in rows.iter().take(4).enumerate() {
+                        extend(1, text, -21 - rank as i64 * 2);
+                    }
+                }
+                if let Some(word) = technical(key) {
+                    extend(2, word, -12);
+                    // Keep the typed spelling as an alternate, not a raw duplicate.
+                    if en.contains(key) || key == "github" {
+                        extend(2, key, -15);
+                    }
+                } else if generic_english
+                    && key.len() >= 4
+                    && en.contains(key)
+                    && !zh.contains_key(key)
+                    && !self.singles.contains_key(key)
+                {
+                    extend(2, key, -16);
+                }
+            }
+        }
+        let [_, chinese, _, mixed] = beams.pop().unwrap();
+        mixed
+            .into_iter()
+            .take(8)
+            .chain(chinese.into_iter().filter(|_| long))
+            .take(20)
+            .map(|(_, text)| text)
+            .collect()
+    }
+
     pub(super) fn single_fallback(&self, input: &str) -> (usize, &[String]) {
         if input.len() > 32 || !input.bytes().all(|b| b.is_ascii_lowercase()) {
             return (0, &[]);

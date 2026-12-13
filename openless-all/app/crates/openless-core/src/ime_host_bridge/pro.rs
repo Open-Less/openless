@@ -357,6 +357,22 @@ impl Controller {
             Vec::new()
         };
         let mut texts: Vec<(String, u16)> = hits.iter().map(|hit| (hit.text.clone(), 0)).collect();
+        let native_full = native_rows.keys().any(|text| !text.is_ascii());
+        // The primary publication has already exposed these rows. Supplemental
+        // queries may extend the lease, but must not decode the same beam again.
+        let composed = if p.lexicon_enabled && p.lease.is_none() {
+            lexicon.composed(&p.input)
+        } else {
+            Vec::new()
+        };
+        for text in &composed {
+            if texts.len() >= 28 {
+                break;
+            }
+            if !texts.iter().any(|(s, _)| s == text) {
+                texts.push((text.clone(), 0));
+            }
+        }
         // Fair round-robin: an ambiguous T9 path must not consume the entire merge budget
         // before later paths (e.g. ni'hao) contribute even their first candidate.
         for row in 0..16 {
@@ -428,7 +444,9 @@ impl Controller {
             && !texts
                 .iter()
                 .any(|(text, cost)| *cost == 0 && text.is_ascii());
-        let prefer_raw = abbreviation || result.ranked.first().is_some_and(|c| c.id == 0);
+        let prefer_raw = abbreviation
+            || ((composed.is_empty() || native_full)
+                && result.ranked.first().is_some_and(|c| c.id == 0));
         let mut ranked: Vec<_> = result
             .ranked
             .into_iter()
@@ -442,7 +460,22 @@ impl Controller {
                 Some((c.text, cost, adjusted))
             })
             .collect();
-        ranked.sort_by(|a, b| (a.1 != 0).cmp(&(b.1 != 0)).then(b.2.cmp(&a.2)));
+        ranked.sort_by(|a, b| {
+            let tier = |row: &(String, u16, i64)| {
+                if row.1 != 0 {
+                    2
+                } else if !native_full
+                    && !composed.is_empty()
+                    && !composed.contains(&row.0)
+                    && !hits.iter().any(|hit| hit.text == row.0)
+                {
+                    1
+                } else {
+                    0
+                }
+            };
+            tier(a).cmp(&tier(b)).then(b.2.cmp(&a.2))
+        });
         let mut extra = features::extras(
             policy,
             &self.pro.config,
