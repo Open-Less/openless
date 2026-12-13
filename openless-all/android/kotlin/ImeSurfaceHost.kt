@@ -25,10 +25,11 @@ internal class ImeSurfaceHost(context: Context) : ViewGroup(context) {
 
     fun render(keyboard: View, draft: View?, draftKey: Any? = draft) {
         if (this.keyboard !== keyboard) {
-            this.keyboard?.let(::removeView)
+            val previous = this.keyboard
             (keyboard.parent as? ViewGroup)?.removeView(keyboard)
             this.keyboard = keyboard
             addView(keyboard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            previous?.let(::removeView)
         }
         if (this.draft !== draft) {
             draftScroll.removeAllViews()

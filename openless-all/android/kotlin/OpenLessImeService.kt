@@ -494,7 +494,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (event.optLong("requestId") != imeRequestId || imeRequestId == 0L) {
             event.optString("sessionId").takeIf { it.isNotBlank() }?.let(imeFrameGate::retire)
             if (event.optLong("requestId") == lastCancelledImeRequest && event.optString("error") == "Persistence") {
-                OpenLessNativeNotice.makeText(this, ui("录音清理失败，重新打开应用后重试", "Recording cleanup failed; reopen the app to retry"), Toast.LENGTH_LONG).show()
+                Toast.makeText(this, ui("录音清理失败，重新打开应用后重试", "Recording cleanup failed; reopen the app to retry"), Toast.LENGTH_SHORT).show()
             }
             return
         }
@@ -979,7 +979,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     internal fun selectKeyboardChoice(choice: String) {
-        if (choice !in ImeKeyboardChoices.all.map { it.id }) return
+        if (choice != "english" && ImeKeyboardChoices.all.none { it.id == choice }) return
         // Close/revoke the old draft without committing it. Drain any already-claimed write
         // before admitting the next owner; repeated selections coalesce to the latest choice.
         if (pendingKeyboardChoice != null) { pendingKeyboardChoice = choice; return }
@@ -1018,6 +1018,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val message = when {
             choice == "pinyin14" -> "十四键尚未接入，已切换至拼音二十六键"
             selectedKeyboardChoice() != choice -> "当前输入框或引擎暂不支持该方案，已保留可用键盘；请在普通文本框中重试"
+            choice == "english" -> "已切换至英文"
             choice == "double" -> "已切换至双拼键盘（小鹤双拼）"
             choice == "wubi" -> "已切换至五笔键盘（五笔86）"
             else -> "已切换至${ImeKeyboardChoices.all.single { it.id == choice }.label}"
@@ -1194,6 +1195,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         typingPanel?.useFlexShell()
         val panelPx = keyboardPanelHeightPx() + (typingPanel?.preeditHeadroomPx ?: 0)
         val raisePx = keyboardRaiseHeightPx()
+        // A mode change swaps only the child. Keep the measured shell, its safe
+        // insets and touchBounds alive through the next traversal.
+        val current = flexShell?.takeIf { it.parent === surfaceHost && surfaceHost != null }
+        val mounted = current?.getChildAt(0) as? RaisedKeyboardHost
+        if (current != null && mounted != null) {
+            mounted.extensionHeight = 0
+            mounted.addView(content, 0, LinearLayout.LayoutParams(-1, panelPx))
+            mounted.removeViewAt(1)
+            current.attachOverlay(typingPanel?.preeditHeadroom)
+            return current
+        }
         val raised = RaisedKeyboardHost(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(
@@ -1311,6 +1323,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         undoRedoButton = null
         editResultButton = null
         refreshLanguage()
+        panelVoiceHost = null
         val content = when {
             inputMode == InputMode.ENGLISH -> buildKeyboardView()
             inputMode == InputMode.STROKE -> strokeController.buildStrokeView()
@@ -1319,6 +1332,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             else -> buildKeyboardView()
         }
         panelMotion = ImePanelMotion(content, keyboardHeader)
+        panelVoiceHost = if (typingPanel != null) null else ImePanelVoiceHost(content, keyboardPalette(), englishUi, ::releasePanelVoice)
+        val surface = panelVoiceHost ?: content
         val speechPrefs=getSharedPreferences("openless_ime_ui",MODE_PRIVATE)
         val speechUi=nativeProducerBridge!=null && speechPrefs.getBoolean("ime_actor_enabled",false) && speechPrefs.getBoolean("ime_speech_draft",false)
         val keyboard = if(speechUi){
@@ -1326,14 +1341,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 speechPreview=TextView(this@OpenLessImeService).apply { textSize=18f;setPadding(dp(12),dp(4),dp(12),dp(4));maxLines=4;visibility=View.GONE }
                 speechConfirm=android.widget.Button(this@OpenLessImeService).apply { visibility=View.GONE;setOnClickListener {confirmSpeechDraft()} }
                 speechWords=android.widget.LinearLayout(this@OpenLessImeService).apply{orientation=android.widget.LinearLayout.HORIZONTAL}
-                addView(speechPreview);addView(android.widget.HorizontalScrollView(this@OpenLessImeService).apply{addView(speechWords)});addView(speechConfirm);addView(content)
+                addView(speechPreview);addView(android.widget.HorizontalScrollView(this@OpenLessImeService).apply{addView(speechWords)});addView(speechConfirm);addView(surface)
             }
             paintSpeechPreview();applyKeyboardRaise(speechContainer)
-        }else{speechPreview=null;speechConfirm=null;speechWords=null;applyKeyboardRaise(content)}
+        }else{speechPreview=null;speechConfirm=null;speechWords=null;applyKeyboardRaise(surface)}
         keyboardSurface = keyboard
         window?.window?.let { ImeNavigationBar.sync(it, ImeSurfaceBackground.bottomColor(content, keyboardPalette())) }
         val draft = buildDraftBar()
         surfaceHost?.render(keyboard, draft, draftEdit)
+        if (panelVoiceHost != null) renderVoiceUi()
         typingPanel?.onLocalCard=localCard
         presentation?.let { typingPanel?.restorePresentation(it) }
         liveIme?.repaint()
@@ -1381,6 +1397,30 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         backendLinkIndicator = it.indicator
         updateBackendLinkIndicator()
+    }
+
+    private var panelVoiceHost: ImePanelVoiceHost? = null
+    private val panelVoiceErrors by lazy { ImeVoiceErrors(this) }
+    internal fun startPanelVoice(hold: Boolean) {
+        if (!hold) { startToolbarDictation(); return }
+        val host = panelVoiceHost ?: return
+        if (dictationEditingLocked() || recording || processing) return
+        toggleDictation(holdCapture = true)
+        if (recording) {
+            typingVoiceOwner = ImeRequestOwner(sessionEpoch, imeRequestId)
+            host.beginHold()
+        }
+    }
+    private fun releasePanelVoice(target: ImeVoiceSlide.Target) {
+        if (typingVoiceOwner?.matches(sessionEpoch, imeRequestId) != true || !recording) return
+        if (target == ImeVoiceSlide.Target.CANCEL) {
+            typingVoiceOwner = null
+            cancelDictation()
+        } else {
+            typingVoiceRelease = target
+            rawModeArmed = target == ImeVoiceSlide.Target.NORMAL
+            toggleDictation()
+        }
     }
 
     private fun startToolbarDictation() {
@@ -1543,7 +1583,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 else if (recording || processing) {
                     false
                 } else if (!rimePinyinController.isEmpty()) {
-                    updateStatus(ui("请先确认拼音候选，再开始说话", "Confirm the Pinyin candidate before speaking"))
+                    Toast.makeText(this, ui("请先确认拼音候选，再开始说话", "Confirm the Pinyin candidate before speaking"), Toast.LENGTH_SHORT).show()
                     false
                 } else {
                     finalizeEnglishComposingWord()
@@ -1611,6 +1651,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             onHideKeyboard = ::hideKeyboardPanel,
             onSystemInputMethod = { if(!dictationEditingLocked()) (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker() },
             onLiteral = ::insertTypingLiteral,
+            onDirectKey = ::commitDirectKey,
             onLegacyBoundary = { source, prefix ->
                 if (liveIme == null && !liveQuarantined && latinInputMode == LatinInputMode.PINYIN && !recording && !processing)
                     rimePinyinController.filterBoundary(source, prefix, ::renderPinyinCandidates)
@@ -1887,6 +1928,28 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (!accepted || connection !== currentInputConnection) return ImePendingWrite.Outcome.UNKNOWN
         runCatching { rimePinyinController.recordCommittedText(text); performSemanticHaptic(ImeFeedbackIntent.SELECTION) }
         return ImePendingWrite.Outcome.APPLIED
+    }
+
+    /** Digit and popup keys are word boundaries, never letter evidence or candidate input. */
+    private fun commitDirectKey(value: String) {
+        if (value.isEmpty() || dictationEditingLocked() || pendingKeyboardChoice != null) return
+        val actor = liveIme
+        when {
+            actor != null -> {
+                if (!canQueueTyping(actor)) return
+                actor.insertLiteral(value, finishWord = true)
+            }
+            latinInputMode == LatinInputMode.PINYIN && rimePinyinController.hasCompositionWork() -> {
+                // Includes queued keys whose spelling has not reached the UI yet.
+                rimePinyinController.insertDirect(value, ::renderPinyinCandidates)
+            }
+            else -> {
+                if (currentInputConnection?.commitText(value, 1) != true) return
+                clearEnglishAutoText()
+                if (latinInputMode == LatinInputMode.ENGLISH) finalizeEnglishComposingWord()
+            }
+        }
+        consumeShiftOnce()
     }
 
     private fun insertTypingLiteral(value:String):Boolean {
@@ -3135,17 +3198,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             if (nativeProducerBridge != null) {
                 updateProducerTarget(currentInputEditorInfo)
                 if (!producerBinding.canCapture()) {
-                    updateStatus(ui("输入目标未就绪或受保护，禁止听写", "Input target unavailable or protected; dictation disabled"))
+                    Toast.makeText(this, ui("输入目标未就绪或受保护，禁止听写", "Input target unavailable or protected; dictation disabled"), Toast.LENGTH_SHORT).show()
                     return
                 }
             }
         if (isSensitiveField(currentInputEditorInfo)) {
-            updateStatus("敏感字段，禁止听写")
+            Toast.makeText(this, ui("敏感字段，禁止听写", "Dictation disabled in this field"), Toast.LENGTH_SHORT).show()
             return
         }
         microphoneGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!microphoneGranted) {
-            updateStatus("请先授予麦克风权限")
+            Toast.makeText(this, ui("请先授予麦克风权限", "Microphone permission required"), Toast.LENGTH_SHORT).show()
             return
         }
             if (!isBackendReady()) {
@@ -3538,7 +3601,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             else -> snapshot.message
         }
         status?.text = caption
-        status?.visibility = if(snapshot.phase == ImeVoicePhase.ERROR || busy || capture || !snapshot.canStart) View.VISIBLE else View.GONE
+        status?.visibility = if (busy || capture) View.VISIBLE else View.GONE
         status?.setTextColor(recordingAccentColor())
         voiceRawHint?.text = rawModeHintText()
         voiceRawHint?.setTextColor(rawModeHintColor())
@@ -3558,6 +3621,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             ownsImeRequest() && recording -> ui("结束听写", "Finish dictation")
             snapshot.canStart -> ui("开始听写", "Start dictation")
             else -> caption
+        }
+        panelVoiceHost?.let { host ->
+            val error = snapshot.phase == ImeVoicePhase.ERROR
+            panelVoiceErrors.update(caption.takeIf { error && !capture && !busy })
+            host.render(if (error) "" else caption, capture, busy, if (pushAudio) snapshot.audioLevel else null)
         }
         typingPanel?.renderVoice(
             caption, capture, busy, if (pushAudio) snapshot.audioLevel else null,
@@ -3695,7 +3763,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (requestId == imeRequestId) {
             setState("error", message)
         } else {
-            OpenLessNativeNotice.makeText(this, message, Toast.LENGTH_LONG).show()
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         }
         return message
     }

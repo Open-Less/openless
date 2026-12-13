@@ -18,7 +18,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], application = Application::class, manifest = Config.NONE)
 class ImeKeyboardPickerTest {
-    @Test fun exactEightSquareCardsRouteEveryChoiceAndHighlightOnlyActiveMode() {
+    @Test fun sixCenteredSquareCardsRouteEveryChoiceAndHighlightOnlyActiveMode() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val activity = owner.get()
             for (dark in listOf(false, true)) for (width in listOf(320, 480, 1080)) {
@@ -28,10 +28,13 @@ class ImeKeyboardPickerTest {
                 picker.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY))
                 picker.layout(0, 0, width, 500)
                 val grid = picker.getChildAt(0) as GridLayout
-                assertEquals(4, grid.columnCount); assertEquals(2, grid.rowCount); assertEquals(7, grid.childCount)
+                assertEquals(3, grid.columnCount); assertEquals(2, grid.rowCount); assertEquals(6, grid.childCount)
                 val cards = (0 until grid.childCount).map { grid.getChildAt(it) as TextView }
-                assertEquals(listOf("拼音九键", "拼音二十六键", "手写", "五笔键盘", "双拼键盘", "英文二十六键", "笔画键盘"), cards.map { it.text.toString() })
+                assertEquals(listOf("拼音九键", "拼音二十六键", "手写", "五笔键盘", "双拼键盘", "笔画键盘"), cards.map { it.text.toString() })
                 assertEquals(listOf("五笔键盘"), cards.filter { it.isSelected }.map { it.text.toString() })
+                assertEquals(width.toFloat(), (cards.first().left + cards[2].right).toFloat(), 1f)
+                assertEquals(500f, (cards.first().top + cards.last().bottom).toFloat(), 1f)
+                assertTrue(cards.first().width <= (IME_TILE_DP * activity.resources.displayMetrics.density).toInt())
                 cards.forEach { card ->
                     assertTrue(card.width > 0); assertEquals(card.width, card.height)
                     assertTrue(card.left >= 0); assertTrue(card.right <= grid.width)
@@ -165,7 +168,8 @@ class ImeKeyboardPickerTest {
             activity.setContentView(panel)
             ImeKeyboardChoices.all.forEach { choice ->
                 panel.openTool("modes")
-                assertTrue(panel.findViewWithTag<View>("ime-keyboard-choice-english").isSelected)
+                assertNull(panel.findViewWithTag<View>("ime-keyboard-choice-english"))
+                assertTrue(panel.findViewWithTag<View>("ime-keyboard-choice-pinyin26").isSelected)
                 panel.findViewWithTag<View>("ime-keyboard-choice-${choice.id}").performClick()
                 assertNull(panel.findViewWithTag<View>("ime-keyboard-picker"))
             }

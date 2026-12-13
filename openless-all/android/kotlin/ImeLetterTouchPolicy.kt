@@ -10,13 +10,7 @@ internal object ImeLetterTouchPolicy {
         else -> Direction.TAP
     }
     fun alternatives(letter: String, secondary: String?): List<String> {
-        val variants=when(letter.lowercase()) {
-            "a" -> listOf("á","à","ä","â","æ"); "e" -> listOf("é","è","ë","ê")
-            "i" -> listOf("í","ì","ï","î"); "o" -> listOf("ó","ò","ö","ô","œ")
-            "u" -> listOf("ú","ù","ü","û"); "n" -> listOf("ñ"); "c" -> listOf("ç"); "s" -> listOf("ß")
-            else -> emptyList()
-        }
-        return (listOfNotNull(secondary)+listOf(letter.lowercase(),letter.uppercase())+variants).distinct()
+        return listOfNotNull(letter.uppercase(), secondary, letter.lowercase()).distinct()
     }
     fun selection(x:Float, left:Float, cell:Float, count:Int):Int = ((x-left)/cell.coerceAtLeast(1f)).toInt().coerceIn(0,(count-1).coerceAtLeast(0))
 }

@@ -19,10 +19,14 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     private var bottomInset = 0
     private val gutter = Rect()
     private val gutterPaint = android.graphics.Paint()
-    fun attachOverlay(layer: ViewGroup) {
-        (layer.parent as? ViewGroup)?.removeView(layer)
+    fun attachOverlay(layer: ViewGroup?) {
+        if (overlay === layer) return
+        overlay?.let(::removeView)
         overlay = layer
-        addView(layer)
+        if (layer != null) {
+            (layer.parent as? ViewGroup)?.removeView(layer)
+            addView(layer)
+        }
     }
     override fun dispatchDraw(canvas: android.graphics.Canvas) {
         if (!gutter.isEmpty) canvas.drawRect(gutter, gutterPaint)
@@ -146,7 +150,8 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         val layer = overlay
         // The transparent slot is part of the docked footprint, not of the body.
         // Visibility changes inside the overlay must never change either measurement.
-        overhang = if (layer != null) minOf(dp(52), (safeFrame.height - 1).coerceAtLeast(0)) else 0
+        // Reserve the same transparent slot even when this mode has no preedit pill.
+        overhang = minOf(dp(52), (safeFrame.height - 1).coerceAtLeast(0))
         gutterPaint.color = palette.surface
         val maxHeight = (safeFrame.height - if (floating) 0 else overhang).coerceAtLeast(1)
         val extension = extensionHeight()

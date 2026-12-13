@@ -3,7 +3,8 @@ package com.openless.app
 import android.app.Activity
 import android.app.Application
 import android.view.View
-import android.widget.TextView
+import android.widget.Toast
+import org.robolectric.shadows.ShadowToast
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,23 +25,22 @@ class ImeVoiceErrorVisibilityTest {
             val panel = ImeTypingPanel(context, ImePalette.resolve(false), header, {}, {}, { false }, {}, interfaceEnglish = english)
             owner.get().setContentView(panel)
             panel.submitCandidates(listOf(ImeTypingPanel.Candidate("candidate", {})), "preedit")
-            val error = panel.findViewWithTag<TextView>("ime-voice-error")
+            val count = ShadowToast.shownToastCount()
             panel.renderVoice("Preparing recording", false, true)
-            assertEquals(View.GONE, error.visibility)
+            assertEquals(count, ShadowToast.shownToastCount())
             panel.renderVoice(message, false, false, error = true)
             panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
             panel.layout(0, 0, 1080, 900)
-            assertTrue(error.isShown)
-            assertTrue(error.height > 0)
-            assertEquals(message, error.text.toString())
-            assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, error.accessibilityLiveRegion)
-            assertNotSame(header.parent, error.parent)
-            panel.renderVoice("Tap to start speaking", false, false, error = false)
-            assertEquals(View.GONE, error.visibility)
-            assertEquals("", error.text.toString())
+            assertNull(panel.findViewWithTag<View>("ime-voice-error"))
+            assertEquals(message, ShadowToast.getTextOfLatestToast())
+            assertEquals(Toast.LENGTH_SHORT, ShadowToast.getLatestToast().duration)
             panel.renderVoice(message, false, false, error = true)
+            assertEquals(count + 1, ShadowToast.shownToastCount())
+            panel.renderVoice("Tap to start speaking", false, false, error = false)
+            panel.renderVoice(message, false, false, error = true)
+            assertEquals(count + 2, ShadowToast.shownToastCount())
             panel.renderVoice("Recording", true, false, error = false)
-            assertEquals(View.GONE, error.visibility)
+            assertTrue(panel.findViewWithTag<View>("ime-voice-sheet").isShown)
         }
     }
 }

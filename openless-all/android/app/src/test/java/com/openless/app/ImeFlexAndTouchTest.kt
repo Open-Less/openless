@@ -71,12 +71,15 @@ class ImeFlexAndTouchTest {
             send(p,0,a.first,a.second)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600));layout(p)
             val bubble=p.findViewWithTag<LinearLayout>("ime-long-press-choices")
-            assertEquals(View.VISIBLE,bubble.visibility);assertTrue(bubble.childCount>=3)
+            assertEquals(View.VISIBLE,bubble.visibility);assertEquals(3,bubble.childCount)
+            assertEquals("A",bubble.getChildAt(0).contentDescription)
+            assertTrue(bubble.getChildAt(1).isSelected)
+            assertEquals("a",bubble.getChildAt(2).contentDescription)
             val center=point(p,bubble.getChildAt(2))
             val target=(center.first+bubble.translationX) to center.second
             send(p,2,target.first,a.second,650);assertTrue("target=$target x=${bubble.x} w=${bubble.width} selected=${(0 until bubble.childCount).filter { bubble.getChildAt(it).isSelected }}",bubble.getChildAt(2).isSelected)
             send(p,1,target.first,a.second,660)
-            assertEquals(listOf<ImeKeyAction>(ImeKeyAction.Text("A")),actions);assertEquals(View.GONE,bubble.visibility)
+            assertEquals(listOf<ImeKeyAction>(ImeKeyAction.Text("a")),actions);assertEquals(View.GONE,bubble.visibility)
         }
     }
     @Test fun longPressCancelNeverCommits() {

@@ -667,16 +667,21 @@ class ImeLiveSession(
             })
         }
     }
-    fun insertLiteral(text: String) {
+    fun insertLiteral(text: String, finishWord: Boolean = false) {
         if (toolEditor) { input(text); return }
         if(blocked || text.isEmpty() || text.codePointCount(0,text.length)>4096)return
         val focused=focus.get()
         invalidate();enqueue {
             lastSpaceAt=0
             if(focused!=focus.get())return@enqueue
+            if (finishWord && !finishPendingWord(focused)) return@enqueue
             if(raw.isNotEmpty()){render(raw,lastRows,"请先确认草稿");return@enqueue}
-            literalDraft=true;raw=text;draftCursor=-1;refresh(capture())
-            command(JSONObject().put("command","lock_and_commit").put("revision",revision).put("candidate","0").put("learning",JSONObject.NULL),tolerate=true)
+            // The actor still owns authorization and acknowledgement, but literal keys
+            // must never publish the transient raw snapshot to the candidate strip.
+            literalDraft = true; raw = text; draftCursor = -1
+            refresh(capture(), paint = !finishWord)
+            command(JSONObject().put("command", "lock_and_commit").put("revision", revision)
+                .put("candidate", "0").put("learning", JSONObject.NULL), tolerate = true, paint = !finishWord)
             drain(focused)
         }
     }
@@ -850,15 +855,19 @@ class ImeLiveSession(
     fun symbolLayout(channel:String,done:(List<String>)->Unit){enqueue{call("state",capture().state.toString());val result=command(JSONObject().put("command","symbol_layout").put("channel",channel),tolerate=true,paint=false);events(result).firstOrNull{it.optString("event")=="symbol_layout"}?.optJSONArray("symbols")?.let{rows->done((0 until rows.length()).map{rows.getString(it)})}}}
     fun resetSymbolFrequency(){enqueue{command(JSONObject().put("command","reset_symbol_frequency"),paint=false)}}
     fun symbolInput(channel:String,symbol:String,done:(List<String>)->Unit={}){if(toolEditor){input(symbol);return};if(blocked)return;invalidate();enqueue{punctuationNow(symbol,channel);if(!blocked)symbolLayout(channel,done)}}
+    private fun finishPendingWord(focused: Long): Boolean {
+        if (raw.isEmpty()) return true
+        val row = lastRows.firstOrNull() ?: return false
+        call("state", capture().state.toString())
+        val result = command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision)
+            .put("candidate", row.id).put("learning", JSONObject.NULL), tolerate = true)
+        if (events(result).any { it.optString("event") == "rejected" }) return false
+        drain(focused)
+        return !blocked && raw.isEmpty() && focused == focus.get()
+    }
     private fun punctuationNow(symbol:String,channel:String?=null, literalDecimal: Boolean = false) {
         lastSpaceAt=0
-        if(raw.isNotEmpty()){
-            val row=lastRows.firstOrNull()?:return
-            call("state",capture().state.toString())
-            val result=command(JSONObject().put("command","lock_and_commit").put("revision",row.revision).put("candidate",row.id).put("learning",JSONObject.NULL),tolerate=true)
-            if(events(result).any{it.optString("event")=="rejected"})return
-            drain(focus.get());if(blocked||raw.isNotEmpty())return
-        }
+        if (!finishPendingWord(focus.get())) return
         refresh(capture());val action=JSONObject().put("command",if(channel==null)"punctuation" else "symbol_input").put("symbol",symbol).put("language",if(english || literalDecimal)"english" else "chinese");if(channel!=null)action.put("channel",channel);command(action);drain(focus.get())
     }
     fun observeExternalChange() {

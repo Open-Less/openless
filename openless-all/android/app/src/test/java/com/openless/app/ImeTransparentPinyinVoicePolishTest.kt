@@ -116,7 +116,8 @@ class ImeTransparentPinyinVoicePolishTest {
                 assertEquals(ImeVoiceSlide.Target.NORMAL, slide.moveInVisibleTargets(rect.right.toFloat(), rect.centerY().toFloat(), rects))
                 assertEquals(ImeVoiceSlide.Target.NORMAL, slide.moveInVisibleTargets(rect.centerX().toFloat(), rect.bottom.toFloat(), rects))
                 val child = row.getChildAt(i) as TextView
-                assertTrue(child.isSelected); assertTrue(child.text.contains(listOf("取消", "翻译", "润色")[i]))
+                assertTrue(child.isSelected); assertEquals(listOf("润色", "取消", "翻译")[i], child.text.toString())
+                assertNull(row.background)
             }
             assertEquals(ImeVoiceSlide.Target.NORMAL, slide.moveInVisibleTargets(500f, 700f, row.visibleTargetRects()))
             assertEquals(ImeVoiceSlide.Target.NORMAL, slide.finish())
@@ -131,8 +132,8 @@ class ImeTransparentPinyinVoicePolishTest {
         try {
             val row = ImeVoiceTargetRow(c, ImePalette.resolve(false), false)
             row.select(ImeVoiceSlide.Target.POLISH)
-            assertEquals(1f, row.getChildAt(2).scaleX, 0f)
-            assertTrue(row.getChildAt(2).isSelected)
+            assertEquals(1f, row.getChildAt(0).scaleX, 0f)
+            assertTrue(row.getChildAt(0).isSelected)
         } finally {
             scale.invoke(null, 1f)
             android.provider.Settings.Global.putFloat(c.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)

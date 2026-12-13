@@ -140,17 +140,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             "prev" -> { symbolPageIndex = (symbolPageIndex - 1).mod(numberPanelSymbolPages.size); refreshPanel() }
             "next" -> { symbolPageIndex = (symbolPageIndex + 1).mod(numberPanelSymbolPages.size); refreshPanel() }
             "back" -> { strokeNumberMode = false; numberSymbolMode = false; symbolPageIndex = 0; refreshPanel() }
-            "voice" -> {
-                val startRecording = !strokeNumberMode
-                strokeNumberMode = false
-                numberSymbolMode = false
-                symbolPageIndex = 0
-                clearStrokes()
-                service.inputMode = OpenLessImeService.InputMode.VOICE
-                service.saveInputMode(service.inputMode)
-                service.refreshInputView()
-                if (startRecording && !service.recording) service.toggleDictation()
-            }
+            "voice", "voice_hold" -> service.startPanelVoice(hold = command == "voice_hold")
         }
     }
 

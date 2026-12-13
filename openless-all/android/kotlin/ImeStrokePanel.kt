@@ -474,7 +474,7 @@ internal class ImeStrokePanel(
         description = ui("空格，长按说话", "Space, hold to speak"),
         onAction = { onCommand("space") },
         onSwipeUp = { onText("0") },
-        onHold = { onCommand("voice") },
+        onHold = { onCommand("voice_hold") },
         holdDelay = 900L,
         labelSize = 15f,
     )

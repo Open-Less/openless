@@ -119,7 +119,11 @@ class ImeSevenPolishTest {
             val tile=slot.getChildAt(0)
             val density=c.resources.displayMetrics.density
             assertTrue(tile.width <= (62*density).toInt())
-            assertTrue(slot.width-tile.width >= (12*density).toInt())
+            assertEquals((8*density).toInt(), slot.width-tile.width)
+            assertEquals(tile.width, tile.height)
+            assertEquals((8*density).toInt(), row.height-tile.height)
+            val last = row.getChildAt(3)
+            assertEquals(row.width.toFloat(), (slot.left + last.right).toFloat(), 1f)
             assertTrue(tile.elevation > 0f)
         }
     }

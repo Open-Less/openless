@@ -163,6 +163,34 @@ class ImeLiveSessionTest {
             chinese.await{chinese.editor.writes==2};assertEquals("你好。",chinese.editor.text)
         }finally{chinese.model.close()}
     }
+    @Test fun literalKeysCommitInOrderWithoutPublishingCandidateFrames() {
+        for (english in listOf(false, true)) {
+            val h = Harness(english = english, predictions = false)
+            try {
+                val literal = "1234567890Q'q"
+                literal.forEach { h.model.insertLiteral(it.toString(), finishWord = true) }
+                h.await { frame ->
+                    assertEquals("literal must not appear as preedit", "", frame.first)
+                    h.editor.writes == literal.length
+                }
+                assertEquals(literal, h.editor.text)
+                assertTrue(h.decoded.isEmpty())
+                assertFalse(h.model.hasDraft())
+            } finally { h.model.close() }
+        }
+    }
+
+    @Test fun literalKeyConfirmsPriorWordBeforeWritingDigit() {
+        val h = Harness(predictions = false)
+        try {
+            h.model.input("nihao")
+            h.await { it.second.firstOrNull()?.text == "你好" }
+            h.model.insertLiteral("7", finishWord = true)
+            h.await { h.editor.writes == 2 }
+            assertEquals("你好7", h.editor.text)
+        } finally { h.model.close() }
+    }
+
     @Test fun eighteenKaomojiLiteralNeverReentersPunctuationOrDecoderAndUnknownCannotRetry() {
         val h=Harness();try {
             val face="(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧";h.model.insertLiteral(face);h.await{h.editor.writes==1}

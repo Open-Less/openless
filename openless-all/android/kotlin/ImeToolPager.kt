@@ -12,6 +12,8 @@ import android.widget.LinearLayout
 import kotlin.math.abs
 
 /** IME-only, viewport-sized pages. Empty slots preserve the final page's 4 × 2 grid. */
+internal const val IME_TILE_DP = 62
+
 internal class ImeToolPager(
     context: Context,
     private val palette: ImePalette,
@@ -116,6 +118,7 @@ internal class ImeToolPager(
         val viewport = pages.getChildAt(index) as android.widget.FrameLayout
         val page = LinearLayout(context).apply {
             orientation = VERTICAL
+            gravity = Gravity.CENTER
             tag = "ime-tool-page-$index"
             setPadding(dp(10), dp(4), dp(10), dp(4))
         }
@@ -127,10 +130,10 @@ internal class ImeToolPager(
                     addView(android.widget.FrameLayout(context).apply {
                         val item = index * 8 + rowIndex * 4 + column
                         if (item < itemCount) addView(createItem(item),
-                            android.widget.FrameLayout.LayoutParams(dp(62), dp(76), Gravity.CENTER))
-                    }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+                            android.widget.FrameLayout.LayoutParams(dp(IME_TILE_DP), dp(IME_TILE_DP), Gravity.CENTER))
+                    }, LayoutParams(dp(IME_TILE_DP + 8), LayoutParams.MATCH_PARENT))
                 }
-            }, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+            }, LayoutParams(LayoutParams.MATCH_PARENT, dp(IME_TILE_DP + 8)))
         }
         fun viewCount(view: View): Long = 1L + if (view is android.view.ViewGroup)
             (0 until view.childCount).sumOf { viewCount(view.getChildAt(it)) } else 0L
@@ -139,17 +142,20 @@ internal class ImeToolPager(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val pageWidth = View.MeasureSpec.getSize(widthMeasureSpec)
-        val tileWidth = minOf(dp(62), ((pageWidth - dp(20)) / 4 - dp(12)).coerceAtLeast(1))
-        val tileHeight = minOf(dp(76), ((View.MeasureSpec.getSize(heightMeasureSpec) - dp(32)) / 2 - dp(8)).coerceAtLeast(1))
+        val pitch = minOf(dp(IME_TILE_DP + 8), (pageWidth - dp(20)) / 4,
+            (View.MeasureSpec.getSize(heightMeasureSpec) - dp(32)) / 2).coerceAtLeast(1)
+        val side = (pitch - dp(8)).coerceAtLeast(1)
         for (index in 0 until pages.childCount) {
             val viewport = pages.getChildAt(index) as android.widget.FrameLayout
             viewport.layoutParams.width = pageWidth
             val page = viewport.getChildAt(0) as? LinearLayout ?: continue
             repeat(page.childCount) { rowIndex ->
                 val row = page.getChildAt(rowIndex) as LinearLayout
+                row.layoutParams.height = pitch
                 repeat(4) { column ->
                     val slot = row.getChildAt(column) as android.widget.FrameLayout
-                    slot.getChildAt(0)?.layoutParams?.apply { width = tileWidth; height = tileHeight }
+                    slot.layoutParams.width = pitch
+                    slot.getChildAt(0)?.layoutParams?.apply { width = side; height = side }
                 }
             }
         }

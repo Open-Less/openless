@@ -25,7 +25,7 @@ internal object ImeKeyboardModeConfig {
     }
 
     fun activate(prefs: SharedPreferences, choice: String) {
-        require(choice in ImeKeyboardChoices.all.map { it.id } && choice != "stroke")
+        require(choice == "english" || ImeKeyboardChoices.all.any { it.id == choice && choice != "stroke" })
         val config = read(prefs).apply {
             put("scheme", when (choice) { "wubi" -> "wubi86"; "double" -> "flypy"; else -> "full" })
             put("t9", choice == "pinyin9")

@@ -48,6 +48,7 @@ internal class ImeTypingPanel(
     private val onToolbarSettings: () -> Unit = {},
     private val onHideKeyboard: () -> Unit = {},
     private val onLiteral: (String) -> Boolean = { false },
+    private val onDirectKey: (String) -> Unit = { onAction(ImeKeyAction.Text(it)) },
     private val onPreeditCursor: (Int) -> Boolean = { false },
     private val onClipboard: () -> Unit = {},
     private val onKeyboardChoice: (String) -> Unit = {},
@@ -695,22 +696,8 @@ internal class ImeTypingPanel(
     private val voiceSheetLazy = lazy { createVoiceSheet() }
     private val voiceSheet by voiceSheetLazy
     private var lastVoiceMessage = ""
-    private val voiceMessage by lazy { label("", semanticTokens.typography.bodySp).apply { tag = "ime-voice-message" } }
     private var voiceErrorActive = false
-    private val voiceError = label("", 13f).apply {
-        tag = "ime-voice-error"
-        visibility = GONE
-        setTextColor(palette.error)
-        setBackgroundColor(palette.surface)
-        setPadding(dp(12), dp(6), dp(12), dp(6))
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-    }
-    private val voiceWaveform by lazy { LevelView(context).apply { tag = "ime-voice-waveform" } }
-    private val voiceHint by lazy { label("", 22f).apply {
-        tag = "ime-voice-release-hint"
-        typeface = Typeface.DEFAULT_BOLD
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-    } }
+    private val voiceErrors = ImeVoiceErrors(context)
     private var candidates = emptyList<Candidate>()
     private var candidatePreedit: String? = null
     private val uxPrefs = context.getSharedPreferences("openless_ime_ui",Context.MODE_PRIVATE)
@@ -941,7 +928,6 @@ internal class ImeTypingPanel(
         body.addView(studioInkFrame, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(handControls, FrameLayout.LayoutParams(dp(60), LayoutParams.MATCH_PARENT))
         body.addView(toolsPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        body.addView(voiceError, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         body.clipChildren = false
         body.clipToPadding = false
         preview.visibility = INVISIBLE
@@ -984,21 +970,11 @@ internal class ImeTypingPanel(
         }, uiTrace), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
-    private fun createVoiceSheet(): LinearLayout = LinearLayout(context).apply {
-            uiTrace.record(ImeUiTrace.Event.VIEW_CREATE, 5)
-            tag = "ime-voice-sheet"
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            setBackgroundColor(palette.surface)
-            isClickable = true
-            visibility = GONE
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(palette.surface, palette.auxiliary))
-            addView(voiceWaveform, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-            addView(voiceHint, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
-            addView(voiceMessage, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
-        }.also { body.addView(it, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)) }
+    private fun createVoiceSheet() = ImeVoiceOverlay(context, palette).also {
+        uiTrace.record(ImeUiTrace.Event.VIEW_CREATE, 5)
+        it.setOnClickListener { if (listening && !holdingVoice) onToolbarVoice() }
+        body.addView(it, FrameLayout.LayoutParams(-1, -1))
+    }
 
 
     private fun openEmojiPanel() {
@@ -1179,7 +1155,7 @@ internal class ImeTypingPanel(
         if (previous != null && previous.message == message && previous.recording == recording &&
             previous.busy == busy && previous.cancellable == cancellable && previous.error == error &&
             previous.holding == holdingVoice && previous.cancelled == voiceCancelled && previous.english == english && previous.target == voiceSlide.target) {
-            if (level != null && recording) voiceWaveform.push(if (level.isFinite()) level.coerceIn(0f, 1f) else 0f)
+            if (level != null && recording) voiceSheet.waveform.push(if (level.isFinite()) level.coerceIn(0f, 1f) else 0f)
             return
         }
         voiceRenderState = VoiceRenderState(message, recording, busy, cancellable, error, holdingVoice, voiceCancelled, english, voiceSlide.target)
@@ -1187,30 +1163,12 @@ internal class ImeTypingPanel(
         processing = busy
         lastVoiceMessage = message
         val showVoice = holdingVoice || recording || busy
-        if (showVoice || voiceSheetLazy.isInitialized()) {
-            voiceMessage.text = message
-            voiceMessage.visibility = if (holdingVoice && recording && !error) GONE else VISIBLE
-        }
         voiceErrorActive = error
-        voiceError.text = if (error) message else ""
-        voiceError.visibility = if (error && !recording && !busy && !holdingVoice && message.isNotBlank()) VISIBLE else GONE
+        voiceErrors.update(message.takeIf { error && !showVoice })
         if (recording || busy) toolsPanel.visibility = GONE
         if (showVoice || voiceSheetLazy.isInitialized()) {
-        voiceSheet.visibility = if (showVoice) VISIBLE else GONE
-        voiceHint.text = when {
-            holdingVoice -> when (voiceSlide.target) {
-                ImeVoiceSlide.Target.CANCEL -> if (english) "Release to cancel" else "松手取消"
-                ImeVoiceSlide.Target.TRANSLATE -> if (english) "Release to translate" else "松手翻译"
-                ImeVoiceSlide.Target.POLISH -> if (english) "Release to polish" else "松手润色"
-                else -> if (english) "Release to send" else "松手发送"
-            }
-            recording && !holdingVoice -> if (english) "Tap the voice capsule to finish" else "点击顶部语音胶囊结束"
-            else -> ""
-        }
-        voiceHint.visibility = if(voiceHint.text.isNotEmpty()) VISIBLE else GONE
-        voiceHint.setTextColor(if (voiceCancelled) palette.error else semanticTokens.secondaryLabel)
-        if (level != null) voiceWaveform.push(if (recording && level.isFinite()) level.coerceIn(0f, 1f) else 0f)
-        if (!recording) voiceWaveform.clear()
+            if (showVoice && voiceSheet.visibility != VISIBLE) voiceSheet.bringToFront()
+            voiceSheet.render(if (error) "" else message, recording, busy, level, english, voiceSlide.target.takeIf { holdingVoice })
         }
         candidateStrip.setBlocked(recording || busy)
         updateGridAccessibility()
@@ -1603,14 +1561,13 @@ internal class ImeTypingPanel(
             val opticalShift = if (secondary != null) dpf(2.2f) else 0f
             primaryBaseline = cy + opticalShift - (metrics.ascent + metrics.descent) / 2f
             primaryXOffset = 0f
-            if ((spec.id == "bottom_comma" && displayText == "，") ||
-                (spec.id == "bottom_period" && displayText == "。")) {
+            if (displayText == "，" || displayText == "。") {
                 // CJK punctuation is drawn in one corner of its full-width advance.
                 // Align the visible ink, not the advance or the common font baseline.
                 primaryPaint.getTextBounds(displayText, 0, displayText.length, glyphBounds)
                 if (!glyphBounds.isEmpty) {
                     primaryXOffset = primaryPaint.measureText(displayText) / 2f - glyphBounds.exactCenterX()
-                    primaryBaseline = cy - glyphBounds.exactCenterY() + dpf(2f)
+                    primaryBaseline = cy - glyphBounds.exactCenterY()
                 }
             }
             markFit(displayText, secondary)
@@ -1758,7 +1715,12 @@ internal class ImeTypingPanel(
             }
         }
 
-        private val choiceBubble = LinearLayout(context).apply { orientation=LinearLayout.HORIZONTAL; tag="ime-long-press-choices"; visibility=GONE; elevation=dpf(12f); setBackgroundColor(palette.surface) }
+        private val choiceBubble = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL; layoutDirection = LAYOUT_DIRECTION_LTR
+            tag = "ime-long-press-choices"; visibility = GONE; elevation = dpf(8f)
+            background = GradientDrawable().apply { cornerRadius = dpf(14f); setColor(palette.surface) }
+            clipToOutline = true
+        }
         private inner class Capture(val key: KeyCapView, val spec: ImeKeySpec,
             val field: ImeDynamicHitField, val x: Float, val y: Float) {
             var voiceRejected = false
@@ -1858,7 +1820,7 @@ internal class ImeTypingPanel(
                     arbiter.session(effect.pointer)?.choice = choiceIndex
                 }
                 ImeTouchArbiter.Action.CHOICE -> when {
-                    effect.value >= 1000 -> choices.getOrNull(effect.value-1000)?.let { onAction(ImeKeyAction.Text(it)) }
+                    effect.value >= 1000 -> choices.getOrNull(effect.value-1000)?.let(onDirectKey)
                     arbiter.session(effect.pointer)?.state == ImeTouchArbiter.State.VOICE -> Unit
                     else -> { choiceIndex = effect.value; paintChoices() }
                 }
@@ -2146,7 +2108,8 @@ internal class ImeTypingPanel(
             val capture = captures[id] ?: return
             sampleGlide(capture,x,y)
             val popup = arbiter.session(id)?.state == ImeTouchArbiter.State.POPUP
-            val selection = if(popup && choices.isNotEmpty() && x >= choiceBubble.x && x < choiceBubble.x+choiceBubble.width &&
+            val selection = if (popup && choices.isNotEmpty() && kotlin.math.abs(x - capture.x) <= touchSlop && kotlin.math.abs(y - capture.y) <= touchSlop) choices.size / 2
+            else if(popup && choices.isNotEmpty() && x >= choiceBubble.x && x < choiceBubble.x+choiceBubble.width &&
                 y >= choiceBubble.y-dp(32) && y <= maxOf((capture.key.bottom+dp(24)).toFloat(),choiceBubble.y+choiceBubble.height+dp(64)))
                 ImeLetterTouchPolicy.selection(x,choiceBubble.x,choiceBubble.width.toFloat()/choices.size,choices.size) else -1
             // A bounded upper gesture corridor permits top-row up-swipes; never nearest-key clamp.
@@ -2212,6 +2175,10 @@ internal class ImeTypingPanel(
             }
             val action = if (secondary && spec.secondary != null) ImeKeyAction.Text(spec.secondary) else spec.action
             val text = action as? ImeKeyAction.Text
+            if (text != null && (spec.id.startsWith("top_number_") || spec.id.startsWith("number_"))) {
+                onDirectKey(text.value)
+                return
+            }
             if(symbolsVisible&&text!=null&&studioOwner!=null){sendSymbol("page",text.value);return}
             if (text == null || text.literalDecimal || point == null || !onLetterTouch(text.value, point.first, point.second, path)) onAction(action)
         }
@@ -2221,7 +2188,7 @@ internal class ImeTypingPanel(
             val key=pressed?:return
             if(choiceBubble.parent==null)body.addView(choiceBubble)
             choiceBubble.removeAllViews()
-            val cell=minOf(dp(42),(width/choices.size.coerceAtLeast(1))).coerceAtLeast(1)
+            val cell=minOf(dp(48),(width/choices.size.coerceAtLeast(1))).coerceAtLeast(1)
             val token = ++choiceGeneration
             val capturedSpec = specOf(key)
             choices.forEach { text -> choiceBubble.addView(label(text,20f).apply {
@@ -2235,21 +2202,26 @@ internal class ImeTypingPanel(
                         isAttachedToWindow && !listening && !processing && specOf(key) == capturedSpec) {
                         closeAccessibleChoices()
                         cancelTouch()
-                        onAction(ImeKeyAction.Text(text))
+                        onDirectKey(text)
                     }
                 }
             },LinearLayout.LayoutParams(cell,dp(48))) }
             choiceBubble.layoutParams=FrameLayout.LayoutParams(cell*choices.size,dp(48))
             val anchor = captures.values.firstOrNull { it.key === key }?.x ?: (key.left+key.width/2f)
-            val popup = ImeWindowGeometry.popup(anchor-cell/2f,(key.top-dp(48)).toFloat(),cell*choices.size,dp(48),
+            val popup = ImeWindowGeometry.popup(anchor-cell*choices.size/2f,(key.top-dp(52)).toFloat(),cell*choices.size,dp(48),
                 ImeWindowGeometry.Frame(0,0,width,height))
             choiceBubble.x=popup.left.toFloat();choiceBubble.y=popup.top.toFloat()
-            // Clamping the container also changes option geometry; default remains under the finger.
-            choiceIndex=ImeLetterTouchPolicy.selection(anchor,choiceBubble.x,cell.toFloat(),choices.size)
+            choiceIndex = choices.size / 2
             choiceBubble.visibility=VISIBLE;choiceBubble.bringToFront();paintChoices()
         }
         private fun paintChoices() {
-            choices.forEachIndexed { index,_ -> choiceBubble.getChildAt(index)?.apply { isSelected=index==choiceIndex;setBackgroundColor(if(isSelected)palette.accent else palette.surface) } }
+            choices.forEachIndexed { index,_ -> (choiceBubble.getChildAt(index) as TextView).apply {
+                isSelected = index == choiceIndex
+                setTextColor(if (isSelected) palette.surface else palette.text)
+                background = if (isSelected) android.graphics.drawable.InsetDrawable(GradientDrawable().apply {
+                    setColor(palette.accent); cornerRadius = dpf(11f)
+                }, dp(3)) else null
+            } }
             pressed?.activeOverride=choices.getOrNull(choiceIndex)
         }
         private fun showPreview(key: KeyCapView?, override: String? = null, accented: Boolean = false) {
@@ -2329,7 +2301,8 @@ internal class ImeTypingPanel(
         }
     }
 
-    private inner class LevelView(context: Context) : View(context) {
+    internal class LevelView(context: Context, palette: ImePalette) : View(context) {
+        private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
         private val samples = FloatArray(16)
         private val displayed = FloatArray(samples.size)
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accent; strokeCap = Paint.Cap.ROUND }

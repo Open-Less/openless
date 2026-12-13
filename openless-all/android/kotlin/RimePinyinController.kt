@@ -213,6 +213,7 @@ internal class RimePinyinController(
                 val nativeOperation = if (editsAtCursor) "state" else when (operation) {
                     "backspace", "space", "confirmFirst" -> if (composing) "key" else "state"
                     "literal" -> if (argument == "'" && composing) "key" else "confirm"
+                    "direct" -> "confirm"
                     "commitRaw" -> if (composing) "clear" else "state"
                     "cursor", "cursorRelative", "boundary" -> "state"
                     else -> operation
@@ -231,7 +232,7 @@ internal class RimePinyinController(
                 } else {
                     state = imeStage("OL.ime.operation") { request(nativeOperation, session, nativeArgument) }
                 }
-                if (operation == "literal" && nativeOperation == "confirm") pendingLiteral.stage(argument)
+                if ((operation == "literal" || operation == "direct") && nativeOperation == "confirm") pendingLiteral.stage(argument)
                 if (rawBeforeClear.isNotEmpty()) pendingLiteral.stage(rawBeforeClear)
                 // Snapshot before editor delivery: a rejected write may be retried
                 // after maintenance, but its consumed spelling must not be replayed.
@@ -513,6 +514,8 @@ internal class RimePinyinController(
         submit("commitRaw", "", update, emptyAction)
     }
     fun insertLiteral(text: String, update: (List<String>) -> Unit) { submit("literal", text, update) }
+    // A popup apostrophe is text, not the pinyin syllable-separator key.
+    fun insertDirect(text: String, update: (List<String>) -> Unit) { submit("direct", text, update) }
     fun clear() {
         predictionRows = emptyList()
         predictionContext = ""

@@ -2,7 +2,7 @@ package com.openless.app
 
 /** One capture, one terminal decision; coordinates share the target host's coordinate system. */
 internal class ImeVoiceSlide {
-    enum class Target { NORMAL, CANCEL, TRANSLATE, POLISH }
+    enum class Target { NORMAL, POLISH, CANCEL, TRANSLATE }
     var active = false; private set
     var target = Target.NORMAL; private set
     private var originY = 0f
@@ -12,9 +12,9 @@ internal class ImeVoiceSlide {
         target = when {
             width <= 0 || x < 0 || x >= width -> Target.CANCEL
             originY - y < threshold -> Target.NORMAL
-            x < width / 3 -> Target.CANCEL
-            x < width * 2 / 3 -> Target.TRANSLATE
-            else -> Target.POLISH
+            x < width / 3 -> Target.POLISH
+            x < width * 2 / 3 -> Target.CANCEL
+            else -> Target.TRANSLATE
         }
         return target
     }
@@ -27,9 +27,9 @@ internal class ImeVoiceSlide {
             right <= left || bottom <= top -> Target.NORMAL
             y >= bottom -> Target.NORMAL
             y < top || x < left || x >= right -> Target.CANCEL
-            x < firstRight -> Target.CANCEL
-            x < secondRight -> Target.TRANSLATE
-            else -> Target.POLISH
+            x < firstRight -> Target.POLISH
+            x < secondRight -> Target.CANCEL
+            else -> Target.TRANSLATE
         }
         return target
     }
@@ -37,7 +37,7 @@ internal class ImeVoiceSlide {
     fun moveInVisibleTargets(x: Float, y: Float, rects: List<android.graphics.Rect>): Target {
         if (!active) return target
         val index = rects.indexOfFirst { !it.isEmpty && x >= it.left && x < it.right && y >= it.top && y < it.bottom }
-        target = when (index) { 0 -> Target.CANCEL; 1 -> Target.TRANSLATE; 2 -> Target.POLISH; else -> Target.NORMAL }
+        target = Target.entries.getOrNull(index + 1) ?: Target.NORMAL
         return target
     }
     fun finish(cancelled: Boolean = false): Target? {

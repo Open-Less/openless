@@ -16,7 +16,7 @@ internal object ImeKeyboardChoices {
         Choice("pinyin9", "拼音九键"), Choice("pinyin26", "拼音二十六键"),
         Choice("handwriting", "手写"),
         Choice("wubi", "五笔键盘"), Choice("double", "双拼键盘"),
-        Choice("english", "英文二十六键"), Choice("stroke", "笔画键盘"),
+        Choice("stroke", "笔画键盘"),
     )
 }
 
@@ -30,22 +30,28 @@ internal class ImeKeyboardPicker(
         tag = "ime-keyboard-picker"
         val density = resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
+        isFillViewport = true
         val grid = object : GridLayout(context) {
             override fun onMeasure(widthSpec: Int, heightSpec: Int) {
-                val side = ((View.MeasureSpec.getSize(widthSpec) - paddingLeft - paddingRight) / 4 - dp(8)).coerceAtLeast(1)
+                val w = View.MeasureSpec.getSize(widthSpec)
+                val h = if (View.MeasureSpec.getMode(heightSpec) == View.MeasureSpec.EXACTLY) View.MeasureSpec.getSize(heightSpec) else 0
+                val side = minOf(dp(IME_TILE_DP), (w - dp(20)) / 4 - dp(8)).coerceAtLeast(1)
+                val pitch = side + 2 * dp(4)
+                val x = ((w - pitch * 3) / 2).coerceAtLeast(0)
+                val y = ((h - pitch * 2) / 2).coerceAtLeast(dp(4))
+                setPadding(x, y, x, y)
                 for (index in 0 until childCount) {
-                    getChildAt(index).layoutParams = (getChildAt(index).layoutParams as LayoutParams).apply {
-                        width = side; height = side
-                    }
+                    val params = getChildAt(index).layoutParams
+                    params.width = side; params.height = side
                 }
                 super.onMeasure(widthSpec, heightSpec)
             }
         }.apply {
-            columnCount = 4; rowCount = 2
+            columnCount = 3; rowCount = 2
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         ImeKeyboardChoices.all.forEachIndexed { index, choice ->
-            val active = choice.id == selected
+            val active = choice.id == (if (selected == "english") "pinyin26" else selected)
             val card = TextView(context).apply {
                 tag = "ime-keyboard-choice-${choice.id}"
                 text = choice.label; textSize = 13f; gravity = Gravity.CENTER
@@ -61,7 +67,7 @@ internal class ImeKeyboardPicker(
                 }
                 setOnClickListener { onSelect(choice.id) }
             }
-            grid.addView(card, GridLayout.LayoutParams(GridLayout.spec(index / 4), GridLayout.spec(index % 4)).apply {
+            grid.addView(card, GridLayout.LayoutParams(GridLayout.spec(index / 3), GridLayout.spec(index % 3)).apply {
                 setMargins(dp(4), dp(4), dp(4), dp(4))
             })
         }
