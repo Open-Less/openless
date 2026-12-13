@@ -4,6 +4,15 @@ name = "openless-linux-web"
 version = "0.1.0"
 edition = "2021"
 publish = false
+autobins = false
+
+[lib]
+name = "openless_linux_control"
+path = "src/main.rs"
+
+[[bin]]
+name = "openless-linux-web"
+path = "src/entry.rs"
 
 [dependencies]
 serde_json = "1"
@@ -19,13 +28,15 @@ futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "signal"] }
 openless-core = { path = "../../app/crates/openless-core", features = ["ask-attachments"] }
-openless-linux-host = { path = "../host", default-features = false, features = ["portal-tokio"] }
+openless-linux-host = { path = "../host", default-features = false }
 
 [dev-dependencies]
 openless-core = { path = "../../app/crates/openless-core", features = ["test-filesystem"] }
 
 [features]
-default = ["x11-clipboard", "local-asr"]
+default = ["x11-clipboard", "local-asr", "portal-tokio"]
+portal-tokio = ["openless-linux-host/portal-tokio"]
+portal-async-std = ["openless-linux-host/portal-async-std"]
 x11-clipboard = ["openless-linux-host/x11-clipboard"]
 local-asr = ["openless-linux-host/local-asr"]
 qa-harness = ["openless-core/qa-harness", "openless-linux-host/qa-harness"]

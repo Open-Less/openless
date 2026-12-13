@@ -187,7 +187,7 @@ def journey_environment():
     if (not directory.is_absolute() or directory.is_symlink() or root not in profile.parents
             or (profile.exists() and any(profile.iterdir()))):
         raise RuntimeError('OPENLESS_DATA_DIR must be a fresh directory under RUNNER_TEMP')
-    profile.mkdir(parents=True, exist_ok=True)
+    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = os.environ.copy()
     if WIN:
         env['APPDATA'] = str(profile)
@@ -523,6 +523,13 @@ class Journeys(WindowControls):
         return self.destination(heading or link)
 
     def settings_link(self, image, labels, divider):
+        if labels == MODELS and self.layout == 'sections':
+            # The same phrase occurs in the subtitle above the centered action.
+            top = self.header_bottom + 34
+            center = (image.width + divider) // 2
+            point = self.find(image, labels, (center-140, top, center+140, top+65))
+            self.click(point)
+            return
         right = min(image.width, divider+153) if labels == SECTIONS['services'] else image.width
         bottom = self.header_bottom+74 if labels == SECTIONS['services'] else min(image.height, 370)
         point = self.find(image, labels, (divider, self.header_bottom, right, bottom))
@@ -808,6 +815,11 @@ class Run:
         else:
             raise RuntimeError(f'No visible foreground application window, last observation {owner}, {box}')
         self.reach_home()
+        if sys.platform.startswith('linux') and self.args.journeys and self.index == 1:
+            reply = json.loads(command(str(self.args.bin), 'ctl', 'status', '--json'))
+            if not reply.get('ok') or reply.get('headless') or not reply['presentation']['gui']:
+                raise RuntimeError('Desktop control socket did not reach the active GUI')
+            self.record('cli', 'active desktop status verified')
         if self.args.legacy_egui:
             self.legacy_destination(self.desktop.capture(self.box), False)
         self.sample('home')

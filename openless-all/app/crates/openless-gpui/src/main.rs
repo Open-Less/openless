@@ -49,10 +49,19 @@ fn main() -> Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ask-pdf-worker")) {
         std::process::exit(attachments::pdf_worker());
     }
-    let executor = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_name("openless")
-        .build()?;
+    #[cfg(target_os = "linux")]
+    if let Some(code) = openless_linux_control::native_control::terminal_entry(
+        &std::env::args().collect::<Vec<_>>(),
+        env!("CARGO_PKG_VERSION"),
+    ) {
+        std::process::exit(code);
+    }
+    let executor = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("openless")
+            .build()?,
+    );
     let _entered = executor.enter();
     let (send, receive) = async_channel::bounded(128);
     #[cfg(target_os = "linux")]

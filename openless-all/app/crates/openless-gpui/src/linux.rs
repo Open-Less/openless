@@ -11,6 +11,7 @@ use openless_linux_host::{
 
 use crate::Message;
 use openless_core::{BackendEventKind, EventRecvError};
+use openless_linux_control::native_control::{InstanceGuard, NativeControl, claim_single_instance};
 
 pub fn data_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("OPENLESS_DATA_DIR") {
@@ -26,6 +27,8 @@ pub fn data_dir() -> Result<PathBuf> {
 pub struct Host {
     pub backend: Arc<OpenLessBackend>,
     runtime: LinuxNativeRuntime,
+    control: NativeControl,
+    _instance: InstanceGuard,
     tray: Option<LinuxTray>,
 }
 
@@ -34,8 +37,15 @@ impl Host {
         self.tray.is_some()
     }
 
-    pub fn open(dir: &std::path::Path, executor: &tokio::runtime::Runtime) -> Result<Option<Self>> {
-        std::fs::create_dir_all(dir)?;
+    pub fn open(
+        dir: &std::path::Path,
+        executor: &Arc<tokio::runtime::Runtime>,
+    ) -> Result<Option<Self>> {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
         let args: Vec<_> = std::env::args().collect();
         let intent = LinuxLaunchIntent::from_args(&args);
         let broker = match SingleInstanceBroker::acquire_or_forward(
@@ -46,6 +56,7 @@ impl Host {
             SingleInstanceRole::Primary(broker) => Arc::new(broker),
             SingleInstanceRole::Forwarded => return Ok(None),
         };
+        let instance = claim_single_instance(dir)?;
         let profile = openless_linux_host::linux_platform_profile(
             LinuxCapabilitySnapshot::detect(true).capabilities,
         );
@@ -56,10 +67,9 @@ impl Host {
             locale: sys_locale::get_locale().unwrap_or_else(|| "en-US".into()),
             ..BackendConfig::for_profile(profile)
         };
+        let text_access = Arc::new(TextAccess::default());
         let parts = LinuxBackendBuilder::from_shared_providers(config)?
-            .with_text_inserter(Arc::new(LinuxTextInserter::new(Arc::new(
-                TextAccess::default(),
-            ))))
+            .with_text_inserter(Arc::new(LinuxTextInserter::new(text_access.clone())))
             .with_host_actions(Arc::new(LinuxHostActions::new(None)))
             .build()?;
         parts
@@ -68,13 +78,23 @@ impl Host {
         let hotkeys = openless_linux_host::fcitx5_available()
             .then(Fcitx5HotkeyListener::start)
             .and_then(Result::ok);
+        let settings = parts.settings_runtime.clone();
         let runtime = executor.block_on(LinuxNativeRuntime::start(parts, Some(broker), hotkeys))?;
+        let control = NativeControl::attach(
+            runtime.host().backend().clone(),
+            executor.clone(),
+            settings,
+            text_access,
+            dir,
+        )?;
         if let LinuxLaunchIntent::Cli(_) = &intent {
             executor.block_on(runtime.host().dispatch_launch_intent(intent))?;
         }
         Ok(Some(Self {
             backend: runtime.host().backend().clone(),
             runtime,
+            control,
+            _instance: instance,
             tray: LinuxTray::start().ok(),
         }))
     }
@@ -85,6 +105,7 @@ impl Host {
         executor: tokio::runtime::Handle,
     ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
+            let _ownership = self._instance;
             let thread = thread::current();
             self.runtime.set_hotkey_waker(thread.clone());
             let mut events = self.backend.subscribe();
@@ -115,8 +136,13 @@ impl Host {
             );
             if let Some(listener) = &x11 {
                 listener.set_waker(thread::current());
+                self.control.set_x11_active(listener.is_active());
             }
             while !sender.is_closed() {
+                if self.control.is_stopping() {
+                    let _ = sender.send_blocking(Message::Quit);
+                    break;
+                }
                 if dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     let prefs = self.backend.get_preferences();
                     if let Some(listener) = &x11 {
@@ -185,6 +211,7 @@ impl Host {
             }
             drop(x11);
             watcher.abort();
+            drop(self.control);
             if let Err(error) = executor.block_on(self.runtime.shutdown()) {
                 eprintln!("OpenLess shutdown failed: {error}");
             }

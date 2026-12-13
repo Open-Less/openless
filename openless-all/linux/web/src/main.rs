@@ -19,6 +19,7 @@ mod shortcut_capture;
 mod lifecycle;
 mod system;
 mod typography;
+pub mod native_control;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -103,7 +104,7 @@ impl log::Log for StderrLogger {
     fn flush(&self) {}
 }
 
-fn main() {
+pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--ask-pdf-worker") {
         std::process::exit(ask::pdf_worker());
@@ -526,14 +527,13 @@ fn read_json(path: &Path) -> Option<Value> {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok())
 }
 
-fn init_host(headless: bool) -> Host {
+fn host_state(headless: bool, text_access: std::sync::Arc<openless_linux_host::TextAccess>) -> Host {
     let (host_events, _) = tokio::sync::broadcast::channel::<(String, String)>(64);
     let engine_events = host_events.clone();
     openless_linux_host::local_asr::listen_engine_progress(move |payload| {
         let _ = engine_events.send(("sherpa-engine-progress".into(), payload.to_string()));
     });
-    let text_access = std::sync::Arc::new(openless_linux_host::TextAccess::default());
-    let mut host = Host {
+    Host {
         headless,
         shutdown: Default::default(),
         backend: None,
@@ -557,7 +557,11 @@ fn init_host(headless: bool) -> Host {
         host_actions: None,
         action_wake_rx: std::sync::Mutex::new(None),
         settings_write_gate: std::sync::Mutex::new(()),
-    };
+    }
+}
+
+fn init_host(headless: bool) -> Host {
+    let mut host = host_state(headless, std::sync::Arc::new(openless_linux_host::TextAccess::default()));
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => std::sync::Arc::new(runtime),
         Err(error) => {

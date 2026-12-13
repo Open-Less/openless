@@ -80,6 +80,9 @@ jobs:
           set -euo pipefail
           rustup update stable --no-self-update
           cd "$APP"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cargo +stable tree --depth 0
+          fi
           cp Cargo.lock "$RUN_ROOT/report/"
           cargo +stable tree --locked --edges normal --prefix none > "$RUN_ROOT/report/runtime.txt"
           if grep -E '^(tauri|wry|webkit2gtk|webview2-com) v' "$RUN_ROOT/report/runtime.txt"; then exit 1; fi
@@ -98,6 +101,32 @@ jobs:
           cd "$APP"
           cargo +stable build --release --locked --bin openless
           cargo +stable test --release --locked --bin openless preferences::
+      - name: Verify the headless control socket
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$RUN_ROOT/ctl-runtime" OPENLESS_DATA_DIR="$RUN_ROOT/ctl-profile"
+          install -d -m700 "$XDG_RUNTIME_DIR" "$OPENLESS_DATA_DIR"
+          exe="$CARGO_TARGET_DIR/release/openless"
+          "$exe" --version
+          "$exe" --headless > "$RUN_ROOT/headless.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if "$exe" ctl status --json > "$RUN_ROOT/ctl.json" 2>/dev/null; then break; fi
+            sleep 0.25
+          done
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path(os.environ["RUN_ROOT"])
+          reply = json.loads((root / "ctl.json").read_text())
+          if not reply.get("ok") or not reply.get("headless"):
+              raise SystemExit("No headless backend")
+          (root / "report/cli.txt").write_text("Headless CLI status verified\n")
+          PY
+          "$exe" ctl quit
+          wait "$pid"
+          trap - EXIT
       - name: Build and inspect Linux packages
         if: runner.os == 'Linux'
         run: |
@@ -164,6 +193,8 @@ jobs:
           export OPENLESS_DATA_DIR="$RUN_ROOT/profile"
           exercise=(python scripts/qa/gpui-desktop.py --bin "$exe" --out "$RUN_ROOT/report/desktop" --suite "$SUITE" --journeys)
           if [[ "$RUNNER_OS" == Linux ]]; then
+            export XDG_RUNTIME_DIR="$RUN_ROOT/gui-runtime"
+            install -d -m700 "$XDG_RUNTIME_DIR"
             pulseaudio --start --exit-idle-time=-1
             pactl load-module module-null-sink sink_name=OpenLessQA
             pactl set-default-source OpenLessQA.monitor
