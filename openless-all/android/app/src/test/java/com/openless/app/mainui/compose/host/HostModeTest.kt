@@ -7,6 +7,9 @@ import com.openless.app.mainui.compose.navigation.FabRoute
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEntry
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect
+import com.openless.app.mainui.compose.secondary.history.HistoryPeelOperation
+import com.openless.app.mainui.compose.secondary.history.HistorySelectionOperation
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRouteContract
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,6 +56,28 @@ class HostModeTest {
         assertEquals(FabRoute.HISTORY, intent.route)
         assertEquals(PrimaryNavigationRoute.Home, ComposeHostState().primaryNavigation.route)
         assertTrue(HistorySecondaryRouteContract.fromFab().stableId.isNotBlank())
+    }
+
+    @Test fun homeHistoryRetryUsesTheHostHistoryIntent() {
+        assertEquals(
+            com.openless.app.mainui.compose.history.HistoryIntent.Retry,
+            historyIntentForOverviewIntent(com.openless.app.mainui.compose.overview.OverviewIntent.RetryHistory),
+        )
+    }
+
+    @Test fun secondaryHistoryActionsBecomeHostOwnedTypedEffects() {
+        assertEquals(
+            ComposeHostHistoryEffect.PerformSelection(HistorySelectionOperation.COPY, setOf("one")),
+            composeHostHistoryEffectFor(
+                HistorySecondaryEffect.PerformSelection(HistorySelectionOperation.COPY, setOf("one")),
+            ),
+        )
+        assertEquals(
+            ComposeHostHistoryEffect.PerformPeel(HistoryPeelOperation.SHARE, "one"),
+            composeHostHistoryEffectFor(
+                HistorySecondaryEffect.PerformPeel(HistoryPeelOperation.SHARE, "one"),
+            ),
+        )
     }
 
     @Test fun successfulStartClearsStaleHostError() {

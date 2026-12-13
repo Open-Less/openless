@@ -4,6 +4,7 @@ import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiError
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.history.HistoryIntent
 import com.openless.app.mainui.compose.history.HistoryListPhase
 import com.openless.app.mainui.compose.history.HistoryUiState
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
@@ -29,6 +30,11 @@ object ComposeHostRouteRegistry {
 
     fun registrationFor(route: String): ComposeHostRouteRegistration? =
         registrations.firstOrNull { it.bridgeRoute == route.trim().lowercase(Locale.ROOT) }
+}
+
+internal fun historyIntentForOverviewIntent(intent: OverviewIntent): HistoryIntent? = when (intent) {
+    OverviewIntent.RetryHistory -> HistoryIntent.Retry
+    else -> null
 }
 
 internal fun bridgeIntentForOverviewIntent(

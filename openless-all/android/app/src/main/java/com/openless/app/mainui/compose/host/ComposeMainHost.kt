@@ -17,6 +17,9 @@ import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
 import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
 import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEntry
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect
+import com.openless.app.mainui.compose.secondary.history.HistoryPeelOperation
+import com.openless.app.mainui.compose.secondary.history.HistorySelectionOperation
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRouteContract
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryUiState
 import com.openless.app.mainui.core.NativeUiGateway
@@ -33,6 +36,33 @@ sealed interface ComposeHostIntent {
     data class HistoryQueryChanged(val value: String) : ComposeHostIntent
     data class HistoryRecordOpened(val recordId: String) : ComposeHostIntent
     data class Bridge(val value: Issue14UiIntent) : ComposeHostIntent
+}
+
+sealed interface ComposeHostHistoryEffect {
+    data class History(val value: HistoryEffect) : ComposeHostHistoryEffect
+    data class PerformSelection(
+        val operation: HistorySelectionOperation,
+        val ids: Set<String>,
+    ) : ComposeHostHistoryEffect
+    data class PerformPeel(
+        val operation: HistoryPeelOperation,
+        val recordId: String,
+    ) : ComposeHostHistoryEffect
+}
+
+internal fun composeHostHistoryEffectFor(
+    effect: HistorySecondaryEffect,
+): ComposeHostHistoryEffect? = when (effect) {
+    is HistorySecondaryEffect.PerformSelection -> ComposeHostHistoryEffect.PerformSelection(
+        operation = effect.operation,
+        ids = effect.ids,
+    )
+    is HistorySecondaryEffect.PerformPeel -> ComposeHostHistoryEffect.PerformPeel(
+        operation = effect.operation,
+        recordId = effect.recordId,
+    )
+    is HistorySecondaryEffect.OpenDetail,
+    HistorySecondaryEffect.NavigateBack -> null
 }
 
 data class ComposeHostState(
@@ -55,7 +85,7 @@ class ComposeMainHost(
     private val initialRestoration: Issue14Restoration,
     initialMigrationNotice: String? = null,
     private val onReturnToViews: (String) -> Unit,
-    private val onHistoryEffect: (HistoryEffect) -> Unit = {},
+    private val onHistoryEffect: (ComposeHostHistoryEffect) -> Unit = {},
 ) : AutoCloseable {
     private val normalizedInitialRestoration = ComposeActivityRestoration.toCompose(initialRestoration)
     private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(
@@ -79,7 +109,7 @@ class ComposeMainHost(
     private val historyHolder = HistoryStateHolder(
         port = GatewayHistoryPort(gateway),
         stateSink = { next -> stateHolder.value = stateHolder.value.copy(history = next) },
-        effectSink = onHistoryEffect,
+        effectSink = { effect -> onHistoryEffect(ComposeHostHistoryEffect.History(effect)) },
     )
     private val restorationLedger = ComposeHostRestorationLedger(normalizedInitialRestoration)
     private var started = false
@@ -165,10 +195,10 @@ class ComposeMainHost(
             }
             is ComposeHostIntent.Overview -> if (intent.value == OverviewIntent.OpenHistory) {
                 openHistorySecondary(HistorySecondaryEntry.STATISTIC_CARD)
-            } else bridgeIntentForOverviewIntent(
-                intent.value,
-                state.bridge.section,
-            )?.let(adapter::dispatch)
+            } else {
+                historyIntentForOverviewIntent(intent.value)?.let(historyHolder::dispatch)
+                    ?: bridgeIntentForOverviewIntent(intent.value, state.bridge.section)?.let(adapter::dispatch)
+            }
             is ComposeHostIntent.HistoryQueryChanged -> stateHolder.value = stateHolder.value.copy(
                 historySecondary = state.historySecondary?.copy(query = intent.value),
             )
@@ -197,8 +227,9 @@ class ComposeMainHost(
                     is com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect.OpenDetail ->
                         dispatch(ComposeHostIntent.HistoryRecordOpened(effect.route.recordId))
                     com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect.NavigateBack -> handleBack()
-                    is com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect.PerformSelection,
-                    is com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect.PerformPeel,
+                    is HistorySecondaryEffect.PerformSelection,
+                    is HistorySecondaryEffect.PerformPeel -> composeHostHistoryEffectFor(effect)
+                        ?.let(onHistoryEffect)
                     null -> Unit
                 }
             }
