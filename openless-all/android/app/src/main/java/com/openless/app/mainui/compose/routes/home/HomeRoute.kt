@@ -18,7 +18,10 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -28,6 +31,7 @@ import androidx.compose.ui.platform.testTag
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.compose.overview.OverviewActivityState
 import com.openless.app.mainui.compose.overview.OverviewBackendState
 import com.openless.app.mainui.compose.overview.OverviewCaptureState
@@ -56,10 +60,18 @@ object HomeRouteSemantics {
 fun HomeRoute(
     state: OverviewUiState,
     onIntent: (OverviewIntent) -> Unit,
+    initialScrollPosition: ScrollPositionPx = ScrollPositionPx(0),
+    onScrollPositionChanged: (ScrollPositionPx) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = OpenLessTheme.tokens
-    val scroll = rememberScrollState()
+    val scroll = rememberScrollState(initialScrollPosition.value)
+    val currentScrollPositionChanged by rememberUpdatedState(onScrollPositionChanged)
+    LaunchedEffect(scroll) {
+        snapshotFlow { scroll.value }.collect { position ->
+            currentScrollPositionChanged(ScrollPositionPx(position))
+        }
+    }
     val compactTitle by remember { derivedStateOf { scroll.value > 28 } }
 
     Box(

@@ -2,6 +2,7 @@ package com.openless.app.mainui.compose.host
 
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiError
+import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.overview.OverviewBackendState
@@ -11,6 +12,7 @@ import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.overview.OverviewUiState
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
+import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import java.util.Locale
 
 /** The M6 root routes owned by the Compose host. Other destinations stay on the shell fallback. */
@@ -53,6 +55,24 @@ internal fun bridgeIntentForVocabularyIntent(intent: VocabularyRouteIntent): Iss
     VocabularyRouteIntent.Menu,
     is VocabularyRouteIntent.SetFilter -> null
 }
+
+internal fun scrollPositionForRoute(state: Issue14UiState): ScrollPositionPx =
+    ScrollPositionPx(state.scrollPositions["${state.route}:${state.section}"]?.coerceAtLeast(0) ?: 0)
+
+internal fun scrollPositionRestoreIntent(
+    state: Issue14UiState,
+    position: ScrollPositionPx,
+): Issue14UiIntent.Restore = Issue14UiIntent.Restore(
+    Issue14Restoration(
+        route = state.route,
+        section = state.section,
+        scrollPositions = state.scrollPositions + (
+            "${state.route}:${state.section}" to position.value
+        ),
+        backStack = state.backStack,
+        uncertainMutation = state.uncertainMutation,
+    ),
+)
 
 /** Maps the bridge's typed state into the HomeRoute's independent typed state. */
 internal fun overviewUiStateForBridge(state: Issue14UiState): OverviewUiState {

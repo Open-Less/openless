@@ -5,6 +5,7 @@ import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
+import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.compose.routes.vocab.VocabularyFilter
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import com.openless.app.mainui.screens.NativeVocabulary
@@ -72,5 +73,28 @@ class ComposeHostRouteContractTest {
         )
         assertTrue(state.backend is com.openless.app.mainui.compose.overview.OverviewBackendState.Connecting)
         assertTrue(state.capability is com.openless.app.mainui.compose.overview.OverviewCapabilityState.Unknown)
+    }
+
+    @Test
+    fun routeScrollSnapshotsUseTheExistingIssue14RestorationMap() {
+        val state = Issue14UiState(
+            route = "overview",
+            section = "my-styles",
+            scrollPositions = mapOf("overview:my-styles" to 12, "vocabulary:my-styles" to 7),
+            backStack = listOf("overview:my-styles"),
+        )
+        assertEquals(ScrollPositionPx(12), scrollPositionForRoute(state))
+        assertEquals(
+            Issue14UiIntent.Restore(
+                com.openless.app.mainui.compose.bridge.Issue14Restoration(
+                    route = "overview",
+                    section = "my-styles",
+                    scrollPositions = mapOf("overview:my-styles" to 19, "vocabulary:my-styles" to 7),
+                    backStack = listOf("overview:my-styles"),
+                    uncertainMutation = false,
+                ),
+            ),
+            scrollPositionRestoreIntent(state, ScrollPositionPx(19)),
+        )
     }
 }

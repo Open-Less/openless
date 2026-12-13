@@ -147,12 +147,20 @@ private fun ComposeMochiShellContent(
             PrimaryRouteId.HOME -> HomeRoute(
                 state = state.overview,
                 onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
+                initialScrollPosition = scrollPositionForRoute(state.bridge),
+                onScrollPositionChanged = { position ->
+                    onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
+                },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             PrimaryRouteId.VOCABULARY -> VocabularyRoute(
                 state = state.bridge,
                 onIntent = { value -> onIntent(ComposeHostIntent.Vocabulary(value)) },
                 onBridgeIntent = { value -> onIntent(ComposeHostIntent.Bridge(value)) },
+                initialScrollPosition = scrollPositionForRoute(state.bridge),
+                onScrollPositionChanged = { position ->
+                    onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
+                },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             else -> {
