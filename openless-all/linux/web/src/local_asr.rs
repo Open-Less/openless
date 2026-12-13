@@ -69,6 +69,7 @@ pub const COMMANDS: &[&str] = &[
     "sherpa_onnx_asr_set_model",
     "sherpa_onnx_asr_set_language_hint",
     "sherpa_onnx_asr_prepare",
+    "sherpa_onnx_asr_test_model",
     "sherpa_onnx_asr_cancel_prepare",
     "sherpa_onnx_asr_release",
     "sherpa_onnx_asr_model_dir",

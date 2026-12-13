@@ -9,6 +9,7 @@ on:
       - openless-all/macos/scripts/package-gpui.sh
       - openless-all/windows/scripts/package-gpui.ps1
       - scripts/qa/gpui-desktop.py
+      - scripts/qa/gpui-local-asr.py
       - .github/workflows/gpui-desktop.yml
   workflow_dispatch:
     inputs:
@@ -64,7 +65,7 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-x11-dev libfontconfig-dev libvulkan-dev mesa-vulkan-drivers \
-            vulkan-tools xvfb xauth openbox xdotool dbus-x11 fonts-noto-cjk \
+            vulkan-tools xvfb xauth openbox xdotool x11-utils dbus-x11 fonts-noto-cjk \
             pulseaudio pulseaudio-utils scrot python3-tk weston rpm tesseract-ocr tesseract-ocr-chi-sim \
             libfcitx5config-dev libfcitx5core-dev libfcitx5utils-dev fcitx5-modules-dev
       - name: Check graphics and audio
@@ -80,9 +81,6 @@ jobs:
           set -euo pipefail
           rustup update stable --no-self-update
           cd "$APP"
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            cargo +stable tree --depth 0
-          fi
           cp Cargo.lock "$RUN_ROOT/report/"
           cargo +stable tree --locked --edges normal --prefix none > "$RUN_ROOT/report/runtime.txt"
           if grep -E '^(tauri|wry|webkit2gtk|webview2-com) v' "$RUN_ROOT/report/runtime.txt"; then exit 1; fi
@@ -128,6 +126,7 @@ jobs:
           wait "$pid"
           trap - EXIT
       - name: Build and inspect Linux packages
+        id: linux-package
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -198,10 +197,39 @@ jobs:
             pulseaudio --start --exit-idle-time=-1
             pactl load-module module-null-sink sink_name=OpenLessQA
             pactl set-default-source OpenLessQA.monitor
-            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c 'openbox & exec "$@"' _ "${exercise[@]}"
+            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c '
+              openbox &
+              for attempt in {1..80}; do
+                if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; then
+                  exec "$@"
+                fi
+                sleep 0.1
+              done
+              echo "Openbox did not acquire the X11 screen" >&2
+              exit 1
+            ' _ "${exercise[@]}"
           else
             "${exercise[@]}"
           fi
+      - name: Verify real local speech recognition
+        if: runner.os == 'Linux' && !cancelled() && steps.linux-package.outcome == 'success'
+        run: |
+          set -euo pipefail
+          exe="$RUN_ROOT/deb/usr/lib/openless/openless"
+          test -x "$exe"
+          export XDG_RUNTIME_DIR="$RUN_ROOT/speech-runtime" OPENLESS_DATA_DIR="$RUN_ROOT/speech-profile"
+          install -d -m700 "$XDG_RUNTIME_DIR" "$OPENLESS_DATA_DIR"
+          "$exe" --headless > "$RUN_ROOT/speech.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if "$exe" ctl status --json > /dev/null 2>&1; then break; fi
+            sleep 0.25
+          done
+          python3 scripts/qa/gpui-local-asr.py "$exe" "$RUN_ROOT/report/local-asr.json"
+          "$exe" ctl quit
+          wait "$pid"
+          trap - EXIT
       - uses: actions/upload-artifact@v6
         if: always() && env.RUN_ROOT != ''
         with:

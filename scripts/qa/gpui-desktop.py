@@ -803,6 +803,19 @@ class Run:
                 previous = owner, box
             if MAC and owner not in pids and not activation_requested and now()-self.tree.started > 2:
                 activation_requested = self.desktop.activate_mac_window(self.tree.root.pid)
+            if (sys.platform.startswith('linux') and owner is None and not activation_requested
+                    and now()-self.tree.started > 3):
+                visible = subprocess.run(
+                    ['xdotool', 'search', '--onlyvisible', '--pid', str(self.tree.root.pid)],
+                    capture_output=True, timeout=3, text=True,
+                )
+                for window_id in visible.stdout.splitlines():
+                    name = command('xdotool', 'getwindowname', window_id)
+                    if name.strip().lower() == 'openless':
+                        self.record('activation', dict(pid=self.tree.root.pid, method='windowactivate'))
+                        command('xdotool', 'windowactivate', window_id)
+                        activation_requested = True
+                        break
             if owner in pids and box and box[2] >= 480 and box[3] >= 320:
                 self.owner, self.box = owner, box
                 image = self.desktop.capture(box)
@@ -813,6 +826,11 @@ class Run:
                     break
             time.sleep(0.08)
         else:
+            if sys.platform.startswith('linux'):
+                for diagnostic in (('xprop', '-root', '_NET_SUPPORTING_WM_CHECK', '_NET_ACTIVE_WINDOW'),
+                                   ('xwininfo', '-root', '-tree')):
+                    result = subprocess.run(diagnostic, text=True, capture_output=True, timeout=4)
+                    self.record('x11', dict(command=diagnostic[0], output=result.stdout[:4096]))
             raise RuntimeError(f'No visible foreground application window, last observation {owner}, {box}')
         self.reach_home()
         if sys.platform.startswith('linux') and self.args.journeys and self.index == 1:
