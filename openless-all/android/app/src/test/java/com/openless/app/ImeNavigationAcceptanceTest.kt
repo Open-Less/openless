@@ -63,7 +63,11 @@ class ImeNavigationAcceptanceTest {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c=owner.get()
             val header=ImeKeyboardHeader(c,ImePalette.resolve(false),View(c),null,{},{},{},{})
-            val panel=ImeTypingPanel(c,ImePalette.resolve(false),header,{},{},{false},{})
+            lateinit var panel: ImeTypingPanel
+            panel=ImeTypingPanel(c,ImePalette.resolve(false),header,{ action ->
+                assertEquals(ImeKeyAction.ToggleNumbers, action)
+                panel.renderKeyboard(ImeKeyboardLayer.LETTERS,ImeTypingLanguage.ENGLISH,ImeLetterCase.LOWER,"Enter",false)
+            },{},{false},{})
             c.setContentView(panel)
             panel.renderKeyboard(ImeKeyboardLayer.SYMBOLS,ImeTypingLanguage.ENGLISH,ImeLetterCase.LOWER,"Enter",false)
             panel.submitCandidates(listOf(ImeTypingPanel.Candidate("你好",{})),"ni")
@@ -74,7 +78,7 @@ class ImeNavigationAcceptanceTest {
                 val more=header.findViewWithTag<View>("ime-toolbar-more")
                 assertEquals("收起面板",more.contentDescription)
                 assertTrue(more.isShown)
-                assertEquals(View.VISIBLE, header.findViewWithTag<View>("ime-toolbar-hide").visibility)
+                assertEquals(View.GONE, header.findViewWithTag<View>("ime-toolbar-hide").visibility)
                 // No full-width symbol shortcut row may cover the header.
                 assertEquals(View.GONE,panel.findViewWithTag<View>("ime-symbol-shortcuts").visibility)
                 val back=all(emoji).single { it.contentDescription == "返回" }

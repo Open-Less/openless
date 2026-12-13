@@ -69,9 +69,8 @@ class ImeResizeToolbarPolishInstrumentedTest {
             layout(panel, dp(300)); panel.openTool("customize"); layout(panel, dp(300))
             panel.findViewWithTag<View>("ime-toolbar-delete-settings").performClick()
             panel.findViewWithTag<View>("ime-toolbar-option-clipboard").performClick()
-            panel.findViewWithTag<View>("ime-toolbar-move-left").performClick()
-            assertEquals("clipboard", ImeToolbarConfig.visible(prefs)[2])
-            assertEquals(4, ImeToolbarConfig.visible(prefs).size)
+            assertNotNull(panel.findViewWithTag<View>("ime-toolbar-slot-clipboard"))
+            assertEquals("settings", ImeToolbarConfig.visible(prefs).last())
             assertNotNull(panel.findViewWithTag<View>("ime-toolbar-catalog"))
             layout(panel, dp(300))
             val bitmap = android.graphics.Bitmap.createBitmap(panel.width, panel.height, android.graphics.Bitmap.Config.ARGB_8888)
@@ -81,6 +80,7 @@ class ImeResizeToolbarPolishInstrumentedTest {
             }
             bitmap.recycle()
             panel.findViewWithTag<View>("ime-toolbar-editor-done").performClick()
+            assertEquals(listOf("polish", "translation", "clipboard"), ImeToolbarConfig.visible(prefs))
             val body = panel.findViewWithTag<ViewGroup>("ime-keyboard-body")
             for (id in listOf("customize", "resize", "modes", "kaomoji")) {
                 panel.openTool(id); layout(panel, dp(300))

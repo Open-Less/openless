@@ -30,6 +30,10 @@ internal object ImeIcons {
         canvas.drawCircle(cx+size*.15f, cy-size*.14f, size*.045f, paint)
     }
     /** Shared 24-unit outline grid for both expanded tools and compact shortcuts. */
+    /** Shared glyph and inset for the live header, slots and both settings catalogues. */
+    fun toolbar(canvas: Canvas, paint: Paint, id: String, width: Int, height: Int) =
+        tool(canvas, paint, id, width / 2f, height / 2f, minOf(width, height) * .58f)
+
     fun tool(canvas: Canvas, paint: Paint, id: String, cx: Float, cy: Float, size: Float) {
         if(id=="voice") { microphone(canvas,paint,cx,cy,size); return }
         if(id=="kaomoji") { smile(canvas,paint,cx,cy,size); return }

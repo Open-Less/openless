@@ -254,38 +254,40 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
     private fun toolbar() {
         val content = MainUiViews.column(activity)
         val labels = mapOf("system" to t("系统输入法", "System keyboard"), "kaomoji" to t("颜文字", "Kaomoji"),
-            "voice" to t("语音键盘", "Voice keyboard"), "settings" to t("键盘设置", "Keyboard settings"),
+            "settings" to t("键盘设置", "Keyboard settings"),
             "numbers" to t("数字", "Numbers"), "language" to t("中 / EN", "Chinese / English"))
+        val order = ImeToolbarConfig.order(prefs).toMutableList()
+        val visible = ImeToolbarConfig.visible(prefs).toMutableSet()
         fun render() {
             content.removeAllViews()
-            val order = ImeToolbarConfig.order(prefs)
-            val visible = ImeToolbarConfig.visible(prefs)
             content.addView(MainUiViews.text(activity, "${visible.size} / ${ImeToolbarConfig.MAX_VISIBLE}", 13f, theme.secondaryText))
             order.forEachIndexed { index, id ->
-                val line = LinearLayout(activity)
+                val line = LinearLayout(activity).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+                line.addView(object : android.view.View(activity) {
+                    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = theme.text }
+                    override fun onDraw(canvas: android.graphics.Canvas) {
+                        ImeIcons.toolbar(canvas, paint, id, width, height)
+                    }
+                }.apply { tag = "ime-toolbar-icon-$id" }, LayoutParams(activity.dp(36), activity.dp(36)))
                 line.addView(NativeSwitch(activity, theme).apply {
                     text = labels[id] ?: ImeToolbarConfig.labels.getValue(id); isChecked = id in visible
                     isEnabled = isChecked || visible.size < ImeToolbarConfig.MAX_VISIBLE
                     alpha = if(isEnabled) 1f else .45f
                     setPadding(activity.dp(12), activity.dp(8), activity.dp(8), activity.dp(8))
                     setOnCheckedChangeListener { _, enabled ->
-                        if(enabled && id !in ImeToolbarConfig.visible(prefs) && ImeToolbarConfig.visible(prefs).size >= ImeToolbarConfig.MAX_VISIBLE) return@setOnCheckedChangeListener
-                        save {
-                            val hidden = (ImeToolbarConfig.labels.keys - ImeToolbarConfig.visible(prefs).toSet()).toMutableSet()
-                            if (enabled) hidden.remove(id) else hidden.add(id)
-                            prefs.edit().putString("ime_toolbar_hidden", hidden.joinToString(",")).apply()
-                        }
+                        if (enabled) {
+                            if (visible.size >= ImeToolbarConfig.MAX_VISIBLE) return@setOnCheckedChangeListener
+                            visible.add(id)
+                        } else visible.remove(id)
                         render()
                     }
                 }, LayoutParams(0, -2, 1f))
                 for ((delta, symbol) in listOf(-1 to "↑", 1 to "↓")) {
                     line.addView(MainUiViews.action(activity, symbol, theme, false) {
-                        if (save {
-                            val updated = ImeToolbarConfig.order(prefs).toMutableList()
-                            val at = updated.indexOf(id)
-                            if (at + delta in updated.indices) java.util.Collections.swap(updated, at, at + delta)
-                            prefs.edit().putString("ime_toolbar_order", updated.joinToString(",")).apply()
-                        }) render()
+                        if (index + delta in order.indices) {
+                            java.util.Collections.swap(order, index, index + delta)
+                            render()
+                        }
                     }.apply {
                         contentDescription = (labels[id] ?: ImeToolbarConfig.labels.getValue(id)) + if (delta < 0) t("上移", " move up") else t("下移", " move down")
                         isEnabled = index + delta in order.indices; minimumWidth = activity.dp(48); minWidth = minimumWidth
@@ -296,8 +298,13 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         }
         render()
         show(NativeSheetDialog.Builder(activity, theme).asSettingsForm().setTitle(t("自定义工具栏", "Customize toolbar"))
-            .setView(content).setMessage(t("即时生效；达到上限后请先移除一项。", "Applies immediately; remove a tool before adding at the limit."))
-            .setNegativeButton(t("关闭", "Close"), null))
+            .setView(content).setNegativeButton(t("取消", "Cancel"), null)
+            .setPositiveButton(t("确认", "Confirm")) { _, _ ->
+                save {
+                    prefs.edit().putString("ime_toolbar_order", order.joinToString(","))
+                        .putString("ime_toolbar_hidden", (order - visible).joinToString(",")).apply()
+                }
+            })
     }
     private fun launch(type: Class<*>) {
         runCatching { activity.startActivity(Intent(activity, type)) }.onFailure {

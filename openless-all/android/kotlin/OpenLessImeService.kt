@@ -1369,7 +1369,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         onKeyboardSettings = ::openKeyboardSettings,
         onModeStep = ::swipeInputMode,
         onHide = ::hideKeyboardPanel,
-        onVoice = ::startToolbarDictation,
     ).also {
         keyboardHeader = it
         it.onToolbarAction=::routeToolbarAction

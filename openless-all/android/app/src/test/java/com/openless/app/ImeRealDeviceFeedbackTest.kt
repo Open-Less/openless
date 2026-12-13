@@ -27,12 +27,13 @@ class ImeRealDeviceFeedbackTest {
             val header=ImeKeyboardHeader(c,ImePalette.resolve(false),View(c),null,{},{},{},{})
             val panel=ImeTypingPanel(c,ImePalette.resolve(false),header,{},{},{false},{})
             c.setContentView(panel);layout(panel);tool(panel,"customize")
+            fun draft() = ImeToolbarConfig.labels.keys.filter { panel.findViewWithTag<View>("ime-toolbar-slot-$it") != null }
             repeat(20) {
-                val visible=ImeToolbarConfig.visible(prefs)
+                val visible=draft()
                 all(panel).firstOrNull{it.tag?.toString()?.startsWith("ime-toolbar-option-")==true && it.tag.toString().removePrefix("ime-toolbar-option-") !in visible && it.isEnabled}?.performClick()
             }
-            assertEquals(ImeToolbarConfig.MAX_VISIBLE,ImeToolbarConfig.visible(prefs).size)
-            val visible=ImeToolbarConfig.visible(prefs)
+            assertEquals(ImeToolbarConfig.MAX_VISIBLE,draft().size)
+            val visible=draft()
             assertTrue(all(panel).filter{it.tag?.toString()?.startsWith("ime-toolbar-option-")==true && it.tag.toString().removePrefix("ime-toolbar-option-") !in visible}.all{!it.isEnabled})
             panel.findViewWithTag<View>("ime-toolbar-delete-${visible.first()}").performClick()
             assertTrue(panel.findViewWithTag<View>("ime-toolbar-option-${visible.first()}").isEnabled)

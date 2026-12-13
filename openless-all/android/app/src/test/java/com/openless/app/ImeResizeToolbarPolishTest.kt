@@ -126,18 +126,20 @@ class ImeResizeToolbarPolishTest {
             assertTrue(editor.findViewWithTag<View>("ime-toolbar-catalog-scroll") is ScrollView)
             editor.findViewWithTag<View>("ime-toolbar-delete-settings").performClick()
             editor.findViewWithTag<View>("ime-toolbar-option-clipboard").performClick()
-            assertEquals("clipboard", ImeToolbarConfig.visible(p).last())
+            assertEquals("settings", ImeToolbarConfig.visible(p).last())
+            assertNotNull(editor.findViewWithTag<View>("ime-toolbar-slot-clipboard"))
             assertNull(editor.findViewWithTag<View>("ime-toolbar-move-left"))
             assertNull(editor.findViewWithTag<View>("ime-toolbar-move-right"))
             assertNull(editor.findViewWithTag<View>("ime-toolbar-remove"))
-            assertEquals("clipboard", ImeToolbarConfig.visible(p).last())
             assertFalse(editor.clipChildren); assertFalse(editor.clipToPadding)
-            editor.findViewWithTag<View>("ime-toolbar-delete-voice").performClick()
+            assertEquals(0, changes)
+            editor.findViewWithTag<View>("ime-toolbar-editor-done").performClick()
+            assertEquals("clipboard", ImeToolbarConfig.visible(p).last())
             assertFalse("voice" in ImeToolbarConfig.visible(p))
             val restored = ImeToolbarEditor(c, ImePalette.resolve(true), p) {}
             assertNotNull(restored.findViewWithTag<View>("ime-toolbar-slot-clipboard"))
             assertNull(restored.findViewWithTag<View>("ime-toolbar-slot-voice"))
-            assertEquals(3, changes)
+            assertEquals(1, changes)
         }
     }
     @Test fun toolbarLimitIsEnforcedAndCanRecoverAfterRemoval() {
@@ -146,8 +148,9 @@ class ImeResizeToolbarPolishTest {
             val editor = ImeToolbarEditor(c, ImePalette.resolve(false), p) {}; c.setContentView(editor); layout(editor, h = 700)
             val before = ImeToolbarConfig.visible(p); assertEquals(4, before.size)
             editor.findViewWithTag<View>("ime-toolbar-option-system").performClick(); assertEquals(before, ImeToolbarConfig.visible(p))
-            editor.findViewWithTag<View>("ime-toolbar-delete-voice").performClick()
+            editor.findViewWithTag<View>("ime-toolbar-delete-polish").performClick()
             editor.findViewWithTag<View>("ime-toolbar-option-system").performClick()
+            editor.findViewWithTag<View>("ime-toolbar-editor-done").performClick()
             assertEquals(4, ImeToolbarConfig.visible(p).size); assertEquals("system", ImeToolbarConfig.visible(p).last())
         }
     }

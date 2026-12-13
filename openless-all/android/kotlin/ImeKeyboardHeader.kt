@@ -5,7 +5,6 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
@@ -24,7 +23,6 @@ internal class ImeKeyboardHeader(
     onKeyboardSettings: () -> Unit,
     private val onModeStep: (Int) -> Unit,
     private val onHide: () -> Unit,
-    private val onVoice: () -> Unit = {},
 ) : LinearLayout(context) {
     val indicator: View
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
@@ -49,11 +47,8 @@ internal class ImeKeyboardHeader(
     var onToolbarAction: ((String) -> Unit)? = null
     private var clipboardCapsule: TextView? = null
     fun setClipboardCapsule(text: String?, paste: () -> Unit) {
-        val hadCapsule = clipboardCapsule != null
         clipboardCapsule?.let { removeView(it) }
         clipboardCapsule = null
-        if (!text.isNullOrBlank()) shortcuts.visibility = GONE
-        else if (hadCapsule) shortcuts.visibility = VISIBLE
         if (!text.isNullOrBlank()) {
             clipboardCapsule = TextView(context).apply {
                 tag = "ime-toolbar-clipboard-capsule"
@@ -68,23 +63,32 @@ internal class ImeKeyboardHeader(
                 setOnClickListener { paste() }
             }
             addView(clipboardCapsule, indexOfChild(hideButton), LayoutParams(0, dp(32), 1f).apply { setMargins(dp(8), 0, dp(8), 0) })
-            logo?.visibility = VISIBLE
-            hideButton.visibility = VISIBLE
         }
+        updateControls()
     }
+    private var candidatesActive = false
     fun setCandidatesActive(value:Boolean) {
-        if (clipboardCapsule != null) return
-        logo?.visibility=if(value)GONE else VISIBLE
-        shortcuts.visibility=if(value)INVISIBLE else VISIBLE
-        hideButton.visibility=if(value)GONE else VISIBLE
+        candidatesActive = value
+        updateControls()
+    }
+    private fun updateControls() {
+        val candidates = candidatesActive && clipboardCapsule == null
+        logo?.visibility = if (candidates && !expanded) GONE else VISIBLE
+        clipboardCapsule?.visibility = if (expanded) GONE else VISIBLE
+        shortcuts.visibility = when {
+            expanded || candidates -> INVISIBLE
+            clipboardCapsule != null -> GONE
+            else -> VISIBLE
+        }
+        hideButton.visibility = if (expanded || candidates) GONE else VISIBLE
     }
     fun setPanelExpanded(value: Boolean) {
         expanded = value
+        updateControls()
         logo?.contentDescription = if (value) "收起面板" else "OpenLess 工具"
         logo?.invalidate()
     }
     fun refreshToolbar() {
-        cancelVoiceHold?.invoke()
         shortcuts.removeAllViews()
         val prefs = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
         val visible = ImeToolbarConfig.visible(prefs)
@@ -98,40 +102,11 @@ internal class ImeKeyboardHeader(
                 }, LayoutParams(dp(30), dp(30)))
                 return@repeat
             }
-            shortcuts.addView(roundButton(when(id) { "voice" -> "♩ 语音输入"; "kaomoji" -> "☺"; "translation" -> "文ᴬ"; "polish" -> "✧"; "settings" -> "⚙"; "numbers" -> "123"; "language" -> "中英"; "clipboard" -> "▣"; "modes" -> "⌨"; "system" -> "◎"; "symbols" -> "#"; "floating" -> "▱"; "onehand" -> "◧"; "handwriting" -> "✎"; else -> "⋯" }, ImeToolbarConfig.labels.getValue(id)) {
-                onToolbarAction?.invoke(id) ?: when(id) { "voice" -> onVoice(); "translation" -> onTranslation?.invoke(); "polish" -> onAi?.invoke(); else -> Unit }
-            }.apply { tag = "ime-toolbar-$id" }, LayoutParams(dp(if (id == "voice") 85 else 30), dp(30)).apply {marginStart=dp(6)})
+            shortcuts.addView(roundButton(id, ImeToolbarConfig.labels.getValue(id)) {
+                onToolbarAction?.invoke(id) ?: when(id) { "translation" -> onTranslation?.invoke(); "polish" -> onAi?.invoke(); else -> Unit }
+            }.apply { tag = "ime-toolbar-$id" }, LayoutParams(dp(30), dp(30)))
         }
         requestLayout()
-    }
-    private var cancelVoiceHold: (() -> Unit)? = null
-    fun bindVoiceHold(start: () -> Boolean, end: (Boolean) -> Unit) =
-        bindVoiceSlide({ _, _ -> start() }, end)
-    fun bindVoiceSlide(start: (Float, Float) -> Boolean, end: (Boolean) -> Unit, move: (Float, Float) -> Unit = { _, _ -> }) {
-        cancelVoiceHold?.invoke()
-        val voice = shortcuts.findViewWithTag<View>("ime-toolbar-voice") ?: return
-        val handler = android.os.Handler(android.os.Looper.getMainLooper())
-        var held = false; var started = false; var y = 0f; var x = 0f
-        var pointer = MotionEvent.INVALID_POINTER_ID
-        val hold = Runnable { if(pointer != MotionEvent.INVALID_POINTER_ID && voice.isAttachedToWindow && voice.isShown) { held = true; started = start(x, y) } }
-        fun cancel() {
-            handler.removeCallbacks(hold)
-            pointer = MotionEvent.INVALID_POINTER_ID
-            held = true
-            val wasStarted = started; started = false
-            voice.parent?.requestDisallowInterceptTouchEvent(false)
-            if(wasStarted) end(true)
-        }
-        cancelVoiceHold = ::cancel
-        voice.setOnTouchListener { view, event ->
-            when(event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { cancel(); pointer=event.getPointerId(0); held=false; started=false; y=event.rawY; x=event.rawX; view.parent?.requestDisallowInterceptTouchEvent(true); handler.postDelayed(hold, ViewConfiguration.getLongPressTimeout().toLong()) }
-                MotionEvent.ACTION_UP -> { handler.removeCallbacks(hold); val valid=pointer==event.getPointerId(0) && event.pointerCount==1; pointer=MotionEvent.INVALID_POINTER_ID; val wasStarted=started; started=false; if(wasStarted) { move(event.rawX, event.rawY); end(!valid) } else if(valid && !held)view.performClick(); view.parent?.requestDisallowInterceptTouchEvent(false) }
-                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> cancel()
-                MotionEvent.ACTION_MOVE -> if(event.pointerCount!=1 || event.findPointerIndex(pointer)<0)cancel() else if(started)move(event.rawX, event.rawY)
-            }
-            true
-        }
     }
 
     private fun roundButton(symbol: String, description: String, action: () -> Unit) = object : TextView(context) {
@@ -139,13 +114,6 @@ internal class ImeKeyboardHeader(
         override fun onDraw(canvas: android.graphics.Canvas) {
             iconPaint.color = currentTextColor
             when {
-                symbol.startsWith("♩") -> {
-                    val scale = width / 256f
-                    ImeIcons.microphone(canvas, iconPaint, 42f * scale, height / 2f, 45f * scale)
-                    iconPaint.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-                    iconPaint.textSize = textSize
-                    canvas.drawText("语音输入", 77f * scale, height/2f-(iconPaint.fontMetrics.ascent+iconPaint.fontMetrics.descent)/2f, iconPaint)
-                }
                 symbol == "⌄" -> ImeIcons.chevron(canvas, iconPaint, width/2f, height/2f, width*.52f)
                 symbol == "⌘" -> {
                     if (expanded) ImeIcons.chevron(canvas, iconPaint, width/2f, height/2f, width*.52f)
@@ -159,11 +127,11 @@ internal class ImeKeyboardHeader(
                         canvas.restoreToCount(save)
                     }
                 }
-                else -> super.onDraw(canvas)
+                else -> ImeIcons.toolbar(canvas, iconPaint, symbol, width, height)
             }
         }
     }.apply {
-        text = symbol
+        text = ""
         textSize = 23f
         gravity = Gravity.CENTER
         includeFontPadding = false
@@ -223,12 +191,11 @@ internal class ImeKeyboardHeader(
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val params = child.layoutParams as LayoutParams
-            if (child is TextView) {
-                params.width = ((if (child.tag == "ime-toolbar-voice") 256 else 90) * scale).toInt()
+            if (child is TextView && child !== clipboardCapsule) {
+                params.width = (90 * scale).toInt()
                 params.height = (90 * scale).toInt()
                 params.marginStart = (if (child === hideButton) 22 * scale else 0f).toInt()
                 params.leftMargin = params.marginStart
-                child.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, (if (child.tag == "ime-toolbar-voice") 37f else 48f) * scale)
             }
         }
         (shortcuts.layoutParams as LayoutParams).apply {
@@ -313,7 +280,6 @@ internal class ImeKeyboardHeader(
     }
 
     fun cancelInteractions() {
-        cancelVoiceHold?.invoke()
         ++dispatchGeneration
         toolsPopup?.dismiss()
         gesture.cancel()

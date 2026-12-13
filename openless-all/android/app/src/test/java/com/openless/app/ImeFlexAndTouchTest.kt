@@ -87,7 +87,7 @@ class ImeFlexAndTouchTest {
             assertTrue(actions.isEmpty());assertEquals(View.GONE,p.findViewWithTag<View>("ime-long-press-choices").visibility)
         }
     }
-    @Test fun candidateToSymbolsAndNumbersRestoresToolbarWithoutOverlay() {
+    @Test fun candidateToSymbolsAndNumbersShowsOnlyBackControl() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val p=panel(owner.get(),mutableListOf());p.submitCandidates(listOf(ImeTypingPanel.Candidate("你好",{})),"nihao");imePresentationFrame()
             assertEquals(View.GONE, p.findViewWithTag<View>("ime-toolbar-hide").visibility)
@@ -96,8 +96,9 @@ class ImeFlexAndTouchTest {
             for(layer in listOf(ImeKeyboardLayer.SYMBOLS,ImeKeyboardLayer.NUMBERS)) {
                 p.renderKeyboard(layer,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"Enter",false)
                 p.submitCandidates(listOf(ImeTypingPanel.Candidate("你好",{})),"nihao");imePresentationFrame()
-                assertEquals(View.VISIBLE,shortcuts.visibility)
-                assertEquals(View.VISIBLE,p.findViewWithTag<View>("ime-toolbar-hide").visibility)
+                assertEquals(View.INVISIBLE,shortcuts.visibility)
+                assertEquals(View.GONE,p.findViewWithTag<View>("ime-toolbar-hide").visibility)
+                assertEquals("收起面板",p.findViewWithTag<View>("ime-toolbar-more").contentDescription)
             }
             p.renderKeyboard(ImeKeyboardLayer.LETTERS,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"Enter",false)
             assertEquals(View.INVISIBLE,shortcuts.visibility)

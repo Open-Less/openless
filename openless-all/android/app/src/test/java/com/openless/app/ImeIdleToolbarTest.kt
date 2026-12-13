@@ -25,7 +25,7 @@ class ImeIdleToolbarTest {
             c.setContentView(panel)
             fun shortcutsVisible(visible:Boolean) {
                 assertEquals(if (visible) View.VISIBLE else View.GONE, header.findViewWithTag<View>("ime-toolbar-hide").visibility)
-                assertEquals(visible,header.findViewWithTag<View>("ime-toolbar-voice").parent.let { (it as View).visibility==View.VISIBLE })
+                assertEquals(visible,header.findViewWithTag<View>("ime-toolbar-polish").parent.let { (it as View).visibility==View.VISIBLE })
             }
             for(hint in listOf("事务输入就绪","下一词建议","输入失败，请重试", "", null)) {
                 panel.submitCandidates(emptyList(),null,hint);imePresentationFrame()
@@ -42,7 +42,7 @@ class ImeIdleToolbarTest {
             panel.setClipboardSuggestion("可读的剪贴板内容",{ pasted++ },{})
             assertEquals(View.VISIBLE, header.findViewWithTag<View>("ime-toolbar-hide").visibility)
             assertEquals(View.VISIBLE, header.findViewWithTag<View>("ime-toolbar-more").visibility)
-            assertEquals(View.GONE, (header.findViewWithTag<View>("ime-toolbar-voice").parent as View).visibility)
+            assertEquals(View.GONE, (header.findViewWithTag<View>("ime-toolbar-polish").parent as View).visibility)
             val capsule = header.findViewWithTag<TextView>("ime-toolbar-clipboard-capsule")
             assertEquals("可读的剪贴板内容", capsule.text.toString())
             capsule.performClick()

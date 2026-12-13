@@ -153,20 +153,22 @@ class ImeRequestedInteractionUpgradeTest {
             val fixed = android.widget.FrameLayout(c).apply {
                 addView(panel, android.widget.FrameLayout.LayoutParams(1080, 960))
             }
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
             c.setContentView(fixed)
             imePresentationFrame(); imePresentationFrame()
-            val voice = bar.findViewWithTag<View>("ime-toolbar-voice")
+            val voice = panel.findViewWithTag<View>("ime-key-space")
             val origin = IntArray(2); voice.getLocationOnScreen(origin)
             val y = origin[1] + voice.height / 2f
             val x = origin[0] + voice.width / 2f
             fun touch(action: Int, rawX: Float, rawY: Float) {
                 val now = android.os.SystemClock.uptimeMillis()
                 val e = MotionEvent.obtain(now, now, action, rawX, rawY, 0)
-                assertTrue("voice consumes action $action", voice.dispatchTouchEvent(e)); e.recycle()
+                val location = IntArray(2); panel.getLocationOnScreen(location)
+                e.offsetLocation(-location[0].toFloat(), -location[1].toFloat())
+                assertTrue("voice consumes action $action", panel.dispatchTouchEvent(e)); e.recycle()
             }
             assertTrue("voice attached", voice.isAttachedToWindow)
             assertTrue("voice shown", voice.isShown)
-            assertNotNull("voice touch listener", shadowOf(voice).onTouchListener)
             touch(MotionEvent.ACTION_DOWN, x, y)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(android.view.ViewConfiguration.getLongPressTimeout().toLong() + 50))
             assertEquals("voice=${voice.width}x${voice.height}, shown=${voice.isShown}, attached=${voice.isAttachedToWindow}", 1, starts)
@@ -186,7 +188,7 @@ class ImeRequestedInteractionUpgradeTest {
                 val before = feedback.size
                 touch(MotionEvent.ACTION_MOVE, point.first, point.second + 1f)
                 assertEquals("no repeated haptic within one target", before, feedback.size)
-                assertEquals(listOf(when (target) {
+                assertEquals(listOf(ImeFeedbackIntent.FUNCTION, when (target) {
                     ImeVoiceSlide.Target.CANCEL -> ImeFeedbackIntent.DANGER
                     ImeVoiceSlide.Target.POLISH -> ImeFeedbackIntent.LOCK
                     else -> ImeFeedbackIntent.SELECTION

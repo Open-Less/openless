@@ -144,6 +144,11 @@ internal class ImeTypingPanel(
             else fontHeight.coerceIn(dp(28), dp(34))
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // Header logo ends at 158/1080. Keep overlaid rows outside its hit area.
+        val backInset = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0) / 6
+        (symbolQuickRow.layoutParams as FrameLayout.LayoutParams).leftMargin = backInset
+        (candidateStrip.layoutParams as FrameLayout.LayoutParams).leftMargin = if (hasSubPanel()) backInset else 0
+        (liveSuggestionStrip.layoutParams as FrameLayout.LayoutParams).marginStart = backInset
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         (localPanel as? ImeDockedPositionEditor)?.measure(
             View.MeasureSpec.makeMeasureSpec(measuredWidth, View.MeasureSpec.EXACTLY),
@@ -199,37 +204,15 @@ internal class ImeTypingPanel(
         updateGridAccessibility()
     }
     private var featureOpen = false
-    private fun bindHeaderVoice() { compactHeader?.bindVoiceSlide({ _, y ->
-        if(listening || processing) false else {
-            voiceSlide.start(y)
-            holdingVoice=true
-            val accepted=onVoiceStart()
-            if(!accepted) { holdingVoice=false; voiceSlide.finish(true) }
-            else showVoiceTargets(headerDownY = y)
-            renderVoice(lastVoiceMessage,listening,processing)
-            accepted
-        }
-    }, { cancelled -> finishVoiceSlide(cancelled) }, { x, y -> updateVoiceSlide(x, y) }) }
 
     private val point = IntArray(2)
     private val origin = IntArray(2)
     private val voiceSlide = ImeVoiceSlide()
     private var voiceTargets: ImeVoiceTargetRow? = null
-    private fun showVoiceTargets(headerDownY: Float? = null) {
-        // Space starts near the bottom: put the row inside the key area. The toolbar
-        // needs a shorter upward path that still ends above the initiating finger.
-        val row = ImeVoiceTargetRow(context, palette, english, compact = headerDownY != null)
+    private fun showVoiceTargets() {
+        val row = ImeVoiceTargetRow(context, palette, english, compact = false)
         voiceTargets = row
-        if (headerDownY != null) {
-            val origin = IntArray(2)
-            preeditHeadroom.getLocationOnScreen(origin)
-            preeditHeadroom.elevation = dp(16).toFloat()
-            preeditHeadroom.addView(row, FrameLayout.LayoutParams(-1, dp(50)).apply {
-                topMargin = if (shellManaged) 0 else (headerDownY.toInt() - origin[1] - dp(54)).coerceAtLeast(0)
-            })
-        } else {
-            voiceSheet.addView(row, 0, LayoutParams(-1, dp(66)))
-        }
+        voiceSheet.addView(row, 0, LayoutParams(-1, dp(66)))
     }
     private fun updateVoiceSlide(rawX: Float, rawY: Float) {
         if (!voiceSlide.active) return
@@ -347,7 +330,7 @@ internal class ImeTypingPanel(
     }
     private fun showToolbarEditor() {
         showLocal(ImeToolbarEditor(context, palette, uxPrefs, onClose = { closePanels() }) {
-            compactHeader?.refreshToolbar(); bindHeaderVoice()
+            compactHeader?.refreshToolbar()
         })
         // The selected-slot row replaces, rather than duplicates, the toolbar.
         topSlot.visibility = GONE
@@ -696,12 +679,12 @@ internal class ImeTypingPanel(
     private var inkPointer=false
     private val modeListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if(key=="keyboard_side_inset_dp") applyKeyInset()
-        if(key=="ime_toolbar_order" || key=="ime_toolbar_hidden") {compactHeader?.refreshToolbar();bindHeaderVoice()}
+        if(key=="ime_toolbar_order" || key=="ime_toolbar_hidden") compactHeader?.refreshToolbar()
         if(key=="ime_keyboard_form")setKeyboardForm(ImeKeyboardForm.entries.firstOrNull { it.name==uxPrefs.getString(key,"Normal") } ?: ImeKeyboardForm.Normal)
         if(key=="ime_letter_gesture_mode"||key=="ime_actor_glide") { grid.cancelTouch();inkPointer=false;letterInk.reset();studioCanvas?.reset();studioInkFrame.visibility=GONE }
         if(key in setOf("ime_letter_cursor", "ime_swipe_symbols", "ime_long_press_symbols", "ime_dynamic_hit_mode")) grid.cancelTouch()
     }
-    override fun onAttachedToWindow(){super.onAttachedToWindow();uxPrefs.registerOnSharedPreferenceChangeListener(modeListener);compactHeader?.refreshToolbar();bindHeaderVoice()}
+    override fun onAttachedToWindow(){super.onAttachedToWindow();uxPrefs.registerOnSharedPreferenceChangeListener(modeListener);compactHeader?.refreshToolbar()}
     override fun onDetachedFromWindow(){candidateMailbox.cancel();if(rendererDetached)cancelInteractions(ImeUiTrace.CancelReason.DETACHED)else closeTransientUi();uxPrefs.unregisterOnSharedPreferenceChangeListener(modeListener);letterInk.reset();super.onDetachedFromWindow()}
     private var candidateExpanded = false
     private val candidateStrip = ImeCandidateStrip(context, palette, interfaceEnglish, onPreeditCursor={ if(!onPreeditCursor(it))onCommitRawPreedit() }) { expanded ->
@@ -813,15 +796,61 @@ internal class ImeTypingPanel(
             tag = "ime-cand-preedit"
             isClickable = true
             isFocusable = true
+            var pointer = MotionEvent.INVALID_POINTER_ID
+            var anchor = 0f
+            var target = 0
+            var length = 0
+            var step = 1f
+            var dragging = false
+            var source: String? = null
+            val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+            fun release() {
+                pointer = MotionEvent.INVALID_POINTER_ID
+                source = null
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
             setOnTouchListener { _, event ->
-                if(event.actionMasked==MotionEvent.ACTION_UP && !listening && !processing && !candidatePreedit.isNullOrEmpty()) {
+                val down = event.actionMasked == MotionEvent.ACTION_DOWN
+                val raw = candidatePreedit
+                if (listening || processing || raw.isNullOrEmpty() || event.pointerCount != 1 ||
+                    event.actionMasked == MotionEvent.ACTION_CANCEL || (!down && (source != raw || pointer != event.getPointerId(0)))) {
+                    release()
+                    return@setOnTouchListener true
+                }
+                if (down) {
+                    pointer = event.getPointerId(0)
+                    source = raw
+                    anchor = event.rawX
+                    dragging = false
+                    length = raw.codePointCount(0, raw.length)
+                    target = if (draftCursor < 0) length else draftCursor.coerceAtMost(length)
+                    step = maxOf(paint.measureText("n"), dp(8).toFloat())
+                    if (preeditExpanded) parent?.requestDisallowInterceptTouchEvent(true)
+                    return@setOnTouchListener true
+                }
+                if (preeditExpanded) {
+                    // Screen coordinates stay stable while the scroll view follows the caret.
+                    val dx = event.rawX - anchor
+                    if (dragging || kotlin.math.abs(dx) > slop) {
+                        dragging = true
+                        val steps = (dx / step).toInt()
+                        if (steps != 0) {
+                            anchor += steps * step
+                            val next = (target + steps).coerceIn(0, length)
+                            if (next != target && onPreeditCursor(next)) {
+                                target = next
+                                setDraftCursor(next)
+                            }
+                        }
+                    }
+                }
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    release()
+                    if (dragging) return@setOnTouchListener true
                     // Resolve against the displayed compact geometry before changing font/width.
                     val index=getOffsetForPosition(event.x,event.y).coerceIn(0,text.length)
-                    val raw = candidatePreedit.orEmpty()
-                    val cursor = if (draftCursor < 0) raw.codePointCount(0,raw.length) else draftCursor
                     val right = layout?.getLineRight(0)?.plus(totalPaddingLeft)
-                    val selectedCursor = if (right != null && event.x >= right) raw.codePointCount(0,raw.length)
-                        else spelling.hit(cursor,index)
+                    val selectedCursor = if (right != null && event.x >= right) length else spelling.hit(target, index)
                     expandPreedit()
                     onPreeditCursor(selectedCursor)
                 }
@@ -879,10 +908,12 @@ internal class ImeTypingPanel(
         compactHeader?.onAi = { openTool("polish") }
         compactHeader?.onTranslation = { openTool("translation") }
         compactHeader?.onToolbarAction = onToolbarRoute ?: ::openTool
-        bindHeaderVoice()
         compactHeader?.onTools = {
             if (!listening && !processing) {
-                if (hasSubPanel() || candidateExpanded) closePanels() else {
+                if (hasSubPanel() || candidateExpanded || currentLayer != ImeKeyboardLayer.LETTERS) {
+                    closePanels()
+                    if (currentLayer != ImeKeyboardLayer.LETTERS) onAction(ImeKeyAction.ToggleNumbers)
+                } else {
                     compactHeader?.cancelInteractions();cancelT9Delete?.invoke();grid.cancelTouch(); candidateStrip.closeExpanded(); ensureTools(); (toolsPanel.getChildAt(0) as ImeToolPager).showPage(0, false); toolsPanel.visibility = VISIBLE
                     updateGridAccessibility()
                 }
@@ -1207,10 +1238,9 @@ internal class ImeTypingPanel(
     }
 
     private fun updateGridAccessibility() {
-        // Symbol shortcuts occupy the whole top slot. They must not cover the
-        // shared back arrow while an emoji/tools/local panel is open.
+        // A nested panel replaces the symbol shortcuts, but keeps the shared back arrow.
         symbolQuickRow.visibility = if (symbolsVisible && !hasSubPanel()) VISIBLE else GONE
-        compactHeader?.setPanelExpanded(hasSubPanel() || candidateExpanded)
+        compactHeader?.setPanelExpanded(hasSubPanel() || candidateExpanded || currentLayer != ImeKeyboardLayer.LETTERS)
         updatePreeditVisibility()
         compactHeader?.visibility = if (preeditExpanded && preeditBar.visibility == VISIBLE) INVISIBLE else VISIBLE
         if (!isFloatingForm) background = keyboardBackground()
@@ -1576,7 +1606,7 @@ internal class ImeTypingPanel(
                 primaryPaint.getTextBounds(displayText, 0, displayText.length, glyphBounds)
                 if (!glyphBounds.isEmpty) {
                     primaryXOffset = primaryPaint.measureText(displayText) / 2f - glyphBounds.exactCenterX()
-                    primaryBaseline = cy - glyphBounds.exactCenterY()
+                    primaryBaseline = cy - glyphBounds.exactCenterY() + dpf(2f)
                 }
             }
             markFit(displayText, secondary)

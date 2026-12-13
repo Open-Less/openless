@@ -108,7 +108,7 @@ class ImeKeyboardPickerTest {
         assertFalse("traditional" in ImeToolbarConfig.tools)
         assertFalse("traditional" in ImeToolbarConfig.order(prefs))
         assertFalse("traditional" in ImeToolbarConfig.visible(prefs))
-        assertTrue("voice" in ImeToolbarConfig.visible(prefs))
+        assertFalse("voice" in ImeToolbarConfig.order(prefs))
         assertFalse("traditional" in ImeToolbarConfig.labels)
     }
 
@@ -121,7 +121,7 @@ class ImeKeyboardPickerTest {
         service.javaClass.getDeclaredMethod("restoreInputMode").apply { isAccessible = true }.invoke(service)
         assertEquals(OpenLessImeService.InputMode.ENGLISH, service.inputMode)
         val root = service.onCreateInputView()
-        assertNotNull(root.findViewWithTag<View>("ime-toolbar-voice"))
+        assertNull(root.findViewWithTag<View>("ime-toolbar-voice"))
         service.swipeInputMode(-1); service.swipeInputMode(-1); service.swipeInputMode(-1)
         assertEquals(OpenLessImeService.InputMode.STROKE, service.inputMode)
         service.routeToolbarAction("modes")
@@ -140,17 +140,17 @@ class ImeKeyboardPickerTest {
         decoder.shutdown()
     }
 
-    @Test fun voiceCapsuleTapRemainsAvailableToFinishRecordingWithoutOpeningAnotherPage() {
+    @Test fun recordingDoesNotReintroduceVoiceSlot() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val activity = owner.get(); val palette = ImePalette.resolve(false)
             val header = ImeKeyboardHeader(activity, palette, View(activity), null, {}, {}, {}, {})
             var taps = 0
             val panel = ImeTypingPanel(activity, palette, header, {}, {}, { false }, {}, onToolbarVoice = { taps++ })
             activity.setContentView(panel)
-            header.findViewWithTag<View>("ime-toolbar-voice").performClick()
+            assertNull(header.findViewWithTag<View>("ime-toolbar-voice"))
             panel.renderVoice("录音中", true, false)
-            header.findViewWithTag<View>("ime-toolbar-voice").performClick()
-            assertEquals(2, taps)
+            assertNull(header.findViewWithTag<View>("ime-toolbar-voice"))
+            assertEquals(0, taps)
             assertTrue(header.isShown)
             assertNull(panel.findViewWithTag<View>("ime-keyboard-picker"))
         }

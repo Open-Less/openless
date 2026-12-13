@@ -213,21 +213,28 @@ class NativeImeSettingsViewTest {
         val view = mount(a, Page.IME_APPEARANCE)
         row(view, "Customize toolbar").performClick()
         val ids = ImeToolbarConfig.order(prefs(a))
+        val original = ImeToolbarConfig.visible(prefs(a))
+        val draft = original.toMutableSet()
         for (id in ids) {
             val index = ImeToolbarConfig.order(prefs(a)).indexOf(id)
             val control = all(sheet().window!!.decorView).filterIsInstance<NativeSwitch>()[index]
-            val before = id in ImeToolbarConfig.visible(prefs(a))
+            assertNotNull(sheet().window!!.decorView.findViewWithTag<android.view.View>("ime-toolbar-icon-$id"))
+            val before = id in draft
             val enabled = control.isEnabled
             touchControl(control)
-            assertEquals(if(enabled) !before else before, id in ImeToolbarConfig.visible(prefs(a)))
-            assertTrue(ImeToolbarConfig.visible(prefs(a)).size <= ImeToolbarConfig.MAX_VISIBLE)
+            if (enabled) { if (before) draft.remove(id) else draft.add(id) }
+            assertEquals(id in draft, all(sheet().window!!.decorView).filterIsInstance<NativeSwitch>()[index].isChecked)
+            assertEquals(original, ImeToolbarConfig.visible(prefs(a)))
+            assertTrue(draft.size <= ImeToolbarConfig.MAX_VISIBLE)
         }
         val moveDown = all(sheet().window!!.decorView).filterIsInstance<android.widget.Button>().first {
             it.contentDescription?.toString()?.endsWith("move down") == true && it.isEnabled
         }
         touchControl(moveDown)
+        assertEquals(ids, ImeToolbarConfig.order(prefs(a)))
+        sheet().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         assertEquals(ids[0], ImeToolbarConfig.order(prefs(a))[1])
-        sheet().getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        assertEquals(draft, ImeToolbarConfig.visible(prefs(a)).toSet())
     }
 
     @Test fun retiredPhrasesHaveNoSettingsEntryOrRecallToggle() = fixture { a ->

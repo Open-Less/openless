@@ -20,6 +20,7 @@ internal class ImeToolbarEditor(
     private val onClose: () -> Unit = {},
     private val onChanged: () -> Unit,
 ) : LinearLayout(context) {
+    private var visible = ImeToolbarConfig.visible(prefs)
     private var selected: String? = null
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun round(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
@@ -27,16 +28,16 @@ internal class ImeToolbarEditor(
         this.text = value; textSize = size; setTextColor(palette.text); gravity = Gravity.CENTER
     }
     init { clipChildren=false; clipToPadding=false; setPadding(0,dp(10),0,0); tag = "ime-toolbar-editor"; orientation = VERTICAL; isClickable = true; setBackgroundColor(palette.surface); render() }
-    private fun save(visible: List<String>) {
+    private fun updateDraft(next: List<String>) { visible = next; render() }
+    private fun confirm() {
         val rest = ImeToolbarConfig.order(prefs).filterNot { it in visible }
         prefs.edit().putString("ime_toolbar_order", (visible + rest).joinToString(","))
             .putString("ime_toolbar_hidden", (ImeToolbarConfig.labels.keys - visible.toSet()).joinToString(",")).apply()
-        onChanged(); render()
+        onChanged(); onClose()
     }
     private fun render() {
         val catalogueOffset = findViewWithTag<ScrollView>("ime-toolbar-catalog-scroll")?.scrollY ?: 0
         removeAllViews()
-        val visible = ImeToolbarConfig.visible(prefs)
         if (selected !in visible) selected = visible.firstOrNull()
         val slots = ImeToolbarSlots(context).apply { tag = "ime-toolbar-slots" }
         visible.forEach { id -> slots.addView(slot(id, id == selected) {
@@ -55,19 +56,19 @@ internal class ImeToolbarEditor(
             override fun onMeasure(w: Int, h: Int) {
                 val scale = MeasureSpec.getSize(w) / 1080f
                 slots.sizeSlots(scale)
-                val size = (90 * scale).toInt()
-                (getChildAt(1).layoutParams as FrameLayout.LayoutParams).apply {
-                    width = size; height = size; leftMargin = (68 * scale).toInt()
-                }
+                for (index in 1..2) getChildAt(index).layoutParams.width = (240 * scale).toInt()
                 super.onMeasure(w, h)
             }
         }
         top.addView(slots, FrameLayout.LayoutParams(-1, -1))
-        top.addView(text("✓", 25f).apply {
-            tag = "ime-toolbar-editor-done"; contentDescription = "完成定制工具栏"
-            setTextColor(android.graphics.Color.WHITE); background = round(palette.accent, 24)
+        top.addView(text("取消", 14f).apply {
+            tag = "ime-toolbar-editor-cancel"
             setOnClickListener { onClose() }
-        }, FrameLayout.LayoutParams(0, 0, Gravity.LEFT or Gravity.CENTER_VERTICAL))
+        }, FrameLayout.LayoutParams(0, -1, Gravity.LEFT))
+        top.addView(text("确认", 14f).apply {
+            tag = "ime-toolbar-editor-done"; setTextColor(palette.accent)
+            setOnClickListener { confirm() }
+        }, FrameLayout.LayoutParams(0, -1, Gravity.RIGHT))
         addView(top, LayoutParams(-1, dp(54)))
         addView(text("已添加 ${visible.size}/${ImeToolbarConfig.MAX_VISIBLE} · 按添加顺序排列，点 − 移除", 11f).apply { setTextColor(palette.secondaryText) }, LayoutParams(-1, dp(26)))
         val grid = LinearLayout(context).apply {
@@ -79,8 +80,8 @@ internal class ImeToolbarEditor(
             group.forEach { id ->
                 val added = id in visible
                 row.addView(tile(id, added) {
-                    if (added) { selected = id; save(visible.filterNot { it == id }) }
-                    else if (visible.size < ImeToolbarConfig.MAX_VISIBLE) { selected = id; save(visible + id) }
+                    if (added) { selected = id; updateDraft(visible.filterNot { it == id }) }
+                    else if (visible.size < ImeToolbarConfig.MAX_VISIBLE) { selected = id; updateDraft(visible + id) }
                     else announceForAccessibility("工具栏已满，请先移除一项")
                 }.apply {
                     isEnabled = added || visible.size < ImeToolbarConfig.MAX_VISIBLE
@@ -112,14 +113,8 @@ internal class ImeToolbarEditor(
             pill.addView(object : View(context) {
                 private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
                 override fun onDraw(canvas: Canvas) {
-                    paint.color = if (active) palette.accent else palette.text
-                    if (id == "voice") {
-                        val scale = width / 256f
-                        ImeIcons.microphone(canvas, paint, 42 * scale, height / 2f, 45 * scale)
-                        paint.textSize = 37 * scale
-                        paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
-                        canvas.drawText("语音输入", 77 * scale, height / 2f - (paint.ascent() + paint.descent()) / 2, paint)
-                    } else ImeIcons.tool(canvas, paint, id, width / 2f, height / 2f, width * .58f)
+                    paint.color = palette.text
+                    ImeIcons.toolbar(canvas, paint, id, width, height)
                 }
             }, FrameLayout.LayoutParams(-1, -1))
             addView(pill, FrameLayout.LayoutParams(-1, -1))
@@ -128,7 +123,7 @@ internal class ImeToolbarEditor(
             addView(text("−", 12f).apply {
                 tag = "ime-toolbar-delete-$id"; contentDescription = "移除$title"; setTextColor(android.graphics.Color.WHITE)
                 background = round(palette.auxiliary, 10)
-                setOnClickListener { save(ImeToolbarConfig.visible(prefs).filterNot { it == id }) }
+                setOnClickListener { updateDraft(visible.filterNot { it == id }) }
             }, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.TOP or Gravity.END).apply {
                 topMargin = -dp(7); marginEnd = -dp(4)
             })
@@ -145,8 +140,8 @@ internal class ImeToolbarEditor(
                 private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
                 init { background = round(if (active) androidx.core.graphics.ColorUtils.blendARGB(palette.key, palette.accent, .16f) else palette.surface, 24); importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
                 override fun onDraw(canvas: Canvas) {
-                    paint.color = if (active) palette.accent else palette.text
-                    ImeIcons.tool(canvas, paint, id, width / 2f, height / 2f, dp(24).toFloat())
+                    paint.color = palette.text
+                    ImeIcons.toolbar(canvas, paint, id, width, height)
                 }
             }, LayoutParams(dp(44), dp(44)))
             column.addView(text(title, 11f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LayoutParams(-1, dp(26)))

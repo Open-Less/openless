@@ -66,15 +66,17 @@ class ImeDeviceRefinementTest {
             assertEquals(candidateHeight,panel.findViewWithTag<View>("ime-candidate-strip").layoutParams.height)
             assertEquals(View.VISIBLE,panel.findViewWithTag<View>("ime-preedit-pill").visibility)
             assertTrue(panel.findViewWithTag<View>("ime-candidate-strip").parent === header.parent)
-            assertEquals(View.INVISIBLE,header.findViewWithTag<View>("ime-toolbar-voice").parent.let{it as View}.visibility)
+            assertEquals(View.INVISIBLE,header.findViewWithTag<View>("ime-toolbar-polish").parent.let{it as View}.visibility)
             panel.submitCandidates(emptyList(),null);imePresentationFrame();layout(panel)
-            assertEquals(View.VISIBLE,header.findViewWithTag<View>("ime-toolbar-voice").parent.let{it as View}.visibility)
+            assertEquals(View.VISIBLE,header.findViewWithTag<View>("ime-toolbar-polish").parent.let{it as View}.visibility)
             panel.findViewWithTag<View>("ime-toolbar-more").performClick()
             all(panel.findViewWithTag("ime-tools-panel")).single{it.tag=="ime-toolbar-customize"}.performClick()
-            panel.findViewWithTag<View>("ime-toolbar-delete-voice").performClick();assertNull(header.findViewWithTag<View>("ime-toolbar-voice"))
-            panel.findViewWithTag<View>("ime-toolbar-option-voice").performClick();assertNotNull(header.findViewWithTag<View>("ime-toolbar-voice"))
+            assertNull(panel.findViewWithTag<View>("ime-toolbar-option-voice"))
+            panel.findViewWithTag<View>("ime-toolbar-delete-polish").performClick()
+            panel.findViewWithTag<View>("ime-toolbar-option-polish").performClick()
+            panel.findViewWithTag<View>("ime-toolbar-editor-done").performClick()
             assertNull(panel.findViewWithTag<View>("ime-toolbar-move-left"))
-            assertEquals(listOf("polish","translation","settings","voice"),ImeToolbarConfig.visible(c.getSharedPreferences("openless_ime_ui",0)))
+            assertEquals(listOf("translation","settings","polish"),ImeToolbarConfig.visible(c.getSharedPreferences("openless_ime_ui",0)))
             assertEquals(1f,header.alpha)
         }
     }
@@ -105,13 +107,13 @@ class ImeDeviceRefinementTest {
             assertTrue(moves.any{it>0});assertTrue(moves.any{it<0});assertTrue(actions.isEmpty())
         }
     }
-    @Test fun chineseToolbarVoiceHoldStartsAndReleaseStopsWithoutModeSwitch() {
+    @Test fun chineseSpaceVoiceHoldStartsAndReleaseStopsWithoutModeSwitch() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c=owner.get();val p=ImePalette.resolve(false);val header=ImeKeyboardHeader(c,p,View(c),null,{},{},{},{})
             var starts=0;var clicks=0;val ends=mutableListOf<Boolean>()
             val panel=ImeTypingPanel(c,p,header,{},{},{starts++;true},{ends+=it},onToolbarVoice={clicks++})
             c.setContentView(panel);panel.renderKeyboard(ImeKeyboardLayer.LETTERS,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"Enter",false);layout(panel)
-            val voice=header.findViewWithTag<View>("ime-toolbar-voice")
+            val voice=panel.findViewWithTag<View>("ime-key-space")
             event(panel,voice,MotionEvent.ACTION_DOWN);shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(650));assertEquals(1,starts)
             event(panel,voice,MotionEvent.ACTION_UP);assertEquals(listOf(false),ends);assertEquals(0,clicks)
             event(panel,voice,MotionEvent.ACTION_DOWN);shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(650));event(panel,voice,MotionEvent.ACTION_CANCEL)

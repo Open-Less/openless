@@ -24,35 +24,47 @@ class ImeBatchOneLifecycleTest {
         v.layout(0,0,1080,900)
     }
     private fun touch(v:View,action:Int) {
-        val grid=if(v.tag=="ime-key-backspace")v.parent as View else null
+        val grid=if(v.tag=="ime-key-backspace" || v.tag=="ime-key-space")v.parent as View else null
         val target=grid ?: v
         MotionEvent.obtain(0,0,action,if(grid!=null)v.left+v.width/2f else 10f,if(grid!=null)v.top+v.height/2f else 10f,0).also{target.dispatchTouchEvent(it);it.recycle()}
     }
     private fun tick(ms:Long=1000) {shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))}
-    @Test fun realHeaderSessionCancelRevokesPendingAndActiveVoiceAndLateRelease() {
+    @Test fun spaceSessionCancelRevokesPendingAndActiveVoiceAndLateRelease() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c=owner.get();var starts=0;var clicks=0;val ends=mutableListOf<Boolean>()
-            val header=ImeKeyboardHeader(c,ImePalette.resolve(false),View(c),null,{},{},{},{},{clicks++})
-            c.setContentView(header);layout(header)
-            header.bindVoiceHold({starts++;true},{ends+=it})
-            val key=header.findViewWithTag<View>("ime-toolbar-voice")
-            touch(key,MotionEvent.ACTION_DOWN);header.cancelInteractions();tick();touch(key,MotionEvent.ACTION_UP)
+            val panel=ImeTypingPanel(c,ImePalette.resolve(false),View(c),{clicks++},{},{starts++;true},{ends+=it})
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"Enter",false)
+            c.setContentView(panel);layout(panel)
+            val key=panel.findViewWithTag<View>("ime-key-space")
+            touch(key,MotionEvent.ACTION_DOWN);panel.cancelInteractions();tick();touch(key,MotionEvent.ACTION_UP)
             assertEquals(0,starts);assertEquals(0,clicks)
             touch(key,MotionEvent.ACTION_DOWN);tick();assertEquals(1,starts)
-            header.cancelInteractions();touch(key,MotionEvent.ACTION_UP);tick()
+            panel.cancelInteractions();touch(key,MotionEvent.ACTION_UP);tick()
             assertEquals(listOf(true),ends);assertEquals(0,clicks)
-            touch(key,MotionEvent.ACTION_DOWN);header.refreshToolbar();tick();assertEquals(1,starts)
+            touch(key,MotionEvent.ACTION_DOWN);panel.cancelInteractions();tick();assertEquals(1,starts)
         }
     }
-    @Test fun realHeaderMultiPointerInterruptCannotStartOrCommitVoice() {
+    @Test fun spaceMultiPointerInterruptCannotStartOrCommitVoice() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c=owner.get();var starts=0;val ends=mutableListOf<Boolean>()
-            val header=ImeKeyboardHeader(c,ImePalette.resolve(false),View(c),null,{},{},{},{})
-            c.setContentView(header);layout(header);header.bindVoiceHold({starts++;true},{ends+=it})
-            val key=header.findViewWithTag<View>("ime-toolbar-voice")
-            touch(key,MotionEvent.ACTION_DOWN);touch(key,MotionEvent.ACTION_POINTER_DOWN);tick();touch(key,MotionEvent.ACTION_UP)
+            val panel=ImeTypingPanel(c,ImePalette.resolve(false),View(c),{},{},{starts++;true},{ends+=it})
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"Enter",false)
+            c.setContentView(panel);layout(panel)
+            val key=panel.findViewWithTag<View>("ime-key-space")
+            fun secondPointer() {
+                val other = panel.findViewWithTag<View>("ime-key-bottom_comma")
+                val properties = Array(2) { id -> MotionEvent.PointerProperties().apply { this.id = id } }
+                val coords = arrayOf(key, other).map { v -> MotionEvent.PointerCoords().apply {
+                    x = v.left + v.width / 2f; y = v.top + v.height / 2f
+                } }.toTypedArray()
+                val event = MotionEvent.obtain(0, 5, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    2, properties, coords, 0, 0, 1f, 1f, 0, 0, 0, 0)
+                (key.parent as View).dispatchTouchEvent(event); event.recycle()
+            }
+            touch(key,MotionEvent.ACTION_DOWN); secondPointer(); tick(); touch(key,MotionEvent.ACTION_CANCEL)
             assertEquals(0,starts)
-            touch(key,MotionEvent.ACTION_DOWN);tick();touch(key,MotionEvent.ACTION_POINTER_DOWN);touch(key,MotionEvent.ACTION_UP)
+            touch(key,MotionEvent.ACTION_DOWN); tick(); secondPointer(); touch(key,MotionEvent.ACTION_CANCEL)
+            assertEquals(1, starts)
             assertEquals(listOf(true),ends)
         }
     }

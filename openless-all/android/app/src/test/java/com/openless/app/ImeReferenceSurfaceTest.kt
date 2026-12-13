@@ -26,7 +26,7 @@ class ImeReferenceSurfaceTest {
             val context = owner.get(); var hidden = 0; var voice = 0
             val palette = ImePalette.resolve(false)
             val modes = TextView(context).apply { text = "旧模式行" }
-            val header = ImeKeyboardHeader(context, palette, modes, null, {}, {}, {}, {hidden++}, {voice++})
+            val header = ImeKeyboardHeader(context, palette, modes, null, {}, {}, {}, {hidden++})
             val panel = ImeTypingPanel(context, palette, header, {}, {}, {false}, {}, onToolbarVoice = {voice++}, onHideKeyboard = {hidden++})
             context.setContentView(panel)
             panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "前往", false)
@@ -40,7 +40,7 @@ class ImeReferenceSurfaceTest {
             assertEquals("收起面板",panel.findViewWithTag<View>("ime-toolbar-more").contentDescription)
             panel.findViewWithTag<View>("ime-toolbar-more").performClick()
             assertEquals(View.GONE, panel.findViewWithTag<View>("ime-tools-panel").visibility)
-            panel.findViewWithTag<View>("ime-toolbar-voice").performClick(); assertEquals(1, voice)
+            assertNull(panel.findViewWithTag<View>("ime-toolbar-voice")); assertEquals(0, voice)
             assertNull(panel.findViewWithTag<View>("ime-bottom-hide"))
             assertNull(panel.findViewWithTag<View>("ime-bottom-navigation"))
             panel.findViewWithTag<View>("ime-toolbar-hide").performClick(); assertEquals(1, hidden)

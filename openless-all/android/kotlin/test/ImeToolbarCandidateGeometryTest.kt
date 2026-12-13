@@ -58,7 +58,8 @@ class ImeToolbarCandidateGeometryTest {
                             assertTrue("width=$width order=$order slot=$i", key.left >= previousRight)
                             assertTrue(key.right <= slots.width)
                             assertEquals(0f, (key.layoutParams as LinearLayout.LayoutParams).weight, 0f)
-                            if (key.tag != "ime-toolbar-voice") assertEquals(key.height, key.width)
+                            assertNotEquals("ime-toolbar-voice", key.tag)
+                            assertEquals(key.height, key.width)
                             key.performClick()
                             assertEquals(key.tag.toString().removePrefix("ime-toolbar-"), actions.last())
                             previousRight = key.right

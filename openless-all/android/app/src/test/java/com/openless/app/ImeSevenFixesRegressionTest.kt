@@ -120,7 +120,7 @@ class ImeSevenFixesRegressionTest {
             assertEquals(4, editor.findViewWithTag<ViewGroup>("ime-toolbar-slots").childCount)
         }
     }
-    @Test fun floatingToolbarVoiceHoldKeepsGestureAndUsesVisibleTargetBounds() {
+    @Test fun floatingSpaceVoiceHoldKeepsGestureAndUsesVisibleTargetBounds() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c = owner.get()
             c.getSharedPreferences("openless_ime_ui", 0).edit().clear().putString("ime_keyboard_form", "Floating").putInt("ime_floating_y", 120).putInt("ime_floating_height_dp", 400).apply()
@@ -137,7 +137,7 @@ class ImeSevenFixesRegressionTest {
             c.setContentView(fixed)
             shadowOf(Looper.getMainLooper()).idle(); layout(shell)
             val before = Rect(shell.touchBounds())
-            val voice = header.findViewWithTag<View>("ime-toolbar-voice")
+            val voice = panel.findViewWithTag<View>("ime-key-space")
             val p = IntArray(2); val root = IntArray(2); voice.getLocationOnScreen(p); shell.getLocationOnScreen(root)
             val x = p[0] - root[0] + voice.width * panel.scaleX / 2f
             val y = p[1] - root[1] + voice.height * panel.scaleY / 2f

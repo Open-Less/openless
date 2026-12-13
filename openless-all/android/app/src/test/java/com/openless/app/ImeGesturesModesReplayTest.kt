@@ -29,7 +29,8 @@ class ImeGesturesModesReplayTest {
             val panel=ImeTypingPanel(c,ImePalette.resolve(false),header,{}, {},{false},{},onToolbarVoice={voice++})
             c.setContentView(panel);panel.renderKeyboard(ImeKeyboardLayer.LETTERS,ImeTypingLanguage.ENGLISH,ImeLetterCase.LOWER,"Enter",false)
             assertNotNull(panel.findViewWithTag<View>("ime-key-top_number_0"));assertNull(header.findViewWithTag<View>("ime-toolbar-kaomoji"))
-            val button=panel.findViewWithTag<View>("ime-toolbar-voice");assertEquals(0,(button.parent as android.view.ViewGroup).indexOfChild(button));button.performClick();assertEquals(1,voice)
+            assertNull(panel.findViewWithTag<View>("ime-toolbar-voice"))
+            val button=panel.findViewWithTag<View>("ime-toolbar-system");assertEquals(0,(button.parent as android.view.ViewGroup).indexOfChild(button));button.performClick();assertEquals(0,voice)
             prefs.edit().putBoolean("ime_number_row",false).commit();panel.renderKeyboard(ImeKeyboardLayer.LETTERS,ImeTypingLanguage.ENGLISH,ImeLetterCase.LOWER,"Enter",false);assertNull(panel.findViewWithTag<View>("ime-key-top_number_0"))
         }finally{activity.pause().stop().destroy()}
     }
