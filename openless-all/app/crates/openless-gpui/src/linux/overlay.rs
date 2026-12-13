@@ -9,9 +9,8 @@ use crate::{Message, locale::Catalog};
 use anyhow::Result;
 use async_channel::Sender;
 use openless_core::{
-    BackendEventKind as Event, DictationInsertStatus, DictationPhase as Phase,
-    EventRecvError, OpenLessBackend, SessionId, TranscriptAccumulator,
-    shared_types::CapsuleDisplayMode,
+    BackendEventKind as Event, DictationInsertStatus, DictationPhase as Phase, EventRecvError,
+    OpenLessBackend, SessionId, TranscriptAccumulator, shared_types::CapsuleDisplayMode,
 };
 use std::{sync::Arc, thread, time::Duration};
 
@@ -24,11 +23,12 @@ struct Pointer {
 
 impl Pointer {
     fn button(&mut self, down: bool, session: SessionId, scene: &Scene) {
-        let hit = self.position.and_then(|(x,y)| scene.hit(x,y));
+        let hit = self.position.and_then(|(x, y)| scene.hit(x, y));
         if down {
             self.pressed = hit.map(|action| (session, action));
         } else if let Some((owner, action)) = self.pressed.take()
-            && session == owner && hit.as_ref() == Some(&action)
+            && session == owner
+            && hit.as_ref() == Some(&action)
         {
             self.click = hit;
         }
@@ -93,7 +93,13 @@ pub(super) fn start(
                         Event::BackendStopping => break,
                         Event::PreferencesChanged(_) => {
                             let updated = backend.get_preferences();
-                            if prefs.capsule_display_mode != updated.capsule_display_mode {
+                            if prefs
+                                .capsule_display_mode_v2
+                                .unwrap_or(prefs.capsule_display_mode)
+                                != updated
+                                    .capsule_display_mode_v2
+                                    .unwrap_or(updated.capsule_display_mode)
+                            {
                                 surface = None;
                                 pointer = Default::default();
                             }
@@ -102,16 +108,23 @@ pub(super) fn start(
                         }
                         Event::DictationStateChanged(next) => {
                             if matches!(next.phase, Phase::Starting | Phase::Recording)
-                                || model.as_ref().is_none_or(|m| Some(m.session) == next.session_id)
+                                || model
+                                    .as_ref()
+                                    .is_none_or(|m| Some(m.session) == next.session_id)
                             {
                                 state = Some(next);
                             }
                         }
                         Event::DictationJobsChanged(jobs) => {
                             if let Some(current) = &model
-                                && !matches!(current.state.phase, Phase::Starting | Phase::Recording)
+                                && !matches!(
+                                    current.state.phase,
+                                    Phase::Starting | Phase::Recording
+                                )
                             {
-                                state = jobs.into_iter().find(|j| j.session_id == Some(current.session));
+                                state = jobs
+                                    .into_iter()
+                                    .find(|j| j.session_id == Some(current.session));
                             }
                         }
                         Event::TranscriptDelta(delta) => {
@@ -123,11 +136,24 @@ pub(super) fn start(
                             }
                         }
                         Event::DictationCompleted(result) => {
-                            if let Some(current) = model.as_mut() && result.session_id == current.session {
-                                if matches!(result.inserted, DictationInsertStatus::Inserted | DictationInsertStatus::PasteSent) {
-                                    let text = if result.polished_text.is_empty() { &result.raw_text } else { &result.polished_text };
-                                    current.receipt = Some(current.catalog.text("capsule.inserted")
-                                        .replace("{{count}}", &text.chars().count().to_string()));
+                            if let Some(current) = model.as_mut()
+                                && result.session_id == current.session
+                            {
+                                if matches!(
+                                    result.inserted,
+                                    DictationInsertStatus::Inserted
+                                        | DictationInsertStatus::PasteSent
+                                ) {
+                                    let text = if result.polished_text.is_empty() {
+                                        &result.raw_text
+                                    } else {
+                                        &result.polished_text
+                                    };
+                                    current.receipt =
+                                        Some(current.catalog.text("capsule.inserted").replace(
+                                            "{{count}}",
+                                            &text.chars().count().to_string(),
+                                        ));
                                 }
                                 let mut done = current.state.clone();
                                 done.phase = Phase::Completed;
@@ -142,9 +168,14 @@ pub(super) fn start(
             if let Some(next) = state {
                 if let Some(id) = next.session_id.filter(|_| next.phase != Phase::Idle) {
                     if model.as_ref().is_none_or(|m| m.session != id) {
-                        if terminal(next.phase) { continue; }
-                        let locale = super::data_dir().ok().and_then(|dir| crate::preferences::load(&dir).ok())
-                            .map(|prefs| prefs.locale).unwrap_or_else(|| "system".into());
+                        if terminal(next.phase) {
+                            continue;
+                        }
+                        let locale = super::data_dir()
+                            .ok()
+                            .and_then(|dir| crate::preferences::load(&dir).ok())
+                            .map(|prefs| prefs.locale)
+                            .unwrap_or_else(|| "system".into());
                         model = Some(Model::new(id, Catalog::new(&locale)));
                         pointer = Default::default();
                         scene = Default::default();
@@ -158,17 +189,27 @@ pub(super) fn start(
                     model = None;
                 }
             }
-            if model.as_ref().is_some_and(Model::expired) { model = None; }
+            if model.as_ref().is_some_and(Model::expired) {
+                model = None;
+            }
             if !prefs.show_capsule || model.is_none() {
                 surface = None;
                 pointer = Default::default();
                 continue;
             }
-            let Some(current) = model.as_mut() else { continue; };
-            if disabled == Some(current.session) { continue; }
+            let Some(current) = model.as_mut() else {
+                continue;
+            };
+            if disabled == Some(current.session) {
+                continue;
+            }
             let result = (|| -> Result<()> {
                 if surface.is_none() {
-                    surface = Some(connect(prefs.capsule_display_mode)?);
+                    surface = Some(connect(
+                        prefs
+                            .capsule_display_mode_v2
+                            .unwrap_or(prefs.capsule_display_mode),
+                    )?);
                 }
                 let window = surface.as_mut().unwrap();
                 window.events(&mut pointer, current.session, &scene)?;

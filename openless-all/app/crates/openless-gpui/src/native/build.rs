@@ -21,6 +21,8 @@ fn main() {
 }
 
 fn windows() {
+    println!("cargo:rerun-if-changed=windows/panel.c");
+    cc::Build::new().file("windows/panel.c").compile("openless_gpui_panel");
     println!(
         "cargo:rerun-if-changed=../../../../../windows/src-tauri/src/activity_app_icon_windows.c"
     );

@@ -13,7 +13,9 @@ impl Desktop {
             Page::Sync => self.sync_page(cx),
             Page::Overview => return self.dashboard(window, cx).into_any_element(),
             Page::Usage => self.usage(cx),
-            Page::Vocabulary | Page::Corrections => return self.dictionary(window, cx).into_any_element(),
+            Page::Vocabulary | Page::Corrections => {
+                return self.dictionary(window, cx).into_any_element();
+            }
             Page::Translation => self.languages(cx),
             Page::Styles | Page::AppStyles | Page::Marketplace => self.styles(cx),
             Page::Ask => self.ask_page(window, cx),
@@ -23,7 +25,7 @@ impl Desktop {
             Page::History | Page::QuickNote => unreachable!(),
         };
         div()
-            .id(self.page.title())
+            .id(gpui::SharedString::from(format!("{}-{}-{:?}-{}", self.page.title(), self.section, self.detail, self.settings_ui.dsp)))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -47,5 +49,4 @@ impl Desktop {
                     .text_color(self.colors.surface),
             )
     }
-
 }

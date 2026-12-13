@@ -3286,5 +3286,10 @@
     "hr": "croate",
     "sk": "slovaque",
     "bg": "bulgare"
+  },
+  "profileCopy": {
+    "title": "Importer une copie depuis OpenLess",
+    "detail": "Copier l’historique, les enregistrements, le dictionnaire, les styles et les préférences. Les données de développement seront sauvegardées et remplacées. Les comptes, les clés et la synchronisation restent séparés.",
+    "apply": "Importer et redémarrer"
   }
 }

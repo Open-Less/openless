@@ -1,0 +1,36 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+void openless_panel_show(HWND window) {
+    LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    SetWindowLongPtrW(window, GWL_EXSTYLE,
+        (style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & ~WS_EX_APPWINDOW);
+    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+}
+
+void openless_panel_pointer(HWND window, float *x, float *y) {
+    POINT point;
+    if (!GetCursorPos(&point) || !ScreenToClient(window, &point)) return;
+    UINT dpi = GetDpiForWindow(window);
+    float scale = dpi ? 96.0f / dpi : 1.0f;
+    *x = point.x * scale;
+    *y = point.y * scale;
+}
+
+void openless_panel_input(HWND window, int enabled) {
+    LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    LONG_PTR next = enabled ? (style & ~WS_EX_TRANSPARENT) : (style | WS_EX_TRANSPARENT);
+    if (next != style) SetWindowLongPtrW(window, GWL_EXSTYLE, next);
+}
+
+void openless_order_out(HWND window) {
+    ShowWindow(window, SW_HIDE);
+}
+
+void openless_panel_screen(float *x, float *y) {
+    POINT point;
+    if (!GetCursorPos(&point)) return;
+    *x = (float)point.x;
+    *y = (float)point.y;
+}

@@ -1,196 +1,231 @@
+use super::{Desktop, Message};
+use crate::{
+    locale::Catalog,
+    native,
+    platform_capsule::{HEIGHT, Model, WIDTH, terminal},
+};
 use async_channel::Sender;
 use gpui::{
     Bounds, Context, IntoElement, Render, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowKind, WindowOptions, div, point, prelude::*, px, rgb, rgba, size,
+    WindowKind, WindowOptions, div, point, prelude::*, px, rgba, size,
 };
-use openless_core::{DictationPhase, DictationStateSnapshot, OpenLessBackend, SessionId};
-use std::sync::Arc;
-
-use super::{Desktop, Message};
+use openless_core::{
+    DictationInsertStatus, DictationPhase as Phase, DictationResult, DictationStateSnapshot,
+    OpenLessBackend, shared_types::CapsuleDisplayMode,
+};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 pub(super) struct Capsule {
     backend: Arc<OpenLessBackend>,
     sender: Sender<Message>,
-    session: SessionId,
-    state: DictationStateSnapshot,
-    transcript: String,
-    processing: String,
-    stopping: bool,
-}
-
-impl Capsule {
-    fn finish(&mut self, cancel: bool, _: &mut Window, cx: &mut Context<Self>) {
-        if !cancel && (self.stopping || self.state.phase != DictationPhase::Recording) {
-            return;
-        }
-        self.stopping = true;
-        let backend = self.backend.clone();
-        let session = self.session;
-        let sender = self.sender.clone();
-        tokio::spawn(async move {
-            let outcome = if cancel {
-                backend.cancel_dictation(Some(session)).await
-            } else {
-                backend.stop_dictation_session(session).await.map(|_| ())
-            };
-            if let Err(error) = outcome {
-                let _ = sender.send(Message::Failure(error.to_string())).await;
-                let _ = sender.send(Message::Resync).await;
-            }
-        });
-        cx.notify();
-    }
+    model: Rc<RefCell<Model>>,
+    mode: CapsuleDisplayMode,
 }
 
 impl Render for Capsule {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut pill = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .rounded_full()
-            .px_3()
-            .h(px(44.))
-            .bg(rgba(0x18181bf5))
-            .text_color(rgb(0xffffff))
-            .shadow_lg()
-            .child(
-                div()
-                    .id("cancel")
-                    .cursor_pointer()
-                    .px_2()
-                    .child("×")
-                    .on_click(cx.listener(|view, _, window, cx| view.finish(true, window, cx))),
-            );
-        if self.state.phase == DictationPhase::Recording && !self.stopping {
-            let level = self.state.level.clamp(0., 1.);
-            let mut wave = div().flex().items_center().gap(px(3.)).h(px(26.));
-            for weight in [0.3, 0.7, 0.9, 0.6, 1., 0.4, 0.7, 0.5, 0.25] {
-                wave = wave.child(
-                    div()
-                        .rounded_full()
-                        .w(px(3.))
-                        .h(px(3. + weight * level * 21.))
-                        .bg(rgb(0xffffff)),
-                );
-            }
-            let seconds = self.state.elapsed_ms / 1000;
-            pill = pill
-                .child(wave)
-                .child(format!("{}:{:02}", seconds / 60, seconds % 60))
-                .child(
-                    div()
-                        .id("stop")
-                        .cursor_pointer()
-                        .p_2()
-                        .rounded_full()
-                        .bg(rgb(0xffffff))
-                        .child(div().size(px(10.)).rounded(px(2.)).bg(rgb(0x18181b)))
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.finish(false, window, cx)),
-                        ),
-                );
-        } else {
-            pill = pill.child(self.processing.clone());
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div().relative().size_full();
+        if self.model.borrow().expired() {
+            window.on_next_frame(|window, _| window.remove_window());
+            return root;
         }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_end()
-            .pb_2()
-            .gap_2()
-            .text_size(px(13.))
-            .when(!self.transcript.is_empty(), |view| {
-                view.child(
-                    div()
-                        .truncate()
-                        .max_w_full()
-                        .rounded_lg()
-                        .bg(rgba(0x18181bef))
-                        .text_color(rgb(0xffffff))
-                        .px_3()
-                        .py_1()
-                        .child(self.transcript.clone()),
-                )
-            })
-            .child(pill)
+        window.request_animation_frame();
+        let pointer = native::panel_pointer(window);
+        let scene = self.model.borrow_mut().draw(pointer);
+        native::panel_input(
+            window,
+            pointer.is_some_and(|(x, y)| scene.hit(x, y).is_some()),
+        );
+        for layer in scene.layers {
+            let r = layer.rect;
+            let element = div()
+                .absolute()
+                .left(px(r.x))
+                .top(px(r.y))
+                .w(px(r.w))
+                .h(px(r.h));
+            root = root.child(if let Some((text, size)) = layer.text {
+                element
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .text_size(px(size))
+                    .line_height(px(size * 1.35))
+                    .text_color(rgba(layer.color))
+                    .whitespace_nowrap()
+                    .child(text)
+            } else {
+                element.rounded(px(layer.radius)).bg(rgba(layer.color))
+            });
+        }
+        for (index, (r, action)) in scene.hits.into_iter().enumerate() {
+            root = root.child(
+                div()
+                    .id(("capsule-action", index))
+                    .absolute()
+                    .left(px(r.x))
+                    .top(px(r.y))
+                    .w(px(r.w))
+                    .h(px(r.h))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.model.borrow_mut().click(
+                            action.clone(),
+                            view.backend.clone(),
+                            view.sender.clone(),
+                        );
+                        cx.notify();
+                    })),
+            );
+        }
+        root
     }
 }
 
 impl Desktop {
-    pub(super) fn sync_capsule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.backend.snapshot().dictation;
-        let visible = matches!(
-            state.phase,
-            DictationPhase::Starting
-                | DictationPhase::Recording
-                | DictationPhase::Transcribing
-                | DictationPhase::Polishing
-                | DictationPhase::Inserting
-        );
-        if self.session != state.session_id || !visible {
-            self.transcript = Default::default();
-            self.session = state.session_id;
-            if let Some(pill) = self.capsule.take() {
-                let _ = pill.update(cx, |_, window, _| window.remove_window());
-            }
+    pub(super) fn update_transcript(&self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.capsules.first() {
+            let _ = panel.update(cx, |view, _, cx| {
+                view.model.borrow_mut().transcript = self.transcript.text().to_owned();
+                cx.notify();
+            });
         }
-        let Some(session) = state.session_id else {
-            return;
-        };
-        if !visible || !self.backend.get_preferences().show_capsule {
-            return;
+    }
+
+    pub(super) fn capsule_receipt(&self, result: &DictationResult, cx: &mut Context<Self>) {
+        if let Some(panel) = self.capsules.first() {
+            let _ = panel.update(cx, |view, _, cx| {
+                let mut model = view.model.borrow_mut();
+                if model.session != result.session_id {
+                    return;
+                }
+                if matches!(
+                    result.inserted,
+                    DictationInsertStatus::Inserted | DictationInsertStatus::PasteSent
+                ) {
+                    let text = if result.polished_text.is_empty() {
+                        &result.raw_text
+                    } else {
+                        &result.polished_text
+                    };
+                    model.receipt = Some(
+                        model
+                            .catalog
+                            .text("capsule.inserted")
+                            .replace("{{count}}", &text.chars().count().to_string()),
+                    );
+                }
+                let mut state = model.state.clone();
+                state.phase = Phase::Completed;
+                model.update(state, &view.backend.get_preferences(), &view.backend);
+                cx.notify();
+            });
         }
-        let transcript = self.transcript.text().to_owned();
-        if let Some(pill) = self.capsule {
-            if pill
-                .update(cx, |view, _, cx| {
-                    view.state = state.clone();
-                    view.transcript = transcript.clone();
-                    cx.notify();
-                })
-                .is_ok()
+    }
+
+    pub(super) fn sync_capsule(
+        &mut self,
+        state: DictationStateSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if state.session_id != self.session {
+            if !matches!(
+                state.phase,
+                Phase::Starting | Phase::Recording | Phase::Idle
+            ) && self.session.is_some()
             {
                 return;
             }
+            self.transcript = Default::default();
+            self.session = state.session_id;
         }
-        let Some(display) = window.display(cx) else {
+        let prefs = self.backend.get_preferences();
+        let mode = prefs
+            .capsule_display_mode_v2
+            .unwrap_or(prefs.capsule_display_mode);
+        let visible = prefs.show_capsule && state.phase != Phase::Idle;
+        let mut existing = None;
+        self.capsules.retain(|panel| {
+            panel
+                .update(cx, |view, window, cx| {
+                    if !visible
+                        || Some(view.model.borrow().session) != state.session_id
+                        || view.mode != mode
+                    {
+                        window.remove_window();
+                        return false;
+                    }
+                    existing = Some(view.model.clone());
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false)
+        });
+        if let Some(model) = existing {
+            model.borrow_mut().update(state, &prefs, &self.backend);
+            return;
+        }
+        let Some(session) = state
+            .session_id
+            .filter(|_| visible && !terminal(state.phase))
+        else {
             return;
         };
-        let area = display.bounds();
-        let dimensions = size(px(400.), px(96.));
-        let origin = point(
-            area.origin.x + (area.size.width - dimensions.width) / 2.,
-            area.origin.y + area.size.height - dimensions.height - px(72.),
-        );
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds {
-                origin,
-                size: dimensions,
-            })),
-            titlebar: None,
-            focus: false,
-            is_resizable: false,
-            is_minimizable: false,
-            kind: WindowKind::PopUp,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
-        let pill = Capsule {
-            backend: self.backend.clone(),
-            sender: self.sender.clone(),
-            session,
-            state,
-            transcript,
-            stopping: false,
-            processing: self.t("capsule.transcribing"),
-        };
-        match cx.open_window(options, move |_, cx| cx.new(|_| pill)) {
-            Ok(handle) => self.capsule = Some(handle),
-            Err(error) => self.notice = Some(error.to_string()),
+        let mut model = Model::new(session, Catalog::new(&self.settings.locale));
+        model.update(state, &prefs, &self.backend);
+        model.transcript = self.transcript.text().to_owned();
+        let model = Rc::new(RefCell::new(model));
+        let mut displays = cx.displays();
+        if mode != CapsuleDisplayMode::AllScreens {
+            let cursor = native::cursor_position();
+            let display = match mode {
+                CapsuleDisplayMode::PrimaryScreen => cx.primary_display(),
+                _ => displays
+                    .iter()
+                    .find(|d| d.bounds().contains(&cursor))
+                    .cloned(),
+            };
+            displays = display.or_else(|| window.display(cx)).into_iter().collect();
+        }
+        for display in displays {
+            let area = display.bounds();
+            let dimensions = size(px(WIDTH as f32), px(HEIGHT as f32));
+            let origin = point(
+                area.origin.x + (area.size.width - dimensions.width) / 2.,
+                area.origin.y + area.size.height - dimensions.height - px(54.),
+            );
+            let options = WindowOptions {
+                display_id: Some(display.id()),
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin,
+                    size: dimensions,
+                })),
+                titlebar: None,
+                focus: false,
+                show: false,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                kind: WindowKind::PopUp,
+                window_background: WindowBackgroundAppearance::Transparent,
+                app_id: Some(env!("OPENLESS_APP_ID").into()),
+                ..Default::default()
+            };
+            let panel = Capsule {
+                backend: self.backend.clone(),
+                sender: self.sender.clone(),
+                model: model.clone(),
+                mode,
+            };
+            match cx.open_window(options, move |window, cx| {
+                native::show_panel(window);
+                cx.new(|_| panel)
+            }) {
+                Ok(handle) => self.capsules.push(handle),
+                Err(error) => self.notice = Some(error.to_string()),
+            }
         }
     }
 }

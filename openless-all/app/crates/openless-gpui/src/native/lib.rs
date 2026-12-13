@@ -18,6 +18,7 @@ pub use hotkeys::{start_hotkeys, Hotkeys};
 mod credentials;
 mod host;
 mod platform_api;
+pub mod voice_edit;
 pub(crate) use self::host::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -437,4 +438,15 @@ impl EditObservationAdapter for DesktopEditObservationAdapter {
     fn disarm(&self) {
         *self.watcher.lock() = None;
     }
+}
+
+fn guarded_copy(
+    target: &crate::selection::SelectionInsertionTarget,
+    text: &str,
+) -> Result<InsertOutcome, BackendError> {
+    crate::insertion::copy_text_to_clipboard_guarded(text, || {
+        !crate::selection::selection_insertion_target_is_cancelled(target)
+    })
+    .map(|_| InsertOutcome::CopiedFallback)
+    .map_err(|error| BackendError::new(BackendErrorCode::Platform, error))
 }

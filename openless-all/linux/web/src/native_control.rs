@@ -5,6 +5,7 @@ use openless_linux_host::TextAccess;
 use std::{path::Path, sync::Arc};
 use tokio::runtime::Runtime;
 
+pub use crate::voice_edit::VoiceEdit;
 pub use host::{claim_single_instance, InstanceGuard};
 
 pub fn terminal_entry(args: &[String], version: &str) -> Option<i32> {
@@ -61,8 +62,16 @@ impl NativeControl {
         Ok(Self { host, lease })
     }
 
+    pub fn editor(&self) -> (Arc<VoiceEdit>, Arc<TextAccess>) {
+        (self.host.voice_edit.clone(), self.host.text_access.clone())
+    }
+
     pub fn is_stopping(&self) -> bool {
         self.host.shutdown.is_requested()
+    }
+
+    pub fn global_shortcuts(&self) -> Arc<openless_linux_host::GlobalShortcuts> {
+        self.host.global_shortcuts.clone()
     }
 
     pub fn set_x11_active(&self, active: bool) {

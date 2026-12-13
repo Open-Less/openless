@@ -2,8 +2,8 @@
 use crate::{Message, locale::Catalog};
 use async_channel::Sender;
 use openless_core::{
-    DictationPhase as Phase, DictationStateSnapshot, DictationStyleSelection,
-    OpenLessBackend, SessionId, UserPreferences, shared_types::CapsuleStyle,
+    DictationPhase as Phase, DictationStateSnapshot, DictationStyleSelection, OpenLessBackend,
+    SessionId, UserPreferences, shared_types::CapsuleStyle,
 };
 use std::{sync::Arc, time::Instant};
 
@@ -25,7 +25,12 @@ pub struct Rect {
 
 impl Rect {
     fn centered(x: f32, y: f32, w: f32, h: f32) -> Self {
-        Self { x: x - w * 0.5, y: y - h * 0.5, w, h }
+        Self {
+            x: x - w * 0.5,
+            y: y - h * 0.5,
+            w,
+            h,
+        }
     }
 
     pub fn contains(self, x: f32, y: f32) -> bool {
@@ -58,14 +63,21 @@ pub struct Scene {
 
 impl Scene {
     fn fill(&mut self, rect: Rect, radius: f32, color: u32) {
-        self.layers.push(Layer { rect, radius, color, text: None });
+        self.layers.push(Layer {
+            rect,
+            radius,
+            color,
+            text: None,
+        });
     }
 
     fn panel(&mut self, rect: Rect, radius: f32, color: u32) {
         for inset in [5., 3., 1.] {
             let shadow = Rect {
-                x: rect.x - inset, y: rect.y + 2. - inset,
-                w: rect.w + inset * 2., h: rect.h + inset * 2.,
+                x: rect.x - inset,
+                y: rect.y + 2. - inset,
+                w: rect.w + inset * 2.,
+                h: rect.h + inset * 2.,
             };
             self.fill(shadow, radius + inset, 0x0a163611);
         }
@@ -73,11 +85,19 @@ impl Scene {
     }
 
     fn label(&mut self, rect: Rect, text: String, size: f32, color: u32) {
-        self.layers.push(Layer { rect, color, radius: 0., text: Some((text, size)) });
+        self.layers.push(Layer {
+            rect,
+            color,
+            radius: 0.,
+            text: Some((text, size)),
+        });
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<Action> {
-        self.hits.iter().find(|(r, _)| r.contains(x, y)).map(|(_, a)| a.clone())
+        self.hits
+            .iter()
+            .find(|(r, _)| r.contains(x, y))
+            .map(|(_, a)| a.clone())
     }
 }
 
@@ -95,6 +115,7 @@ pub struct Model {
     level: f32,
     last_tick: Instant,
     pending: Option<Action>,
+    retry: Arc<std::sync::atomic::AtomicBool>,
     page: Option<usize>,
     choices: Vec<(String, Action)>,
     badge: String,
@@ -105,21 +126,42 @@ pub fn terminal(phase: Phase) -> bool {
 }
 
 fn processing(phase: Phase) -> bool {
-    matches!(phase, Phase::Transcribing | Phase::Polishing | Phase::Inserting)
+    matches!(
+        phase,
+        Phase::Transcribing | Phase::Polishing | Phase::Inserting
+    )
 }
 
 impl Model {
     pub fn new(session: SessionId, catalog: Catalog) -> Self {
         let now = Instant::now();
         Self {
-            session, catalog, state: Default::default(), transcript: String::new(),
-            receipt: None, style: CapsuleStyle::Classic, font: 14., show_transcript: false,
-            phase_start: now, born: now, last_tick: now, level: 0., pending: None,
-            page: None, choices: Vec::new(), badge: String::new(),
+            session,
+            catalog,
+            state: Default::default(),
+            transcript: String::new(),
+            receipt: None,
+            style: CapsuleStyle::Classic,
+            font: 14.,
+            show_transcript: false,
+            phase_start: now,
+            born: now,
+            last_tick: now,
+            level: 0.,
+            pending: None,
+            retry: Arc::default(),
+            page: None,
+            choices: Vec::new(),
+            badge: String::new(),
         }
     }
 
-    pub fn update(&mut self, state: DictationStateSnapshot, prefs: &UserPreferences, core: &OpenLessBackend) {
+    pub fn update(
+        &mut self,
+        state: DictationStateSnapshot,
+        prefs: &UserPreferences,
+        core: &OpenLessBackend,
+    ) {
         if self.state.phase != state.phase {
             if !processing(self.state.phase) || !processing(state.phase) {
                 self.phase_start = Instant::now();
@@ -144,16 +186,28 @@ impl Model {
     fn sync_badge(&mut self, core: &OpenLessBackend, state: &DictationStateSnapshot) {
         self.badge.clear();
         self.choices.clear();
-        if state.phase != Phase::Recording { return; }
+        if state.phase != Phase::Recording {
+            return;
+        }
         if state.translation_active {
-            if let Some(target) = core.dictation_translation_target().filter(|t| t.session_id == self.session) {
-                self.badge = format!("{} {}", self.catalog.text("capsule.translateTo"), target.target_language);
+            if let Some(target) = core
+                .dictation_translation_target()
+                .filter(|t| t.session_id == self.session)
+            {
+                self.badge = format!(
+                    "{} {}",
+                    self.catalog.text("capsule.translateTo"),
+                    target.target_language
+                );
                 if target.mutable {
                     let mut languages = target.working_languages;
                     languages.extend(core.get_preferences().translation_target_languages);
                     for language in languages {
-                        if !language.is_empty() && !self.choices.iter().any(|(name, _)| *name == language) {
-                            self.choices.push((language.clone(), Action::Language(language)));
+                        if !language.is_empty()
+                            && !self.choices.iter().any(|(name, _)| *name == language)
+                        {
+                            self.choices
+                                .push((language.clone(), Action::Language(language)));
                         }
                     }
                 }
@@ -161,7 +215,8 @@ impl Model {
         } else if state.skip_auto_style {
             self.badge = state.style_pack_name.clone().unwrap_or_default();
             if let Some((target, _, true)) = core.dictation_style_target_with_epoch()
-                && target.mutable && target.session_id == self.session
+                && target.mutable
+                && target.session_id == self.session
             {
                 for style in target.available_styles {
                     self.choices.push((style.name, Action::Style(style.id)));
@@ -171,8 +226,13 @@ impl Model {
     }
 
     pub fn expired(&self) -> bool {
-        terminal(self.state.phase) && self.phase_start.elapsed().as_millis()
-            > if self.state.phase == Phase::Failed { 3000 } else { 1150 }
+        terminal(self.state.phase)
+            && self.phase_start.elapsed().as_millis()
+                > if self.state.phase == Phase::Failed {
+                    3000
+                } else {
+                    1150
+                }
     }
 
     pub fn click(&mut self, action: Action, core: Arc<OpenLessBackend>, sender: Sender<Message>) {
@@ -183,8 +243,15 @@ impl Model {
             Action::Language(_) | Action::Style(_) => {
                 self.page = None;
                 let result = match action {
-                    Action::Language(language) => core.select_dictation_translation_target(id, language).map(|_| ()),
-                    Action::Style(style_pack_id) => core.update_dictation_style(id, DictationStyleSelection::StylePack { style_pack_id }).map(|_| ()),
+                    Action::Language(language) => core
+                        .select_dictation_translation_target(id, language)
+                        .map(|_| ()),
+                    Action::Style(style_pack_id) => core
+                        .update_dictation_style(
+                            id,
+                            DictationStyleSelection::StylePack { style_pack_id },
+                        )
+                        .map(|_| ()),
                     _ => unreachable!(),
                 };
                 if let Err(error) = result {
@@ -193,13 +260,24 @@ impl Model {
                 self.sync_badge(&core, &self.state.clone());
             }
             Action::Cancel | Action::Confirm => {
-                if terminal(self.state.phase) || self.pending == Some(Action::Cancel)
-                    || (action == Action::Confirm && (self.pending.is_some() || self.state.phase != Phase::Recording))
+                if terminal(self.state.phase)
+                    || self.pending == Some(Action::Cancel)
+                    || (action == Action::Confirm
+                        && (self.pending.is_some() || self.state.phase != Phase::Recording))
                 {
                     return;
                 }
                 self.page = None;
+                if core.snapshot().dictation.session_id == Some(id)
+                    && core.dictation_output_target()
+                        == Some(openless_core::DictationOutputTarget::VoiceEdit)
+                {
+                    crate::platform_voice_edit::recording_action(id, action == Action::Cancel);
+                    return;
+                }
                 self.pending = Some(action.clone());
+                self.retry = Arc::default();
+                let retry = self.retry.clone();
                 // Never resolve a stale click to the newest session or perform a second paste.
                 tokio::spawn(async move {
                     let result = if action == Action::Cancel {
@@ -207,7 +285,10 @@ impl Model {
                     } else {
                         core.stop_dictation_session(id).await.map(|_| ())
                     };
-                    if let Err(error) = result && core.snapshot().dictation.session_id == Some(id) {
+                    if let Err(error) = result
+                        && core.snapshot().dictation.session_id == Some(id)
+                    {
+                        retry.store(true, std::sync::atomic::Ordering::Release);
                         let _ = sender.send(Message::Failure(error.to_string())).await;
                         let _ = sender.send(Message::Resync).await;
                     }
@@ -217,6 +298,9 @@ impl Model {
     }
 
     pub fn draw(&mut self, pointer: Option<(f32, f32)>) -> Scene {
+        if self.retry.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            self.pending = None;
+        }
         let mut scene = Scene::default();
         let phase = self.state.phase;
         let time = self.born.elapsed().as_secs_f32();
@@ -226,7 +310,8 @@ impl Model {
         let level = self.state.level.clamp(0., 1.);
         let speed = if level > self.level { 23. } else { 8. };
         self.level += (level - self.level) * (1. - (-speed * delta).exp());
-        let warming = phase == Phase::Starting || phase == Phase::Recording && !self.state.recording_ready;
+        let warming =
+            phase == Phase::Starting || phase == Phase::Recording && !self.state.recording_ready;
         let recording = phase == Phase::Recording && !warming && self.pending.is_none();
         let siri = self.style == CapsuleStyle::Siri;
         let label = if warming || recording {
@@ -234,7 +319,10 @@ impl Model {
         } else if phase == Phase::Cancelled || self.pending == Some(Action::Cancel) {
             self.catalog.text("capsule.cancelled")
         } else if phase == Phase::Failed {
-            self.state.message.clone().unwrap_or_else(|| self.catalog.text("capsule.error"))
+            self.state
+                .message
+                .clone()
+                .unwrap_or_else(|| self.catalog.text("capsule.error"))
         } else if phase == Phase::Completed {
             self.receipt.clone().unwrap_or_else(|| "✓".into())
         } else if elapsed > 4.2 && processing(phase) {
@@ -244,7 +332,11 @@ impl Model {
         } else {
             self.catalog.text("capsule.thinking")
         };
-        let target = if warming { 68. } else if siri && recording { 146. } else {
+        let target = if warming {
+            68.
+        } else if siri && recording {
+            146.
+        } else {
             (text_width(&label, 13.) + 30.).clamp(116., 440.)
         };
         let width = 68. + (target - 68.) * (1. - (1. - elapsed * 5.).max(0.).powi(3));
@@ -260,11 +352,25 @@ impl Model {
                     for (offset, color) in [(0., 0x52e7ffd0), (2., 0xbe67ffb0), (4., 0xff6eb9c0)] {
                         let amp = envelope * (3. + 10. * self.level.sqrt());
                         let y = (time * 5. + offset + x * 0.18).sin() * amp;
-                        scene.fill(Rect::centered(CENTER + x * (width - 56.) / 40., BASE + y, 2.6, 3. + amp * 0.45), 1.3, color);
+                        scene.fill(
+                            Rect::centered(
+                                CENTER + x * (width - 56.) / 40.,
+                                BASE + y,
+                                2.6,
+                                3. + amp * 0.45,
+                            ),
+                            1.3,
+                            color,
+                        );
                     }
                 }
             } else {
-                for (index, weight) in [0.22, 0.34, 0.48, 0.65, 0.82, 1., 0.82, 0.65, 0.48, 0.34, 0.22].into_iter().enumerate() {
+                for (index, weight) in [
+                    0.22, 0.34, 0.48, 0.65, 0.82, 1., 0.82, 0.65, 0.48, 0.34, 0.22,
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     let x = index as f32 - 5.;
                     let modulation = (time * 12. + x * 1.4).sin() * 0.23 + 0.77;
                     let amplitude = if warming { 0.12 } else { self.level.sqrt() };
@@ -273,41 +379,86 @@ impl Model {
                 }
             }
             if recording && width >= 105. {
-                for (side, action, icon) in [(-1., Action::Cancel, "×"), (1., Action::Confirm, "✓")] {
+                for (side, action, icon) in [(-1., Action::Cancel, "×"), (1., Action::Confirm, "✓")]
+                {
                     let x = CENTER + side * (width * 0.5 - 18.);
                     let hit = Rect::centered(x, BASE, 30., 30.);
-                    if pointer.is_some_and(|(x,y)| hit.contains(x,y)) {
+                    if pointer.is_some_and(|(x, y)| hit.contains(x, y)) {
                         scene.fill(hit, 15., 0x679dff40);
                     }
-                    scene.label(hit, icon.into(), 19., if side > 0. { BLUE } else { foreground });
+                    scene.label(
+                        hit,
+                        icon.into(),
+                        19.,
+                        if side > 0. { BLUE } else { foreground },
+                    );
                     scene.hits.push((hit, action));
                 }
             }
         } else {
             if processing(phase) || phase == Phase::Completed && elapsed < 0.4 {
-                let progress = if phase == Phase::Completed { 1. } else { 0.92 * (1. - (1. - elapsed / 4.2).max(0.).powi(3)) };
-                let alpha = if phase == Phase::Completed { ((0.4 - elapsed) * 155.).min(34.) as u32 } else { 34 };
+                let progress = if phase == Phase::Completed {
+                    1.
+                } else {
+                    0.92 * (1. - (1. - elapsed / 4.2).max(0.).powi(3))
+                };
+                let alpha = if phase == Phase::Completed {
+                    ((0.4 - elapsed) * 155.).min(34.) as u32
+                } else {
+                    34
+                };
                 for line in 0..height as usize {
                     let y = line as f32 + 0.5;
                     let radius = height * 0.5;
                     let inset = radius - (radius * radius - (y - radius).powi(2)).sqrt();
-                    let end = (progress * width + 3. * (time * 4. + y * 0.21).sin()).min(width - inset);
+                    let end =
+                        (progress * width + 3. * (time * 4. + y * 0.21).sin()).min(width - inset);
                     if end > inset {
-                        scene.fill(Rect { x: pill.x + inset, y: pill.y + y - 0.5, w: end - inset, h: 1. }, 0., 0x408aff00 | alpha);
+                        scene.fill(
+                            Rect {
+                                x: pill.x + inset,
+                                y: pill.y + y - 0.5,
+                                w: end - inset,
+                                h: 1.,
+                            },
+                            0.,
+                            0x408aff00 | alpha,
+                        );
                     }
                 }
             }
             if !terminal(phase) && self.pending != Some(Action::Cancel) {
                 scene.hits.push((pill, Action::Cancel));
             }
-            scene.label(pill, label, 13., if phase == Phase::Failed { 0xef4444ff } else { foreground });
+            scene.label(
+                pill,
+                label,
+                13.,
+                if phase == Phase::Failed {
+                    0xef4444ff
+                } else {
+                    foreground
+                },
+            );
         }
         if recording && !self.badge.is_empty() {
-            let badge = Rect::centered(CENTER, BASE - 46., (text_width(&self.badge, 12.) + 34.).clamp(78., 300.), 26.);
+            let badge = Rect::centered(
+                CENTER,
+                BASE - 46.,
+                (text_width(&self.badge, 12.) + 34.).clamp(78., 300.),
+                26.,
+            );
             scene.panel(badge, 13., WHITE);
             let selectable = !self.choices.is_empty();
-            scene.label(badge, format!("{}{}", self.badge, if selectable { " ⌄" } else { "" }), 12., BLUE);
-            if selectable { scene.hits.push((badge, Action::Picker)); }
+            scene.label(
+                badge,
+                format!("{}{}", self.badge, if selectable { " ⌄" } else { "" }),
+                12.,
+                BLUE,
+            );
+            if selectable {
+                scene.hits.push((badge, Action::Picker));
+            }
         }
         if let Some(page) = self.page.filter(|_| recording) {
             let start = page * 4;
@@ -315,12 +466,27 @@ impl Model {
             let mut y = BASE - 77.;
             for (name, action) in entries {
                 let row = Rect::centered(CENTER, y, 204., 26.);
-                scene.fill(row, 5., if pointer.is_some_and(|(x,y)| row.contains(x,y)) { 0xe5efffff } else { WHITE });
+                scene.fill(
+                    row,
+                    5.,
+                    if pointer.is_some_and(|(x, y)| row.contains(x, y)) {
+                        0xe5efffff
+                    } else {
+                        WHITE
+                    },
+                );
                 scene.label(row, name.clone(), 13., INK);
                 scene.hits.push((row, action.clone()));
                 y -= 27.;
             }
-            for (x, destination, icon) in [(-119., page.checked_sub(1), "‹"), (119., (start + 4 < self.choices.len()).then_some(page + 1), "›")] {
+            for (x, destination, icon) in [
+                (-119., page.checked_sub(1), "‹"),
+                (
+                    119.,
+                    (start + 4 < self.choices.len()).then_some(page + 1),
+                    "›",
+                ),
+            ] {
                 if let Some(destination) = destination {
                     let rect = Rect::centered(CENTER + x, BASE - 77., 26., 26.);
                     scene.fill(rect, 13., WHITE);
@@ -329,17 +495,32 @@ impl Model {
                 }
             }
         } else if self.show_transcript && !terminal(phase) && !self.transcript.trim().is_empty() {
-            let y = if recording && !self.badge.is_empty() { BASE - 86. } else { BASE - 51. };
+            let y = if recording && !self.badge.is_empty() {
+                BASE - 86.
+            } else {
+                BASE - 51.
+            };
             let text = self.transcript.trim().replace(['\r', '\n'], " ");
             let mut pixels = 0.;
             let mut offset = text.len();
             for (index, ch) in text.char_indices().rev() {
-                pixels += if ch.is_ascii() { self.font * 0.63 } else { self.font };
-                if pixels > 398. { break; }
+                pixels += if ch.is_ascii() {
+                    self.font * 0.63
+                } else {
+                    self.font
+                };
+                if pixels > 398. {
+                    break;
+                }
                 offset = index;
             }
             let tail = format!("{}{}", if offset > 0 { "…" } else { "" }, &text[offset..]);
-            let rect = Rect::centered(CENTER, y, (text_width(&tail, self.font) + 30.).min(448.), self.font + 17.);
+            let rect = Rect::centered(
+                CENTER,
+                y,
+                (text_width(&tail, self.font) + 30.).min(448.),
+                self.font + 17.,
+            );
             scene.panel(rect, 12., 0x171a23ee);
             scene.label(rect, tail, self.font, WHITE);
         }
@@ -348,5 +529,7 @@ impl Model {
 }
 
 fn text_width(text: &str, size: f32) -> f32 {
-    text.chars().map(|ch| if ch.is_ascii() { size * 0.63 } else { size }).sum()
+    text.chars()
+        .map(|ch| if ch.is_ascii() { size * 0.63 } else { size })
+        .sum()
 }

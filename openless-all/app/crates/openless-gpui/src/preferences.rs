@@ -134,6 +134,10 @@ impl UiPreferences {
     }
 }
 
+pub fn read_original(dir: &Path) -> Result<UiPreferences, String> {
+    legacy::import(dir).map_err(|err| err.to_string())
+}
+
 pub fn load(data_dir: &Path) -> Result<UiPreferences, String> {
     access(data_dir, None).map_err(|err| err.to_string())
 }

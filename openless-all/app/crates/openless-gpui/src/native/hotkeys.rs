@@ -124,7 +124,7 @@ pub fn start_hotkeys(backend: Arc<OpenLessBackend>) -> Result<Hotkeys> {
             let rebind = match events.recv().await {
                 Ok(event) => match event.kind {
                     BackendEventKind::PreferencesChanged(_) => true,
-                    BackendEventKind::DictationStateChanged(_) => false,
+                    BackendEventKind::DictationStateChanged(_) | BackendEventKind::DictationJobsChanged(_) => false,
                     _ => continue,
                 },
                 Err(EventRecvError::Lagged(_)) => true,
@@ -702,7 +702,8 @@ impl Listener {
 
 async fn quick_note(core: &OpenLessBackend) -> Result<()> {
     use openless_core::{DictationOutputTarget, DictationStartOptions, DictationStopOptions};
-    match core.snapshot().dictation.phase {
+    let state = core.snapshot().dictation;
+    match state.phase {
         DictationPhase::Idle => {
             core.start_dictation_with_options(DictationStartOptions {
                 insert_text: false,
@@ -717,10 +718,11 @@ async fn quick_note(core: &OpenLessBackend) -> Result<()> {
                 Some(DictationOutputTarget::QuickNote | DictationOutputTarget::Undecided)
             ) =>
         {
-            core.stop_dictation_with_options(DictationStopOptions {
+            let Some(id) = state.session_id else { return Ok(()) };
+            core.stop_dictation_session_with_options(Some(id), DictationStopOptions {
                 quick_note: Some(true),
                 ..Default::default()
-            })
+            }, None)
             .await?;
         }
         _ => {}

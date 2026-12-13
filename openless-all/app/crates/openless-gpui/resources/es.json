@@ -3286,5 +3286,10 @@
     "hr": "croata",
     "sk": "eslovaco",
     "bg": "búlgaro"
+  },
+  "profileCopy": {
+    "title": "Importar una copia de OpenLess",
+    "detail": "Se copiarán el historial, las grabaciones, el diccionario, los estilos y las preferencias. Los datos de desarrollo se guardarán y reemplazarán. Las cuentas, las claves y la sincronización seguirán separadas.",
+    "apply": "Importar y reiniciar"
   }
 }

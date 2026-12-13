@@ -164,7 +164,11 @@ impl AccessibilitySession {
         Ok(InsertOutcome::CopiedFallback)
     }
     async fn copy_text(&self, text: String) -> Result<(), BackendError> {
+        let closed = self.closed.clone();
         tokio::task::spawn_blocking(move || {
+            if closed.load(Ordering::Acquire) {
+                return Err(BackendError::new(BackendErrorCode::Cancelled, "Insertion target is closed"));
+            }
             crate::clipboard_fallback::copy_to_system_clipboard(&text)
         })
         .await

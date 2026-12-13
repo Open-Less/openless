@@ -158,6 +158,7 @@ impl CoreTextInserter for DesktopTextInserter {
                 insertion_target,
                 frozen_params,
                 finished: Arc::new(AtomicBool::new(false)),
+                finish_claimed: Arc::default(),
                 windows_ime,
                 ime_target,
                 composition: Arc::new(WindowsComposition::new()),
@@ -203,6 +204,7 @@ struct DesktopTextInsertionSession {
     insertion_target: crate::selection::SelectionInsertionTarget,
     frozen_params: FrozenNativeInsertionParams,
     finished: Arc<AtomicBool>,
+    finish_claimed: Arc<AtomicBool>,
     windows_ime: Arc<crate::windows_ime_session::WindowsImeSessionController>,
     ime_target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
     composition: Arc<WindowsComposition>,
@@ -289,6 +291,11 @@ impl DesktopTextInsertionSession {
         text: String,
         allow_same_process_fallback: bool,
     ) -> Result<WindowsCompositionSubmitResult, BackendError> {
+        if !matches!(op, crate::windows_ime_protocol::ImeSubmitOp::Cancel)
+            && crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target)
+        {
+            return Err(BackendError::new(BackendErrorCode::Cancelled, "TSF insertion cancelled"));
+        }
         let request = crate::windows_ime_ipc::ImeSubmitRequest {
             session_id: self.session_id.to_string(),
             text,
@@ -721,6 +728,9 @@ impl DesktopTextInsertionSession {
                     );
                     let mut recovered = false;
                     let status = loop {
+                        if crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target) {
+                            return Err(BackendError::new(BackendErrorCode::Cancelled, "TSF commit cancelled"));
+                        }
                         match self.windows_ime.submit(request.clone()).await {
                             Ok(status) => break status,
                             Err(error) if error.is_outcome_unknown() => {
@@ -843,10 +853,9 @@ impl DesktopTextInsertionSession {
     }
 
     async fn copy_fallback(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        let target = self.insertion_target.clone();
         executor()
-            .spawn_blocking(move || {
-                map_insert_status(crate::insertion::TextInserter::new().copy_fallback(&text))
-            })
+            .spawn_blocking(move || guarded_copy(&target, &text))
             .await
             .map_err(|error| {
                 BackendError::new(
@@ -878,7 +887,7 @@ impl DesktopTextInsertionSession {
                 log::info!(
                     "[core-adapter] Windows foreground window changed; copying transcript to clipboard without pasting"
                 );
-                map_insert_status(crate::insertion::TextInserter::new().copy_fallback(&text))
+                guarded_copy(&target, &text)
             }
         })
         .await
@@ -940,7 +949,10 @@ impl TextInsertionSession for DesktopTextInsertionSession {
         let session = self.clone();
         Box::pin(async move {
             {
-                if session.finished.swap(true, Ordering::AcqRel) {
+                // Cleanup can be retried. A commit (including an uncertain TSF reply) cannot.
+                if session.finish_claimed.swap(true, Ordering::AcqRel)
+                    || session.finished.swap(true, Ordering::AcqRel)
+                {
                     return Err(BackendError::new(
                         BackendErrorCode::InvalidState,
                         "text insertion session is already closed",
@@ -974,6 +986,7 @@ impl TextInsertionSession for DesktopTextInsertionSession {
     }
 
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.insertion_target.cancelled.store(true, Ordering::Release);
         let session = self.clone();
         Box::pin(async move {
             {
@@ -1013,11 +1026,8 @@ fn windows_paste_target_allows(
     insert_at_current_cursor: bool,
     target: &crate::selection::SelectionInsertionTarget,
 ) -> bool {
-    if insert_at_current_cursor {
-        !crate::selection::selection_insertion_target_is_cancelled(target)
-    } else {
-        crate::selection::windows_foreground_window_matches(target)
-    }
+    !crate::selection::selection_insertion_target_is_cancelled(target)
+        && (insert_at_current_cursor || crate::selection::windows_foreground_window_matches(target))
 }
 
 fn windows_clipboard_paste_fallback_guarded(

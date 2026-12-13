@@ -14,7 +14,11 @@ impl Desktop {
         } else {
             self.settings.locale.clone()
         };
-        locale.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase()
+        locale
+            .split(['-', '_'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
     }
 
     fn number(&self, value: u64) -> String {
@@ -48,7 +52,9 @@ impl Desktop {
         }
         let seconds = millis / 1000.;
         if seconds < 60. {
-            return self.t("common.durationSeconds").replace("{{value}}", &self.decimal(seconds));
+            return self
+                .t("common.durationSeconds")
+                .replace("{{value}}", &self.decimal(seconds));
         }
         let seconds = seconds as u64;
         format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -61,9 +67,11 @@ impl Desktop {
         let seconds = (value + 500) / 1000;
         let minutes = seconds / 60;
         if seconds < 60 {
-            self.t("common.durationSeconds").replace("{{value}}", &self.number(seconds))
+            self.t("common.durationSeconds")
+                .replace("{{value}}", &self.number(seconds))
         } else if minutes < 60 {
-            self.t("overview.period.minutes").replace("{{value}}", &self.number(minutes))
+            self.t("overview.period.minutes")
+                .replace("{{value}}", &self.number(minutes))
         } else {
             self.t("overview.period.hoursMinutes")
                 .replace("{{hours}}", &self.number(minutes / 60))
@@ -96,12 +104,23 @@ impl Desktop {
         })
     }
 
-    pub(super) fn copy_record(&self, entry: &DictationSession, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn copy_record(
+        &self,
+        entry: &DictationSession,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let copied = self.copied_row.as_ref() == Some(&entry.id);
         let text = entry.final_text.clone();
         let id = entry.id.clone();
-        self.icon_button("copy", if copied { "check" } else { "copy" },
-            self.t(if copied { "common.copied" } else { "common.copy" }), cx,
+        self.icon_button(
+            "copy",
+            if copied { "check" } else { "copy" },
+            self.t(if copied {
+                "common.copied"
+            } else {
+                "common.copy"
+            }),
+            cx,
             move |view, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 view.copied_row = Some(id.clone());
@@ -115,8 +134,10 @@ impl Desktop {
                             cx.notify();
                         }
                     });
-                }).detach();
-            })
+                })
+                .detach();
+            },
+        )
     }
 
     pub(super) fn dashboard(&self, window: &Window, cx: &Context<Self>) -> Div {
@@ -130,16 +151,24 @@ impl Desktop {
             lower = lower.flex_col().min_h(px(520. * s));
         }
         // The 12-column grid has eleven gutters, four of them inside the chart.
-        let chart = self.period_chart(today, cx)
-            .when(!narrow, |chart| chart.w(px((content * 5. / 12. - 16. * 7. / 12.) * s)))
+        let chart = self
+            .period_chart(today, cx)
+            .when(!narrow, |chart| {
+                chart.w(px((content * 5. / 12. - 16. * 7. / 12.) * s))
+            })
             .when(narrow, |chart| chart.flex_1());
         lower = lower.child(chart).child(self.recent(cx));
         div().size_full().min_h_0().child(
-            div().id("overview-scroll").size_full().flex().flex_col().overflow_y_scroll()
+            div()
+                .id("overview-scroll")
+                .size_full()
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
                 .gap(px(8. * s))
                 .child(self.today_metrics(narrow))
                 .child(lower)
-                .child(self.heatmap(today, content, cx)),
+                .when(self.backend.get_preferences().show_overview_activity_heatmap, |column| column.child(self.heatmap(today, content, cx))),
         )
     }
 
@@ -147,27 +176,70 @@ impl Desktop {
         let s = self.scale();
         let (count, chars, millis) = self.data.today;
         let items = [
-            ("hash", "overview.metricChars", self.number(chars as u64),
-             self.t("overview.metricSegments").replace("{{count}}", &count.to_string())),
-            ("mic", "overview.metricDuration", self.duration(millis as f64), String::new()),
-            ("clock", "overview.metricAvg", self.duration(millis as f64 / count.max(1) as f64),
-             self.t(if count == 0 { "overview.metricNoData" } else { "overview.metricAvgTrend" })),
-            ("bolt", "overview.metricTotal", self.number(self.data.history.len() as u64),
-             self.t("overview.metricTotalTrend")),
+            (
+                "hash",
+                "overview.metricChars",
+                self.number(chars as u64),
+                self.t("overview.metricSegments")
+                    .replace("{{count}}", &count.to_string()),
+            ),
+            (
+                "mic",
+                "overview.metricDuration",
+                self.duration(millis as f64),
+                String::new(),
+            ),
+            (
+                "clock",
+                "overview.metricAvg",
+                self.duration(millis as f64 / count.max(1) as f64),
+                self.t(if count == 0 {
+                    "overview.metricNoData"
+                } else {
+                    "overview.metricAvgTrend"
+                }),
+            ),
+            (
+                "bolt",
+                "overview.metricTotal",
+                self.number(self.data.history.len() as u64),
+                self.t("overview.metricTotalTrend"),
+            ),
         ];
         let mut rows = div().flex().flex_col().gap(px(8. * s)).flex_shrink_0();
         for group in items.chunks(if narrow { 2 } else { 4 }) {
             let mut row = self.row().gap(px(16. * s));
             for &(icon, label, ref value, ref trend) in group {
-                row = row.child(self.card().flex_1().h(px(110. * s)).gap_0().justify_between()
-                    .child(self.row().gap(px(6. * s)).text_color(self.colors.subtle)
-                        .text_size(px(13. * s)).line_height(px(20. * s))
-                        .child(crate::assets::icon(icon).size(px(13. * s)))
-                        .child(div().truncate().child(self.t(label))))
-                    .child(div().text_size(px(22. * s)).line_height(px(26.4 * s))
-                        .font_weight(FontWeight::SEMIBOLD).truncate().child(value.clone()))
-                    .child(self.label(trend.clone()).line_height(px(18. * s)).truncate()
-                        .text_color(self.colors.faint)));
+                row = row.child(
+                    self.card()
+                        .flex_1()
+                        .h(px(110. * s))
+                        .gap_0()
+                        .justify_between()
+                        .child(
+                            self.row()
+                                .gap(px(6. * s))
+                                .text_color(self.colors.subtle)
+                                .text_size(px(13. * s))
+                                .line_height(px(20. * s))
+                                .child(crate::assets::icon(icon).size(px(13. * s)))
+                                .child(div().truncate().child(self.t(label))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(22. * s))
+                                .line_height(px(26.4 * s))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(value.clone()),
+                        )
+                        .child(
+                            self.label(trend.clone())
+                                .line_height(px(18. * s))
+                                .truncate()
+                                .text_color(self.colors.faint),
+                        ),
+                );
             }
             rows = rows.child(row);
         }
@@ -177,20 +249,46 @@ impl Desktop {
     fn segments(&self, period: bool, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let options: &[(usize, &str)] = if period {
-            &[(7, "overview.period.last7Days"), (30, "overview.period.last30Days")]
+            &[
+                (7, "overview.period.last7Days"),
+                (30, "overview.period.last30Days"),
+            ]
         } else {
-            &[(0, "overview.metricName.count"), (1, "overview.metricName.chars"), (2, "overview.metricName.duration")]
+            &[
+                (0, "overview.metricName.count"),
+                (1, "overview.metricName.chars"),
+                (2, "overview.metricName.duration"),
+            ]
         };
-        let mut group = self.row().gap(px(4. * s)).p(px(3. * s)).rounded(px(13. * s))
-            .border_1().border_color(self.colors.faint.opacity(0.45)).bg(self.colors.surface);
+        let mut group = self
+            .row()
+            .gap(px(4. * s))
+            .p(px(3. * s))
+            .rounded(px(13. * s))
+            .border_1()
+            .border_color(self.colors.faint.opacity(0.45))
+            .bg(self.colors.surface);
         for &(value, key) in options {
             let active = value == if period { self.period } else { self.metric };
-            group = group.child(self.button(key, self.t(key), cx, move |view, _, cx| {
-                if period { view.period = value; } else { view.metric = value; }
-                cx.notify();
-            }).min_h(px(26. * s)).h(px(26. * s)).py_0().px(px(8. * s)).text_size(px(12. * s))
+            group = group.child(
+                self.button(key, self.t(key), cx, move |view, _, cx| {
+                    if period {
+                        view.period = value;
+                    } else {
+                        view.metric = value;
+                    }
+                    cx.notify();
+                })
+                .min_h(px(26. * s))
+                .h(px(26. * s))
+                .py_0()
+                .px(px(8. * s))
+                .text_size(px(12. * s))
                 .text_color(self.colors.inactive)
-                .when(active, |tab| tab.bg(self.colors.active).text_color(self.colors.ink)));
+                .when(active, |tab| {
+                    tab.bg(self.colors.active).text_color(self.colors.ink)
+                }),
+            );
         }
         group
     }
@@ -198,92 +296,264 @@ impl Desktop {
     fn period_chart(&self, today: NaiveDate, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let dense = self.period > 7;
-        let buckets: Vec<_> = (0..self.period).rev().map(|offset| {
-            let day = today - Duration::days(offset as i64);
-            let value = self.data.activity.get(&day).map_or(0, |stats| match self.metric {
-                0 => u64::from(stats.count),
-                1 => stats.chars,
-                _ => stats.duration_ms,
-            });
-            (day, value)
-        }).collect();
+        let buckets: Vec<_> = (0..self.period)
+            .rev()
+            .map(|offset| {
+                let day = today - Duration::days(offset as i64);
+                let value = self
+                    .data
+                    .activity
+                    .get(&day)
+                    .map_or(0, |stats| match self.metric {
+                        0 => u64::from(stats.count),
+                        1 => stats.chars,
+                        _ => stats.duration_ms,
+                    });
+                (day, value)
+            })
+            .collect();
         let total = buckets.iter().map(|(_, n)| n).sum::<u64>();
         let high = buckets.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
         let average = (total as f64 / self.period as f64).round() as u64;
-        let mut plot = div().flex().flex_1().min_h_0().gap(px(if dense { 2. } else { 8. } * s));
-        let mut dates = self.row().justify_between().mt(px(8. * s)).text_size(px(10. * s))
-            .line_height(px(15. * s)).text_color(self.colors.faint);
+        let mut plot = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .gap(px(if dense { 2. } else { 8. } * s));
+        let mut dates = self
+            .row()
+            .justify_between()
+            .mt(px(8. * s))
+            .text_size(px(10. * s))
+            .line_height(px(15. * s))
+            .text_color(self.colors.faint);
         let weekdays = match self.language().as_str() {
-            "zh" => ["日","一","二","三","四","五","六"],
-            "ja" => ["日","月","火","水","木","金","土"],
-            "ko" => ["일","월","화","수","목","금","토"],
-            "fr" => ["dim.","lun.","mar.","mer.","jeu.","ven.","sam."],
-            "es" => ["dom","lun","mar","mié","jue","vie","sáb"],
-            "de" => ["So","Mo","Di","Mi","Do","Fr","Sa"],
-            _ => ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"],
+            "zh" => ["日", "一", "二", "三", "四", "五", "六"],
+            "ja" => ["日", "月", "火", "水", "木", "金", "土"],
+            "ko" => ["일", "월", "화", "수", "목", "금", "토"],
+            "fr" => ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."],
+            "es" => ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"],
+            "de" => ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"],
+            _ => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
         };
         for (i, (day, value)) in buckets.into_iter().enumerate() {
             let ratio = value as f32 / high as f32;
             let label = self.metric_value(value);
             let hint = format!("{} · {}", self.day_label(day), label);
-            let color = if day == today { self.colors.accent } else { self.colors.bar };
+            let color = if day == today {
+                self.colors.accent
+            } else {
+                self.colors.bar
+            };
             let transition = Animation::new(std::time::Duration::from_millis(180))
                 .with_easing(gpui::ease_out_quint());
-            let bar = div().w_full().min_h(px(2. * s)).rounded(px(if dense { 2. } else { 4. } * s))
-                .bg(color).with_animation(("bar", i + self.period * 10 + self.metric * 1000),
-                    transition, move |bar, t| bar.h(relative(ratio * t)));
-            plot = plot.child(div().id(("bucket", i)).flex().flex_col().min_w_0().flex_1()
-                .hover(|style| style.opacity(0.78))
-                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                .when(!dense, |col| col.child(div().truncate().text_center()
-                    .text_color(if day == today { color } else { self.colors.faint })
-                    .text_size(px(10. * s)).line_height(px(15. * s)).mb(px(4. * s)).child(label)))
-                .child(div().flex().flex_col().justify_end().flex_1().min_h_0().child(bar)));
+            let bar = div()
+                .w_full()
+                .min_h(px(2. * s))
+                .rounded(px(if dense { 2. } else { 4. } * s))
+                .bg(color)
+                .with_animation(
+                    ("bar", i + self.period * 10 + self.metric * 1000),
+                    transition,
+                    move |bar, t| bar.h(relative(ratio * t)),
+                );
+            plot = plot.child(
+                div()
+                    .id(("bucket", i))
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_1()
+                    .hover(|style| style.opacity(0.78))
+                    .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                    .when(!dense, |col| {
+                        col.child(
+                            div()
+                                .truncate()
+                                .text_center()
+                                .text_color(if day == today {
+                                    color
+                                } else {
+                                    self.colors.faint
+                                })
+                                .text_size(px(10. * s))
+                                .line_height(px(15. * s))
+                                .mb(px(4. * s))
+                                .child(label),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .justify_end()
+                            .flex_1()
+                            .min_h_0()
+                            .child(bar),
+                    ),
+            );
             if !dense {
                 dates = dates.child(weekdays[day.weekday().num_days_from_sunday() as usize]);
             } else if [0, (self.period - 1) / 2, self.period - 1].contains(&i) {
                 dates = dates.child(day.format("%-m/%-d").to_string());
             }
         }
-        self.card().min_h_0().overflow_hidden()
-            .child(self.row().justify_between().flex_wrap().child(self.segments(true, cx))
-                .child(self.segments(false, cx)))
-            .child(div().child(div().text_size(px(26. * s)).line_height(px(28.6 * s))
-                .font_weight(FontWeight::SEMIBOLD).child(self.metric_value(total)))
-                .child(self.label(self.t("overview.period.dailyAverage").replace("{{value}}", &self.metric_value(average)))
-                    .mt(px(5. * s)).line_height(px(18. * s)).text_color(self.colors.faint)))
-            .child(div().flex().flex_col().flex_1().min_h_0().child(plot).child(dates))
+        self.card()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                self.row()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(self.segments(true, cx))
+                    .child(self.segments(false, cx)),
+            )
+            .child(
+                div()
+                    .child(
+                        div()
+                            .text_size(px(26. * s))
+                            .line_height(px(28.6 * s))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.metric_value(total)),
+                    )
+                    .child(
+                        self.label(
+                            self.t("overview.period.dailyAverage")
+                                .replace("{{value}}", &self.metric_value(average)),
+                        )
+                        .mt(px(5. * s))
+                        .line_height(px(18. * s))
+                        .text_color(self.colors.faint),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(plot)
+                    .child(dates),
+            )
     }
 
     fn recent(&self, cx: &Context<Self>) -> Div {
         let s = self.scale();
-        let header = self.row().justify_between().px(px(16. * s)).h(px(51. * s)).flex_shrink_0()
-            .text_color(self.colors.secondary).text_size(px(13. * s)).font_weight(FontWeight::MEDIUM)
-            .border_b_1().border_color(self.colors.line).child(self.t("overview.recentTitle"))
+        let header = self
+            .row()
+            .justify_between()
+            .px(px(16. * s))
+            .h(px(51. * s))
+            .flex_shrink_0()
+            .text_color(self.colors.secondary)
+            .text_size(px(13. * s))
+            .font_weight(FontWeight::MEDIUM)
+            .border_b_1()
+            .border_color(self.colors.line)
+            .child(self.t("overview.recentTitle"))
             .child(self.link("recent-all", "overview.recentAll", Page::History, cx));
-        let panel = self.card().p_0().gap_0().flex_1().min_h_0().overflow_hidden().child(header);
+        let panel = self
+            .card()
+            .p_0()
+            .gap_0()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(header);
         if self.data.history.is_empty() {
-            return panel.child(self.label(self.t(if self.loading { "common.loading" } else { "overview.recentEmptyHint" })).p_4());
+            return panel.child(
+                self.label(self.t(if self.loading {
+                    "common.loading"
+                } else {
+                    "overview.recentEmptyHint"
+                }))
+                .p_4(),
+            );
         }
-        panel.child(uniform_list("recent", self.data.history.len(), cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
-            range.filter_map(|i| view.data.history.get(i).map(|entry| {
-                let time = view.session_time(entry);
-                let duration = view.duration(entry.duration_ms.unwrap_or_default() as f64);
-                div().id(("recent-row", i)).flex().gap(px(12. * s)).h(px(74.5 * s))
-                    .px(px(16. * s)).py(px(12. * s)).border_b_1().border_color(view.colors.surface.opacity(0.45))
-                    .child(div().flex().flex_col().items_start().min_w(px(60. * s)).gap(px(4. * s))
-                        .child(view.label(time).font_family("monospace").text_size(px(12.5 * s)))
-                        .child(div().rounded_full().bg(view.colors.active).px(px(8. * s))
-                            .text_size(px(10.5 * s)).line_height(px(24. * s))
-                            .text_color(view.colors.secondary).child(view.mode_label(entry.mode))))
-                    .child(div().flex_1().min_w_0().line_clamp(2).overflow_hidden()
-                        .text_color(view.colors.secondary).text_size(px(14. * s)).line_height(px(21.7 * s))
-                        .child(entry.final_text.lines().next().unwrap_or_default().to_owned()))
-                    .child(div().flex().flex_col().items_end().gap(px(4. * s))
-                        .child(view.label(duration).text_color(view.colors.faint).font_family("monospace"))
-                        .child(view.copy_record(entry, cx)))
-            })).collect::<Vec<_>>()
-        })).flex_1().min_h_0().w_full())
+        panel.child(
+            uniform_list(
+                "recent",
+                self.data.history.len(),
+                cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .filter_map(|i| {
+                            view.data.history.get(i).map(|entry| {
+                                let time = view.session_time(entry);
+                                let duration =
+                                    view.duration(entry.duration_ms.unwrap_or_default() as f64);
+                                div()
+                                    .id(("recent-row", i))
+                                    .flex()
+                                    .gap(px(12. * s))
+                                    .h(px(74.5 * s))
+                                    .px(px(16. * s))
+                                    .py(px(12. * s))
+                                    .border_b_1()
+                                    .border_color(view.colors.surface.opacity(0.45))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .items_start()
+                                            .min_w(px(60. * s))
+                                            .gap(px(4. * s))
+                                            .child(
+                                                view.label(time)
+                                                    .font_family("monospace")
+                                                    .text_size(px(12.5 * s)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .rounded_full()
+                                                    .bg(view.colors.active)
+                                                    .px(px(8. * s))
+                                                    .text_size(px(10.5 * s))
+                                                    .line_height(px(24. * s))
+                                                    .text_color(view.colors.secondary)
+                                                    .child(view.mode_label(entry.mode)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .line_clamp(2)
+                                            .overflow_hidden()
+                                            .text_color(view.colors.secondary)
+                                            .text_size(px(14. * s))
+                                            .line_height(px(21.7 * s))
+                                            .child(
+                                                entry
+                                                    .final_text
+                                                    .lines()
+                                                    .next()
+                                                    .unwrap_or_default()
+                                                    .to_owned(),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .items_end()
+                                            .gap(px(4. * s))
+                                            .child(
+                                                view.label(duration)
+                                                    .text_color(view.colors.faint)
+                                                    .font_family("monospace"),
+                                            )
+                                            .child(view.copy_record(entry, cx)),
+                                    )
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .flex_1()
+            .min_h_0()
+            .w_full(),
+        )
     }
 
     fn heatmap(&self, today: NaiveDate, width: f32, cx: &Context<Self>) -> Div {
@@ -317,59 +587,145 @@ impl Desktop {
                     "ko" => format!("{}월", month.month()),
                     _ => month.format("%b").to_string(),
                 }
-            } else { String::new() };
-            column = column.child(div().relative().h(px(16. * s)).w(px(size * s))
-                .child(div().absolute().top_0().left_0().whitespace_nowrap()
-                    .text_size(px(10. * s)).text_color(self.colors.faint).child(month_text)));
+            } else {
+                String::new()
+            };
+            column = column.child(
+                div().relative().h(px(16. * s)).w(px(size * s)).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .whitespace_nowrap()
+                        .text_size(px(10. * s))
+                        .text_color(self.colors.faint)
+                        .child(month_text),
+                ),
+            );
             for weekday in 0..7 {
                 let index = week * 7 + weekday;
                 let date = sunday + Duration::days(weekday as i64);
-                let count = self.data.activity.get(&date).filter(|_| date.year() == year)
+                let count = self
+                    .data
+                    .activity
+                    .get(&date)
+                    .filter(|_| date.year() == year)
                     .map_or(0, |day| day.count);
                 let level = (u64::from(count) * 4).div_ceil(u64::from(peak.max(1))) as usize;
-                let hint = format!("{} · {}", self.day_label(date),
-                    self.t("overview.activityCount").replace("{{count}}", &count.to_string()));
-                column = column.child(div().id(("day", index)).size(px(size * s))
-                    .rounded(px(2.6 * s)).bg(rgb(self.colors.heat[level]))
-                    .when(date.year() == year, |cell| cell
-                        .hover(|style| style.opacity(0.68))
-                        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))));
+                let hint = format!(
+                    "{} · {}",
+                    self.day_label(date),
+                    self.t("overview.activityCount")
+                        .replace("{{count}}", &count.to_string())
+                );
+                column = column.child(
+                    div()
+                        .id(("day", index))
+                        .size(px(size * s))
+                        .rounded(px(2.6 * s))
+                        .bg(rgb(self.colors.heat[level]))
+                        .when(date.year() == year, |cell| {
+                            cell.hover(|style| style.opacity(0.68))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(hint.clone()).build(window, cx)
+                                })
+                        }),
+                );
             }
             grid = grid.child(column);
         }
-        let mut summary = div().flex().flex_col().w(px(aside * s)).flex_shrink_0()
-            .border_l_1().border_color(self.colors.line).pl(px(18. * s)).gap(px(12. * s))
-            .child(div().text_size(px(15. * s)).font_weight(FontWeight::MEDIUM)
-                .child(self.t("overview.activityYearTitle")));
+        let mut summary = div()
+            .flex()
+            .flex_col()
+            .w(px(aside * s))
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(self.colors.line)
+            .pl(px(18. * s))
+            .gap(px(12. * s))
+            .child(
+                div()
+                    .text_size(px(15. * s))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.t("overview.activityYearTitle")),
+            );
         let mut stats = div().flex().flex_col().flex_1().justify_between();
         for (key, value) in [
             ("overview.activityActiveDays", self.number(active)),
             ("overview.activityPeakDay", self.number(peak.into())),
-            ("overview.activityDailyAverage", self.decimal(total as f64 / last.ordinal() as f64)),
+            (
+                "overview.activityDailyAverage",
+                self.decimal(total as f64 / last.ordinal() as f64),
+            ),
         ] {
-            stats = stats.child(div().child(div().text_size(px(22. * s)).line_height(px(27. * s))
-                .font_weight(FontWeight::SEMIBOLD).child(value))
-                .child(self.label(self.t(key)).text_size(px(13. * s)).truncate()));
+            stats = stats.child(
+                div()
+                    .child(
+                        div()
+                            .text_size(px(22. * s))
+                            .line_height(px(27. * s))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(value),
+                    )
+                    .child(self.label(self.t(key)).text_size(px(13. * s)).truncate()),
+            );
         }
         summary = summary.child(stats);
-        let title = format!("{} · {year}", self.t("overview.activityCount").replace("{{count}}", &total.to_string()));
-        let heading = div().pl(px(4. * s)).text_size(px(16. * s)).font_weight(FontWeight::MEDIUM).child(title);
+        let title = format!(
+            "{} · {year}",
+            self.t("overview.activityCount")
+                .replace("{{count}}", &total.to_string())
+        );
+        let heading = div()
+            .pl(px(4. * s))
+            .text_size(px(16. * s))
+            .font_weight(FontWeight::MEDIUM)
+            .child(title);
         let mut left = div().flex().flex_1().min_w_0().flex_col().justify_between();
         if !self.show_apps {
             left = left.child(heading).child(grid);
         }
-        self.card().flex_row().flex_shrink_0().h(px(256. * s)).pl(px(12. * s))
-            .child(left.child(self.app_ranking(cx))).child(summary)
+        self.card()
+            .flex_row()
+            .flex_shrink_0()
+            .h(px(256. * s))
+            .pl(px(12. * s))
+            .child(left.child(self.app_ranking(cx)))
+            .child(summary)
+    }
+
+    fn app_icon(&self, name: &str) -> gpui::AnyElement {
+        if let Some(path) = self.data.app_icons.get(name) {
+            return gpui::img(path.clone())
+                .size(px(22. * self.scale()))
+                .into_any_element();
+        }
+        div()
+            .text_center()
+            .child(name.chars().take(1).collect::<String>())
+            .into_any_element()
     }
 
     fn app_ranking(&self, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let colors = self.colors;
-        let mut toggle = self.row().id("toggle-apps").tab_stop(true).cursor_pointer()
-            .h(px(52. * s)).px(px(16. * s)).flex_shrink_0().rounded(px(16. * s))
+        let mut toggle = self
+            .row()
+            .id("toggle-apps")
+            .tab_stop(true)
+            .cursor_pointer()
+            .h(px(52. * s))
+            .px(px(16. * s))
+            .flex_shrink_0()
+            .rounded(px(16. * s))
             .hover(move |style| style.bg(colors.active))
-            .child(div().flex_1().truncate().text_size(px(14. * s))
-                .child(self.t("overview.activityAppsLabel")))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_size(px(14. * s))
+                    .child(self.t("overview.activityAppsLabel")),
+            )
             .on_click(cx.listener(|view, _, _, cx| {
                 view.show_apps ^= true;
                 cx.notify();
@@ -378,37 +734,95 @@ impl Desktop {
             let mut icons = self.row().gap_0();
             for (i, (name, _)) in self.data.apps.iter().take(3).enumerate() {
                 let hint = name.clone();
-                icons = icons.child(div().id(("app-initial", i)).size(px(23. * s))
-                    .rounded(px(8. * s)).border_1().border_color(colors.card)
-                    .bg(colors.active).text_center().line_height(px(23. * s)).text_size(px(12. * s))
-                    .child(name.chars().take(1).collect::<String>())
-                    .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx)));
+                icons = icons.child(
+                    div()
+                        .id(("app-initial", i))
+                        .size(px(23. * s))
+                        .rounded(px(8. * s))
+                        .border_1()
+                        .border_color(colors.card)
+                        .bg(colors.active)
+                        .text_center()
+                        .line_height(px(23. * s))
+                        .text_size(px(12. * s))
+                        .overflow_hidden()
+                        .child(self.app_icon(name))
+                        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx)),
+                );
             }
             toggle = toggle.child(icons);
         }
-        toggle = toggle.child(div().rounded_full().size(px(24. * s)).flex().items_center()
-            .justify_center().border_2().border_color(colors.faint).text_color(colors.faint)
-            .child(crate::assets::icon("chevDown").size(px(17. * s))
-                .rotate(gpui::radians(if self.show_apps { std::f32::consts::PI } else { 0. }))));
-        let mut panel = div().flex().flex_col().rounded(px(16. * s))
-            .bg(colors.surface.opacity(0.54)).child(toggle);
+        toggle =
+            toggle.child(
+                div()
+                    .rounded_full()
+                    .size(px(24. * s))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_2()
+                    .border_color(colors.faint)
+                    .text_color(colors.faint)
+                    .child(crate::assets::icon("chevDown").size(px(17. * s)).rotate(
+                        gpui::radians(if self.show_apps {
+                            std::f32::consts::PI
+                        } else {
+                            0.
+                        }),
+                    )),
+            );
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .rounded(px(16. * s))
+            .bg(colors.surface.opacity(0.54))
+            .child(toggle);
         if self.show_apps {
-            let mut rows = div().flex().flex_col().flex_1().px(px(16. * s)).justify_around();
+            let mut rows = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .px(px(16. * s))
+                .justify_around();
             if self.data.apps.is_empty() {
                 rows = rows.child(self.label(self.t(if self.data.apps_failed {
                     "overview.activityAppsError"
-                } else { "overview.metricNoData" })));
+                } else {
+                    "overview.metricNoData"
+                })));
             }
             let max = self.data.apps.first().map_or(1, |(_, n)| (*n).max(1));
             for (name, n) in &self.data.apps {
-                rows = rows.child(self.row().child(div().w(relative(0.33)).truncate().child(name.clone()))
-                    .child(div().flex_1().h(px(6. * s)).rounded_full().bg(colors.active)
-                        .child(div().h_full().rounded_full().bg(colors.accent)
-                            .w(relative(*n as f32 / max as f32))))
-                    .child(self.label(self.number((*n).into())).w(px(52. * s)).text_right()));
+                rows = rows.child(
+                    self.row()
+                        .child(self.app_icon(name))
+                        .child(div().w(relative(0.33)).truncate().child(name.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(px(6. * s))
+                                .rounded_full()
+                                .bg(colors.active)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .rounded_full()
+                                        .bg(colors.accent)
+                                        .w(relative(*n as f32 / max as f32)),
+                                ),
+                        )
+                        .child(
+                            self.label(self.number((*n).into()))
+                                .w(px(52. * s))
+                                .text_right(),
+                        ),
+                );
             }
-            panel = panel.flex_1().child(rows.with_animation("rankings",
-                Animation::new(std::time::Duration::from_millis(180)), |rows, t| rows.opacity(t)));
+            panel = panel.flex_1().child(rows.with_animation(
+                "rankings",
+                Animation::new(std::time::Duration::from_millis(180)),
+                |rows, t| rows.opacity(t),
+            ));
         }
         panel
     }

@@ -12,7 +12,9 @@ mod locale;
 #[cfg(not(target_os = "linux"))]
 mod native;
 mod platform_capsule;
+mod platform_voice_edit;
 mod preferences;
+mod profile_copy;
 mod service;
 
 use anyhow::Result;
@@ -25,6 +27,7 @@ use service::Data;
 use std::sync::Arc;
 
 enum Message {
+    RestartWithCopy,
     StyleSaved(gpui::EntityId),
     AskChanged,
     AskVoice(openless_core::SessionId, String),
@@ -80,6 +83,8 @@ fn main() -> Result<()> {
     };
     #[cfg(target_os = "linux")]
     let backend = host.backend.clone();
+    #[cfg(not(target_os = "linux"))]
+    profile_copy::activate(&dir)?;
     #[cfg(not(target_os = "linux"))]
     let backend = native::open(&dir, Arc::new(native::WindowActions(send.clone())))?;
     #[cfg(not(target_os = "linux"))]

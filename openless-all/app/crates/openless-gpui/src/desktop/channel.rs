@@ -1,49 +1,411 @@
-use gpui::{Context, Div, Entity, Window, prelude::*};
+use super::Desktop;
+use gpui::{Context, Div, Entity, Window, div, prelude::*, px};
 use gpui_component::input::{Input, InputState};
 use openless_core::{
     ChannelKind, CredentialKey, OpenLessBackend, ProviderKind, ProviderRequest, SecretValue,
     credential_accounts::credential_key,
+    provider_rules::{AuthRequirement, ProviderDescriptor, provider_descriptors},
 };
 use std::time::Instant;
 
-use super::Desktop;
+struct Field {
+    account: &'static str,
+    label: &'static str,
+    input: Entity<InputState>,
+    secret: bool,
+}
 
 pub(super) struct Editor {
     name: Entity<InputState>,
-    endpoint: Entity<InputState>,
-    model: Entity<InputState>,
+    provider: ProviderDescriptor,
+    fields: Vec<Field>,
+    presets: Vec<ProviderDescriptor>,
+    picking: bool,
+    new: bool,
+    api_key_mode: bool,
+    original: std::collections::BTreeMap<String, String>,
+}
+
+fn provider_kind(kind: ChannelKind) -> ProviderKind {
+    match kind {
+        ChannelKind::Asr => ProviderKind::Asr,
+        ChannelKind::Llm => ProviderKind::Llm,
+    }
+}
+
+fn supported(provider: &str) -> bool {
+    match provider {
+        "apple-speech" => cfg!(target_os = "macos"),
+        "foundry-local-whisper" => cfg!(windows),
+        "sherpa-onnx-local" => !cfg!(target_os = "macos"),
+        "local-qwen3"
+        | "local-qwen3-c"
+        | "local-qwen3-mlx"
+        | "local-whisper"
+        | "apple-whisper"
+        | "bailian-qwen3-realtime"
+        | "bailian-fun-asr-flash" => false,
+        name => !name.starts_with("experimental-"),
+    }
 }
 
 impl Editor {
-    pub fn new(view: &Desktop, id: &str, window: &mut Window, cx: &mut Context<Desktop>) -> Self {
-        let name = view
+    pub fn new(
+        view: &Desktop,
+        kind: ChannelKind,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Desktop>,
+    ) -> Self {
+        let channel = view
             .data
             .channels
             .iter()
-            .find(|(_, channel)| channel.id == id)
-            .map(|(_, channel)| channel.name.as_str())
-            .unwrap_or_default();
-        let mut field = |value: &str, placeholder: &str| {
-            cx.new(|cx| {
-                let mut input = InputState::new(window, cx).placeholder(placeholder.to_owned());
-                input.set_value(value.to_owned(), window, cx);
-                input
-            })
+            .find(|(k, c)| *k == kind && c.id == id)
+            .map(|(_, c)| c);
+        let active =
+            channel
+                .map(|c| c.provider_type.as_str())
+                .unwrap_or(if kind == ChannelKind::Asr {
+                    "openai-compatible"
+                } else {
+                    "custom"
+                });
+        let omni = view.detail == Some("omni") && !id.is_empty();
+        let active = if omni { id } else { active };
+        let mut presets = provider_descriptors(if omni {
+            ProviderKind::Omni
+        } else {
+            provider_kind(kind)
+        });
+        presets
+            .retain(|p| p.provider_type.as_str() == active || supported(p.provider_type.as_str()));
+        let provider = presets
+            .iter()
+            .find(|p| p.provider_type.as_str() == active)
+            .unwrap_or(&presets[0])
+            .clone();
+        let name = cx.new(|cx| {
+            let mut field = InputState::new(window, cx)
+                .placeholder(view.t("settings.channels.namePlaceholder"));
+            if let Some(channel) = channel {
+                field.set_value(channel.name.clone(), window, cx);
+            }
+            field
+        });
+        let mut editor = Self {
+            name,
+            provider,
+            fields: Vec::new(),
+            presets,
+            picking: id.is_empty(),
+            new: id.is_empty(),
+            api_key_mode: false,
+            original: Default::default(),
         };
-        Self {
-            name: field(name, &view.t("settings.channels.nameLabel")),
-            endpoint: field("", "Base URL"),
-            model: field("", "Model ID"),
+        editor.configure(window, cx);
+        if !id.is_empty() {
+            let id = id.to_owned();
+            let identity = editor.name.entity_id();
+            let mut accounts: Vec<_> = editor
+                .fields
+                .iter()
+                .filter(|field| !field.secret)
+                .map(|field| field.account)
+                .collect();
+            if editor.provider.auth_requirement == AuthRequirement::Volcengine {
+                accounts.push("volcengine.auth_mode");
+            }
+            let backend = view.backend.clone();
+            let worker = tokio::spawn(async move {
+                let mut values = Vec::new();
+                for account in accounts {
+                    let key = credential_key(account, Some(id.clone()))?;
+                    if let Some(value) = backend.read_credential(key).await? {
+                        values.push((account, value.into_exposed()));
+                    }
+                }
+                Ok::<_, openless_core::BackendError>(values)
+            });
+            cx.spawn_in(window, async move |view, cx| {
+                let values = worker.await;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    let Some(editor) = view
+                        .channel
+                        .as_mut()
+                        .filter(|e| e.name.entity_id() == identity)
+                    else {
+                        return;
+                    };
+                    if let Ok(Ok(values)) = values {
+                        for (account, value) in values {
+                            if account == "volcengine.auth_mode" {
+                                editor.api_key_mode = value == "api_key";
+                            }
+                            if let Some(field) = editor.fields.iter().find(|f| f.account == account)
+                            {
+                                if field.input.read(cx).value().is_empty() {
+                                    field.input.update(cx, |state, cx| {
+                                        state.set_value(value.clone(), window, cx)
+                                    });
+                                }
+                            }
+                            editor.original.insert(account.into(), value);
+                        }
+                    } else {
+                        view.notice = Some(view.t("settings.providers.readFailed"));
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        editor
+    }
+
+    fn configure(&mut self, window: &mut Window, cx: &mut Context<Desktop>) {
+        self.fields.clear();
+        let asr = self.provider.kind == ProviderKind::Asr;
+        let omni = self.provider.kind == ProviderKind::Omni;
+        let mut field = |account, label, secret, default: Option<String>| {
+            let input = cx.new(|cx| {
+                let mut input = InputState::new(window, cx).masked(secret);
+                if let Some(value) = default {
+                    if self.new {
+                        input.set_value(value, window, cx);
+                    } else {
+                        input = input.placeholder(value);
+                    }
+                }
+                input
+            });
+            self.fields.push(Field {
+                account,
+                label,
+                input,
+                secret,
+            });
+        };
+        match self.provider.auth_requirement {
+            AuthRequirement::None | AuthRequirement::Siwc | AuthRequirement::OAuth => {}
+            AuthRequirement::Volcengine => {
+                field("volcengine.app_key", "volcengineAppKeyLabel", false, None);
+                field(
+                    "volcengine.access_key",
+                    "volcengineAccessKeyLabel",
+                    true,
+                    None,
+                );
+                field("volcengine.api_key", "volcengineApiKeyLabel", true, None);
+                field(
+                    "volcengine.resource_id",
+                    "volcengineResourceIdLabel",
+                    false,
+                    None,
+                );
+            }
+            AuthRequirement::TencentCloud => {
+                field(
+                    "tencent_cloud.app_id",
+                    "tencentCloudAppIdLabel",
+                    false,
+                    None,
+                );
+                field(
+                    "tencent_cloud.secret_id",
+                    "tencentCloudSecretIdLabel",
+                    true,
+                    None,
+                );
+                field(
+                    "tencent_cloud.secret_key",
+                    "tencentCloudSecretKeyLabel",
+                    true,
+                    None,
+                );
+            }
+            AuthRequirement::Xfyun => {
+                field("xfyun.app_id", "xfyunAppIdLabel", false, None);
+                field("xfyun.api_key", "xfyunApiKeyLabel", true, None);
+            }
+            _ => {
+                field(
+                    if omni {
+                        "omni.api_key"
+                    } else if asr {
+                        "asr.api_key"
+                    } else {
+                        "ark.api_key"
+                    },
+                    "apiKeyLabel",
+                    true,
+                    None,
+                );
+                field(
+                    if omni {
+                        "omni.endpoint"
+                    } else if asr {
+                        "asr.endpoint"
+                    } else {
+                        "ark.endpoint"
+                    },
+                    "baseUrlLabel",
+                    false,
+                    self.provider.default_endpoint.clone(),
+                );
+                field(
+                    if omni {
+                        "omni.model"
+                    } else if asr {
+                        "asr.model"
+                    } else {
+                        "ark.model_id"
+                    },
+                    "modelLabel",
+                    false,
+                    self.provider.default_model.clone(),
+                );
+                if self.provider.provider_type.as_str() == "bailian" {
+                    field("asr.vocabulary_id", "bailianVocabularyIdLabel", false, None);
+                }
+                if !asr {
+                    field(
+                        if omni {
+                            "omni.temperature"
+                        } else {
+                            "ark.temperature"
+                        },
+                        "temperatureLabel",
+                        false,
+                        None,
+                    );
+                    field(
+                        if omni {
+                            "omni.extra_headers"
+                        } else {
+                            "ark.extra_headers"
+                        },
+                        "extraHeadersLabel",
+                        true,
+                        None,
+                    );
+                }
+            }
         }
     }
 
-    pub fn render(&self, panel: Div, view: &Desktop) -> Div {
-        panel
-            .child(Input::new(&self.name))
-            .child(Input::new(&self.endpoint))
-            .child(Input::new(&self.model))
-            .child(view.label("API Key"))
-            .child(Input::new(view.dialog_field.as_ref().unwrap()))
+    fn visible(&self, field: &Field) -> bool {
+        match field.account {
+            "volcengine.app_key" | "volcengine.access_key" => !self.api_key_mode,
+            "volcengine.api_key" => self.api_key_mode,
+            _ => true,
+        }
+    }
+
+    pub fn render(&self, panel: Div, view: &Desktop, cx: &Context<Desktop>) -> Div {
+        let current = view.t(&format!(
+            "settings.providers.presets.{}",
+            self.provider.label_key
+        ));
+        let mut content = div()
+            .id("channel-fields")
+            .max_h(px(390. * view.scale()))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2();
+        if self.new {
+            content = content.child(
+                view.button("select-provider", current, cx, |view, _, cx| {
+                    if let Some(editor) = view.channel.as_mut() {
+                        editor.picking = !editor.picking;
+                        cx.notify();
+                    }
+                })
+                .justify_between()
+                .bg(view.colors.muted)
+                .child(crate::assets::icon("chevDown")),
+            );
+        } else {
+            content = content.child(view.label(current));
+        }
+        if self.picking {
+            for (i, preset) in self.presets.iter().enumerate() {
+                let label = view.t(&format!("settings.providers.presets.{}", preset.label_key));
+                content = content.child(
+                    view.button(("preset", i), label, cx, move |view, window, cx| {
+                        if let Some(editor) = view.channel.as_mut() {
+                            editor.provider = editor.presets[i].clone();
+                            editor.picking = false;
+                            editor.configure(window, cx);
+                            editor.name.update(cx, |input, cx| input.focus(window, cx));
+                            cx.notify();
+                        }
+                    })
+                    .justify_start(),
+                );
+            }
+            return panel.child(content);
+        }
+        if self.provider.kind != ProviderKind::Omni {
+            content = content
+                .child(view.label(view.t("settings.channels.nameLabel")))
+                .child(Input::new(&self.name));
+        }
+        if self.provider.auth_requirement == AuthRequirement::Volcengine {
+            let mut modes = view.row();
+            for (key, mode) in [
+                ("volcengineAuthModeAppIdToken", false),
+                ("volcengineAuthModeApiKey", true),
+            ] {
+                modes = modes.child(
+                    view.button(
+                        key,
+                        view.t(&format!("settings.providers.{key}")),
+                        cx,
+                        move |view, _, cx| {
+                            if let Some(editor) = view.channel.as_mut() {
+                                editor.api_key_mode = mode;
+                                cx.notify();
+                            }
+                        },
+                    )
+                    .when(self.api_key_mode == mode, |b| b.bg(view.colors.active)),
+                );
+            }
+            content = content.child(modes);
+        }
+        if self.fields.is_empty() {
+            content = content.child(view.label(view.t(
+                if self.provider.auth_requirement == AuthRequirement::None {
+                    "settings.providers.localEngineNoCredentials"
+                } else {
+                    "settings.providers.codexOAuthNotice"
+                },
+            )));
+        }
+        for field in self.fields.iter().filter(|f| self.visible(f)) {
+            content = content
+                .child(view.label(view.t(&format!("settings.providers.{}", field.label))))
+                .child(Input::new(&field.input).disabled(view.pending));
+            if field.label == "modelLabel" && !self.provider.static_models.is_empty() {
+                let mut models = view.row().flex_wrap();
+                for (index, model) in self.provider.static_models.iter().enumerate() {
+                    let model = model.clone();
+                    let state = field.input.clone();
+                    models = models.child(view.button(
+                        ("model-choice", index),
+                        model.clone(),
+                        cx,
+                        move |_, window, cx| {
+                            state.update(cx, |field, cx| field.set_value(model.clone(), window, cx))
+                        },
+                    ));
+                }
+                content = content.child(models);
+            }
+        }
+        panel.child(content)
     }
 }
 
@@ -52,55 +414,81 @@ impl Desktop {
         &mut self,
         kind: ChannelKind,
         id: String,
-        token: String,
+        _token: String,
         cx: &mut Context<Self>,
     ) {
         let Some(editor) = self.channel.as_ref() else {
             return;
         };
-        let name = editor.name.read(cx).value().trim().to_owned();
-        let endpoint = editor.endpoint.read(cx).value().trim().to_owned();
-        let model = editor.model.read(cx).value().trim().to_owned();
+        if editor.picking {
+            self.notice = Some(self.t("settings.channels.providerLabel"));
+            cx.notify();
+            return;
+        }
+        let mut name = editor.name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            name = self.t(&format!(
+                "settings.providers.presets.{}",
+                editor.provider.label_key
+            ));
+        }
+        let provider = editor.provider.provider_type.as_str().to_owned();
+        let omni = editor.provider.kind == ProviderKind::Omni;
+        if omni {
+            name.clear();
+        }
+        let mut values: Vec<_> = editor
+            .fields
+            .iter()
+            .filter(|field| editor.visible(field))
+            .filter_map(|field| {
+                let value = field.input.read(cx).value().trim().to_owned();
+                (!value.is_empty() && editor.original.get(field.account) != Some(&value))
+                    .then_some((field.account, value))
+            })
+            .collect();
+        if editor.provider.auth_requirement == AuthRequirement::Volcengine {
+            values.push((
+                "volcengine.auth_mode",
+                if editor.api_key_mode {
+                    "api_key"
+                } else {
+                    "app_id_token"
+                }
+                .into(),
+            ));
+        }
         let backend = self.backend.clone();
         self.perform(cx, async move {
-            let (provider, accounts) = match kind {
-                ChannelKind::Asr => (
-                    "openai-compatible",
-                    ["asr.endpoint", "asr.model", "asr.api_key"],
-                ),
-                ChannelKind::Llm => ("custom", ["ark.endpoint", "ark.model_id", "ark.api_key"]),
-            };
             let new = id.is_empty();
             let id = if new {
-                let label = if name.is_empty() {
-                    "OpenAI Compatible".into()
-                } else {
-                    name.clone()
-                };
-                backend
-                    .create_channel(kind, provider.to_owned(), label)
-                    .await?
+                backend.create_channel(kind, provider, name.clone()).await?
             } else {
                 id
             };
-            let values = [endpoint, model, token];
-            let mut edits = Vec::new();
-            for (account, value) in accounts.into_iter().zip(values) {
-                if !value.trim().is_empty() {
+            let result = async {
+                let mut edits = Vec::new();
+                for (account, value) in values {
+                    if account.ends_with(".extra_headers") {
+                        openless_core::provider_rules::parse_extra_headers(&value)?;
+                    }
                     edits.push((
                         credential_key(account, Some(id.clone()))?,
                         SecretValue::new(value),
                     ));
                 }
+                if !omni && !edits.is_empty() {
+                    backend.invalidate_channel_test(kind, id.clone()).await?;
+                }
+                update(&backend, kind, &id, &name, edits).await
             }
-            let result = update(&backend, kind, &id, &name, edits).await;
+            .await;
             if new && result.is_err() {
                 backend.delete_channel(kind, id).await?;
             }
             result
         });
     }
-
     pub(super) fn validate_channel(
         &mut self,
         kind: ChannelKind,

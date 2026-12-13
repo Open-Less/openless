@@ -3286,5 +3286,10 @@
     "hr": "Kroatisch",
     "sk": "Slowakisch",
     "bg": "Bulgarisch"
+  },
+  "profileCopy": {
+    "title": "Kopie aus OpenLess importieren",
+    "detail": "Verlauf, Aufnahmen, Wörterbuch, Stile und Einstellungen kopieren. Die Entwicklungsdaten werden gesichert und ersetzt. Konten, Schlüssel und Synchronisierung bleiben getrennt.",
+    "apply": "Importieren und neu starten"
   }
 }

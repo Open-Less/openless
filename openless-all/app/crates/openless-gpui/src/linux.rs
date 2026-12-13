@@ -7,8 +7,8 @@ use async_channel::Sender;
 use openless_core::{BackendConfig, OpenLessBackend, ports::HostAction};
 use openless_linux_host::{
     Fcitx5HotkeyListener, LinuxBackendBuilder, LinuxCapabilitySnapshot, LinuxHostActions,
-    LinuxLaunchIntent, LinuxNativeRuntime, LinuxTextInserter, LinuxTray, SingleInstanceBroker,
-    SingleInstanceRole, TextAccess, TrayCommand, X11HotkeyListener,
+    LinuxHotkeyEvent, LinuxLaunchIntent, LinuxNativeRuntime, LinuxTextInserter, LinuxTray,
+    SingleInstanceBroker, SingleInstanceRole, TextAccess, TrayCommand, X11HotkeyListener,
 };
 
 use crate::Message;
@@ -64,6 +64,7 @@ impl Host {
             SingleInstanceRole::Forwarded => return Ok(None),
         };
         let instance = claim_single_instance(dir)?;
+        crate::profile_copy::activate(dir)?;
         let profile = openless_linux_host::linux_platform_profile(
             LinuxCapabilitySnapshot::detect(true).capabilities,
         );
@@ -94,15 +95,28 @@ impl Host {
             text_access,
             dir,
         )?;
+        crate::platform_voice_edit::bind_linux(control.editor());
         if let LinuxLaunchIntent::Cli(_) = &intent {
             executor.block_on(runtime.host().dispatch_launch_intent(intent))?;
+        }
+        let locale = crate::preferences::load(dir)
+            .map(|prefs| prefs.locale)
+            .unwrap_or_else(|_| "system".into());
+        let tray = LinuxTray::start_with_voice_edit(
+            crate::locale::Catalog::new(&locale).text("voiceEdit.title"),
+            crate::platform_voice_edit::start,
+        )
+        .inspect_err(|error| eprintln!("OpenLess tray: {error}"))
+        .ok();
+        if let Some(tray) = &tray {
+            let _ = tray.set_lang(openless_linux_host::LocalePref::from_tag(&locale).resolve());
         }
         Ok(Some(Self {
             backend: runtime.host().backend().clone(),
             runtime,
             control,
             _instance: instance,
-            tray: LinuxTray::start().ok(),
+            tray,
         }))
     }
 
@@ -146,6 +160,26 @@ impl Host {
                 listener.set_waker(thread::current());
                 self.control.set_x11_active(listener.is_active());
             }
+            let shortcuts = self.control.global_shortcuts();
+            shortcuts.set_waker(thread::current());
+            if x11.is_none()
+                && !self.runtime.hotkeys_available()
+                && std::env::var_os("WAYLAND_DISPLAY").is_some()
+                && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
+            {
+                let portal = shortcuts.clone();
+                let prefs = self.backend.get_preferences();
+                let notify = sender.clone();
+                thread::spawn(move || {
+                    if let Err(error) = portal.enable(&prefs) {
+                        let _ = notify.try_send(Message::Failure(error.to_string()));
+                    }
+                    if notify.is_closed() {
+                        portal.disable();
+                    }
+                });
+            }
+            let note = Arc::new(tokio::sync::Mutex::new(()));
             while !sender.is_closed() {
                 if self.control.is_stopping() {
                     let _ = sender.send_blocking(Message::Quit);
@@ -153,8 +187,10 @@ impl Host {
                 }
                 if dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     let prefs = self.backend.get_preferences();
+                    shortcuts.check_preferences(&prefs);
                     if let Some(listener) = &x11 {
                         listener.sync_preferences(&prefs);
+                        self.control.set_x11_active(listener.is_active());
                     }
                     if let Some(tray) = &self.tray {
                         if let Ok(packs) =
@@ -186,18 +222,59 @@ impl Host {
                         }
                     }
                 }
-                let result = executor.block_on(self.runtime.pump());
-                for error in result.errors {
-                    let _ = sender.send_blocking(Message::Failure(error.to_string()));
+                let (launches, mut keys, mut errors) = self.runtime.drain_native_events();
+                for intent in launches {
+                    if let Err(error) =
+                        executor.block_on(self.runtime.host().dispatch_launch_intent(intent))
+                    {
+                        errors.push(error);
+                    }
                 }
                 if let Some(listener) = &x11 {
-                    for event in listener.drain() {
-                        if let Err(error) =
-                            executor.block_on(self.runtime.host().dispatch_hotkey_event(event))
+                    keys.extend(listener.drain());
+                }
+                keys.retain(|key| !shortcuts.owns(key));
+                keys.extend(shortcuts.drain());
+                for event in keys {
+                    match event {
+                        LinuxHotkeyEvent::QuickNotePressed => {
+                            let Ok(guard) = note.clone().try_lock_owned() else {
+                                continue;
+                            };
+                            let backend = self.backend.clone();
+                            let notify = sender.clone();
+                            executor.spawn(async move {
+                                let _guard = guard;
+                                if let Err(error) = quick_note(&backend).await {
+                                    let _ = notify.send(Message::Failure(error.to_string())).await;
+                                }
+                            });
+                        }
+                        LinuxHotkeyEvent::QaPressed => {
+                            let _ = sender.send_blocking(Message::Host(HostAction::ShowQa));
+                        }
+                        LinuxHotkeyEvent::TranslationPressed { pressed: true, .. }
+                            if self.backend.snapshot().dictation.session_id.is_some() =>
                         {
-                            let _ = sender.send_blocking(Message::Failure(error.to_string()));
+                            if let Some(target) = self.backend.dictation_translation_target()
+                                && let Err(error) = self
+                                    .backend
+                                    .toggle_dictation_translation_for_session(target.session_id)
+                            {
+                                errors.push(error);
+                            }
+                        }
+                        key => {
+                            if let Err(error) =
+                                executor.block_on(self.runtime.host().dispatch_hotkey_event(key))
+                            {
+                                errors.push(error);
+                            }
                         }
                     }
+                }
+                for error in errors {
+                    let _ = sender.send_blocking(Message::Failure(error.to_string()));
                 }
                 self.runtime.host_actions().drain(|action| {
                     let _ = sender.send_blocking(Message::Host(action));
@@ -217,6 +294,7 @@ impl Host {
                 // Fcitx wakes this thread directly. The tray and launcher only expose drain().
                 thread::park_timeout(Duration::from_millis(200));
             }
+            shortcuts.disable();
             drop(x11);
             watcher.abort();
             let _ = overlay.join();
@@ -226,4 +304,42 @@ impl Host {
             }
         })
     }
+}
+
+async fn quick_note(backend: &OpenLessBackend) -> Result<()> {
+    use openless_core::{
+        DictationOutputTarget as Target, DictationPhase as Phase, DictationStartOptions,
+        DictationStopOptions,
+    };
+    let state = backend.snapshot().dictation;
+    match (state.phase, state.session_id) {
+        (Phase::Starting | Phase::Recording, Some(id))
+            if matches!(
+                backend.dictation_output_target(),
+                Some(Target::QuickNote | Target::Undecided)
+            ) =>
+        {
+            backend
+                .stop_dictation_session_with_options(
+                    Some(id),
+                    DictationStopOptions {
+                        quick_note: Some(true),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await?;
+        }
+        (Phase::Idle, _) | (Phase::Completed | Phase::Failed | Phase::Cancelled, _) => {
+            backend
+                .start_dictation_with_options(DictationStartOptions {
+                    insert_text: false,
+                    output_target: Target::QuickNote,
+                    ..Default::default()
+                })
+                .await?;
+        }
+        _ => {}
+    }
+    Ok(())
 }

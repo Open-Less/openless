@@ -59,10 +59,11 @@ pub struct Data {
     pub activity: BTreeMap<NaiveDate, ActivityDay>,
     pub apps: Vec<(String, u32)>,
     pub apps_failed: bool,
+    pub app_icons: BTreeMap<String, std::path::PathBuf>,
     pub groups: Vec<openless_core::VocabPreset>,
     pub active_group: Option<String>,
     pub templates: Vec<openless_core::VocabPreset>,
-    pub suggestions: Vec<(String, String, String)> ,
+    pub suggestions: Vec<(String, String, String)>,
     pub usage: Vec<openless_core::usage_ledger::UsageRecord>,
     pub today: (usize, usize, u64),
     pub words: Vec<DictionaryEntry>,
@@ -76,13 +77,25 @@ pub struct Data {
     pub channels: Vec<(ChannelKind, ChannelSummary)>,
     pub models: Vec<LocalAsrModel>,
     pub microphones: Vec<String>,
+    pub hotkey_status: Option<openless_core::HotkeyStatus>,
+    pub settings_latency: Vec<(&'static str, u128)>,
+    pub expression_directions: Option<Vec<String>>,
+    pub search_provider: Option<(openless_core::web_search::SearchProvider, String, bool)>,
+    pub intent: Option<String>,
 }
 
 impl Data {
-    pub async fn load(backend: &OpenLessBackend, page: Page, query: String, newest:bool) -> Result<Self> {
+    pub async fn load(
+        backend: &OpenLessBackend,
+        page: Page,
+        query: String,
+        newest: bool,
+    ) -> Result<Self> {
         let mut data = Self::default();
         match page {
-            Page::Guide => {}
+            Page::Guide => {
+                data.credentials = backend.get_credentials_status().await.ok();
+            }
             Page::Sync => data.sync = Some(backend.cloud_sync_e2ee_status()?),
             Page::Overview => {
                 data.history = backend.list_history()?;
@@ -109,6 +122,12 @@ impl Data {
                     Ok(mut apps) => {
                         apps.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
                         apps.truncate(5);
+                        #[cfg(target_os = "macos")]
+                        for (name, _) in &apps {
+                            if let Some(path) = cached_icon(backend.data_dir(), name) {
+                                data.app_icons.insert(name.clone(), path);
+                            }
+                        }
                         data.apps = apps;
                     }
                     Err(_) => data.apps_failed = true,
@@ -129,7 +148,8 @@ impl Data {
             }
             Page::History | Page::QuickNote => {
                 data.history = backend.list_history()?;
-                data.packs = backend.list_style_packs(&backend.get_preferences().active_style_pack_id)
+                data.packs = backend
+                    .list_style_packs(&backend.get_preferences().active_style_pack_id)
                     .unwrap_or_default();
                 if page == Page::QuickNote {
                     data.history
@@ -139,20 +159,36 @@ impl Data {
             Page::Vocabulary => {
                 data.words = backend.list_vocabulary()?;
                 (data.active_group, data.groups) = backend.vocabulary_groups()?;
-                if let Some(group) = data.groups.iter().find(|group| Some(&group.id) == data.active_group.as_ref()) {
-                    data.words = group.phrases.iter().map(|phrase| DictionaryEntry {
-                        id: phrase.clone(), phrase: phrase.clone(), enabled: true, hits: 0,
-                        note: None, created_at: String::new(),
-                    }).collect();
+                if let Some(group) = data
+                    .groups
+                    .iter()
+                    .find(|group| Some(&group.id) == data.active_group.as_ref())
+                {
+                    data.words = group
+                        .phrases
+                        .iter()
+                        .map(|phrase| DictionaryEntry {
+                            id: phrase.clone(),
+                            phrase: phrase.clone(),
+                            enabled: true,
+                            hits: 0,
+                            note: None,
+                            created_at: String::new(),
+                        })
+                        .collect();
                 }
                 let presets = backend.list_vocabulary_presets()?;
                 data.templates = openless_core::vocabulary::resolve_vocab_presets(&presets);
-                data.templates.retain(|template| !data.groups.iter().any(|g| g.id == template.id));
+                data.templates
+                    .retain(|template| !data.groups.iter().any(|g| g.id == template.id));
             }
             Page::Corrections => {
                 data.rules = backend.list_correction_rules()?;
-                data.suggestions = backend.pending_corrections().into_iter()
-                    .map(|item| (item.id, item.pattern, item.replacement)).collect();
+                data.suggestions = backend
+                    .pending_corrections()
+                    .into_iter()
+                    .map(|item| (item.id, item.pattern, item.replacement))
+                    .collect();
             }
             Page::Styles | Page::AppStyles => {
                 data.packs =
@@ -174,7 +210,8 @@ impl Data {
             }
             Page::Ask => {}
             Page::Translation => {
-                data.packs = backend.list_style_packs(&backend.get_preferences().active_style_pack_id)?;
+                data.packs =
+                    backend.list_style_packs(&backend.get_preferences().active_style_pack_id)?;
                 (data.languages, data.selected_language) = backend.list_translation_targets();
             }
             Page::Services => {
@@ -207,6 +244,26 @@ impl Data {
                 }
             }
             Page::Settings => {
+                let started = std::time::Instant::now();
+                data.packs = backend.list_style_packs(&backend.get_preferences().active_style_pack_id).unwrap_or_default();
+                data.expression_directions = backend.expression_profile_directions().ok().map(|directions|
+                    directions.into_iter().filter_map(|direction| {
+                        let feature = serde_json::to_value(direction.feature).ok()?;
+                        let suffix = if direction.direction > 0 { "More" } else { "Less" };
+                        Some(format!("settings.expressionLearning.{}{suffix}", feature.as_str()?))
+                    }).collect());
+                data.intent = load_entry_settings(backend.data_dir()).ok()
+                    .and_then(|value| value.get("intentMode").and_then(|v| v.as_str()).map(str::to_owned));
+                data.settings_latency.push(("modal.sections.general", started.elapsed().as_millis()));
+                let started = std::time::Instant::now();
+                data.hotkey_status = backend.services().platform.hotkey_status().await.ok();
+                data.settings_latency.push(("modal.sections.shortcuts", started.elapsed().as_millis()));
+                let started = std::time::Instant::now();
+                if let Ok(config) = search_config(backend).await {
+                    data.search_provider = Some((config.provider, config.endpoint, !config.api_key.is_empty()));
+                }
+                data.settings_latency.push(("settings.advancedPages.webSearchTitle", started.elapsed().as_millis()));
+                let started = std::time::Instant::now();
                 data.microphones = backend
                     .services()
                     .platform
@@ -216,6 +273,7 @@ impl Data {
                     .into_iter()
                     .map(|device| device.name)
                     .collect();
+                data.settings_latency.push(("settings.recording.microphoneLabel", started.elapsed().as_millis()));
             }
         }
         if matches!(page, Page::Guide | Page::Settings) {
@@ -233,4 +291,50 @@ impl Data {
         }
         Ok(data)
     }
+}
+
+// The desktop host indexes its PNG cache by the SHA-256 of the display name.
+#[cfg(target_os = "macos")]
+fn cached_icon(root: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    use std::fmt::Write;
+    unsafe extern "C" {
+        fn CC_SHA256(data: *const std::ffi::c_void, len: u32, digest: *mut u8) -> *mut u8;
+    }
+    let mut digest = [0u8; 32];
+    let len = u32::try_from(name.len()).ok()?;
+    // CommonCrypto reads exactly len bytes and writes a 32-byte digest synchronously.
+    unsafe {
+        CC_SHA256(name.as_ptr().cast(), len, digest.as_mut_ptr());
+    }
+    let mut key = String::with_capacity(68);
+    for byte in digest {
+        write!(key, "{byte:02x}").ok()?;
+    }
+    let file = root.join("activity-app-icons").join(format!("{key}.png"));
+    let meta = file.symlink_metadata().ok()?;
+    (meta.is_file() && meta.len() <= 128 * 1024).then_some(file)
+}
+
+pub(crate) fn search_key() -> Result<openless_core::CredentialKey> {
+    Ok(openless_core::CredentialKey::new(openless_core::CredentialNamespace::Application,
+        None, openless_core::web_search::CONFIG_ACCOUNT)?)
+}
+
+pub(crate) async fn search_config(backend: &OpenLessBackend) -> Result<openless_core::web_search::WebSearchConfig> {
+    match backend.read_credential(search_key()?).await? {
+        None => Ok(Default::default()),
+        Some(value) => Ok(serde_json::from_str(value.expose_secret())?),
+    }
+}
+
+pub(crate) fn load_entry_settings(root: &std::path::Path) -> Result<serde_json::Value> {
+    let mut value = match std::fs::read(root.join("ask-entry-settings.json")) {
+        Ok(data) => serde_json::from_slice::<serde_json::Value>(&data)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(err) => return Err(err.into()),
+    };
+    let object = value.as_object_mut().ok_or_else(|| anyhow::anyhow!("Invalid Ask settings"))?;
+    object.entry("intentMode").or_insert(serde_json::json!("semanticHybrid"));
+    object.entry("autoVoiceOnOpen").or_insert(serde_json::json!(true));
+    Ok(value)
 }

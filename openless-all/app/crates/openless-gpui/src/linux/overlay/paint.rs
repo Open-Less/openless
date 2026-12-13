@@ -25,9 +25,9 @@ impl Painter {
         self.image.fill(tiny_skia::Color::TRANSPARENT);
         let scale = scale as f32;
         for layer in &scene.layers {
-            let [r,g,b,a] = layer.color.to_be_bytes();
+            let [r, g, b, a] = layer.color.to_be_bytes();
             if let Some((text, size)) = &layer.text {
-                self.label(text, *size, Color::rgba(r,g,b,a), layer.rect, scale);
+                self.label(text, *size, Color::rgba(r, g, b, a), layer.rect, scale);
                 continue;
             }
             let Rect { x, y, w, h } = layer.rect;
@@ -45,8 +45,14 @@ impl Painter {
             path.close();
             if let Some(path) = path.finish() {
                 let mut paint = Paint::default();
-                paint.set_color_rgba8(r,g,b,a);
-                self.image.fill_path(&path, &paint, FillRule::Winding, Transform::from_scale(scale,scale), None);
+                paint.set_color_rgba8(r, g, b, a);
+                self.image.fill_path(
+                    &path,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::from_scale(scale, scale),
+                    None,
+                );
             }
         }
         // Both XRender ARGB32 and wl_shm::Argb8888 use premultiplied native-endian words.
@@ -62,23 +68,34 @@ impl Painter {
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size * scale, height));
         buffer.set_text(&mut self.fonts, text, &Attrs::new(), Shaping::Advanced);
         buffer.shape_until_scroll(&mut self.fonts, false);
-        let Some(run) = buffer.layout_runs().next() else { return };
+        let Some(run) = buffer.layout_runs().next() else {
+            return;
+        };
         let left = (rect.x * scale).round() as i32;
         let right = ((rect.x + rect.w) * scale).round() as i32;
         let origin = right - ((rect.w * scale + run.line_w) * 0.5).round() as i32;
         let top = ((rect.y + rect.h * 0.5) * scale - height * 0.5).round() as i32;
         let width = self.image.width() as i32;
         let pixels = self.image.data_mut();
-        buffer.draw(&mut self.fonts, &mut self.cache, color, |x,y,_,_,color| {
-            let x = origin + x;
-            let y = top + y;
-            if x < left.max(0) || x >= right.min(width) || y < 0 { return; }
-            let start = ((y * width + x) * 4) as usize;
-            let Some(dst) = pixels.get_mut(start..start+4) else { return; };
-            let alpha = color.a() as u16;
-            for (out, src) in dst.iter_mut().zip([color.r(), color.g(), color.b(), 255]) {
-                *out = ((src as u16 * alpha + *out as u16 * (255 - alpha) + 127) / 255) as u8;
-            }
-        });
+        buffer.draw(
+            &mut self.fonts,
+            &mut self.cache,
+            color,
+            |x, y, _, _, color| {
+                let x = origin + x;
+                let y = top + y;
+                if x < left.max(0) || x >= right.min(width) || y < 0 {
+                    return;
+                }
+                let start = ((y * width + x) * 4) as usize;
+                let Some(dst) = pixels.get_mut(start..start + 4) else {
+                    return;
+                };
+                let alpha = color.a() as u16;
+                for (out, src) in dst.iter_mut().zip([color.r(), color.g(), color.b(), 255]) {
+                    *out = ((src as u16 * alpha + *out as u16 * (255 - alpha) + 127) / 255) as u8;
+                }
+            },
+        );
     }
 }

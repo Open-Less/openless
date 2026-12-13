@@ -15,6 +15,7 @@ mod secondary;
 mod report;
 mod languages;
 mod providers;
+mod import;
 mod settings;
 
 use crate::{
@@ -77,11 +78,12 @@ pub struct Desktop {
     player: Option<history::Playback>,
     preview: Option<(String, String)>,
     shortcut_target: Option<String>,
+    settings_ui: settings::Workspace,
     usage_days: i64,
     usage_tab: usize,
     style_selection: bool,
     market_newest: bool,
-    style_editor: Option<secondary::StyleEditor>,
+    pub(super) style_editor: Option<secondary::StyleEditor>,
     records: history::Records,
     vocab: vocabulary::Workspace,
     copied_row: Option<String>,
@@ -109,6 +111,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Self {
         let catalog = Catalog::new(&settings.locale);
+        crate::platform_voice_edit::listen(backend.clone(), sender.clone(), settings.locale.clone(), cx);
         let focus = cx.focus_handle();
         cx.observe_window_appearance(window, |view, window, cx| {
             if view.settings.theme == "system" {
@@ -124,6 +127,10 @@ impl Desktop {
                 return;
             }
             match event {
+                InputEvent::PressEnter { secondary: false } if matches!(view.page, Page::Settings | Page::Services | Page::Models | Page::Sync) => {
+                    view.open_search_result(window, cx);
+                }
+                InputEvent::PressEnter { secondary: false } if view.page == Page::Guide => view.guide_next(window, cx),
                 InputEvent::PressEnter { secondary: false } => view.submit(window, cx),
                 InputEvent::Change => {
                     if matches!(view.page, Page::History | Page::QuickNote) {
@@ -186,6 +193,7 @@ impl Desktop {
             player: None,
             preview: None,
             shortcut_target: None,
+            settings_ui: settings::Workspace::new(window, cx),
             usage_days: 7,
             usage_tab: 0,
             style_selection: false,
@@ -269,6 +277,7 @@ impl Desktop {
             self.vocab = vocabulary::Workspace::default();
             self.copied_row = None;
             self.shortcut_target = None;
+            self.settings_ui.reset();
             self.page = page;
             self.binding_shortcut = false;
             self.detail = None;
@@ -369,6 +378,7 @@ impl Desktop {
 
     fn receive(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         match message {
+            Message::RestartWithCopy => cx.restart(),
             Message::StyleSaved(id) => {
                 if self.style_editor.as_ref().is_some_and(|editor|editor.id()==id) {
                     self.style_editor=None;
@@ -400,7 +410,12 @@ impl Desktop {
                 match result {
                     Ok(data) => {
                         if data.active_group != self.data.active_group {
-                            self.vocab = vocabulary::Workspace::default();
+                            if matches!(self.dialog, Some(Dialog::Dictionary(_))) && !self.pending {
+                                self.dismiss(window, cx);
+                            }
+                            if self.dialog.is_none() {
+                                self.vocab = vocabulary::Workspace::default();
+                            }
                             self.clear_fields(window, cx);
                         }
                         if let Some(player) = &self.player {
@@ -408,6 +423,7 @@ impl Desktop {
                                 self.player = None;
                             }
                         }
+                        self.vocab.reconcile(&data.words);
                         self.data = data;
                     }
                     Err(error) => self.notice = Some(error.to_string()),
@@ -415,6 +431,7 @@ impl Desktop {
             }
             Message::Finished(token, result) if token == self.operation => {
                 self.pending = false;
+                self.settings_edit_finished(token, result.is_ok());
                 match result {
                     Ok(()) => {
                         self.notice = None;
@@ -447,9 +464,11 @@ impl Desktop {
                 }
             }
             Message::Core(event) => match event.kind {
-                #[cfg(not(target_os = "linux"))]
                 BackendEventKind::DictationCompleted(result) => {
+                    #[cfg(not(target_os = "linux"))]
                     self.capsule_receipt(&result, cx);
+                    #[cfg(target_os = "linux")]
+                    let _ = result;
                     if matches!(self.page, Page::History | Page::QuickNote | Page::Overview) {
                         self.reload(cx);
                     }
@@ -640,10 +659,18 @@ impl Desktop {
         };
         match key.key.as_str() {
             "escape" if self.dialog.is_some() => self.dismiss(window, cx),
+            "enter" if command && self.dialog.is_some() => self.confirm(window, cx),
+            _ if self.dialog.is_some() => return,
             "s" if command && self.page==Page::Styles && self.style_editor.is_some() => self.save_pack(cx),
             "escape" if self.detached => window.remove_window(),
             _ if self.detached => return,
-            "escape" if self.page == Page::Guide => self.finish_guide(window, cx),
+            "escape" if self.page == Page::Guide => self.explore_first(window, cx),
+            "s" | "enter" if command && self.page == Page::Settings && self.settings_ui.editing() => self.save_settings_editor(cx),
+            "escape" if self.page == Page::Settings && self.close_settings_editor() => cx.notify(),
+            "escape" if self.page == Page::Settings && self.settings_ui.dsp => {
+                self.settings_ui.dsp = false;
+                cx.notify();
+            }
             "escape" if self.page == Page::Settings && self.detail.is_some() => {
                 self.detail = None;
                 cx.notify();
@@ -663,6 +690,9 @@ impl Desktop {
             }
             "," if command && self.dialog.is_none() => self.navigate(Page::Settings, window, cx),
             "r" if command => self.reload(cx),
+            "k" | "f" if command && matches!(self.page, Page::Settings | Page::Services | Page::Models | Page::Sync) => {
+                self.input.update(cx, |input, cx| input.focus(window, cx));
+            }
             "k" if command && self.dialog.is_none() => {
                 if !matches!(self.page, Page::History | Page::QuickNote | Page::Vocabulary) {
                     self.navigate(Page::History, window, cx);
@@ -725,9 +755,14 @@ impl Render for Desktop {
                 .gap(px(gap * scale))
                 .child(header.flex_shrink_0())
                 .child(div().flex_1().min_h_0().flex().flex_col().child(body));
-            let transition = Animation::new(std::time::Duration::from_millis(35))
-                .with_easing(gpui::ease_out_quint());
-            root = root.child(page.with_animation(self.page.title(), transition, |page, progress| page.opacity(progress)));
+            if cfg!(target_os = "linux") {
+                // Present an opaque first frame even before the compositor resumes frame callbacks.
+                root = root.child(page);
+            } else {
+                let transition = Animation::new(std::time::Duration::from_millis(35))
+                    .with_easing(gpui::ease_out_quint());
+                root = root.child(page.with_animation(self.page.title(), transition, |page, progress| page.opacity(progress)));
+            }
         }
         if mac && !self.detached {
             root = root.child(div().id("window-drag").absolute().top_0().left(px(86.)).right_0()

@@ -405,13 +405,15 @@ impl DesktopTextInsertionSession {
     }
 
     fn restore_insertion_target(&self) -> Result<(), BackendError> {
+        if self.cancel_requested.load(Ordering::Acquire)
+            || crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target)
+        {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "dictation was cancelled before text insertion",
+            ));
+        }
         if self.frozen_params.insert_at_current_cursor {
-            if crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target) {
-                return Err(BackendError::new(
-                    BackendErrorCode::Cancelled,
-                    "dictation was cancelled before text insertion",
-                ));
-            }
             return Ok(());
         }
         crate::selection::reactivate_dictation_insertion_target(&self.insertion_target)
@@ -510,6 +512,9 @@ impl DesktopTextInsertionSession {
         }
 
         if let Err(error) = self.restore_insertion_target() {
+            if error.code == BackendErrorCode::Cancelled {
+                return Err(error);
+            }
             // When the original target is unavailable, copy only — never paste or send keystrokes to the current focus.
 
             {
@@ -521,12 +526,17 @@ impl DesktopTextInsertionSession {
         {
             let restore = self.frozen_params.restore_clipboard_after_paste;
             let shortcut = self.frozen_params.paste_shortcut;
+            let target = self.insertion_target.clone();
+            let cancelled = self.cancel_requested.clone();
             executor()
                 .spawn_blocking(move || {
                     // Stable ordinary paste treats successful dispatch as delivery on macOS.
                     // Keep the shared clipboard lease and restore protection for every app path.
-                    let status =
-                        crate::insertion::TextInserter::new().insert(&text, restore, shortcut);
+                    let status = crate::insertion::TextInserter::new().insert_guarded(
+                        &text, restore, shortcut, None,
+                        || !cancelled.load(Ordering::Acquire)
+                            && !crate::selection::selection_insertion_target_is_cancelled(&target),
+                    );
 
                     let status = if status == crate::types::InsertStatus::PasteSent {
                         crate::types::InsertStatus::Inserted
@@ -546,10 +556,9 @@ impl DesktopTextInsertionSession {
     }
 
     async fn copy_fallback(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        let target = self.insertion_target.clone();
         executor()
-            .spawn_blocking(move || {
-                map_insert_status(crate::insertion::TextInserter::new().copy_fallback(&text))
-            })
+            .spawn_blocking(move || guarded_copy(&target, &text))
             .await
             .map_err(|error| {
                 BackendError::new(
@@ -705,6 +714,11 @@ impl TextInsertionSession for DesktopTextInsertionSession {
             executor()
                 .spawn_blocking(move || {
                     let mut live = session.live_composition.lock();
+                    if session.finished.load(Ordering::Acquire)
+                        || session.cancel_requested.load(Ordering::Acquire)
+                    {
+                        return Err("live input is closed".to_string());
+                    }
                     match replace_live_composition(&mut live, &text) {
                         Err(_) if live.as_ref().is_none_or(|target| !target.has_written()) => {
                             Ok(())
@@ -742,6 +756,8 @@ impl TextInsertionSession for DesktopTextInsertionSession {
     }
 
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.cancel_requested.store(true, Ordering::Release);
+        self.insertion_target.cancelled.store(true, Ordering::Release);
         let session = self.clone();
         Box::pin(async move {
             {

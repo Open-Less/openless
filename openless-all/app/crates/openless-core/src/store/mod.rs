@@ -1030,6 +1030,26 @@ pub fn write_file_document(path: &Path, name: &str, contents: &[u8]) -> Result<(
     doc.store_document(&text).map(|_| ())
 }
 
+/// Materialize a staged copy through the same migration and journal replay as a normal launch.
+pub fn import_local_documents(directory: &Path, names: &[&str]) -> Result<(), BackendError> {
+    let scope = Scope::data_dir(directory);
+    let db = Db::shared(&scope)?;
+    for name in names {
+        if Path::new(name).file_name().and_then(|file| file.to_str()) != Some(*name) {
+            return Err(persistence_error("invalid local document name"));
+        }
+        let doc = DocHandle::open(&scope, name);
+        if let Some(error) = doc.failure() {
+            return Err(error);
+        }
+        if doc.is_legacy_fallback() {
+            return Err(persistence_error("legacy document cannot be imported losslessly"));
+        }
+    }
+    drop(db);
+    Ok(())
+}
+
 /// Writes a document payload owned by a data directory.
 pub fn write_document_payload(
     data_dir: &Path,

@@ -40,10 +40,7 @@ impl Desktop {
         let text = raw.trim().to_owned();
         let secondary = self.secondary.read(cx).value().to_string();
         if text.is_empty()
-            || !matches!(
-                self.page,
-                Page::Corrections | Page::Translation | Page::Ask
-            )
+            || !matches!(self.page, Page::Corrections | Page::Translation | Page::Ask)
         {
             return;
         }
@@ -96,7 +93,10 @@ impl Desktop {
                 match page {
                     Page::History | Page::QuickNote => {
                         backend.delete_history(&id)?;
-                        openless_core::history_retranscription::remove_recording_files(backend.data_dir(), &id)?;
+                        openless_core::history_retranscription::remove_recording_files(
+                            backend.data_dir(),
+                            &id,
+                        )?;
                     }
                     Page::Vocabulary => backend.remove_vocabulary(&id)?,
                     Page::Corrections => backend.remove_correction_rule(&id)?,
@@ -106,7 +106,10 @@ impl Desktop {
             }),
             Dialog::ClearHistory => self.perform(cx, async move {
                 for id in backend.clear_history_with_removed_ids()? {
-                    openless_core::history_retranscription::remove_recording_files(backend.data_dir(), &id)?;
+                    openless_core::history_retranscription::remove_recording_files(
+                        backend.data_dir(),
+                        &id,
+                    )?;
                 }
                 Ok(())
             }),
@@ -119,8 +122,14 @@ impl Desktop {
             Dialog::EditRecord(original) => {
                 let changed = self.t("common.operationFailed");
                 self.perform(cx, async move {
-                    let current = backend.list_history()?.into_iter().find(|e| e.id == original.id);
-                    anyhow::ensure!(current.as_ref() == Some(&original) && !value.trim().is_empty(), "{changed}");
+                    let current = backend
+                        .list_history()?
+                        .into_iter()
+                        .find(|e| e.id == original.id);
+                    anyhow::ensure!(
+                        current.as_ref() == Some(&original) && !value.trim().is_empty(),
+                        "{changed}"
+                    );
                     let mut entry = original;
                     entry.final_text = value;
                     anyhow::ensure!(backend.update_history_entry(entry)?, "{changed}");

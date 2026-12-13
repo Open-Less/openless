@@ -32,6 +32,8 @@ const MICROPHONES_ID: i32 = 3;
 const SEPARATOR_ID: i32 = 4;
 const QUIT_ID: i32 = 5;
 const STYLES_ID: i32 = 6;
+const VOICE_EDIT_ID: i32 = 7;
+static VOICE_EDIT: std::sync::OnceLock<(String, fn())> = std::sync::OnceLock::new();
 const FIRST_MICROPHONE_ID: i32 = 100;
 const FIRST_STYLE_ID: i32 = 1000;
 
@@ -95,6 +97,12 @@ impl TrayMenuState {
     fn command_for_id(&self, id: i32) -> Option<TrayCommand> {
         match id {
             SHOW_ID => Some(TrayCommand::ShowMain),
+            VOICE_EDIT_ID => {
+                if let Some((_, request)) = VOICE_EDIT.get() {
+                    request();
+                }
+                None
+            }
             PREVIOUS_STYLE_ID => Some(TrayCommand::ActivatePreviousStyle),
             QUIT_ID => Some(TrayCommand::Quit),
             FIRST_MICROPHONE_ID => Some(TrayCommand::SelectMicrophone(String::new())),
@@ -122,6 +130,11 @@ pub struct LinuxTray {
 impl LinuxTray {
     /// Start and register a StatusNotifierItem. `Ok` means the desktop watcher
     /// accepted it; callers may then truthfully expose `supports_tray=true`.
+    pub fn start_with_voice_edit(label: String, request: fn()) -> Result<Self, TrayError> {
+        let _ = VOICE_EDIT.set((label, request));
+        Self::start()
+    }
+
     pub fn start() -> Result<Self, TrayError> {
         #[cfg(target_os = "linux")]
         {
@@ -543,10 +556,7 @@ fn menu_tree(state: &TrayMenuState) -> MenuNode {
     let mut microphone_props = menu_properties(tr_l10n(lang, "settings.microphone"));
     microphone_props.insert("children-display".into(), property("submenu".to_string()));
     let separator = HashMap::from([("type".into(), property("separator".to_string()))]);
-    menu_item(
-        0,
-        HashMap::new(),
-        vec![
+    let mut children = vec![
             menu_item(
                 SHOW_ID,
                 menu_properties(tr_l10n(lang, "tray.show")),
@@ -565,8 +575,11 @@ fn menu_tree(state: &TrayMenuState) -> MenuNode {
                 menu_properties(tr_l10n(lang, "tray.quit")),
                 Vec::new(),
             ),
-        ],
-    )
+        ];
+    if let Some((label, _)) = VOICE_EDIT.get() {
+        children.insert(1, menu_item(VOICE_EDIT_ID, menu_properties(label), Vec::new()));
+    }
+    menu_item(0, HashMap::new(), children)
 }
 
 #[cfg(target_os = "linux")]
