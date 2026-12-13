@@ -11,6 +11,7 @@ import com.openless.app.mainui.compose.bridge.MutationState
 import com.openless.app.mainui.compose.history.GatewayHistoryPort
 import com.openless.app.mainui.compose.history.HistoryEffect
 import com.openless.app.mainui.compose.history.HistoryIntent
+import com.openless.app.mainui.compose.history.HistoryListPhase
 import com.openless.app.mainui.compose.history.HistoryRecordUi
 import com.openless.app.mainui.compose.history.HistoryRestoration
 import com.openless.app.mainui.compose.history.HistoryStateHolder
@@ -132,7 +133,21 @@ class ComposeMainHost(
     )
     private val historyHolder = HistoryStateHolder(
         port = GatewayHistoryPort(gateway),
-        stateSink = { next -> stateHolder.value = stateHolder.value.copy(history = next) },
+        stateSink = { next ->
+            val currentSecondary = stateHolder.value.historySecondary
+            val reconciledSecondary = if (
+                currentSecondary != null &&
+                (next.listPhase == HistoryListPhase.Ready || next.listPhase == HistoryListPhase.Empty)
+            ) {
+                constrainHistorySecondaryToVisibleRecords(currentSecondary, next.items)
+            } else {
+                currentSecondary
+            }
+            stateHolder.value = stateHolder.value.copy(
+                history = next,
+                historySecondary = reconciledSecondary,
+            )
+        },
         effectSink = { effect -> onHistoryEffect(ComposeHostHistoryEffect.History(effect)) },
     )
     private val restorationLedger = ComposeHostRestorationLedger(
@@ -261,7 +276,10 @@ class ComposeMainHost(
                 historyHolder.dispatch(intent.value)
                 if (intent.value == HistoryIntent.CloseDetail || intent.value == HistoryIntent.Back) {
                     stateHolder.value = stateHolder.value.copy(
-                        historySecondary = state.historySecondary?.copy(detailOpen = false),
+                        historySecondary = state.historySecondary?.copy(
+                            route = HistorySecondaryRoute.List(state.historySecondary.route.entry),
+                            detailOpen = false,
+                        ),
                     )
                 }
             }
@@ -548,9 +566,16 @@ internal fun constrainHistorySecondaryToVisibleRecords(
     records: List<HistoryRecordUi>,
 ): HistorySecondaryUiState {
     val visibleIds = historyVisibleRecords(state, records).mapTo(linkedSetOf()) { it.id }
+    val visibleRoute = when (val route = state.route) {
+        is HistorySecondaryRoute.Detail -> if (route.recordId in visibleIds) route
+        else HistorySecondaryRoute.List(route.source)
+        is HistorySecondaryRoute.List -> route
+    }
     return state.copy(
+        route = visibleRoute,
         selection = state.selection.copy(selectedIds = state.selection.selectedIds intersect visibleIds),
         liftedRecordId = state.liftedRecordId?.takeIf { it in visibleIds },
+        detailOpen = state.detailOpen && visibleRoute is HistorySecondaryRoute.Detail,
     )
 }
 

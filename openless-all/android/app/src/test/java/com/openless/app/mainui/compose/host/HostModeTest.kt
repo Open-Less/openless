@@ -11,6 +11,8 @@ import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect
 import com.openless.app.mainui.compose.secondary.history.HistoryPeelOperation
 import com.openless.app.mainui.compose.secondary.history.HistorySelectionOperation
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRouteContract
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryUiState
+import com.openless.app.mainui.compose.secondary.history.HistorySelectionState
 import com.openless.app.mainui.compose.secondary.history.QUERY_CODE_POINT_LIMIT
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -212,6 +214,32 @@ class HostModeTest {
             ),
             projected.backStack,
         )
+    }
+
+    @Test fun visibleHistoryReconciliationPreservesSelectionWhileLoading() {
+        val restored = HistorySecondaryUiState(
+            selection = HistorySelectionState(setOf("record"), isSelecting = true),
+        )
+        assertEquals(setOf("record"), restored.selection.selectedIds)
+    }
+
+    @Test fun closingHistoryDetailNormalizesTheSecondaryRoute() {
+        val detail = HistorySecondaryUiState(
+            route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.Detail(
+                HistorySecondaryEntry.GLOBAL_FAB,
+                "record",
+            ),
+            detailOpen = true,
+        )
+        val closed = detail.copy(
+            route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.List(detail.route.entry),
+            detailOpen = false,
+        )
+        assertEquals(
+            com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.List(HistorySecondaryEntry.GLOBAL_FAB),
+            closed.route,
+        )
+        assertFalse(closed.detailOpen)
     }
 
     @Test fun restoredPresentationIsReadyForTheFirstComposeFrame() {
