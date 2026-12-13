@@ -964,7 +964,11 @@ impl EntryKeyCompat {
         else {
             return 0;
         };
-        store.frequency(&key).min(u32::MAX as usize) as u32
+        // Preserve the existing scorer's count scale and bounded personalization weight.
+        store
+            .decayed_frequency(&key, crate::ime_learning::unix_seconds())
+            .round()
+            .min(u32::MAX as f64) as u32
     }
 }
 

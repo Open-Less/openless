@@ -80,6 +80,11 @@ impl EntryKey {
         }
     }
 }
+pub(crate) fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
 fn valid_text(s: &str) -> bool {
     s.chars().take(129).count() <= 128 && !s.trim().is_empty()
 }
@@ -100,6 +105,9 @@ pub struct KeyHash([u8; 32]);
 pub struct LearningEvent {
     id: EventId,
     key: EntryKey,
+    /// Unix seconds; legacy untimed events receive no recency bonus.
+    #[serde(default)]
+    used_at: u64,
 }
 impl LearningEvent {
     pub fn id(&self) -> EventId {
@@ -107,6 +115,9 @@ impl LearningEvent {
     }
     pub fn key(&self) -> &EntryKey {
         &self.key
+    }
+    pub fn used_at(&self) -> u64 {
+        self.used_at
     }
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +236,41 @@ impl LearningStore {
     pub fn frequency(&self, key: &EntryKey) -> usize {
         self.events.values().filter(|e| &e.key == key).count()
     }
+    /// Exponential per-event decay with a 30-day half-life. Future clock skew is
+    /// clamped to age zero; old snapshots without timestamps do not stay dominant.
+    pub fn decayed_frequency(&self, key: &EntryKey, now: u64) -> f64 {
+        self.events
+            .values()
+            .filter(|e| &e.key == key)
+            .map(|e| {
+                if e.used_at == 0 {
+                    return 0.0;
+                }
+                let age = now.saturating_sub(e.used_at) as f64;
+                (-age / (30.0 * 86400.0)).exp2()
+            })
+            .sum()
+    }
+    pub fn last_used(&self, key: &EntryKey) -> Option<u64> {
+        self.events
+            .values()
+            .filter(|e| &e.key == key)
+            .map(|e| e.used_at)
+            .max()
+    }
+    /// Undo only the latest live contribution made by this device, not a sync peer.
+    pub fn undo_last(&mut self) -> Result<bool, Error> {
+        let id = self
+            .events
+            .keys()
+            .rev()
+            .find(|id| id.replica == self.replica)
+            .copied();
+        match id {
+            Some(id) => self.undo(id),
+            None => Ok(false),
+        }
+    }
     pub(crate) fn voice_frequencies(
         &self,
         policy: crate::ime_transaction::PrivacyPolicy,
@@ -269,6 +315,17 @@ impl LearningStore {
         semantics: Semantics,
         original: Option<&str>,
     ) -> Result<EventId, Error> {
+        self.record_at(sample, ime, semantics, original, unix_seconds())
+    }
+    /// Explicit clock for deterministic hosts/tests; only acknowledged commits can learn.
+    pub fn record_at(
+        &mut self,
+        sample: LearningSample,
+        ime: &ImeTransaction,
+        semantics: Semantics,
+        original: Option<&str>,
+        used_at: u64,
+    ) -> Result<EventId, Error> {
         if !ime.policy().permits(DataUse::Learning) {
             return Err(Error::PrivacyDenied);
         }
@@ -302,7 +359,7 @@ impl LearningStore {
             return Err(Error::Limit);
         }
         let id = self.next_id()?;
-        self.events.insert(id, LearningEvent { id, key });
+        self.events.insert(id, LearningEvent { id, key, used_at });
         Ok(id)
     }
     pub fn undo(&mut self, id: EventId) -> Result<bool, Error> {
@@ -532,6 +589,91 @@ mod tests {
     }
     fn word() -> EntryKey {
         EntryKey::new(Class::FrequentWord, None, "你好".into()).unwrap()
+    }
+
+    #[test]
+    fn personal_bigram_decay_undo_and_privacy_controls() {
+        let mut ime = editor();
+        let mut store = LearningStore::new(1, 10).unwrap();
+        let key = EntryKey::new(Class::Association, Some("世界".into()), "你好".into()).unwrap();
+        let start = 1_700_000_000;
+        let half = 30 * 86400;
+        assert_eq!(store.decayed_frequency(&key, start), 0.0);
+        assert_eq!(store.last_used(&key), None);
+        assert_eq!(store.undo_last(), Ok(false));
+        let sample = ack(&mut ime, WriteResult::Applied).unwrap();
+        store
+            .record_at(
+                sample,
+                &ime,
+                Semantics::Association {
+                    previous: "世界".into(),
+                },
+                None,
+                start,
+            )
+            .unwrap();
+        assert_eq!(store.frequency(&key), 1);
+        assert_eq!(store.last_used(&key), Some(start));
+        assert_eq!(store.decayed_frequency(&key, start - 1), 1.0);
+        assert_eq!(store.decayed_frequency(&key, start + half), 0.5);
+        assert_eq!(store.decayed_frequency(&key, start + 2 * half), 0.25);
+        let snapshot = store.export();
+        let mut peer = LearningStore::new(1, 20).unwrap();
+        peer.merge(snapshot.clone()).unwrap();
+        assert_eq!(peer.decayed_frequency(&key, start + half), 0.5);
+        assert_eq!(peer.undo_last(), Ok(false));
+        assert_eq!(store.undo_last(), Ok(true));
+        store.merge(snapshot).unwrap();
+        assert_eq!(store.decayed_frequency(&key, start), 0.0);
+        store.pause(Class::Association, true);
+        let sample = ack(&mut ime, WriteResult::Applied).unwrap();
+        assert_eq!(
+            store.record_at(
+                sample,
+                &ime,
+                Semantics::Association {
+                    previous: "世界".into()
+                },
+                None,
+                start
+            ),
+            Err(Error::Paused)
+        );
+        store.pause(Class::Association, false);
+        store.delete_key(&key).unwrap();
+        let sample = ack(&mut ime, WriteResult::Applied).unwrap();
+        assert_eq!(
+            store.record_at(
+                sample,
+                &ime,
+                Semantics::Association {
+                    previous: "世界".into()
+                },
+                None,
+                start
+            ),
+            Err(Error::Deleted)
+        );
+        peer.delete_all();
+        assert_eq!(peer.decayed_frequency(&key, start), 0.0);
+    }
+
+    #[test]
+    fn legacy_untimed_events_do_not_gain_permanent_recency() {
+        let mut ime = editor();
+        let mut store = LearningStore::new(1, 10).unwrap();
+        learn(&mut store, &mut ime, Semantics::FrequentWord);
+        let mut value = serde_json::to_value(store.export()).unwrap();
+        value["events"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("used_at");
+        let snapshot = Snapshot::decode(&value.to_string()).unwrap();
+        let mut peer = LearningStore::new(1, 20).unwrap();
+        peer.merge(snapshot).unwrap();
+        assert_eq!(peer.frequency(&word()), 1);
+        assert_eq!(peer.decayed_frequency(&word(), 1_700_000_000), 0.0);
     }
 
     #[test]

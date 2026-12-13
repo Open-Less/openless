@@ -112,7 +112,11 @@ pub fn predict(
                 Some(entry.left.clone()),
                 entry.next.clone(),
             )
-            .map(|key| learning.frequency(&key))
+            .map(|key| {
+                learning
+                    .decayed_frequency(&key, crate::ime_learning::unix_seconds())
+                    .round() as usize
+            })
             .unwrap_or(0)
             .min(64)
         } else {
