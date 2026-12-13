@@ -1,0 +1,159 @@
+name: GPUI and React release comparison
+
+on:
+  push:
+    branches: [Baiqing/desktop-gpui-migration]
+    paths:
+      - .github/workflows/gpui-compare.yml
+      - scripts/qa/gpui-compare.py
+  workflow_dispatch:
+    inputs:
+      baseline:
+        type: string
+        required: true
+        default: '49101133204'
+      candidate:
+        type: string
+        required: true
+        default: '49101702876'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            original: linux-deb-verified
+          - runner: windows-latest
+            original: openless-windows-x64
+          - runner: macos-latest
+            original: openless-macos-aarch64
+          - runner: macos-15-intel
+            original: openless-macos-x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Isolate the comparison
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/gpui-pair.XXXXXXXX")
+          if [[ "$RUNNER_OS" == Windows ]]; then work=$(cygpath -m "$work"); fi
+          mkdir "$work/report"
+          echo "PAIR=$work" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ matrix.original }}
+          path: ${{ env.PAIR }}/baseline
+          run-id: ${{ inputs.baseline || '49101133204' }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: openless-gpui-${{ matrix.runner }}
+          path: ${{ env.PAIR }}/candidate
+          run-id: ${{ inputs.candidate || '49101702876' }}
+          github-token: ${{ github.token }}
+      - name: Check candidate and prepare both release executables
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, os, pathlib
+          root = pathlib.Path(os.environ['PAIR'])
+          folder = root / 'candidate'
+          for line in (folder/'SHA256SUMS').read_text().splitlines():
+              checksum, name = line.split(maxsplit=1)
+              file = folder / name
+              if file.parent != folder:
+                  raise ValueError(name)
+              with file.open('rb') as binary:
+                  if hashlib.file_digest(binary, 'sha256').hexdigest() != checksum:
+                      raise ValueError(name)
+          (root/'report'/'candidate.txt').write_text((folder/'commit.txt').read_text())
+          PY
+          python -m pip install pillow psutil
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get update -q
+              sudo apt-get install -y --no-install-recommends xauth xvfb openbox dbus-x11 xdotool \
+                x11-utils scrot fonts-noto-cjk mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 \
+                tesseract-ocr tesseract-ocr-chi-sim pulseaudio pulseaudio-utils
+              sudo apt-get install -y --no-install-recommends "$PAIR/baseline/"*.deb
+              dpkg-deb -x "$PAIR/candidate/"*.deb "$PAIR/native"
+              echo "BASE=/usr/bin/openless" >> "$GITHUB_ENV"
+              echo "NATIVE=$PAIR/native/usr/lib/openless/openless" >> "$GITHUB_ENV"
+              ;;
+            Windows)
+              choco install tesseract -y --no-progress
+              echo "C:/Program Files/Tesseract-OCR" >> "$GITHUB_PATH"
+              for item in baseline candidate; do
+                installer=$(find "$PAIR/$item" -iname '*-setup.exe' -print -quit)
+                7z x -y "-o$PAIR/$item-app" "$installer" >/dev/null
+                test -s "$PAIR/$item-app/openless.exe"
+              done
+              echo "BASE=$PAIR/baseline-app/openless.exe" >> "$GITHUB_ENV"
+              echo "NATIVE=$PAIR/candidate-app/openless.exe" >> "$GITHUB_ENV"
+              ;;
+            macOS)
+              command -v tesseract || brew install tesseract
+              python -m pip install pyobjc-framework-Quartz
+              for item in baseline candidate; do
+                dmg=$(find "$PAIR/$item" -name '*.dmg' -print -quit)
+                hdiutil attach -readonly -nobrowse -mountpoint "$PAIR/mount" "$dmg"
+                ditto "$PAIR/mount/OpenLess.app" "$PAIR/$item/OpenLess.app"
+                hdiutil detach "$PAIR/mount"
+                binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PAIR/$item/OpenLess.app/Contents/Info.plist")
+                if [[ "$item" == baseline ]]; then key=BASE; else key=NATIVE; fi
+                echo "$key=$PAIR/$item/OpenLess.app/Contents/MacOS/$binary" >> "$GITHUB_ENV"
+              done
+              ;;
+          esac
+      - name: Alternate 10 launches and 30 settings round trips per version
+        run: |
+          set -euo pipefail
+          test -f "$BASE" && test -f "$NATIVE"
+          run=(python scripts/qa/gpui-compare.py --baseline "$BASE" --candidate "$NATIVE" --out "$PAIR/report")
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export XDG_RUNTIME_DIR="$PAIR/runtime"
+            mkdir -m 700 "$XDG_RUNTIME_DIR"
+            pulseaudio --start --exit-idle-time=-1
+            pactl load-module module-null-sink sink_name=OpenLessQA
+            pactl set-default-source OpenLessQA.monitor
+            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c '
+              openbox &
+              fcitx5 -d
+              sleep 2
+              exec "$@"
+            ' _ "${run[@]}"
+          else
+            "${run[@]}"
+          fi
+      - uses: actions/upload-artifact@v6
+        if: always() && env.PAIR != ''
+        with:
+          name: comparison-${{ matrix.runner }}
+          path: ${{ env.PAIR }}/report
+          retention-days: 7
+      - name: Remove both staged applications
+        if: always() && env.PAIR != ''
+        run: |
+          if [[ "$RUNNER_OS" == macOS && -d "$PAIR/mount" ]]; then
+            hdiutil detach "$PAIR/mount"
+          fi
+          python - <<'PY'
+          import os, pathlib, shutil
+          root = pathlib.Path(os.environ["PAIR"]).resolve()
+          if root.parent == pathlib.Path(os.environ["RUNNER_TEMP"]).resolve() and root.name.startswith("gpui-pair."):
+              shutil.rmtree(root)
+          PY
