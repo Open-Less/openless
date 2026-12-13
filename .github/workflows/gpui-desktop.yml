@@ -1,0 +1,124 @@
+name: GPUI desktop
+
+on:
+  push:
+    branches: [Baiqing/desktop-gpui-migration]
+    paths:
+      - openless-all/app/crates/openless-gpui/**
+      - scripts/qa/gpui-desktop.py
+      - .github/workflows/gpui-desktop.yml
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        options: [smoke, full]
+        default: smoke
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-${{ github.ref }}-${{ inputs.suite || 'smoke' }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-latest, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    env:
+      APP: openless-all/app/crates/openless-gpui
+      CARGO_TERM_COLOR: never
+      SUITE: ${{ inputs.suite || 'smoke' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Allocate isolated output
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/gpui.XXXXXXXX")
+          if [[ "$RUNNER_OS" == Windows ]]; then root=$(cygpath -m "$root"); fi
+          echo "RUN_ROOT=$root" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$root/target" >> "$GITHUB_ENV"
+          mkdir "$root/report"
+          git rev-parse HEAD > "$root/report/commit.txt"
+      - uses: ./.github/actions/setup-linux-deps
+        if: runner.os == 'Linux'
+        with:
+          profile: linux-checks
+      - name: Install Linux graphics and audio tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-x11-dev libfontconfig-dev libvulkan-dev mesa-vulkan-drivers \
+            vulkan-tools xvfb xauth openbox xdotool dbus-x11 fonts-noto-cjk \
+            pulseaudio pulseaudio-utils scrot python3-tk weston rpm
+      - name: Check graphics and audio
+        run: |
+          case "$RUNNER_OS" in
+            Linux) xvfb-run -a vulkaninfo --summary ;;
+            macOS) system_profiler SPDisplaysDataType SPAudioDataType ;;
+            Windows) pwsh -NoProfile -Command 'Get-CimInstance Win32_VideoController | Select Name,DriverVersion; Get-CimInstance Win32_SoundDevice | Select Name,Status; Get-Process -Id $PID | Select SessionId' ;;
+          esac > "$RUN_ROOT/report/platform.txt" 2>&1
+          cat "$RUN_ROOT/report/platform.txt"
+      - name: Resolve the desktop dependency graph
+        run: |
+          set -euo pipefail
+          rustup update stable --no-self-update
+          cd "$APP"
+          if [[ ! -f Cargo.lock ]]; then cargo +stable generate-lockfile; fi
+          cp Cargo.lock "$RUN_ROOT/report/"
+          cargo +stable tree --locked --edges normal --prefix none > "$RUN_ROOT/report/runtime.txt"
+          if grep -E '^(tauri|wry|webkit2gtk|webview2-com) v' "$RUN_ROOT/report/runtime.txt"; then exit 1; fi
+      - name: Build native desktop
+        if: hashFiles('openless-all/app/crates/openless-gpui/src/main.rs') != ''
+        run: |
+          set -euo pipefail
+          cd "$APP"
+          cargo +stable build --release --locked --bin openless
+      - name: Exercise native windows
+        if: hashFiles('openless-all/app/crates/openless-gpui/src/main.rs') != ''
+        run: |
+          set -euo pipefail
+          python -m venv "$RUN_ROOT/venv"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            source "$RUN_ROOT/venv/Scripts/activate"
+            exe="$CARGO_TARGET_DIR/release/openless.exe"
+          else
+            source "$RUN_ROOT/venv/bin/activate"
+            exe="$CARGO_TARGET_DIR/release/openless"
+          fi
+          python -m pip install pillow psutil pyautogui
+          export OPENLESS_DATA_DIR="$RUN_ROOT/profile"
+          exercise=(python scripts/qa/gpui-desktop.py --bin "$exe" --out "$RUN_ROOT/report/desktop" --suite "$SUITE")
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            pulseaudio --start --exit-idle-time=-1
+            pactl load-module module-null-sink sink_name=OpenLessQA
+            pactl set-default-source OpenLessQA.monitor
+            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c 'openbox & exec "$@"' _ "${exercise[@]}"
+          else
+            "${exercise[@]}"
+          fi
+      - uses: actions/upload-artifact@v6
+        if: always() && env.RUN_ROOT != ''
+        with:
+          name: gpui-${{ matrix.runner }}
+          path: ${{ env.RUN_ROOT }}/report
+          retention-days: 7
+      - name: Clean up this job
+        if: always() && env.RUN_ROOT != ''
+        run: |
+          python - <<'PY'
+          import os, pathlib, shutil
+          root = pathlib.Path(os.environ["RUN_ROOT"]).resolve()
+          if root.parent == pathlib.Path(os.environ["RUNNER_TEMP"]).resolve() and root.name.startswith("gpui."):
+              shutil.rmtree(root)
+          PY

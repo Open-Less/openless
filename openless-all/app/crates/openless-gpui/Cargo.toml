@@ -1,0 +1,44 @@
+[package]
+name = "openless-gpui"
+version = "2.0.5-Beta.1"
+edition = "2024"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[[bin]]
+name = "openless"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+chrono = "0.4"
+gpui = "=0.2.2"
+gpui-component = "=0.5.1"
+gpui-component-assets = "=0.5.1"
+openless-core = { path = "../openless-core", features = ["ask-attachments"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sys-locale = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openless-linux-host = { path = "../../../linux/host" }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+openless-tauri-shared = { path = "../openless-tauri-shared" }
+global-hotkey = "0.6"
+tray-icon = "0.21"
+
+[profile.release]
+strip = "symbols"
+debug = 0
+
+[profile.dev]
+debug = 0
+incremental = false
