@@ -3,6 +3,7 @@ package com.openless.app.mainui.compose.routes.vocab
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,10 +22,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +41,13 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.geometry.Offset
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
+
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiError
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
@@ -45,7 +57,11 @@ import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.designsystem.OpenLessTokens
+import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.screens.NativeVocabulary
+
+internal fun accumulateRestoredScrollPosition(currentPosition: Int, consumed: Int): Int =
+    (currentPosition + consumed).coerceAtLeast(0)
 
 @Immutable
 enum class VocabularyFilter(val label: String) {
@@ -101,6 +117,8 @@ fun VocabularyRoute(
     filter: VocabularyFilter = VocabularyFilter.ALL,
     onIntent: (VocabularyRouteIntent) -> Unit,
     onBridgeIntent: (Issue14UiIntent) -> Unit,
+    initialScrollPosition: ScrollPositionPx = ScrollPositionPx(0),
+    onScrollPositionChanged: (ScrollPositionPx) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = OpenLessTheme.tokens
@@ -108,16 +126,64 @@ fun VocabularyRoute(
     val selectFilter: (VocabularyFilter) -> Unit = { candidate ->
         applyVocabularyFilterSelection(candidate, { activeFilter = it }, onIntent)
     }
+    val visibleRows = remember(state.vocabulary, activeFilter) {
+        filterVocabularyRows(state.vocabulary, activeFilter)
+    }
     val listState = rememberLazyListState()
+    val scrollPosition = remember {
+        mutableIntStateOf(0)
+    }
+    var pendingRestoration by remember {
+        mutableIntStateOf(initialScrollPosition.value)
+    }
+    val scrollCallback = rememberUpdatedState(onScrollPositionChanged)
+    val restorationInProgress = remember { mutableStateOf(false) }
+    val scrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (restorationInProgress.value) return Offset.Zero
+                val next = (scrollPosition.intValue + consumed.y.roundToInt()).coerceAtLeast(0)
+                if (next != scrollPosition.intValue) {
+                    scrollPosition.intValue = next
+                    scrollCallback.value(ScrollPositionPx(next))
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(visibleRows, state.vocabularyLoading, pendingRestoration) {
+        // Keep the saved pixel offset pending while the async vocabulary page
+        // is empty or too short. Applying it to an empty/short list would
+        // consume it through clamping, and a LazyColumn index is not a pixel
+        // offset. Re-apply only when the rows actually change.
+        val pending = pendingRestoration
+        if (pending > 0 && !state.vocabularyLoading && visibleRows.isNotEmpty()) {
+            snapshotFlow { listState.layoutInfo.totalItemsCount }
+                .first { count -> count >= 2 + visibleRows.size }
+            restorationInProgress.value = true
+            val consumed = try {
+                listState.scrollBy(pending.toFloat()).roundToInt().coerceAtLeast(0)
+            } finally {
+                restorationInProgress.value = false
+            }
+            val restoredPosition = accumulateRestoredScrollPosition(scrollPosition.intValue, consumed)
+            if (restoredPosition != scrollPosition.intValue) {
+                scrollPosition.intValue = restoredPosition
+                scrollCallback.value(ScrollPositionPx(restoredPosition))
+            }
+            pendingRestoration = (pending - consumed).coerceAtLeast(0)
+        }
+    }
+
     val compactTitle by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 28
         }
     }
-    val visibleRows = remember(state.vocabulary, activeFilter) {
-        filterVocabularyRows(state.vocabulary, activeFilter)
-    }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -164,7 +230,8 @@ fun VocabularyRoute(
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = tokens.spacing.page)
-                .testTag(VocabularyRouteSemantics.LIST),
+                .testTag(VocabularyRouteSemantics.LIST)
+                .nestedScroll(scrollConnection),
             verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = tokens.spacing.dockClearance),
         ) {

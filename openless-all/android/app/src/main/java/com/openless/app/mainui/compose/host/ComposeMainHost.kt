@@ -8,6 +8,8 @@ import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.bridge.LifecycleState
 import com.openless.app.mainui.compose.bridge.MutationState
+import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import com.openless.app.mainui.core.NativeUiGateway
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -16,11 +18,15 @@ sealed interface ComposeHostIntent {
     data object Retry : ComposeHostIntent
     data object ReturnToViews : ComposeHostIntent
     data object DismissMigrationNotice : ComposeHostIntent
+    data class Overview(val value: OverviewIntent) : ComposeHostIntent
+    data class Vocabulary(val value: VocabularyRouteIntent) : ComposeHostIntent
     data class Bridge(val value: Issue14UiIntent) : ComposeHostIntent
 }
 
 data class ComposeHostState(
     val bridge: Issue14UiState = Issue14UiState(),
+    val overview: com.openless.app.mainui.compose.overview.OverviewUiState =
+        overviewUiStateForBridge(bridge),
     val hostError: String? = null,
     val migrationNotice: String? = null,
     val nativeControlsUnavailableNotice: String =
@@ -34,6 +40,8 @@ class ComposeMainHost(
     private val initialRestoration: Issue14Restoration,
     initialMigrationNotice: String? = null,
     private val onReturnToViews: (String) -> Unit,
+    private val onOverviewIntent: (OverviewIntent) -> Unit = {},
+    private val onVocabularyIntent: (VocabularyRouteIntent) -> Unit = {},
 ) : AutoCloseable {
     private val normalizedInitialRestoration = ComposeActivityRestoration.toCompose(initialRestoration)
     private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(
@@ -42,7 +50,12 @@ class ComposeMainHost(
     private val adapter = Issue14LifecycleAdapter(
         context = context.applicationContext,
         port = GatewayIssue14NativePort(gateway),
-        stateSink = { next -> stateHolder.value = stateHolder.value.copy(bridge = next) },
+        stateSink = { next ->
+            stateHolder.value = stateHolder.value.copy(
+                bridge = next,
+                overview = overviewUiStateForBridge(next),
+            )
+        },
     )
     private val restorationLedger = ComposeHostRestorationLedger(normalizedInitialRestoration)
     private var started = false
@@ -106,6 +119,14 @@ class ComposeMainHost(
             }
             ComposeHostIntent.ReturnToViews -> onReturnToViews(state.hostError ?: "Explicit candidate rollback")
             ComposeHostIntent.DismissMigrationNotice -> stateHolder.value = stateHolder.value.copy(migrationNotice = null)
+            is ComposeHostIntent.Overview -> {
+                onOverviewIntent(intent.value)
+                bridgeIntentForOverviewIntent(intent.value, state.bridge.section)?.let(adapter::dispatch)
+            }
+            is ComposeHostIntent.Vocabulary -> {
+                onVocabularyIntent(intent.value)
+                bridgeIntentForVocabularyIntent(intent.value)?.let(adapter::dispatch)
+            }
             is ComposeHostIntent.Bridge -> adapter.dispatch(intent.value)
         }
     }
