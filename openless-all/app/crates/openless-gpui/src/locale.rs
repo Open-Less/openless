@@ -11,7 +11,7 @@ pub const LANGUAGES: [(&str, &str); 8] = [
     ("de", "Deutsch"),
 ];
 
-pub struct Catalog(Value);
+pub struct Catalog(Value, String);
 
 impl Catalog {
     pub fn new(preference: &str) -> Self {
@@ -41,7 +41,23 @@ impl Catalog {
             "de" => catalog!("de"),
             _ => catalog!("en"),
         };
-        Self(serde_json::from_str(source).expect("embedded translation catalog"))
+        Self(
+            serde_json::from_str(source).expect("embedded translation catalog"),
+            language,
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn quit(&self) -> &'static str {
+        match self.1.split('-').next().unwrap_or("en") {
+            "zh" => "退出 OpenLess",
+            "es" => "Salir de OpenLess",
+            "fr" => "Quitter OpenLess",
+            "de" => "OpenLess beenden",
+            "ja" => "OpenLessを終了",
+            "ko" => "OpenLess 종료",
+            _ => "Quit OpenLess",
+        }
     }
 
     pub fn text(&self, key: &str) -> String {

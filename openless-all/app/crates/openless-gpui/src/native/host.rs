@@ -1,17 +1,24 @@
 pub(crate) use openless_core::{net, polish, shared_types as types};
-pub(crate) use openless_tauri_shared::vocab_card_placement;
+pub(crate) use openless_tauri_shared::{
+    capsule::capsule_style_menu, global_hotkey_runtime, vocab_card_placement,
+};
 
 #[cfg(target_os = "windows")]
 #[path = "../../../../../windows/src-tauri/src"]
 mod platform {
     pub(crate) mod audio_mute;
     pub(crate) mod build_identity;
+    pub(crate) mod combo_hotkey;
     pub(crate) mod dictation_references;
     pub(crate) mod host_document;
+    pub(crate) mod hotkey;
     pub(crate) mod insertion;
+    pub(crate) mod mouse_dictation;
     pub(crate) mod persistence;
     pub(crate) mod recorder;
     pub(crate) mod selection;
+    pub(crate) mod shortcut_binding;
+    pub(crate) mod side_aware_combo;
     pub(crate) mod windows_ime_ipc;
     pub(crate) mod windows_ime_protocol;
     pub(crate) mod windows_ime_session;
@@ -23,14 +30,20 @@ mod platform {
     pub(crate) mod audio_mute;
     pub(crate) mod browser_scene;
     pub(crate) mod build_identity;
+    pub(crate) mod combo_hotkey;
     pub(crate) mod dictation_references;
     pub(crate) mod host_document;
+    pub(crate) mod hotkey;
     pub(crate) mod insertion;
+    pub(crate) mod macos_dictation_key;
     pub(crate) mod macos_mic_mode;
     pub(crate) mod macos_streaming_input;
+    pub(crate) mod mouse_dictation;
     pub(crate) mod persistence;
     pub(crate) mod recorder;
     pub(crate) mod selection;
+    pub(crate) mod shortcut_binding;
+    pub(crate) mod side_aware_combo;
 }
 
 pub(crate) use platform::*;

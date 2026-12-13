@@ -1,6 +1,6 @@
 use gpui::{
-    ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla, SharedString, Stateful, Window,
-    div, prelude::*, px, rgb, rgba,
+    ClickEvent, Context, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div,
+    prelude::*, px, rgb, rgba,
 };
 use gpui_component::{
     Icon, IconName,

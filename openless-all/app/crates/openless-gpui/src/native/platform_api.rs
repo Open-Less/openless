@@ -92,11 +92,6 @@ impl openless_core::PlatformApi for Platform {
     }
 
     fn hotkey_status(&self) -> Reply<HotkeyStatus> {
-        Box::pin(async {
-            Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                "Shortcut status is managed by the desktop application",
-            ))
-        })
+        Box::pin(async { Ok(crate::hotkeys::status()) })
     }
 }

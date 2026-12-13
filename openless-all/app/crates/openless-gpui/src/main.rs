@@ -25,7 +25,10 @@ enum Message {
     Finished(u64, Result<()>),
     Failure(String),
     Host(HostAction),
+    #[cfg(not(target_os = "linux"))]
+    Settings,
     ActivateStyle(String),
+    Microphone(String),
     PreviousStyle,
     Quit,
 }
@@ -41,6 +44,10 @@ fn main() -> Result<()> {
     let dir = linux::data_dir()?;
     #[cfg(not(target_os = "linux"))]
     let dir = native::data_dir()?;
+    #[cfg(not(target_os = "linux"))]
+    let Some(_instance) = native::acquire(&dir)? else {
+        return Ok(());
+    };
     #[cfg(target_os = "linux")]
     let Some(host) = linux::Host::open(&dir, &executor)? else {
         return Ok(());
@@ -68,6 +75,8 @@ fn main() -> Result<()> {
         }
     });
     #[cfg(target_os = "linux")]
+    let has_tray = host.tray_available();
+    #[cfg(target_os = "linux")]
     let worker = host.serve(send.clone(), executor.handle().clone());
     let app_backend = Arc::clone(&backend);
     let notify = send.clone();
@@ -75,6 +84,40 @@ fn main() -> Result<()> {
         .with_assets(gpui_component_assets::Assets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
+            #[cfg(not(target_os = "linux"))]
+            match openless_gpui_native::start_hotkeys(app_backend.clone()) {
+                Ok(hotkeys) => {
+                    let mut hotkeys = Some(hotkeys);
+                    cx.on_app_quit(move |_| {
+                        hotkeys.take();
+                        async {}
+                    })
+                    .detach();
+                }
+                Err(error) => {
+                    let _ = notify.try_send(Message::Failure(error.to_string()));
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let has_tray = match native::tray(
+                &app_backend,
+                &locale::Catalog::new(&settings.locale),
+                notify.clone(),
+            ) {
+                Ok(tray) => {
+                    let mut tray = Some(tray);
+                    cx.on_app_quit(move |_| {
+                        tray.take();
+                        async {}
+                    })
+                    .detach();
+                    true
+                }
+                Err(error) => {
+                    let _ = notify.try_send(Message::Failure(error.to_string()));
+                    false
+                }
+            };
             let mut dimensions = if cfg!(target_os = "macos") {
                 size(px(1400.), px(900.))
             } else {
@@ -100,6 +143,16 @@ fn main() -> Result<()> {
                 ..Default::default()
             };
             if let Err(error) = cx.open_window(options, move |window, cx| {
+                if has_tray {
+                    window.on_window_should_close(cx, |window, cx| {
+                        if cfg!(target_os = "macos") {
+                            cx.hide()
+                        } else {
+                            window.minimize_window()
+                        }
+                        false
+                    });
+                }
                 let view = cx.new(|cx| {
                     desktop::Desktop::new(app_backend, settings, notify, receive, window, cx)
                 });

@@ -6,7 +6,7 @@ use openless_core::{BackendConfig, OpenLessBackend, ports::HostAction};
 use openless_linux_host::{
     Fcitx5HotkeyListener, LinuxBackendBuilder, LinuxCapabilitySnapshot, LinuxHostActions,
     LinuxLaunchIntent, LinuxNativeRuntime, LinuxTextInserter, LinuxTray, SingleInstanceBroker,
-    SingleInstanceRole, TextAccess, TrayCommand,
+    SingleInstanceRole, TextAccess, TrayCommand, X11HotkeyListener,
 };
 
 use crate::Message;
@@ -29,6 +29,10 @@ pub struct Host {
 }
 
 impl Host {
+    pub fn tray_available(&self) -> bool {
+        self.tray.is_some()
+    }
+
     pub fn open(dir: &std::path::Path, executor: &tokio::runtime::Runtime) -> Result<Option<Self>> {
         std::fs::create_dir_all(dir)?;
         let args: Vec<_> = std::env::args().collect();
@@ -78,10 +82,26 @@ impl Host {
     ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             self.runtime.set_hotkey_waker(thread::current());
+            let x11 = X11HotkeyListener::start_if_applicable(
+                &self.backend.get_preferences(),
+                self.runtime.hotkeys_available(),
+            );
+            if let Some(listener) = &x11 {
+                listener.set_waker(thread::current());
+            }
             while !sender.is_closed() {
                 let result = executor.block_on(self.runtime.pump());
                 for error in result.errors {
                     let _ = sender.send_blocking(Message::Failure(error.to_string()));
+                }
+                if let Some(listener) = &x11 {
+                    for event in listener.drain() {
+                        if let Err(error) =
+                            executor.block_on(self.runtime.host().dispatch_hotkey_event(event))
+                        {
+                            let _ = sender.send_blocking(Message::Failure(error.to_string()));
+                        }
+                    }
                 }
                 self.runtime.host_actions().drain(|action| {
                     let _ = sender.send_blocking(Message::Host(action));
@@ -93,7 +113,7 @@ impl Host {
                             TrayCommand::ShowMain => Message::Host(HostAction::ShowMain),
                             TrayCommand::SelectStyle(id) => Message::ActivateStyle(id),
                             TrayCommand::ActivatePreviousStyle => Message::PreviousStyle,
-                            TrayCommand::SelectMicrophone(_) => return,
+                            TrayCommand::SelectMicrophone(name) => Message::Microphone(name),
                         };
                         let _ = sender.send_blocking(message);
                     });
@@ -101,6 +121,7 @@ impl Host {
                 // Fcitx wakes this thread directly. The tray and launcher only expose drain().
                 thread::park_timeout(Duration::from_millis(200));
             }
+            drop(x11);
             if let Err(error) = executor.block_on(self.runtime.shutdown()) {
                 eprintln!("OpenLess shutdown failed: {error}");
             }

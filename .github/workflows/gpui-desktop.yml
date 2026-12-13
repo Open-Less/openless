@@ -22,7 +22,7 @@ permissions:
 
 concurrency:
   group: gpui-packages-${{ github.ref }}-${{ inputs.suite || 'smoke' }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   desktop:

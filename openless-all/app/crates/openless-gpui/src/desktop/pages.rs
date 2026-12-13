@@ -99,7 +99,7 @@ impl Desktop {
         let list = uniform_list(
             "entries",
             indices.len(),
-            cx.processor(move |view, range, _, cx| {
+            cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
                 let colors = view.colors;
                 range
                     .filter_map(|index| {
@@ -446,7 +446,7 @@ impl Desktop {
                                 cx,
                                 move |view, _, cx| view.copy(content.clone(), cx),
                             )
-                            .self_end(),
+                            .justify_end(),
                         ),
                 );
             }

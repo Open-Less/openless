@@ -20,6 +20,7 @@ cpal = { version = "=0.15.3", path = "../../../../vendor/cpal" }
 anyhow = "1"
 arboard = "3"
 futures-util = "0.3"
+global-hotkey = "0.6"
 log = "0.4"
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
@@ -51,7 +52,7 @@ dispatch2 = "0.3"
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
 libc = "0.2"
 objc2 = { version = "0.5", features = ["exception"] }
-objc2-foundation = "0.2"
+objc2-foundation = { version = "0.2", features = ["NSString"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream", "system-proxy", "native-tls"] }
 security-framework = "=3.7.0"
 url = "2"

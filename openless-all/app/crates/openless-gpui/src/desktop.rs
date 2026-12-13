@@ -14,8 +14,8 @@ use async_channel::{Receiver, Sender};
 use capsule::Capsule;
 use controls::{Dialog, Palette};
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
-    Render, Subscription, Window, WindowAppearance, div, prelude::*, px,
+    AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render,
+    Subscription, Window, WindowAppearance, div, prelude::*, px,
 };
 use gpui_component::{
     Theme, ThemeMode,
@@ -292,7 +292,16 @@ impl Desktop {
                 BackendEventKind::PreferencesChanged(_) => self.reload(cx),
                 _ => return,
             },
-            Message::Host(HostAction::ShowMain | HostAction::FocusMain) => window.activate_window(),
+            Message::Host(HostAction::ShowMain | HostAction::FocusMain) => {
+                cx.activate(true);
+                window.activate_window();
+            }
+            #[cfg(not(target_os = "linux"))]
+            Message::Settings => {
+                cx.activate(true);
+                window.activate_window();
+                self.navigate(Page::Settings, window, cx);
+            }
             Message::Host(HostAction::ShowQa) => {
                 window.activate_window();
                 self.navigate(Page::Ask, window, cx);
@@ -300,6 +309,9 @@ impl Desktop {
             Message::Host(HostAction::OpenExternalUrl(url)) => cx.open_url(&url),
             Message::Host(HostAction::Notify(text)) => self.notice = Some(text),
             Message::Host(_) => return,
+            Message::Microphone(name) => {
+                self.update_setting(cx, move |prefs| prefs.microphone_device_name = name);
+            }
             Message::ActivateStyle(id) => {
                 let backend = self.backend.clone();
                 self.perform(cx, async move {

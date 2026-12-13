@@ -9,6 +9,9 @@ publish = false
 [workspace]
 resolver = "3"
 
+[patch.crates-io]
+xattr = { path = "compat/xattr" }
+
 [[bin]]
 name = "openless"
 path = "src/main.rs"

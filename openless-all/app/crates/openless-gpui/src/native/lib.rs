@@ -2,6 +2,9 @@
 
 #![cfg(any(windows, target_os = "macos"))]
 
+mod ask_window;
+mod hotkeys;
+pub use hotkeys::{start_hotkeys, Hotkeys};
 mod credentials;
 mod host;
 mod platform_api;
