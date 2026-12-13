@@ -3,7 +3,6 @@ use gpui_component::input::Input;
 use openless_core::{ChannelKind, ProviderSlot, app_style_routing::AppStyleAssignment};
 
 use super::{Desktop, Dialog, Page};
-use crate::locale::LANGUAGES;
 
 impl Desktop {
     pub(super) fn body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -429,104 +428,6 @@ impl Desktop {
             );
         }
         column
-    }
-
-    fn settings_page(&self, cx: &Context<Self>) -> Div {
-        let mut panel = self
-            .card()
-            .child(
-                self.row()
-                    .child(self.link("services", "modal.sections.services", Page::Services, cx))
-                    .child(self.link("sync", "modal.sections.cloudServices", Page::Sync, cx))
-                    .child(self.link("models", "modal.serviceViews.models", Page::Models, cx)),
-            )
-            .child(self.link("guide", "desktopGuide.reopen", Page::Guide, cx))
-            .child(self.label(self.t("settings.theme.label")));
-        let mut themes = self.row();
-        for theme in ["system", "light", "dark"] {
-            themes = themes.child(
-                self.button(
-                    theme,
-                    self.t(&format!("settings.theme.{theme}")),
-                    cx,
-                    move |view, window, cx| {
-                        view.preference(window, cx, |prefs| prefs.theme = theme.into());
-                    },
-                )
-                .when(self.settings.theme == theme, |button| {
-                    button.bg(self.colors.muted)
-                }),
-            );
-        }
-        panel = panel
-            .child(themes)
-            .child(self.label(self.t("settings.language.label")));
-        let mut locales = self.row().flex_wrap();
-        for (code, label) in std::iter::once(("system", self.t("settings.language.followSystem")))
-            .chain(LANGUAGES.map(|(code, label)| (code, label.to_owned())))
-        {
-            locales = locales.child(
-                self.button(
-                    gpui::SharedString::from(format!("lang-{code}")),
-                    label,
-                    cx,
-                    move |view, window, cx| {
-                        view.preference(window, cx, |prefs| prefs.locale = code.into());
-                    },
-                )
-                .when(self.settings.locale == code, |button| {
-                    button.bg(self.colors.muted)
-                }),
-            );
-        }
-        panel = panel
-            .child(locales)
-            .child(self.label(self.t("modal.personalize.font")));
-        let mut scales = self.row();
-        for (scale, key) in [
-            ("small", "fontSmall"),
-            ("medium", "fontMedium"),
-            ("large", "fontLarge"),
-        ] {
-            scales = scales.child(
-                self.button(
-                    scale,
-                    self.t(&format!("modal.personalize.{key}")),
-                    cx,
-                    move |view, window, cx| {
-                        view.preference(window, cx, |prefs| prefs.font_scale = scale.into());
-                    },
-                )
-                .when(self.settings.font_scale == scale, |button| {
-                    button.bg(self.colors.muted)
-                }),
-            );
-        }
-        panel = panel
-            .child(scales)
-            .child(self.label(self.t("settings.recording.microphoneLabel")));
-        let prefs = self.backend.get_preferences();
-        for (i, device) in std::iter::once(String::new())
-            .chain(self.data.microphones.iter().cloned())
-            .enumerate()
-        {
-            let selected = device == prefs.microphone_device_name;
-            let label = if device.is_empty() {
-                self.t("settings.recording.microphoneDefault")
-            } else {
-                device.clone()
-            };
-            panel = panel.child(
-                self.button(("microphone", i), label, cx, move |view, _, cx| {
-                    let name = device.clone();
-                    view.update_setting(cx, move |prefs| prefs.microphone_device_name = name);
-                })
-                .when(selected, |button| button.bg(self.colors.muted)),
-            );
-        }
-        panel
-            .child(self.permission_controls(cx))
-            .child(self.label(format!("OpenLess {}", env!("CARGO_PKG_VERSION"))))
     }
 
     fn services(&self, cx: &Context<Self>) -> Div {

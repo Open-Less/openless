@@ -250,7 +250,7 @@ impl Desktop {
             if expanded {
                 let pages = if styles {
                     vec![
-                        ("nav.style", Page::Styles, IconName::Palette),
+                        ("nav.polishMode", Page::Styles, IconName::Palette),
                         ("nav.marketplace", Page::Marketplace, IconName::Star),
                         ("appStyles.title", Page::AppStyles, IconName::PanelLeft),
                     ]
@@ -305,26 +305,24 @@ impl Desktop {
         match self.page {
             Page::Overview => {
                 if let Some(status) = &self.data.credentials {
-                    for (id, name, configured) in [
-                        ("asr", &status.active_asr_provider, status.asr_configured),
-                        ("llm", &status.active_llm_provider, status.llm_configured),
+                    for (id, label, configured) in [
+                        ("asr", "overview.asrKind", status.asr_configured),
+                        ("llm", "overview.llmKind", status.llm_configured),
                     ] {
-                        let label = if configured {
-                            name.to_owned()
-                        } else {
-                            self.t("overview.statusNotConfigured")
-                        };
                         header = header.child(
-                            self.button(id, label, cx, |view, window, cx| {
+                            self.button(id, self.t(label), cx, |view, window, cx| {
                                 view.navigate(Page::Services, window, cx);
                             })
-                            .bg(self.colors.muted),
+                            .child(
+                                div().size(px(7.)).rounded_full().bg(rgb(if configured {
+                                    0x16a34a
+                                } else {
+                                    0xd97706
+                                })),
+                            ),
                         );
                     }
                 }
-            }
-            Page::Services | Page::Settings | Page::Models | Page::Sync => {
-                header = header.child(self.link("close", "common.close", self.return_page, cx));
             }
             _ => {
                 header = header.child(self.button(

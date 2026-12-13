@@ -9,6 +9,7 @@ mod history;
 mod sync;
 pub(crate) use sync::SyncEvent;
 mod pages;
+mod settings;
 
 use crate::{
     Message,
@@ -20,8 +21,8 @@ use async_channel::{Receiver, Sender};
 use capsule::Capsule;
 use controls::{Dialog, Palette};
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render,
-    Subscription, Window, WindowAppearance, div, prelude::*, px,
+    Animation, AnimationExt, AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement,
+    KeyDownEvent, Render, Subscription, Window, WindowAppearance, div, prelude::*, px,
 };
 use gpui_component::{
     Theme, ThemeMode,
@@ -41,6 +42,9 @@ pub struct Desktop {
     colors: Palette,
     focus: FocusHandle,
     page: Page,
+    section: &'static str,
+    detail: Option<&'static str>,
+    binding_shortcut: bool,
     return_page: Page,
     data: Data,
     request: u64,
@@ -96,7 +100,12 @@ impl Desktop {
             }
             match event {
                 InputEvent::PressEnter { secondary: false } => view.submit(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    if matches!(view.page, Page::History | Page::QuickNote) {
+                        view.player = None;
+                    }
+                    cx.notify();
+                }
                 _ => {}
             }
         });
@@ -124,6 +133,9 @@ impl Desktop {
             _input_events: input_events,
             colors: Palette::light(),
             page: Page::Overview,
+            section: "general",
+            detail: None,
+            binding_shortcut: false,
             return_page: Page::Overview,
             data: Data::default(),
             request: 0,
@@ -205,6 +217,13 @@ impl Desktop {
                 self.return_page = self.page;
             }
             self.page = page;
+            self.binding_shortcut = false;
+            self.detail = None;
+            self.section = match page {
+                Page::Sync => "cloudServices",
+                Page::Services | Page::Models => "services",
+                _ => "general",
+            };
             self.data = Data::default();
             self.selected = None;
             self.player = None;
@@ -214,10 +233,38 @@ impl Desktop {
             self.dialog_field = None;
             self.channel = None;
             self.clear_fields(window, cx);
+            let hint = match page {
+                Page::History | Page::QuickNote => self.t("history.searchPlaceholder").replace(
+                    "{{shortcut}}",
+                    if cfg!(target_os = "macos") {
+                        "⌘K"
+                    } else {
+                        "Ctrl+K"
+                    },
+                ),
+                Page::Corrections => self.t("vocab.corrections.patternPlaceholder"),
+                Page::Vocabulary => self.t("vocab.placeholder"),
+                Page::Ask => self.t("qa.composerPlaceholder"),
+                Page::Marketplace => self.t("marketplace.searchPlaceholder"),
+                Page::Settings | Page::Models | Page::Services | Page::Sync => {
+                    self.t("modal.searchPlaceholder")
+                }
+                _ => String::new(),
+            };
+            self.input
+                .update(cx, |state, cx| state.set_placeholder(hint, window, cx));
+            if page == Page::Corrections {
+                let hint = self.t("vocab.corrections.replacementPlaceholder");
+                self.secondary
+                    .update(cx, |state, cx| state.set_placeholder(hint, window, cx));
+            }
             if page == Page::Guide {
                 self.setup_name(window, cx);
             }
             window.focus(&self.focus);
+            if page == Page::Settings {
+                self.input.update(cx, |field, cx| field.focus(window, cx));
+            }
             self.expanded_style |=
                 matches!(page, Page::Styles | Page::AppStyles | Page::Marketplace);
             self.expanded_tools |= matches!(
@@ -327,11 +374,18 @@ impl Desktop {
                 }
             }
             Message::Core(event) => match event.kind {
-                BackendEventKind::DictationStateChanged(_) => self.sync_capsule(window, cx),
+                BackendEventKind::DictationStateChanged(_) => {
+                    let previous = self.session;
+                    self.sync_capsule(window, cx);
+                    if previous == self.session {
+                        return;
+                    }
+                }
                 BackendEventKind::TranscriptDelta(delta) if self.session == event.session_id => {
                     if self.transcript.apply(&delta).is_ok() {
                         self.sync_capsule(window, cx);
                     }
+                    return;
                 }
                 BackendEventKind::HistoryChanged(_) | BackendEventKind::DictationCompleted(_)
                     if matches!(self.page, Page::History | Page::QuickNote | Page::Overview) =>
@@ -451,6 +505,11 @@ impl Desktop {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.binding_shortcut {
+            self.capture_binding(key, cx);
+            cx.stop_propagation();
+            return;
+        }
         let command = if cfg!(target_os = "macos") {
             key.modifiers.platform
         } else {
@@ -459,6 +518,10 @@ impl Desktop {
         match key.key.as_str() {
             "escape" if self.dialog.is_some() => self.dismiss(window, cx),
             "escape" if self.page == Page::Guide => self.finish_guide(window, cx),
+            "escape" if self.page == Page::Settings && self.detail.is_some() => {
+                self.detail = None;
+                cx.notify();
+            }
             "escape"
                 if matches!(
                     self.page,
@@ -497,6 +560,10 @@ impl Render for Desktop {
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(Self::key));
         }
+        let settings = matches!(
+            self.page,
+            Page::Settings | Page::Services | Page::Models | Page::Sync
+        );
         let mut content = div()
             .flex_1()
             .min_w_0()
@@ -505,7 +572,11 @@ impl Render for Desktop {
             .px(px(24.))
             .py(px(20.))
             .gap(px(16.))
-            .child(self.header(cx));
+            .child(if settings {
+                self.settings_header(cx)
+            } else {
+                self.header(cx)
+            });
         if let Some(notice) = self.notice.clone() {
             content = content.child(
                 self.row()
@@ -520,7 +591,20 @@ impl Render for Desktop {
                     })),
             );
         }
-        content = content.child(self.body(window, cx));
+        let body = self.body(window, cx);
+        let transition = Animation::new(std::time::Duration::from_millis(35))
+            .with_easing(gpui::ease_out_quint());
+        content = content.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(body)
+                .with_animation(self.page.title(), transition, |page, progress| {
+                    page.opacity(progress)
+                }),
+        );
         let mut root = div()
             .size_full()
             .relative()
@@ -531,7 +615,11 @@ impl Render for Desktop {
             .text_size(px(font_size))
             .text_color(palette.ink)
             .bg(palette.surface)
-            .child(self.sidebar(window, cx))
+            .child(if settings {
+                self.settings_sidebar(cx)
+            } else {
+                self.sidebar(window, cx)
+            })
             .child(content);
         if self.dialog.is_some() {
             root = root.child(self.render_dialog(cx));

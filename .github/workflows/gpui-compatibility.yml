@@ -117,6 +117,7 @@ jobs:
           esac
           run=(python scripts/qa/gpui-desktop.py --bin "$exe" --out "$WORK/report/published" --suite full)
           if [[ "$RUNNER_OS" == Linux ]]; then
+            run+=(--legacy-egui)
             xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c '
               openbox &
               for attempt in {1..50}; do

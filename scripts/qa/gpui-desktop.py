@@ -4,6 +4,7 @@ Requires psutil, Pillow and Tesseract (eng, optionally chi_sim). Linux needs an
 X11 WM and xdotool. macOS needs pyobjc-framework-Quartz, Screen Recording and
 Accessibility. Use a fresh or onboarded English or simplified Chinese profile.
 --journeys is for the GPUI build on a fresh GitHub-hosted runner only.
+--legacy-egui selects the Linux 6b7871a75 published build's pointer navigation.
 """
 import argparse
 import ctypes
@@ -25,7 +26,7 @@ import traceback
 
 try:
     import psutil
-    from PIL import ImageChops, ImageGrab, ImageStat
+    from PIL import ImageChops, ImageGrab, ImageOps, ImageStat
 except ImportError as exc:
     dependency_error = str(exc)
 else:
@@ -167,7 +168,10 @@ class Desktop:
 
 
 def journey_environment():
-    if os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('RUNNER_ENVIRONMENT') != 'github-hosted':
+    hosted = os.getenv('RUNNER_ENVIRONMENT') == 'github-hosted'
+    if 'RUNNER_ENVIRONMENT' not in os.environ:
+        hosted = bool(os.getenv('ImageOS') and os.getenv('ImageVersion'))
+    if os.getenv('GITHUB_ACTIONS') != 'true' or not hosted:
         raise RuntimeError('--journeys requires a disposable GitHub-hosted runner')
     root = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
     directory = Path(os.environ['OPENLESS_DATA_DIR'])
@@ -300,6 +304,8 @@ def dashboard_labels(words):
 
 def prompt(words):
     text = re.sub(r'[^\w]', '', ''.join(word for word, _, _ in words))
+    if 'inputmethodunavailable' in text or 'fcitx5dbusserviceisunavailable' in text:
+        return 'input-method-unavailable'
     if re.search(r'setupspeechproviders|设置语音提供商|noasrorllm|还没有配置asr', text):
         return 'providers'
     if re.search(r'explorefirst|先去看看|这里是openless|hithisisopenless|welcometoopenless|setuplater|稍后配置', text):
@@ -318,8 +324,8 @@ def matches(words, state):
         return False
     text = ''.join(word for word, _, _ in words)
     labels = {
-        'home': ('overview|概览', 'history|历史', 'dictionary|词库', 'tools|工具'),
-        'settings': ('general|通用', 'shortcuts|快捷键', 'appearance|外观', 'permissions|权限', 'advanced|高级'),
+        'home': ('overview|概览', 'history|历史', 'dictionary|词库|词典', 'tools|工具'),
+        'settings': ('general|通用', 'shortcuts|快捷键', 'appearance|外观', 'permissions|权限', 'advanced|高级|experiments|实验与扩展'),
         'appearance': ('theme|主题', 'light|浅色', 'dark|深色', 'heatmap|热力图', 'language|语言'),
     }
     def count(group):
@@ -342,6 +348,21 @@ def normalized(text):
     return re.sub(r'[\W_]', '', text.lower())
 
 
+SECTIONS = {
+    'general': ('general', '通用'),
+    'shortcuts': ('shortcuts', '快捷键'),
+    'services': ('aimodels', 'almodels', 'ai与模型'),
+    'sync': ('cloudservices', '云服务'),
+    'appearance': ('appearancelanguage', '外观与语言'),
+    'privacy': ('permissionsdata', '权限与数据'),
+    'advanced': ('advancedfeatures', '高级功能'),
+    'about': ('aboutupdates', '关于与更新'),
+}
+BACK = ('backtoapp', '返回应用', 'back', '返回')
+MODELS = ('localmodels', '本地模型')
+GUIDE = ('gettingstartedguide', '重新打开入门引导')
+
+
 def locate(words, labels):
     """Match adjacent words on one line, retaining the actual click location."""
     for index, (_, x, y) in enumerate(words):
@@ -355,62 +376,85 @@ def locate(words, labels):
     return None
 
 
-class Journeys:
-    """Only drive navigation and a local dictionary entry in the disposable profile."""
-
+class WindowControls:
     def __init__(self, run):
         self.run = run
         self.desktop = run.desktop
-        self.results = run.report['journeys']
         self.out = run.args.out
-        self.word = 'cedar' + ''.join(secrets.choice('abcdefghkmnprstuvwxz') for _ in range(6))
 
-    def snapshot(self, suffix=''):
-        self.run.check_window()
-        image = self.desktop.capture(self.run.box)
-        self.run.check_window()
-        path = self.out / f'journey-{self.name}{suffix}.png'
-        image.save(path)
-        self.files.append(path.name)
-        return image
-
-    def click(self, point):
+    def press(self, point):
         self.run.check_window()
         x, y, w, h = self.run.box
         self.desktop.click(round(x+point[0]*w), round(y+point[1]*h))
-        time.sleep(0.45)
 
-    def read(self, image, region, psm):
+    def read(self, image, region, psm, invert=False):
         # Region coordinates are in screenshot pixels. Return normalized window points.
         left, top, right, bottom = region
-        words = ocr(image.crop(region), self.run.lang, psm)
+        crop = image.crop(region)
+        words = ocr(ImageOps.invert(crop) if invert else crop, self.run.lang, psm)
         return [(word, (left+x*(right-left))/image.width, (top+y*(bottom-top))/image.height)
                 for word, x, y in words]
 
     def find(self, image, labels, region):
-        for psm in (11, 6):
+        modes = (11, 6, 7) if region[3]-region[1] <= 75 else (11, 6)
+        for psm in modes:
             point = locate(self.read(image, region, psm), labels)
             if point:
                 return point
         raise RuntimeError(f'Control not found: {labels[0]}')
 
-    def sidebar(self, image, labels):
-        return self.find(image, labels, (0, 0, self.divider, image.height))
 
-    def title(self, image, labels):
+class Journeys(WindowControls):
+    """Only drive navigation and a local dictionary entry in the disposable profile."""
+
+    def __init__(self, run):
+        super().__init__(run)
+        self.results = run.report['journeys']
+        self.word = 'cedar' + ''.join(secrets.choice('abcdefghkmnprstuvwxz') for _ in range(6))
+        self.divider = 248
+        self.header_bottom = 104 if WIN or MAC else 70
+
+    def snapshot(self, suffix=''):
+        self.run.check_window()
+        image = self.desktop.capture(self.run.box)
+        self.run.check_window()
+        path = self.out / f'journey-{self.name}-{len(self.files)+1:02}{suffix}.png'
+        image.save(path)
+        self.files.append(path.name)
+        return image
+
+    def click(self, point):
+        self.press(point)
+        time.sleep(0.45)
+
+    def add_button(self, image, region):
+        # The submit button uses light text on a solid dark fill in light mode.
+        right = image.width
+        area = (right-132, region[1], right-16, region[1]+70)
+        for psm in (11, 6):
+            for invert in (False, True):
+                point = locate(self.read(image, area, psm, invert), ('add', '添加'))
+                if point:
+                    return point
+        raise RuntimeError('Dictionary Add button not found')
+
+    def sidebar(self, image, labels, top=0):
+        return self.find(image, labels, (0, top, self.divider, image.height))
+
+    def title(self, image, labels, divider=248):
         # Exclude the sidebar so a visible link cannot validate its own destination.
-        region = (self.divider, 0, min(image.width, self.divider+550), min(105, image.height))
+        region = (divider, 0, min(image.width, divider+550), self.header_bottom)
         for psm in (11, 6):
             words = self.read(image, region, psm)
             if locate(words, labels):
                 return
         raise RuntimeError(f'Main heading not found: {labels[0]}')
 
-    def destination(self, labels):
+    def destination(self, labels, divider=248):
         for attempt in range(1, 4):
             image = self.snapshot(f'-target-{attempt}')
             try:
-                self.title(image, labels)
+                self.title(image, labels, divider)
                 return image
             except RuntimeError:
                 if attempt == 3:
@@ -422,19 +466,53 @@ class Journeys:
         self.click(self.sidebar(image, link))
         return self.destination(heading or link)
 
-    def settings(self, link, heading):
-        image = self.page(('settings', '设置'))
-        self.click(self.find(image, link, (self.divider, 55, image.width, min(image.height, 300))))
-        if heading:
-            self.destination(heading)
-        else:
-            guide = self.snapshot('-guide')
-            if prompt(ocr(guide, self.run.lang)) != 'welcome':
-                raise RuntimeError('Reopened guide did not display welcome')
-            self.run.check_window()
-            self.desktop.key(False)
-            time.sleep(0.55)
-            self.destination(('overview', '概览', 'settings', '设置'))
+    def settings_link(self, image, labels, divider):
+        right = min(image.width, divider+153) if labels == SECTIONS['services'] else image.width
+        bottom = self.header_bottom+74 if labels == SECTIONS['services'] else min(image.height, 370)
+        point = self.find(image, labels, (divider, self.header_bottom, right, bottom))
+        self.click(point)
+
+    def guide(self):
+        guide = self.snapshot('-guide')
+        if prompt(ocr(guide, self.run.lang)) != 'welcome':
+            raise RuntimeError('Reopened guide did not display welcome')
+        self.run.check_window()
+        self.desktop.key(False)
+        time.sleep(0.55)
+        self.destination(('overview', '概览'))
+
+    def settings(self, name):
+        image = self.snapshot('-before')
+        if self.layout == 'inline':
+            self.click(self.sidebar(image, ('settings', '设置')))
+            image = self.destination(('settings', '设置'))
+            link = {'models': MODELS, 'guide': GUIDE}.get(name, SECTIONS.get(name))
+            self.settings_link(image, link, self.divider)
+            if name == 'guide':
+                self.guide()
+            else:
+                self.destination(('encryptedcloudsync', '加密云同步') if name == 'sync' else link)
+            return
+
+        # Section pages replace the main sidebar. Re-enter after each check
+        # so a failed subpage cannot change the next step's starting state.
+        self.run.check_window()
+        self.desktop.key(True)
+        time.sleep(0.45)
+        image = self.snapshot('-rail')
+        rail = (0, 0, 272, image.height)
+        selected = {'models': 'services', 'guide': 'about'}.get(name, name)
+        self.click(self.find(image, SECTIONS[selected], rail))
+        image = self.destination(SECTIONS[selected], 272)
+        if name == 'guide':
+            self.settings_link(image, GUIDE, 272)
+            self.guide()
+            return
+        if name == 'models':
+            self.settings_link(image, MODELS, 272)
+            image = self.destination(MODELS, 272)
+        self.click(self.find(image, BACK, (0, 0, 272, 130)))
+        self.destination(('overview', '概览'))
 
     def group(self, group, child):
         image = self.snapshot('-before')
@@ -444,13 +522,32 @@ class Journeys:
             self.click(self.sidebar(image, group))
             image = self.snapshot('-expanded')
             self.sidebar(image, child)
+        return image
+
+    def style_page(self, child, heading=None):
+        group = ('style', '风格')
+        market = ('marketplace', '风格市场')
+        image = self.group(group, market)
+        if child == group:
+            # Only the second Style row, between the group and Marketplace.
+            _, sibling = self.sidebar(image, market)
+            bottom = round(sibling*image.height)-16
+            # The two 36 px rows have a 4 px gap. Read the parent and child
+            # independently even if full-rail OCR merges the repeated label.
+            top = bottom-48
+            if top < 48:
+                raise RuntimeError('No distinct child row between Style and Marketplace')
+            self.find(image, group, (38, top-40, self.divider, top))
+            point = self.find(image, ('style', '风格', 'polishmode', '润色模式'), (48, top, self.divider, bottom))
+        else:
+            point = self.sidebar(image, child)
+        self.click(point)
+        self.destination(heading or child)
 
     def add_word(self):
         image = self.page(('dictionary', '词典'))
-        region = (self.divider, 55, image.width, min(image.height, 220))
-        add = self.find(image, ('add', '添加'), region)
-        if add[0] < 0.65:
-            raise RuntimeError('Cannot locate the right-aligned dictionary Add button')
+        region = (self.divider, self.header_bottom, image.width, min(image.height, 220))
+        add = self.add_button(image, region)
         self.click((0.5, add[1]))
         self.run.check_window()
         self.desktop.type_word(self.word)
@@ -458,7 +555,10 @@ class Journeys:
         typed = self.snapshot('-typed')
         self.title(typed, ('dictionary', '词典'))
         self.find(typed, (self.word,), region)
-        self.click(self.find(typed, ('add', '添加'), region))
+        button = self.add_button(typed, region)
+        if math.dist(button, add) > 0.025:
+            raise RuntimeError('Dictionary Add button moved during input')
+        self.click(button)
         self.snapshot('-submitted')
         # Reopen to distinguish a saved row from text still in the editor.
         self.page(('history', '历史'))
@@ -486,17 +586,21 @@ class Journeys:
         print(self.name, result['status'], result.get('error', ''), flush=True)
 
     def execute(self):
-        self.divider = 248
-        self.step('services', self.settings, ('aimodels', 'ai与模型'), ('aimodels', 'ai与模型'))
-        self.step('models', self.settings, ('localmodels', '本地模型'), ('localmodels', '本地模型'))
-        self.step('sync', self.settings, ('cloudservices', '云服务'), ('encryptedcloudsync', '加密云同步'))
+        self.layout = self.run.report.get('settings_layout')
+        if self.layout not in ('inline', 'sections'):
+            self.results.append(dict(name='settings-layout', status='failed',
+                                     error='Settings layout was not verified', screenshots=[]))
+        for name in (('services', 'sync') if self.layout == 'inline' else SECTIONS):
+            self.step(name, self.settings, name)
+            if name == 'services':
+                self.step('models', self.settings, 'models')
         self.step('history', self.page, ('history', '历史'))
         self.step('dictionary', self.page, ('dictionary', '词典'))
         self.step('dictionary-add', self.add_word)
         self.step('style-group', self.group, ('style', '风格'), ('marketplace', '风格市场'))
-        self.step('styles', self.page, ('style', '风格', 'polishmode', '润色模式'), ('outputstyle', '输出风格', 'stylepacks', '风格包'))
-        self.step('automatic-styles', self.page, ('automaticstyles', '自动风格'))
-        self.step('marketplace', self.page, ('marketplace', '风格市场'), ('stylepackmarketplace', '风格包市场'))
+        self.step('styles', self.style_page, ('style', '风格'), ('outputstyle', '输出风格', 'stylepacks', '风格包'))
+        self.step('automatic-styles', self.style_page, ('automaticstyles', '自动风格'))
+        self.step('marketplace', self.style_page, ('marketplace', '风格市场'), ('stylepackmarketplace', '风格包市场'))
         self.step('tools-group', self.group, ('tools', '工具'), ('translation', '翻译'))
         self.step('ask', self.page, ('ask', '随便问'))
         self.step('corrections', self.page, ('corrections', '纠正规则'))
@@ -504,7 +608,7 @@ class Journeys:
         self.step('quick-notes', self.page, ('quicknotes', '速记'))
         self.step('usage', self.page, ('usage', '用量'))
         self.step('overview', self.page, ('overview', '概览'))
-        self.step('guide', self.settings, ('gettingstartedguide', '重新打开入门引导'), None)
+        self.step('guide', self.settings, 'guide')
         failed = [entry['name'] for entry in self.results if entry['status'] != 'passed']
         if failed:
             raise RuntimeError('Failed journeys: ' + ', '.join(failed))
@@ -644,9 +748,52 @@ class Run:
         else:
             raise RuntimeError(f'No visible foreground application window, last observation {owner}, {box}')
         self.reach_home()
+        if self.args.legacy_egui:
+            self.legacy_destination(self.desktop.capture(self.box), False)
         self.sample('home')
         time.sleep(1)
         self.sample('idle')
+
+    def legacy_target(self, image, opening):
+        controls = WindowControls(self)
+        if opening:
+            region = (0, round(image.height*0.78), min(195, image.width), image.height)
+            return controls.find(image, ('settings', '设置'), region), 'click-bottom-left-settings'
+        try:
+            return controls.find(image, BACK, (0, 35, 222, 145)), 'click-back-to-app'
+        except RuntimeError:
+            return None, 'escape-no-visible-back-label'
+
+    def legacy_destination(self, image, opening):
+        controls = WindowControls(self)
+        # The egui rail is 214 px wide. A heading must also appear outside it.
+        if opening:
+            controls.find(image, SECTIONS['general'], (224, 36, 650, 175))
+            rail = controls.read(image, (0, 35, 225, image.height), 6)
+            if not locate(rail, BACK):
+                controls.find(image, ('shortcuts', '快捷键'), (0, 35, 225, image.height))
+        else:
+            controls.find(image, ('overview', '概览'), (198, 42, 710, 170))
+            self.legacy_target(image, True)
+
+    def appearance_check(self, image):
+        controls = WindowControls(self)
+        width = 222 if self.args.legacy_egui else 272
+        point = controls.find(image, SECTIONS['appearance'], (0, 0, width, image.height))
+        self.record('input', dict(action='appearance', trigger='click-appearance', point=point))
+        controls.press(point)
+        time.sleep(0.45)
+        after, _ = self.verify('appearance', 'appearance')
+        if delta(image, after) < 0.005:
+            raise RuntimeError('Mouse click did not change settings content')
+        controls.find(after, SECTIONS['appearance'], (width, 0, min(after.width, width+550), 150))
+        if self.args.legacy_egui:
+            # egui remembers its selected category after CloseSettings.
+            point = controls.find(after, SECTIONS['general'], (0, 35, width, after.height))
+            controls.press(point)
+            time.sleep(0.45)
+            restored, _ = self.verify('legacy-general', 'settings')
+            self.legacy_destination(restored, True)
 
     def interact(self, cycle):
         inline = False
@@ -654,9 +801,17 @@ class Run:
             self.check_window()
             before = self.desktop.capture(self.box)
             self.sample('before_'+state)
+            point = None
+            trigger = ('cmd+comma' if MAC else 'ctrl+comma') if opening else 'escape'
+            if self.args.legacy_egui:
+                point, trigger = self.legacy_target(before, opening)
+            self.record('input', dict(cycle=cycle, action=state, trigger=trigger, point=point))
             self.check_window()
             start = now()
-            self.desktop.key(opening)
+            if point is not None:
+                WindowControls(self).press(point)
+            else:
+                self.desktop.key(opening)
             while now()-start < 6:
                 frame = self.desktop.capture(self.box)
                 observed = now()
@@ -666,29 +821,26 @@ class Run:
             else:
                 self.check_window()
                 frame.save(self.args.out / f'failed-{cycle}-{state}.png')
-                raise RuntimeError(f'No visible response to {state} shortcut')
+                raise RuntimeError(f'No visible response to {trigger} for {state}')
             time.sleep(0.4)
             self.sample('transition_'+state)
             image, words = self.verify(f'{cycle:02}-{state}', state)
-            self.report['interactions'].append(dict(cycle=cycle, action=state, first_change_ms=1000*(observed-start)))
+            if self.args.legacy_egui:
+                self.legacy_destination(image, opening)
+            self.report['interactions'].append(dict(cycle=cycle, action=state, trigger=trigger,
+                                                    first_change_ms=1000*(observed-start)))
             self.record('interaction', self.report['interactions'][-1])
+            if self.args.legacy_egui:
+                if opening and cycle == 1:
+                    self.appearance_check(image)
+                continue
             if opening and cycle == 1:
                 inline = inline_settings(words)
+                self.report['settings_layout'] = 'inline' if inline else 'sections'
+                self.record('settings_layout', self.report['settings_layout'])
                 if inline:
-                    self.record('settings_layout', 'inline theme controls')
                     continue
-                for word, u, v in words:
-                    if ('appearance' in word or word.startswith('外')) and u < 0.5:
-                        x, y, w, h = self.box
-                        self.check_window()
-                        self.desktop.click(round(x+u*w), round(y+v*h))
-                        time.sleep(0.45)
-                        after, _ = self.verify('appearance', 'appearance')
-                        if delta(image, after) < 0.005:
-                            raise RuntimeError('Mouse click did not change settings content')
-                        break
-                else:
-                    raise RuntimeError('Appearance navigation label not located')
+                self.appearance_check(image)
             elif not opening and inline:
                 for word, u, v in words:
                     if u < 0.32 and v > 0.5 and word in ('settings', '设置', '设'):
@@ -715,12 +867,20 @@ class Run:
             try:
                 self.launch()
                 if self.index == launches:
-                    for cycle in range(1, 31 if full else 2):
-                        self.interact(cycle)
+                    try:
+                        for cycle in range(1, 31 if full else 2):
+                            self.interact(cycle)
+                    except RuntimeError as exc:
+                        if not self.args.journeys:
+                            raise
+                        self.report['interaction_error'] = str(exc)
+                        self.record('interaction_error', str(exc))
                     self.check_window()
                     self.sample('finished')
                     if self.args.journeys:
                         Journeys(self).execute()
+                        if 'interaction_error' in self.report:
+                            raise RuntimeError(self.report['interaction_error'])
                 completed = True
             except (Exception, KeyboardInterrupt):
                 try:
@@ -751,8 +911,12 @@ def main():
     parser.add_argument('--bin', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--suite', choices=('smoke', 'full'), required=True)
-    parser.add_argument('--journeys', action='store_true', help='GPUI only: exercise UI in a fresh cloud profile')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--journeys', action='store_true', help='GPUI only: exercise UI in a fresh cloud profile')
+    mode.add_argument('--legacy-egui', action='store_true', help='Linux 6b7871a75 only: click the egui Settings control')
     args = parser.parse_args()
+    if args.legacy_egui and not sys.platform.startswith('linux'):
+        parser.error('--legacy-egui is only supported on Linux')
     if not args.bin.is_absolute() or not args.bin.is_file() or not os.access(args.bin, os.X_OK):
         parser.error('--bin must be an absolute executable file')
     args.out.mkdir(parents=True, exist_ok=True)
@@ -760,8 +924,11 @@ def main():
         parser.error('--out must be empty')
     report = dict(status='failed', suite=args.suite, platform=sys.platform, binary=str(args.bin),
                   startup='fresh process to first OCR-confirmed foreground screenshot; OS caches retained',
-                  timing='shortcut to first >2.5% changed pixels, followed by OCR verification',
+                  timing='recorded OS input to first >2.5% changed pixels, followed by OCR verification',
                   samples=[], window_ms=[], bounds=[], verified=[], interactions=[], metrics={}, journeys=[])
+    if args.legacy_egui:
+        report.update(settings_layout='legacy-egui', baseline='6b7871a75',
+                      input_difference='Settings uses a pointer click instead of Ctrl+, on this Linux release')
     def interrupt(sig, frame):
         raise InterruptedError(f'signal {sig}')
     signal.signal(signal.SIGTERM, interrupt)
