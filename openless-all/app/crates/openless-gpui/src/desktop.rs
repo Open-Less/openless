@@ -574,10 +574,10 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.colors;
-        let font_size = match self.settings.font_scale.as_str() {
-            "small" => 12.,
-            "medium" => 13.,
-            _ => 14.,
+        let scale = match self.settings.font_scale.as_str() {
+            "small" => 0.9,
+            "medium" => 1.,
+            _ => 1.1,
         };
         if self.page == Page::Guide {
             return self
@@ -594,9 +594,9 @@ impl Render for Desktop {
             .min_w_0()
             .flex()
             .flex_col()
-            .px(px(24.))
-            .py(px(20.))
-            .gap(px(16.))
+            .px(px(if settings { 30. } else { 24. }))
+            .py(px(if settings { 26. } else { 20. }))
+            .gap(px(if settings { 24. } else { 12. }))
             .child(if settings {
                 self.settings_header(cx)
             } else {
@@ -637,7 +637,10 @@ impl Render for Desktop {
             .overflow_hidden()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .text_size(px(font_size))
+            .text_size(px(14. * scale))
+            .when_some(self.font_family("ui"), |root, family| {
+                root.font_family(family)
+            })
             .text_color(palette.ink)
             .bg(palette.surface)
             .child(if settings {

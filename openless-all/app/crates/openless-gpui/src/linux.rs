@@ -10,6 +10,7 @@ use openless_linux_host::{
 };
 
 use crate::Message;
+use openless_core::{BackendEventKind, EventRecvError};
 
 pub fn data_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("OPENLESS_DATA_DIR") {
@@ -84,7 +85,30 @@ impl Host {
         executor: tokio::runtime::Handle,
     ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
-            self.runtime.set_hotkey_waker(thread::current());
+            let thread = thread::current();
+            self.runtime.set_hotkey_waker(thread.clone());
+            let mut events = self.backend.subscribe();
+            let dirty = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let refresh = dirty.clone();
+            let watcher = executor.spawn(async move {
+                loop {
+                    match events.recv().await {
+                        Err(EventRecvError::Closed) => break,
+                        Err(EventRecvError::Lagged(_)) => {}
+                        Ok(event)
+                            if matches!(
+                                event.kind,
+                                BackendEventKind::PreferencesChanged(_)
+                                    | BackendEventKind::StylePacksChanged(_)
+                                    | BackendEventKind::MicrophoneDevicesChanged
+                            ) => {}
+                        _ => continue,
+                    }
+                    if !refresh.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        thread.unpark();
+                    }
+                }
+            });
             let x11 = X11HotkeyListener::start_if_applicable(
                 &self.backend.get_preferences(),
                 self.runtime.hotkeys_available(),
@@ -93,6 +117,41 @@ impl Host {
                 listener.set_waker(thread::current());
             }
             while !sender.is_closed() {
+                if dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    let prefs = self.backend.get_preferences();
+                    if let Some(listener) = &x11 {
+                        listener.sync_preferences(&prefs);
+                    }
+                    if let Some(tray) = &self.tray {
+                        if let Ok(packs) =
+                            self.backend.list_style_packs(&prefs.active_style_pack_id)
+                        {
+                            let choices = packs
+                                .into_iter()
+                                .filter(|pack| pack.enabled)
+                                .map(|pack| openless_linux_host::TrayStyle {
+                                    active: pack.id == prefs.active_style_pack_id,
+                                    id: pack.id,
+                                    name: pack.name,
+                                })
+                                .collect();
+                            let _ = tray.set_styles(choices);
+                        }
+                        if let Ok(devices) =
+                            executor.block_on(self.backend.services().platform.microphone_devices())
+                        {
+                            let choices = devices
+                                .into_iter()
+                                .map(|device| openless_linux_host::TrayMicrophone {
+                                    selected: prefs.microphone_device_name == device.name,
+                                    is_default: device.is_default,
+                                    name: device.name,
+                                })
+                                .collect();
+                            let _ = tray.set_microphones(choices);
+                        }
+                    }
+                }
                 let result = executor.block_on(self.runtime.pump());
                 for error in result.errors {
                     let _ = sender.send_blocking(Message::Failure(error.to_string()));
@@ -125,6 +184,7 @@ impl Host {
                 thread::park_timeout(Duration::from_millis(200));
             }
             drop(x11);
+            watcher.abort();
             if let Err(error) = executor.block_on(self.runtime.shutdown()) {
                 eprintln!("OpenLess shutdown failed: {error}");
             }

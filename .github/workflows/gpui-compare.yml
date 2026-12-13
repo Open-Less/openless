@@ -15,7 +15,7 @@ on:
       candidate:
         type: string
         required: true
-        default: '49101702876'
+        default: '49105365152'
 
 permissions:
   actions: read
@@ -63,7 +63,7 @@ jobs:
         with:
           name: openless-gpui-${{ matrix.runner }}
           path: ${{ env.PAIR }}/candidate
-          run-id: ${{ inputs.candidate || '49101702876' }}
+          run-id: ${{ inputs.candidate || '49105365152' }}
           github-token: ${{ github.token }}
       - name: Check candidate and prepare both release executables
         run: |
@@ -106,8 +106,7 @@ jobs:
               echo "NATIVE=$PAIR/candidate-app/openless.exe" >> "$GITHUB_ENV"
               ;;
             macOS)
-              command -v tesseract || brew install tesseract
-              python -m pip install pyobjc-framework-Quartz
+              python -m pip install pyobjc-framework-Quartz pyobjc-framework-Vision
               for item in baseline candidate; do
                 dmg=$(find "$PAIR/$item" -name '*.dmg' -print -quit)
                 hdiutil attach -readonly -nobrowse -mountpoint "$PAIR/mount" "$dmg"

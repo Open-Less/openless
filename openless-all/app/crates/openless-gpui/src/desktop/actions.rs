@@ -140,11 +140,18 @@ impl Desktop {
         self.perform(cx, async move {
             let (mut preferences, revision) = backend.settings_snapshot();
             edit(&mut preferences);
-            backend.update_settings(
-                preferences,
-                SettingsUpdateOptions::STRICT.at_revision(revision),
-                &NoopSettingsRuntime,
-            )?;
+            let options = SettingsUpdateOptions::STRICT.at_revision(revision);
+            let proxy = preferences.use_system_proxy;
+            #[cfg(target_os = "linux")]
+            if openless_linux_host::fcitx5_available() {
+                let runtime = openless_linux_host::LinuxSettingsRuntime::hotkeys_only();
+                backend.update_settings(preferences, options, &runtime)?;
+            } else {
+                backend.update_settings(preferences, options, &NoopSettingsRuntime)?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            backend.update_settings(preferences, options, &NoopSettingsRuntime)?;
+            openless_core::net::set_use_system_proxy(proxy);
             Ok(())
         });
     }

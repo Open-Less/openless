@@ -279,7 +279,14 @@ impl Desktop {
             Ok(state) => state,
             Err(error) => return div().child(error.to_string()),
         };
-        let mut panel = div().flex().flex_col().gap_3();
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .max_w(gpui::px(self.reading_width()))
+            .when_some(self.font_family("body"), |body, family| {
+                body.font_family(family)
+            });
         if state.messages.is_empty() {
             panel = panel.child(
                 div()

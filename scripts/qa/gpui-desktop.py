@@ -1,7 +1,7 @@
 """Black-box desktop QA. Run in a disposable, unlocked, single-display account.
 
-Requires psutil, Pillow and Tesseract (eng, optionally chi_sim). Linux needs an
-X11 WM and xdotool. macOS needs pyobjc-framework-Quartz, Screen Recording and
+Requires psutil, Pillow and either Tesseract or native macOS Vision. Linux needs
+an X11 WM and xdotool. macOS needs pyobjc-framework-Quartz, Screen Recording and
 Accessibility. Use a fresh or onboarded English or simplified Chinese profile.
 --journeys is for the GPUI build on a fresh GitHub-hosted runner only.
 --legacy-egui selects the Linux 6b7871a75 published build's pointer navigation.
@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import signal
 import statistics
 import subprocess
@@ -151,12 +152,19 @@ class Desktop:
     def type_word(self, text):
         if MAC:
             q = self.q
+            # The macOS input context resolves the hardware key before insertText.
+            # Hosted runners use the ANSI layout, and fixtures use lowercase ASCII.
+            codes = dict(zip('abcdefghijklmnopqrstuvwxyz', (
+                0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46,
+                45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+            )))
+            source = q.CGEventSourceCreate(q.kCGEventSourceStateHIDSystemState)
             for letter in text:
                 for down in (True, False):
-                    event = q.CGEventCreateKeyboardEvent(None, 0, down)
-                    q.CGEventKeyboardSetUnicodeString(event, 1, letter)
+                    event = q.CGEventCreateKeyboardEvent(source, codes[letter], down)
+                    q.CGEventSetFlags(event, 0)
                     q.CGEventPost(q.kCGHIDEventTap, event)
-                time.sleep(0.03)
+                    time.sleep(0.025)
         elif WIN:
             for letter in text:
                 key = ord(letter.upper())
@@ -280,7 +288,41 @@ class Tree:
         raise RuntimeError(f'Processes survived cleanup: {[p.pid for p in alive]}')
 
 
+def vision_words(image):
+    import objc
+    import Foundation
+    import Vision
+
+    with objc.autorelease_pool():
+        buffer = io.BytesIO()
+        image.save(buffer, 'PNG')
+        png = buffer.getvalue()
+        data = Foundation.NSData.dataWithBytes_length_(png, len(png))
+        handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(data, {})
+        request = Vision.VNRecognizeTextRequest.alloc().init()
+        request.setRecognitionLanguages_(['en-US', 'zh-Hans'])
+        request.setUsesLanguageCorrection_(False)
+        request.setUsesCPUOnly_(True)
+        ok, error = handler.performRequests_error_([request], None)
+        if not ok:
+            raise RuntimeError(f'Vision text recognition failed: {error}')
+        words = []
+        for observation in request.results() or ():
+            candidates = observation.topCandidates_(1)
+            if not candidates:
+                continue
+            text = str(candidates[0].string()).lower()
+            rect = observation.boundingBox()
+            center_y = 1 - rect.origin.y - rect.size.height / 2
+            for item in re.finditer(r'\S+', text):
+                ratio = (item.start() + item.end()) / (2 * len(text))
+                words.append((item.group(), rect.origin.x + ratio * rect.size.width, center_y))
+        return words
+
+
 def ocr(image, lang, psm=11):
+    if lang == 'vision':
+        return vision_words(image)
     buffer = io.BytesIO()
     image.convert('L').resize((image.width*2, image.height*2)).save(buffer, 'PNG')
     data = subprocess.check_output(['tesseract', 'stdin', 'stdout', '-l', lang, '--psm', str(psm), 'tsv'],
@@ -633,6 +675,10 @@ class Run:
         self.args = args
         self.report = report
         self.desktop = Desktop()
+        if MAC and not shutil.which('tesseract'):
+            self.lang = report['ocr'] = 'vision'
+            self.chinese = False
+            return
         languages = command('tesseract', '--list-langs').splitlines()
         if 'eng' not in languages:
             raise RuntimeError('Missing Tesseract eng language data')
@@ -882,6 +928,49 @@ class Run:
                 else:
                     raise RuntimeError('Settings sidebar button not located')
 
+    def record_transitions(self):
+        import imageio_ffmpeg
+
+        self.check_window()
+        frame = self.desktop.capture(self.box)
+        width = frame.width - frame.width % 2
+        height = frame.height - frame.height % 2
+        fps = 60
+        writer = imageio_ffmpeg.write_frames(
+            str(self.args.out / 'settings.mp4'), (width, height), fps=fps,
+            codec='libx264', quality=8, macro_block_size=1, output_params=['-preset', 'ultrafast'],
+        )
+        writer.send(None)
+        timestamps = []
+        try:
+            for opening in (True, False):
+                self.check_window()
+                start = now()
+                pressed = False
+                previous = -1
+                while now() - start < 1.2:
+                    if not pressed and now() - start >= 0.2:
+                        self.check_window()
+                        self.desktop.key(opening)
+                        pressed = True
+                        self.record('recorded_input', dict(settings=opening, offset_ms=(now()-start)*1000))
+                    captured = self.desktop.capture(self.box)
+                    elapsed = now() - start
+                    number = int(elapsed * fps)
+                    if number > previous:
+                        data = captured.crop((0, 0, width, height)).convert('RGB').tobytes()
+                        for _ in range(previous+1, number):
+                            writer.send(last if previous >= 0 else data)
+                        writer.send(data)
+                        last = data
+                        previous = number
+                        timestamps.append(dict(opening=opening, frame=number, ms=elapsed*1000))
+                    time.sleep(max(0, (previous+1)/fps - (now()-start)))
+                self.verify('recorded-settings' if opening else 'recorded-home', 'settings' if opening else 'home')
+        finally:
+            writer.close()
+            (self.args.out / 'captured-frames.json').write_text(json.dumps(timestamps), encoding='utf8')
+
     def execute(self):
         full = self.args.suite == 'full'
         launches = 10 if full else 1
@@ -903,9 +992,16 @@ class Run:
                     self.check_window()
                     self.sample('finished')
                     if self.args.journeys:
+                        if not self.report.get('interaction_error'):
+                            try:
+                                self.record_transitions()
+                            except Exception as exc:
+                                self.report['recording_error'] = str(exc)
                         Journeys(self).execute()
                         if 'interaction_error' in self.report:
                             raise RuntimeError(self.report['interaction_error'])
+                        if 'recording_error' in self.report:
+                            raise RuntimeError(self.report['recording_error'])
                 completed = True
             except (Exception, KeyboardInterrupt):
                 try:

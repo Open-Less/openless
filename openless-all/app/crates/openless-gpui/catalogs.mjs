@@ -1,16 +1,17 @@
-import { registerHooks } from 'node:module';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ICONS } from '../../src/ui/icons/Icon.tsx';
 
-// The existing translation modules use extensionless, relative TypeScript imports.
-registerHooks({
-  resolve(specifier, context, next) {
-    if (specifier.startsWith('.') && !specifier.endsWith('.ts')) {
-      return next(`${specifier}.ts`, context);
-    }
-    return next(specifier, context);
-  },
+const output = process.env.OUT_DIR;
+const icons = Object.entries(ICONS).map(([name, component]) => {
+  const svg = renderToStaticMarkup(createElement(component, { size: 16, strokeWidth: 1.75 }));
+  writeFileSync(join(output, `${name}.svg`), svg);
+  return `  "openless/${name}.svg" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/${name}.svg")).as_slice()),`;
 });
+writeFileSync(join(output, 'icons.rs'), ['match path {', ...icons, '  _ => None,', '}'].join('\n'));
+
 const load = (file) => import(`../../src/i18n/${file}.ts`);
 const { withDeletionMessages } = await load('deletionMessages');
 const supplements = {

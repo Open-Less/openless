@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import time
 from types import SimpleNamespace
 
 qa = runpy.run_path(str(Path(__file__).with_name("gpui-desktop.py")))
@@ -24,6 +25,12 @@ def trial(run, index):
     run.tree = qa["Tree"](run.args.bin, run.args.out)
     try:
         run.launch()
+        # Keep the first post-launch second in the trace. Late worker startup and
+        # shader compilation can still be active after the window becomes visible.
+        time.sleep(5)
+        run.sample("settling")
+        time.sleep(5)
+        run.sample("settled")
         for offset in range(3):
             run.interact((index - 1) * 3 + offset + 1, check_appearance=False)
         run.check_window()
@@ -43,7 +50,7 @@ def collect(report):
             event["first_change_ms"] for event in report["interactions"] if event["action"] == action
         ]
     for sample in report["samples"]:
-        if sample["phase"] in ("idle", "finished"):
+        if sample["phase"] in ("idle", "settling", "settled", "finished"):
             for field in ("rss_bytes", "cpu_pct_one_core"):
                 if field == "cpu_pct_one_core" and sample["interval_s"] < 0.05:
                     continue

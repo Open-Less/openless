@@ -52,7 +52,18 @@ impl Desktop {
                     .gap_1()
                     .py_2()
                     .px_3()
-                    .child(self.label(self.t(key)))
+                    .child(
+                        self.row()
+                            .gap_1()
+                            .text_color(self.colors.subtle)
+                            .child(crate::assets::icon(match key {
+                                "overview.metricChars" => "hash",
+                                "overview.metricDuration" => "mic",
+                                "overview.metricAvg" => "clock",
+                                _ => "bolt",
+                            }))
+                            .child(self.label(self.t(key))),
+                    )
                     .child(
                         div()
                             .text_size(px(24.))

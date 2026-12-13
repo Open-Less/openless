@@ -2,10 +2,7 @@ use gpui::{
     ClickEvent, Context, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div,
     prelude::*, px, rgb, rgba,
 };
-use gpui_component::{
-    Icon, IconName,
-    input::{Input, InputState},
-};
+use gpui_component::input::{Input, InputState};
 use openless_core::{ChannelKind, DictationPhase};
 
 use super::{Desktop, Page};
@@ -129,7 +126,7 @@ impl Desktop {
         &self,
         key: &'static str,
         page: Page,
-        icon: IconName,
+        icon: &'static str,
         compact: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -147,7 +144,7 @@ impl Desktop {
             })
             .cursor_pointer()
             .hover(move |row| row.bg(colors.active))
-            .child(Icon::new(icon))
+            .child(crate::assets::icon(icon))
             .when(!compact, |row| row.child(self.t(key)))
             .on_click(cx.listener(move |view, _, window, cx| view.navigate(page, window, cx)))
     }
@@ -190,32 +187,15 @@ impl Desktop {
                         },
                     ),
             )
-            .child(self.nav(
-                "nav.overview",
-                Page::Overview,
-                IconName::LayoutDashboard,
-                compact,
-                cx,
-            ))
-            .child(self.nav("nav.history", Page::History, IconName::File, compact, cx))
-            .child(self.nav(
-                "nav.vocab",
-                Page::Vocabulary,
-                IconName::BookOpen,
-                compact,
-                cx,
-            ));
+            .child(self.nav("nav.overview", Page::Overview, "overview", compact, cx))
+            .child(self.nav("nav.history", Page::History, "history", compact, cx))
+            .child(self.nav("nav.vocab", Page::Vocabulary, "vocab", compact, cx));
         for (key, expanded, icon, styles) in [
-            (
-                "nav.group.style",
-                self.expanded_style,
-                IconName::Palette,
-                true,
-            ),
+            ("nav.group.style", self.expanded_style, "style", true),
             (
                 "nav.group.tools",
                 self.expanded_tools,
-                IconName::Settings2,
+                "selectionAsk",
                 false,
             ),
         ] {
@@ -229,13 +209,13 @@ impl Desktop {
                     .rounded(px(10.))
                     .cursor_pointer()
                     .hover(move |row| row.bg(colors.active))
-                    .child(Icon::new(icon))
+                    .child(crate::assets::icon(icon))
                     .when(!compact, |row| {
                         row.child(div().flex_1().child(self.t(key)))
-                            .child(Icon::new(if expanded {
-                                IconName::ChevronDown
+                            .child(crate::assets::icon(if expanded {
+                                "chevDown"
                             } else {
-                                IconName::ChevronRight
+                                "chevRight"
                             }))
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -250,16 +230,16 @@ impl Desktop {
             if expanded {
                 let pages = if styles {
                     vec![
-                        ("nav.polishMode", Page::Styles, IconName::Palette),
-                        ("nav.marketplace", Page::Marketplace, IconName::Star),
-                        ("appStyles.title", Page::AppStyles, IconName::PanelLeft),
+                        ("nav.polishMode", Page::Styles, "style"),
+                        ("nav.marketplace", Page::Marketplace, "archive"),
+                        ("appStyles.title", Page::AppStyles, "layout"),
                     ]
                 } else {
                     vec![
-                        ("nav.selectionAsk", Page::Ask, IconName::Bot),
-                        ("nav.corrections", Page::Corrections, IconName::Check),
-                        ("nav.translation", Page::Translation, IconName::Globe),
-                        ("nav.quickNote", Page::QuickNote, IconName::File),
+                        ("nav.selectionAsk", Page::Ask, "selectionAsk"),
+                        ("nav.corrections", Page::Corrections, "check"),
+                        ("nav.translation", Page::Translation, "translate"),
+                        ("nav.quickNote", Page::QuickNote, "text"),
                     ]
                 };
                 let mut group = div()
@@ -277,20 +257,8 @@ impl Desktop {
             self.row()
                 .justify_between()
                 .when(compact, |row| row.flex_col())
-                .child(self.nav(
-                    "settings.title",
-                    Page::Settings,
-                    IconName::Settings,
-                    compact,
-                    cx,
-                ))
-                .child(self.nav(
-                    "shell.footer.usage",
-                    Page::Usage,
-                    IconName::ChartPie,
-                    compact,
-                    cx,
-                )),
+                .child(self.nav("settings.title", Page::Settings, "settings", compact, cx))
+                .child(self.nav("shell.footer.usage", Page::Usage, "overview", compact, cx)),
         )
     }
 
@@ -300,6 +268,9 @@ impl Desktop {
                 .flex_1()
                 .text_size(px(28.))
                 .font_weight(FontWeight::SEMIBOLD)
+                .when_some(self.font_family("title"), |title, family| {
+                    title.font_family(family)
+                })
                 .child(self.t(self.page.title())),
         );
         match self.page {

@@ -170,6 +170,10 @@ impl Desktop {
                     div()
                         .id("entry-text")
                         .flex_1()
+                        .max_w(px(self.reading_width()))
+                        .when_some(self.font_family("body"), |body, family| {
+                            body.font_family(family)
+                        })
                         .overflow_y_scroll()
                         .child(self.history_actions(entry, cx))
                         .child(entry.final_text.clone())

@@ -89,8 +89,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Install Windows packaging tools
-        if: runner.os == 'Windows'
+      - name: Install locked catalog and icon exporters
         working-directory: openless-all/app
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build native desktop
@@ -158,10 +157,9 @@ jobs:
             source "$RUN_ROOT/venv/bin/activate"
             exe="$RUN_ROOT/deb/usr/lib/openless/openless"
           fi
-          python -m pip install pillow psutil
+          python -m pip install pillow psutil imageio-ffmpeg
           if [[ "$RUNNER_OS" == macOS ]]; then
-            command -v tesseract || brew install tesseract
-            python -m pip install pyobjc-framework-Quartz
+            python -m pip install pyobjc-framework-Quartz pyobjc-framework-Vision
           fi
           export OPENLESS_DATA_DIR="$RUN_ROOT/profile"
           exercise=(python scripts/qa/gpui-desktop.py --bin "$exe" --out "$RUN_ROOT/report/desktop" --suite "$SUITE" --journeys)

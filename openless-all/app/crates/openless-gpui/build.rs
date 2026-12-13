@@ -10,7 +10,16 @@ fn main() {
         "cargo:rerun-if-changed={}",
         root.join("catalogs.mjs").display()
     );
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("../../src/ui/icons/Icon.tsx").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("../../package-lock.json").display()
+    );
     let status = Command::new("node")
+        .args(["--import", "tsx"])
         .arg(root.join("catalogs.mjs"))
         .status()
         .expect("Node.js 24 is required to read the shared translation sources");

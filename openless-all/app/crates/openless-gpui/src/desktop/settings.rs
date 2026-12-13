@@ -1,7 +1,7 @@
 use super::{Desktop, Page};
 use crate::locale::LANGUAGES;
 use gpui::{Context, Div, FontWeight, Stateful, Window, div, prelude::*, px};
-use gpui_component::{Icon, IconName, input::Input};
+use gpui_component::input::Input;
 use openless_core::{HotkeyMode, UserPreferences};
 
 const SECTIONS: [&str; 8] = [
@@ -16,6 +16,35 @@ const SECTIONS: [&str; 8] = [
 ];
 
 impl Desktop {
+    pub(super) fn font_family(&self, role: &str) -> Option<&'static str> {
+        let names = match self.settings.typography.fonts.get(role)?.as_str() {
+            "humanist" => ["Avenir Next", "Aptos", "Noto Sans"],
+            "cjk" => ["PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC"],
+            "serif" => ["New York", "Georgia", "Noto Serif"],
+            "song" => ["Songti SC", "SimSun", "Noto Serif CJK SC"],
+            "mono" => ["SF Mono", "Cascadia Code", "DejaVu Sans Mono"],
+            "menlo" => ["Menlo", "Consolas", "Liberation Mono"],
+            _ => return None,
+        };
+        Some(
+            names[if cfg!(target_os = "macos") {
+                0
+            } else if cfg!(windows) {
+                1
+            } else {
+                2
+            }],
+        )
+    }
+
+    pub(super) fn reading_width(&self) -> f32 {
+        match self.settings.typography.width.as_str() {
+            "narrow" => 600.,
+            "wide" => 960.,
+            _ => 760.,
+        }
+    }
+
     pub(super) fn settings_header(&self, cx: &Context<Self>) -> Div {
         let title = if self.page == Page::Models {
             self.t("modal.serviceViews.models")
@@ -75,14 +104,7 @@ impl Desktop {
             .child(div().mb_2().child(Input::new(&self.input)));
         let mut found = false;
         for (section, icon) in SECTIONS.into_iter().zip([
-            IconName::Settings2,
-            IconName::PanelLeft,
-            IconName::Bot,
-            IconName::Globe,
-            IconName::Palette,
-            IconName::CircleCheck,
-            IconName::Settings,
-            IconName::CircleUser,
+            "mic", "bolt", "style", "cloud", "settings", "shield", "flask", "info",
         ]) {
             let title = self.t(&format!("modal.sections.{section}"));
             let keywords = self.t(&format!("modal.searchKeywords.{section}"));
@@ -106,7 +128,7 @@ impl Desktop {
                         row.bg(colors.active).font_weight(FontWeight::SEMIBOLD)
                     })
                     .hover(move |row| row.bg(colors.active))
-                    .child(Icon::new(icon))
+                    .child(crate::assets::icon(icon))
                     .child(title)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         let page = match section {
@@ -327,11 +349,11 @@ impl Desktop {
                     .bg(self.colors.muted)
                     .p_2();
                 for (name, icon) in [
-                    ("recording", IconName::Settings2),
-                    ("translation", IconName::Globe),
-                    ("capsule", IconName::PanelBottom),
-                    ("textInput", IconName::File),
-                    ("phone", IconName::PanelRight),
+                    ("recording", "mic"),
+                    ("translation", "translate"),
+                    ("capsule", "layout"),
+                    ("textInput", "pencil"),
+                    ("phone", "link"),
                 ] {
                     let (title, description) = if name == "translation" {
                         (
@@ -355,7 +377,7 @@ impl Desktop {
                             .gap_4()
                             .rounded(px(16.))
                             .hover(move |row| row.bg(colors.active))
-                            .child(Icon::new(icon))
+                            .child(crate::assets::icon(icon))
                             .child(
                                 div()
                                     .flex_1()
@@ -365,7 +387,7 @@ impl Desktop {
                                     .child(div().font_weight(FontWeight::MEDIUM).child(title))
                                     .child(self.label(description)),
                             )
-                            .child(Icon::new(IconName::ChevronRight))
+                            .child(crate::assets::icon("chevRight"))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.detail = Some(name);
                                 cx.notify();
@@ -553,9 +575,66 @@ impl Desktop {
                 }),
             );
         }
+        let mut fonts = self.row().flex_wrap();
+        for (id, name) in [
+            ("system", self.t("uiRefinement.native")),
+            ("humanist", "Avenir Next · Aptos".into()),
+            ("cjk", "PingFang · 微软雅黑".into()),
+            ("serif", "New York · Georgia".into()),
+            ("song", "Songti · 宋体".into()),
+            ("mono", "SF Mono · Cascadia Code".into()),
+            ("menlo", "Menlo · Consolas".into()),
+        ] {
+            let active = self
+                .settings
+                .typography
+                .fonts
+                .get("ui")
+                .is_some_and(|font| font == id);
+            fonts = fonts.child(
+                self.button(
+                    gpui::SharedString::from(format!("font-{id}")),
+                    name,
+                    cx,
+                    move |view, window, cx| {
+                        view.preference(window, cx, |settings| {
+                            for role in ["ui", "body", "title", "numbers"] {
+                                settings.typography.fonts.insert(role.into(), id.into());
+                            }
+                            settings.recent_fonts.retain(|value| value != id);
+                            settings.recent_fonts.insert(0, id.into());
+                            settings.recent_fonts.truncate(5);
+                        });
+                    },
+                )
+                .when(active, |button| button.bg(self.colors.muted)),
+            );
+        }
+        let mut widths = self.row();
+        for width in ["narrow", "comfortable", "wide"] {
+            widths = widths.child(
+                self.button(
+                    width,
+                    self.t(&format!("uiRefinement.{width}")),
+                    cx,
+                    move |view, window, cx| {
+                        view.preference(window, cx, |settings| {
+                            settings.typography.width = width.into()
+                        });
+                    },
+                )
+                .when(self.settings.typography.width == width, |button| {
+                    button.bg(self.colors.muted)
+                }),
+            );
+        }
         panel = panel
             .child(locales)
-            .child(self.label(self.t("modal.personalize.font")));
+            .child(self.label(self.t("uiRefinement.family")))
+            .child(fonts)
+            .child(self.label(self.t("uiRefinement.width")))
+            .child(widths)
+            .child(self.label(self.t("uiRefinement.fontSize")));
         let mut scales = self.row();
         for (scale, key) in [("small", "90%"), ("medium", "100%"), ("large", "110%")] {
             scales = scales.child(

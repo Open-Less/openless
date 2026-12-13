@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod assets;
 #[path = "../../../hosts/ask_attachments.rs"]
 mod attachments;
 mod desktop;
@@ -97,7 +98,7 @@ fn main() -> Result<()> {
     let app_backend = Arc::clone(&backend);
     let notify = send.clone();
     Application::new()
-        .with_assets(gpui_component_assets::Assets)
+        .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
             #[cfg(not(target_os = "linux"))]

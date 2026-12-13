@@ -106,8 +106,7 @@ jobs:
               exe='C:/Program Files/OpenLess/openless.exe'
               ;;
             macOS)
-              command -v tesseract || brew install tesseract
-              python -m pip install pyobjc-framework-Quartz
+              python -m pip install pyobjc-framework-Quartz pyobjc-framework-Vision
               hdiutil attach "$WORK/$PACKAGE" -readonly -nobrowse -mountpoint "$WORK/mount"
               ditto "$WORK/mount/OpenLess.app" "$WORK/OpenLess.app"
               hdiutil detach "$WORK/mount"
