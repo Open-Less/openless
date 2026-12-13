@@ -51,6 +51,7 @@ blob-report/
 # Android 真机调试产物（日志 / 截图 / adb 导出 / 数据备份 / 临时还原目录）
 diagnostics/
 android-logs/
+.kotlin/
 # Android-only staged offline ASR weights (never commit them).
 /openless-all/android/app/build/generated/bundledModelAssets/
 /openless-all/android/assets/models/sherpa-onnx/zipformer-zh-14m-streaming/

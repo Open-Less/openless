@@ -2,6 +2,9 @@ package com.openless.app
 
 import android.content.Context
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -12,12 +15,20 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val generation: () -> Long = { OpenLessRime.sessionGeneration },
     private val request: (String, String, String) -> org.json.JSONObject = { op, session, arg -> OpenLessRime.request(op, session, arg) },
     override val fullPinyinRecall: Boolean = pinyin && scheme == "full",
+    private val executor: Executor = RimeTaskQueue.executor,
 ) : ImeLiveDecoder {
     private val app = context.applicationContext
     private class Job(val raw: String, val prefixOnly: Boolean, val glide: Boolean, val future: CompletableFuture<List<String>>)
     private val pending = AtomicReference<Job?>(null)
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
+    private val outstanding = ConcurrentHashMap.newKeySet<CompletableFuture<List<String>>>()
+    private fun trackedResult(): CompletableFuture<List<String>> = CompletableFuture<List<String>>().also { result ->
+        outstanding.add(result)
+        result.whenComplete { _, _ -> outstanding.remove(result) }
+        // A registration racing with close's drain completes itself.
+        if (closed.get()) result.complete(emptyList())
+    }
     private var session = ""
     private var sessionGeneration = -1L
     private var supportsSetSpelling = true
@@ -53,28 +64,33 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     override fun decodeGlide(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = false, glide = true)
 
     private fun submit(raw: String, prefixOnly: Boolean, glide: Boolean = false): CompletableFuture<List<String>> {
-        val result = CompletableFuture<List<String>>()
+        val result = trackedResult()
         if (isWubi && !Regex("[a-z]{1,4}").matches(raw)) { result.complete(emptyList()); return result }
         if (!pinyin || closed.get() || !Regex("[a-z'][a-z']{0,127}[，。！？；：、,.!?;:]?").matches(raw)) { result.complete(emptyList()); return result }
-        pending.getAndSet(Job(raw, prefixOnly, glide, result))?.future?.complete(emptyList())
-        schedule(); return result
+        val job = Job(raw, prefixOnly, glide, result)
+        pending.getAndSet(job)?.future?.complete(emptyList())
+        if (closed.get()) {
+            pending.compareAndSet(job, null)
+            result.complete(emptyList())
+        } else schedule()
+        return result
     }
     override fun predict(before: String): CompletableFuture<List<String>> {
-        val result=CompletableFuture<List<String>>()
+        val result = trackedResult()
         if(closed.get()||before.isEmpty()){result.complete(emptyList());return result}
-        RimeTaskQueue.executor.execute {
+        try { executor.execute {
             if(closed.get()){result.complete(emptyList());return@execute}
             try {
                 OpenLessRime.initialize(app)
                 val values=OpenLessRime.request("predict","",before.takeLast(8)).optJSONArray("candidates")
                 result.complete(if(values==null)emptyList() else (0 until minOf(values.length(),16)).map{values.getString(it)}.filter{it.isNotEmpty()}.distinct())
             } catch(_:Exception){result.complete(emptyList())}
-        }
+        } } catch (_: RejectedExecutionException) { result.complete(emptyList()) }
         return result
     }
     private fun schedule() {
         if (!running.compareAndSet(false, true)) return
-        RimeTaskQueue.executor.execute {
+        try { executor.execute {
             try {
                 while (!closed.get()) {
                     val job = pending.getAndSet(null) ?: break
@@ -140,17 +156,30 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         hints = codes
                         job.future.complete(if (job.prefixOnly || job.glide) valid else ImeContactNames.complete(job.raw,valid,
                             (ImeContactNames.names(app) + contextCompletions()).distinct()))
-                    } catch (_: Exception) { if (session.isNotEmpty() && sessionGeneration == generation()) runCatching { request("destroy",session, "") }; session = ""; job.future.complete(emptyList()) }
+                    } catch (_: Exception) { destroySession() }
+                    finally { job.future.complete(emptyList()) }
                 }
             } finally {
                 running.set(false)
                 if (pending.get() != null && !closed.get()) schedule()
-                if (closed.get() && session.isNotEmpty() && sessionGeneration == generation()) { runCatching { request("destroy", session, "") }; session = "" }
+                if (closed.get()) destroySession()
             }
+        } } catch (_: RejectedExecutionException) {
+            val rejected = pending.getAndSet(null)
+            running.set(false)
+            rejected?.future?.complete(emptyList())
+            if (pending.get() != null && !closed.get()) schedule()
         }
     }
+    private fun destroySession() {
+        if (session.isNotEmpty()) runCatching { if (sessionGeneration == generation()) request("destroy", session, "") }
+        session = ""
+    }
     fun close() {
-        closed.set(true); pending.getAndSet(null)?.future?.complete(emptyList())
-        if (!running.get()) RimeTaskQueue.executor.execute { if (session.isNotEmpty() && sessionGeneration == generation()) { runCatching { request("destroy", session, "") }; session = "" } }
+        if (!closed.compareAndSet(false, true)) return
+        pending.getAndSet(null)?.future?.complete(emptyList())
+        outstanding.forEach { it.complete(emptyList()) }
+        // Always queue cleanup on the Rime lane; a decode may be unwinding.
+        try { executor.execute { destroySession() } } catch (_: RejectedExecutionException) { }
     }
 }

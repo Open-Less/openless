@@ -162,11 +162,14 @@ internal class ImeCandidateStrip(
     private var interactionDisabled = false
     private var isExpanded = false
     private var hadItems = false
-    private var loadMore: (() -> Unit)? = null
-    private var pageRequested = false
+    private var loadMore: ((() -> Unit) -> Unit)? = null
+    private var pageRequest: Any? = null
     private var paginationSource: Any? = null
 
-    fun setPagination(loader: (() -> Unit)?, source: Any? = null) {
+    fun setPagination(loader: (() -> Unit)?, source: Any? = null) =
+        setRetryablePagination(loader?.let { { _: () -> Unit -> it() } }, source)
+
+    fun setRetryablePagination(loader: ((() -> Unit) -> Unit)?, source: Any?) {
         loadMore = null
         if (paginationSource != source) {
             paginationSource = source
@@ -177,19 +180,23 @@ internal class ImeCandidateStrip(
             windowStart = 0
         }
         loadMore = loader
-        pageRequested = false
+        pageRequest = null
     }
 
     private fun loadNearEnd() {
         // A new composition may already be in the mailbox while geometry still
         // belongs to the old (possibly empty) row. Never paginate that geometry.
-        if (renderPending || displayLease.active || !isShown || isBlocked || interactionDisabled || pageRequested || items.isEmpty()) return
+        if (renderPending || displayLease.active || !isShown || isBlocked || interactionDisabled || pageRequest != null || items.isEmpty()) return
         val nearEnd = if (isExpanded) {
             expandedScroll.height > 0 && expandedContent.height - expandedScroll.scrollY - expandedScroll.height <= dp(120)
         } else {
             rowOffsets.size > items.size && scroll.width > 0 && row.width - scroll.scrollX - scroll.width <= dp(120)
         }
-        if (nearEnd) loadMore?.let { pageRequested = true; it() }
+        if (nearEnd) loadMore?.let { load ->
+            val request = Any()
+            pageRequest = request
+            load { post { if (pageRequest === request) pageRequest = null } }
+        }
     }
 
     init {

@@ -20,6 +20,8 @@ internal class ImeClipboardPanel(
     private val onPaste: (String) -> Unit,
     private val onPolish: (String, Boolean, () -> Boolean) -> Unit,
     private val onFeedback: () -> Unit = {},
+    private val polishBusy: () -> Boolean = { false },
+    private val cancelPolish: (ImeClipboardPanel) -> Unit = {},
 ) : LinearLayout(context) {
     private val content = FrameLayout(context)
     private val rows = LinearLayout(context).apply { orientation = VERTICAL }
@@ -65,7 +67,7 @@ internal class ImeClipboardPanel(
                 minimumHeight = dp(48)
                 setPadding(dp(12), dp(6), dp(12), dp(6))
                 setOnLongClickListener {
-                    if (!rowCurrent(rendered)) false else {
+                    if (!rowCurrent(rendered) || polishBusy()) false else {
                         showPolishMenu(text, rendered)
                         true
                     }
@@ -159,13 +161,16 @@ internal class ImeClipboardPanel(
     }
 
     fun dismissPreview(): Boolean {
-        if (!dismissOverlay()) return false
+        val dismissed = dismissOverlay()
+        if (!dismissed && !polishBusy()) return false
+        cancelPolish(this)
         ++actionGeneration
         return true
     }
 
     fun setBlocked(value: Boolean) {
         if (value && !blocked) {
+            cancelPolish(this)
             ++actionGeneration
             dismissOverlay()
         }
@@ -182,6 +187,7 @@ internal class ImeClipboardPanel(
     }
 
     fun cancelInteractions() {
+        cancelPolish(this)
         ++generation
         ++actionGeneration
         dismissOverlay()

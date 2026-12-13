@@ -593,31 +593,56 @@ class ImeLiveSession(
     }
     @Volatile private var candidatePage: CandidatePage? = null
 
+    fun nextPageLoader(expectedRevision: String? = null): (() -> Unit)? =
+        retryablePageLoader(expectedRevision)?.let { load -> { load {} } }
+
     /** Each callback belongs to exactly one session, composition revision and page. */
-    fun nextPageLoader(expectedRevision: String? = null): (() -> Unit)? {
+    fun retryablePageLoader(expectedRevision: String? = null): ((() -> Unit) -> Unit)? {
         val ticket = candidatePage ?: return null
         if (closed.get() || blocked || epoch.get() != ticket.epoch || focus.get() != ticket.focus ||
             expectedRevision != null && expectedRevision != ticket.revision) return null
-        return load@{
+        return load@{ retry ->
             if (closed.get() || blocked || candidatePage !== ticket ||
-                epoch.get() != ticket.epoch || focus.get() != ticket.focus ||
-                !ticket.requested.compareAndSet(false, true)) return@load
-            enqueue {
-                fun current() = candidatePage === ticket && revision == ticket.revision &&
-                    epoch.get() == ticket.epoch && focus.get() == ticket.focus && !blocked
-                if (!current()) return@enqueue
-                val result = command(JSONObject().put("command", "candidate_page")
-                    .put("revision", ticket.revision).put("page", ticket.next), paint = false, tolerate = true)
-                val event = events(result).firstOrNull { it.optString("event") == "candidate_page" }
-                if (!current() || event == null || event.getString("revision") != ticket.revision ||
-                    event.getInt("page") != ticket.next) return@enqueue
-                val list = event.getJSONArray("candidates")
-                val rows = (0 until list.length()).map { ImeLiveRow(list.getJSONObject(it).getString("id"),
-                    list.getJSONObject(it).getString("text"), ticket.revision) }
-                lastRows = (lastRows + rows.filter(::visibleTypingRow)).distinctBy { it.id }
-                candidatePage = if (ticket.next + 1 < event.getInt("pages"))
-                    CandidatePage(ticket.revision, ticket.epoch, ticket.focus, ticket.next + 1) else null
-                render(raw, lastRows, "事务候选", ticket.epoch)
+                epoch.get() != ticket.epoch || focus.get() != ticket.focus) {
+                retry()
+                return@load
+            }
+            if (!ticket.requested.compareAndSet(false, true)) {
+                retry()
+                return@load
+            }
+            fun retryPage() {
+                ticket.requested.set(false)
+                retry()
+            }
+            enqueue(skipped = ::retryPage) {
+                try {
+                    fun current() = candidatePage === ticket && revision == ticket.revision &&
+                        epoch.get() == ticket.epoch && focus.get() == ticket.focus && !blocked && !closed.get()
+                    if (!current()) return@enqueue
+                    val result = command(JSONObject().put("command", "candidate_page")
+                        .put("revision", ticket.revision).put("page", ticket.next), paint = false, tolerate = true)
+                    val event = events(result).firstOrNull { it.optString("event") == "candidate_page" }
+                    if (!current() || event == null || event.optString("revision") != ticket.revision ||
+                        event.optInt("page", -1) != ticket.next) return@enqueue
+                    val list = event.optJSONArray("candidates") ?: return@enqueue
+                    val pages = event.optInt("pages", -1)
+                    if (pages <= ticket.next) return@enqueue
+                    val rows = (0 until list.length()).map {
+                        val row = list.optJSONObject(it) ?: return@enqueue
+                        val id = row.optString("id").ifEmpty { return@enqueue }
+                        ImeLiveRow(id, row.getString("text"), ticket.revision)
+                    }
+                    lastRows = (lastRows + rows.filter(::visibleTypingRow)).distinctBy { it.id }
+                    candidatePage = if (ticket.next + 1 < pages)
+                        CandidatePage(ticket.revision, ticket.epoch, ticket.focus, ticket.next + 1) else null
+                    render(raw, lastRows, "事务候选", ticket.epoch)
+                } catch (error: Exception) {
+                    // A page read does not change the visible candidates or require an editor reset.
+                    android.util.Log.w("OpenLessIme", "candidate page failed: ${error.javaClass.simpleName}")
+                } finally {
+                    if (candidatePage === ticket) retryPage()
+                }
             }
         }
     }
@@ -826,14 +851,17 @@ class ImeLiveSession(
     }
     fun close(): CompletableFuture<Unit> {
         if (!closed.compareAndSet(false, true)) return drained
-        port.clearTranslation()
+        runCatching { port.clearTranslation() }
         translationTimer.shutdownNow();translationGeneration.incrementAndGet()
         epoch.incrementAndGet(); focus.incrementAndGet(); raw = ""; ink=emptyList();committedInk=emptyList();translationPreview=null;lastRows = emptyList()
         if (handle.isNotEmpty()) runCatching { call("revoke", "") }
-        worker.execute {
+        try { worker.execute {
             try { destroyNative(); raw="";lastRows=emptyList();samples.clear(); confirmedTouch=null; drained.complete(Unit) }
             catch (error: Throwable) { quarantine(); drained.completeExceptionally(error) }
             finally { worker.shutdown() }
+        } } catch (error: java.util.concurrent.RejectedExecutionException) {
+            quarantine()
+            drained.completeExceptionally(error)
         }
         return drained
     }

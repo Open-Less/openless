@@ -7,7 +7,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
     enum class State { PRESSED, SWIPE, POPUP, CURSOR, DELETE_PREVIEW, DELETE_CLEAR, REPEAT, VOICE, SUPPRESSED }
     enum class Kind { TEXT, SPACE, DELETE, FUNCTION }
     data class Behavior(val kind: Kind, val secondary: Boolean = false, val popup: Boolean = false,
-        val cursor: Boolean = false, val voice: Boolean = false)
+        val cursor: Boolean = false, val voice: Boolean = false, val cancelOnKeyExit: Boolean = false)
     data class Policy(val slop: Float, val swipe: Float, val cursorEnter: Float, val deleteEnter: Float,
         val clearEnter: Float, val step: Float, val holdMs: Long, val repeatMs: Long, val swipeDelay: Long = 0)
     enum class Action { PRESS, RELEASE, TAP, SECONDARY, POPUP, CHOICE, CURSOR, DELETE_PREVIEW, DELETE_FINISH,
@@ -50,8 +50,10 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
         sessions[pointer] = s
         if (s.state != State.SUPPRESSED) { effect(s, Action.PRESS); feedback(s, "down") }
     }
-    fun move(pointer: Int, x: Float, y: Float, at: Long, inside: Boolean = true, choice: Int = 0) {
+    fun move(pointer: Int, x: Float, y: Float, at: Long, inside: Boolean = true, choice: Int = 0, sameKey: Boolean = true) {
         val s = sessions[pointer] ?: return
+        if (s.state == State.SUPPRESSED) return
+        if (s.behavior.cancelOnKeyExit && !sameKey) { suppress(s); return }
         val dx = x - s.x; val dy = y - s.y; val p = s.policy
         if(abs(dx) > p.slop || abs(dy) > p.slop) s.exceededHoldBudget = true
         if (!inside && s.state != State.POPUP && s.state != State.VOICE) { suppress(s); return }

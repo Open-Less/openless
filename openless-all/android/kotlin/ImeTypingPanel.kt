@@ -1008,6 +1008,9 @@ internal class ImeTypingPanel(
     }
 
     fun setCandidatePagination(loadMore: (() -> Unit)?, source: Any? = null) { candidateStrip.setPagination(loadMore, source) }
+    fun setRetryableCandidatePagination(loadMore: ((() -> Unit) -> Unit)?, source: Any) {
+        candidateStrip.setRetryablePagination(loadMore, source)
+    }
 
     fun handleHardwareCandidateKey(keyCode: Int): Boolean =
         !listening && !processing && !coversCandidates() && candidateStrip.handleHardwareKey(keyCode)
@@ -1635,12 +1638,6 @@ internal class ImeTypingPanel(
             secondaryPaint.textAlign = Paint.Align.RIGHT
         }
 
-        private fun blendPressed(color: Int): Int {
-            val r = ((Color.red(color) * 85) / 100).coerceIn(0, 255)
-            val g = ((Color.green(color) * 85) / 100).coerceIn(0, 255)
-            val b = ((Color.blue(color) * 85) / 100).coerceIn(0, 255)
-            return Color.argb(255, r, g, b)
-        }
     }
 
     private fun accessibilityLabel(spec: ImeKeySpec): String = if (spec.id.startsWith("symbol_category_")) {
@@ -2065,10 +2062,11 @@ internal class ImeTypingPanel(
                         updateVoicePointer(event)
                         movePointer(id,x,y,event.eventTime)
                         val state = arbiter.session(id)?.state
-                        val inside = x >= 0 && x < width && y >= -dp(96) && y < height &&
-                            (capture.path?.isGlide != true || normalizedLetter(x,y) != null)
-                        arbiter.up(id, inside && (state == ImeTouchArbiter.State.DELETE_CLEAR ||
-                            state == ImeTouchArbiter.State.DELETE_PREVIEW || capture.spec.action is ImeKeyAction.Text || hit(x,y) === capture.key))
+                        val inside = x >= 0 && x < width && y >= -dp(96) && y < height
+                        val glide = capture.path?.isGlide == true
+                        arbiter.up(id, inside && if (glide) y >= 0 else (
+                            state == ImeTouchArbiter.State.DELETE_CLEAR || state == ImeTouchArbiter.State.DELETE_PREVIEW ||
+                                capture.spec.action is ImeKeyAction.Text || hit(x,y) === capture.key))
                     } else arbiter.up(id, false)
                 }
             }
@@ -2093,7 +2091,8 @@ internal class ImeTypingPanel(
                 y >= choiceBubble.y-dp(32) && y <= maxOf((capture.key.bottom+dp(24)).toFloat(),choiceBubble.y+choiceBubble.height+dp(64)))
                 ImeLetterTouchPolicy.selection(x,choiceBubble.x,choiceBubble.width.toFloat()/choices.size,choices.size) else -1
             // A bounded upper gesture corridor permits top-row up-swipes; never nearest-key clamp.
-            arbiter.move(id,x,y,time,x >= 0 && x < width && y >= -dp(96) && y < height,selection)
+            arbiter.move(id,x,y,time,x >= 0 && x < width && y >= -dp(96) && y < height,selection,
+                sameKey = !capture.spec.id.startsWith("number_") || hit(x,y) === capture.key)
             val session = arbiter.session(id) ?: return
             if(session.state == ImeTouchArbiter.State.CURSOR) {
                 capture.key.cursorSlideActive=true;capture.key.invalidate();preview.visibility=INVISIBLE
@@ -2132,7 +2131,7 @@ internal class ImeTypingPanel(
             val behavior = ImeTouchArbiter.Behavior(kind, normal && spec.secondary != null && uxPrefs.getBoolean("ime_swipe_symbols",true),
                 normal && spec.secondary != null && uxPrefs.getBoolean("ime_long_press_symbols",true),
                 kind == ImeTouchArbiter.Kind.SPACE || (kind == ImeTouchArbiter.Kind.TEXT && normal && uxPrefs.getBoolean("ime_letter_cursor",true) && (spec.action as ImeKeyAction.Text).value.singleOrNull()?.isLetter() == true),
-                kind == ImeTouchArbiter.Kind.SPACE)
+                kind == ImeTouchArbiter.Kind.SPACE, cancelOnKeyExit = spec.id.startsWith("number_"))
             val policy = ImeTouchArbiter.Policy(touchSlop,maxOf(dpf(uxPrefs.getInt("ime_swipe_distance",26).coerceIn(16,64).toFloat()),touchSlop*1.8f),
                 maxOf(touchSlop*1.4f,dpf(18f)),dpf(38f),dpf(48f),dpf(14f),holdDelay(),this@ImeTypingPanel.policy.repeatIntervalMs,
                 uxPrefs.getInt("ime_swipe_delay",0).coerceIn(0,300).toLong())

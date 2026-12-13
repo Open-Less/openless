@@ -6,6 +6,7 @@ import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 
 internal object BundledAsrModel {
@@ -32,13 +33,18 @@ internal object BundledAsrModel {
         Files.createDirectories(parent.toPath())
         RandomAccessFile(File(parent, ".${destination.name}.bundle.lock"), "rw").use { lockFile ->
             lockFile.channel.lock().use {
-                if (destination.resolve(ready).isFile && files.all { (name, size) ->
+                val installing = destination.resolve(".openless-model-installing").toPath()
+                if (!Files.exists(installing) && destination.resolve(ready).isFile && files.all { (name, size) ->
                     destination.resolve(name).let { it.isFile && it.length() == size }
                 }) return
 
-                val staging = Files.createTempDirectory(parent.toPath(), ".${destination.name}.bundle-").toFile()
+                // Reuse our private staging location after process death. Never walk or
+                // remove the model directory (or anything not owned by the bundle).
+                val staging = parent.resolve(".${destination.name}.bundle-stage")
+                if (!staging.mkdir()) check(Files.isDirectory(staging.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
                 try {
                     for ((name, size, expected) in files) {
+                        Files.deleteIfExists(staging.resolve(name).toPath())
                         val digest = MessageDigest.getInstance("SHA-256")
                         val count = open(name).use { source ->
                             staging.resolve(name).outputStream().use { output ->
@@ -49,23 +55,18 @@ internal object BundledAsrModel {
                             "Bundled ASR checksum/size mismatch: $name"
                         }
                     }
-                    staging.resolve(ready).outputStream().use { it.write("ready\n".toByteArray()); it.fd.sync() }
-                    // Never delete an incomplete user directory before the replacement has verified.
-                    val previous = if (destination.exists()) {
-                        val backup = Files.createTempDirectory(parent.toPath(), ".${destination.name}.previous-")
-                        Files.move(destination.toPath(), backup.resolve("model"), ATOMIC_MOVE)
-                        backup.toFile()
-                    } else null
-                    try {
-                        Files.move(staging.toPath(), destination.toPath(), ATOMIC_MOVE)
-                    } catch (failure: Exception) {
-                        previous?.let { Files.move(it.resolve("model").toPath(), destination.toPath(), ATOMIC_MOVE) }
-                        throw failure
+                    if (!destination.mkdir()) check(Files.isDirectory(destination.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    if (!Files.exists(installing)) Files.createFile(installing)
+                    Files.deleteIfExists(destination.resolve(ready).toPath())
+                    for ((name) in files) {
+                        Files.move(staging.resolve(name).toPath(), destination.resolve(name).toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
                     }
-                    previous?.deleteRecursively()
+                    Files.createFile(destination.resolve(ready).toPath())
                 } finally {
-                    staging.deleteRecursively()
+                    for ((name) in files) Files.deleteIfExists(staging.resolve(name).toPath())
+                    staging.delete()
                 }
+                Files.delete(installing)
             }
         }
     }

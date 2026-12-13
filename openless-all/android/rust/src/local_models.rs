@@ -205,6 +205,12 @@ pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value
             if prefs.sherpa_onnx_model == id && (prefs.local_asr_fallback_enabled || local) {
                 return Err("Disable this model and cloud fallback before deleting it".into());
             }
+            if id == openless_core::SHERPA_ZIPFORMER_ZH_14M_ID {
+                // Persist the explicit opt-out before deletion, even if the
+                // process exits between recording the choice and deleting files.
+                super::bundled_asr::record_opt_out(&host.data)
+                    .map_err(|e| format!("Could not persist bundled model opt-out: {e}"))?;
+            }
             service
                 .delete_model(target)
                 .await

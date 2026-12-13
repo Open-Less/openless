@@ -45,6 +45,22 @@ class BundledAsrModelTest {
             destination.parentFile!!.list()!!.sorted())
         BundledAsrModel.install(destination, manifest) { payload.getValue(it).inputStream() }
         assertTrue(destination.resolve(".openless-model-ready").isFile)
-        assertFalse(destination.resolve("partial").exists())
+        assertEquals("preserve me", destination.resolve("partial").readText())
+    }
+
+    @Test fun repairsInterruptedInstallEvenIfPreviousReadyMarkerAndSizesLookValid() {
+        val destination = modelDir().apply { mkdirs() }
+        val extra = destination.resolve("user/custom.ini").apply { parentFile!!.mkdir(); writeText("keep") }
+        val interruption = destination.resolve(".openless-model-installing").apply { createNewFile() }
+        destination.resolve(".openless-model-ready").createNewFile()
+        payload.forEach { (file, bytes) -> destination.resolve(file).writeBytes(ByteArray(bytes.size)) }
+        val staging = destination.parentFile!!.resolve(".${destination.name}.bundle-stage").apply { mkdir() }
+        staging.resolve("encoder.onnx").writeText("stale staged data")
+        BundledAsrModel.install(destination, manifest) { payload.getValue(it).inputStream() }
+        payload.forEach { (file, bytes) -> assertArrayEquals(bytes, destination.resolve(file).readBytes()) }
+        assertEquals("keep", extra.readText())
+        assertFalse(interruption.exists())
+        assertFalse(staging.exists())
+        assertTrue(destination.resolve(".openless-model-ready").isFile)
     }
 }

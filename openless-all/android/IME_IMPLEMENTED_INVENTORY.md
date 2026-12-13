@@ -115,7 +115,7 @@
 - 联系人显式授权导入、本机名字词库、整组删除；不上传 ASR；不是后台静默读取全部通讯录。
 - 个人词典管理；剪贴板条目可加入/移出词典；拼音/英文/笔画频率学习各有独立路径。
 
-证据：`ImePhraseCatalog.kt`、`ImePhraseSettings.kt`、`ImeContactNames.kt`、`ImeContactsActivity.kt`、`NativeImeSettingsView.kt`。
+证据：`ImePhraseSettings.kt`、`ImeContactNames.kt`、`ImeContactsActivity.kt`、`NativeImeSettingsView.kt`。
 
 ## 10. 笔画与手写
 

@@ -61,9 +61,59 @@ class ImeHotPathGlideTest {
             bitmap.recycle()
             assertEquals(1,traces.size)
             down = android.os.SystemClock.uptimeMillis()
-            send(MotionEvent.ACTION_DOWN,start); send(MotionEvent.ACTION_MOVE,end); send(MotionEvent.ACTION_UP,end)
+            val space = panel.findViewWithTag<View>("ime-key-space")
+            send(MotionEvent.ACTION_DOWN,start); send(MotionEvent.ACTION_MOVE,end); send(MotionEvent.ACTION_UP,space)
             assertEquals(2,traces.size)
             assertTrue(traces.last().first().first < traces.last().last().first)
+        }
+    }
+
+    @Test fun closeCompletesQueuedAndCoalescedDecoderFuturesWithoutRunningTheQueue() {
+        val queue = LinkedBlockingQueue<Runnable>()
+        val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), executor = { queue.add(it) })
+        val superseded = decoder.decode("ni")
+        val queued = decoder.decodeGlide("nihao")
+        val prediction = decoder.predict("之前")
+        assertTrue(superseded.isDone)
+        assertFalse(queued.isDone)
+        assertFalse(prediction.isDone)
+        decoder.close()
+        for (future in listOf(superseded, queued, prediction, decoder.decodePrefix("ni"))) {
+            assertEquals(emptyList<String>(), future.get(1, TimeUnit.SECONDS))
+        }
+        while (true) (queue.poll() ?: break).run()
+    }
+
+    @Test fun decoderExecutorRejectionCompletesDecodeAndPrediction() {
+        val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(),
+            executor = { throw java.util.concurrent.RejectedExecutionException() })
+        assertEquals(emptyList<String>(), decoder.decode("ni").get(1, TimeUnit.SECONDS))
+        assertEquals(emptyList<String>(), decoder.predict("之前").get(1, TimeUnit.SECONDS))
+        decoder.close()
+    }
+
+    @Test fun numericDragCannotCommitTheOriginalDigitEvenAfterReturningToIt() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            val actions = mutableListOf<ImeKeyAction>()
+            val panel = ImeTypingPanel(c, ImePalette.resolve(false), View(c), { actions += it }, {}, { false }, {})
+            c.setContentView(panel)
+            panel.renderKeyboard(ImeKeyboardLayer.NUMBERS, ImeTypingLanguage.ENGLISH, ImeLetterCase.LOWER, "Enter", true)
+            panel.measure(View.MeasureSpec.makeMeasureSpec(700, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY))
+            panel.layout(0, 0, 700, 400)
+            val one = panel.findViewWithTag<View>("ime-key-number_1")
+            val two = panel.findViewWithTag<View>("ime-key-number_2")
+            val grid = one.parent as View
+            fun send(action: Int, key: View) {
+                MotionEvent.obtain(0, 0, action, (key.left + key.right) / 2f, (key.top + key.bottom) / 2f, 0).also {
+                    grid.dispatchTouchEvent(it); it.recycle()
+                }
+            }
+            send(MotionEvent.ACTION_DOWN, one); send(MotionEvent.ACTION_UP, two)
+            send(MotionEvent.ACTION_DOWN, one); send(MotionEvent.ACTION_MOVE, two); send(MotionEvent.ACTION_UP, one)
+            assertTrue(actions.isEmpty())
+            send(MotionEvent.ACTION_DOWN, one); send(MotionEvent.ACTION_UP, one)
+            assertEquals(listOf(ImeKeyAction.Text("1")), actions)
         }
     }
 
@@ -83,6 +133,57 @@ class ImeHotPathGlideTest {
             assertEquals(2,sets)
             assertEquals(1,menuReads)
         } finally { decoder.close() }
+    }
+
+    @Test fun candidatePageFailureReleasesTheSameTicketForRetry() {
+        val views = LinkedBlockingQueue<List<ImeLiveRow>>()
+        val retried = LinkedBlockingQueue<Boolean>()
+        val pages = java.util.concurrent.atomic.AtomicInteger()
+        val snapshot = ImeLiveSnapshot(JSONObject().put("document_revision", "1").put("selection", JSONObject()), "", "")
+        val port = object : ImeLivePort {
+            override fun capture() = CompletableFuture.completedFuture<ImeLiveSnapshot?>(snapshot)
+            override fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean) = error("Unexpected edit")
+            override fun legacyBackspace() = error("Unexpected edit")
+        }
+        fun row(i: Int) = JSONObject().put("id", i.toString()).put("text", "候选$i")
+        val state = JSONObject().put("event", "state").put("scope", JSONObject()).put("snapshot", JSONObject()
+            .put("revision", "2").put("raw", JSONObject().put("text", "n")).put("preferred", "0")
+            .put("candidates", JSONArray((1..7).map(::row))))
+        val model = ImeLiveSession({ op, _, payload ->
+            val response = JSONObject().put("ok", true)
+            if (op == "dispatch") {
+                val command = JSONObject(payload).getJSONObject("command").getString("command")
+                val event = when (command) {
+                    "plan_pro" -> JSONObject().put("event", "pro_planned").put("queries", JSONArray()).put("ticket", "1")
+                    "publish_pro" -> state
+                    "candidate_page" -> when (pages.incrementAndGet()) {
+                        1 -> JSONObject().put("event", "rejected")
+                        2 -> error("temporary native failure")
+                        else -> JSONObject().put("event", "candidate_page").put("revision", "2")
+                            .put("page", 1).put("pages", 2).put("candidates", JSONArray(listOf(row(7))))
+                    }
+                    else -> null
+                }
+                response.put("response", JSONObject().put("events", JSONArray(listOfNotNull(event))).toString())
+            }
+            response.toString()
+        }, port, object : ImeLiveDecoder {
+            override fun decode(raw: String) = CompletableFuture.completedFuture(emptyList<String>())
+        }, { _, rows, _ -> if (rows.any { it.id == "1" }) views.offer(rows) }, {})
+        try {
+            model.input("n")
+            val first = requireNotNull(views.poll(3, TimeUnit.SECONDS))
+            val load = checkNotNull(model.retryablePageLoader("2"))
+            repeat(2) {
+                load { retried.offer(true) }
+                assertEquals(true, retried.poll(3, TimeUnit.SECONDS))
+            }
+            load { retried.offer(true) }
+            val appended = requireNotNull(views.poll(3, TimeUnit.SECONDS))
+            assertEquals(first + ImeLiveRow("7", "候选7", "2"), appended)
+            assertEquals(3, pages.get())
+            assertNull(model.retryablePageLoader("2"))
+        } finally { model.close().get(3, TimeUnit.SECONDS) }
     }
 
     @Test fun aSlowChineseGlideDoesNotHoldTheActorOrOverwriteTheFollowingTap() {

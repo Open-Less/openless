@@ -201,7 +201,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 typingPanel?.setExperimentalHistory(rows.filter{it.id.startsWith("clip")}.map{row->ImeTypingPanel.Candidate(row.text,{model.clipboardAction(row)})})
                 typingPanel?.setExperimentalT9(model.t9Enabled,rows.filter{it.id.startsWith("t9:")}.map{row->ImeTypingPanel.Candidate(row.text,{model.selectT9(row)})})
                 val candidateRevision = rows.firstOrNull()?.revision
-                typingPanel?.setCandidatePagination(model.nextPageLoader(candidateRevision), model to candidateRevision)
+                typingPanel?.setRetryableCandidatePagination(model.retryablePageLoader(candidateRevision), model to candidateRevision)
                 typingPanel?.submitCandidates(rows.filterNot { it.id.startsWith("suggestion:") || it.id.startsWith("t9:") || it.id.startsWith("clip") }.map { row -> ImeTypingPanel.Candidate(decoder.label(draft, row.text), {
                     when { row.id=="clear_recall" -> model.clearField(true); row.id=="delete_recall" -> model.deleteGesture(0,true,true); row.id.startsWith("clip") -> model.clipboardAction(row); row.id.startsWith("t9:") -> model.selectT9(row); row.id.startsWith("suggestion:") -> model.chooseSuggestion(row); row.id=="glide" -> model.chooseGlide(row); row.id=="prediction" -> model.choosePrediction(row); else -> model.choose(row) }
                 }, if(row.id.toLongOrNull()?.let{it>0}==true) ({ showLiveCandidateActions(model,row) }) else null,
@@ -1076,12 +1076,19 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private var clipboardChangedAtMs = 0L
+    private val clipboardExpiry = ImeClipboardExpiry(
+        { task, delay -> handler.postDelayed(task, delay) }, { handler.removeCallbacks(it) },
+    ) {
+        clipboardChangedAtMs = 0L
+        renderClipboardQuickChip()
+    }
     private val clipboardManager by lazy { getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager }
     // Restoring a saved keyboard mode must not silently resume clipboard reads.
     private var clipboardReaderEpoch: Long? = null
     private var handledClipTimestamp = 0L
     private val clipboardHistoryListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
         structuredClipboard = emptyList()
+        clipboardExpiry.clear()
         clipboardChangedAtMs = 0
         if (liveIme == null) typingPanel?.setLiveSuggestionChips(emptyList())
         if (isSensitiveField(currentInputEditorInfo) || liveQuarantined || clipboardSourceSensitive()) {
@@ -1093,10 +1100,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             clipboardChangedAtMs=0; dismissQuickChip(); return@OnPrimaryClipChangedListener
         }
         clipboardChangedAtMs = android.os.SystemClock.elapsedRealtime()
-        val copiedAt = clipboardChangedAtMs
-        android.os.Handler(Looper.getMainLooper()).postDelayed({
-            if(clipboardChangedAtMs == copiedAt) { clipboardChangedAtMs=0; renderClipboardQuickChip() }
-        }, 120_000L)
+        clipboardExpiry.refresh()
         if (liveIme != null && isInputViewShown && !isSensitiveField(currentInputEditorInfo)) renderClipboardQuickChip()
         // Outside the explicitly opened clipboard surface this stays metadata-only.
         if (clipboardReaderEpoch == sessionEpoch && clipboardPanel?.isShown == true && importPanelClip()) {
@@ -1148,6 +1152,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         backendHeartbeatHandler.removeCallbacks(backendHeartbeatRunnable)
         keyboardHeader?.cancelInteractions()
         clipboardManager.removePrimaryClipChangedListener(clipboardHistoryListener)
+        clipboardExpiry.clear()
+        clipboardPanel?.cancelInteractions()
+        clipboardPolish.cancel()
         stopRuntimeService()
         strokeController.shutdown()
         if (englishCandidateProviderLazy.isInitialized()) englishCandidateProviderLazy.value.shutdown()
@@ -1353,55 +1360,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         ).withEligibility(ownsImeRequest(), microphoneGranted, isSensitiveField(currentInputEditorInfo), foreign)
     }
 
-    private fun handleVoiceGesture(action: ImeVoiceGesture) {
-        if(speechDraft!=null && action!=ImeVoiceGesture.TAP && action!=ImeVoiceGesture.CANCEL)return
-        if (hasForeignVoiceActivity()) { renderVoiceUi(); return }
-        if (processing && action != ImeVoiceGesture.CANCEL) return
-        when (action) {
-            ImeVoiceGesture.TAP -> toggleDictation()
-            ImeVoiceGesture.CANCEL -> if (recording || processing) cancelDictation()
-            ImeVoiceGesture.REVIEW_CLOUD -> {
-                if (recording && (cloudNoteArmed || pendingCloudArm)) {
-                    cloudNoteReviewArmed = true
-                    toggleDictation()
-                }
-            }
-            ImeVoiceGesture.RAW -> {
-                if (!recording) toggleDictation()
-                if (recording) {
-                    quickNoteArmed = false
-                    rawModeArmed = true
-                    performDoubleKeyHaptic()
-                    updateStatus(currentMessage)
-                }
-            }
-            ImeVoiceGesture.QUICK_NOTE -> {
-                if (!recording) toggleDictation()
-                if (recording) {
-                    rawModeArmed = false
-                    quickNoteArmed = true
-                    performDoubleKeyHaptic()
-                    updateStatus(currentMessage)
-                }
-            }
-            ImeVoiceGesture.CLOUD_NOTE -> {
-                val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
-                val hasDestination = !prefs.getString("key_cloud_note_webhook_url", "").isNullOrBlank() &&
-                    !prefs.getString("key_cloud_note_webhook_token", "").isNullOrBlank()
-                if (!hasDestination) {
-                    updateStatus(ui("请先配置云笔记地址和 Token，未开始云笔记听写", "Configure the Cloud note URL and token first; recording was not changed"))
-                    return
-                }
-                if (!recording) toggleDictation(initialCloud = true)
-                if (recording) {
-                    cloudNoteArmed = true
-                    performDoubleKeyHaptic()
-                    updateStatus(currentMessage)
-                }
-            }
-        }
-    }
-
     private fun buildVoiceHeader(): ImeKeyboardHeader = ImeKeyboardHeader(
         this, keyboardPalette(), buildModeToggle(), brandLogoBitmap,
         onSettings = ::openSettings,
@@ -1498,8 +1456,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         replaceSurfaceContent()
         panelMotion?.slide(resources.displayMetrics.widthPixels.toFloat() * slideDirection)
     }
-
-    private fun buildDivider(): View = View(this).apply { setBackgroundColor(tone(Color.rgb(68, 68, 68), Color.rgb(215, 215, 218))) }
 
     // Tapping a toggle segment now slides the panel the same way a
     // left/right swipe does (same refreshInputView(slideDirection)
@@ -2203,14 +2159,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if(code!=null)model.offerSuggestions("验证码 $code")
         else runCatching{startActivity(android.content.Intent(this,ImeSmsConsentActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))}.onFailure{updateStatus("系统短信授权界面不可用，请手动输入验证码")}
     }
-    private fun requestLiveSuggestions(model:ImeLiveSession) {
-        if(liveIme!==model||model.blocked||liveImePort?.readNow()==null)return
-        if(isSensitiveField(currentInputEditorInfo)||clipboardSourceSensitive())return
-        val clip=clipboardManager.primaryClip?:return
-        if(android.os.Build.VERSION.SDK_INT>=24&&clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false)==true)return
-        val text=clip.takeIf{it.itemCount>0}?.getItemAt(0)?.text?:return
-        if(text.length<=4096)model.offerSuggestions(text.toString())
-    }
     private fun renderClipboardQuickChip() {
         val panel = typingPanel ?: return
         if(liveQuarantined){panel.setClipboardSuggestion(null,{},{});return}
@@ -2330,12 +2278,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private var clipboardPanel: ImeClipboardPanel? = null
+    private val clipboardPolish = ImeClipboardPolishGate()
 
     private fun buildClipboardView(): View = ImeClipboardPanel(
         this, keyboardPalette(), buildVoiceHeader(), englishUi,
         onPaste = ::pasteClipboardHistory,
         onPolish = ::polishClipboardHistory,
         onFeedback = ::performKeyHaptic,
+        polishBusy = { clipboardPolish.busy },
+        cancelPolish = { if (clipboardPanel === it) clipboardPolish.cancel() },
     ).also {
         clipboardPanel = it
         renderClipboardPanel()
@@ -2410,7 +2361,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun polishClipboardHistory(text: String, chooseStyle: Boolean, interactionCurrent: () -> Boolean) {
         val panel = clipboardPanel ?: return
-        if (!interactionCurrent() || !clipboardActionCurrent(sessionEpoch)) return
+        if (clipboardPolish.busy || !interactionCurrent() || !clipboardActionCurrent(sessionEpoch)) return
         fun notice(zh: String, en: String) =
             OpenLessNativeNotice.makeText(this, ui(zh, en), Toast.LENGTH_SHORT).show()
         if (text.toByteArray(Charsets.UTF_8).size > 4096) {
@@ -2429,14 +2380,28 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         fun valid() = interactionCurrent() && writeTarget()
         fun generate(styleId: String?) {
             if (!valid()) return
+            val request = clipboardPolish.begin() ?: return
+            val id = java.util.UUID.randomUUID().toString()
             notice("正在润色…", "Polishing…")
             java.util.concurrent.CompletableFuture.supplyAsync {
-                val args = org.json.JSONObject().put("text", text)
-                if (styleId != null) args.put("styleId", styleId)
-                val result = org.json.JSONObject(OpenLessNative.nativeInvoke("ime_clipboard_polish", args.toString()))
-                if (result.optBoolean("ok")) result.optString("value").takeIf { it.isNotBlank() } else null
+                fun control(action: String, args: org.json.JSONObject = org.json.JSONObject()): String? {
+                    args.put("id", id).put("action", action)
+                    val response = org.json.JSONObject(OpenLessNative.nativeInvoke("ime_clipboard_polish_control", args.toString()))
+                    check(response.optBoolean("ok")) { "Clipboard polish $action failed" }
+                    return if (response.isNull("value")) null else response.getString("value")
+                }
+                if (request.cancelled) return@supplyAsync null
+                try {
+                    control("start", org.json.JSONObject().put("text", text).put("styleId", styleId))
+                    while (!request.awaitCancellation(100)) {
+                        control("poll")?.let { return@supplyAsync it.takeIf(String::isNotBlank) }
+                    }
+                    null
+                } finally {
+                    runCatching { control("cancel") }
+                }
             }.whenComplete { result, error -> handler.post {
-                if (!valid()) return@post
+                if (!clipboardPolish.finish(request) || !valid()) return@post
                 if (error != null || result == null) {
                     notice("润色失败，原文已保留", "Polish failed; original kept")
                 } else panel.showPreview(result) {

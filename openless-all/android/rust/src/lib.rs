@@ -7,6 +7,7 @@ pub mod host_profiles;
 use host_profiles::HostProfileFactories as _;
 pub mod asr;
 pub mod audio;
+mod bundled_asr;
 pub mod capture_host;
 pub mod capture_lease;
 mod context;
@@ -32,6 +33,8 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+type ClipboardPolishJob = (String, tokio::task::JoinHandle<Result<Value, String>>);
+
 struct Host {
     runtime: Arc<tokio::runtime::Runtime>,
     backend: Arc<OpenLessBackend>,
@@ -41,6 +44,7 @@ struct Host {
     models: Arc<openless_core::ModelStore>,
     model_operations: local_models::ModelOperations,
     omni_operations: tokio::sync::Mutex<()>,
+    clipboard_polish: Mutex<Option<ClipboardPolishJob>>,
 }
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 static INITIALIZING: Mutex<()> = Mutex::new(());
@@ -148,7 +152,15 @@ fn build_with_credentials_and_models(
             .bind_local_models(graph.models.clone(), graph.model_runtime.clone())
             .map_err(|e| e.to_string())?;
     }
-    let bundled = if bundle_enabled {
+    let should_seed_bundle = bundle_enabled
+        && match bundled_asr::opted_out(&data) {
+            Ok(opted_out) => !opted_out,
+            Err(error) => {
+                log::warn!("Cannot read bundled ASR opt-out; skipping pre-seed: {error}");
+                false
+            }
+        };
+    let bundled = if should_seed_bundle {
         match seed_bundled_asr(&graph.models) {
             Ok(target) => Some(target),
             Err(error) => {
@@ -198,6 +210,7 @@ fn build_with_credentials_and_models(
         models: graph.models,
         model_operations: Default::default(),
         omni_operations: Default::default(),
+        clipboard_polish: Default::default(),
         preferences_command_gate: Mutex::new(()),
     }))
 }
@@ -209,8 +222,13 @@ fn seed_bundled_asr(
         openless_core::SHERPA_ZIPFORMER_ZH_14M_ID,
     )
     .map_err(|e| e.to_string())?;
-    if !store.is_installed(&target).map_err(|e| e.to_string())? {
-        let directory = store.model_dir(&target).map_err(|e| e.to_string())?;
+    let directory = store.model_dir(&target).map_err(|e| e.to_string())?;
+    if directory
+        .join(".openless-model-installing")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+        || !store.is_installed(&target).map_err(|e| e.to_string())?
+    {
         context::install_bundled_asr(&directory)?;
         if !store.is_installed(&target).map_err(|e| e.to_string())? {
             return Err("Bundled ASR not recognized by ModelStore".into());
@@ -300,6 +318,7 @@ const SUPPORTED: &[&str] = &[
     "ime_speech_poll",
     "ime_speech_polish",
     "ime_clipboard_polish",
+    "ime_clipboard_polish_control",
     "get_startup_snapshot",
     "startup",
     "get_backend_snapshot",
@@ -505,6 +524,61 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             };
             json!(host.runtime.block_on(b.services().auxiliary.ime_clipboard_polish(text, style))
                 .map_err(|_| "IME clipboard polish failed")?)
+        }
+        "ime_clipboard_polish_control" => {
+            let id = required(&args, "id")?;
+            let mut slot = host
+                .clipboard_polish
+                .lock()
+                .map_err(|_| "Clipboard polish unavailable")?;
+            match required(&args, "action")? {
+                "start" => {
+                    if slot.as_ref().is_some_and(|(_, job)| !job.is_finished()) {
+                        return Err("Clipboard polish already running".into());
+                    }
+                    let text = required(&args, "text")?.to_owned();
+                    let style = match &args["styleId"] {
+                        Value::Null => None,
+                        Value::String(id) if !id.is_empty() => Some(id.clone()),
+                        _ => return Err("Invalid clipboard style ID".into()),
+                    };
+                    let backend = host.backend.clone();
+                    let job = host.runtime.spawn(async move {
+                        backend
+                            .services()
+                            .auxiliary
+                            .ime_clipboard_polish(text, style)
+                            .await
+                            .map(|value| json!(value))
+                            .map_err(|_| "IME clipboard polish failed".to_owned())
+                    });
+                    *slot = Some((id.to_owned(), job));
+                    Value::Null
+                }
+                "cancel" => {
+                    if let Some((_, job)) = slot.as_ref().filter(|(owner, _)| owner == id) {
+                        // Keep the cancelled task in the slot until it has actually stopped.
+                        job.abort();
+                        if job.is_finished() {
+                            slot.take();
+                        }
+                    }
+                    Value::Null
+                }
+                "poll" => {
+                    let (_, job) = slot
+                        .as_ref()
+                        .filter(|(owner, _)| owner == id)
+                        .ok_or("Unknown clipboard polish request")?;
+                    if !job.is_finished() {
+                        Value::Null
+                    } else {
+                        let (_, job) = slot.take().expect("checked under lock");
+                        host.runtime.block_on(job).map_err(|_| "Clipboard polish cancelled")??
+                    }
+                }
+                _ => return Err("Invalid clipboard polish action".into()),
+            }
         }
         "get_startup_snapshot" | "startup" => startup(host)?,
         "capture_finish" => host
