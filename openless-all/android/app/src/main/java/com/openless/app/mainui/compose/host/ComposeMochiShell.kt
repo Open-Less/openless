@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.bridge.ConnectionState
@@ -75,6 +76,28 @@ fun ComposeMochiShell(
 }
 
 @Composable
+private fun ComposeHostFallbackNotice(
+    state: ComposeHostState,
+    onIntent: (ComposeHostIntent) -> Unit,
+) {
+    val notice = state.migrationNotice ?: state.hostError ?: return
+    val tokens = OpenLessTheme.tokens
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(tokens.spacing.page),
+        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+    ) {
+        BasicText(notice, style = tokens.typography.body)
+        OpenLessSemanticButton(
+            label = "Return to Views",
+            state = OpenLessComponentState(),
+            onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
+        )
+    }
+}
+
+@Composable
 private fun ComposeMochiShellContent(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
@@ -99,6 +122,13 @@ private fun ComposeMochiShellContent(
                     onRetry = { onIntent(ComposeHostIntent.History(HistoryIntent.Retry)) },
                     onIntent = { value -> onIntent(ComposeHostIntent.HistorySecondary(value)) },
                     onOpenRecord = { value -> onIntent(ComposeHostIntent.HistoryRecordOpened(value)) },
+                    modifier = if (state.history.detail != HistoryDetailPhase.Closed) {
+                        Modifier
+                            .fillMaxSize()
+                            .semantics(mergeDescendants = true) { invisibleToUser() }
+                    } else {
+                        Modifier.fillMaxSize()
+                    },
                 )
                 if (state.history.listPhase == HistoryListPhase.Ready && state.history.hasMore &&
                     state.historySecondary.detailOpen.not()
@@ -120,6 +150,7 @@ private fun ComposeMochiShellContent(
                     )
                 }
             }
+            ComposeHostFallbackNotice(state, onIntent)
             return@Box
         }
         when (state.primaryNavigation.route) {
@@ -220,6 +251,7 @@ private fun ComposeMochiShellContent(
             }
         }
 
+        ComposeHostFallbackNotice(state, onIntent)
         GlobalDockAndFab(
             state = state.primaryNavigation,
             labels = ComposeHostGlobalNavigationContract.labels,

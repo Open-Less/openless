@@ -172,9 +172,7 @@ class ComposeMainHost(
         try {
             adapter.onStart()
             val restored = restorationLedger.hostCurrent()
-            if (restored.historySecondary != null) {
-                historyHolder.dispatch(HistoryIntent.Restore(restored.history))
-            }
+            historyHolder.dispatch(HistoryIntent.Restore(restored.history))
             historyHolder.dispatch(HistoryIntent.Start)
             adapter.dispatch(Issue14UiIntent.Restore(restored.bridge))
             stateHolder.value = stateHolder.value.afterSuccessfulStart()
@@ -295,9 +293,10 @@ class ComposeMainHost(
                 historyHolder.dispatch(HistoryIntent.SelectRecord(intent.recordId))
             }
             is ComposeHostIntent.HistorySecondary -> {
-                val current = state.historySecondary?.let {
-                    constrainHistorySecondaryToVisibleRecords(it, state.history.items)
-                } ?: return
+                val current = reconcileHistorySecondaryForHistoryState(
+                    state.historySecondary,
+                    state.history,
+                ) ?: return
                 val reduced = com.openless.app.mainui.compose.secondary.history.reduceHistorySecondary(
                     current,
                     intent.value,
