@@ -80,7 +80,7 @@ async function copyNativeLexicon(filesDir: string, resources: resourceManager.Re
   const dir = filesDir + '/ime-native-assets-v1';
   if (!fs.accessSync(dir)) fs.mkdirSync(dir);
   // Publish the packaged SHA-256 manifest last; Core admits only complete matching generations.
-  for (const name of ['zh.tsv', 'en.tsv', 'emoji_word.txt', 'emoji_category.txt', 'rime-emoji-LICENSE', 'rime-emoji-AUTHORS', 'lexicon-v1.json']) {
+  for (const name of ['zh.tsv', 'en.tsv', 'zh-long.tsv', 'emoji_word.txt', 'emoji_category.txt', 'rime-emoji-LICENSE', 'rime-emoji-AUTHORS', 'lexicon-v1.json']) {
     let bytes: Uint8Array;
     try { bytes = await resources.getRawFileContent('rime/' + name); }
     catch (error) { if (name === 'zh.tsv' || name === 'en.tsv') throw new Error((error as Error).message || 'IME asset unavailable'); continue; }

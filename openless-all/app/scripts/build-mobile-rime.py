@@ -321,7 +321,7 @@ def main():
             data = stage_cache / 'data'
             wubi_files = ('openless_wubi86.schema.yaml', 'openless_wubi98.schema.yaml',
                           'wubi86.dict.yaml', 'wubi98.dict.yaml', 'wubi-GPL-3.0.txt',
-                          'wubi-LGPL-3.0.txt', 'zh.tsv', 'en.tsv')
+                          'wubi-LGPL-3.0.txt', 'zh.tsv', 'en.tsv', 'zh-long.tsv')
             marker = stage_cache / 'upstream-cache-key'
             if (valid_stage_cache(stage_cache)
                     and marker.is_file() and marker.read_text() == cache_key
@@ -529,7 +529,7 @@ def main():
     (data / 'openless_pinyin_private.schema.yaml').write_text(private)
     # Ship the content identity with the signed package; install this marker last.
     lexicon_files = {}
-    for name in ('zh.tsv', 'en.tsv', 'emoji_word.txt', 'emoji_category.txt'):
+    for name in ('zh.tsv', 'en.tsv', 'zh-long.tsv', 'emoji_word.txt', 'emoji_category.txt'):
         path = data / name
         if path.is_file():
             with path.open('rb') as stream:

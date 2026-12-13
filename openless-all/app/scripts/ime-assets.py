@@ -141,7 +141,9 @@ def generate_lexicon(out):
     # whose upstream counts put them below the cutoff.
     everyday = {'红烧排骨'}
     supplements = {key: count for key, count in zh.items() if key[1] in everyday}
-    zh = sorted(zh.items(), key=lambda p: (-p[1], p[0]))[:24000]
+    ranked = sorted(zh.items(), key=lambda p: (-p[1], p[0]))[:96000]
+    zh = ranked[:24000]
+    long_phrases = [(key, count) for key, count in ranked[24000:] if key not in supplements]
     singles = {}
     for line in fetch('8105.yaml').read_text(encoding='utf-8').splitlines():
         fields = line.split('\t')
@@ -159,12 +161,15 @@ def generate_lexicon(out):
         word, count = line.rsplit(' ', 1)
         if re.fullmatch('[a-z]{2,32}', word):
             en.append((word, int(count)))
-    en = sorted(en, key=lambda p: (-p[1], p[0]))[:16000]
-    if (len(zh), len(en)) != (24000, 16000):
+    # Same pinned CC BY-SA source and attribution; retain more proper/common words
+    # for mixed composition, not only the small high-frequency prediction lane.
+    en = sorted(en, key=lambda p: (-p[1], p[0]))[:32000]
+    if (len(ranked), len(en)) != (96000, 32000):
         raise RuntimeError('Unexpected upstream lexicon counts')
     rows = dict(zh) | supplements | singles
     rows = sorted(rows.items(), key=lambda p: (-p[1], p[0]))
     (out / 'zh.tsv').write_text(''.join(f'{p}\t{t}\t{n}\n' for (p, t), n in rows), encoding='utf-8')
+    (out / 'zh-long.tsv').write_text(''.join(f'{p}\t{t}\t{n}\n' for (p, t), n in long_phrases), encoding='utf-8')
     (out / 'en.tsv').write_text(''.join(f'{w}\t{n}\n' for w, n in en), encoding='utf-8')
     notices = APP / 'crates/openless-core/src/ime_host_bridge/data'
     for name in ('RIME-LICENSE', 'CC-BY-SA-4.0.txt', 'README.md'):

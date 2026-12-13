@@ -102,7 +102,11 @@ impl CompactLm {
         {
             tokens[i] = self.ids.get(word).copied().unwrap_or(0);
         }
-        let len = context.len() + 1;
+        self.score_ids(&tokens[..context.len() + 1])
+    }
+
+    fn score_ids(&self, tokens: &[u32]) -> (f32, u8) {
+        let len = tokens.len();
         let b = self
             .owner
             .bytes(0, self.owner.len())
@@ -138,32 +142,28 @@ impl CompactLm {
         let mut out = Vec::new();
         let mut rest = text;
         while !rest.is_empty() {
-            let one = rest.chars().next().expect("nonempty").len_utf8();
-            let two = one + rest[one..].chars().next().map_or(0, char::len_utf8);
-            let n = if two > one && self.ids.contains_key(&rest[..two]) {
-                two
-            } else {
-                one
-            };
-            out.push(&rest[..n]);
-            rest = &rest[n..];
+            let (token, tail) = self.split_token(rest);
+            out.push(token);
+            rest = tail;
         }
         out
     }
-    /// Incremental bounded score for a dictionary edge in the sentence beam.
-    /// Only the last two tokens can affect the model. Avoid rescoring the prefix.
-    pub(crate) fn composition_score(&self, before: &str, text: &str) -> i64 {
-        let start = before.char_indices().rev().nth(3).map_or(0, |(i, _)| i);
-        let mut context = self.tokens(&before[start..]);
-        if context.is_empty() {
-            context.push("<s>");
+    fn split_token<'a>(&self, rest: &'a str) -> (&'a str, &'a str) {
+        let one = rest.chars().next().expect("nonempty").len_utf8();
+        let two = one + rest[one..].chars().next().map_or(0, char::len_utf8);
+        rest.split_at(if two > one && self.ids.contains_key(&rest[..two]) {
+            two
+        } else {
+            one
+        })
+    }
+
+    pub(crate) fn composition(&self) -> CompositionLm<'_> {
+        CompositionLm {
+            model: self,
+            transitions: vec![([NO_TOKEN; 3], 0); TRANSITION_SLOTS].into_boxed_slice(),
+            unigrams: HashMap::new(),
         }
-        let mut score = 0.0;
-        for token in self.tokens(text) {
-            score += self.score_token(&context, token).0;
-            context.push(token);
-        }
-        (score * 2.0).round() as i64
     }
 
     pub fn features(&self, before: &str, text: &str) -> (f32, f32, f32) {
@@ -190,6 +190,83 @@ impl CompactLm {
         )
     }
 }
+// Decode-local cache: paths with the same two-token history share transitions
+// without retokenizing their rendered prefixes at each new edge.
+const NO_TOKEN: u32 = u32::MAX;
+const TRANSITION_SLOTS: usize = 2048;
+pub(crate) struct CompositionLm<'a> {
+    model: &'a CompactLm,
+    transitions: Box<[([u32; 3], i64)]>,
+    unigrams: HashMap<u32, f32>,
+}
+impl CompositionLm<'_> {
+    pub(crate) const EMPTY: [u32; 2] = [NO_TOKEN; 2];
+
+    pub(crate) fn start(&self) -> [u32; 2] {
+        [
+            NO_TOKEN,
+            self.model.ids.get("<s>").copied().unwrap_or(NO_TOKEN),
+        ]
+    }
+
+    // The composition lexicon accepts at most 12 Han characters per edge.
+    pub(crate) fn tokens(&self, mut text: &str) -> ([u32; 12], usize) {
+        let mut ids = [NO_TOKEN; 12];
+        let mut len = 0;
+        for id in &mut ids {
+            if text.is_empty() {
+                break;
+            }
+            let (token, rest) = self.model.split_token(text);
+            *id = self.model.ids.get(token).copied().unwrap_or(NO_TOKEN);
+            text = rest;
+            len += 1;
+        }
+        debug_assert!(text.is_empty());
+        (ids, len)
+    }
+
+    pub(crate) fn advance(&mut self, mut ctx: [u32; 2], ids: &[u32]) -> (i64, [u32; 2]) {
+        let mut score = 0;
+        for &id in ids {
+            if id == NO_TOKEN {
+                score -= 26;
+                ctx = Self::EMPTY;
+                continue;
+            }
+            let key = [ctx[0], ctx[1], id];
+            // Direct-mapped cache with full-key verification. Collisions replace an
+            // entry and cannot change the score or increase the memory budget.
+            const MASK21: u32 = (1 << 21) - 1;
+            let packed = (u64::from(key[0] & MASK21) << 42)
+                | (u64::from(key[1] & MASK21) << 21) | u64::from(id);
+            let slot = (packed.wrapping_mul(0xa24baed4963ee407) ^ (packed >> 21))
+                .rotate_right(17) as usize & (TRANSITION_SLOTS - 1);
+            let entry = &mut self.transitions[slot];
+            if entry.0 != key {
+                let unigram = *self
+                    .unigrams
+                    .entry(id)
+                    .or_insert_with(|| self.model.score_ids(&[id]).0);
+                let start = key.iter().take_while(|&&i| i == NO_TOKEN).count();
+                let (conditional, backoff) = if start == 2 {
+                    (unigram, 0)
+                } else {
+                    self.model.score_ids(&key[start..])
+                };
+                // Downweight an isolated unigram relative to attested context;
+                // cap the gain and avoid the full unknown-token backoff cost.
+                let gain = (conditional - unigram).clamp(-2.0, 9.0);
+                let value = (unigram.max(-15.0) * 1.5 + gain * 3.0 + f32::from(backoff) * 0.5).round() as i64;
+                *entry = (key, value);
+            }
+            score += entry.1;
+            ctx = [ctx[1], id];
+        }
+        (score, ctx)
+    }
+}
+
 static ACTIVE: OnceLock<Mutex<Option<Arc<CompactLm>>>> = OnceLock::new();
 pub fn snapshot() -> Option<Arc<CompactLm>> {
     ACTIVE.get()?.lock().ok()?.clone()
@@ -278,6 +355,22 @@ mod tests {
         assert_eq!(m.score_token(&[], "未知"), (-10., 0));
         assert_eq!(m.score_token(&[], "甲"), (-33., 1));
     }
+    #[test]
+    fn composition_carries_history_across_edges_and_backs_off_on_unknowns() {
+        let model = parse(fixture()).unwrap();
+        let mut lm = model.composition();
+        let start = lm.start();
+        let (prefix, len) = lm.tokens("甲乙");
+        let (_, history) = lm.advance(start, &prefix[..len]);
+        let (last, len) = lm.tokens("丙");
+        let (with_history, _) = lm.advance(history, &last[..len]);
+        let (alone, _) = lm.advance(start, &last[..len]);
+        assert!(with_history > alone);
+        assert_eq!(lm.advance(history, &last[..len]).0, with_history);
+        let (unknown, len) = lm.tokens("丁");
+        assert_eq!(lm.advance(history, &unknown[..len]).1, CompositionLm::EMPTY);
+    }
+
     #[test]
     fn corrupt_rejected() {
         let b = fixture();

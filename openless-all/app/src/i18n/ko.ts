@@ -2807,6 +2807,8 @@ export const ko: typeof zhCN = {
     sherpaModelZipformer: 'Zipformer 스트리밍(중·영)',
     sherpaModelZipformerDesc:
       '말하는 동안 텍스트가 나오는 스트리밍 중·영어 모델로, 지연이 가장 낮아 실시간 받아쓰기에 적합합니다.',
+    sherpaModelXAsr: 'X-ASR 160ms 스트리밍 INT8(중국어/영어)',
+    sherpaModelXAsrDesc: '문장 부호를 지원하는 선택형 이중 언어 오프라인 받아쓰기 모델입니다. 설치 크기: 169.2 MB.',
     sherpaModelZipformerZh14m: 'Zipformer 14M 스트리밍(중국어)',
     sherpaModelZipformerZh14mDesc: '오프라인 중국어 받아쓰기를 위한 경량 모델입니다.',
     sherpaModelQwen3: 'Qwen3-ASR 0.6B INT8',

@@ -16,7 +16,9 @@ Do not treat this as a trained contextual language model.
   Source SHA256: `c1f07daa4680a437a04169211e4a80b19923fd61cff322753d3ee98a7e1bffc8`.
   Single-character fallbacks use `cn_dicts/8105.dict.yaml` at the same commit
   (SHA256 `1f9a42b91dea6982baee2551981780271aeffd78876662b9c9f324e56b37b120`).
-- `en.tsv`: 16,000 lowercase ASCII entries ranked by actual OpenSubtitles2018 occurrence
+- `zh-long.tsv`: the next frequency tier from the same pinned `base.dict.yaml`,
+  used only for long-input composition; same GPL-3.0 license and attribution.
+- `en.tsv`: 32,000 lowercase ASCII entries ranked by actual OpenSubtitles2018 occurrence
   counts, from **FrequencyWords**, author **Hermit Dave**, commit
   `525f9b560de45753a5ea01069454e72e9aa541c6`, file `content/2018/en/en_50k.txt`.
   https://github.com/hermitdave/FrequencyWords . **CC BY-SA 4.0 content** (not the

@@ -361,7 +361,13 @@ impl Controller {
         // The primary publication has already exposed these rows. Supplemental
         // queries may extend the lease, but must not decode the same beam again.
         let composed = if p.lexicon_enabled && p.lease.is_none() {
-            lexicon.composed(&p.input)
+            let native = p
+                .queries
+                .iter()
+                .zip(&results)
+                .find(|(query, _)| query.cost == 0 && query.text == p.input)
+                .map_or(&[][..], |(_, rows)| rows.as_slice());
+            lexicon.composed(&p.input, native)
         } else {
             Vec::new()
         };

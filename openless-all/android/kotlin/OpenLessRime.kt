@@ -33,7 +33,7 @@ internal object OpenLessRime {
     @Synchronized fun prepareNativeLexicon(context: Context) {
         val directory = File(context.filesDir, "ime-native-assets-v1")
         check(directory.mkdirs() || directory.isDirectory)
-        val optional = listOf("emoji_word.txt", "emoji_category.txt", "rime-emoji-LICENSE", "rime-emoji-AUTHORS")
+        val optional = listOf("zh-long.tsv", "emoji_word.txt", "emoji_category.txt", "rime-emoji-LICENSE", "rime-emoji-AUTHORS")
         val packaged = context.assets.list("rime")?.toSet() ?: emptySet()
         val marker = "lexicon-v1.json"
         val manifest = if (marker in packaged) context.assets.open("rime/$marker").use { it.readBytes() } else null

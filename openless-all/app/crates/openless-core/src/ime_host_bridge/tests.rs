@@ -919,6 +919,8 @@ fn shared_pro_recalls_full_mixed_and_long_candidates_in_top_twenty() {
             ("dakaigithub", "打开", "打开GitHub"),
             ("fayigeemail", "发", "发一个email"),
             ("yongpythonnihao", "用", "用python你好"),
+            ("yongAPIzhongguoSDK", "用", "用API中国SDK"),
+            ("dakaiq", "打开", "打开Q"),
             (
                 "mingtianzaoshangyiqiqugongyuansanburanhouyiqigongzuohuijiaxiuxi",
                 "明天早上",
@@ -999,9 +1001,13 @@ fn production_mixed_and_long_recall_replay() {
         )
         .unwrap());
     }
-    let mut stats = [(0, 0, 0); 2];
+    let mut stats = [(0, 0, 0); 3];
+    let mut timings = [Vec::new(), Vec::new(), Vec::new()];
+    let trace = std::env::var_os("OPENLESS_IME_RECALL_TRACE").is_some();
+    let mut total = 0;
     let lexicon = lexicon::Lexicon::load(&assets).unwrap();
     for line in std::fs::read_to_string(fixture).unwrap().lines() {
+        total += 1;
         let row: Row = serde_json::from_str(line).unwrap();
         let mixed = row.text.bytes().any(|b| b.is_ascii_alphabetic())
             && row
@@ -1009,9 +1015,6 @@ fn production_mixed_and_long_recall_replay() {
                 .chars()
                 .any(|c| ('\u{4e00}'..='\u{9faf}').contains(&c));
         let long = row.text.chars().count() >= 20;
-        if !mixed && !long {
-            continue;
-        }
         let mut d = Driver::new(Platform::Android);
         d.bridge.controller.lexicon = lexicon.clone();
         d.refresh(&row.input);
@@ -1033,6 +1036,7 @@ fn production_mixed_and_long_recall_replay() {
             .unwrap();
         let mut results = vec![Vec::new(); count];
         results[0].extend(row.candidates.iter().take(16).cloned());
+        let started = std::time::Instant::now();
         ok(&d.send(Command::PublishPro {
             ticket,
             results,
@@ -1045,6 +1049,7 @@ fn production_mixed_and_long_recall_replay() {
                 minute: 0,
             },
         }));
+        let publish_micros = started.elapsed().as_micros();
         let snapshot = d.bridge.controller.transaction.snapshot().unwrap();
         let hit = snapshot
             .candidates()
@@ -1052,20 +1057,48 @@ fn production_mixed_and_long_recall_replay() {
             .take(20)
             .any(|c| c.text() == row.text);
         let baseline = row.candidates.iter().take(20).any(|c| c == &row.text);
-        for (selected, stat) in [mixed, long].into_iter().zip(&mut stats) {
+        if trace && (mixed || long) {
+            println!(
+                "{}",
+                serde_json::json!({"input": row.input, "text": row.text,
+                "hit": hit, "published": snapshot.candidates().iter().take(20)
+                    .map(|c| c.text()).collect::<Vec<_>>() })
+            );
+        }
+        for ((selected, stat), timing) in [mixed, long, true]
+            .into_iter()
+            .zip(&mut stats)
+            .zip(&mut timings)
+        {
             if selected {
                 stat.0 += 1;
                 stat.1 += usize::from(baseline);
                 stat.2 += usize::from(hit);
+                timing.push(publish_micros);
             }
         }
     }
-    for (name, (count, baseline, current)) in ["mixed", "long"].into_iter().zip(stats) {
+    println!("Scanned {total} records");
+    for ((name, (count, baseline, current)), mut timing) in ["mixed", "long", "overall"]
+        .into_iter()
+        .zip(stats)
+        .zip(timings)
+    {
         println!("{name} Recall@20: {baseline}/{count} -> {current}/{count}");
-        assert!(
-            count > 0 && current > baseline,
-            "{name} recall did not improve"
-        );
+        timing.sort_unstable();
+        if count > 0 {
+            println!(
+                "{name} publish p50/p95: {}/{} µs",
+                timing[(count - 1) / 2],
+                timing[(count - 1) * 95 / 100]
+            );
+        }
+        if name != "overall" {
+            assert!(
+                count > 0 && current > baseline,
+                "{name} recall did not improve"
+            );
+        }
     }
 }
 

@@ -606,20 +606,13 @@ fn create_online_recognizer(alias: &str, dir: &Path) -> Result<OnlineRecognizer>
     config.rule2_min_trailing_silence = 1.2;
     config.rule3_min_utterance_length = 20.0;
     config.decoding_method = Some("greedy_search".into());
-    match sherpa_target(alias)?.sherpa_family() {
-        Some(openless_core::SherpaModelFamily::Zipformer) => {
-            config.model_config.tokens = Some(path_to_string(&dir.join("tokens.txt"))?);
-            config.model_config.transducer.encoder = Some(path_to_string(
-                &dir.join("encoder-epoch-99-avg-1.int8.onnx"),
-            )?);
-            config.model_config.transducer.decoder =
-                Some(path_to_string(&dir.join("decoder-epoch-99-avg-1.onnx"))?);
-            config.model_config.transducer.joiner = Some(path_to_string(
-                &dir.join("joiner-epoch-99-avg-1.int8.onnx"),
-            )?);
-        }
-        family => anyhow::bail!("sherpa-onnx family {family:?} is not supported by online ASR"),
-    }
+    let [encoder, decoder, joiner] = sherpa_target(alias)?
+        .sherpa_transducer_paths()
+        .ok_or_else(|| anyhow::anyhow!("{alias} is not a streaming transducer"))?;
+    config.model_config.tokens = Some(path_to_string(&dir.join("tokens.txt"))?);
+    config.model_config.transducer.encoder = Some(path_to_string(&dir.join(encoder))?);
+    config.model_config.transducer.decoder = Some(path_to_string(&dir.join(decoder))?);
+    config.model_config.transducer.joiner = Some(path_to_string(&dir.join(joiner))?);
     OnlineRecognizer::create(&config)
         .ok_or_else(|| anyhow::anyhow!("create sherpa-onnx online recognizer failed"))
 }
