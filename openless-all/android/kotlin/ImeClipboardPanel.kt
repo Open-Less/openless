@@ -22,6 +22,8 @@ internal class ImeClipboardPanel(
     private val onFeedback: () -> Unit = {},
     private val polishBusy: () -> Boolean = { false },
     private val cancelPolish: (ImeClipboardPanel) -> Unit = {},
+    private val editPhrase: (String?) -> Unit = {},
+    private val pastePhrase: (String) -> Unit = onPaste,
 ) : LinearLayout(context) {
     private val content = FrameLayout(context)
     private val rows = LinearLayout(context).apply { orientation = VERTICAL }
@@ -36,29 +38,76 @@ internal class ImeClipboardPanel(
     private var overlay: View? = null
     private var previousFocus: View? = null
 
+    private val phrases = ImeQuickPhrases(context)
+    private var clips = emptyList<String>()
+    private var showingPhrases = false
+    private var opened: ImeSwipeCard? = null
+    private val clipTab = button(ui("剪切板", "Clipboard"), "ime-tab-clips") { switch(false) }
+    private val phraseTab = button(ui("常用语", "Phrases"), "ime-tab-phrases") { switch(true) }
+    private val addPhrase = button("＋", "ime-phrase-add") { if (showingPhrases) editPhrase(null) }.apply {
+        contentDescription = ui("新增常用语", "Add phrase")
+    }
+
     init {
         orientation = VERTICAL
         setBackgroundColor(palette.surface)
-        addView(header, LayoutParams(-1, dp(40)))
+        val bar = FrameLayout(context)
+        bar.addView(header, FrameLayout.LayoutParams(-1, -1))
+        val tabs = LinearLayout(context).apply { isBaselineAligned = false }
+        tabs.addView(clipTab, LayoutParams(0, -1, 1f))
+        tabs.addView(phraseTab, LayoutParams(0, -1, 1f))
+        bar.addView(tabs, FrameLayout.LayoutParams(-1, dp(34), Gravity.CENTER).apply {
+            setMargins(dp(50), 0, dp(50), 0)
+        })
+        bar.addView(addPhrase, FrameLayout.LayoutParams(dp(40), dp(34), Gravity.END or Gravity.CENTER_VERTICAL))
+        addView(bar, LayoutParams(-1, dp(40)))
         content.addView(history, FrameLayout.LayoutParams(-1, -1))
         addView(content, LayoutParams(-1, 0, 1f))
     }
 
-    fun render(token: Long, entries: List<String>) {
-        val oldScroll = if (token == editorToken) history.scrollY else 0
+    fun showPhrases() = switch(true)
+
+    fun clearPrivateContent(token: Long) {
+        showingPhrases = false
+        setBlocked(true)
+        render(token, emptyList(), reset = true)
+    }
+
+    private fun switch(phrases: Boolean) {
+        if (blocked) return
+        showingPhrases = phrases
+        render(editorToken ?: return, clips, reset = true)
+    }
+
+    fun render(token: Long, entries: List<String>, reset: Boolean = false) {
+        if (token != editorToken) showingPhrases = false
+        clips = entries
+        val oldScroll = if (!reset && token == editorToken) history.scrollY else 0
+        listOf(clipTab, phraseTab).forEach { tab ->
+            tab.isSelected = (tab === phraseTab) == showingPhrases
+            tab.setTextColor(if (tab.isSelected) palette.accent else palette.secondaryText)
+            tab.alpha = if (tab.isSelected) 1f else .72f
+            tab.paint.isFakeBoldText = tab.isSelected
+        }
+        addPhrase.visibility = if (showingPhrases) VISIBLE else GONE
         cancelInteractions()
         editorToken = token
         val rendered = generation
         rows.removeAllViews()
-        if (entries.isEmpty()) rows.addView(label(ui("暂无剪贴板记录", "No clipboard history")).apply {
+        val saved = if (showingPhrases) phrases.entries() else emptyList()
+        val texts = if (showingPhrases) saved.map { it.text } else entries
+        val empty = if (showingPhrases) ui("暂无常用语，点 ＋ 新增", "Tap + to add a phrase") else ui("暂无剪贴板记录", "No clipboard history")
+        if (texts.isEmpty()) rows.addView(label(empty).apply {
             gravity = Gravity.CENTER
             setTextColor(palette.secondaryText)
         }, LayoutParams(-1, dp(48)))
-        entries.forEachIndexed { index, text ->
-            val card = button(text, "ime-clip-item-$index") {
+        texts.forEachIndexed { index, text ->
+            val entry = saved.getOrNull(index)
+            val id = if (entry == null) "ime-clip" else "ime-phrase"
+            val card = button(if (entry?.pinned == true) "↑  $text" else text, "$id-item-$index") {
                 if (rowCurrent(rendered)) {
                     ++actionGeneration
-                    onPaste(text)
+                    if (entry == null) onPaste(text) else pastePhrase(text)
                 }
             }.apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -66,14 +115,53 @@ internal class ImeClipboardPanel(
                 ellipsize = TextUtils.TruncateAt.END
                 minimumHeight = dp(48)
                 setPadding(dp(12), dp(6), dp(12), dp(6))
-                setOnLongClickListener {
+                if (entry == null) setOnLongClickListener {
                     if (!rowCurrent(rendered) || polishBusy()) false else {
                         showPolishMenu(text, rendered)
                         true
                     }
                 }
             }
-            rows.addView(card, LayoutParams(-1, -2).apply { setMargins(dp(6), dp(3), dp(6), dp(3)) })
+            val actions = LinearLayout(context)
+            fun action(name: String, title: String, weight: Float = 1f, run: () -> Unit) {
+                actions.addView(button(title, "$id-$name-$index") {
+                    if (rowCurrent(rendered) && actions.isShown) {
+                        opened?.close()
+                        run()
+                    }
+                }.apply {
+                    textSize = 13f
+                    if (name == "delete") setTextColor(palette.error)
+                }, LayoutParams(0, -1, weight))
+            }
+            if (entry == null) {
+                action("delete", ui("删除", "Delete")) {
+                    OpenLessClipboardHistory.delete(context, text)
+                    render(token, clips.filterNot { it == text })
+                }
+                action("polish", ui("润色", "Polish")) { if (!polishBusy()) showPolishMenu(text, rendered) }
+                action("save", ui("保存为常用语", "Save phrase"), 1.9f) {
+                    if (phrases.save(text)) {
+                        switch(true)
+                        android.widget.Toast.makeText(context, ui("已保存为常用语", "Phrase saved"), android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } else {
+                action("pin", if (entry.pinned) ui("取消置顶", "Unpin") else ui("置顶", "Pin")) {
+                    phrases.toggle(text)
+                    switch(true)
+                }
+                action("edit", ui("编辑", "Edit")) { editPhrase(text) }
+                action("delete", ui("删除", "Delete")) {
+                    phrases.delete(text)
+                    render(token, clips)
+                }
+            }
+            val row = ImeSwipeCard(card, actions) {
+                if (opened !== it) opened?.close()
+                opened = it
+            }
+            rows.addView(row, LayoutParams(-1, -2).apply { setMargins(dp(12), dp(2), dp(12), dp(2)) })
         }
         updateRows()
         history.post { if (rendered == generation) history.scrollTo(0, oldScroll) }
@@ -173,6 +261,7 @@ internal class ImeClipboardPanel(
             cancelPolish(this)
             ++actionGeneration
             dismissOverlay()
+            opened?.close()
         }
         blocked = value
         updateRows()
@@ -191,6 +280,8 @@ internal class ImeClipboardPanel(
         ++generation
         ++actionGeneration
         dismissOverlay()
+        opened?.close()
+        opened = null
         rows.cancelPendingInputEvents()
     }
 

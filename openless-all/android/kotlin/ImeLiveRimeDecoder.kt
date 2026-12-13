@@ -16,8 +16,12 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val request: (String, String, String) -> org.json.JSONObject = { op, session, arg -> OpenLessRime.request(op, session, arg) },
     override val fullPinyinRecall: Boolean = pinyin && scheme == "full",
     private val executor: Executor = RimeTaskQueue.executor,
+    private val allowSavedPhrases: Boolean = false,
 ) : ImeLiveDecoder {
     private val app = context.applicationContext
+    private val phrases by lazy { ImeQuickPhrases(app) }
+    override fun rankSaved(raw: String, rows: List<String>) =
+        if (allowSavedPhrases && fullPinyinRecall) phrases.rank(raw, rows) else rows
     private data class Menu(val raw: String, val preedit: String, val partial: Map<String, String>, val whole: Set<String>)
     override fun wholeChoices(raw: String, rows: List<String>) = menu?.takeIf { it.raw == raw }?.whole ?: rows.toSet()
     @Volatile private var menu: Menu? = null

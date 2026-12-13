@@ -26,6 +26,7 @@ internal class RimePinyinController(
     private val engineGeneration: () -> Long = { OpenLessRime.sessionGeneration },
 ) {
     private val context = context.applicationContext
+    private val savedPhrases by lazy { ImeQuickPhrases(this.context) }
     private val main = Handler(Looper.getMainLooper())
     private val worker = RimeTaskQueue.executor
     private val cloudWorker = Executors.newSingleThreadExecutor()
@@ -272,7 +273,9 @@ internal class RimePinyinController(
                 } else result
                 val prefix = argument.takeIf { operation == "boundary" && it.isNotEmpty() }
                 val menu = if (input.isNotEmpty() && preedit.firstOrNull()?.let(::isPinyinHan) != true)
-                    probeMenu(input, ranked, prefix) { epoch == generation && revision == requestId }
+                    probeMenu(input, ranked, prefix) { epoch == generation && revision == requestId }.let {
+                        if (learning && prefix == null) savedPhrases.rank(input, it) else it
+                    }
                 else ranked
                 main.post {
                     if (epoch != generation || revision != requestId) return@post

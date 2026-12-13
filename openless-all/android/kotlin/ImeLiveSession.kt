@@ -30,6 +30,7 @@ interface ImeLiveDecoder {
     fun partialChoices(raw: String): Map<String, String> = emptyMap()
     fun decode(raw: String): CompletableFuture<List<String>>
     fun wholeChoices(raw: String, rows: List<String>): Set<String> = rows.toSet()
+    fun rankSaved(raw: String, rows: List<String>): List<String> = rows
     fun decodeCorrection(raw: String): CompletableFuture<List<String>> = decodeVariant(raw)
     fun decodeVariant(raw: String): CompletableFuture<List<String>> = decode(raw)
     fun decodePrefix(raw: String): CompletableFuture<List<String>> = decode(raw)
@@ -1070,7 +1071,7 @@ class ImeLiveSession(
             ImePinyinRecall.improve(source, rows[primary], { !closed.get() && event == epoch.get() }, decoder.wholeChoices(source, rows[primary])) { variant ->
                 // Use the bounded, non-learning whole-word probe, never its preedit or offsets.
                 decodeCurrent(event) { decoder.decodeCorrection(variant) }
-            }.thenApply { improved -> rows.mapIndexed { i, values -> if (i == primary) improved else values } }
+            }.thenApply { improved -> rows.mapIndexed { i, values -> if (i == primary) decoder.rankSaved(source, improved) else values } }
         }
         work.thenCompose { rows ->
             if (!androidFull) CompletableFuture.completedFuture(rows to null)

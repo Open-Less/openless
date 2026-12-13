@@ -118,7 +118,7 @@ class ImePanelRefinementTest {
             assertEquals(9, (scroll.getChildAt(0) as ViewGroup).childCount)
             for (i in entries.indices) {
                 val row = panel.findViewWithTag<TextView>("ime-clip-item-$i")
-                scroll.scrollTo(0, row.top)
+                scroll.scrollTo(0, (row.parent as ImeSwipeCard).top)
                 assertTrue(row.getGlobalVisibleRect(Rect()))
                 assertEquals(2, row.maxLines)
                 assertEquals(2, row.layout.lineCount)

@@ -17,13 +17,14 @@ class ImeClipboardDictionaryStateTest {
     private fun all(view: View): List<View> = listOf(view) + if (view is ViewGroup)
         (0 until view.childCount).flatMap { all(view.getChildAt(it)) } else emptyList()
 
-    @Test fun historyHasNoEditingCommandsOrCardActionBars() {
+    @Test fun historyShowsTabsButKeepsCardActionsHiddenUntilSwipe() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c = owner.get()
             val panel = ImeClipboardPanel(c, ImePalette.resolve(false), View(c), false, {}, { _, _, _ -> })
             c.setContentView(panel)
             panel.render(1, listOf("word"))
-            assertEquals(listOf("ime-clip-item-0"), all(panel).filter { it.isClickable }.map { it.tag })
+            assertEquals(listOf("ime-tab-clips", "ime-tab-phrases", "ime-clip-item-0"),
+                all(panel).filter { it.isClickable && it.isShown }.map { it.tag })
         }
     }
 

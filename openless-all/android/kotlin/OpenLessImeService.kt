@@ -159,6 +159,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         { frame -> displayMain.post { android.view.Choreographer.getInstance().postFrameCallback { frame() } } },
         { it() }, displayTrace)
     private fun startLiveImeIfAllowed() {
+        // Phrase drafts use the local draft connection, never an actor bound to the host.
+        if (draftPurpose == DraftPurpose.PHRASE) return
         if (liveIme != null || liveQuarantined || inputMode != InputMode.ENGLISH || recording || processing) return
         val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
         // Ordinary keyboard decoding is first-class. The experiment flag controls extras,
@@ -184,7 +186,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val scheme = proConfig.optString("scheme", "full")
         val pinyin = latinInputMode == LatinInputMode.PINYIN
         val decoder = ImeLiveRimeDecoder(this, pinyin, scheme,
-            fullPinyinRecall = pinyin && scheme == "full" && !proConfig.optBoolean("t9"))
+            fullPinyinRecall = pinyin && scheme == "full" && !proConfig.optBoolean("t9"),
+            allowSavedPhrases = personalizedLearningAllowed())
         lateinit var model: ImeLiveSession
         model = ImeLiveSession(OpenLessNative::nativeImeActorLiveCall, port, decoder,
             render = { draft, rows, hint ->
@@ -2291,6 +2294,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun buildClipboardView(): View = ImeClipboardPanel(
         this, keyboardPalette(), buildVoiceHeader(), englishUi,
         onPaste = ::pasteClipboardHistory,
+        pastePhrase = { pastePanelText(it, record = false) },
+        editPhrase = ::openPhraseDraft,
         onPolish = ::polishClipboardHistory,
         onFeedback = ::performKeyHaptic,
         polishBusy = { clipboardPolish.busy },
@@ -2325,8 +2330,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val panel = clipboardPanel ?: return
         val epoch = sessionEpoch
         if (isSensitiveField(currentInputEditorInfo) || liveQuarantined) {
-            panel.render(epoch, emptyList())
-            panel.setBlocked(true)
+            panel.clearPrivateContent(epoch)
             return
         }
         panel.render(epoch, OpenLessClipboardHistory.load(this).map { it.text }.distinct())
@@ -2357,10 +2361,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    private fun pasteClipboardHistory(text: String) {
+    private fun pasteClipboardHistory(text: String) = pastePanelText(text, record = true)
+
+    private fun pastePanelText(text: String, record: Boolean) {
         if (!clipboardActionCurrent(sessionEpoch) || !liveHandoff()) return
         if (currentInputConnection?.commitText(text, 1) == true) {
-            if (!ImeStructuredClipboard.ephemeral(text)) OpenLessClipboardHistory.recordCopy(this, text)
+            if (record && !ImeStructuredClipboard.ephemeral(text)) OpenLessClipboardHistory.recordCopy(this, text)
             renderClipboardPanel()
         } else {
             OpenLessNativeNotice.makeText(this, ui("输入连接已失效，未粘贴", "Editor unavailable; nothing pasted"), Toast.LENGTH_SHORT).show()
@@ -3677,6 +3683,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         CLOUD_NOTE,
         /** Write it back into the host field, over the text it was opened with. */
         DICTATION_EDIT,
+        PHRASE,
     }
 
     /**
@@ -3733,6 +3740,24 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         clipboardSelectionActive = -1
         lastDictationText = null
         dictationTextUndone = false
+    }
+
+    private fun openPhraseDraft(original: String?) {
+        if (!clipboardActionCurrent(sessionEpoch)) return
+        if (draftEdit != null) {
+            OpenLessNativeNotice.makeText(this, ui("请先完成当前草稿", "Finish the current draft first"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!liveHandoff()) return
+        openDraft(DraftPurpose.PHRASE, original.orEmpty())
+        draftOriginalText = original
+        selectInputMode(InputMode.ENGLISH)
+    }
+
+    private fun finishPhraseDraft() {
+        closeDraft()
+        selectInputMode(InputMode.CLIPBOARD)
+        clipboardPanel?.showPhrases()
     }
 
     /** Puts the draft bar up with [text] in the box, caret at the end. */
@@ -3826,6 +3851,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         when (draftPurpose) {
             DraftPurpose.CLOUD_NOTE -> submitCloudNoteDraft(text)
             DraftPurpose.DICTATION_EDIT -> applyDictationEditDraft(text)
+            DraftPurpose.PHRASE -> {
+                if (ImeQuickPhrases(this).save(text, draftOriginalText)) finishPhraseDraft()
+                else showDraftMessage(ui("原常用语已删除", "Original phrase was removed"), true)
+            }
         }
     }
 
@@ -3924,6 +3953,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val restoreText = draftRestoreDictationText
         val restoreUndone = draftRestoreDictationUndone
         if (recording || processing) cancelDictation()
+        if (purpose == DraftPurpose.PHRASE) return finishPhraseDraft()
         closeDraft()
         if (purpose == DraftPurpose.CLOUD_NOTE) {
             setState("done", ui("已丢弃云笔记草稿", "Cloud note draft discarded"))
@@ -3969,6 +3999,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val message = draftMessage ?: when (draftPurpose) {
             DraftPurpose.CLOUD_NOTE -> ui("云笔记草稿", "Cloud note draft")
             DraftPurpose.DICTATION_EDIT -> ui("编辑后替换原文", "Edit, then replace")
+            DraftPurpose.PHRASE -> ui("确认保存常用语", "Confirm to save phrase")
         }
         draftBar?.render(
             message, draftMessage != null && draftMessageIsError, draftSubmitting,
