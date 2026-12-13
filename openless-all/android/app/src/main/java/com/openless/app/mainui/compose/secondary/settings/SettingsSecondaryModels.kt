@@ -1,0 +1,476 @@
+package com.openless.app.mainui.compose.secondary.settings
+
+import androidx.compose.runtime.Immutable
+
+const val SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS = 200
+const val SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS = 80
+const val SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS = 240
+const val SETTINGS_SECONDARY_PORTAL_Z_INDEX = 68f
+const val SETTINGS_SECONDARY_PICKER_Z_INDEX = 66f
+
+/** Product-owned voice engine choices; wire names stay behind the feature port. */
+enum class VoiceEngine(val stableId: String, val label: String) {
+    SYSTEM("system", "System voice"),
+    DICTUS("dictus", "DictusEngine"),
+    WHISPER("whisper", "Whisper"),
+}
+
+enum class CaptureMethod(val stableId: String, val label: String) {
+    HOLD_TO_SPEAK("hold-to-speak", "Hold to speak"),
+    TAP_TO_TOGGLE("tap-to-toggle", "Tap to toggle"),
+    AUTOMATIC("automatic", "Automatic"),
+}
+
+@Immutable
+data class VoiceModelStatus(
+    val checked: Boolean = false,
+    val checking: Boolean = false,
+    val available: Boolean = false,
+    val message: String? = null,
+) {
+    init {
+        message?.let {
+            require(it.codePointCount(0, it.length) <= SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS) {
+                "Voice model status message exceeds the presentation bound"
+            }
+        }
+    }
+}
+
+@Immutable
+data class VoiceSettingsState(
+    val engine: VoiceEngine = VoiceEngine.SYSTEM,
+    val model: VoiceModelStatus = VoiceModelStatus(),
+    val captureMethod: CaptureMethod = CaptureMethod.HOLD_TO_SPEAK,
+)
+
+enum class DictusVoiceButtonPosition(val stableId: String, val label: String) {
+    LEFT("left", "Left"),
+    RIGHT("right", "Right"),
+}
+
+enum class DictusSnapLevel(val stableId: String, val label: String, val percent: Int) {
+    LOW("low", "Low", 25),
+    MEDIUM_LOW("medium-low", "Medium", 40),
+    MEDIUM_HIGH("medium-high", "High", 55),
+    HIGH("high", "Maximum", 70),
+}
+
+@Immutable
+data class KeyboardSettingsState(
+    val height: DictusSnapLevel = DictusSnapLevel.MEDIUM_LOW,
+    val voiceButtonPosition: DictusVoiceButtonPosition = DictusVoiceButtonPosition.RIGHT,
+    val vibration: DictusSnapLevel = DictusSnapLevel.MEDIUM_LOW,
+    val volume: DictusSnapLevel = DictusSnapLevel.MEDIUM_LOW,
+) {
+    companion object {
+        val DEFAULT = KeyboardSettingsState()
+    }
+}
+
+enum class PipelineMode(val stableId: String, val label: String) {
+    TRADITIONAL("traditional", "Traditional"),
+    MULTIMODAL("multimodal", "Multimodal"),
+}
+
+enum class ProviderKind(val stableId: String, val label: String) {
+    ASR("asr", "Voice recognition"),
+    LLM("llm", "Language model"),
+    OMNI("omni", "Multimodal"),
+}
+
+@Immutable
+data class ProviderUi(
+    val id: String,
+    val name: String,
+    val kind: ProviderKind,
+    val enabled: Boolean = true,
+    val configured: Boolean = false,
+) {
+    init {
+        require(id.isNotBlank()) { "Provider identity must not be blank" }
+        require(name.isNotBlank()) { "Provider name must not be blank" }
+        require(name.codePointCount(0, name.length) <= SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS) {
+            "Provider name exceeds the presentation bound"
+        }
+    }
+}
+
+/** Secret input is intentionally non-data and redacts itself in diagnostics. */
+class ProviderApiKey private constructor(private val value: String) {
+    fun isAcceptable(): Boolean = value.length >= MIN_LENGTH && value.none(Char::isWhitespace)
+
+    fun length(): Int = value.length
+
+    fun maskedInput(): String = "•".repeat(value.length)
+
+    internal fun revealForCredentialAdapter(): String = value
+
+    override fun toString(): String = "<redacted-credential>"
+
+    companion object {
+        private const val MIN_LENGTH = 8
+        fun fromInput(value: String): ProviderApiKey = ProviderApiKey(value.take(MAX_LENGTH))
+        const val MAX_LENGTH: Int = 512
+    }
+}
+
+@Immutable
+data class ProviderDraft(
+    val existingProviderId: String?,
+    val name: String,
+    val kind: ProviderKind,
+    val apiKey: ProviderApiKey? = null,
+    val validationMessage: String? = null,
+) {
+    init {
+        require(name.codePointCount(0, name.length) <= SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS) {
+            "Provider draft name exceeds the presentation bound"
+        }
+        validationMessage?.let {
+            require(it.codePointCount(0, it.length) <= SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS) {
+                "Provider validation message exceeds the presentation bound"
+            }
+        }
+    }
+}
+
+sealed interface SettingsSecondaryOverlay {
+    data object None : SettingsSecondaryOverlay
+    data object CaptureMethodPortal : SettingsSecondaryOverlay
+    data class ProviderPickerPortal(val draft: ProviderDraft) : SettingsSecondaryOverlay
+    data class ProviderConfiguration(val draft: ProviderDraft) : SettingsSecondaryOverlay
+}
+
+@Immutable
+data class SettingsSecondaryPersistedState(
+    val voice: VoiceSettingsState,
+    val keyboard: KeyboardSettingsState,
+    val pipeline: PipelineMode,
+    val providers: List<ProviderUi>,
+) {
+    init {
+        require(providers.map { it.id }.distinct().size == providers.size) {
+            "Provider identities must be unique"
+        }
+    }
+}
+
+@Immutable
+data class SettingsSecondaryUiState(
+    val voice: VoiceSettingsState = VoiceSettingsState(),
+    val keyboard: KeyboardSettingsState = KeyboardSettingsState.DEFAULT,
+    val pipeline: PipelineMode = PipelineMode.TRADITIONAL,
+    val providers: List<ProviderUi> = emptyList(),
+    val overlay: SettingsSecondaryOverlay = SettingsSecondaryOverlay.None,
+    val toast: String? = null,
+    val saving: Boolean = false,
+    val lastDeletedProvider: ProviderUi? = null,
+) {
+    init {
+        require(providers.map { it.id }.distinct().size == providers.size) {
+            "Provider identities must be unique"
+        }
+        toast?.let {
+            require(it.codePointCount(0, it.length) <= SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS) {
+                "Settings toast exceeds the presentation bound"
+            }
+        }
+    }
+
+    val isOverlayOpen: Boolean get() = overlay !is SettingsSecondaryOverlay.None
+
+    fun persisted(): SettingsSecondaryPersistedState = SettingsSecondaryPersistedState(
+        voice = voice,
+        keyboard = keyboard,
+        pipeline = pipeline,
+        providers = providers.toList(),
+    )
+}
+
+sealed interface SettingsSecondaryPlatformIntent {
+    data object RequestMicrophonePermission : SettingsSecondaryPlatformIntent
+
+    data class ValidateProviderCredential(
+        val providerId: String?,
+        val providerName: String,
+        val kind: ProviderKind,
+        val credential: ProviderApiKey,
+    ) : SettingsSecondaryPlatformIntent
+}
+
+sealed interface SettingsSecondaryEffect {
+    data class AutoSave(val snapshot: SettingsSecondaryPersistedState) : SettingsSecondaryEffect
+    data object CheckVoiceModel : SettingsSecondaryEffect
+    data class DeleteProvider(val snapshot: SettingsSecondaryPersistedState) : SettingsSecondaryEffect
+    data object RestoreProvider : SettingsSecondaryEffect
+    data class Platform(val intent: SettingsSecondaryPlatformIntent) : SettingsSecondaryEffect
+}
+
+sealed interface SettingsSecondaryModelCheckOutcome {
+    data class Completed(val available: Boolean, val message: String? = null) : SettingsSecondaryModelCheckOutcome
+    data class Failed(val message: String) : SettingsSecondaryModelCheckOutcome
+}
+
+sealed interface SettingsSecondaryCredentialOutcome {
+    data class Accepted(val providerId: String?) : SettingsSecondaryCredentialOutcome
+    data class Rejected(val message: String) : SettingsSecondaryCredentialOutcome
+}
+
+sealed interface SettingsSecondaryIntent {
+    data class SelectVoiceEngine(val engine: VoiceEngine) : SettingsSecondaryIntent
+    data object CheckVoiceModel : SettingsSecondaryIntent
+    data object RequestMicrophonePermission : SettingsSecondaryIntent
+    data object OpenCaptureMethodPortal : SettingsSecondaryIntent
+    data class SelectCaptureMethod(val method: CaptureMethod) : SettingsSecondaryIntent
+
+    data class SetKeyboardHeight(val level: DictusSnapLevel) : SettingsSecondaryIntent
+    data class SetVoiceButtonPosition(val position: DictusVoiceButtonPosition) : SettingsSecondaryIntent
+    data class SetVibration(val level: DictusSnapLevel) : SettingsSecondaryIntent
+    data class SetVolume(val level: DictusSnapLevel) : SettingsSecondaryIntent
+    data object ResetKeyboard : SettingsSecondaryIntent
+
+    data class SelectPipeline(val pipeline: PipelineMode) : SettingsSecondaryIntent
+    data class ToggleProvider(val providerId: String) : SettingsSecondaryIntent
+    data class DeleteProvider(val providerId: String) : SettingsSecondaryIntent
+    data object UndoDeleteProvider : SettingsSecondaryIntent
+    data class OpenProviderConfiguration(val providerId: String?) : SettingsSecondaryIntent
+    data object OpenProviderPicker : SettingsSecondaryIntent
+    data class SelectProviderKind(val kind: ProviderKind) : SettingsSecondaryIntent
+    data object CloseOverlay : SettingsSecondaryIntent
+    data class SetProviderName(val name: String) : SettingsSecondaryIntent
+    data class SetProviderApiKey(val value: String) : SettingsSecondaryIntent
+    data object ValidateProvider : SettingsSecondaryIntent
+
+    data class ModelCheckCompleted(val outcome: SettingsSecondaryModelCheckOutcome) : SettingsSecondaryIntent
+    data class CredentialValidationCompleted(val outcome: SettingsSecondaryCredentialOutcome) : SettingsSecondaryIntent
+    data object DismissToast : SettingsSecondaryIntent
+}
+
+@Immutable
+data class SettingsSecondaryReduction(
+    val state: SettingsSecondaryUiState,
+    val effect: SettingsSecondaryEffect? = null,
+)
+
+fun reduceSettingsSecondary(
+    state: SettingsSecondaryUiState,
+    intent: SettingsSecondaryIntent,
+): SettingsSecondaryReduction = when (intent) {
+    is SettingsSecondaryIntent.SelectVoiceEngine -> state.changeAndSave(
+        state.copy(voice = state.voice.copy(engine = intent.engine)),
+    )
+    SettingsSecondaryIntent.CheckVoiceModel -> SettingsSecondaryReduction(
+        state.copy(voice = state.voice.copy(model = state.voice.model.copy(checking = true),), toast = null),
+        SettingsSecondaryEffect.CheckVoiceModel,
+    )
+    SettingsSecondaryIntent.RequestMicrophonePermission -> SettingsSecondaryReduction(
+        state,
+        SettingsSecondaryEffect.Platform(SettingsSecondaryPlatformIntent.RequestMicrophonePermission),
+    )
+    SettingsSecondaryIntent.OpenCaptureMethodPortal -> SettingsSecondaryReduction(
+        state.copy(overlay = SettingsSecondaryOverlay.CaptureMethodPortal),
+    )
+    is SettingsSecondaryIntent.SelectCaptureMethod -> state.changeAndSave(
+        state.copy(
+            voice = state.voice.copy(captureMethod = intent.method),
+            overlay = SettingsSecondaryOverlay.None,
+        ),
+    )
+
+    is SettingsSecondaryIntent.SetKeyboardHeight -> state.changeAndSave(
+        state.copy(keyboard = state.keyboard.copy(height = intent.level)),
+    )
+    is SettingsSecondaryIntent.SetVoiceButtonPosition -> state.changeAndSave(
+        state.copy(keyboard = state.keyboard.copy(voiceButtonPosition = intent.position)),
+    )
+    is SettingsSecondaryIntent.SetVibration -> state.changeAndSave(
+        state.copy(keyboard = state.keyboard.copy(vibration = intent.level)),
+    )
+    is SettingsSecondaryIntent.SetVolume -> state.changeAndSave(
+        state.copy(keyboard = state.keyboard.copy(volume = intent.level)),
+    )
+    SettingsSecondaryIntent.ResetKeyboard -> state.changeAndSave(
+        state.copy(keyboard = KeyboardSettingsState.DEFAULT),
+    )
+
+    is SettingsSecondaryIntent.SelectPipeline -> state.changeAndSave(
+        state.copy(pipeline = intent.pipeline),
+    )
+    is SettingsSecondaryIntent.ToggleProvider -> {
+        val updated = state.providers.map { provider ->
+            if (provider.id == intent.providerId) provider.copy(enabled = !provider.enabled) else provider
+        }
+        if (updated == state.providers) SettingsSecondaryReduction(state)
+        else state.changeAndSave(state.copy(providers = updated))
+    }
+    is SettingsSecondaryIntent.DeleteProvider -> {
+        val deleted = state.providers.firstOrNull { it.id == intent.providerId }
+        if (deleted == null) {
+            SettingsSecondaryReduction(state)
+        } else {
+            SettingsSecondaryReduction(
+                state = state.copy(
+                    providers = state.providers.filterNot { it.id == intent.providerId },
+                    lastDeletedProvider = deleted,
+                    toast = "Provider removed",
+                    saving = true,
+                ),
+                effect = SettingsSecondaryEffect.DeleteProvider(state.copy(
+                    providers = state.providers.filterNot { it.id == intent.providerId },
+                ).persisted()),
+            )
+        }
+    }
+    SettingsSecondaryIntent.UndoDeleteProvider -> state.lastDeletedProvider?.let { deleted ->
+        state.changeAndSave(
+            state.copy(
+                providers = (state.providers + deleted).distinctBy { it.id },
+                lastDeletedProvider = null,
+                toast = "Provider restored",
+            ),
+            effect = SettingsSecondaryEffect.RestoreProvider,
+        )
+    } ?: SettingsSecondaryReduction(state)
+    is SettingsSecondaryIntent.OpenProviderConfiguration -> {
+        val provider = state.providers.firstOrNull { it.id == intent.providerId }
+        val draft = ProviderDraft(
+            existingProviderId = provider?.id,
+            name = provider?.name.orEmpty(),
+            kind = provider?.kind ?: ProviderKind.ASR,
+        )
+        SettingsSecondaryReduction(state.copy(overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft)))
+    }
+    SettingsSecondaryIntent.OpenProviderPicker -> {
+        val draft = (state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration)?.draft
+        if (draft == null) SettingsSecondaryReduction(state)
+        else SettingsSecondaryReduction(state.copy(overlay = SettingsSecondaryOverlay.ProviderPickerPortal(draft)))
+    }
+    is SettingsSecondaryIntent.SelectProviderKind -> {
+        val picker = state.overlay as? SettingsSecondaryOverlay.ProviderPickerPortal
+        if (picker == null) SettingsSecondaryReduction(state)
+        else SettingsSecondaryReduction(
+            state.copy(
+                overlay = SettingsSecondaryOverlay.ProviderConfiguration(
+                    picker.draft.copy(kind = intent.kind),
+                ),
+            ),
+        )
+    }
+    SettingsSecondaryIntent.CloseOverlay -> SettingsSecondaryReduction(
+        state.copy(overlay = SettingsSecondaryOverlay.None),
+    )
+    is SettingsSecondaryIntent.SetProviderName -> state.updateProviderDraft { copy(name = boundedProviderName(intent.name), validationMessage = null) }
+    is SettingsSecondaryIntent.SetProviderApiKey -> state.updateProviderDraft {
+        copy(apiKey = ProviderApiKey.fromInput(intent.value), validationMessage = null)
+    }
+    SettingsSecondaryIntent.ValidateProvider -> validateProvider(state)
+
+    is SettingsSecondaryIntent.ModelCheckCompleted -> when (val outcome = intent.outcome) {
+        is SettingsSecondaryModelCheckOutcome.Completed -> SettingsSecondaryReduction(
+            state.copy(
+                voice = state.voice.copy(
+                    model = VoiceModelStatus(
+                        checked = true,
+                        checking = false,
+                        available = outcome.available,
+                        message = outcome.message,
+                    ),
+                ),
+                toast = outcome.message ?: if (outcome.available) "Model is ready" else "Model is unavailable",
+            ),
+        )
+        is SettingsSecondaryModelCheckOutcome.Failed -> SettingsSecondaryReduction(
+            state.copy(
+                voice = state.voice.copy(model = VoiceModelStatus(checked = true, message = outcome.message)),
+                toast = outcome.message,
+            ),
+        )
+    }
+    is SettingsSecondaryIntent.CredentialValidationCompleted -> applyCredentialOutcome(state, intent.outcome)
+    SettingsSecondaryIntent.DismissToast -> SettingsSecondaryReduction(state.copy(toast = null))
+}
+
+private fun validateProvider(state: SettingsSecondaryUiState): SettingsSecondaryReduction {
+    val overlay = state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration
+        ?: return SettingsSecondaryReduction(state)
+    val draft = overlay.draft
+    val message = when {
+        draft.name.isBlank() -> "Provider name is required."
+        draft.apiKey == null || !draft.apiKey.isAcceptable() -> "Enter a valid API key."
+        else -> null
+    }
+    if (message != null) {
+        return SettingsSecondaryReduction(
+            state.copy(overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft.copy(validationMessage = message))),
+        )
+    }
+    val credential = checkNotNull(draft.apiKey)
+    return SettingsSecondaryReduction(
+        state.copy(saving = true),
+        SettingsSecondaryEffect.Platform(
+            SettingsSecondaryPlatformIntent.ValidateProviderCredential(
+                providerId = draft.existingProviderId,
+                providerName = draft.name,
+                kind = draft.kind,
+                credential = credential,
+            ),
+        ),
+    )
+}
+
+private fun applyCredentialOutcome(
+    state: SettingsSecondaryUiState,
+    outcome: SettingsSecondaryCredentialOutcome,
+): SettingsSecondaryReduction = when (outcome) {
+    is SettingsSecondaryCredentialOutcome.Rejected -> SettingsSecondaryReduction(
+        state.copy(
+            saving = false,
+            overlay = (state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration)?.let {
+                SettingsSecondaryOverlay.ProviderConfiguration(
+                    it.draft.copy(validationMessage = outcome.message),
+                )
+            } ?: state.overlay,
+            toast = outcome.message,
+        ),
+    )
+    is SettingsSecondaryCredentialOutcome.Accepted -> {
+        val overlay = state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration
+            ?: return SettingsSecondaryReduction(state.copy(saving = false))
+        val draft = overlay.draft
+        val id = outcome.providerId ?: draft.existingProviderId ?: stableProviderId(draft)
+        val provider = ProviderUi(id = id, name = draft.name.trim(), kind = draft.kind, configured = true)
+        val providers = (state.providers.filterNot { it.id == id } + provider).toList()
+        val next = state.copy(
+            providers = providers,
+            overlay = SettingsSecondaryOverlay.None,
+            saving = false,
+            toast = "Provider saved",
+            lastDeletedProvider = null,
+        )
+        SettingsSecondaryReduction(next, SettingsSecondaryEffect.AutoSave(next.persisted()))
+    }
+}
+
+private fun stableProviderId(draft: ProviderDraft): String =
+    "${draft.kind.stableId}:${draft.name.trim().lowercase().replace(Regex("\\s+"), "-")}"
+
+private fun SettingsSecondaryUiState.updateProviderDraft(
+    update: ProviderDraft.() -> ProviderDraft,
+): SettingsSecondaryReduction {
+    val overlay = overlay as? SettingsSecondaryOverlay.ProviderConfiguration ?: return SettingsSecondaryReduction(this)
+    return SettingsSecondaryReduction(
+        copy(overlay = SettingsSecondaryOverlay.ProviderConfiguration(update(overlay.draft))),
+    )
+}
+
+private fun SettingsSecondaryUiState.changeAndSave(
+    next: SettingsSecondaryUiState,
+    effect: SettingsSecondaryEffect = SettingsSecondaryEffect.AutoSave(next.persisted()),
+): SettingsSecondaryReduction = SettingsSecondaryReduction(
+    next.copy(saving = true),
+    effect,
+)
+
+private fun boundedProviderName(value: String): String =
+    value.take(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS)

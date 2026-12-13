@@ -1,0 +1,452 @@
+package com.openless.app.mainui.compose.secondary.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.layout.animateContentSize
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.invisibleToUser
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import androidx.compose.animation.core.tween
+import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
+import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
+import com.openless.app.mainui.compose.designsystem.OpenLessSearchField
+import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
+import com.openless.app.mainui.compose.foundation.OpenLessTheme
+
+@Composable
+fun SettingsSecondaryScreen(
+    state: SettingsSecondaryUiState,
+    query: String = "",
+    onQueryChange: (String) -> Unit = {},
+    onIntent: (SettingsSecondaryIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = OpenLessTheme.tokens
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(tokens.colors.canvas)
+            .testTag(SettingsSecondarySemantics.ROOT),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(tokens.spacing.page)
+                .semantics(mergeDescendants = true) {
+                    if (state.isOverlayOpen) invisibleToUser()
+                },
+        ) {
+            BasicText("Settings", style = tokens.typography.largeTitle)
+            OpenLessSearchField(
+                query = query.take(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS),
+                onQueryChange = { onQueryChange(it.take(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)) },
+                placeholder = "Search settings",
+                contentDescription = "Search settings",
+                modifier = Modifier.padding(vertical = tokens.spacing.control),
+                enabled = !state.isOverlayOpen,
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
+            ) {
+                VoiceSettingsSection(state, onIntent)
+                KeyboardSettingsSection(state, onIntent)
+                DeveloperSettingsSection(state, onIntent)
+            }
+            Spacer(Modifier.height(tokens.spacing.dockClearance))
+        }
+        state.toast?.let { message ->
+            SettingsToast(message, onDismiss = { onIntent(SettingsSecondaryIntent.DismissToast) })
+        }
+        when (val overlay = state.overlay) {
+            SettingsSecondaryOverlay.None -> Unit
+            SettingsSecondaryOverlay.CaptureMethodPortal -> CaptureMethodPortal(state.voice.captureMethod, onIntent)
+            is SettingsSecondaryOverlay.ProviderPickerPortal -> ProviderPickerPortal(overlay.draft, onIntent)
+            is SettingsSecondaryOverlay.ProviderConfiguration -> ProviderConfigurationSheet(overlay.draft, onIntent)
+        }
+    }
+}
+
+@Composable
+private fun VoiceSettingsSection(
+    state: SettingsSecondaryUiState,
+    onIntent: (SettingsSecondaryIntent) -> Unit,
+) {
+    val tokens = OpenLessTheme.tokens
+    SettingsSecondarySection("Voice", SettingsSecondarySemantics.VOICE_SECTION) {
+        BasicText("Voice engine", style = tokens.typography.subhead)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+            VoiceEngine.entries.forEach { engine ->
+                OpenLessSemanticButton(
+                    label = engine.label,
+                    state = OpenLessComponentState(
+                        selected = state.voice.engine == engine,
+                        contentDescription = "Voice engine: ${engine.label}",
+                    ),
+                    modifier = Modifier.weight(1f).testTag("${SettingsSecondarySemantics.ENGINE}.${engine.stableId}"),
+                    onClick = { onIntent(SettingsSecondaryIntent.SelectVoiceEngine(engine)) },
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        ) {
+            OpenLessSemanticButton(
+                label = when {
+                    state.voice.model.checking -> "Checking model…"
+                    state.voice.model.available -> "Model ready"
+                    state.voice.model.checked -> "Model unavailable"
+                    else -> "Check model"
+                },
+                state = OpenLessComponentState(
+                    busy = state.voice.model.checking,
+                    contentDescription = "Check voice model",
+                    stateDescription = state.voice.model.message,
+                ),
+                modifier = Modifier.testTag(SettingsSecondarySemantics.MODEL_CHECK),
+                onClick = { onIntent(SettingsSecondaryIntent.CheckVoiceModel) },
+            )
+            OpenLessSemanticButton(
+                label = "Microphone permission",
+                state = OpenLessComponentState(contentDescription = "Request microphone permission"),
+                modifier = Modifier.testTag(SettingsSecondarySemantics.MICROPHONE_PERMISSION),
+                onClick = { onIntent(SettingsSecondaryIntent.RequestMicrophonePermission) },
+            )
+        }
+        OpenLessSemanticButton(
+            label = "Capture: ${state.voice.captureMethod.label}",
+            state = OpenLessComponentState(contentDescription = "Capture method"),
+            modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.CAPTURE_METHOD),
+            onClick = { onIntent(SettingsSecondaryIntent.OpenCaptureMethodPortal) },
+        )
+    }
+}
+
+@Composable
+private fun KeyboardSettingsSection(
+    state: SettingsSecondaryUiState,
+    onIntent: (SettingsSecondaryIntent) -> Unit,
+) {
+    val tokens = OpenLessTheme.tokens
+    SettingsSecondarySection("Keyboard", SettingsSecondarySemantics.KEYBOARD_SECTION) {
+        DictusKeyboardPreview(state.keyboard, Modifier.testTag(SettingsSecondarySemantics.DICTUS_PREVIEW))
+        SnapControl("Keyboard height", state.keyboard.height, SettingsSecondarySemantics.KEYBOARD_HEIGHT) {
+            onIntent(SettingsSecondaryIntent.SetKeyboardHeight(it))
+        }
+        SnapControl("Voice button position", state.keyboard.voiceButtonPosition, SettingsSecondarySemantics.VOICE_BUTTON_POSITION) {
+            val next = if (it.percent <= DictusSnapLevel.MEDIUM_LOW.percent) DictusVoiceButtonPosition.LEFT else DictusVoiceButtonPosition.RIGHT
+            onIntent(SettingsSecondaryIntent.SetVoiceButtonPosition(next))
+        }
+        SnapControl("Vibration", state.keyboard.vibration, SettingsSecondarySemantics.VIBRATION) {
+            onIntent(SettingsSecondaryIntent.SetVibration(it))
+        }
+        SnapControl("Volume", state.keyboard.volume, SettingsSecondarySemantics.VOLUME) {
+            onIntent(SettingsSecondaryIntent.SetVolume(it))
+        }
+        OpenLessSemanticButton(
+            label = "Reset keyboard",
+            state = OpenLessComponentState(contentDescription = "Reset keyboard settings"),
+            modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.KEYBOARD_RESET),
+            onClick = { onIntent(SettingsSecondaryIntent.ResetKeyboard) },
+        )
+    }
+}
+
+@Composable
+private fun DictusKeyboardPreview(state: KeyboardSettingsState, modifier: Modifier = Modifier) {
+    val tokens = OpenLessTheme.tokens
+    val height = (state.height.percent * 1.7f).dp
+    OpenLessGlassSurface(
+        modifier = modifier.fillMaxWidth().height(height.coerceAtLeast(92.dp)),
+        contentDescription = "DictusEngine keyboard preview",
+    ) {
+        Column(Modifier.fillMaxSize().padding(tokens.spacing.control), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                BasicText("DictusEngine", style = tokens.typography.subhead)
+                Box(
+                    Modifier.size(30.dp).background(ColorBlue, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) { BasicText("麦", style = tokens.typography.caption.copy(color = tokens.colors.onAccent)) }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                repeat(8) { Box(Modifier.weight(1f).height(24.dp).background(tokens.colors.surfaceMuted, tokens.shapes.control)) }
+            }
+        }
+    }
+}
+
+private val ColorBlue = androidx.compose.ui.graphics.Color(0xFF3D7EFF)
+
+@Composable
+private fun <T> SnapControl(
+    label: String,
+    value: T,
+    tag: String,
+    onSelected: (DictusSnapLevel) -> Unit,
+) {
+    val tokens = OpenLessTheme.tokens
+    val selected = when (value) {
+        is DictusSnapLevel -> value
+        is DictusVoiceButtonPosition -> if (value == DictusVoiceButtonPosition.LEFT) DictusSnapLevel.MEDIUM_LOW else DictusSnapLevel.HIGH
+        else -> DictusSnapLevel.MEDIUM_LOW
+    }
+    Column(Modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            BasicText(label, style = tokens.typography.body)
+            BasicText(selected.label, style = tokens.typography.footnote)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            DictusSnapLevel.entries.forEach { level ->
+                OpenLessSemanticButton(
+                    label = level.label,
+                    state = OpenLessComponentState(selected = selected == level, contentDescription = "$label: ${level.label}"),
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelected(level) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeveloperSettingsSection(
+    state: SettingsSecondaryUiState,
+    onIntent: (SettingsSecondaryIntent) -> Unit,
+) {
+    val tokens = OpenLessTheme.tokens
+    SettingsSecondarySection("Developer", SettingsSecondarySemantics.DEVELOPER_SECTION) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+            PipelineMode.entries.forEach { mode ->
+                OpenLessSemanticButton(
+                    label = mode.label,
+                    state = OpenLessComponentState(selected = state.pipeline == mode, contentDescription = "Pipeline: ${mode.label}"),
+                    modifier = Modifier.weight(1f).testTag("${SettingsSecondarySemantics.PIPELINE}.${mode.stableId}"),
+                    onClick = { onIntent(SettingsSecondaryIntent.SelectPipeline(mode)) },
+                )
+            }
+        }
+        if (state.pipeline == PipelineMode.MULTIMODAL) {
+            BasicText("Multimodal providers", style = tokens.typography.subhead)
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = tween(OpenLessTheme.tokens.motion.controlMillis))
+                .testTag(SettingsSecondarySemantics.PROVIDERS),
+            verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        ) {
+            state.providers.forEach { provider ->
+                ProviderRow(provider, onIntent)
+            }
+        }
+        OpenLessSemanticButton(
+            label = "+ Add provider",
+            state = OpenLessComponentState(contentDescription = "Add provider"),
+            modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.PROVIDER_CONFIG),
+            onClick = { onIntent(SettingsSecondaryIntent.OpenProviderConfiguration(null)) },
+        )
+    }
+}
+
+@Composable
+private fun ProviderRow(provider: ProviderUi, onIntent: (SettingsSecondaryIntent) -> Unit) {
+    val tokens = OpenLessTheme.tokens
+    OpenLessGlassSurface(modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.provider(provider.id))) {
+        Row(
+            Modifier.fillMaxWidth().padding(tokens.spacing.control),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        ) {
+            Column(Modifier.weight(1f)) {
+                BasicText(provider.name, style = tokens.typography.body)
+                BasicText(if (provider.configured) "Configured" else "Not configured", style = tokens.typography.footnote)
+            }
+            OpenLessSemanticButton(
+                label = if (provider.enabled) "On" else "Off",
+                state = OpenLessComponentState(selected = provider.enabled, contentDescription = "Toggle ${provider.name}"),
+                modifier = Modifier.testTag(SettingsSecondarySemantics.providerToggle(provider.id)),
+                onClick = { onIntent(SettingsSecondaryIntent.ToggleProvider(provider.id)) },
+            )
+            OpenLessSemanticButton(
+                label = "Delete",
+                state = OpenLessComponentState(contentDescription = "Delete ${provider.name}"),
+                modifier = Modifier.testTag(SettingsSecondarySemantics.providerDelete(provider.id)),
+                onClick = { onIntent(SettingsSecondaryIntent.DeleteProvider(provider.id)) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsSecondarySection(title: String, tag: String, content: @Composable () -> Unit) {
+    val tokens = OpenLessTheme.tokens
+    Column(Modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+        BasicText(title, style = tokens.typography.title)
+        OpenLessGlassSurface(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.CaptureMethodPortal(current: CaptureMethod, onIntent: (SettingsSecondaryIntent) -> Unit) {
+    SettingsPortalSurface(SettingsSecondarySemantics.CAPTURE_METHOD_PORTAL) {
+        BasicText("Capture method", style = OpenLessTheme.tokens.typography.title)
+        CaptureMethod.entries.forEach { method ->
+            OpenLessSemanticButton(
+                label = method.label,
+                state = OpenLessComponentState(selected = method == current, contentDescription = method.label),
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onIntent(SettingsSecondaryIntent.SelectCaptureMethod(method)) },
+            )
+        }
+        CloseOverlayButton(onIntent)
+    }
+}
+
+@Composable
+private fun BoxScope.ProviderPickerPortal(
+    draft: ProviderDraft,
+    onIntent: (SettingsSecondaryIntent) -> Unit,
+) {
+    SettingsPortalSurface(SettingsSecondarySemantics.PROVIDER_PICKER) {
+        BasicText("Choose provider", style = OpenLessTheme.tokens.typography.title)
+        ProviderKind.entries.forEach { kind ->
+            OpenLessSemanticButton(
+                label = kind.label,
+                state = OpenLessComponentState(selected = draft.kind == kind, contentDescription = kind.label),
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onIntent(SettingsSecondaryIntent.SelectProviderKind(kind)) },
+            )
+        }
+        CloseOverlayButton(onIntent)
+    }
+}
+
+@Composable
+private fun BoxScope.ProviderConfigurationSheet(
+    draft: ProviderDraft,
+    onIntent: (SettingsSecondaryIntent) -> Unit,
+) {
+    SettingsPortalSurface(SettingsSecondarySemantics.PROVIDER_CONFIG, high = true) {
+        BasicText("Configure provider", style = OpenLessTheme.tokens.typography.title)
+        BasicTextField(
+            value = draft.name,
+            onValueChange = { onIntent(SettingsSecondaryIntent.SetProviderName(it)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.PROVIDER_NAME).border(1.dp, OpenLessTheme.tokens.colors.outline, OpenLessTheme.tokens.shapes.control).padding(12.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+        )
+        BasicTextField(
+            value = draft.apiKey?.maskedInput().orEmpty(),
+            onValueChange = { input ->
+                val previousMask = draft.apiKey?.maskedInput().orEmpty()
+                val next = input.removePrefix(previousMask)
+                onIntent(SettingsSecondaryIntent.SetProviderApiKey(next))
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.PROVIDER_API_KEY).border(1.dp, OpenLessTheme.tokens.colors.outline, OpenLessTheme.tokens.shapes.control).padding(12.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        )
+        OpenLessSemanticButton(
+            label = "Provider type: ${draft.kind.label}",
+            state = OpenLessComponentState(contentDescription = "Choose provider type"),
+            modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.PROVIDER_PICKER),
+            onClick = { onIntent(SettingsSecondaryIntent.OpenProviderPicker) },
+        )
+        draft.validationMessage?.let { message ->
+            BasicText(message, Modifier.testTag(SettingsSecondarySemantics.PROVIDER_VALIDATION), style = OpenLessTheme.tokens.typography.footnote.copy(color = OpenLessTheme.tokens.colors.error))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OpenLessSemanticButton("Cancel", modifier = Modifier.weight(1f), onClick = { onIntent(SettingsSecondaryIntent.CloseOverlay) })
+            OpenLessSemanticButton("Validate", modifier = Modifier.weight(1f).testTag(SettingsSecondarySemantics.PROVIDER_VALIDATE), onClick = { onIntent(SettingsSecondaryIntent.ValidateProvider) })
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.SettingsPortalSurface(tag: String, high: Boolean = false, content: @Composable () -> Unit) {
+    val tokens = OpenLessTheme.tokens
+    Box(
+        Modifier.fillMaxSize().zIndex(if (high) SETTINGS_SECONDARY_PORTAL_Z_INDEX else SETTINGS_SECONDARY_PICKER_Z_INDEX),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Box(
+            Modifier.fillMaxSize().background(tokens.colors.canvas.copy(alpha = 0.72f)).testTag("$tag.mask").semantics(mergeDescendants = true) { contentDescription = "Underlying settings hidden" },
+        )
+        OpenLessGlassSurface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(tokens.spacing.page)
+                .testTag(tag)
+                .clip(tokens.shapes.sheet)
+                .graphicsLayer {
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                    if (high) {
+                        scaleX = 0.925f
+                        scaleY = 0.925f
+                    }
+                }
+                .animateContentSize(animationSpec = tween(tokens.motion.panelMillis)),
+            contentDescription = if (high) "Provider configuration sheet" else "Settings portal menu",
+        ) {
+            Column(Modifier.fillMaxWidth().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(tokens.spacing.control), content = content)
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.SettingsToast(message: String, onDismiss: () -> Unit) {
+    val tokens = OpenLessTheme.tokens
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = tokens.spacing.page).zIndex(70f),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        OpenLessGlassSurface(
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Saved notification" }.testTag(SettingsSecondarySemantics.TOAST),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                BasicText(message, style = tokens.typography.footnote)
+                OpenLessSemanticButton("Dismiss", modifier = Modifier.width(100.dp), onClick = onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloseOverlayButton(onIntent: (SettingsSecondaryIntent) -> Unit) {
+    OpenLessSemanticButton("Cancel", modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.CLOSE_OVERLAY), onClick = { onIntent(SettingsSecondaryIntent.CloseOverlay) })
+}
