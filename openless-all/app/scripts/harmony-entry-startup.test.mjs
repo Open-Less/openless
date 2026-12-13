@@ -10,22 +10,16 @@ const source = readFileSync(
   .replace(/\r\n/g, '\n')
   .replace(/^import .*;\n/gm, '');
 let clipboardAccess = false;
-let modelReady = true;
+let modelState = 'ready';
 const requests = [],
   pages = [];
 class UIAbility {
-  context = { filesDir: '/sandbox/files', resourceManager: { getBooleanByName: () => clipboardAccess } };
+  context = { filesDir: '/sandbox/files', resourceManager: {
+    getBooleanByName: () => clipboardAccess, getColorByNameSync: () => 0xff111111,
+  } };
 }
 // Launch hints are routes only; window geometry is owned by the stage.
-const Boot = {
-  route: '',
-  mainWindow: undefined,
-  takeRoute() {
-    const value = this.route;
-    this.route = '';
-    return value;
-  },
-};
+const Boot = { mainWindow: undefined };
 const stored = new Map();
 const Store = { put: (key, value) => stored.set(key, value) };
 const exports = {};
@@ -41,8 +35,9 @@ vm.runInNewContext(
     prepareBundledOfflineModel: async (filesDir, resources) => {
       assert.equal(filesDir, '/sandbox/files');
       assert.equal(typeof resources.getBooleanByName, 'function');
-      return modelReady;
+      return modelState;
     },
+    ColorMetrics: { numeric: value => value },
     window: { AvoidAreaType: { TYPE_NAVIGATION_INDICATOR: 4 } },
     console,
     abilityAccessCtrl: {
@@ -57,7 +52,7 @@ vm.runInNewContext(
 );
 const mainWindow = {
   name: 'owning-main-window', on() {}, off() {},
-  setWindowLayoutFullScreen: async () => {}, setWindowSystemBarProperties: async () => {},
+  setWindowLayoutFullScreen: async () => {}, setWindowSystemBarProperties: async () => {}, setWindowBackgroundColor() {},
   getUIContext: () => ({ px2vp: (px) => px }),
   getWindowAvoidArea: () => ({ bottomRect: { height: 0 } }),
 };
@@ -72,7 +67,7 @@ const stage = {
 for (const want of [undefined, {}, { parameters: {} }]) {
   const ability = new exports.default();
   ability.onCreate(want);
-  assert.equal(Boot.route, '', 'a plain launch must not carry a deep link');
+  assert.equal(stored.has('deepLinkRoute'), false, 'a plain launch must not carry a deep link');
   ability.onForeground();
   ability.onWindowStageCreate(stage);
   ability.onNewWant();
@@ -82,7 +77,7 @@ for (const want of [undefined, {}, { parameters: {} }]) {
 assert.deepEqual(pages, ['pages/Index', 'pages/Index', 'pages/Index']);
 assert.equal(requests.length, 0, 'normal launches must not request clipboard access');
 assert.equal(stored.get('bundledOfflineModelState'), 'ready');
-modelReady = false;
+modelState = 'missing';
 const ability = new exports.default();
 ability.onCreate({ parameters: { requestClipboardPermission: true } });
 ability.onWindowStageCreate(stage);
@@ -104,10 +99,11 @@ assert.deepEqual(
 // Old QA layout arguments are deliberately ignored, including on a warm launch.
 {
   const ability = new exports.default();
-  ability.onCreate({ parameters: { route: 'settings', layout: 'sm' } });
-  assert.equal(Boot.takeRoute(), 'settings');
+  ability.onCreate({ parameters: { route: ' settings ', layout: 'sm' } });
+  assert.equal(stored.get('deepLinkRoute'), 'settings');
   stored.delete('bpOverride');
-  ability.onNewWant({ parameters: { route: 'history', layout: 'xl' } });
+  ability.onNewWant({ parameters: { route: '  history  ', layout: 'xl' } });
+  ability.onNewWant({ parameters: { route: '   ' } });
   assert.equal(stored.get('deepLinkRoute'), 'history');
   assert.equal(stored.has('bpOverride'), false, 'launch arguments cannot lock responsive layout');
   ability.onWindowStageCreate(stage);

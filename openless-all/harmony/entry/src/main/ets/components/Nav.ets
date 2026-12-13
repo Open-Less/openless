@@ -284,8 +284,21 @@ export class Nav {
     if (id === Nav.STYLE) Store.put<number>('styleSection', 0);
   }
 
+  private static deepLinkTarget(route: string): string {
+    const id = route.trim();
+    return Nav.known(id) ? Nav.layoutTarget(id) : Nav.OVERVIEW;
+  }
+
+  /** A modal is a temporary deferral, not a rejection of the Want. */
+  static openDeepLink(route: string): boolean {
+    if (Nav.blocked()) return false;
+    const id = Nav.deepLinkTarget(route);
+    Nav.go(id);
+    return AppStorage.get<string>('route') === id;
+  }
+
   static start(route: string): void {
-    const id = Nav.known(route) ? Nav.layoutTarget(route) : Nav.OVERVIEW;
+    const id = Nav.deepLinkTarget(route);
     Nav.initializeDestination(id);
     Store.put<string>('detailId', '');
     Store.put<string>('route', id);

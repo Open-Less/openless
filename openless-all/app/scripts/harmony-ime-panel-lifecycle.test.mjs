@@ -28,7 +28,12 @@ const settle = async (predicate, message) => {
 const pump = async () => {
   for (let i = 0; i < 40; i++) await Promise.resolve();
 };
-function host() {
+function host(failOff = []) {
+  const unregister = [];
+  const off = (type) => {
+    unregister.push(type);
+    if (failOff.includes(type)) throw new Error(`off failed: ${type}`);
+  };
   const sessionState = { client: undefined, detaches: 0, voiceCancels: 0 };
   const values = new Map(),
     displays = new Set(),
@@ -80,7 +85,7 @@ function host() {
   };
   const engine = {
     on() {},
-    off() {},
+    off,
     getSecurityMode() {
       return 0;
     },
@@ -103,13 +108,13 @@ function host() {
     },
     inputMethodEngine: {
       getInputMethodAbility: () => engine,
-      getKeyboardDelegate: () => ({ on() {}, off() {} }),
+      getKeyboardDelegate: () => ({ on() {}, off }),
       PanelType: { SOFT_KEYBOARD: 0 },
       PanelFlag: { FLG_FIXED: 0 },
     },
     display: {
       on: (_type, callback) => displays.add(callback),
-      off: (_type, callback) => displays.delete(callback),
+      off: (type, callback) => { off(type); displays.delete(callback); },
     },
     panelLayout: layout,
     imeStorage: { setOrCreate: (key, value) => values.set(key, value) },
@@ -130,7 +135,21 @@ function host() {
     a.onCreate();
     return a;
   };
-  return { values, displays, panels, requests, layout, panel, ability, sessionState };
+  return { values, displays, panels, requests, layout, panel, ability, sessionState, unregister };
+}
+
+{
+  const h = host(['securityModeChange', 'textChange', 'inputStart', 'keyboardShow']);
+  const a = h.ability();
+  const p = h.panel('off errors');
+  h.requests.push(p);
+  a.onShow();
+  await settle(() => p.shows === 1, 'panel must be active before testing destroy');
+  a.onDestroy();
+  await settle(() => p.destroys === 1, 'off errors must not prevent panel destruction');
+  assert.deepEqual(h.unregister, ['securityModeChange', 'textChange', 'selectionChange',
+    'inputStart', 'inputStop', 'keyboardShow', 'keyboardHide', 'change']);
+  assert.equal(h.displays.size, 0);
 }
 
 {

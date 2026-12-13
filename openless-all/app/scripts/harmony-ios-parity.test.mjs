@@ -137,11 +137,8 @@ assert.match(
 for (const id of ['today-chars', 'today-duration', 'average-duration', 'total-records']) {
   assert.ok(metrics.includes(`'metric-${id}'`));
 }
-assert.match(
-  ets('components/overview/BrandBar.ets'),
-  /Image\(\$r\('app\.media\.openless_icon'\)\)/,
-);
-assert.doesNotMatch(ets('components/overview/BrandBar.ets'), /Text\('OL'\)/);
+assert.match(overview, /Image\(\$r\('app\.media\.openless_icon'\)\)/);
+assert.doesNotMatch(overview, /Text\('OL'\)/);
 
 // 10. Every sheet sends an SDK-typed radius, including orientation updates.
 for (const [label, source] of [

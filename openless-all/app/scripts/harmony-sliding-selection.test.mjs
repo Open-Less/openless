@@ -23,7 +23,8 @@ test('Dock retains one sliding thumb; source filters delegate selection to offic
   assert.match(thumb, /animateTo\(\{ duration: Motion\.indicator/);
   assert.doesNotMatch(thumb, /\.animation\(/, 'no implicit animation can replay from x=0');
   assert.match(thumb, /hitTestBehavior\(HitTestMode\.None\)/);
-  const track = kit.slice(kit.indexOf('export struct CapsuleTrack'), kit.indexOf('/** iOS `.foregroundStyle'));
+  const start = kit.indexOf('export struct CapsuleTrack');
+  const track = kit.slice(start, kit.indexOf('\n}', start) + 2);
   assert.equal((track.match(/ChipGroup\(/g) ?? []).length, 1);
   assert.match(track, /selectedIndexes: \[this\.selected\], multiple: false/);
   assert.doesNotMatch(track, /SlidingSelection\(|ForEach\(|Button\(/);

@@ -667,43 +667,6 @@ export struct Banner {
   }
 }
 
-/** Big number with label. `size`: metric | section. */
-@Component
-export struct MetricBlock {
-  @Prop value: string;
-  @Prop label: string;
-  @Prop unit: string = '';
-  @Prop hero: boolean = false;
-
-  build() {
-    Column({ space: Space.xxs }) {
-      Row({ space: Space.xxs }) {
-        Text(this.value)
-          .fontSize(this.hero ? Type.metric : Type.section)
-          .lineHeight(this.hero ? Leading.metric : Leading.section)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Palette.text1())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.unit.length > 0) {
-          Text(this.unit)
-            .fontSize(Type.caption)
-            .fontColor(Palette.text3())
-            .margin({ bottom: 4 })
-        }
-      }
-      .alignItems(VerticalAlign.Bottom)
-
-      Text(this.label)
-        .fontSize(Type.label)
-        .lineHeight(Leading.label)
-        .fontColor(Palette.text3())
-    }
-    .alignItems(HorizontalAlign.Start)
-    .layoutWeight(1)
-  }
-}
-
 /** Label + hint + switch. */
 @Component
 export struct SettingSwitch {
@@ -1108,32 +1071,6 @@ export struct CapsuleTrack {
   build() {
     ChipGroup({ items: this.chipItems(), selectedIndexes: [this.selected], multiple: false,
       onChange: (indexes: number[]) => this.choose(indexes) })
-  }
-}
-
-/** iOS `.foregroundStyle(AppDesign.accent)` plain text action ("Filter by date"). */
-@Component
-export struct AccentTextButton {
-  @StorageLink('accentIndex') accentIndex: number = 0;
-  @Prop label: string;
-  @Prop usable: boolean = true;
-  onTap: () => void = () => {
-  };
-
-  build() {
-    Button({ type: ButtonType.Normal }) {
-      Text(this.label)
-        .fontSize(Type.label)
-        .lineHeight(Leading.label)
-        .fontWeight(FontWeight.Regular)
-        .fontColor(Palette.accent())
-    }
-    .padding({ left: 0, right: 0, top: Space.xxs, bottom: Space.xxs })
-    .backgroundColor(Color.Transparent)
-    .hoverEffect(HoverEffect.Highlight)
-    .enabled(this.usable)
-    .accessibilityText(this.label)
-    .onClick(() => this.onTap())
   }
 }
 

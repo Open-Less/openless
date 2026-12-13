@@ -78,7 +78,7 @@ test('market search debounce is cancelled both on retained Style return and page
   const disappear = source.indexOf('  aboutToDisappear()', start);
   const section = source.indexOf('  private onStyleSection()', start);
   const methods = source.slice(disappear, source.indexOf('  private isWide()', disappear)) +
-    source.slice(section, source.indexOf('  /** 段切换', section));
+    source.slice(section, source.indexOf('  /** iOS `PinnedSearchBar`', section));
   for (const retained of [true, false]) {
     const timers = new Map([[7, () => assert.fail('debounce must not survive exit')]]);
     const { Page } = compile('export class Page { ' + methods + ' }', {

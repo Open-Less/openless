@@ -231,14 +231,14 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     if (onSecurityMode) {
       try { this.engine.off('securityModeChange', onSecurityMode); } catch (_) {}
     }
-    this.delegate.off('textChange', this.onText);
-    this.delegate.off('selectionChange', this.onSelection);
+    try { this.delegate.off('textChange', this.onText); } catch (_) {}
+    try { this.delegate.off('selectionChange', this.onSelection); } catch (_) {}
     this.visible = false;
-    this.engine.off('inputStart', this.onStart);
-    this.engine.off('inputStop', this.onStop);
-    this.engine.off('keyboardShow', this.onShow);
-    this.engine.off('keyboardHide', this.onHide);
-    display.off('change', this.onDisplayChange);
+    try { this.engine.off('inputStart', this.onStart); } catch (_) {}
+    try { this.engine.off('inputStop', this.onStop); } catch (_) {}
+    try { this.engine.off('keyboardShow', this.onShow); } catch (_) {}
+    try { this.engine.off('keyboardHide', this.onHide); } catch (_) {}
+    try { display.off('change', this.onDisplayChange); } catch (_) {}
     this.detachInput();
     const creation = this.creation;
     if (creation) this.retireCreation(creation).catch(() => {});

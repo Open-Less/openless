@@ -149,7 +149,7 @@ test('a pending account request cannot delay the public first screen or overwrit
   const h = harness({ marketplaceAuthStatus: () => new Promise((resolve) => { finishAuth = resolve; }) });
   await h.page.reloadMarket();
   assert.equal(h.page.marketLoading, false);
-  assert.equal(h.page.marketLoaded, true);
+  assert.equal(h.page.marketLoadedKey, h.page.marketKey('', ''));
   assert.equal(h.page.marketPacks.length, 50);
   h.page.marketGeneration++;
   finishAuth({ signedIn: true });
@@ -191,6 +191,33 @@ test('search is debounced and old responses cannot replace a later query; tags u
   pending.get('old')([remote('old')]); await tick();
   assert.equal(h.page.marketQuery, 'new'); assert.equal(h.page.marketPacks[0].id, 'new');
   assert.equal(h.page.visibleMarket().length, 1);
+});
+
+test('returning before debounce reloads a different query and only reuses a successful keyword/sort pair', async () => {
+  let fail = false;
+  const requests = [];
+  const h = harness({ marketplace: async (query, sort) => {
+    requests.push([query, sort]);
+    if (fail) throw new Error('offline');
+    return [remote(query + sort)];
+  } });
+  const visit = (segment) => { h.page.segment = segment; h.page.onStyleSection(); };
+  await h.page.reloadMarket();
+  h.page.onSearchInput('  学术  ');
+  visit(0);
+  assert.equal(h.timers.size, 0);
+  visit(1);
+  assert.equal(h.page.marketPacks.length, 0, 'old query is not shown during the new fetch');
+  await tick();
+  assert.equal(h.page.marketPacks[0].id, '学术');
+  visit(0); visit(1);
+  assert.deepEqual(requests, [['', ''], ['学术', '']]);
+  fail = true;
+  visit(0); h.page.marketSort = 'downloads'; visit(1); await tick();
+  assert.equal(h.page.marketLoadedKey, undefined);
+  fail = false;
+  visit(0); visit(1); await tick();
+  assert.deepEqual(requests.slice(-2), [['学术', 'downloads'], ['学术', 'downloads']]);
 });
 
 test('installation only refreshes the confirmed local snapshot and keeps market search/list/selection intact', async () => {

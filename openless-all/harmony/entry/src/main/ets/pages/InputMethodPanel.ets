@@ -224,7 +224,6 @@ struct InputMethodPanel {
   private cancelLetterPointer():void{this.cancelSymbol(this.actorTouchId);this.resetActorTouch();this.letterConsumed=true;if(this.inkDrawing){this.inkStrokes.pop();this.inkDisplay.pop();}this.inkDrawing=false;this.drawInk();}
   @LocalStorageLink('actorLeftHand') private actorLeftHand:boolean=false;
   @State private actorFont:string='HarmonyOS Sans';
-  private localFonts():string[]{try{const installed=this.getUIContext().getFont().getSystemFontList();return ['HarmonyOS Sans'].concat(installed.filter((name:string)=>name!=='HarmonyOS Sans'&&/sans|serif|mono/i.test(name)&&!/emoji|symbol|music|math/i.test(name)).slice(0,3));}catch(_){return ['HarmonyOS Sans'];}}
   private presentationChanged():void{this.cancelLetterPointer();this.cancelSymbol(this.actorTouchId);this.glidePoints=[];this.glideOverflow=false;this.popupId='';this.popupText='';}
   @State private phraseQuery:string='';
   @State private phraseRecent: string[] = [];
@@ -1002,15 +1001,6 @@ struct InputMethodPanel {
     this.invalidateKeyHold();
     if (this.chinese !== chinese) this.language();
     inputSession.setMainInputMode('text');this.layer = 0; this.utility = 0; this.expanded = false;
-  }
-
-  @Builder
-  toolbarButton(icon: Resource, description: string, action: () => void) {
-    Button({ type: ButtonType.Normal }) {
-      Image(icon).width(25).height(25).objectFit(ImageFit.Contain)
-    }.height(HEADER_BODY_HEIGHT).layoutWeight(1)
-      .backgroundColor(Color.Transparent).borderRadius(12).padding(0).pressMotion().focusable(false)
-      .accessibilityText(description).onClick(() => { action(); })
   }
 
   private typingModeSelected(mode: number): boolean {

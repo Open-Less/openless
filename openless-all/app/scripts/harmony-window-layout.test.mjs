@@ -116,7 +116,7 @@ const pageSource =
 const storage = new Map([['bpOverride', 'xl']]); // Obsolete QA state cannot pin the new UI.
 const put = (key, value) => storage.set(key, value);
 const main = fakeWindow(1600, 2560);
-const Boot = { mainWindow: main, takeRoute: () => 'history' };
+const Boot = { mainWindow: main };
 let released = 0;
 const reconciled = [];
 const Nav = { OVERVIEW: 'overview', known: () => true, start: () => {}, go: () => {}, back: () => false,
@@ -173,6 +173,50 @@ assert.equal(main.keyboardListeners.size, 0);
 keyboardListener(500);
 assert.equal(storage.get('keyboardVisible'), false, 'detached keyboard callback must stay inert');
 assert.equal(released, 1);
+
+// Run the actual page and Nav together, including the cold layout handoff.
+{
+  const state = new Map();
+  const AppStorage = { get: key => state.get(key), setOrCreate: (key, value) => {
+    if (!state.has(key)) state.set(key, value);
+  } };
+  const Store = { put: (key, value) => state.set(key, value) };
+  const { Nav } = load(read('components/Nav.ets'), { AppStorage, Store,
+    Layout: { isWide: bp => bp === 'lg' || bp === 'xl' } });
+  const { Index } = load(pageSource, { AppStorage, Store, Nav, WindowWatcher,
+    Boot: { mainWindow: fakeWindow(2560, 1600) }, KeyboardAvoidMode: { RESIZE: 'resize' },
+    Api: { bridgeOf: () => ({ release() {} }) },
+  });
+  const page = new Index();
+  const queue = (route) => { Store.put('deepLinkRoute', route); page.deepLinkRoute = route; };
+  queue(' settings-keyboard ');
+  page.onDeepLink();
+  assert.equal(state.get('deepLinkRoute'), ' settings-keyboard ', 'not consumed before the page is ready');
+  page.aboutToAppear();
+  assert.equal(state.get('bp'), 'lg');
+  assert.equal(state.get('route'), 'settings');
+  assert.equal(state.get('deepLinkRoute'), '');
+  queue('history'); page.onDeepLink();
+  queue('settings-keyboard'); page.onDeepLink();
+  assert.equal(state.get('route'), 'settings', 'warm and cold links normalize for wide layout alike');
+  assert.equal(state.get('deepLinkRoute'), '');
+  page.deepLinkOverlayOpen = true; Store.put('overlayOpen', true);
+  page.deepLinkBatchBusy = true; Store.put('vocabBatchBusy', true);
+  queue('market'); page.onDeepLink();
+  page.deepLinkOverlayOpen = false; Store.put('overlayOpen', false); page.onDeepLink();
+  assert.equal(state.get('route'), 'settings');
+  assert.equal(state.get('deepLinkRoute'), 'market');
+  page.deepLinkBatchBusy = false; Store.put('vocabBatchBusy', false); page.onDeepLink();
+  assert.equal(state.get('route'), 'market');
+  assert.equal(state.get('styleSection'), 1);
+  assert.equal(state.get('deepLinkRoute'), '');
+  queue('market'); page.onDeepLink();
+  assert.equal(state.get('deepLinkRoute'), '', 'already at the requested destination counts as accepted');
+  queue('not-a-route'); page.onDeepLink();
+  assert.equal(state.get('route'), 'overview');
+  assert.equal(state.get('deepLinkRoute'), '');
+  page.aboutToDisappear();
+}
 
 const columns = read('components/AdaptiveLayout.ets');
 assert.equal((columns.match(/this\.primary\(\)/g) ?? []).length, 1);

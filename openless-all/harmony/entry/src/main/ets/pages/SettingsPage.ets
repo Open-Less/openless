@@ -14,8 +14,7 @@ import { SettingsEntryRow } from '../components/settings/SettingsEntryRow';
 import { AccountHero, AccountSection, AccountSettingRow, SettingsAccountEntry } from '../components/settings/AccountPresentation';
 import {
   SettingsActionRow,
-  SettingsDangerRow,
-  SettingsMeterRow
+  SettingsDangerRow
 } from '../components/settings/SettingsRows';
 import { common } from '@kit.AbilityKit';
 import { Appearance, ACCENT_COLORS, ACCENT_NAMES } from '../common/Appearance';
@@ -32,7 +31,6 @@ import {
   PageScaffold,
   PrimaryButton,
   RowItem,
-  Segmented,
   PinnedSearchBar,
   SettingSwitch,
   TextButton,
@@ -40,7 +38,7 @@ import {
   notify
 } from '../components/Kit';
 import { Nav, SettingsDestination } from '../components/Nav';
-import { Api, DictationRouting, NetworkState, UpdateCheckResult } from '../data/Api';
+import { Api, DictationRouting, UpdateCheckResult } from '../data/Api';
 import {
   CloudSyncStatus,
   HistoryEntry,
@@ -170,7 +168,6 @@ export struct SettingsPage {
   @State private languageSaving: boolean = false;
   @StorageLink('canvasStyle') canvasStyle: string = 'sky';
   @State private microphones: string[] = [];
-  @State private network: string = '检测中…';
   @State private encrypted: EncryptedStatus | null = null;
   @State @Watch('onSettingsOverlay') private serverOpen: boolean = false;
   @State @Watch('onSettingsOverlay') private passwordOpen: boolean = false;
@@ -429,8 +426,6 @@ export struct SettingsPage {
       const startup: StartupSnapshot = await Api.startupSnapshot();
       this.contract = startup.contractVersion ?? '';
       this.capabilities = await Api.platformCapabilities();
-      const network: NetworkState = await Api.network();
-      this.network = network.online ? '已连接' : '未连接';
       this.microphones = await Api.microphoneDevices();
       const history: HistoryEntry[] = await Api.history();
       this.historyCount = history.length;
@@ -1124,12 +1119,6 @@ export struct SettingsPage {
     return 0;
   }
 
-  private microphoneValue(): string {
-    const name: string | undefined = this.prefs.microphoneDeviceName;
-    if (name === undefined || name.length === 0) return '系统默认';
-    return name;
-  }
-
   private micOptions(): string[] {
     const options: string[] = ['系统默认'];
     for (let index = 0; index < this.microphones.length; index++) {
@@ -1153,15 +1142,6 @@ export struct SettingsPage {
       return this.syncAccount.length > 0 ? this.syncAccount : 'GitHub 账户';
     }
     return '登录 GitHub 账户';
-  }
-
-  private profileStatus(): string {
-    if (this.loginState.length > 0) return this.loginState;
-    if (this.syncLoggedIn) {
-      const base: string = this.syncStatus + ' · ' + this.network;
-      return this.syncCountsText.length > 0 ? base + ' · ' + this.syncCountsText : base;
-    }
-    return '未登录 · 登录后可同步词典、纠错规则与风格包';
   }
 
   private lastSyncValue(): string {
@@ -1646,7 +1626,10 @@ export struct SettingsPage {
     SettingsSection({ title: '默认离线语音包', footer: '独立于鸿蒙系统语音，不会切换当前听写引擎。' }) {
       RowItem({ symbol: 'localasr', title: 'Zipformer 14M 中文 · 31 MB', showDivider: false,
         subtitle: this.bundledOfflineModelState === 'ready' ? '已随包预置（待原生推理引擎启用）' :
-          this.bundledOfflineModelState === 'missing' ? '未预置' : '正在校验随包模型…' })
+          this.bundledOfflineModelState === 'missing' ? '随包模型缺失' :
+          this.bundledOfflineModelState === 'invalid' ? '随包模型校验失败' :
+          this.bundledOfflineModelState === 'conflict' ? '已有模型目录，未覆盖' :
+          this.bundledOfflineModelState === 'io-error' ? '随包模型读取或安装失败' : '正在校验随包模型…' })
     }
     SettingsSection({ title: '采集与权限', footer: this.isWide() ? '鸿蒙当前仅支持按需开启，不提供常驻监听。' : '鸿蒙当前仅支持按需开启；不提供键盘保活与常驻监听。' }) {
       RowItem({ title: '语音采集方式', value: '按需开启 ﹀', valueAccent: true,

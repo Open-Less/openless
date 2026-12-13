@@ -18,7 +18,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 test('fullscreen configuration uses transparent bars, real insets, and drops late stage results', async () => {
   const state = new Map();
   const { default: EntryAbility } = compile(read('entryability/EntryAbility.ets'), {
-    UIAbility: class {}, Boot: {}, Store: { put: (key, value) => state.set(key, value) },
+    UIAbility: class { context = { resourceManager: { getColorByNameSync: () => 0xff202124 } }; }, Boot: {}, Store: { put: (key, value) => state.set(key, value) },
     window: { AvoidAreaType: { TYPE_SYSTEM: 0, TYPE_NAVIGATION_INDICATOR: 4 } },
   });
   const ability = new EntryAbility();
@@ -36,6 +36,7 @@ test('fullscreen configuration uses transparent bars, real insets, and drops lat
   assert.equal(state.get('systemBottomVp'), 12);
   assert.equal(state.get('navBarBottomVp'), 20);
   assert.equal(bars[0].statusBarColor, '#00000000');
+  assert.equal(bars[0].statusBarContentColor, '#202124');
   assert.equal(bars[0].navigationBarColor, '#00000000');
   assert.equal(bars[0].enableStatusBarAnimation, false, 'bar colors must not animate through a stale light frame');
   assert.equal(bars[0].enableNavigationBarAnimation, false);
@@ -62,21 +63,23 @@ test('first page waits for both bar settings and updates the window backing with
   let color = 0xfff0f2f6;
   const { default: EntryAbility } = compile(read('entryability/EntryAbility.ets'), {
     UIAbility: class { context = { resourceManager: { getColorByNameSync: (name) => {
-      assert.equal(name, 'c_bg');
-      return color;
+      assert.ok(name === 'c_bg' || name === 'c_text_1');
+      return name === 'c_bg' ? color : (color === 0xff000000 ? 0xfff1f2f3 : 0xff202124);
     } } }; },
     ColorMetrics: { numeric: (value) => value }, Boot: {}, Store: { put() {} },
     window: { AvoidAreaType: { TYPE_SYSTEM: 0, TYPE_NAVIGATION_INDICATOR: 4 } },
   });
   let finishBars;
   let finishLoad;
+  const foregroundColors = [];
   const target = {
     on() {}, off() {},
     setWindowLayoutFullScreen: async () => events.push('fullscreen'),
-    setWindowSystemBarProperties: () => new Promise((resolve) => {
-      events.push('bars');
-      finishBars = resolve;
-    }),
+    setWindowSystemBarProperties: options => {
+      foregroundColors.push(options.statusBarContentColor);
+      if (foregroundColors.length !== 1) return Promise.resolve();
+      return new Promise((resolve) => { events.push('bars'); finishBars = resolve; });
+    },
     setWindowBackgroundColor: (value) => events.push(value),
   };
   const ability = new EntryAbility();
@@ -94,6 +97,9 @@ test('first page waits for both bar settings and updates the window backing with
   color = 0xff000000;
   ability.onConfigurationUpdate({});
   assert.equal(events.at(-1), 0xff000000);
+  color = 0xfff0f2f6;
+  ability.onForeground();
+  assert.deepEqual(foregroundColors, ['#202124', '#202124', '#f1f2f3', '#202124']);
   ability.onWindowStageDestroy();
   const count = events.length;
   ability.onConfigurationUpdate({});

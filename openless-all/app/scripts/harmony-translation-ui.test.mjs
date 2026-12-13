@@ -41,7 +41,7 @@ test('Dock indicator maps secondary routes to their return tab and uses 340ms pr
 
 test('market keeps list errors separate from local style errors and tolerates auth-status failure', async () => {
   const source = read('pages/LibraryPages.ets');
-  const start = source.indexOf('  private async reloadMarket(');
+  const start = source.indexOf('  private marketKey(');
   const end = source.indexOf('  private loadMoreMarket()', start);
   const method = source.slice(start, end);
   const calls = [];
@@ -120,7 +120,7 @@ test('translation page follows mobile target-language list, output config and bo
 
 test('market first load shows native progress and reports the original failure without a UI retry', async () => {
   const source = read('pages/LibraryPages.ets');
-  const start = source.indexOf('  private async reloadMarket(');
+  const start = source.indexOf('  private marketKey(');
   const end = source.indexOf('  private loadMoreMarket()', start);
   const method = source.slice(start, end);
   const timers = new Map(); let nextTimer = 0; let attempts = 0;

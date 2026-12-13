@@ -15,6 +15,7 @@ const ets = join(harmony, 'entry/src/main/ets');
 const manifest = JSON.parse(readFileSync(join(harmony, 'scripts/default-offline-model.json')));
 const model = 'sherpa-onnx/zipformer-zh-14m-streaming';
 const ready = '.openless-model-ready';
+const owner = '.openless-bundled-owner';
 const sha = data => createHash('sha256').update(data).digest('hex');
 const bytes = manifest.files.map((_, i) => Buffer.alloc(280_000 + i, i + 1));
 bytes[0][270_000] = 127; // Exercise the second hash read, not repeated first chunks.
@@ -30,15 +31,17 @@ async function tempDir(t) {
   return dir;
 }
 
-async function runtime(t, { corrupt = false, shortWrite = false, failRename = false } = {}) {
+async function runtime(t, { corrupt = false, shortWrite = false, missing, failCleanup = false } = {}) {
+  const faults = { failRename: false };
   const filesDir = await tempDir(t);
   const dest = join(filesDir, 'openless/models', model);
   const OpenMode = { READ_ONLY: constants.O_RDONLY, CREATE: constants.O_CREAT, WRITE_ONLY: constants.O_WRONLY };
   const handles = new Map();
   const events = [];
+  const warnings = [];
   const exports = {};
   vm.runInNewContext(compiled, {
-    exports, console: { warn() {} },
+    exports, console: { warn: text => warnings.push(text) },
     util: { TextDecoder: { create: () => ({ decodeToString: input => new TextDecoder().decode(input) }) } },
     cryptoFramework: { createMd(algorithm) {
       assert.equal(algorithm, 'SHA256');
@@ -46,7 +49,11 @@ async function runtime(t, { corrupt = false, shortWrite = false, failRename = fa
       return { update: async ({ data }) => { hash.update(data); }, digest: async () => ({ data: hash.digest() }) };
     } },
     fs: {
-      OpenMode, lstat: fs.lstat,
+      OpenMode, lstat: async path => {
+        try { return await fs.lstat(path); }
+        catch (error) { if (error.code === 'ENOENT') error.code = 13900002; throw error; }
+      },
+      listFile: fs.readdir, readText: path => fs.readFile(path, 'utf8'),
       mkdir: (path, recursive) => fs.mkdir(path, { recursive }),
       mkdtemp: template => {
         assert.ok(template.endsWith('XXXXXX'));
@@ -66,14 +73,18 @@ async function runtime(t, { corrupt = false, shortWrite = false, failRename = fa
       },
       fsync: fd => handles.get(fd).sync(),
       rename: async (source, target) => {
-        assert.equal(target, dest);
-        assert.equal(dirname(source), dirname(dest));
-        assert.equal(await fs.readFile(join(source, ready), 'utf8'), 'ready\n');
-        events.push('publish');
-        if (failRename) throw new Error('rename denied');
+        if (target === dest && source.endsWith('/model')) {
+          assert.equal(dirname(dirname(source)), dirname(dest));
+          assert.equal(await fs.readFile(join(source, ready), 'utf8'), 'ready\n');
+          events.push('publish');
+          if (faults.failRename) throw new Error('rename denied');
+        }
         await fs.rename(source, target);
       },
-      rmdir: path => fs.rm(path, { recursive: true }),
+      rmdir: path => {
+        if (failCleanup) throw new Error('cleanup denied');
+        return fs.rm(path, { recursive: true });
+      },
     },
   });
   const resources = {
@@ -81,6 +92,7 @@ async function runtime(t, { corrupt = false, shortWrite = false, failRename = fa
       assert.ok(path.startsWith(`models/${model}/`));
       const name = path.split('/').at(-1);
       events.push(name);
+      if (name === missing) throw Object.assign(new Error('rawfile not found'), { code: 9001005 });
       if (name === 'manifest.json') return Buffer.from(JSON.stringify(specs));
       const i = specs.findIndex(f => f.name === name);
       assert.notEqual(i, -1);
@@ -88,7 +100,7 @@ async function runtime(t, { corrupt = false, shortWrite = false, failRename = fa
     },
   };
   t.after(() => assert.equal(handles.size, 0));
-  return { install: () => exports.prepareBundledOfflineModel(filesDir, resources), dest, events };
+  return { install: () => exports.prepareBundledOfflineModel(filesDir, resources), dest, events, warnings, faults };
 }
 
 test('startup copies verified files before one atomic publish; later startups do not recopy', async t => {
@@ -96,29 +108,62 @@ test('startup copies verified files before one atomic publish; later startups do
   const first = install();
   assert.equal(install(), first);
   assert.equal(existsSync(dest), false);
-  assert.equal(await first, true);
+  assert.equal(await first, 'ready');
   for (const spec of specs) assert.equal(sha(await fs.readFile(join(dest, spec.name))), spec.sha256);
   assert.deepEqual(events, ['manifest.json', ...specs.map(f => f.name), 'publish']);
   events.length = 0;
-  assert.equal(await install(), true);
+  assert.equal(await install(), 'ready');
   assert.deepEqual(events, ['manifest.json']);
 });
 
-for (const fault of ['corrupt', 'shortWrite', 'failRename']) {
+for (const [fault, expected] of [['corrupt', 'invalid'], ['shortWrite', 'io-error'], ['failRename', 'conflict']]) {
   test(`${fault}: no ready model is exposed and temporary directory is removed`, async t => {
-    const { install, dest } = await runtime(t, { [fault]: true });
-    assert.equal(await install(), false);
+    const { install, dest, faults } = await runtime(t, { [fault]: true });
+    faults.failRename = fault === 'failRename';
+    assert.equal(await install(), expected);
     assert.deepEqual(await fs.readdir(dirname(dest)), []);
   });
 }
 
-test('a ready marker alone cannot pass verification or overwrite a nonempty shared generation', async t => {
+test('a shared ready marker is not proof of ownership; unknown files are never removed', async t => {
   const { install, dest } = await runtime(t);
-  assert.equal(await install(), true);
-  await fs.writeFile(join(dest, specs[0].name), Buffer.alloc(specs[0].size));
-  assert.equal(await install(), false);
+  assert.equal(await install(), 'ready');
+  await fs.writeFile(join(dest, 'user-file'), 'preserve');
+  await fs.unlink(join(dest, specs[0].name));
+  assert.equal(await install(), 'conflict');
+  assert.equal(await fs.readFile(join(dest, 'user-file'), 'utf8'), 'preserve');
+  await fs.unlink(join(dest, 'user-file'));
+  await fs.unlink(join(dest, owner));
+  assert.equal(await install(), 'conflict');
   assert.equal(await fs.readFile(join(dest, ready), 'utf8'), 'ready\n');
   assert.deepEqual(await fs.readdir(dirname(dest)), [manifest.id]);
+});
+
+test('repair is limited to owned generations and restores the previous directory on a failed publish', async t => {
+  const { install, dest, faults } = await runtime(t);
+  assert.equal(await install(), 'ready');
+  await fs.unlink(join(dest, ready));
+  await fs.unlink(join(dest, specs[0].name));
+  faults.failRename = true;
+  assert.equal(await install(), 'conflict');
+  assert.ok(existsSync(join(dest, owner)));
+  assert.equal(existsSync(join(dest, specs[0].name)), false);
+  assert.deepEqual(await fs.readdir(dirname(dest)), [manifest.id]);
+  faults.failRename = false;
+  assert.equal(await install(), 'ready');
+  assert.equal(sha(await fs.readFile(join(dest, specs[0].name))), specs[0].sha256);
+  assert.deepEqual(await fs.readdir(dirname(dest)), [manifest.id]);
+});
+
+test('missing raw resources and cleanup failure do not disguise the primary install result', async t => {
+  for (const [opts, expected] of [[{ missing: specs[1].name }, 'missing'], [{ corrupt: true }, 'invalid'], [{}, 'ready']]) {
+    const { install, dest, warnings } = await runtime(t, { ...opts, failCleanup: true });
+    assert.equal(await install(), expected);
+    assert.equal(existsSync(join(dest, ready)), expected === 'ready');
+    assert.ok(warnings.some(text => text.includes('staging cleanup failed')));
+  }
+  const { install } = await runtime(t, { missing: 'manifest.json' });
+  assert.equal(await install(), 'missing');
 });
 
 test('build staging copies pinned bytes only and rejects a corrupt download before replacing assets', async t => {
@@ -161,9 +206,11 @@ test('app startup publishes verified status and voice settings distinguish the s
   const entry = readFileSync(join(ets, 'entryability/EntryAbility.ets'), 'utf8');
   const settings = readFileSync(join(ets, 'pages/SettingsPage.ets'), 'utf8');
   assert.match(entry, /onCreate[\s\S]+prepareBundledOfflineModel\(this.context.filesDir, this.context.resourceManager\)/);
-  assert.match(entry, /bundledOfflineModelState', ready \? 'ready' : 'missing'/);
+  assert.match(entry, /bundledOfflineModelState', state/);
   assert.match(settings, /@StorageLink\('bundledOfflineModelState'\)/);
   assert.match(settings, /已随包预置（待原生推理引擎启用）/);
-  assert.match(settings, /'missing' \? '未预置'/);
+  assert.match(settings, /'missing' \? '随包模型缺失'/);
+  assert.match(settings, /'invalid' \? '随包模型校验失败'/);
+  assert.match(settings, /'conflict' \? '已有模型目录，未覆盖'/);
   assert.match(settings, /独立于鸿蒙系统语音，不会切换当前听写引擎/);
 });

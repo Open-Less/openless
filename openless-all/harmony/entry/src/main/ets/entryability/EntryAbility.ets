@@ -1,7 +1,7 @@
 import { Configuration, UIAbility, Want, abilityAccessCtrl } from '@kit.AbilityKit';
 import { ColorMetrics, window } from '@kit.ArkUI';
 import { Boot } from '../common/Boot';
-import { prepareBundledOfflineModel } from '../common/BundledOfflineModel';
+import { BundledOfflineModelState, prepareBundledOfflineModel } from '../common/BundledOfflineModel';
 import { Store } from '../common/Store';
 
 export default class EntryAbility extends UIAbility {
@@ -20,21 +20,21 @@ export default class EntryAbility extends UIAbility {
     return typeof value === 'string' ? value : '';
   }
 
-  private initialRoute: string = '';
+  private queueRoute(want?: Want): void {
+    const route = EntryAbility.routeOf(want).trim();
+    if (route.length > 0) Store.put<string>('deepLinkRoute', route);
+  }
 
   onCreate(want?: Want): void {
     this.clipboardRequested = want?.parameters?.requestClipboardPermission === true;
-    this.initialRoute = EntryAbility.routeOf(want);
-    Boot.route = this.initialRoute;
-    prepareBundledOfflineModel(this.context.filesDir, this.context.resourceManager).then((ready: boolean): void => {
-      Store.put<string>('bundledOfflineModelState', ready ? 'ready' : 'missing');
-    });
+    this.queueRoute(want);
+    prepareBundledOfflineModel(this.context.filesDir, this.context.resourceManager)
+      .then((state: BundledOfflineModelState): void => { Store.put<string>('bundledOfflineModelState', state); });
   }
 
   onNewWant(want?: Want): void {
     this.clipboardRequested = want?.parameters?.requestClipboardPermission === true;
-    const route = EntryAbility.routeOf(want);
-    if (route.length > 0) Store.put<string>('deepLinkRoute', route);
+    this.queueRoute(want);
   }
 
   onWindowStageDestroy(): void {
@@ -42,7 +42,6 @@ export default class EntryAbility extends UIAbility {
     Boot.mainWindow = undefined;
     if (this.pageLoaded) Store.put<boolean>('appForeground', false);
     this.pageLoaded = false;
-    this.initialRoute = '';
   }
 
   onForeground(): void {
@@ -66,6 +65,20 @@ export default class EntryAbility extends UIAbility {
       mainWindow.setWindowBackgroundColor(ColorMetrics.numeric(color));
     } catch (error) {
       console.warn('[OpenLess Window] theme backing color unavailable');
+    }
+    this.applySystemBarTheme(mainWindow);
+  }
+
+  private async applySystemBarTheme(mainWindow: window.Window): Promise<void> {
+    try {
+      const foreground: number = this.context.resourceManager.getColorByNameSync('c_text_1');
+      await mainWindow.setWindowSystemBarProperties({
+        statusBarColor: '#00000000', navigationBarColor: '#00000000',
+        statusBarContentColor: '#' + (foreground & 0xffffff).toString(16).padStart(6, '0'),
+        enableStatusBarAnimation: false, enableNavigationBarAnimation: false
+      });
+    } catch (error) {
+      console.warn('[OpenLess Window] immersive bars unavailable on this window');
     }
   }
 
@@ -158,15 +171,8 @@ export default class EntryAbility extends UIAbility {
       console.warn('[OpenLess Window] fullscreen layout unavailable on this window');
     }
     if (this.navWindow !== mainWindow) return;
-    try {
-      await mainWindow.setWindowSystemBarProperties({
-        statusBarColor: '#00000000', navigationBarColor: '#00000000',
-        enableStatusBarAnimation: false, enableNavigationBarAnimation: false
-      });
-      if (this.navWindow === mainWindow) this.readNavigationInset(mainWindow);
-    } catch (error) {
-      console.warn('[OpenLess Window] immersive bars unavailable on this window');
-    }
+    await this.applySystemBarTheme(mainWindow);
+    if (this.navWindow === mainWindow) this.readNavigationInset(mainWindow);
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
@@ -191,7 +197,6 @@ export default class EntryAbility extends UIAbility {
   }
 
   private loadPage(windowStage: window.WindowStage, mainWindow?: window.Window): void {
-    Boot.route = this.initialRoute;
     windowStage.loadContent('pages/Index', (error) => {
       if (this.navWindow !== mainWindow || (error && error.code !== 0)) return;
       if (mainWindow !== undefined) {

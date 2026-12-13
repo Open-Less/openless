@@ -242,27 +242,3 @@ export struct SettingsMeterRow {
     .width('100%')
   }
 }
-
-/**
- * The trailing version line of iOS Settings: one card whose only content is a
- * centred 13pt grey label. Harmony has no developer-mode unlock behind it, so it
- * stays a read-only footnote instead of a hidden tap target.
- */
-@Component
-export struct SettingsFootnoteRow {
-  @Prop label: string;
-
-  build() {
-    Row() {
-      Text(this.label)
-        .fontSize(Type.caption)
-        .lineHeight(Leading.caption)
-        .fontColor(Palette.text3())
-        .textAlign(TextAlign.Center)
-        .width('100%')
-    }
-    .width('100%')
-    .constraintSize({ minHeight: Size.touch })
-    .padding({ left: Space.md, right: Space.md })
-  }
-}

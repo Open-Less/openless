@@ -1,4 +1,5 @@
 import { util } from '@kit.ArkTS';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { resourceManager } from '@kit.LocalizationKit';
@@ -15,21 +16,63 @@ const MODEL_ID = 'zipformer-zh-14m-streaming';
 const RAW_MODEL = 'models/' + CHANNEL + '/' + MODEL_ID;
 const READY = '.openless-model-ready';
 
-let inFlight: Promise<boolean> | undefined;
+const OWNER = '.openless-bundled-owner';
+const OWNER_CONTENT = 'zipformer-bundle-v1\n';
+const ENOENT = 13900002;
+const RAWFILE_NOT_FOUND = 9001005;
 
-export function prepareBundledOfflineModel(filesDir: string, resources: resourceManager.ResourceManager): Promise<boolean> {
+export type BundledOfflineModelState = 'ready' | 'missing' | 'invalid' | 'conflict' | 'io-error';
+let inFlight: Promise<BundledOfflineModelState> | undefined;
+
+export function prepareBundledOfflineModel(filesDir: string,
+  resources: resourceManager.ResourceManager): Promise<BundledOfflineModelState> {
   if (inFlight === undefined) {
-    inFlight = install(filesDir, resources).catch((): boolean => {
-      console.warn('[OpenLess] bundled offline model could not be verified or installed');
-      return false;
+    inFlight = install(filesDir, resources).catch((): BundledOfflineModelState => {
+      console.warn('[OpenLess Model] bundled model I/O failed');
+      return 'io-error';
     }).finally((): void => { inFlight = undefined; });
   }
   return inFlight;
 }
 
+async function statIfPresent(path: string): Promise<fs.Stat | undefined> {
+  try {
+    return await fs.lstat(path);
+  } catch (error) {
+    if ((error as BusinessError).code === ENOENT) return undefined;
+    throw new Error('offline model stat failed');
+  }
+}
+
+async function rawFile(resources: resourceManager.ResourceManager, name: string): Promise<Uint8Array | undefined> {
+  try {
+    return await resources.getRawFileContent(RAW_MODEL + '/' + name);
+  } catch (error) {
+    if ((error as BusinessError).code === RAWFILE_NOT_FOUND) return undefined;
+    throw new Error('offline model rawfile read failed');
+  }
+}
+
+function parseManifest(raw: Uint8Array): ModelArtifact[] {
+  try {
+    const files: ModelArtifact[] = JSON.parse(util.TextDecoder.create('utf-8').decodeToString(raw));
+    if (!Array.isArray(files) || files.length !== 4) return [];
+    const names = new Set<string>();
+    for (const file of files) {
+      if (!file || typeof file.name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(file.name) ||
+        names.has(file.name) || !Number.isSafeInteger(file.size) || file.size <= 0 ||
+        typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(file.sha256)) return [];
+      names.add(file.name);
+    }
+    return files;
+  } catch (_) {
+    return [];
+  }
+}
+
 async function matches(path: string, artifact: ModelArtifact): Promise<boolean> {
-  const stat = await fs.lstat(path);
-  if (!stat.isFile() || stat.size !== artifact.size) return false;
+  const stat = await statIfPresent(path);
+  if (stat === undefined || !stat.isFile() || stat.size !== artifact.size) return false;
   const file = await fs.open(path, fs.OpenMode.READ_ONLY);
   try {
     const digest = cryptoFramework.createMd('SHA256');
@@ -53,15 +96,25 @@ async function matches(path: string, artifact: ModelArtifact): Promise<boolean> 
 }
 
 async function installed(dir: string, files: ModelArtifact[]): Promise<boolean> {
-  try {
-    if (!(await fs.lstat(dir)).isDirectory() || !(await fs.lstat(dir + '/' + READY)).isFile()) return false;
-    for (const artifact of files) {
-      if (!(await matches(dir + '/' + artifact.name, artifact))) return false;
-    }
-    return true;
-  } catch (_) {
-    return false;
+  if (!(await statIfPresent(dir))?.isDirectory() || !(await statIfPresent(dir + '/' + READY))?.isFile()) return false;
+  for (const artifact of files) {
+    if (!(await matches(dir + '/' + artifact.name, artifact))) return false;
   }
+  return true;
+}
+
+// The ready sentinel is shared with Rust; it is NOT proof of ownership.
+// Only our versioned marker and a flat, allowlisted inventory permit repair.
+async function owned(dir: string, files: ModelArtifact[]): Promise<boolean> {
+  if (!(await statIfPresent(dir))?.isDirectory()) return false;
+  const marker = await statIfPresent(dir + '/' + OWNER);
+  if (marker === undefined || !marker.isFile() || marker.size !== OWNER_CONTENT.length ||
+    await fs.readText(dir + '/' + OWNER) !== OWNER_CONTENT) return false;
+  for (const name of await fs.listFile(dir)) {
+    if (name !== READY && name !== OWNER && !files.some((file: ModelArtifact) => file.name === name)) return false;
+    if (!(await statIfPresent(dir + '/' + name))?.isFile()) return false;
+  }
+  return true;
 }
 
 async function writeFile(path: string, data: ArrayBuffer | string, size: number): Promise<void> {
@@ -74,43 +127,76 @@ async function writeFile(path: string, data: ArrayBuffer | string, size: number)
   }
 }
 
-async function install(filesDir: string, resources: resourceManager.ResourceManager): Promise<boolean> {
-  const rawManifest = await resources.getRawFileContent(RAW_MODEL + '/manifest.json');
-  const decoder = util.TextDecoder.create('utf-8');
-  const files: ModelArtifact[] = JSON.parse(decoder.decodeToString(rawManifest));
-  if (files.length !== 4) return false;
+async function install(filesDir: string, resources: resourceManager.ResourceManager): Promise<BundledOfflineModelState> {
+  const rawManifest = await rawFile(resources, 'manifest.json');
+  if (rawManifest === undefined) return 'missing';
+  const files: ModelArtifact[] = parseManifest(rawManifest);
+  if (files.length === 0) return 'invalid';
   const parent = filesDir + '/openless/models/' + CHANNEL;
   const dest = parent + '/' + MODEL_ID;
-  if (await installed(dest, files)) return true;
+  if (await installed(dest, files)) return 'ready';
+  const existing = await statIfPresent(dest);
+  if (existing !== undefined && !await owned(dest, files)) return 'conflict';
 
   try {
     await fs.mkdir(parent, true);
   } catch (_) {
-    if (!(await fs.lstat(parent)).isDirectory()) return false;
+    if (!(await statIfPresent(parent))?.isDirectory()) throw new Error('offline model parent creation failed');
   }
   const staging = await fs.mkdtemp(parent + '/.bundled-' + MODEL_ID + '-XXXXXX');
-  let published = false;
+  const candidate = staging + '/model';
+  const backup = staging + '/previous';
+  let keepBackup = false;
   try {
+    await fs.mkdir(candidate);
     for (const artifact of files) {
-      const bytes = await resources.getRawFileContent(RAW_MODEL + '/' + artifact.name);
-      if (bytes.byteLength !== artifact.size) return false;
-      const path = staging + '/' + artifact.name;
+      const bytes = await rawFile(resources, artifact.name);
+      if (bytes === undefined) return 'missing';
+      if (bytes.byteLength !== artifact.size) return 'invalid';
+      const path = candidate + '/' + artifact.name;
       const buffer = bytes.byteOffset === 0 && bytes.buffer.byteLength === bytes.byteLength ?
         bytes.buffer : bytes.slice().buffer;
       await writeFile(path, buffer, artifact.size);
-      if (!(await matches(path, artifact))) return false;
+      if (!(await matches(path, artifact))) return 'invalid';
     }
-    await writeFile(staging + '/' + READY, 'ready\n', 6);
+    await writeFile(candidate + '/' + OWNER, OWNER_CONTENT, OWNER_CONTENT.length);
+    await writeFile(candidate + '/' + READY, 'ready\n', 6);
+
     try {
-      await fs.rename(staging, dest);
-      published = true;
-      return true;
+      if (await installed(dest, files)) return 'ready';
+      const current = await statIfPresent(dest);
+      if (current !== undefined) {
+        if (existing === undefined || current.ino !== existing.ino || !await owned(dest, files)) return 'conflict';
+        // Move aside only after the replacement has been fully verified. Check
+        // identity again in quarantine before allowing recursive cleanup.
+        await fs.rename(dest, backup);
+        keepBackup = true;
+        if ((await statIfPresent(backup))?.ino !== existing.ino || !await owned(backup, files) ||
+          await installed(backup, files)) return 'conflict';
+      }
+      if (await statIfPresent(dest) !== undefined) return await installed(dest, files) ? 'ready' : 'conflict';
+      await fs.rename(candidate, dest);
+      keepBackup = false;
+      return 'ready';
     } catch (_) {
-      // Do not replace a nonempty shared-store generation. Another process may
-      // have published it first, or it may be a damaged user installation.
-      return await installed(dest, files);
+      return await installed(dest, files) ? 'ready' : 'conflict';
     }
   } finally {
-    if (!published) await fs.rmdir(staging);
+    if (keepBackup) {
+      try {
+        if (await statIfPresent(dest) === undefined) {
+          await fs.rename(backup, dest);
+          keepBackup = false;
+        }
+      } catch (_) {
+        // Preserve the quarantined generation if it could not be restored.
+      }
+    }
+    try {
+      await fs.rmdir(keepBackup ? candidate : staging);
+    } catch (_) {
+      console.warn('[OpenLess Model] bundled model staging cleanup failed');
+    }
+    if (keepBackup) console.warn('[OpenLess Model] previous model preserved in quarantine');
   }
 }

@@ -51,11 +51,15 @@ struct Index {
   @State private startupError: string = '';
   /** A new Want while the app is running arrives here, not in aboutToAppear. */
   @StorageLink('deepLinkRoute') @Watch('onDeepLink') deepLinkRoute: string = '';
+  @StorageLink('overlayOpen') @Watch('onDeepLink') private deepLinkOverlayOpen: boolean = false;
+  @StorageLink('vocabBatchBusy') @Watch('onDeepLink') private deepLinkBatchBusy: boolean = false;
+  private deepLinkActive: boolean = false;
 
   onPageShow(): void {
     Store.put<boolean>('appForeground', true);
     // The window may have been resized (split, fold, free-form) while backgrounded.
     this.watchWindow();
+    this.onDeepLink();
   }
 
   onPageHide(): void {
@@ -64,10 +68,7 @@ struct Index {
 
   aboutToAppear(): void {
     Store.put<boolean>('appForeground', true);
-    // A deep link (`aa start --ps route settings`) wins over the default tab.
-    const deepLink: string = Boot.takeRoute();
-    Nav.start(deepLink);
-    console.info('[OpenLess Boot] route=' + (deepLink.length > 0 ? deepLink : Nav.OVERVIEW));
+    Nav.start('');
     AppStorage.setOrCreate<string>('bp', 'md');
     AppStorage.setOrCreate<string>('dictPhase', 'idle');
     AppStorage.setOrCreate<number>('dictLevel', 0);
@@ -78,10 +79,13 @@ struct Index {
     AppStorage.setOrCreate<number>('micLevel', 0);
     AppStorage.setOrCreate<boolean>('reduceMotion', false);
     this.watchWindow();
+    this.deepLinkActive = true;
+    this.onDeepLink();
     this.boot();
   }
 
   aboutToDisappear(): void {
+    this.deepLinkActive = false;
     Store.put<boolean>('appForeground', false);
     this.watcher.stop();
     this.stopKeyboardWatch();
@@ -90,9 +94,10 @@ struct Index {
 
   private onDeepLink(): void {
     const route: string = this.deepLinkRoute;
-    if (route.length === 0) return;
-    Store.put<string>('deepLinkRoute', '');
-    Nav.go(Nav.known(route) ? route : Nav.OVERVIEW);
+    if (!this.deepLinkActive || this.deepLinkOverlayOpen || this.deepLinkBatchBusy || route.length === 0) return;
+    if (Nav.openDeepLink(route) && AppStorage.get<string>('deepLinkRoute') === route) {
+      Store.put<string>('deepLinkRoute', '');
+    }
   }
 
   /** Same owning-page policy for system back and the visible back affordance. */

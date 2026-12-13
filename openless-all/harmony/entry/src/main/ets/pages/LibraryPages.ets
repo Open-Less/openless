@@ -10,7 +10,6 @@ import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type, floatShado
 import {
   Banner,
   CardPressModifier,
-  AccentTextButton,
   CapsuleChip,
   CapsuleTrack,
   EmptyHint,
@@ -19,7 +18,6 @@ import {
   InputField,
   PageScaffold,
   PrimaryButton,
-  PinnedSearchBar,
   RowItem,
   SearchField,
   Segmented,
@@ -1628,7 +1626,7 @@ export struct StylePage {
   @State private marketSelectedId: string = '';
   @State private marketSelectedPack: MarketplacePack | undefined = undefined;
   @State private marketLoading: boolean = false;
-  @State private marketLoaded: boolean = false;
+  private marketLoadedKey: string | undefined = undefined;
   @State private marketError: string = '';
   @State private marketRefreshing: boolean = false;
   @State private marketSearchExpanded: boolean = false;
@@ -1670,6 +1668,7 @@ export struct StylePage {
     this.marketGeneration++;
     this.marketDetailGeneration++;
     this.marketLoading = false;
+    this.marketRefreshing = false;
     if (this.marketSearchTimer >= 0) clearTimeout(this.marketSearchTimer);
     this.marketSearchTimer = -1;
     // Polling belongs to the process, not this page.
@@ -1688,26 +1687,12 @@ export struct StylePage {
       this.marketView = 'list';
       if (this.sheetMode === SHEET_MARKET) this.sheetOpen = false;
       this.marketLoading = false;
+      this.marketRefreshing = false;
       if (this.marketSearchTimer >= 0) clearTimeout(this.marketSearchTimer);
       this.marketSearchTimer = -1;
-    } else if (!this.marketLoaded && !this.marketLoading) {
+    } else if (!this.marketLoading && this.marketLoadedKey !== this.marketKey(this.marketQuery, this.marketSort)) {
       this.reloadMarket();
     }
-  }
-
-  /** 段切换只按需首次加载市场，之后完全保留两段各自的状态。 */
-  private switchSegment(index: number): void {
-    this.segment = index;
-    if (index === 1 && !this.marketLoaded && !this.marketLoading) {
-      this.reloadMarket();
-    }
-  }
-
-  private subtitleText(): string {
-    if (this.segment === 1) {
-      return this.marketPacks.length.toString() + ' 个社区风格包 · 需要网络与 GitHub 账号';
-    }
-    return this.packs.length.toString() + ' 个风格包 · 决定润色的语气';
   }
 
   /** iOS `PinnedSearchBar` 的占位文案只有一句「搜索风格」。 */
@@ -1985,12 +1970,22 @@ export struct StylePage {
 
   // ── 风格市场 ──────────────────────────────────────────────────────────────
 
+  private marketKey(query: string, sort: string): string {
+    return JSON.stringify([query.trim(), sort]);
+  }
+
   private async reloadMarket(resetLimit: boolean = true): Promise<void> {
     if (this.marketSearchTimer >= 0) clearTimeout(this.marketSearchTimer);
     this.marketSearchTimer = -1;
     const generation: number = ++this.marketGeneration;
     const query: string = this.marketQuery.trim();
     const sort: string = this.marketSort;
+    const key: string = this.marketKey(query, sort);
+    if (this.marketLoadedKey !== key) {
+      this.marketPacks = [];
+      this.marketHasMore = false;
+      this.marketLoadedKey = undefined;
+    }
     if (resetLimit) this.marketLimit = 50;
     const limit: number = this.marketLimit;
     const before: number = this.marketPacks.length;
@@ -2010,7 +2005,7 @@ export struct StylePage {
       this.marketPacks = unique;
       this.marketError = '';
       this.marketHasMore = packs.length >= limit && limit < 500 && (resetLimit || unique.length > before);
-      this.marketLoaded = true;
+      this.marketLoadedKey = key;
       // Supplemental auth must not hold the public list in its loading state.
       this.refreshMarketAuth(generation);
     } catch (error) {
@@ -2124,10 +2119,6 @@ export struct StylePage {
 
   private marketDetailDescription(): string {
     return this.selectedMarketSummary()?.description ?? '';
-  }
-
-  private marketDetailInstalled(): boolean {
-    return this.installedMarketPack() !== undefined;
   }
 
   private marketDetailMeta(): string {
