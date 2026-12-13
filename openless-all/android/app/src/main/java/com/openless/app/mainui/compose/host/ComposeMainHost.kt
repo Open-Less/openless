@@ -12,6 +12,7 @@ import com.openless.app.mainui.compose.history.GatewayHistoryPort
 import com.openless.app.mainui.compose.history.HistoryEffect
 import com.openless.app.mainui.compose.history.HistoryIntent
 import com.openless.app.mainui.compose.history.HistoryStateHolder
+import com.openless.app.mainui.compose.secondary.history.QUERY_CODE_POINT_LIMIT
 import com.openless.app.mainui.compose.navigation.FabRoute
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
 import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
@@ -200,7 +201,7 @@ class ComposeMainHost(
                     ?: bridgeIntentForOverviewIntent(intent.value, state.bridge.section)?.let(adapter::dispatch)
             }
             is ComposeHostIntent.HistoryQueryChanged -> stateHolder.value = stateHolder.value.copy(
-                historySecondary = state.historySecondary?.copy(query = intent.value),
+                historySecondary = state.historySecondary?.copy(query = truncateHistoryQuery(intent.value)),
             )
             is ComposeHostIntent.HistoryRecordOpened -> {
                 val current = state.historySecondary ?: return
@@ -389,6 +390,12 @@ class ComposeMainHost(
         stateHolder.value = stateHolder.value.copy(historySecondary = HistorySecondaryUiState(route = route))
         historyHolder.dispatch(HistoryIntent.RouteActivated(route.stableId, historyRouteInstance))
     }
+}
+
+internal fun truncateHistoryQuery(value: String): String {
+    if (value.codePointCount(0, value.length) <= QUERY_CODE_POINT_LIMIT) return value
+    val end = value.offsetByCodePoints(0, QUERY_CODE_POINT_LIMIT)
+    return value.substring(0, end)
 }
 
 internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null

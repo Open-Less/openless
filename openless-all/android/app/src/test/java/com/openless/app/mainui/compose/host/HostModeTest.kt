@@ -11,6 +11,7 @@ import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect
 import com.openless.app.mainui.compose.secondary.history.HistoryPeelOperation
 import com.openless.app.mainui.compose.secondary.history.HistorySelectionOperation
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRouteContract
+import com.openless.app.mainui.compose.secondary.history.QUERY_CODE_POINT_LIMIT
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -63,6 +64,13 @@ class HostModeTest {
             com.openless.app.mainui.compose.history.HistoryIntent.Retry,
             historyIntentForOverviewIntent(com.openless.app.mainui.compose.overview.OverviewIntent.RetryHistory),
         )
+    }
+
+    @Test fun overlongHistoryQueryIsTruncatedByCodePoint() {
+        val input = "🙂".repeat(QUERY_CODE_POINT_LIMIT + 3)
+        val bounded = truncateHistoryQuery(input)
+        assertEquals(QUERY_CODE_POINT_LIMIT, bounded.codePointCount(0, bounded.length))
+        assertEquals("🙂".repeat(QUERY_CODE_POINT_LIMIT), bounded)
     }
 
     @Test fun secondaryHistoryActionsBecomeHostOwnedTypedEffects() {
