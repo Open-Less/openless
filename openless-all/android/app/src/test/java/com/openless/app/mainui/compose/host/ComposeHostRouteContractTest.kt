@@ -140,7 +140,7 @@ class ComposeHostRouteContractTest {
         assertTrue(routeBlock.contains("PrimaryRouteId.VOCABULARY"))
         assertTrue(!routeBlock.contains("ComposeHostIntent.ReturnToViews"))
         assertTrue(!routeBlock.contains("ComposeHostIntent.DismissMigrationNotice"))
-        assertTrue(source.indexOf("ComposeHostChrome(state = state, onIntent = onIntent)") < source.indexOf("OpenLessDock("))
+        assertTrue(source.indexOf("ComposeHostChrome(state = state, onIntent = onIntent)") < source.indexOf("GlobalDockAndFab("))
     }
 
     @Test

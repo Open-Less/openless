@@ -113,23 +113,29 @@ private fun ComposeMochiShellContent(
     Box(modifier = modifier) {
         val registeredRoute = state.primaryNavigation.route.id
         if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES) {
-            StyleRoute(
-                state = if (state.primaryNavigation.route is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles &&
-                    state.primaryNavigation.route.section != com.openless.app.mainui.components.StyleSection.MY_STYLES
-                ) state.style.copy(
-                    content = com.openless.app.mainui.compose.routes.styles.StyleRouteContent.Unavailable(
-                        "${state.primaryNavigation.route.section.name.lowercase()} is not connected in this native slice.",
-                    ),
-                ) else state.style,
-                onIntent = { value -> onIntent(ComposeHostIntent.Style(value)) },
-                modifier = Modifier.fillMaxSize(),
-            )
+            Column(modifier = Modifier.fillMaxSize()) {
+                StyleRoute(
+                    state = if (state.primaryNavigation.route is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles &&
+                        state.primaryNavigation.route.section != com.openless.app.mainui.components.StyleSection.MY_STYLES
+                    ) state.style.copy(
+                        content = com.openless.app.mainui.compose.routes.styles.StyleRouteContent.Unavailable(
+                            "${state.primaryNavigation.route.section.name.lowercase()} is not connected in this native slice.",
+                        ),
+                    ) else state.style,
+                    onIntent = { value -> onIntent(ComposeHostIntent.Style(value)) },
+                    modifier = Modifier.weight(1f),
+                )
+                ComposeHostChrome(state = state, onIntent = onIntent)
+            }
         } else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS) {
-            SettingsRoute(
-                state = state.settings,
-                onIntent = { value -> onIntent(ComposeHostIntent.Settings(value)) },
-                modifier = Modifier.fillMaxSize(),
-            )
+            Column(modifier = Modifier.fillMaxSize()) {
+                SettingsRoute(
+                    state = state.settings,
+                    onIntent = { value -> onIntent(ComposeHostIntent.Settings(value)) },
+                    modifier = Modifier.weight(1f),
+                )
+                ComposeHostChrome(state = state, onIntent = onIntent)
+            }
         } else {
         Column(
             modifier = Modifier
