@@ -1,3 +1,4 @@
+use super::components::{ButtonSize, ButtonVariant, EmptyStateKind, PillSize, PillTone};
 use super::{Desktop, Page};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate};
 use gpui::{
@@ -254,9 +255,10 @@ impl Desktop {
                         )
                         .child(
                             self.label(trend.clone())
-                                .line_height(px(18. * s))
+                                .text_size(px(11.5 * s))
+                                .line_height(px(17. * s))
                                 .truncate()
-                                .text_color(self.colors.faint),
+                                .text_color(self.colors.ink_4),
                         ),
                 );
             }
@@ -266,7 +268,6 @@ impl Desktop {
     }
 
     fn segments(&self, period: bool, compact: bool, cx: &Context<Self>) -> Div {
-        let s = self.scale();
         let options: &[(usize, &str)] = if period {
             &[
                 (7, "overview.period.last7Days"),
@@ -279,41 +280,25 @@ impl Desktop {
                 (2, "overview.metricName.duration"),
             ]
         };
-        let mut group = self
-            .row()
-            .gap(px(4. * s))
-            .p(px(3. * s))
-            .rounded(px(13. * s))
-            .border_1()
-            .border_color(self.colors.faint.opacity(0.45))
-            .bg(self.colors.surface);
+        let mut group = self.segmented_track().flex_nowrap();
         for &(value, key) in options {
             let active = value == if period { self.period } else { self.metric };
-            group = group.child(
-                self.button(key, self.t(key), cx, move |view, _, cx| {
+            group = group.child(self.segmented_option(
+                key,
+                self.t(key),
+                None,
+                active,
+                compact,
+                cx,
+                move |view, _, cx| {
                     if period {
                         view.period = value;
                     } else {
                         view.metric = value;
                     }
                     cx.notify();
-                })
-                .min_h(px(26. * s))
-                .h(px(26. * s))
-                .py_0()
-                .px(px(8. * s))
-                .text_size(px(12. * s))
-                .when(compact, |tab| {
-                    tab.px(px(3. * s))
-                        .text_size(px(11. * s))
-                        .min_h(px(22. * s))
-                        .h(px(22. * s))
-                })
-                .text_color(self.colors.inactive)
-                .when(active, |tab| {
-                    tab.bg(self.colors.active).text_color(self.colors.ink)
-                }),
-            );
+                },
+            ));
         }
         group
     }
@@ -370,18 +355,24 @@ impl Desktop {
             } else {
                 self.colors.bar
             };
-            let transition = Animation::new(std::time::Duration::from_millis(180))
-                .with_easing(gpui::ease_out_quint());
-            let bar = div()
+            let base_bar = div()
                 .w_full()
                 .min_h(px(2. * s))
                 .rounded(px(if dense { 2. } else { 4. } * s))
-                .bg(color)
-                .with_animation(
-                    ("bar", i + self.period * 10 + self.metric * 1000),
-                    transition,
-                    move |bar, t| bar.h(relative(t)),
-                );
+                .bg(color);
+            let bar: gpui::AnyElement = if value == 0 {
+                base_bar.h_full().into_any_element()
+            } else {
+                let transition = Animation::new(std::time::Duration::from_millis(180))
+                    .with_easing(gpui::ease_out_quint());
+                base_bar
+                    .with_animation(
+                        ("bar", i + self.period * 10 + self.metric * 1000),
+                        transition,
+                        move |bar, t| bar.h(relative(t)),
+                    )
+                    .into_any_element()
+            };
             let mut spacer = div().flex_1().min_h_0();
             spacer.style().flex_grow = Some(1. - ratio);
             let mut track = div()
@@ -501,29 +492,27 @@ impl Desktop {
             if self.loading {
                 return panel.child(self.label(self.t("common.loading")).p_4());
             }
+            let action = self
+                .ol_button(
+                    "first-use-shortcuts",
+                    self.t("emptyStates.firstUse.viewShortcuts"),
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
+                    cx,
+                    |view, window, cx| {
+                        view.navigate(Page::Settings, window, cx);
+                        view.section = "shortcuts";
+                    },
+                )
+                .into_any_element();
             return panel.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .p_3()
-                    .child(crate::assets::icon("mic").size(px(20. * s)))
-                    .child(self.label(self.t("emptyStates.firstUse.recentTitle")))
-                    .child(
-                        self.button(
-                            "first-use-shortcuts",
-                            self.t("emptyStates.firstUse.viewShortcuts"),
-                            cx,
-                            |view, window, cx| {
-                                view.navigate(Page::Settings, window, cx);
-                                view.section = "shortcuts";
-                            },
-                        )
-                        .bg(self.colors.active),
-                    ),
+                div().p(px(16. * s)).child(self.empty_state_card(
+                    "mic",
+                    EmptyStateKind::Normal,
+                    self.t("emptyStates.firstUse.recentTitle"),
+                    None,
+                    Some(action),
+                )),
             );
         }
         panel.child(
@@ -546,8 +535,8 @@ impl Desktop {
                                     .h(px(74.5 * s))
                                     .px(px(16. * s))
                                     .py(px(12. * s))
-                                    .border_b_1()
-                                    .border_color(view.colors.surface.opacity(0.45))
+                                    .border_b(px(0.5))
+                                    .border_color(view.colors.line_soft)
                                     .child(
                                         div()
                                             .flex()
@@ -561,16 +550,11 @@ impl Desktop {
                                                     .font_family("monospace")
                                                     .text_size(px(12.5 * s)),
                                             )
-                                            .child(
-                                                div()
-                                                    .rounded_full()
-                                                    .bg(view.colors.active)
-                                                    .px(px(8. * s))
-                                                    .text_size(px(10.5 * s))
-                                                    .line_height(px(24. * s))
-                                                    .text_color(view.colors.secondary)
-                                                    .child(view.mode_label(entry.mode)),
-                                            ),
+                                            .child(view.pill(
+                                                view.mode_label(entry.mode),
+                                                PillTone::Default,
+                                                PillSize::Sm,
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -811,7 +795,7 @@ impl Desktop {
         let mut toggle = self
             .row()
             .id("toggle-apps")
-            .tab_stop(true)
+            .tab_index(0)
             .cursor_pointer()
             .h(px(if compact { 44. } else { 52. } * s))
             .px(px(16. * s))
@@ -859,10 +843,10 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .border_2()
-                    .border_color(colors.faint)
-                    .text_color(colors.faint)
-                    .child(crate::assets::icon("chevDown").size(px(17. * s)).rotate(
+                    .border_1()
+                    .border_color(colors.line_strong)
+                    .text_color(colors.ink_3)
+                    .child(crate::assets::icon("chevDown").size(px(14. * s)).rotate(
                         gpui::radians(if self.show_apps {
                             std::f32::consts::PI
                         } else {

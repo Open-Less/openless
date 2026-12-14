@@ -102,9 +102,24 @@ class Desktop:
             try:
                 window = command('xdotool', 'getactivewindow')
                 pid = int(command('xdotool', 'getwindowpid', window))
-                geometry = command('xdotool', 'getwindowgeometry', '--shell', window)
-                fields = dict(line.split('=', 1) for line in geometry.splitlines())
-                return pid, tuple(int(fields[k]) for k in ('X', 'Y', 'WIDTH', 'HEIGHT'))
+                info = subprocess.check_output(
+                    ['xwininfo', '-id', str(window), '-stats'],
+                    text=True,
+                    timeout=5,
+                    env={**os.environ, 'LC_ALL': 'C'},
+                )
+                def xfield(name):
+                    m = re.search(rf'^\s*{re.escape(name)}:\s*(-?\d+)', info, re.MULTILINE)
+                    if not m:
+                        raise ValueError(f'Missing X11 field: {name}')
+                    return int(m.group(1))
+                border = xfield('Border width')
+                return pid, (
+                    xfield('Absolute upper-left X') + border,
+                    xfield('Absolute upper-left Y') + border,
+                    xfield('Width'),
+                    xfield('Height'),
+                )
             except (subprocess.CalledProcessError, ValueError):
                 pass
         return None, None
@@ -311,12 +326,25 @@ def vision_words(image):
             candidates = observation.topCandidates_(1)
             if not candidates:
                 continue
-            text = str(candidates[0].string()).lower()
-            rect = observation.boundingBox()
-            center_y = 1 - rect.origin.y - rect.size.height / 2
-            for item in re.finditer(r'\S+', text):
-                ratio = (item.start() + item.end()) / (2 * len(text))
-                words.append((item.group(), rect.origin.x + ratio * rect.size.width, center_y))
+            candidate = candidates[0]
+            raw = str(candidate.string())
+            fallback = observation.boundingBox()
+            for item in re.finditer(r'\S+', raw):
+                start = len(raw[:item.start()].encode('utf-16-le')) // 2
+                length = len(item.group().encode('utf-16-le')) // 2
+                box, _ = candidate.boundingBoxForRange_error_(
+                    Foundation.NSMakeRange(start, length),
+                    None,
+                )
+                if box is not None:
+                    rect = box.boundingBox()
+                    cx = rect.origin.x + rect.size.width / 2
+                    cy = 1 - rect.origin.y - rect.size.height / 2
+                else:
+                    ratio = (item.start() + item.end()) / (2 * len(raw))
+                    cx = fallback.origin.x + ratio * fallback.size.width
+                    cy = 1 - fallback.origin.y - fallback.size.height / 2
+                words.append((item.group().lower(), cx, cy))
         return words
 
 
@@ -409,8 +437,8 @@ def locate(words, labels):
     """Match adjacent words on one line, retaining the actual click location."""
     for index, (_, x, y) in enumerate(words):
         phrase = ''
-        for word, right, row in words[index:index+6]:
-            if abs(row-y) > 0.017 or right < x:
+        for word, right, row in words[index:index+8]:
+            if abs(row-y) > 0.02 or right < x:
                 break
             phrase += normalized(word)
             if phrase in labels:
@@ -452,9 +480,9 @@ class Journeys(WindowControls):
     def __init__(self, run):
         super().__init__(run)
         self.results = run.report['journeys']
-        self.word = 'cedar' + ''.join(secrets.choice('abcdefghkmnprstuvwxz') for _ in range(6))
+        self.word = 'cedar' + ''.join(secrets.choice('aehkmnprstuvwx') for _ in range(6))
         self.divider = 248
-        self.header_bottom = 104 if WIN or MAC else 70
+        self.header_bottom = 128 if WIN or MAC else 112
 
     def snapshot(self, suffix=''):
         self.run.check_window()
@@ -509,12 +537,27 @@ class Journeys(WindowControls):
         if labels == MODELS and self.layout == 'sections':
             # The AI page description also mentions local models. Only the tabs below the mode picker are actionable.
             mode = self.find(image, ('traditional', '传统模式', '传统'),
-                             (divider, self.header_bottom, image.width, min(320, image.height)))
-            self.click(self.find(image, labels, (divider, round(mode[1]*image.height)+25, image.width, min(405, image.height))))
+                             (divider, self.header_bottom, image.width, min(360, image.height)))
+            self.click(self.find(image, labels, (divider, round(mode[1]*image.height)+20, image.width, min(460, image.height))))
             return
         if labels == GUIDE:
-            self.click(self.find(image, labels, (divider, self.header_bottom, image.width, image.height)))
-            return
+            w, h = image.size
+            for region in ((divider + 16, int(h * 0.45), w - 16, h - 16), (divider, self.header_bottom, w, h)):
+                try:
+                    self.click(self.find(image, labels, region))
+                    return
+                except RuntimeError:
+                    crop = image.crop(region)
+                    enlarged = crop.resize((crop.width * 2, crop.height * 2))
+                    for psm in (11, 6):
+                        words = ocr(enlarged, self.run.lang, psm)
+                        point = locate(words, labels)
+                        if point:
+                            left, top, right, bottom = region
+                            self.click(((left + point[0] * (right - left)) / w,
+                                        (top + point[1] * (bottom - top)) / h))
+                            return
+            raise RuntimeError(f'Control not found: {labels[0]}')
         right = min(image.width, divider+153) if labels == SECTIONS['services'] else image.width
         bottom = self.header_bottom+74 if labels == SECTIONS['services'] else min(image.height, 370)
         point = self.find(image, labels, (divider, self.header_bottom, right, bottom))
@@ -583,23 +626,44 @@ class Journeys(WindowControls):
         self.click(point)
         self.destination(heading or child)
 
+    def assert_fixture_word(self, image, region):
+        try:
+            self.find(image, (self.word,), region)
+            return
+        except RuntimeError:
+            pass
+        crop = image.crop(region)
+        gray = ImageOps.autocontrast(crop.convert('L'))
+        enlarged = gray.resize((gray.width * 3, gray.height * 3))
+        expected = normalized(self.word)
+        for candidate in (enlarged, ImageOps.invert(enlarged)):
+            rgb = candidate.convert('RGB')
+            for psm in (11, 6, 7):
+                words = ocr(rgb, self.run.lang, psm)
+                if expected in normalized(''.join(w for w, _, _ in words)):
+                    return
+        raise RuntimeError(f'Control not found: {self.word}')
+
     def add_word(self):
         image = self.page(('dictionary', '词典'))
         w, h = image.size
-        toolbar = (self.divider, 50, w, min(240, h))
-        self.click(self.filled_button(image, ('newword', '新词'), toolbar))
+        self.click(self.filled_button(
+            image,
+            ('addword', '添加词条', 'newword', '新词'),
+            (self.divider, 70, w, h),
+        ))
         dialog = (w//2-290, h//2-240, w//2+290, h//2+240)
         self.find(self.snapshot('-dialog'), ('addnewwords', '添加新词'), dialog)
         self.run.check_window()
         self.desktop.type_word(self.word)
         time.sleep(0.35)
         typed = self.snapshot('-typed')
-        self.find(typed, (self.word,), dialog)
+        self.assert_fixture_word(typed, dialog)
         self.click(self.filled_button(typed, ('save', '保存'), dialog))
         self.snapshot('-submitted')
         self.page(('history', '历史'))
         saved = self.page(('dictionary', '词典'))
-        self.find(saved, (self.word,), (self.divider, 125, w, h))
+        self.assert_fixture_word(saved, (self.divider, 110, w, h))
 
     def ask_status(self):
         image = self.snapshot('-availability')

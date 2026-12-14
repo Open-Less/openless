@@ -1,7 +1,8 @@
+use super::components::{ButtonSize, ButtonVariant};
+use super::theme::{RADIUS_CARD, RADIUS_CONTROL};
 use super::{Desktop, Page};
 use crate::locale::LANGUAGES;
-use gpui::{Context, Div, FontWeight, Stateful, Window, div, prelude::*, px};
-use gpui_component::input::Input;
+use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px};
 use openless_core::UserPreferences;
 
 mod advanced;
@@ -57,7 +58,6 @@ pub(super) struct Workspace {
     capture_focus: gpui::FocusHandle,
     modifier: Option<&'static str>,
     editor: Option<editor::Editor>,
-    role: &'static str,
     shortcut_filter: usize,
     assigned_filter: usize,
     shortcut_query: gpui::Entity<gpui_component::input::InputState>,
@@ -79,7 +79,6 @@ impl Workspace {
             editor: None,
             dsp: false,
             voice_operation: None,
-            role: "ui",
             shortcut_filter: 0,
             assigned_filter: 0,
             shortcut_query,
@@ -342,7 +341,7 @@ impl Desktop {
         let changed = self.page != page;
         if changed {
             self.navigate(page, window, cx);
-        } else {
+        } else if !self.input.read(cx).value().is_empty() {
             self.input
                 .update(cx, |field, cx| field.set_value("", window, cx));
         }
@@ -352,7 +351,9 @@ impl Desktop {
             self.settings_ui.assigned_filter = 0;
             let hint = self.t("uiRefinement.shortcutsSearch");
             self.settings_ui.shortcut_query.update(cx, |state, cx| {
-                state.set_value("", window, cx);
+                if !state.value().is_empty() {
+                    state.set_value("", window, cx);
+                }
                 state.set_placeholder(hint, window, cx);
             });
         }
@@ -370,6 +371,7 @@ impl Desktop {
 
     pub(super) fn settings_header(&self, cx: &Context<Self>) -> Div {
         let s = self.scale();
+        let c = self.colors;
         let nested = self.page == Page::Settings && self.detail.is_some();
         let (title, detail) = if self.page == Page::Models {
             (self.t("modal.serviceViews.models"), String::new())
@@ -390,11 +392,14 @@ impl Desktop {
         };
         let mut header = self
             .row()
+            .gap(px(12. * s))
             .when(nested || self.page == Page::Models, |row| {
-                row.child(self.icon_button(
+                row.child(self.ol_icon_button(
                     "settings-up",
                     "chevLeft",
                     self.t("modal.back"),
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
                     cx,
                     |view, window, cx| {
                         if view.close_settings_editor() {
@@ -417,167 +422,292 @@ impl Desktop {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(24. * s))
-                    .line_height(px(31. * s))
+                    .text_size(px(21. * s))
+                    .line_height(px(27. * s))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.ink)
+                    .when_some(self.font_family("title"), |el, f| el.font_family(f))
                     .child(title),
             );
         if self.page == Page::Settings {
-            header = header.child(self.label(self.t(if self.pending {
-                "common.saving"
-            } else {
-                "modal.autoSaveHint"
-            })));
+            header = header.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(12. * s))
+                    .text_color(c.ink_3)
+                    .child(self.t(if self.pending {
+                        "common.saving"
+                    } else {
+                        "modal.autoSaveHint"
+                    })),
+            );
         }
         div()
+            .w_full()
+            .max_w(px(1000. * s))
+            .mx_auto()
             .flex()
             .flex_col()
-            .gap(px(4. * s))
+            .gap(px(6. * s))
             .child(header)
             .when(!detail.is_empty(), |column| {
-                column.child(self.label(detail).text_size(px(13. * s)))
+                column.child(
+                    div()
+                        .text_size(px(13. * s))
+                        .line_height(px(20. * s))
+                        .text_color(c.ink_3)
+                        .child(detail),
+                )
             })
     }
 
-    pub(super) fn settings_sidebar(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn settings_sidebar(&self, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let colors = self.colors;
         let query = self.input.read(cx).value().trim().to_lowercase();
-        let mut side = div()
+        let back = div()
+            .id("back-to-app")
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .gap(px(8. * s))
+            .flex_shrink_0()
+            .cursor_pointer()
+            .px(px(10. * s))
+            .py(px(6. * s))
+            .min_h(px(36. * s))
+            .rounded(px(RADIUS_CONTROL * s))
+            .text_size(px(13. * s))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colors.inactive)
+            .hover(move |row| {
+                row.bg(colors.choice_hover_bg)
+                    .text_color(colors.choice_hover_ink)
+            })
+            .child(crate::assets::icon("chevLeft").size(px(16. * s)))
+            .child(self.t("uiRefinement.back"))
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.navigate(view.return_page, window, cx)
+            }));
+
+        let items = self.settings_matches(&query);
+        let mut nav = div()
             .id("settings-nav")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(4. * s))
-            .h_full()
-            .w(px(248. * s))
-            .flex_shrink_0()
-            .px(px(12. * s))
-            .pt(px(if cfg!(target_os = "macos") { 44. } else { 18. } * s))
-            .pb(px(14. * s))
-            .bg(colors.sidebar)
-            .border_r_1()
-            .border_color(colors.line)
-            .overflow_y_scroll()
-            .child(
-                self.row()
-                    .id("back-to-app")
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .px(px(10. * s))
-                    .min_h(px(34. * s))
-                    .rounded(px(8. * s))
-                    .mb(px(8. * s))
-                    .text_size(px(14. * s))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors.secondary)
-                    .hover(move |row| row.bg(colors.active).text_color(colors.ink))
-                    .child(crate::assets::icon("chevLeft").size(px(16. * s)))
-                    .child(self.t("uiRefinement.back"))
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.navigate(view.return_page, window, cx)
-                    })),
-            )
-            .child(
-                div().mb(px(12. * s)).child(
-                    Input::new(&self.input)
-                        .prefix(crate::assets::icon("search"))
-                        .cleanable(true),
-                ),
-            );
-        let items = self.settings_matches(&query);
+            .gap(px(4. * s));
         if items.is_empty() {
-            side = side.child(self.label(self.t("modal.noResults")).p_2());
+            nav = nav.child(
+                self.label(self.t("modal.noResults"))
+                    .px(px(10. * s))
+                    .py(px(12. * s)),
+            );
         }
         for item in items {
             let title = self.settings_labels(item).0;
             let active =
                 item.section == self.section && (item.id.is_none() || item.id == self.detail);
-            side = side.child(
-                self.row()
+            nav = nav.child(
+                div()
                     .id(item.id.unwrap_or(item.section))
-                    .cursor_pointer()
-                    .tab_stop(true)
-                    .px(px(10. * s))
-                    .min_h(px(35. * s))
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .gap(px(10. * s))
                     .flex_shrink_0()
-                    .rounded(px(8. * s))
-                    .text_color(colors.subtle)
+                    .cursor_pointer()
+                    .px(px(12. * s))
+                    .py(px(10. * s))
+                    .rounded(px(RADIUS_CONTROL * s))
                     .text_size(px(14. * s))
                     .when(active, |row| {
-                        row.bg(colors.active)
+                        row.bg(colors.choice_active_bg)
                             .text_color(colors.ink)
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::SEMIBOLD)
                     })
-                    .hover(move |row| row.bg(colors.active).text_color(colors.ink))
-                    .child(crate::assets::icon(item.icon).size(px(16. * s)))
-                    .child(div().min_w_0().flex_1().child(title))
+                    .when(!active, |row| {
+                        row.text_color(colors.inactive)
+                            .font_weight(FontWeight::MEDIUM)
+                            .hover(move |r| {
+                                r.bg(colors.choice_hover_bg)
+                                    .text_color(colors.choice_hover_ink)
+                            })
+                    })
+                    .child(
+                        crate::assets::icon(item.icon)
+                            .size(px(16. * s))
+                            .flex_shrink_0(),
+                    )
+                    .child(div().min_w_0().flex_1().truncate().child(title))
                     .when(item.id.is_some(), |row| {
-                        row.child(crate::assets::icon("chevRight").size(px(13. * s)))
+                        row.child(
+                            crate::assets::icon("chevRight")
+                                .size(px(13. * s))
+                                .text_color(colors.ink_4),
+                        )
                     })
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.open_destination(item, window, cx)
                     })),
             );
         }
-        side = side.child(div().flex_1());
-        for (id, key, url) in [
+
+        let mut footer = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(4. * s))
+            .pt(px(12. * s))
+            .mt(px(4. * s))
+            .border_t(px(0.5))
+            .border_color(colors.line_soft);
+        for (id, icon, key, url) in [
             (
+                "help",
                 "help",
                 "modal.sections.helpCenter",
                 "https://openless.top/en/docs/installation/",
             ),
             (
                 "release-notes",
+                "doc",
                 "modal.sections.releaseNotes",
                 "https://github.com/Open-Less/openless/releases",
             ),
         ] {
-            side = side.child(
-                self.button(id, self.t(key), cx, move |_, _, cx| cx.open_url(url))
-                    .justify_between()
-                    .text_color(colors.subtle)
-                    .child(crate::assets::icon("external").size(px(13. * s))),
+            footer = footer.child(
+                div()
+                    .id(id)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .gap(px(10. * s))
+                    .px(px(10. * s))
+                    .py(px(8. * s))
+                    .rounded(px(RADIUS_CONTROL * s))
+                    .cursor_pointer()
+                    .text_size(px(13.5 * s))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.inactive)
+                    .hover(move |row| {
+                        row.bg(colors.choice_hover_bg)
+                            .text_color(colors.choice_hover_ink)
+                    })
+                    .child(crate::assets::icon(icon).size(px(14. * s)).flex_shrink_0())
+                    .child(div().flex_1().min_w_0().truncate().child(self.t(key)))
+                    .child(
+                        crate::assets::icon("external")
+                            .size(px(11. * s))
+                            .text_color(colors.ink_4)
+                            .flex_shrink_0(),
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url))),
             );
         }
-        side
+
+        div()
+            .flex()
+            .flex_col()
+            .h_full()
+            .w(px(248. * s))
+            .flex_shrink_0()
+            .px(px(12. * s))
+            .pt(px(if cfg!(target_os = "macos") { 48. } else { 20. } * s))
+            .pb(px(16. * s))
+            .gap(px(10. * s))
+            .bg(colors.sidebar)
+            .border_r(px(0.5))
+            .border_color(colors.line_soft)
+            .child(back)
+            .child(div().flex_shrink_0().child(self.search_field(&self.input)))
+            .child(nav)
+            .child(footer)
+    }
+
+    pub(super) fn settings_section(&self) -> Div {
+        let s = self.scale();
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .pb(px(16. * s))
     }
 
     fn section_list(&self, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let colors = self.colors;
-        let mut panel = self.card().p(px(5. * s)).gap_0().rounded(px(17. * s));
+        let mut panel = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .p(px(8. * s))
+            .gap(px(2. * s))
+            .bg(colors.surface_raised)
+            .rounded(px(RADIUS_CARD * s));
         for item in destinations()
             .into_iter()
             .filter(|item| item.section == self.section && item.id.is_some())
         {
             let (title, description) = self.settings_labels(item);
             panel = panel.child(
-                self.row()
+                div()
                     .id(item.id.unwrap())
-                    .tab_stop(true)
-                    .gap(px(13. * s))
+                    .tab_index(0)
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(12. * s))
                     .cursor_pointer()
                     .p(px(14. * s))
-                    .rounded(px(13. * s))
-                    .hover(move |style| style.bg(colors.active))
+                    .rounded(px(20. * s))
+                    .hover(move |style| style.bg(colors.surface_2))
                     .child(
-                        self.row()
+                        div()
+                            .flex()
+                            .items_center()
                             .justify_center()
-                            .size(px(34. * s))
-                            .rounded(px(10. * s))
-                            .bg(colors.surface)
-                            .child(crate::assets::icon(item.icon).size(px(17. * s))),
+                            .flex_shrink_0()
+                            .size(px(36. * s))
+                            .rounded(px(RADIUS_CONTROL * s))
+                            .bg(colors.surface_2)
+                            .text_color(colors.ink_2)
+                            .child(crate::assets::icon(item.icon).size(px(18. * s))),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3. * s))
+                            .child(
+                                div()
+                                    .text_size(px(14. * s))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.ink)
+                                    .child(title),
+                            )
                             .when(!description.is_empty(), |row| {
-                                row.child(self.label(description).mt(px(3. * s)))
+                                row.child(
+                                    div()
+                                        .text_size(px(12. * s))
+                                        .line_height(px(18. * s))
+                                        .text_color(colors.ink_3)
+                                        .child(description),
+                                )
                             }),
                     )
-                    .child(crate::assets::icon("chevRight").text_color(colors.faint))
+                    .child(
+                        crate::assets::icon("chevRight")
+                            .size(px(16. * s))
+                            .text_color(colors.ink_4)
+                            .flex_shrink_0(),
+                    )
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.open_destination(item, window, cx)
                     })),
@@ -588,6 +718,7 @@ impl Desktop {
 
     fn setting_row(&self, key: &str) -> Div {
         let s = self.scale();
+        let c = self.colors;
         let description = key
             .strip_suffix("Label")
             .map(|prefix| format!("{prefix}Desc"))
@@ -595,19 +726,38 @@ impl Desktop {
                 let text = self.t(&name);
                 (text != name).then_some(text)
             });
-        self.row()
-            .min_h(px(48. * s))
-            .py(px(8. * s))
-            .gap(px(14. * s))
-            .border_b_1()
-            .border_color(self.colors.line)
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(16. * s))
+            .py(px(14. * s))
+            .border_t(px(0.5))
+            .border_color(c.line_soft)
             .child(
                 div()
-                    .flex_1()
+                    .w(px(236. * s))
+                    .flex_shrink_0()
                     .min_w_0()
-                    .child(self.t(key))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(14. * s))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c.ink)
+                            .child(self.t(key)),
+                    )
                     .when_some(description, |row, desc| {
-                        row.child(self.label(desc).mt(px(3. * s)))
+                        row.child(
+                            div()
+                                .mt(px(4. * s))
+                                .text_size(px(11.5 * s))
+                                .text_color(c.ink_4)
+                                .child(desc),
+                        )
                     }),
             )
     }
@@ -655,26 +805,16 @@ impl Desktop {
         cx: &Context<Self>,
         change: fn(&mut UserPreferences, bool),
     ) -> Div {
-        let colors = self.colors;
-        let s = self.scale();
-        self.setting_row(key).child(
-            self.row()
-                .id(key)
-                .tab_stop(true)
-                .cursor_pointer()
-                .flex_shrink_0()
-                .w(px(36. * s))
-                .h(px(21. * s))
-                .rounded_full()
-                .p(px(2.5 * s))
-                .bg(if checked { colors.accent } else { colors.bar })
-                .when(checked, |row| row.justify_end())
-                .hover(|row| row.opacity(0.84))
-                .child(div().size(px(16. * s)).rounded_full().bg(gpui::white()))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.update_control(key, cx, move |p| change(p, !checked));
-                })),
-        )
+        self.setting_row(key).child(self.ol_switch(
+            key,
+            checked,
+            false,
+            self.pending,
+            cx,
+            move |view, next, _, cx| {
+                view.update_control(key, cx, move |p| change(p, next));
+            },
+        ))
     }
 
     fn choices<T: Copy + PartialEq + Send + 'static>(
@@ -685,24 +825,21 @@ impl Desktop {
         cx: &Context<Self>,
         change: fn(&mut UserPreferences, T),
     ) -> Div {
-        let mut choices = self.row().flex_wrap().gap(px(3. * self.scale()));
+        let mut track = self.segmented_track();
         for (i, &(value, title)) in options.iter().enumerate() {
-            choices = choices.child(
-                self.button((key, i), self.t(title), cx, move |view, _, cx| {
+            track = track.child(self.segmented_option(
+                (key, i),
+                self.t(title),
+                None,
+                selected == value,
+                true,
+                cx,
+                move |view, _, cx| {
                     view.update_setting(cx, move |prefs| change(prefs, value));
-                })
-                .text_color(self.colors.subtle)
-                .when(selected == value, |b| {
-                    b.bg(self.colors.active).text_color(self.colors.ink)
-                }),
-            );
+                },
+            ));
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(self.setting_row(key))
-            .child(choices)
+        self.setting_row(key).child(track)
     }
 
     fn number_control(
@@ -714,13 +851,23 @@ impl Desktop {
         cx: &Context<Self>,
         change: impl Fn(&mut UserPreferences, i32) + Copy + Send + Sync + 'static,
     ) -> Div {
-        let mut buttons = self.row().gap_1();
+        let s = self.scale();
+        let c = self.colors;
+        let mut buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(2. * s))
+            .p(px(2. * s))
+            .rounded(px(RADIUS_CONTROL * s))
+            .bg(c.surface_2);
         for (index, delta) in [-step, step].into_iter().enumerate() {
             let next = (value + delta).clamp(*range.start(), *range.end());
             buttons = buttons.child(
-                self.button(
+                self.ol_button(
                     (key, index),
                     if delta < 0 { "−" } else { "+" },
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
                     cx,
                     move |view, _, cx| {
                         if next != value {
@@ -728,15 +875,17 @@ impl Desktop {
                         }
                     },
                 )
-                .bg(self.colors.active)
+                .px(px(8. * s))
                 .when(value == next, |b| b.opacity(0.35)),
             );
             if index == 0 {
                 let range = range.clone();
                 buttons = buttons.child(
-                    self.button(
+                    self.ol_button(
                         (key, 2usize),
                         value.to_string(),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
                         cx,
                         move |view, window, cx| {
                             view.begin_settings_editor(
@@ -751,7 +900,8 @@ impl Desktop {
                             );
                         },
                     )
-                    .min_w(px(40. * self.scale())),
+                    .min_w(px(48. * s))
+                    .when_some(self.font_family("numbers"), |el, f| el.font_family(f)),
                 );
             }
         }
@@ -759,18 +909,29 @@ impl Desktop {
     }
 
     pub(super) fn settings_page(&self, cx: &Context<Self>) -> Div {
-        if let Some(editor) = &self.settings_ui.editor {
-            return self.settings_editor(editor, cx);
-        }
-        let prefs = self.backend.get_preferences();
-        match self.section {
-            "appearance" => self.appearance_settings(cx),
-            "shortcuts" => self.shortcuts(&prefs, cx),
-            "privacy" => self.privacy_settings(&prefs, cx),
-            "advanced" if self.detail.is_some() => self.advanced(&prefs, cx),
-            "about" => self.about_settings(&prefs, cx),
-            "general" if self.detail.is_some() => self.general(&prefs, cx),
-            _ => self.section_list(cx),
-        }
+        let s = self.scale();
+        let inner = if let Some(editor) = &self.settings_ui.editor {
+            self.settings_editor(editor, cx)
+        } else {
+            let prefs = self.backend.get_preferences();
+            match self.section {
+                "appearance" => self.appearance_settings(cx),
+                "shortcuts" => self.shortcuts(&prefs, cx),
+                "privacy" => self.privacy_settings(&prefs, cx),
+                "advanced" if self.detail.is_some() => self.advanced(&prefs, cx),
+                "about" => self.about_settings(&prefs, cx),
+                "general" if self.detail.is_some() => self.general(&prefs, cx),
+                _ => self.section_list(cx),
+            }
+        };
+        div()
+            .w_full()
+            .max_w(px(1000. * s))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(16. * s))
+            .pt(px(4. * s))
+            .child(inner)
     }
 }

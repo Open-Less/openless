@@ -1002,11 +1002,12 @@ pub(crate) mod platform {
             CGEventTapEnable(tap, true);
 
             log::info!("[hotkey] CGEventTap 已启动");
-            let _ = status_tx.send(Ok(handles));
-            // CFRunLoopRun blocks until CFRunLoopStop is called (triggered by
-            // MacHotkeyAdapter::shutdown). After it returns, clear shared shutdown handles
-            // before invalidating and releasing the Mach port and runloop source.
-            CFRunLoopRun();
+            if status_tx.send(Ok(handles)).is_ok() {
+                // CFRunLoopRun blocks until CFRunLoopStop is called (triggered by
+                // MacHotkeyAdapter::shutdown). After it returns, clear shared shutdown handles
+                // before invalidating and releasing the Mach port and runloop source.
+                CFRunLoopRun();
+            }
             {
                 let ctx = &*context;
                 if let Ok(mut guard) = ctx.handles.tap.lock() {

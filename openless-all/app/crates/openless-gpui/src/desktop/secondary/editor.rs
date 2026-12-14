@@ -1,8 +1,8 @@
 use super::*;
 use gpui::{
-    Animation, AnimationExt, Entity, FocusHandle, Subscription, anchored, deferred, point, rgba,
+    Animation, AnimationExt, Entity, FocusHandle, Subscription, anchored, deferred, point,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use openless_core::{StylePackExample, StylePackRuntimeDiagnostics};
 
 struct Field {
@@ -48,10 +48,10 @@ impl Field {
         (!value.trim().is_empty()).then_some(value)
     }
 
-    fn input(&self, height: f32, view: &Desktop) -> Input {
-        let field = Input::new(&self.state).disabled(view.pending);
+    fn input(&self, height: f32, view: &Desktop) -> super::super::components::OlTextField {
+        let field = view.text_field(&self.state);
         if height > 0. {
-            field.h(px(height * view.scale()))
+            field.multiline(height)
         } else {
             field
         }
@@ -523,53 +523,53 @@ impl Desktop {
         let existing = !editor.original.id.is_empty();
         let builtin = editor.original.kind == StylePackKind::Builtin;
         let s = self.scale();
-        let mut dock = self
-            .row()
-            .justify_between()
+        let c = self.colors;
+        let mut pill = div()
+            .flex()
+            .items_center()
             .flex_wrap()
-            .p(px(12. * s))
-            .flex_shrink_0()
-            .border_t_1()
-            .border_color(self.colors.line);
+            .gap(px(6. * s))
+            .px(px(10. * s))
+            .py(px(6. * s))
+            .rounded_full()
+            .bg(c.surface)
+            .border_1()
+            .border_color(c.line)
+            .shadow(c.shadow_popover());
         if existing {
             let id = editor.original.id.clone();
-            dock = dock.child(
-                self.button(
-                    "export-editor",
-                    self.t("style.pack.exportZip"),
-                    cx,
-                    move |view, _, cx| {
-                        if dirty {
-                            view.notice = Some(view.t("style.pack.exportDirtyFirst"));
-                            cx.notify();
-                        } else {
-                            view.export_pack(id.clone(), false, cx);
-                        }
-                    },
-                )
-                .bg(self.colors.card)
-                .rounded_full(),
-            );
+            pill = pill.child(self.ol_button_icon(
+                "export-editor",
+                "archive",
+                self.t("style.pack.exportZip"),
+                ButtonVariant::Ghost,
+                ButtonSize::Sm,
+                cx,
+                move |view, _, cx| {
+                    if dirty {
+                        view.notice = Some(view.t("style.pack.exportDirtyFirst"));
+                        cx.notify();
+                    } else {
+                        view.export_pack(id.clone(), false, cx);
+                    }
+                },
+            ));
         }
-        let mut actions = self
-            .row()
-            .flex_wrap()
-            .p_1()
-            .rounded(px(18. * s))
-            .bg(self.colors.card)
-            .child(
-                self.button(
-                    "revert",
-                    self.t("style.pack.revert"),
-                    cx,
-                    |view, window, cx| {
-                        if let Some(editor) = &view.style_editor {
-                            view.open_pack(editor.original.clone(), window, cx);
-                        }
-                    },
-                )
-                .when(!dirty, |b| b.opacity(0.5)),
-            );
+        pill = pill.child(
+            self.ol_button(
+                "revert",
+                self.t("style.pack.revert"),
+                ButtonVariant::Ghost,
+                ButtonSize::Sm,
+                cx,
+                |view, window, cx| {
+                    if let Some(editor) = &view.style_editor {
+                        view.open_pack(editor.original.clone(), window, cx);
+                    }
+                },
+            )
+            .when(!dirty, |b| b.opacity(0.45)),
+        );
         if existing {
             let id = editor.original.id.clone();
             let key = if builtin {
@@ -577,30 +577,41 @@ impl Desktop {
             } else {
                 "style.pack.deleteImported"
             };
-            actions = actions.child(
-                self.button("remove-pack", self.t(key), cx, move |view, window, cx| {
+            pill = pill.child(self.ol_button(
+                "remove-pack",
+                self.t(key),
+                if builtin {
+                    ButtonVariant::Ghost
+                } else {
+                    ButtonVariant::DangerGhost
+                },
+                ButtonSize::Sm,
+                cx,
+                move |view, window, cx| {
                     view.confirm_remove_pack(id.clone(), builtin, window, cx)
-                })
-                .when(!builtin, |b| b.text_color(gpui::rgb(0xef4444))),
-            );
+                },
+            ));
         }
-        dock.child(
-            actions.child(
-                self.button(
-                    "save-pack",
-                    self.t(if self.pending {
-                        "common.saving"
-                    } else {
-                        "style.pack.save"
-                    }),
-                    cx,
-                    |view, _, cx| view.save_pack(cx),
-                )
-                .bg(self.colors.ink)
-                .text_color(self.colors.surface)
-                .rounded_full(),
-            ),
-        )
+        pill = pill.child(self.ol_button(
+            "save-pack",
+            self.t(if self.pending {
+                "common.saving"
+            } else {
+                "style.pack.save"
+            }),
+            ButtonVariant::Primary,
+            ButtonSize::Sm,
+            cx,
+            |view, _, cx| view.save_pack(cx),
+        ));
+        div()
+            .w_full()
+            .px(px(16. * s))
+            .py(px(12. * s))
+            .flex()
+            .justify_end()
+            .flex_shrink_0()
+            .child(pill)
     }
 
     pub(super) fn pack_editor(
@@ -629,7 +640,7 @@ impl Desktop {
             .border_b_1()
             .border_color(self.colors.line);
         if let Some(stored) = self.data.packs.iter().find(|p| p.id == draft.id) {
-            header = header.child(self.pack_icon(stored, cx));
+            header = header.child(self.pack_icon(stored, 0, cx));
             if stored.icon_path.is_some() {
                 let id = draft.id.clone();
                 header = header.child(self.icon_button(
@@ -675,23 +686,26 @@ impl Desktop {
         if !draft.id.is_empty() {
             let id = draft.id.clone();
             let active = id == current;
-            header = header.child(
-                self.button(
-                    "activate-editor",
-                    self.t(if active {
-                        "style.pack.current"
-                    } else {
-                        "style.pack.activate"
-                    }),
-                    cx,
-                    move |view, _, cx| {
-                        if !active {
-                            view.activate_pack(id.clone(), cx);
-                        }
-                    },
-                )
-                .bg(self.colors.card),
-            );
+            header = header.child(self.ol_button(
+                "activate-editor",
+                self.t(if active {
+                    "style.pack.current"
+                } else {
+                    "style.pack.activate"
+                }),
+                if active {
+                    ButtonVariant::Tertiary
+                } else {
+                    ButtonVariant::Blue
+                },
+                ButtonSize::Sm,
+                cx,
+                move |view, _, cx| {
+                    if !active {
+                        view.activate_pack(id.clone(), cx);
+                    }
+                },
+            ));
         }
         header = header.child(self.icon_button(
             "close-editor",
@@ -749,10 +763,12 @@ impl Desktop {
             .w(px(width * s))
             .flex()
             .flex_col()
-            .rounded(px(20. * s))
+            .rounded(px(28. * s))
             .overflow_hidden()
-            .bg(self.colors.surface)
-            .shadow_xl()
+            .bg(self.colors.surface_raised)
+            .border_1()
+            .border_color(self.colors.line)
+            .shadow(self.colors.shadow_dialog())
             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if key.key == "escape" {
@@ -786,7 +802,7 @@ impl Desktop {
             .flex()
             .justify_end()
             .p(px(16. * s))
-            .bg(rgba(0x00000055))
+            .bg(self.colors.overlay_bg)
             .child(
                 panel.with_animation("style-sheet", transition, move |panel, t| {
                     panel.relative().left(px((1. - t) * 45. * s)).opacity(t)

@@ -1,6 +1,7 @@
+use super::components::{ButtonSize, ButtonVariant};
 use super::{Desktop, Page};
-use gpui::{Context, Div, Entity, Window, div, prelude::*};
-use gpui_component::input::{Input, InputState};
+use gpui::{Context, Div, Entity, Window, div, prelude::*, px};
+use gpui_component::input::InputState;
 use openless_core::{
     ChannelKind, SecretValue,
     credential_accounts::credential_key,
@@ -30,45 +31,52 @@ impl Accounts {
 
 impl Desktop {
     pub(super) fn deepseek_settings(&self, cx: &Context<Self>) -> Div {
+        let s = self.scale();
         let selected = self
             .accounts
             .voice
             .or(self.data.suite_voice.as_deref())
             .unwrap_or("stella");
-        let mut row = self
-            .row()
-            .child(div().flex_1().child(self.t("deepseek.voice")));
+        let mut voices = self.segmented_track();
         for voice in ["stella", "tide"] {
-            row = row.child(
-                self.button(
-                    voice,
-                    self.t(&format!("deepseek.{voice}")),
-                    cx,
-                    move |view, _, cx| {
-                        view.accounts.voice = Some(voice);
-                        cx.notify();
-                    },
-                )
-                .when(voice == selected, |b| b.bg(self.colors.active)),
-            );
+            voices = voices.child(self.segmented_option(
+                voice,
+                self.t(&format!("deepseek.{voice}")),
+                None,
+                voice == selected,
+                true,
+                cx,
+                move |view, _, cx| {
+                    view.accounts.voice = Some(voice);
+                    cx.notify();
+                },
+            ));
         }
-        self.card()
-            .child(self.t("modal.serviceViews.deepseek"))
-            .child(self.label(self.t("deepseek.notice")))
+        self.settings_section()
+            .child(self.section_title(self.t("modal.serviceViews.deepseek")))
             .child(
-                self.row().child("DeepSeek API Key").child(
-                    div().flex_1().child(
-                        Input::new(&self.accounts.secret)
-                            .mask_toggle()
-                            .disabled(self.pending),
-                    ),
-                ),
+                div()
+                    .pb(px(10. * s))
+                    .text_size(px(12.5 * s))
+                    .text_color(self.colors.ink_3)
+                    .child(self.t("deepseek.notice")),
             )
-            .child(row)
+            .child(self.setting_row_2col(
+                "DeepSeek API Key",
+                None,
+                true,
+                div()
+                    .w_full()
+                    .max_w(px(360. * s))
+                    .child(self.text_field(&self.accounts.secret).mask_toggle()),
+            ))
+            .child(self.setting_row_2col(self.t("deepseek.voice"), None, false, voices))
             .child(
-                self.button(
+                div().pt(px(12. * s)).child(self.ol_button(
                     "save-deepseek",
                     self.t("vocab.editSave"),
+                    ButtonVariant::Primary,
+                    ButtonSize::Sm,
                     cx,
                     |view, _, cx| {
                         let key = view.accounts.secret.read(cx).value().trim().to_owned();
@@ -98,9 +106,7 @@ impl Desktop {
                             Ok(())
                         });
                     },
-                )
-                .bg(self.colors.ink)
-                .text_color(self.colors.surface),
+                )),
             )
     }
 
@@ -111,9 +117,11 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         if self.accounts.secret.entity_id() == id {
-            self.accounts
-                .secret
-                .update(cx, |field, cx| field.set_value("", window, cx));
+            if !self.accounts.secret.read(cx).value().is_empty() {
+                self.accounts
+                    .secret
+                    .update(cx, |field, cx| field.set_value("", window, cx));
+            }
             self.accounts.voice = None;
         }
     }
@@ -129,31 +137,34 @@ impl Desktop {
             let selected = status.account.as_ref().is_some_and(|a| a.id == account.id);
             let account_id = account.id.clone();
             let channel = id.to_owned();
-            buttons = buttons.child(
-                self.button(
-                    gpui::SharedString::from(format!("siwc-{}-{}", channel, account_id)),
-                    account.label.clone(),
-                    cx,
-                    move |view, _, cx| {
-                        let backend = view.backend.clone();
-                        let channel = channel.clone();
-                        let account = account_id.clone();
-                        view.perform(cx, async move {
-                            let service = backend.siwc_for_channel(&channel).await?;
-                            backend
-                                .invalidate_channel_test(ChannelKind::Llm, channel.clone())
-                                .await?;
-                            service
-                                .select_account(channel, account)
-                                .await
-                                .map_err(|e| e.into_backend())?;
-                            backend.refresh_and_publish_credentials().await?;
-                            Ok(())
-                        });
-                    },
-                )
-                .when(selected, |b| b.bg(self.colors.active)),
-            );
+            buttons = buttons.child(self.ol_button(
+                gpui::SharedString::from(format!("siwc-{}-{}", channel, account_id)),
+                account.label.clone(),
+                if selected {
+                    ButtonVariant::Blue
+                } else {
+                    ButtonVariant::Secondary
+                },
+                ButtonSize::Sm,
+                cx,
+                move |view, _, cx| {
+                    let backend = view.backend.clone();
+                    let channel = channel.clone();
+                    let account = account_id.clone();
+                    view.perform(cx, async move {
+                        let service = backend.siwc_for_channel(&channel).await?;
+                        backend
+                            .invalidate_channel_test(ChannelKind::Llm, channel.clone())
+                            .await?;
+                        service
+                            .select_account(channel, account)
+                            .await
+                            .map_err(|e| e.into_backend())?;
+                        backend.refresh_and_publish_credentials().await?;
+                        Ok(())
+                    });
+                },
+            ));
         }
         let actions: &[&str] = match status.state.as_str() {
             "authorizing" => &["cancel"],
@@ -165,9 +176,16 @@ impl Desktop {
         };
         for &action in actions {
             let id = id.to_owned();
-            buttons = buttons.child(self.button(
+            let variant = if action == "disconnect" {
+                ButtonVariant::DangerGhost
+            } else {
+                ButtonVariant::Secondary
+            };
+            buttons = buttons.child(self.ol_button(
                 gpui::SharedString::from(format!("account-{id}-{action}")),
                 self.t(&format!("siwc.{action}")),
+                variant,
+                ButtonSize::Sm,
                 cx,
                 move |view, window, cx| {
                     view.account_action(id.clone(), action, window, cx);
@@ -180,9 +198,11 @@ impl Desktop {
             for (index, model) in self.accounts.models.iter().enumerate() {
                 let id = id.to_owned();
                 let slug = model.slug.clone();
-                models = models.child(self.button(
+                models = models.child(self.ol_button(
                     ("account-model", index),
                     model.display_name.clone(),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
                     cx,
                     move |view, _, cx| {
                         let backend = view.backend.clone();

@@ -196,12 +196,13 @@ impl Desktop {
                 area.origin.x + (area.size.width - dimensions.width) / 2.,
                 area.origin.y + area.size.height - dimensions.height - px(54.),
             );
+            let panel_bounds = Bounds {
+                origin,
+                size: dimensions,
+            };
             let options = WindowOptions {
                 display_id: Some(display.id()),
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin,
-                    size: dimensions,
-                })),
+                window_bounds: Some(WindowBounds::Windowed(panel_bounds)),
                 titlebar: None,
                 focus: false,
                 show: false,
@@ -220,7 +221,7 @@ impl Desktop {
                 mode,
             };
             match cx.open_window(options, move |window, cx| {
-                native::show_panel(window);
+                native::show_panel_at(window, panel_bounds);
                 cx.new(|_| panel)
             }) {
                 Ok(handle) => self.capsules.push(handle),

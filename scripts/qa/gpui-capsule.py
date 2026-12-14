@@ -107,11 +107,21 @@ if __name__ == '__main__':
             check_focus()
             screenshot('cancelled')
             if wayland:
-                run('wtype', '-k', 'Return')
+                if keyboard_target() != target:
+                    raise RuntimeError('Editor lost focus before submission')
+                run('wtype', '-s', '250', '-P', 'Return', '-s', '100', '-p', 'Return', '-s', '250')
             else:
                 run('xdotool', 'key', 'Return')
-            text, _ = editor.communicate(timeout=5)
+            try:
+                text, _ = editor.communicate(timeout=8)
+            except subprocess.TimeoutExpired:
+                screenshot('submit-timeout')
+                result['submitTarget'] = keyboard_target()
+                raise
+            returncode = editor.returncode
             editor = None
+            if returncode != 0:
+                raise RuntimeError(f'Editor exited with {returncode}')
             if text.rstrip('\n') != 'retained selection':
                 raise RuntimeError('Cancellation changed the target text')
             result['textPreserved'] = True

@@ -1,6 +1,7 @@
 use super::Desktop;
+use super::components::{ButtonSize, ButtonVariant, EmptyStateKind, PillSize, PillTone};
+use super::theme::{RADIUS_CONTROL, RADIUS_PANEL};
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px};
-use gpui_component::input::Input;
 use openless_core::language_catalog::{asr_language_code, catalog_entries, native_language_name};
 
 fn canonical(value: &str) -> String {
@@ -87,18 +88,14 @@ impl Desktop {
                     .flex_1()
                     .max_w(px(440. * s))
                     .min_w(px(165. * s))
-                    .child(
-                        Input::new(&self.input)
-                            .prefix(crate::assets::icon("search"))
-                            .cleanable(true),
-                    ),
+                    .child(self.search_field(&self.input)),
             )
-            .child(
-                self.label(
-                    self.t("translation.selectedLanguages")
-                        .replace("{{count}}", &working.len().to_string()),
-                ),
-            );
+            .child(self.pill(
+                self.t("translation.selectedLanguages")
+                    .replace("{{count}}", &working.len().to_string()),
+                PillTone::Default,
+                PillSize::Md,
+            ));
         let left_width = if stacked {
             width
         } else {
@@ -129,22 +126,28 @@ impl Desktop {
                     self.row()
                         .id(("working", row * columns + i))
                         .flex_1()
-                        .tab_stop(true)
+                        .tab_index(0)
                         .cursor_pointer()
                         .min_h(px(54. * s))
-                        .px(px(10. * s))
-                        .py(px(8. * s))
+                        .px(px(12. * s))
+                        .py(px(9. * s))
                         .gap(px(8. * s))
-                        .rounded(px(11. * s))
+                        .rounded(px(RADIUS_PANEL * s))
                         .bg(if selected {
                             colors.surface
                         } else {
-                            colors.muted
+                            colors.surface_2
                         })
                         .border_1()
-                        .border_color(if selected { colors.bar } else { colors.muted })
-                        .hover(move |style| style.bg(colors.surface).border_color(colors.bar))
-                        .focus(move |style| style.border_color(colors.accent))
+                        .border_color(if selected {
+                            colors.line_strong
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .hover(move |style| {
+                            style.bg(colors.surface).border_color(colors.line_strong)
+                        })
+                        .focus(move |style| style.border_color(colors.blue))
                         .tooltip(move |win, cx| {
                             gpui_component::tooltip::Tooltip::new(hint.clone()).build(win, cx)
                         })
@@ -154,9 +157,10 @@ impl Desktop {
                                 .flex_1()
                                 .child(
                                     div()
-                                        .text_size(px(12. * s))
+                                        .text_size(px(12.5 * s))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .line_height(px(17. * s))
+                                        .text_color(colors.ink)
                                         .line_clamp(2)
                                         .child(language.label.clone()),
                                 )
@@ -176,15 +180,19 @@ impl Desktop {
                                 .items_center()
                                 .justify_center()
                                 .flex_shrink_0()
-                                .size(px(17. * s))
-                                .rounded(px(5. * s))
+                                .size(px(18. * s))
+                                .rounded_full()
                                 .border_1()
-                                .border_color(colors.bar)
+                                .border_color(if selected {
+                                    colors.blue
+                                } else {
+                                    colors.line_strong
+                                })
                                 .when(selected, |check| {
-                                    check.bg(colors.secondary).child(
+                                    check.bg(colors.blue).child(
                                         crate::assets::icon("check")
-                                            .size(px(12. * s))
-                                            .text_color(colors.surface),
+                                            .size(px(11. * s))
+                                            .text_color(gpui::white()),
                                     )
                                 }),
                         )
@@ -206,23 +214,28 @@ impl Desktop {
             grid = grid.child(line);
         }
         if matches.is_empty() {
-            grid = grid.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .py_6()
-                    .child(self.label(self.t("translation.noMatchingLanguages")))
-                    .child(self.button(
+            grid = grid.child(self.empty_state_page(
+                "search",
+                EmptyStateKind::Neutral,
+                self.t("translation.noMatchingLanguages"),
+                None,
+                Some(
+                    self.ol_button(
                         "reset-language-search",
                         self.t("emptyStates.clearSearch"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
                         cx,
                         |view, window, cx| {
-                            view.input
-                                .update(cx, |field, cx| field.set_value("", window, cx));
+                            if !view.input.read(cx).value().is_empty() {
+                                view.input
+                                    .update(cx, |field, cx| field.set_value("", window, cx));
+                            }
                         },
-                    )),
-            );
+                    )
+                    .into_any_element(),
+                ),
+            ));
         }
         let title = |key: &str| {
             div()
@@ -289,30 +302,29 @@ impl Desktop {
             });
         let target_panel = self
             .card()
-            .gap(px(12. * s))
+            .gap(px(14. * s))
             .when(!stacked, |node| node.flex_1())
             .child(
-                self.row()
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
                     .justify_between()
-                    .flex_wrap()
-                    .child(title("translation.target.title"))
-                    .child(
-                        self.label(self.t(if enabled {
+                    .gap(px(8. * s))
+                    .child(div().min_w_0().flex_1().truncate().child(title("translation.target.title")))
+                    .child(self.pill(
+                        self.t(if enabled {
                             "translation.statusEnabled"
                         } else {
                             "translation.statusDisabled"
-                        }))
-                        .text_size(px(10.5 * s))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .px(px(8. * s))
-                        .py(px(2. * s))
-                        .rounded_md()
-                        .bg(colors.muted)
-                        .when(enabled, |node| {
-                            node.bg(colors.accent.opacity(0.13))
-                                .text_color(colors.accent)
                         }),
-                    ),
+                        if enabled {
+                            PillTone::Blue
+                        } else {
+                            PillTone::Default
+                        },
+                        PillSize::Sm,
+                    )),
             )
             .child(select)
             .child(
@@ -320,8 +332,8 @@ impl Desktop {
                     .justify_between()
                     .gap(px(12. * s))
                     .pt(px(12. * s))
-                    .border_t_1()
-                    .border_color(colors.line)
+                    .border_t(px(0.5))
+                    .border_color(colors.line_soft)
                     .child(
                         div()
                             .flex_1()
@@ -329,15 +341,7 @@ impl Desktop {
                             .child(title("translation.style.title"))
                             .child(self.label(self.t("translation.style.desc")).mt_1()),
                     )
-                    .child(
-                        self.label(style)
-                            .max_w(gpui::relative(0.48))
-                            .truncate()
-                            .bg(colors.muted)
-                            .rounded_full()
-                            .px_2()
-                            .py_1(),
-                    ),
+                    .child(self.pill(style, PillTone::Default, PillSize::Md)),
             )
             .when(redundant, |node| {
                 node.child(
@@ -345,9 +349,9 @@ impl Desktop {
                         self.t("translation.target.sameAsWorking")
                             .replace("{{shortcut}}", &shortcut),
                     )
-                    .p_3()
-                    .rounded_md()
-                    .bg(colors.muted),
+                    .p(px(12. * s))
+                    .rounded(px(RADIUS_CONTROL * s))
+                    .bg(colors.surface_2),
                 )
             });
         let mut steps = self.card().child(title("translation.howto.title"));
@@ -366,20 +370,22 @@ impl Desktop {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_center()
-                                .size(px(18. * s))
-                                .line_height(px(18. * s))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(20. * s))
                                 .text_size(px(11. * s))
-                                .rounded(px(5. * s))
-                                .bg(colors.accent.opacity(0.13))
-                                .text_color(colors.accent)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .rounded(px(6. * s))
+                                .bg(colors.blue_soft)
+                                .text_color(colors.blue)
                                 .child(index.to_string()),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_color(colors.secondary)
+                                .text_color(colors.ink_2)
                                 .text_size(px(12.5 * s))
                                 .line_height(px(19.4 * s))
                                 .child(text),

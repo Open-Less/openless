@@ -1,11 +1,15 @@
 mod import;
 
+use super::components::{
+    ActionMenuItem, ButtonSize, ButtonVariant, EmptyStateKind, PillSize, PillTone,
+};
+use super::theme::{RADIUS_CONTROL, RADIUS_PANEL};
 use super::{Desktop, Dialog, Page};
 use gpui::{
-    Context, Div, Entity, MouseButton, Pixels, Point, ScrollStrategy, UniformListScrollHandle,
-    Window, anchored, deferred, div, prelude::*, px, uniform_list,
+    Context, Corner, Div, Entity, FontWeight, MouseButton, Pixels, Point, ScrollStrategy,
+    UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px, uniform_list,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use openless_core::{CorrectionRule, DictionaryEntry, VocabPreset};
 use std::collections::HashSet;
 
@@ -145,16 +149,97 @@ impl Desktop {
     }
 
     pub(super) fn group_header(&self, cx: &Context<Self>) -> Div {
+        let selecting = self.vocab.selecting;
+        let current = self.current_group().cloned();
+        let active_group = self.data.active_group.clone();
+        let mut items = vec![
+            ActionMenuItem::new(
+                "select-toggle",
+                self.t(if selecting {
+                    "vocab.doneSelecting"
+                } else {
+                    "vocab.selecting"
+                }),
+                |view, _, cx| {
+                    view.vocab.selecting ^= true;
+                    view.vocab.selected.clear();
+                    cx.notify();
+                },
+            )
+            .icon("line-list-checks"),
+            ActionMenuItem::new("select-all", self.t("vocab.selectAllVisible"), |view, _, cx| {
+                view.vocab.selecting = true;
+                let query = view.input.read(cx).value().trim().to_lowercase();
+                let ids = view
+                    .data
+                    .words
+                    .iter()
+                    .filter(|w| {
+                        (view.vocab.filter == 0 || (view.vocab.filter == 1) == learned(w))
+                            && (query.is_empty() || w.phrase.to_lowercase().contains(&query))
+                    })
+                    .map(|w| w.id.clone())
+                    .collect::<Vec<_>>();
+                view.vocab.selected.extend(ids);
+                cx.notify();
+            })
+            .icon("check"),
+            ActionMenuItem::new("import", self.t("vocabGroups.import"), move |view, window, cx| {
+                view.present(
+                    Dialog::Dictionary(Editor::Import(active_group.clone())),
+                    window,
+                    cx,
+                );
+            })
+            .icon("upload")
+            .divider_before(),
+            ActionMenuItem::new("export", self.t("style.pack.exportShort"), |view, _, cx| {
+                view.export_words(cx);
+            })
+            .icon("download"),
+        ];
+        if let Some(group) = current {
+            let g_edit = group.clone();
+            let g_del = group;
+            items.push(
+                ActionMenuItem::new("edit-group", self.t("vocabGroups.edit"), move |view, window, cx| {
+                    view.present(Dialog::Dictionary(Editor::Group(Some(g_edit.clone()))), window, cx);
+                })
+                .icon("pencil")
+                .divider_before(),
+            );
+            items.push(
+                ActionMenuItem::new("delete-group", self.t("vocabGroups.delete"), move |view, window, cx| {
+                    view.present(Dialog::Dictionary(Editor::DeleteGroup(g_del.clone())), window, cx);
+                })
+                .icon("trash")
+                .danger(),
+            );
+        }
+        div().child(self.ol_action_menu(
+            "vocab-more",
+            "more",
+            36.0,
+            Corner::TopRight,
+            items,
+            cx,
+        ))
+    }
+
+    fn group_strip(&self, cx: &Context<Self>) -> Div {
         let s = self.scale();
-        let mut groups = self
-            .row()
-            .id("groups")
-            .overflow_x_scroll()
-            .gap(px(3. * s))
-            .flex_shrink()
-            .rounded(px(13. * s))
-            .bg(self.colors.card)
-            .p(px(3. * s));
+        let mut strip = self.segmented_track().flex_nowrap();
+        strip = strip.child(self.ol_icon_button(
+            "new-group",
+            "plus",
+            self.t("vocabGroups.create"),
+            ButtonVariant::Ghost,
+            ButtonSize::Sm,
+            cx,
+            |view, window, cx| {
+                view.present(Dialog::Dictionary(Editor::Group(None)), window, cx);
+            },
+        ));
         for (i, group) in std::iter::once(None)
             .chain(self.data.groups.iter().map(Some))
             .enumerate()
@@ -162,8 +247,14 @@ impl Desktop {
             let name = group.map_or_else(|| self.t("vocabGroups.default"), |g| g.name.clone());
             let id = group.map(|g| g.id.clone());
             let active = id == self.data.active_group;
-            groups = groups.child(
-                self.button(("group", i), name, cx, move |view, _, cx| {
+            strip = strip.child(self.segmented_option(
+                ("group", i),
+                name,
+                None,
+                active,
+                true,
+                cx,
+                move |view, _, cx| {
                     if !active {
                         let backend = view.backend.clone();
                         let id = id.clone();
@@ -172,58 +263,15 @@ impl Desktop {
                             Ok(())
                         });
                     }
-                })
-                .min_h(px(26. * s))
-                .text_size(px(12. * s))
-                .text_color(self.colors.subtle)
-                .when(active, |tab| {
-                    tab.bg(self.colors.active).text_color(self.colors.ink)
-                }),
-            );
-        }
-        self.row()
-            .max_w(gpui::relative(0.76))
-            .justify_end()
-            .child(groups)
-            .child(self.icon_button(
-                "new-group",
-                "plus",
-                self.t("vocabGroups.create"),
-                cx,
-                |view, window, cx| {
-                    view.present(Dialog::Dictionary(Editor::Group(None)), window, cx);
                 },
-            ))
-            .when(self.current_group().is_some(), |row| {
-                row.child(self.icon_button(
-                    "edit-group",
-                    "pencil",
-                    self.t("vocabGroups.edit"),
-                    cx,
-                    |view, window, cx| {
-                        view.present(
-                            Dialog::Dictionary(Editor::Group(view.current_group().cloned())),
-                            window,
-                            cx,
-                        );
-                    },
-                ))
-                .child(self.icon_button(
-                    "delete-group",
-                    "trash",
-                    self.t("vocabGroups.delete"),
-                    cx,
-                    |view, window, cx| {
-                        if let Some(group) = view.current_group().cloned() {
-                            view.present(
-                                Dialog::Dictionary(Editor::DeleteGroup(group)),
-                                window,
-                                cx,
-                            );
-                        }
-                    },
-                ))
-            })
+            ));
+        }
+        div()
+            .id("groups-scroll")
+            .min_w_0()
+            .max_w(px(460. * s))
+            .overflow_x_scroll()
+            .child(strip)
     }
 
     pub(super) fn dictionary(&self, window: &Window, cx: &Context<Self>) -> Div {
@@ -232,7 +280,7 @@ impl Desktop {
         }
         let s = self.scale();
         let width = f32::from(window.viewport_size().width) / s;
-        let content = width - if width < 800. { 108. } else { 274. };
+        let content = width - if width < 720. { 108. } else { 274. };
         let columns = 1 + [350., 520., 690., 850.]
             .iter()
             .filter(|&&min| content >= min)
@@ -249,102 +297,60 @@ impl Desktop {
             })
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
-        let mut toolbar = self
+
+        let left_actions = self
             .row()
-            .flex_wrap()
-            .child(
-                div()
-                    .min_w(px(128. * s))
-                    .max_w(px(240. * s))
-                    .flex_1()
-                    .child(
-                        Input::new(&self.input)
-                            .prefix(crate::assets::icon("search"))
-                            .cleanable(true),
-                    ),
-            )
-            .child(
-                self.button(
-                    "new-word",
-                    self.t("vocab.newWord"),
-                    cx,
-                    |view, window, cx| {
-                        view.present(
-                            Dialog::Dictionary(Editor::Add(view.data.active_group.clone())),
-                            window,
-                            cx,
-                        );
-                    },
-                )
-                .bg(self.colors.ink)
-                .text_color(self.colors.surface)
-                .child(crate::assets::icon("plus").size(px(14. * s))),
-            )
-            .child(self.icon_button(
-                "import",
-                "upload",
-                self.t("vocabGroups.import"),
+            .gap(px(8. * s))
+            .flex_shrink_0()
+            .child(self.expanding_search("vocab-search", &self.input, self.search_open, cx))
+            .child(self.ol_icon_button(
+                "new-word",
+                "plus",
+                self.t("vocab.newWord"),
+                ButtonVariant::Blue,
+                ButtonSize::Md,
                 cx,
                 |view, window, cx| {
                     view.present(
-                        Dialog::Dictionary(Editor::Import(view.data.active_group.clone())),
+                        Dialog::Dictionary(Editor::Add(view.data.active_group.clone())),
                         window,
                         cx,
                     );
                 },
-            ))
-            .child(self.icon_button(
-                "export",
-                "download",
-                self.t("style.pack.exportShort"),
-                cx,
-                |view, _, cx| view.export_words(cx),
-            ))
-            .child(div().flex_1());
+            ));
+
+        let mut toolbar = self
+            .row()
+            .flex_wrap()
+            .justify_between()
+            .gap(px(10. * s))
+            .child(left_actions)
+            .child(self.group_strip(cx));
+
         if self.data.active_group.is_none() {
-            let mut filters = self
-                .row()
-                .gap_0()
-                .p(px(3. * s))
-                .bg(self.colors.card)
-                .rounded(px(12. * s));
-            for (i, key) in [
-                "vocab.filter.all",
-                "vocab.filter.auto",
-                "vocab.filter.manual",
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                filters = filters.child(
-                    self.button(key, self.t(key), cx, move |view, _, cx| {
+            let mut filters = self.segmented_track().flex_nowrap();
+            for (i, key, icon) in [
+                (0usize, "vocab.filter.all", None),
+                (1, "vocab.filter.auto", Some("sparkle")),
+                (2, "vocab.filter.manual", Some("feather")),
+            ] {
+                filters = filters.child(self.segmented_option(
+                    key,
+                    self.t(key),
+                    icon,
+                    self.vocab.filter == i,
+                    true,
+                    cx,
+                    move |view, _, cx| {
                         view.vocab.filter = i;
                         view.vocab.reset_search();
                         cx.notify();
-                    })
-                    .text_size(px(12. * s))
-                    .text_color(self.colors.subtle)
-                    .when(self.vocab.filter == i, |btn| {
-                        btn.bg(self.colors.active).text_color(self.colors.ink)
-                    }),
-                );
+                    },
+                ));
             }
             toolbar = toolbar.child(filters);
         }
-        toolbar = toolbar.child(self.button(
-            "select",
-            self.t(if self.vocab.selecting {
-                "vocab.doneSelecting"
-            } else {
-                "vocab.selecting"
-            }),
-            cx,
-            |view, _, cx| {
-                view.vocab.selecting ^= true;
-                view.vocab.selected.clear();
-                cx.notify();
-            },
-        ));
+
         let mut page = div()
             .size_full()
             .min_h_0()
@@ -361,73 +367,168 @@ impl Desktop {
             page = page.child(
                 self.row()
                     .flex_wrap()
-                    .child(self.label(self.t("vocab.selectedCount").replace("{{count}}", &count)))
-                    .child(self.button(
+                    .gap(px(8. * s))
+                    .child(self.pill(
+                        self.t("vocab.selectedCount").replace("{{count}}", &count),
+                        PillTone::Blue,
+                        PillSize::Md,
+                    ))
+                    .child(self.ol_button(
                         "select-visible",
                         self.t("vocab.selectAllVisible"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
                         cx,
                         move |view, _, cx| {
                             view.vocab.selected.extend(ids.iter().cloned());
                             cx.notify();
                         },
                     ))
-                    .child(
-                        self.button(
-                            "delete-selected",
-                            self.t("vocab.deleteSelected").replace("{{count}}", &count),
-                            cx,
-                            |view, window, cx| {
-                                if !view.vocab.selected.is_empty() {
-                                    view.present(
-                                        Dialog::Dictionary(Editor::Remove(
-                                            view.current_group().cloned(),
-                                            view.vocab.selected.clone(),
-                                        )),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            },
-                        )
-                        .text_color(gpui::rgb(0xef4444)),
-                    ),
+                    .child(self.ol_button(
+                        "done-selecting",
+                        self.t("vocab.doneSelecting"),
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, _, cx| {
+                            view.vocab.selecting = false;
+                            view.vocab.selected.clear();
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.ol_button(
+                        "delete-selected",
+                        self.t("vocab.deleteSelected").replace("{{count}}", &count),
+                        ButtonVariant::Danger,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, window, cx| {
+                            if !view.vocab.selected.is_empty() {
+                                view.present(
+                                    Dialog::Dictionary(Editor::Remove(
+                                        view.current_group().cloned(),
+                                        view.vocab.selected.clone(),
+                                    )),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        },
+                    )),
             );
         } else if self.vocab.filter == 1 && !indexes.is_empty() {
-            page = page.child(self.row().child(self.button(
-                "clear-learned",
-                self.t("vocab.removeAllLearned"),
-                cx,
-                |view, window, cx| {
-                    let ids = view
-                        .data
-                        .words
-                        .iter()
-                        .filter(|word| learned(word))
-                        .map(|word| word.id.clone())
-                        .collect();
-                    view.present(Dialog::Dictionary(Editor::Remove(None, ids)), window, cx);
-                },
-            )));
+            page = page.child(
+                self.row()
+                    .gap(px(10. * s))
+                    .child(self.label(
+                        self.t("vocab.learnedSection")
+                            .replace("{{count}}", &indexes.len().to_string()),
+                    ))
+                    .child(self.ol_button(
+                        "clear-learned",
+                        self.t("vocab.removeAllLearned"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, window, cx| {
+                            let ids = view
+                                .data
+                                .words
+                                .iter()
+                                .filter(|word| learned(word))
+                                .map(|word| word.id.clone())
+                                .collect();
+                            view.present(Dialog::Dictionary(Editor::Remove(None, ids)), window, cx);
+                        },
+                    )),
+            );
         }
         if indexes.is_empty() {
-            return page.child(
-                self.card()
-                    .items_center()
-                    .justify_center()
-                    .flex_1()
-                    .child(
-                        crate::assets::icon("vocab")
-                            .size(px(32. * s))
-                            .text_color(self.colors.subtle),
+            let empty_title = if self.loading {
+                self.t("common.loading")
+            } else if !query.is_empty() {
+                self.t("emptyStates.noResults.vocabSearchTitle")
+                    .replace("{{query}}", &query)
+            } else if self.vocab.filter != 0 {
+                self.t("emptyStates.noResults.vocabFilterTitle")
+            } else {
+                self.t("emptyStates.firstUse.vocabTitle")
+            };
+            let empty_desc = if !self.loading && query.is_empty() && self.vocab.filter == 0 {
+                self.t_opt("emptyStates.firstUse.vocabDesc")
+                    .map(gpui::SharedString::from)
+            } else if !self.loading {
+                self.t_opt("emptyStates.noResults.vocabDesc")
+                    .map(gpui::SharedString::from)
+            } else {
+                None
+            };
+            let action = if self.loading {
+                None
+            } else if !query.is_empty() || self.vocab.filter != 0 {
+                Some(
+                    self.ol_button(
+                        "vocab-clear-filter",
+                        self.t(if !query.is_empty() {
+                            "emptyStates.clearSearch"
+                        } else {
+                            "emptyStates.clearFilters"
+                        }),
+                        ButtonVariant::Blue,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, window, cx| {
+                            view.input
+                                .update(cx, |state, cx| state.set_value("", window, cx));
+                            view.vocab.filter = 0;
+                            view.search_open = false;
+                            cx.notify();
+                        },
                     )
-                    .child(self.label(self.t(if self.loading {
-                        "common.loading"
-                    } else if self.data.words.is_empty() {
-                        "vocab.empty"
-                    } else {
-                        "vocab.searchEmpty"
-                    }))),
-            );
+                    .into_any_element(),
+                )
+            } else {
+                let mut btns = self.row().gap(px(8. * s)).child(self.ol_button_icon(
+                    "empty-add-word",
+                    "plus",
+                    self.t_opt("emptyStates.firstUse.vocabAdd")
+                        .unwrap_or_else(|| self.t("vocab.newWord")),
+                    ButtonVariant::Blue,
+                    ButtonSize::Sm,
+                    cx,
+                    |view, window, cx| {
+                        view.present(
+                            Dialog::Dictionary(Editor::Add(view.data.active_group.clone())),
+                            window,
+                            cx,
+                        );
+                    },
+                ));
+                if !self.data.templates.is_empty() {
+                    btns = btns.child(self.ol_button(
+                        "empty-browse-presets",
+                        self.t("emptyStates.firstUse.vocabPreset"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, window, cx| {
+                            view.present(
+                                Dialog::Dictionary(Editor::Add(view.data.active_group.clone())),
+                                window,
+                                cx,
+                            );
+                        },
+                    ));
+                }
+                Some(btns.into_any_element())
+            };
+            return page.child(self.empty_state_page(
+                "vocab",
+                EmptyStateKind::Normal,
+                empty_title,
+                empty_desc,
+                action,
+            ));
         }
         let indexes = std::rc::Rc::new(indexes);
         let grid = uniform_list(
@@ -500,26 +601,28 @@ impl Desktop {
         };
         self.row()
             .id(("word", index))
-            .tab_stop(true)
+            .tab_index(0)
             .flex_1()
             .h_full()
-            .gap(px(5. * s))
-            .pl(px(8. * s))
-            .pr(px(4. * s))
-            .rounded(px(12. * s))
+            .gap(px(6. * s))
+            .pl(px(10. * s))
+            .pr(px(5. * s))
+            .rounded(px(RADIUS_PANEL * s))
             .bg(if enabled {
                 colors.surface
             } else {
-                colors.muted
+                colors.surface_2
             })
             .cursor_pointer()
             .border_1()
             .border_color(colors.line)
             .when(selected, |node| {
-                node.border_color(colors.accent)
-                    .bg(colors.accent.opacity(0.12))
+                node.border_color(colors.blue).bg(colors.blue_soft)
             })
-            .hover(move |node| node.bg(colors.card).border_color(colors.bar).shadow_sm())
+            .hover(move |node| {
+                node.border_color(colors.line_strong)
+                    .shadow(colors.shadow_sm())
+            })
             .focus(move |node| node.border_color(colors.accent))
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
@@ -646,14 +749,21 @@ impl Desktop {
     }
 
     fn word_menu(&self, word: &DictionaryEntry, cx: &Context<Self>) -> impl IntoElement {
-        let mut menu = self
-            .card()
+        let s = self.scale();
+        let c = self.colors;
+        let mut menu = div()
             .id("word-actions")
             .occlude()
-            .shadow_lg()
-            .p_1()
-            .gap_0()
-            .rounded_md()
+            .min_w(px(164. * s))
+            .p(px(4. * s))
+            .rounded(px(RADIUS_PANEL * s))
+            .bg(c.select_popover_bg)
+            .border_1()
+            .border_color(c.select_popover_border)
+            .shadow(c.shadow_popover())
+            .flex()
+            .flex_col()
+            .gap(px(2. * s))
             .on_mouse_down_out(cx.listener(|view, _, _, cx| {
                 view.vocab.menu = None;
                 cx.notify();
@@ -676,46 +786,58 @@ impl Desktop {
                 continue;
             }
             let word = word.clone();
+            let danger = action == "delete";
             menu = menu.child(
-                self.button(action, self.t(key), cx, move |view, window, cx| {
-                    view.vocab.menu = None;
-                    let id = word.id.clone();
-                    match action {
-                        "edit" => view.present(
-                            Dialog::Dictionary(Editor::Word(
-                                view.current_group().cloned(),
-                                id,
-                                word.phrase.clone(),
-                            )),
-                            window,
-                            cx,
-                        ),
-                        "delete" => view.present(
-                            Dialog::Dictionary(Editor::Remove(
-                                view.current_group().cloned(),
-                                HashSet::from([id]),
-                            )),
-                            window,
-                            cx,
-                        ),
-                        "toggle" => {
-                            let backend = view.backend.clone();
-                            let enabled = !word.enabled;
-                            view.perform(cx, async move {
-                                backend.set_vocabulary_enabled(&id, enabled)?;
-                                Ok(())
-                            });
+                div()
+                    .id(action)
+                    .tab_index(0)
+                    .w_full()
+                    .px(px(10. * s))
+                    .py(px(7. * s))
+                    .rounded(px(RADIUS_CONTROL * s))
+                    .text_size(px(12.5 * s))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if danger { c.err } else { c.ink })
+                    .cursor_pointer()
+                    .hover(move |st| st.bg(c.choice_hover_bg))
+                    .child(self.t(key))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.vocab.menu = None;
+                        let id = word.id.clone();
+                        match action {
+                            "edit" => view.present(
+                                Dialog::Dictionary(Editor::Word(
+                                    view.current_group().cloned(),
+                                    id,
+                                    word.phrase.clone(),
+                                )),
+                                window,
+                                cx,
+                            ),
+                            "delete" => view.present(
+                                Dialog::Dictionary(Editor::Remove(
+                                    view.current_group().cloned(),
+                                    HashSet::from([id]),
+                                )),
+                                window,
+                                cx,
+                            ),
+                            "toggle" => {
+                                let backend = view.backend.clone();
+                                let enabled = !word.enabled;
+                                view.perform(cx, async move {
+                                    backend.set_vocabulary_enabled(&id, enabled)?;
+                                    Ok(())
+                                });
+                            }
+                            "copy" => view.copy(word.phrase.clone(), cx),
+                            _ => {
+                                view.vocab.selecting = true;
+                                view.vocab.selected.insert(id);
+                            }
                         }
-                        "copy" => view.copy(word.phrase.clone(), cx),
-                        _ => {
-                            view.vocab.selecting = true;
-                            view.vocab.selected.insert(id);
-                        }
-                    }
-                    cx.notify();
-                })
-                .justify_start()
-                .when(action == "delete", |b| b.text_color(gpui::rgb(0xef4444))),
+                        cx.notify();
+                    })),
             );
         }
         menu
@@ -723,23 +845,32 @@ impl Desktop {
 
     fn corrections(&self, cx: &Context<Self>) -> Div {
         let s = self.scale();
-        let mut page = div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .gap(px(12. * s))
-            .child(self.form("common.add", cx))
-            .child(self.label(self.t("vocab.corrections.tip")));
+        let c = self.colors;
+        let mut card = self.card().gap(px(12. * s)).child(self.form("common.add", cx));
+
         for (i, (id, pattern, replacement)) in self.data.suggestions.iter().enumerate() {
             let mut suggestion = self
-                .row()
+                .inset_frame()
+                .flex_row()
+                .items_center()
+                .gap(px(10. * s))
+                .px(px(12. * s))
+                .py(px(8. * s))
+                .border_1()
+                .border_color(c.line)
                 .id(("suggestion", i))
-                .child(self.label(self.t("vocab.corrections.suggestTitle")))
+                .child(self.pill(
+                    self.t("vocab.corrections.suggestTitle"),
+                    PillTone::Blue,
+                    PillSize::Sm,
+                ))
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .truncate()
+                        .font_family("monospace")
+                        .text_size(px(12.5 * s))
                         .child(format!("{pattern} → {replacement}")),
                 );
             for (key, accept) in [
@@ -747,8 +878,17 @@ impl Desktop {
                 ("vocab.corrections.suggestDismiss", false),
             ] {
                 let id = id.clone();
-                suggestion =
-                    suggestion.child(self.button(key, self.t(key), cx, move |view, _, cx| {
+                suggestion = suggestion.child(self.ol_button(
+                    key,
+                    self.t(key),
+                    if accept {
+                        ButtonVariant::Blue
+                    } else {
+                        ButtonVariant::Ghost
+                    },
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, _, cx| {
                         let id = id.clone();
                         let backend = view.backend.clone();
                         view.perform(cx, async move {
@@ -759,10 +899,12 @@ impl Desktop {
                             }
                             Ok(())
                         });
-                    }));
+                    },
+                ));
             }
-            page = page.child(suggestion);
+            card = card.child(suggestion);
         }
+
         let learned: Vec<_> = self
             .data
             .rules
@@ -772,28 +914,32 @@ impl Desktop {
             .collect();
         let only_learned = self.vocab.filter == 1 && !learned.is_empty();
         if !learned.is_empty() {
-            page = page.child(
+            card = card.child(
                 self.row()
                     .flex_wrap()
-                    .child(
-                        self.button(
-                            "only-learned",
-                            self.t("vocab.corrections.onlyLearned")
-                                .replace("{{count}}", &learned.len().to_string()),
-                            cx,
-                            move |view, _, cx| {
-                                view.vocab.filter = usize::from(!only_learned);
-                                view.vocab.reset_search();
-                                cx.notify();
-                            },
-                        )
-                        .when(only_learned, |b| {
-                            b.bg(self.colors.active).child(crate::assets::icon("check"))
-                        }),
-                    )
-                    .child(self.button(
+                    .gap(px(8. * s))
+                    .child(self.ol_button(
+                        "only-learned",
+                        self.t("vocab.corrections.onlyLearned")
+                            .replace("{{count}}", &learned.len().to_string()),
+                        if only_learned {
+                            ButtonVariant::Blue
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        ButtonSize::Sm,
+                        cx,
+                        move |view, _, cx| {
+                            view.vocab.filter = usize::from(!only_learned);
+                            view.vocab.reset_search();
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.ol_button(
                         "remove-learned",
                         self.t("vocab.corrections.removeAllLearned"),
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
                         cx,
                         move |view, window, cx| {
                             view.present(
@@ -805,123 +951,140 @@ impl Desktop {
                     )),
             );
         }
+
         let query = self.input.read(cx).value().trim().to_lowercase();
-        let indexes = self
+        let rules: Vec<&CorrectionRule> = self
             .data
             .rules
             .iter()
-            .enumerate()
-            .filter(|(_, rule)| {
+            .filter(|rule| {
                 (!only_learned || learned_rule(rule))
                     && (query.is_empty()
                         || rule.pattern.to_lowercase().contains(&query)
                         || rule.replacement.to_lowercase().contains(&query))
             })
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>();
-        if indexes.is_empty() {
-            return page.child(self.label(self.t(if self.loading {
-                "common.loading"
+            .collect();
+
+        if rules.is_empty() {
+            if self.loading {
+                card = card.child(self.label(self.t("common.loading")));
             } else {
-                "vocab.corrections.empty"
-            })));
+                let focus_input = self.input.clone();
+                let add_btn = self
+                    .ol_button(
+                        "corrections-empty-add",
+                        self.t_opt("emptyStates.firstUse.correctionsAdd")
+                            .unwrap_or_else(|| self.t("common.add")),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        move |_, window, cx| {
+                            focus_input.update(cx, |state, cx| state.focus(window, cx));
+                        },
+                    )
+                    .into_any_element();
+                card = card.child(self.empty_state_card(
+                    "arrowRight",
+                    EmptyStateKind::Normal,
+                    self.t_opt("emptyStates.firstUse.correctionsTitle")
+                        .unwrap_or_else(|| self.t("vocab.corrections.empty")),
+                    None,
+                    Some(add_btn),
+                ));
+            }
+        } else {
+            let mut chips = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(px(8. * s));
+            for (i, rule) in rules.into_iter().enumerate() {
+                let edit = rule.clone();
+                let toggle_id = rule.id.clone();
+                let delete_id = rule.id.clone();
+                let enabled = rule.enabled;
+                let mut chip = div()
+                    .id(("correction", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(4. * s))
+                    .pl(px(10. * s))
+                    .pr(px(5. * s))
+                    .py(px(4. * s))
+                    .rounded(px(RADIUS_PANEL * s))
+                    .border_1()
+                    .border_color(c.line_strong)
+                    .bg(if enabled { c.surface } else { c.surface_2 })
+                    .when(!enabled, |el| el.opacity(0.55))
+                    .child(
+                        div()
+                            .id(("corr-toggle", i))
+                            .tab_index(0)
+                            .px(px(4. * s))
+                            .py(px(2. * s))
+                            .rounded(px(8. * s))
+                            .cursor_pointer()
+                            .font_family("monospace")
+                            .text_size(px(12. * s))
+                            .text_color(c.ink)
+                            .hover(move |st| st.bg(c.surface_2))
+                            .child(format!("{} → {}", rule.pattern, rule.replacement))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let backend = view.backend.clone();
+                                let id = toggle_id.clone();
+                                view.perform(cx, async move {
+                                    backend.set_correction_rule_enabled(&id, !enabled)?;
+                                    Ok(())
+                                });
+                            })),
+                    );
+                if learned_rule(rule) {
+                    chip = chip.child(self.pill(
+                        self.t("vocab.corrections.learnedBadge"),
+                        PillTone::Blue,
+                        PillSize::Sm,
+                    ));
+                }
+                chip = chip
+                    .child(self.icon_button(
+                        ("corr-edit", i),
+                        "pencil",
+                        self.t("vocab.edit"),
+                        cx,
+                        move |view, window, cx| {
+                            view.present(
+                                Dialog::Dictionary(Editor::Rule(edit.clone())),
+                                window,
+                                cx,
+                            );
+                        },
+                    ))
+                    .child(self.icon_button(
+                        ("corr-del", i),
+                        "close",
+                        self.t("common.delete"),
+                        cx,
+                        move |view, window, cx| {
+                            view.present(
+                                Dialog::Delete(Page::Corrections, delete_id.clone()),
+                                window,
+                                cx,
+                            );
+                        },
+                    ));
+                chips = chips.child(chip);
+            }
+            card = card.child(chips);
         }
-        let rows = uniform_list(
-            "correction-rules",
-            indexes.len(),
-            cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .filter_map(|i| {
-                        let rule = view.data.rules.get(*indexes.get(i)?)?;
-                        let edit = rule.clone();
-                        let toggle = rule.id.clone();
-                        let delete = rule.id.clone();
-                        let enabled = rule.enabled;
-                        Some(
-                            view.row()
-                                .id(("correction", i))
-                                .h(px(52. * s))
-                                .px(px(12. * s))
-                                .border_b_1()
-                                .border_color(view.colors.line)
-                                .child(div().flex_1().truncate().child(rule.pattern.clone()))
-                                .child(
-                                    crate::assets::icon("arrowRight")
-                                        .text_color(view.colors.subtle),
-                                )
-                                .child(div().flex_1().truncate().child(rule.replacement.clone()))
-                                .when(learned_rule(rule), |row| {
-                                    row.child(view.label(view.t("vocab.corrections.learnedBadge")))
-                                })
-                                .child(
-                                    view.row()
-                                        .id("enabled")
-                                        .tab_stop(true)
-                                        .w(px(34. * s))
-                                        .h(px(20. * s))
-                                        .p(px(3. * s))
-                                        .rounded_full()
-                                        .cursor_pointer()
-                                        .bg(view.colors.bar)
-                                        .when(enabled, |node| {
-                                            node.bg(view.colors.accent).justify_end()
-                                        })
-                                        .child(
-                                            div()
-                                                .rounded_full()
-                                                .size(px(14. * s))
-                                                .bg(gpui::rgb(0xffffff)),
-                                        )
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            let backend = view.backend.clone();
-                                            let id = toggle.clone();
-                                            view.perform(cx, async move {
-                                                backend
-                                                    .set_correction_rule_enabled(&id, !enabled)?;
-                                                Ok(())
-                                            });
-                                        })),
-                                )
-                                .child(view.icon_button(
-                                    "edit",
-                                    "pencil",
-                                    view.t("vocab.edit"),
-                                    cx,
-                                    move |view, window, cx| {
-                                        view.present(
-                                            Dialog::Dictionary(Editor::Rule(edit.clone())),
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                ))
-                                .child(view.icon_button(
-                                    "delete",
-                                    "trash",
-                                    view.t("common.delete"),
-                                    cx,
-                                    move |view, window, cx| {
-                                        view.present(
-                                            Dialog::Delete(Page::Corrections, delete.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                )),
-                        )
-                    })
-                    .collect()
-            }),
-        )
-        .track_scroll(self.vocab.scroll.clone())
-        .size_full();
-        page.child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .child(div().absolute().inset_0().child(rows)),
-        )
+
+        div()
+            .id("corrections-scroll")
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(card)
     }
 
     pub(super) fn prepare_dictionary(
@@ -968,13 +1131,16 @@ impl Desktop {
         match editor {
             Editor::Group(_) => panel
                 .child(self.label(self.t("vocabGroups.name")))
-                .child(Input::new(input))
+                .child(self.text_field(input))
                 .child(self.label(self.t("vocabGroups.lines")))
-                .child(Input::new(self.vocab.extra.as_ref().unwrap()).h(px(180. * s))),
+                .child(
+                    self.text_field(self.vocab.extra.as_ref().unwrap())
+                        .multiline(180.),
+                ),
             Editor::Rule(_) => panel
-                .child(Input::new(input))
+                .child(self.text_field(input))
                 .child(self.label("↓"))
-                .child(Input::new(self.vocab.extra.as_ref().unwrap()))
+                .child(self.text_field(self.vocab.extra.as_ref().unwrap()))
                 .child(self.label(self.t("vocab.corrections.tip"))),
             Editor::DeleteGroup(group) => panel.child(
                 self.t("vocabGroups.deleteConfirm")
@@ -1002,52 +1168,68 @@ impl Desktop {
                 self.t("vocab.corrections.removeAllLearned"),
                 ids.len()
             )),
-            Editor::Word(..) => panel.child(Input::new(input)),
+            Editor::Word(..) => panel.child(self.text_field(input)),
             Editor::Add(_) => {
-                panel = panel.child(self.label(self.t("vocab.newWordDesc"))).child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .overflow_x_hidden()
-                        .child(Input::new(input).max_w_full()),
-                );
-                let mut items = self.row().flex_wrap();
+                panel = panel
+                    .child(self.label(self.t("vocab.newWordDesc")))
+                    .child(self.text_field(input).height(40.));
+                let mut items = self.row().flex_wrap().gap(px(8. * s));
                 for (index, template) in self.data.templates.iter().enumerate() {
                     let key = template.id.clone();
+                    let active = self.vocab.templates.contains(&template.id);
                     let count = self
                         .t("vocab.newWordTemplateCount")
                         .replace("{{count}}", &template.phrases.len().to_string());
-                    items = items.child(
-                        self.button(
-                            ("template", index),
-                            format!("{} · {count}", template.name),
-                            cx,
-                            move |view, _, cx| {
-                                if !view.vocab.templates.remove(&key) {
-                                    view.vocab.templates.insert(key.clone());
-                                }
-                                cx.notify();
-                            },
-                        )
-                        .when(self.vocab.templates.contains(&template.id), |b| {
-                            b.bg(self.colors.active).text_color(self.colors.accent)
-                        }),
-                    );
+                    items = items.child(self.ol_button(
+                        ("template", index),
+                        format!("{} · {count}", template.name),
+                        if active {
+                            ButtonVariant::Blue
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        ButtonSize::Sm,
+                        cx,
+                        move |view, _, cx| {
+                            if !view.vocab.templates.remove(&key) {
+                                view.vocab.templates.insert(key.clone());
+                            }
+                            cx.notify();
+                        },
+                    ));
                 }
                 panel.when(!self.data.templates.is_empty(), |node| {
-                    node.child(self.label(self.t("vocab.newWordTemplates")))
-                        .child(items)
+                    node.child(
+                        self.label(self.t("vocab.newWordTemplates"))
+                            .mt(px(4. * s))
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(items)
                 })
             }
             Editor::Import(_) => {
-                let mut tabs = self.row().flex_wrap();
+                let active_mode = if self.vocab.file_name.is_none()
+                    && !self.vocab.reading_file
+                    && !self.vocab.file_error
+                {
+                    usize::from(self.vocab.json)
+                } else {
+                    2
+                };
+                let mut tabs = self.segmented_track();
                 for (mode, label) in [
                     (0, "vocabGroups.paste"),
                     (1, "vocabGroups.json"),
                     (2, "vocabGroups.file"),
                 ] {
-                    tabs = tabs.child(
-                        self.button(label, self.t(label), cx, move |view, _, cx| {
+                    tabs = tabs.child(self.segmented_option(
+                        label,
+                        self.t(label),
+                        None,
+                        mode == active_mode,
+                        true,
+                        cx,
+                        move |view, _, cx| {
                             if mode == 2 {
                                 view.open_word_file(cx);
                             } else {
@@ -1059,50 +1241,46 @@ impl Desktop {
                                 view.vocab.json = mode == 1;
                                 cx.notify();
                             }
-                        })
-                        .when(
-                            mode == if self.vocab.file_name.is_none()
-                                && !self.vocab.reading_file
-                                && !self.vocab.file_error
-                            {
-                                usize::from(self.vocab.json)
-                            } else {
-                                2
-                            },
-                            |btn| btn.bg(self.colors.active),
-                        ),
-                    );
+                        },
+                    ));
                 }
                 panel = panel.child(tabs);
                 if self.vocab.reading_file {
                     return panel.child(self.label(self.t("common.loading")));
                 }
                 if self.vocab.file_error {
-                    return panel.child(self.label(self.t("vocabGroups.invalidFile")));
+                    return panel.child(self.empty_state_row(
+                        EmptyStateKind::Failed,
+                        self.t("vocabGroups.invalidFile"),
+                        None,
+                    ));
                 }
                 if let Some(sheet) = self.vocab.sheets.get(self.vocab.sheet) {
                     panel = panel.when_some(self.vocab.file_name.clone(), |panel, name| {
-                        panel.child(self.label(name).truncate())
+                        panel.child(self.pill(name, PillTone::Default, PillSize::Md))
                     });
                     if self.vocab.sheets.len() > 1 {
                         let mut sheets = self.row().id("import-sheets").overflow_x_scroll();
                         for (index, item) in self.vocab.sheets.iter().enumerate() {
-                            sheets = sheets.child(
-                                self.button(
-                                    ("sheet", index),
-                                    item.name.clone(),
-                                    cx,
-                                    move |view, _, cx| {
-                                        if view.pending {
-                                            return;
-                                        }
-                                        view.vocab.select_sheet(index);
-                                        view.notice = None;
-                                        cx.notify();
-                                    },
-                                )
-                                .when(index == self.vocab.sheet, |b| b.bg(self.colors.active)),
-                            );
+                            sheets = sheets.child(self.ol_button(
+                                ("sheet", index),
+                                item.name.clone(),
+                                if index == self.vocab.sheet {
+                                    ButtonVariant::Blue
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                ButtonSize::Sm,
+                                cx,
+                                move |view, _, cx| {
+                                    if view.pending {
+                                        return;
+                                    }
+                                    view.vocab.select_sheet(index);
+                                    view.notice = None;
+                                    cx.notify();
+                                },
+                            ));
                         }
                         panel = panel
                             .child(self.label(self.t("vocabGroups.sheet")))
@@ -1120,42 +1298,51 @@ impl Desktop {
                                     title.push_str(&format!(" · {label}"));
                                 }
                             }
-                            columns = columns.child(
-                                self.button(("column", i), title, cx, move |view, _, cx| {
+                            columns = columns.child(self.ol_button(
+                                ("column", i),
+                                title,
+                                if i == self.vocab.column {
+                                    ButtonVariant::Blue
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                ButtonSize::Sm,
+                                cx,
+                                move |view, _, cx| {
                                     if view.pending {
                                         return;
                                     }
                                     view.vocab.column = i;
                                     view.notice = None;
                                     cx.notify();
-                                })
-                                .when(i == self.vocab.column, |b| b.bg(self.colors.active)),
-                            );
+                                },
+                            ));
                         }
                         panel = panel
                             .child(self.label(self.t("vocabGroups.column")))
                             .child(columns)
-                            .child(
-                                self.button(
-                                    "skip-header",
-                                    self.t("vocabGroups.skipHeader"),
-                                    cx,
-                                    |view, _, cx| {
-                                        if view.pending {
-                                            return;
-                                        }
-                                        view.vocab.skip_header ^= true;
-                                        view.notice = None;
-                                        cx.notify();
-                                    },
-                                )
-                                .when(self.vocab.skip_header, |b| {
-                                    b.child(crate::assets::icon("check"))
-                                }),
-                            );
+                            .child(self.ol_button(
+                                "skip-header",
+                                self.t("vocabGroups.skipHeader"),
+                                if self.vocab.skip_header {
+                                    ButtonVariant::Blue
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                ButtonSize::Sm,
+                                cx,
+                                |view, _, cx| {
+                                    if view.pending {
+                                        return;
+                                    }
+                                    view.vocab.skip_header ^= true;
+                                    view.notice = None;
+                                    cx.notify();
+                                },
+                            ));
                     }
                 } else {
-                    panel = panel.child(Input::new(input).h(px(165. * s)));
+                    panel = panel.child(self.text_field(input).multiline(165.));
                 }
                 match self.import_words(&input.read(cx).value()) {
                     Ok((words, skipped)) => panel

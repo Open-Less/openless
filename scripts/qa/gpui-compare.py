@@ -35,6 +35,10 @@ def trial(run, index):
             run.interact((index - 1) * 3 + offset + 1, check_appearance=False)
         run.check_window()
         run.sample("finished")
+        time.sleep(2)
+        run.sample("post_input_settling")
+        time.sleep(5)
+        run.sample("post_input_idle")
     except Exception as error:
         run.report["error"] = str(error)
         run.tree.save_stderr(run.args.out)
@@ -50,7 +54,7 @@ def collect(report):
             event["first_change_ms"] for event in report["interactions"] if event["action"] == action
         ]
     for sample in report["samples"]:
-        if sample["phase"] in ("idle", "settling", "settled", "finished"):
+        if sample["phase"] in ("idle", "settling", "settled", "finished", "post_input_settling", "post_input_idle"):
             for field in ("rss_bytes", "cpu_pct_one_core"):
                 if field == "cpu_pct_one_core" and sample["interval_s"] < 0.05:
                     continue

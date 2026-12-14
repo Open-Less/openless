@@ -20,6 +20,7 @@ use std::{
 };
 use uuid::Uuid;
 
+use super::components::EmptyStateKind;
 use super::{Desktop, Message};
 use crate::attachments;
 
@@ -333,7 +334,13 @@ impl Desktop {
 
     pub(super) fn ask_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if !AVAILABLE {
-            return self.card().child(self.label(self.t("common.comingSoon")));
+            return self.card().child(self.empty_state_page(
+                "selectionAsk",
+                EmptyStateKind::Neutral,
+                self.t("nav.selectionAsk"),
+                Some(self.t("common.comingSoon").into()),
+                None,
+            ));
         }
         let Some(chat) = self.ask.as_ref() else {
             return div();

@@ -4,12 +4,19 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-void openless_panel_show(HWND window) {
+void openless_panel_show_at(HWND window, int x, int y, int width, int height) {
     LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
     SetWindowLongPtrW(window, GWL_EXSTYLE,
         (style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & ~WS_EX_APPWINDOW);
-    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    UINT flags = SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW;
+    if (width <= 0 || height <= 0) {
+        flags |= SWP_NOMOVE | SWP_NOSIZE;
+    }
+    SetWindowPos(window, HWND_TOPMOST, x, y, width, height, flags);
+}
+
+void openless_panel_show(HWND window) {
+    openless_panel_show_at(window, 0, 0, 0, 0);
 }
 
 void openless_panel_pointer(HWND window, float *x, float *y) {

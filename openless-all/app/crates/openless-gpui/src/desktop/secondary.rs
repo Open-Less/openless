@@ -2,15 +2,12 @@ mod editor;
 mod icon;
 mod routing;
 
+use super::components::{ButtonSize, ButtonVariant, PillSize, PillTone, SelectOption};
+use super::theme::RADIUS_PANEL;
 use super::Desktop;
 pub(super) use editor::StyleEditor;
-use gpui::{AnyElement, Context, Div, ElementId, FontWeight, Window, div, prelude::*, px};
-use gpui_component::{
-    button::Button,
-    menu::{DropdownMenu, PopupMenuItem},
-};
+use gpui::{AnyElement, Context, Corner, Div, ElementId, FontWeight, Window, div, prelude::*, px};
 use openless_core::style_packs::{BUILTIN_STYLE_PACK_RAW_ID, StylePack, StylePackKind};
-use std::rc::Rc;
 
 const NEW_PROMPT: &str = r##"# 角色
 你是 OpenLess 的润色助手。先理解用户意图，再把口语化的转写整理为顺畅、自然、可直接发送的文字。
@@ -80,7 +77,7 @@ impl Desktop {
 impl Desktop {
     pub(super) fn content_width(&self, window: &Window) -> f32 {
         let width = f32::from(window.viewport_size().width) / self.scale();
-        (width - if width < 800. { 60. } else { 226. } - 48.).max(1.)
+        (width - if width < 720. { 60. } else { 226. } - 48.).max(1.)
     }
 
     pub(super) fn value_menu(
@@ -92,43 +89,21 @@ impl Desktop {
         cx: &Context<Self>,
         change: impl Fn(&mut Desktop, String, &mut Context<Desktop>) + 'static,
     ) -> AnyElement {
-        let view = cx.weak_entity();
-        let change = Rc::new(change);
-        let s = self.scale();
-        Button::new(id)
-            .outline()
-            .dropdown_caret(true)
-            .w_full()
-            .h(px(34. * s))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .text_size(px(13. * s))
-                    .child(label),
-            )
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu
-                    .min_w(px(200. * s))
-                    .max_w(px(394. * s))
-                    .max_h(px(330. * s))
-                    .scrollable(true);
-                for (value, text) in &options {
-                    let view = view.clone();
-                    let change = change.clone();
-                    let value = value.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(text.clone())
-                            .checked(selected == value)
-                            .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |view, cx| change(view, value.clone(), cx));
-                            }),
-                    );
-                }
-                menu
-            })
-            .into_any_element()
+        let items = options
+            .into_iter()
+            .map(|(value, text)| SelectOption::new(value, text))
+            .collect();
+        self.ol_select(
+            id,
+            label,
+            selected,
+            items,
+            Corner::TopLeft,
+            None,
+            160.,
+            cx,
+            move |view, value, _, cx| change(view, value, cx),
+        )
     }
 
     pub(super) fn pack_name(&self, pack: &StylePack) -> String {
@@ -160,17 +135,15 @@ impl Desktop {
     }
 
     fn pack_chip(&self, text: String, active: bool) -> Div {
-        self.label(text)
-            .text_size(px(11. * self.scale()))
-            .px(px(8. * self.scale()))
-            .py(px(3. * self.scale()))
-            .rounded_full()
-            .bg(self.colors.muted)
-            .truncate()
-            .when(active, |b| {
-                b.bg(self.colors.accent.opacity(0.13))
-                    .text_color(self.colors.accent)
-            })
+        self.pill(
+            text,
+            if active {
+                PillTone::Blue
+            } else {
+                PillTone::Outline
+            },
+            PillSize::Sm,
+        )
     }
 
     fn activate_pack(&mut self, id: String, cx: &mut Context<Self>) {
@@ -226,9 +199,10 @@ impl Desktop {
         });
     }
 
-    fn pack_icon(&self, pack: &StylePack, cx: &Context<Self>) -> AnyElement {
+    fn pack_icon(&self, pack: &StylePack, key_idx: usize, cx: &Context<Self>) -> AnyElement {
         let id = pack.id.clone();
         let s = self.scale();
+        let c = self.colors;
         let hint = self
             .t("style.pack.uploadIcon")
             .replace("{{name}}", &self.pack_name(pack));
@@ -237,30 +211,57 @@ impl Desktop {
             openless_core::PolishMode::Formal => "doc",
             _ => "feather",
         };
-        let mut icon = self
-            .row()
-            .id("pack-icon")
-            .flex_shrink_0()
-            .tab_stop(true)
-            .size(px(38. * s))
-            .rounded(px(11. * s))
-            .bg(self.colors.surface)
-            .cursor_pointer()
+        let mut icon = div()
+            .id(("pack-icon", key_idx))
+            .relative()
+            .flex()
+            .items_center()
             .justify_center()
+            .flex_shrink_0()
+            .tab_index(0)
+            .size(px(40. * s))
+            .rounded_full()
+            .bg(c.surface_2)
+            .text_color(c.ink_2)
+            .cursor_pointer()
+            .hover(move |st| st.bg(c.sidebar_active))
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
             })
-            .on_click(cx.listener(move |view, _, _, cx| view.change_icon(id.clone(), false, cx)));
+            .on_click(cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                view.change_icon(id.clone(), false, cx);
+            }));
         if let Some(path) = pack.icon_path.as_ref() {
             icon = icon.child(
                 gpui::img(std::path::PathBuf::from(path))
                     .size(px(26. * s))
+                    .rounded_full()
                     .object_fit(gpui::ObjectFit::Contain),
             );
         } else {
-            icon = icon.child(crate::assets::icon(glyph).size(px(19. * s)));
+            icon = icon.child(crate::assets::icon(glyph).size(px(18. * s)));
         }
-        icon.into_any_element()
+        icon.child(
+            div()
+                .absolute()
+                .bottom(px(-2. * s))
+                .right(px(-2. * s))
+                .size(px(16. * s))
+                .rounded_full()
+                .bg(c.surface)
+                .border_1()
+                .border_color(c.line)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    crate::assets::icon("pencil")
+                        .size(px(9. * s))
+                        .text_color(c.ink_3),
+                ),
+        )
+        .into_any_element()
     }
 
     fn confirm_remove_pack(
@@ -391,6 +392,7 @@ impl Desktop {
             ));
         }
         let s = self.scale();
+        let c = self.colors;
         let id = pack.id.clone();
         let export = id.clone();
         let edit = id.clone();
@@ -402,70 +404,74 @@ impl Desktop {
         } else {
             "style.pack.activate"
         };
-        let compact = |button: gpui::Stateful<Div>| button.px(px(8. * s)).text_size(px(12. * s));
+        let activate_el: AnyElement = if current {
+            self.pill(self.t(key), PillTone::Blue, PillSize::Md)
+                .into_any_element()
+        } else {
+            self.ol_button(
+                ("activate", index),
+                self.t(key),
+                ButtonVariant::Blue,
+                ButtonSize::Sm,
+                cx,
+                move |view, _, cx| view.activate_pack(id.clone(), cx),
+            )
+            .into_any_element()
+        };
         let mut toolbar = self
             .row()
-            .gap(px(4. * s))
+            .gap(px(6. * s))
             .flex_wrap()
-            .child(
-                compact(
-                    self.button("activate", self.t(key), cx, move |view, _, cx| {
-                        if !current {
-                            view.activate_pack(id.clone(), cx);
-                        }
-                    }),
-                )
-                .when(current, |b| {
-                    b.bg(self.colors.accent.opacity(0.13))
-                        .text_color(self.colors.accent)
-                })
-                .when(!current, |b| {
-                    b.bg(self.colors.ink).text_color(self.colors.surface)
-                }),
-            )
+            .child(activate_el)
             .child(div().flex_1())
-            .child(compact(self.button(
-                "export",
+            .child(self.ol_button_icon(
+                ("export-pack", index),
+                "archive",
                 self.t("style.pack.exportShort"),
+                ButtonVariant::Ghost,
+                ButtonSize::Sm,
                 cx,
                 move |view, _, cx| view.export_pack(export.clone(), false, cx),
-            )))
-            .child(compact(self.button(
-                "edit",
+            ))
+            .child(self.ol_button_icon(
+                ("edit-pack", index),
+                "pencil",
                 self.t("style.pack.edit"),
+                ButtonVariant::Ghost,
+                ButtonSize::Sm,
                 cx,
                 move |view, window, cx| {
                     if let Some(pack) = view.data.packs.iter().find(|p| p.id == edit).cloned() {
                         view.open_pack(pack, window, cx);
                     }
                 },
-            )));
+            ));
         if !builtin {
-            toolbar = toolbar.child(self.icon_button(
-                "remove",
+            toolbar = toolbar.child(self.ol_icon_button(
+                ("remove-pack", index),
                 "trash",
                 self.t("style.pack.deleteImported"),
+                ButtonVariant::DangerGhost,
+                ButtonSize::Sm,
                 cx,
                 move |view, window, cx| view.confirm_remove_pack(delete.clone(), false, window, cx),
             ));
         }
-        let hint = self.pack_description(pack);
-        let description = hint.clone();
-        self.card()
+        let description = self.pack_description(pack);
+        div()
             .id(("style-card", index))
             .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
             .gap(px(12. * s))
             .p(px(16. * s))
-            .rounded(px(18. * s))
-            .border_1()
-            .border_color(if current {
-                self.colors.accent.opacity(0.64)
-            } else {
-                self.colors.line
-            })
+            .rounded(px(RADIUS_PANEL * s))
+            .bg(if current { c.blue_soft } else { c.surface })
             .child(
                 self.row()
                     .items_start()
+                    .gap(px(12. * s))
                     .child(
                         div()
                             .flex_1()
@@ -473,11 +479,12 @@ impl Desktop {
                             .child(
                                 self.row()
                                     .flex_wrap()
-                                    .gap_1()
+                                    .gap(px(6. * s))
                                     .child(
                                         div()
-                                            .text_size(px(16. * s))
+                                            .text_size(px(15. * s))
                                             .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c.ink)
                                             .truncate()
                                             .child(name),
                                     )
@@ -496,18 +503,15 @@ impl Desktop {
                                     }),
                             )
                             .child(
-                                self.label(description)
-                                    .id("description")
-                                    .mt_2()
-                                    .line_height(px(18. * s))
-                                    .line_clamp(3)
-                                    .tooltip(move |win, cx| {
-                                        gpui_component::tooltip::Tooltip::new(hint.clone())
-                                            .build(win, cx)
-                                    }),
+                                div()
+                                    .mt(px(8. * s))
+                                    .text_size(px(12.5 * s))
+                                    .line_height(px(19.5 * s))
+                                    .text_color(c.ink_3)
+                                    .child(description),
                             ),
                     )
-                    .child(self.pack_icon(pack, cx)),
+                    .child(self.pack_icon(pack, index + 1, cx)),
             )
             .child(div().flex_1())
             .child(tags)
@@ -517,6 +521,7 @@ impl Desktop {
 
     pub(super) fn styles(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let s = self.scale();
+        let c = self.colors;
         let width = self.content_width(window);
         let columns = if width >= 900. {
             3
@@ -531,36 +536,30 @@ impl Desktop {
         } else {
             prefs.active_style_pack_id
         };
-        let mut tabs = self
-            .row()
-            .gap(px(3. * s))
-            .p(px(3. * s))
-            .bg(self.colors.surface)
-            .rounded(px(13. * s));
+        let mut tabs = self.segmented_track().flex_nowrap();
         for (key, selection) in [("dictationTab", false), ("selectionTab", true)] {
-            tabs = tabs.child(
-                self.button(
-                    key,
-                    self.t(&format!("style.pack.{key}")),
-                    cx,
-                    move |view, _, cx| {
-                        view.style_selection = selection;
-                        cx.notify();
-                    },
-                )
-                .when(selection == self.style_selection, |b| {
-                    b.bg(self.colors.active)
-                }),
-            );
+            tabs = tabs.child(self.segmented_option(
+                key,
+                self.t(&format!("style.pack.{key}")),
+                None,
+                selection == self.style_selection,
+                false,
+                cx,
+                move |view, _, cx| {
+                    view.style_selection = selection;
+                    cx.notify();
+                },
+            ));
         }
-        let mut heading = self.row().flex_wrap().child(
+
+        let mut bar_left = self.row().flex_wrap().gap(px(10. * s)).child(
             div()
-                .flex_1()
-                .min_w(px(180. * s))
+                .min_w(px(140. * s))
                 .child(
                     div()
-                        .text_size(px(16. * s))
+                        .text_size(px(15. * s))
                         .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.ink)
                         .child(self.t(if self.style_selection {
                             "style.pack.selectionListTitle"
                         } else {
@@ -568,12 +567,15 @@ impl Desktop {
                         })),
                 )
                 .child(
-                    self.label(self.t(if self.style_selection {
-                        "style.pack.selectionListDesc"
-                    } else {
-                        "style.pack.listDesc"
-                    }))
-                    .mt_1(),
+                    div()
+                        .mt(px(2. * s))
+                        .text_size(px(12. * s))
+                        .text_color(c.ink_3)
+                        .child(self.t(if self.style_selection {
+                            "style.pack.selectionListDesc"
+                        } else {
+                            "style.pack.listDesc"
+                        })),
                 ),
         );
         if !self.style_selection {
@@ -584,18 +586,52 @@ impl Desktop {
                 .find(|p| p.id == BUILTIN_STYLE_PACK_RAW_ID)
             {
                 let id = raw.id.clone();
-                heading = heading.child(
-                    self.button("raw-pack", self.pack_name(raw), cx, move |view, _, cx| {
-                        view.activate_pack(id.clone(), cx)
-                    })
-                    .bg(self.colors.surface)
-                    .when(raw.id == active, |b| {
-                        b.child(crate::assets::icon("check"))
-                            .text_color(self.colors.accent)
-                    }),
+                let is_raw = raw.id == active;
+                let mut btn = self.ol_button(
+                    "raw-pack",
+                    self.pack_name(raw),
+                    if is_raw {
+                        ButtonVariant::Blue
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, _, cx| view.activate_pack(id.clone(), cx),
                 );
+                if is_raw {
+                    btn = btn.child(crate::assets::icon("check").size(px(13. * s)));
+                }
+                bar_left = bar_left.child(btn);
             }
         }
+
+        let bar_right = self
+            .row()
+            .flex_wrap()
+            .gap(px(8. * s))
+            .child(tabs)
+            .child(self.pill(
+                self.t("style.pack.listCount")
+                    .replace("{{count}}", &self.data.packs.len().to_string()),
+                PillTone::Outline,
+                PillSize::Md,
+            ));
+
+        let top_bar = div()
+            .w_full()
+            .px(px(20. * s))
+            .py(px(16. * s))
+            .border_b(px(0.5))
+            .border_color(c.line)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12. * s))
+            .child(bar_left)
+            .child(bar_right);
+
         let mut packs = self
             .data
             .packs
@@ -608,33 +644,53 @@ impl Desktop {
             "builtin.formal" => 2,
             _ => 3,
         });
-        let mut grid = div().flex().flex_col().gap(px(16. * s));
+        let mut grid = div()
+            .p(px(16. * s))
+            .flex()
+            .flex_col()
+            .gap(px(14. * s));
         for row in 0..(packs.len() + 1).div_ceil(columns) {
             let mut line = div()
                 .flex()
-                .gap(px(16. * s))
-                .min_h(px(195. * s))
+                .gap(px(14. * s))
+                .min_h(px(205. * s))
                 .flex_shrink_0();
             for col in 0..columns {
                 let i = row * columns + col;
                 if let Some(pack) = packs.get(i) {
                     line = line.child(self.style_card(i, pack, pack.id == active, cx));
                 } else if i == packs.len() {
-                    let colors = self.colors;
                     line = line.child(
-                        self.card()
+                        div()
                             .id("create-style")
-                            .tab_stop(true)
+                            .tab_index(0)
                             .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
                             .items_center()
                             .justify_center()
+                            .gap(px(6. * s))
+                            .p(px(16. * s))
+                            .rounded(px(RADIUS_PANEL * s))
                             .border_1()
-                            .border_color(colors.bar.opacity(0.6))
-                            .bg(colors.surface)
+                            .border_dashed()
+                            .border_color(c.line_strong)
+                            .bg(gpui::transparent_black())
                             .cursor_pointer()
-                            .hover(move |b| b.bg(colors.card).border_color(colors.accent))
-                            .child(crate::assets::icon("plus").size(px(28. * s)))
-                            .child(self.t("style.pack.addPackTileTitle"))
+                            .hover(move |b| b.bg(c.surface).border_color(c.blue))
+                            .child(
+                                crate::assets::icon("plus")
+                                    .size(px(24. * s))
+                                    .text_color(c.ink_3),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(14. * s))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c.ink)
+                                    .child(self.t("style.pack.addPackTileTitle")),
+                            )
                             .child(
                                 self.label(self.t("style.pack.addPackTileHint"))
                                     .text_center(),
@@ -659,39 +715,13 @@ impl Desktop {
             }
             grid = grid.child(line);
         }
+        let unified_card = self.card().p_0().gap_0().child(top_bar).child(grid);
         let mut body = div().size_full().min_h_0().relative().child(
             div()
                 .id("style-list")
                 .size_full()
                 .overflow_y_scroll()
-                .child(
-                    self.row()
-                        .mb(px(14. * s))
-                        .flex_wrap()
-                        .child(self.label(self.t("style.pack.desc")).flex_1())
-                        .child(
-                            self.button(
-                                "import-style",
-                                self.t("style.pack.importZip"),
-                                cx,
-                                |view, _, cx| view.import_pack(cx),
-                            )
-                            .bg(self.colors.card)
-                            .child(crate::assets::icon("upload")),
-                        ),
-                )
-                .child(
-                    self.card().mb(px(16. * s)).child(heading).child(
-                        self.row().justify_between().flex_wrap().child(tabs).child(
-                            self.pack_chip(
-                                self.t("style.pack.listCount")
-                                    .replace("{{count}}", &self.data.packs.len().to_string()),
-                                false,
-                            ),
-                        ),
-                    ),
-                )
-                .child(grid),
+                .child(unified_card),
         );
         if let Some(editor) = &self.style_editor {
             body = body.child(self.pack_editor(editor, window, cx));

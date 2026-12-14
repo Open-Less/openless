@@ -1,69 +1,13 @@
 use gpui::{
-    ClickEvent, Context, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div,
-    prelude::*, px, rgb, rgba,
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, ElementId, FontWeight,
+    SharedString, Stateful, Window, div, prelude::*, px,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use openless_core::{ChannelKind, DictationPhase};
 
+use super::components::{ButtonSize, ButtonVariant, PageHeaderSpec};
+use super::theme::{RADIUS_CARD, RADIUS_DIALOG, RADIUS_SIDEBAR_ITEM};
 use super::{Desktop, Page};
-
-#[derive(Clone, Copy)]
-pub(super) struct Palette {
-    pub surface: Hsla,
-    pub card: Hsla,
-    pub secondary: Hsla,
-    pub faint: Hsla,
-    pub inactive: Hsla,
-    pub bar: Hsla,
-    pub heat: [u32; 5],
-    pub ink: Hsla,
-    pub subtle: Hsla,
-    pub line: Hsla,
-    pub muted: Hsla,
-    pub sidebar: Hsla,
-    pub active: Hsla,
-    pub accent: Hsla,
-}
-
-impl Palette {
-    pub fn light() -> Self {
-        Self {
-            surface: rgb(0xffffff).into(),
-            card: rgb(0xf9f9fa).into(),
-            secondary: rgb(0x3f3f46).into(),
-            faint: rgb(0x71717a).into(),
-            inactive: rgb(0x71717a).into(),
-            bar: rgb(0xa1a1aa).into(),
-            heat: [0xe9e9eb, 0xc5dafa, 0x91baff, 0x5995ef, 0x2563eb],
-            ink: rgb(0x09090b).into(),
-            subtle: rgb(0x52525b).into(),
-            line: rgb(0xe4e4e7).into(),
-            muted: rgb(0xf4f4f5).into(),
-            sidebar: rgb(0xf0f0f1).into(),
-            active: rgb(0xdededf).into(),
-            accent: rgb(0x2563eb).into(),
-        }
-    }
-
-    pub fn dark() -> Self {
-        Self {
-            surface: rgb(0x1c1c1f).into(),
-            card: rgb(0x232325).into(),
-            secondary: rgb(0xd4d4d8).into(),
-            faint: rgb(0x71717a).into(),
-            inactive: rgb(0x7d7d86).into(),
-            bar: rgb(0x65656c).into(),
-            heat: [0x343436, 0x384a6b, 0x395d99, 0x396fc7, 0x3b82f6],
-            ink: rgb(0xfafafa).into(),
-            subtle: rgb(0xa1a1aa).into(),
-            line: rgb(0x27272a).into(),
-            muted: rgb(0x27272a).into(),
-            sidebar: rgb(0x141417).into(),
-            active: rgb(0x2c2c2e).into(),
-            accent: rgb(0x74b7ff).into(),
-        }
-    }
-}
 
 #[derive(Clone)]
 pub(super) enum Dialog {
@@ -79,6 +23,15 @@ pub(super) enum Dialog {
 }
 
 impl Desktop {
+    pub(super) fn t_opt(&self, key: &str) -> Option<String> {
+        let text = self.t(key);
+        if text == key || text.trim().is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+
     pub(super) fn row(&self) -> Div {
         div()
             .flex()
@@ -88,20 +41,21 @@ impl Desktop {
     }
 
     pub(super) fn card(&self) -> Div {
+        let s = self.scale();
         div()
             .flex()
             .flex_col()
             .min_w_0()
-            .p(px(16. * self.scale()))
-            .gap(px(12. * self.scale()))
-            .bg(self.colors.card)
-            .rounded(px(24. * self.scale()))
+            .p(px(16. * s))
+            .gap(px(12. * s))
+            .bg(self.colors.surface_raised)
+            .rounded(px(RADIUS_CARD * s))
     }
 
     pub(super) fn label(&self, text: impl Into<SharedString>) -> Div {
         div()
             .text_size(px(12. * self.scale()))
-            .text_color(self.colors.subtle)
+            .text_color(self.colors.ink_3)
             .child(text.into())
     }
 
@@ -112,27 +66,7 @@ impl Desktop {
         cx: &Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let colors = self.colors;
-        self.row()
-            .id(id)
-            .tab_stop(true)
-            .justify_center()
-            .flex_shrink_0()
-            .rounded(px(9. * self.scale()))
-            .px(px(12. * self.scale()))
-            .py(px(4. * self.scale()))
-            .min_h(px(30. * self.scale()))
-            .cursor_pointer()
-            .text_size(px(13. * self.scale()))
-            .font_weight(FontWeight::MEDIUM)
-            .hover(move |style| style.bg(colors.active).text_color(colors.ink))
-            .active(move |style| style.bg(colors.line).text_color(colors.ink))
-            .focus(move |style| style.bg(colors.active).text_color(colors.accent))
-            .child(text.into())
-            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                action(view, window, cx);
-            }))
+        self.ol_button(id, text, ButtonVariant::Ghost, ButtonSize::Sm, cx, action)
     }
 
     pub(super) fn link(
@@ -142,9 +76,14 @@ impl Desktop {
         page: Page,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        self.button(id, self.t(label), cx, move |view, window, cx| {
-            view.navigate(page, window, cx)
-        })
+        self.ol_button(
+            id,
+            self.t(label),
+            ButtonVariant::Ghost,
+            ButtonSize::Sm,
+            cx,
+            move |view, window, cx| view.navigate(page, window, cx),
+        )
     }
 
     pub(super) fn icon_button(
@@ -155,206 +94,387 @@ impl Desktop {
         cx: &Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let colors = self.colors;
-        let scale = self.scale();
-        self.row()
-            .id(id)
-            .tab_stop(true)
-            .justify_center()
-            .flex_shrink_0()
-            .size(px(28. * scale))
-            .rounded(px(8. * scale))
-            .cursor_pointer()
-            .text_color(colors.subtle)
-            .hover(move |s| s.bg(colors.active).text_color(colors.ink))
-            .active(move |s| s.bg(colors.line))
-            .focus(move |s| s.text_color(colors.accent))
-            .child(crate::assets::icon(icon).size(px(15. * scale)))
-            .tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
-            })
-            .on_click(cx.listener(move |view, _, window, cx| {
-                cx.stop_propagation();
-                action(view, window, cx);
-            }))
-    }
-
-    fn nav(
-        &self,
-        key: &'static str,
-        page: Page,
-        icon: &'static str,
-        compact: bool,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let scale = self.scale();
-        let active = self.page == page;
-        let colors = self.colors;
-        self.row()
-            .id(key)
-            .tab_stop(true)
-            .px(px(10. * scale))
-            .h(px(33. * scale))
-            .flex_shrink_0()
-            .gap(px(10. * scale))
-            .text_size(px(15. * scale))
-            .text_color(colors.inactive)
-            .rounded(px(8. * scale))
-            .when(compact, |row| row.justify_center())
-            .when(active, |row| {
-                row.bg(colors.active)
-                    .text_color(colors.ink)
-                    .font_weight(FontWeight::MEDIUM)
-            })
-            .cursor_pointer()
-            .hover(move |row| row.bg(colors.active).text_color(colors.ink))
-            .child(crate::assets::icon(icon).size(px(16. * scale)))
-            .when(!compact, |row| row.child(self.t(key)))
-            .on_click(cx.listener(move |view, _, window, cx| view.navigate(page, window, cx)))
-    }
-
-    pub(super) fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
-        let scale = self.scale();
-        let compact = window.viewport_size().width < px(800. * scale);
-        let mut side = div()
-            .id("navigation")
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .w(px(scale * if compact { 60. } else { 226. }))
-            .h_full()
-            .px(px(10. * scale))
-            .pt(px(if cfg!(target_os = "macos") {
-                38. * scale
-            } else {
-                18. * scale
-            }))
-            .pb(px(10. * scale))
-            .gap(px(scale))
-            .bg(self.colors.sidebar)
-            .border_r_1()
-            .border_color(self.colors.line)
-            .overflow_y_scroll()
-            .child(
-                self.row()
-                    .px(px(10. * scale))
-                    .h(px(29. * scale))
-                    .flex_shrink_0()
-                    .mb(px(5. * scale))
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(15. * scale))
-                    .child(if compact { "O" } else { "OpenLess" })
-                    .when(
-                        !compact && env!("CARGO_PKG_VERSION").contains("Beta"),
-                        |row| {
-                            row.child(
-                                self.label("BETA")
-                                    .text_size(px(10. * scale))
-                                    .line_height(px(16. * scale))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .px(px(6. * scale))
-                                    .bg(self.colors.accent.opacity(0.15))
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(self.colors.accent.opacity(0.3))
-                                    .text_color(self.colors.accent),
-                            )
-                        },
-                    ),
-            )
-            .child(self.nav("nav.overview", Page::Overview, "overview", compact, cx))
-            .child(self.nav("nav.history", Page::History, "history", compact, cx))
-            .child(self.nav("nav.vocab", Page::Vocabulary, "vocab", compact, cx));
-        for (key, expanded, icon, styles) in [
-            ("nav.group.style", self.expanded_style, "style", true),
-            (
-                "nav.group.tools",
-                self.expanded_tools,
-                "selectionAsk",
-                false,
-            ),
-        ] {
-            let colors = self.colors;
-            side = side.child(
-                self.row()
-                    .id(key)
-                    .tab_stop(true)
-                    .px(px(10. * scale))
-                    .h(px(33. * scale))
-                    .flex_shrink_0()
-                    .gap(px(10. * scale))
-                    .text_color(colors.inactive)
-                    .text_size(px(15. * scale))
-                    .rounded(px(8. * scale))
-                    .cursor_pointer()
-                    .hover(move |row| row.bg(colors.active).text_color(colors.ink))
-                    .child(crate::assets::icon(icon).size(px(16. * scale)))
-                    .when(!compact, |row| {
-                        row.child(div().flex_1().child(self.t(key))).child(
-                            crate::assets::icon(if expanded { "chevDown" } else { "chevRight" })
-                                .size(px(12. * scale)),
-                        )
-                    })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if styles {
-                            view.expanded_style ^= true
-                        } else {
-                            view.expanded_tools ^= true
-                        }
-                        cx.notify();
-                    })),
-            );
-            if expanded {
-                let pages = if styles {
-                    vec![
-                        ("nav.polishMode", Page::Styles, "style"),
-                        ("nav.marketplace", Page::Marketplace, "archive"),
-                        ("appStyles.title", Page::AppStyles, "layout"),
-                    ]
-                } else {
-                    vec![
-                        ("nav.selectionAsk", Page::Ask, "selectionAsk"),
-                        ("nav.corrections", Page::Corrections, "check"),
-                        ("nav.translation", Page::Translation, "translate"),
-                        ("nav.quickNote", Page::QuickNote, "text"),
-                    ]
-                };
-                let mut group = div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .when(!compact, |group| group.pl_3());
-                for (label, target, icon) in pages {
-                    group = group.child(self.nav(label, target, icon, compact, cx));
-                }
-                side = side.child(group);
-            }
-        }
-        side.child(div().flex_1()).child(
-            self.row()
-                .justify_between()
-                .when(compact, |row| row.flex_col())
-                .child(self.nav("settings.title", Page::Settings, "settings", compact, cx))
-                .child(self.nav("shell.footer.usage", Page::Usage, "overview", compact, cx)),
+        self.ol_icon_button(
+            id,
+            icon,
+            hint,
+            ButtonVariant::Ghost,
+            ButtonSize::Sm,
+            cx,
+            action,
         )
     }
 
-    pub(super) fn header(&self, cx: &Context<Self>) -> Div {
-        let scale = self.scale();
-        let mut header = self.row().h(px(32.5 * scale)).flex_shrink_0().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(26. * scale))
-                .line_height(px(32.5 * scale))
-                .font_weight(FontWeight::SEMIBOLD)
-                .when_some(self.font_family("title"), |title, family| {
-                    title.font_family(family)
+    fn nav_item(
+        &self,
+        key: &'static str,
+        page: Page,
+        icon: Option<&'static str>,
+        subitem: bool,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let s = self.scale();
+        let active = self.page == page;
+        let c = self.colors;
+        let mut row = div()
+            .id(key)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap(px(10. * s))
+            .py(px(8. * s))
+            .pr(px(10. * s))
+            .pl(px(if subitem && !compact { 30. } else { 10. } * s))
+            .rounded(px(RADIUS_SIDEBAR_ITEM * s))
+            .text_size(px(15. * s))
+            .cursor_pointer()
+            .when(compact, |r| r.justify_center().px(px(8. * s)))
+            .when(active, |r| {
+                r.bg(c.sidebar_active)
+                    .text_color(c.ink)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!active, |r| {
+                r.text_color(c.inactive)
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(move |st| st.bg(c.sidebar_hover).text_color(c.choice_hover_ink))
+            });
+        if let Some(icon_name) = icon.filter(|_| !subitem || compact) {
+            row = row.child(
+                crate::assets::icon(icon_name)
+                    .size(px(16. * s))
+                    .flex_shrink_0(),
+            );
+        }
+        if !compact {
+            row = row.child(div().flex_1().min_w_0().truncate().child(self.t(key)));
+        }
+        row.on_click(cx.listener(move |view, _, window, cx| view.navigate(page, window, cx)))
+    }
+
+    fn footer_nav_item(
+        &self,
+        id: &'static str,
+        label_key: &'static str,
+        page: Page,
+        icon: &'static str,
+        active: bool,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let s = self.scale();
+        let c = self.colors;
+        div()
+            .id(id)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .gap(px(8. * s))
+            .px(px(if compact { 8. } else { 12. } * s))
+            .py(px(8. * s))
+            .rounded(px(RADIUS_SIDEBAR_ITEM * s))
+            .text_size(px(14. * s))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .when(active, |r| {
+                r.bg(c.sidebar_active)
+                    .text_color(c.ink)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!active, |r| {
+                r.text_color(c.inactive)
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(move |st| st.bg(c.sidebar_hover).text_color(c.choice_hover_ink))
+            })
+            .child(crate::assets::icon(icon).size(px(16. * s)).flex_shrink_0())
+            .when(!compact, |r| r.child(self.t(label_key)))
+            .on_click(cx.listener(move |view, _, window, cx| view.navigate(page, window, cx)))
+    }
+
+    /// 1:1 translation of `DesktopSidebar.tsx` + `shell-navigation.css`:
+    /// Pinned clickable Brand at top, independently scrollable nav in middle,
+    /// pinned 2-column footer (Settings / Usage) at bottom.
+    pub(super) fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let s = self.scale();
+        let c = self.colors;
+        let compact = window.viewport_size().width < px(720. * s);
+        let style_children: [(&'static str, Page, &'static str); 3] = [
+            ("nav.polishMode", Page::Styles, "style"),
+            ("nav.marketplace", Page::Marketplace, "archive"),
+            ("appStyles.title", Page::AppStyles, "layout"),
+        ];
+        let tool_children: [(&'static str, Page, &'static str); 4] = [
+            ("nav.selectionAsk", Page::Ask, "selectionAsk"),
+            ("nav.corrections", Page::Corrections, "check"),
+            ("nav.translation", Page::Translation, "translate"),
+            ("nav.quickNote", Page::QuickNote, "text"),
+        ];
+
+        let brand = div()
+            .id("sidebar-brand")
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .gap(px(8. * s))
+            .flex_shrink_0()
+            .w_full()
+            .px(px(10. * s))
+            .pb(px(12. * s))
+            .cursor_pointer()
+            .when(compact, |r| r.justify_center().px_0())
+            .child(
+                div()
+                    .text_size(px(15. * s))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c.ink)
+                    .child(if compact { "O" } else { "OpenLess" }),
+            )
+            .when(
+                !compact && env!("CARGO_PKG_VERSION").contains("Beta"),
+                |row| {
+                    row.child(
+                        div()
+                            .px(px(7. * s))
+                            .py(px(1.5 * s))
+                            .rounded_full()
+                            .bg(c.pill_blue_bg)
+                            .border_1()
+                            .border_color(c.pill_blue_border)
+                            .text_size(px(10. * s))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c.blue)
+                            .child(self.t_opt("shell.betaTag").unwrap_or_else(|| "BETA".into())),
+                    )
+                },
+            )
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.navigate(Page::Overview, window, cx);
+            }));
+
+        let mut nav = div()
+            .id("navigation")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(1. * s))
+            .child(self.nav_item("nav.overview", Page::Overview, Some("overview"), false, compact, cx))
+            .child(self.nav_item("nav.history", Page::History, Some("history"), false, compact, cx))
+            .child(self.nav_item("nav.vocab", Page::Vocabulary, Some("vocab"), false, compact, cx));
+
+        for (key, expanded, icon, is_style) in [
+            ("nav.group.style", self.expanded_style, "style", true),
+            ("nav.group.tools", self.expanded_tools, "selectionAsk", false),
+        ] {
+            let children: &[(&'static str, Page, &'static str)] = if is_style {
+                &style_children
+            } else {
+                &tool_children
+            };
+            let contains_current = children.iter().any(|(_, page, _)| *page == self.page);
+            let group_active = contains_current && !expanded;
+            let group_header = div()
+                .id(key)
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .w_full()
+                .flex_shrink_0()
+                .gap(px(10. * s))
+                .px(px(10. * s))
+                .py(px(8. * s))
+                .rounded(px(RADIUS_SIDEBAR_ITEM * s))
+                .text_size(px(15. * s))
+                .cursor_pointer()
+                .when(compact, |r| r.justify_center().px(px(8. * s)))
+                .when(group_active, |r| {
+                    r.bg(c.sidebar_active)
+                        .text_color(c.ink)
+                        .font_weight(FontWeight::SEMIBOLD)
                 })
-                .child(self.t(self.page.title())),
+                .when(!group_active, |r| {
+                    r.text_color(c.inactive)
+                        .font_weight(FontWeight::MEDIUM)
+                        .hover(move |st| st.bg(c.sidebar_hover).text_color(c.choice_hover_ink))
+                })
+                .child(crate::assets::icon(icon).size(px(16. * s)).flex_shrink_0())
+                .when(!compact, |row| {
+                    row.child(div().flex_1().min_w_0().truncate().child(self.t(key)))
+                        .child(
+                            crate::assets::icon(if expanded { "chevDown" } else { "chevRight" })
+                                .size(px(12. * s))
+                                .flex_shrink_0(),
+                        )
+                })
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if is_style {
+                        view.expanded_style ^= true;
+                    } else {
+                        view.expanded_tools ^= true;
+                    }
+                    cx.notify();
+                }));
+
+            nav = nav.child(group_header);
+            if expanded {
+                let mut sub = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1. * s))
+                    .pt(px(1. * s))
+                    .pb(px(2. * s));
+                for &(label, target, sub_icon) in children {
+                    sub = sub.child(self.nav_item(
+                        label,
+                        target,
+                        Some(sub_icon),
+                        true,
+                        compact,
+                        cx,
+                    ));
+                }
+                nav = nav.child(sub);
+            }
+        }
+
+        let settings_active = matches!(
+            self.page,
+            Page::Settings | Page::Services | Page::Models | Page::Sync
         );
-        match self.page {
+        let footer = div()
+            .flex_shrink_0()
+            .pt(px(10. * s))
+            .flex()
+            .when(compact, |f| f.flex_col().items_center().gap(px(4. * s)))
+            .when(!compact, |f| {
+                f.items_center().justify_between().gap(px(4. * s))
+            })
+            .child(self.footer_nav_item(
+                "settings.title",
+                "shell.footer.settings",
+                Page::Settings,
+                "settings",
+                settings_active,
+                compact,
+                cx,
+            ))
+            .child(self.footer_nav_item(
+                "shell.footer.usage",
+                "shell.footer.usage",
+                Page::Usage,
+                "overview",
+                self.page == Page::Usage,
+                compact,
+                cx,
+            ));
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .w(px(s * if compact { 60. } else { 226. }))
+            .h_full()
+            .px(px(10. * s))
+            .pt(px(if cfg!(target_os = "macos") {
+                44. * s
+            } else {
+                12. * s
+            }))
+            .pb(px(12. * s))
+            .bg(c.sidebar)
+            .border_r(px(0.5))
+            .border_color(c.line)
+            .child(brand)
+            .child(nav)
+            .child(footer)
+    }
+
+    pub(super) fn header(&self, cx: &Context<Self>) -> Div {
+        let s = self.scale();
+        let c = self.colors;
+        let spec = match self.page {
+            Page::Overview => PageHeaderSpec {
+                kicker: None,
+                title: self.t("overview.title"),
+                desc: None,
+                compact: true,
+            },
+            Page::History => PageHeaderSpec {
+                kicker: self.t_opt("history.kicker"),
+                title: self.t("history.title"),
+                desc: self.t_opt("history.desc"),
+                compact: false,
+            },
+            Page::QuickNote => PageHeaderSpec {
+                kicker: self
+                    .t_opt("quickNote.kicker")
+                    .or_else(|| Some(self.t("quickNote.title"))),
+                title: self.t("quickNote.title"),
+                desc: self.t_opt("quickNote.desc"),
+                compact: false,
+            },
+            Page::Vocabulary => PageHeaderSpec {
+                kicker: self.t_opt("vocab.kicker"),
+                title: self.t("vocab.title"),
+                desc: self.t_opt("vocab.desc"),
+                compact: false,
+            },
+            Page::Styles => PageHeaderSpec {
+                kicker: self.t_opt("style.pack.kicker"),
+                title: self.t("style.pack.title"),
+                desc: self.t_opt("style.pack.desc"),
+                compact: false,
+            },
+            Page::AppStyles => PageHeaderSpec {
+                kicker: None,
+                title: self.t("appStyles.title"),
+                desc: None,
+                compact: true,
+            },
+            Page::Marketplace => PageHeaderSpec {
+                kicker: self.t_opt("marketplace.kicker"),
+                title: self.t("marketplace.title"),
+                desc: self.t_opt("marketplace.desc"),
+                compact: false,
+            },
+            Page::Corrections => PageHeaderSpec {
+                kicker: None,
+                title: self.t("vocab.corrections.title"),
+                desc: self.t_opt("vocab.corrections.tip"),
+                compact: false,
+            },
+            Page::Translation => PageHeaderSpec {
+                kicker: None,
+                title: self.t("translation.title"),
+                desc: self.t_opt("translation.desc"),
+                compact: false,
+            },
+            Page::Usage => PageHeaderSpec {
+                kicker: None,
+                title: self.t("shell.footer.usage"),
+                desc: Some(if self.settings.locale.starts_with("zh") {
+                    "按服务与用途查看本机保留的使用记录。".into()
+                } else {
+                    "Review retained local records by service and purpose.".into()
+                }),
+                compact: false,
+            },
+            _ => PageHeaderSpec {
+                kicker: None,
+                title: self.t(self.page.title()),
+                desc: None,
+                compact: true,
+            },
+        };
+
+        let right: Option<AnyElement> = match self.page {
             Page::Overview => {
                 let omni = self.data.credentials.as_ref().is_some_and(|status| {
                     status.pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal
@@ -364,13 +484,13 @@ impl Desktop {
                         "asr",
                         "mic",
                         "overview.serviceHint.asr",
-                        self.data.credentials.as_ref().map(|s| s.asr_configured),
+                        self.data.credentials.as_ref().map(|st| st.asr_configured),
                     ),
                     (
                         "llm",
                         "text",
                         "overview.serviceHint.llm",
-                        self.data.credentials.as_ref().map(|s| s.llm_configured),
+                        self.data.credentials.as_ref().map(|st| st.llm_configured),
                     ),
                 ];
                 if omni {
@@ -378,34 +498,45 @@ impl Desktop {
                         "omni",
                         "mic",
                         "overview.serviceHint.omni",
-                        self.data.credentials.as_ref().map(|s| s.omni_configured),
+                        self.data.credentials.as_ref().map(|st| st.omni_configured),
                     )];
                 }
+                let mut strip = self.row().gap(px(6. * s));
                 for (id, icon, key, configured) in providers {
                     let color = match configured {
-                        Some(true) => rgb(0x4ade80).into(),
-                        Some(false) => rgb(0xf59e0b).into(),
-                        None => self.colors.subtle,
+                        Some(true) => c.ok,
+                        Some(false) => c.warn,
+                        None => c.ink_3,
                     };
-                    header = header.child(
-                        self.icon_button(id, icon, self.t(key), cx, move |view, window, cx| {
-                            view.navigate(Page::Services, window, cx);
-                            view.detail = Some(id);
-                        })
+                    strip = strip.child(
+                        self.ol_icon_button(
+                            id,
+                            icon,
+                            self.t(key),
+                            ButtonVariant::Ghost,
+                            ButtonSize::Md,
+                            cx,
+                            move |view, window, cx| {
+                                view.navigate(Page::Services, window, cx);
+                                view.detail = Some(id);
+                            },
+                        )
                         .relative()
-                        .size(px(32. * scale))
+                        .size(px(32. * s))
+                        .min_h(px(32. * s))
                         .text_color(color)
                         .child(
                             div()
                                 .absolute()
-                                .top(px(5. * scale))
-                                .right(px(5. * scale))
-                                .size(px(7. * scale))
+                                .top(px(5. * s))
+                                .right(px(5. * s))
+                                .size(px(7. * s))
                                 .rounded_full()
                                 .bg(color),
                         ),
                     );
                 }
+                Some(strip.into_any_element())
             }
             Page::History
                 if self
@@ -414,24 +545,42 @@ impl Desktop {
                     .iter()
                     .any(|e| e.source != openless_core::HistorySource::QuickNote) =>
             {
-                header = header.child(
-                    self.button(
+                Some(
+                    self.ol_button_icon(
                         "clear-history",
+                        "trash",
                         self.t("common.clear"),
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
                         cx,
                         |view, window, cx| {
                             view.present(Dialog::ClearHistory, window, cx);
                         },
                     )
-                    .text_color(self.colors.subtle)
-                    .child(crate::assets::icon("trash").size(px(14. * scale))),
-                );
+                    .text_color(c.ink_3)
+                    .into_any_element(),
+                )
             }
-            Page::QuickNote => header = header.child(self.record_button(true, cx)),
-            Page::Vocabulary => header = header.child(self.group_header(cx)),
-            _ => {}
-        }
-        header
+            Page::QuickNote => Some(self.record_button(true, cx).into_any_element()),
+            Page::Vocabulary => Some(self.group_header(cx).into_any_element()),
+            Page::Styles => Some(
+                self.ol_button_icon(
+                    "import-style",
+                    "archive",
+                    self.t("style.pack.importZip"),
+                    ButtonVariant::Blue,
+                    ButtonSize::Sm,
+                    cx,
+                    |view, _, cx| view.import_pack(cx),
+                )
+                .into_any_element(),
+            ),
+            Page::AppStyles => Some(self.app_styles_header_menu(cx)),
+            Page::Marketplace => Some(self.marketplace_header_actions(cx)),
+            _ => None,
+        };
+
+        self.page_header_view(spec, right)
     }
 
     pub(super) fn record_button(&self, note: bool, cx: &Context<Self>) -> Stateful<Div> {
@@ -444,9 +593,20 @@ impl Desktop {
         } else {
             "qa.mobileRecordStart"
         });
-        self.button("record", text, cx, move |view, _, _| view.record(note))
-            .bg(self.colors.ink)
-            .text_color(self.colors.surface)
+        let variant = if recording {
+            ButtonVariant::Danger
+        } else {
+            ButtonVariant::Primary
+        };
+        self.ol_button_icon(
+            "record",
+            "mic",
+            text,
+            variant,
+            ButtonSize::Sm,
+            cx,
+            move |view, _, _| view.record(note),
+        )
     }
 
     pub(super) fn present(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
@@ -566,7 +726,10 @@ impl Desktop {
         cx.notify();
     }
 
+    /// 1:1 translation of `StructuredDialog` (`dialog.css` + `overlays.css`).
     pub(super) fn render_dialog(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let s = self.scale();
+        let c = self.colors;
         let dialog = self.dialog.as_ref().unwrap();
         let title = self.t(match dialog {
             Dialog::Selection(..) => "qa.editApplyReplace",
@@ -580,24 +743,55 @@ impl Desktop {
             Dialog::Channel(_, id) if id.is_empty() => "settings.channels.add",
             Dialog::Channel(..) => "settings.channels.edit",
         });
-        let mut panel = self
-            .card()
+        let destructive = matches!(
+            dialog,
+            Dialog::ClearHistory | Dialog::Delete(..) | Dialog::DeleteImage(..)
+        ) || matches!(dialog, Dialog::Dictionary(editor) if editor.deleting());
+
+        let header = div()
             .w_full()
-            .min_w_0()
-            .overflow_x_hidden()
-            .p_6()
-            .shadow_lg()
-            .gap_4()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16. * s))
+            .px(px(24. * s))
+            .pt(px(22. * s))
+            .pb(px(14. * s))
+            .flex_shrink_0()
             .child(
                 div()
-                    .text_size(px(20.))
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(17. * s))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.ink)
                     .child(title),
-            );
+            )
+            .child(self.ol_icon_button(
+                "dialog-close",
+                "close",
+                self.t("common.cancel"),
+                ButtonVariant::Ghost,
+                ButtonSize::Sm,
+                cx,
+                |view, window, cx| view.dismiss(window, cx),
+            ));
+
+        let mut body = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(12. * s))
+            .px(px(24. * s))
+            .pb(px(18. * s))
+            .text_size(px(13.5 * s))
+            .text_color(c.ink_2);
+
         match dialog {
             Dialog::Delete(page, id) => {
                 let summary = self.item_label(*page, id);
-                panel = panel.child(div().truncate().child(summary));
+                body = body.child(div().truncate().text_color(c.ink_2).child(summary));
             }
             Dialog::ClearHistory => {
                 let count = self
@@ -606,30 +800,43 @@ impl Desktop {
                     .iter()
                     .filter(|e| e.source != openless_core::HistorySource::QuickNote)
                     .count();
-                panel = panel.child(
+                body = body.child(
                     self.t("history.confirmClear")
                         .replace("{{count}}", &count.to_string()),
                 );
             }
             Dialog::DeleteImage(_, _, label) => {
-                panel = panel.child(
+                body = body.child(
                     self.t("history.confirmDeleteCopiedImage")
                         .replace("{{label}}", label),
-                )
+                );
             }
-            Dialog::Learn => panel = self.learning_panel(panel, cx),
+            Dialog::Learn => body = self.learning_panel(body, cx),
             Dialog::EditRecord(_) => {
-                panel = panel.child(
-                    Input::new(self.dialog_field.as_ref().unwrap()).h(px(200. * self.scale())),
-                )
+                body = body.child(
+                    self.text_field(self.dialog_field.as_ref().unwrap())
+                        .multiline(200.),
+                );
             }
-            Dialog::Dictionary(editor) => panel = self.dictionary_panel(editor, panel, cx),
-            Dialog::Channel(..) => panel = self.channel.as_ref().unwrap().render(panel, self, cx),
-            _ => panel = panel.child(Input::new(self.dialog_field.as_ref().unwrap())),
+            Dialog::Dictionary(editor) => body = self.dictionary_panel(editor, body, cx),
+            Dialog::Channel(..) => body = self.channel.as_ref().unwrap().render(body, self, cx),
+            Dialog::EditStyle(_) | Dialog::Selection(..) => {
+                body = body.child(
+                    self.text_field(self.dialog_field.as_ref().unwrap())
+                        .multiline(140.),
+                );
+            }
         }
-        if let Some(error) = &self.notice {
-            panel = panel.child(self.label(error.clone()));
-        }
+
+        let error_line = self.notice.clone().map(|error| {
+            div()
+                .px(px(24. * s))
+                .pb(px(10. * s))
+                .text_size(px(13. * s))
+                .text_color(c.err)
+                .child(error)
+        });
+
         let cancel = self.t("common.cancel");
         let confirm = self.t(match dialog {
             Dialog::ClearHistory | Dialog::Delete(..) | Dialog::DeleteImage(..) => "common.delete",
@@ -647,20 +854,71 @@ impl Desktop {
             }
             _ => "common.confirmAction",
         });
-        panel = panel.child(
-            self.row()
-                .justify_end()
-                .child(self.button("cancel", cancel, cx, |view, window, cx| {
-                    view.dismiss(window, cx)
-                }))
-                .child(
-                    self.button("confirm", confirm, cx, |view, window, cx| {
-                        view.confirm(window, cx)
-                    })
-                    .bg(self.colors.ink)
-                    .text_color(self.colors.surface),
-                ),
-        );
+
+        let confirm_variant = if destructive {
+            ButtonVariant::Danger
+        } else {
+            ButtonVariant::Primary
+        };
+
+        let footer = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(8. * s))
+            .px(px(24. * s))
+            .py(px(16. * s))
+            .flex_shrink_0()
+            .child(self.ol_button(
+                "cancel",
+                cancel,
+                ButtonVariant::Secondary,
+                ButtonSize::Sm,
+                cx,
+                |view, window, cx| view.dismiss(window, cx),
+            ))
+            .child(self.ol_button(
+                "confirm",
+                confirm,
+                confirm_variant,
+                ButtonSize::Sm,
+                cx,
+                |view, window, cx| view.confirm(window, cx),
+            ));
+
+        let card = div()
+            .id("dialog-card")
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(RADIUS_DIALOG * s))
+            .bg(c.surface_raised)
+            .border_1()
+            .border_color(c.line)
+            .shadow(c.shadow_dialog())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(
+                div()
+                    .id("modal-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .max_h(px(520. * s))
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .when_some(error_line, |panel, err| panel.child(err))
+            .child(footer);
+
+        let container = div()
+            .w(px(500. * s))
+            .max_w(gpui::relative(0.94))
+            .max_h(gpui::relative(0.9))
+            .child(card);
+
         div()
             .id("dialog")
             .absolute()
@@ -669,15 +927,13 @@ impl Desktop {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x00000055))
-            .child(
-                div()
-                    .id("modal-scroll")
-                    .w(px(480. * self.scale()))
-                    .max_h(gpui::relative(0.9))
-                    .max_w(gpui::relative(0.96))
-                    .overflow_y_scroll()
-                    .child(panel),
-            )
+            .bg(c.overlay_bg)
+            .on_click(cx.listener(|view, _, window, cx| view.dismiss(window, cx)))
+            .child(container.with_animation(
+                "dialog-enter",
+                Animation::new(std::time::Duration::from_millis(200))
+                    .with_easing(gpui::ease_out_quint()),
+                |el, progress| el.opacity(0.65 + 0.35 * progress),
+            ))
     }
 }

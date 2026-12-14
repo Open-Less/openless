@@ -1,5 +1,7 @@
+use super::components::{ButtonSize, ButtonVariant, EmptyStateKind, PillSize, PillTone};
+use super::theme::{RADIUS_CARD, RADIUS_CONTROL, RADIUS_PANEL};
 use super::{Desktop, Dialog, Page};
-use gpui::{Context, Div, PromptButton, PromptLevel, div, prelude::*, px};
+use gpui::{Context, Div, FontWeight, PromptButton, PromptLevel, div, prelude::*, px};
 use openless_core::{
     ChannelKind, ProviderKind, ProviderSlot, provider_rules::provider_descriptors,
     shared_types::PipelineMode,
@@ -7,98 +9,222 @@ use openless_core::{
 
 impl Desktop {
     pub(super) fn services(&self, cx: &Context<Self>) -> Div {
+        let s = self.scale();
+        let c = self.colors;
         let prefs = self.backend.get_preferences();
         let current = prefs.pipeline_mode;
-        let mut modes = self.row().flex_wrap().child(
-            div()
-                .flex_1()
-                .child(self.t("settings.providers.pipelineModeLabel")),
-        );
+        let mut mode_track = self.segmented_track();
         for (name, mode) in [
             ("pipelineModeTraditional", PipelineMode::Traditional),
             ("pipelineModeMultimodal", PipelineMode::Multimodal),
             ("pipelineModeDeepseek", PipelineMode::Deepseek),
         ] {
-            modes = modes.child(
-                self.button(
-                    name,
-                    self.t(&format!("settings.providers.{name}")),
-                    cx,
-                    move |view, _, cx| {
-                        view.detail = Some(if mode == PipelineMode::Multimodal {
-                            "omni"
-                        } else if mode == PipelineMode::Deepseek {
-                            "deepseek"
-                        } else {
-                            "asr"
-                        });
-                        view.update_setting(cx, move |p| {
-                            p.pipeline_mode = mode;
-                            p.multimodal_pipeline_enabled = mode == PipelineMode::Multimodal;
-                        });
-                    },
-                )
-                .when(mode == current, |b| b.bg(self.colors.active)),
-            );
+            mode_track = mode_track.child(self.segmented_option(
+                name,
+                self.t(&format!("settings.providers.{name}")),
+                None,
+                mode == current,
+                true,
+                cx,
+                move |view, _, cx| {
+                    view.detail = Some(if mode == PipelineMode::Multimodal {
+                        "omni"
+                    } else if mode == PipelineMode::Deepseek {
+                        "deepseek"
+                    } else {
+                        "asr"
+                    });
+                    view.update_setting(cx, move |p| {
+                        p.pipeline_mode = mode;
+                        p.multimodal_pipeline_enabled = mode == PipelineMode::Multimodal;
+                    });
+                },
+            ));
         }
+
+        let pipeline_section = self
+            .settings_section()
+            .child(self.setting_row_2col(
+                self.t("settings.providers.pipelineModeLabel"),
+                self.t_opt("settings.providers.pipelineModeHint").map(Into::into),
+                true,
+                mode_track,
+            ))
+            .when_some(
+                self.t_opt("settings.providers.pipelineIsolationNotice"),
+                |col, notice| {
+                    col.child(
+                        div()
+                            .text_size(px(12. * s))
+                            .text_color(c.ink_3)
+                            .child(notice),
+                    )
+                },
+            );
+
         let section = self.detail.unwrap_or(match current {
             PipelineMode::Traditional => "asr",
             PipelineMode::Deepseek => "deepseek",
             PipelineMode::Multimodal => "omni",
         });
-        let mut toolbar = self.row().flex_wrap();
+
+        let llm_configured = self
+            .data
+            .channels
+            .iter()
+            .any(|(k, ch)| *k == ChannelKind::Llm && ch.enabled);
+        let asr_configured = self
+            .data
+            .channels
+            .iter()
+            .any(|(k, ch)| *k == ChannelKind::Asr && ch.enabled);
+
+        let mut toolbar = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4. * s))
+            .border_b(px(0.5))
+            .border_color(c.line_soft);
         for key in ["deepseek", "asr", "llm", "omni", "models"] {
+            let active = section == key;
+            let missing_dot = match key {
+                "asr" if current == PipelineMode::Traditional => !asr_configured,
+                "llm" if current == PipelineMode::Traditional => !llm_configured,
+                _ => false,
+            };
             toolbar = toolbar.child(
-                self.button(
-                    key,
-                    self.t(&format!("modal.serviceViews.{key}")),
-                    cx,
-                    move |view, window, cx| {
+                div()
+                    .id(key)
+                    .tab_index(0)
+                    .relative()
+                    .flex_1()
+                    .min_w(px(96. * s))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_end()
+                    .px(px(10. * s))
+                    .pt(px(12. * s))
+                    .pb(px(10. * s))
+                    .cursor_pointer()
+                    .text_size(px(13. * s))
+                    .when(active, |el| {
+                        el.text_color(c.ink)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .border_b(px(2.))
+                            .border_color(c.ink)
+                    })
+                    .when(!active, |el| {
+                        el.text_color(c.inactive)
+                            .font_weight(FontWeight::MEDIUM)
+                            .hover(move |st| st.text_color(c.choice_hover_ink))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5. * s))
+                            .child(self.t(&format!("modal.serviceViews.{key}")))
+                            .when(missing_dot, |r| {
+                                r.child(div().size(px(6. * s)).rounded_full().bg(c.err))
+                            }),
+                    )
+                    .on_click(cx.listener(move |view, _, window, cx| {
                         if key == "models" {
                             view.navigate(Page::Models, window, cx);
                         } else {
                             view.detail = Some(key);
                             cx.notify();
                         }
-                    },
-                )
-                .when(section == key, |b| b.bg(self.colors.active)),
+                    })),
             );
         }
+
         let mut body = div()
+            .w_full()
+            .max_w(px(1000. * s))
+            .mx_auto()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(
-                self.card()
-                    .child(modes)
-                    .child(self.label(self.t("settings.providers.pipelineModeHint"))),
-            )
+            .gap(px(16. * s))
+            .child(pipeline_section)
             .child(toolbar);
         if section == "deepseek" {
             return body.child(self.deepseek_settings(cx));
         }
         if section == "omni" {
+            let active_omni = if self.data.active_omni.is_empty() {
+                prefs.active_omni_provider.as_str()
+            } else {
+                self.data.active_omni.as_str()
+            };
             let mut list = self
-                .card()
-                .child(self.t("settings.providers.omniTitle"))
-                .child(self.label(self.t("settings.providers.omniDesc")));
+                .settings_section()
+                .gap(px(8. * s))
+                .child(self.section_title(self.t("settings.providers.omniTitle")))
+                .child(
+                    div()
+                        .pb(px(6. * s))
+                        .text_size(px(12.5 * s))
+                        .text_color(c.ink_3)
+                        .child(self.t("settings.providers.omniDesc")),
+                );
             for (i, item) in provider_descriptors(ProviderKind::Omni)
                 .into_iter()
                 .enumerate()
             {
                 let id = item.provider_type.into_inner();
-                let selected = prefs.active_omni_provider == id;
+                let selected = active_omni == id;
                 let edit = id.clone();
                 let test = id.clone();
                 list = list.child(
-                    self.row()
-                        .child(div().flex_1().truncate().child(
-                            self.t(&format!("settings.providers.presets.{}", item.label_key)),
-                        ))
-                        .child(self.button(
+                    div()
+                        .w_full()
+                        .px(px(14. * s))
+                        .py(px(12. * s))
+                        .rounded(px(RADIUS_PANEL * s))
+                        .bg(if selected {
+                            c.blue_soft
+                        } else {
+                            c.surface_raised
+                        })
+                        .border_1()
+                        .border_color(if selected {
+                            c.pill_blue_border
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8. * s))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(120. * s))
+                                .truncate()
+                                .text_size(px(13.5 * s))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c.ink)
+                                .child(self.t(&format!(
+                                    "settings.providers.presets.{}",
+                                    item.label_key
+                                ))),
+                        )
+                        .when(selected, |r| {
+                            r.child(self.pill(
+                                self.t("settings.channels.current"),
+                                PillTone::Blue,
+                                PillSize::Sm,
+                            ))
+                        })
+                        .child(self.ol_button(
                             ("omni-verify", i),
                             self.t("settings.channels.verify"),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
                             cx,
                             move |view, _, cx| {
                                 let backend = view.backend.clone();
@@ -126,10 +252,12 @@ impl Desktop {
                                 });
                             },
                         ))
-                        .child(self.icon_button(
+                        .child(self.ol_icon_button(
                             ("omni-edit", i),
                             "pencil",
                             self.t("settings.channels.edit"),
+                            ButtonVariant::Ghost,
+                            ButtonSize::Sm,
                             cx,
                             move |view, window, cx| {
                                 view.present(
@@ -139,14 +267,12 @@ impl Desktop {
                                 );
                             },
                         ))
-                        .child(
-                            self.button(
+                        .when(!selected, |r| {
+                            r.child(self.ol_button(
                                 ("omni-enable", i),
-                                self.t(if selected {
-                                    "settings.channels.current"
-                                } else {
-                                    "settings.channels.enabled"
-                                }),
+                                self.t("settings.channels.enabled"),
+                                ButtonVariant::Blue,
+                                ButtonSize::Sm,
                                 cx,
                                 move |view, _, cx| {
                                     let id = id.clone();
@@ -156,9 +282,8 @@ impl Desktop {
                                         Ok(())
                                     });
                                 },
-                            )
-                            .when(selected, |b| b.text_color(self.colors.accent)),
-                        ),
+                            ))
+                        }),
                 );
             }
             return body.child(list);
@@ -180,48 +305,74 @@ impl Desktop {
             .filter(|(k, _)| *k == kind)
             .map(|(_, channel)| channel)
             .collect();
-        let mut list = self.card().child(
-            self.row()
+        let first_enabled_id = channels
+            .iter()
+            .find(|ch| ch.enabled)
+            .map(|ch| ch.id.as_str());
+        let mut list = self.settings_section().gap(px(10. * s)).child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
                 .justify_between()
-                .child(self.t(if kind == ChannelKind::Asr {
-                    "settings.channels.asrTitle"
-                } else {
-                    "settings.channels.llmTitle"
-                }))
+                .gap(px(12. * s))
+                .pb(px(10. * s))
+                .border_b(px(0.5))
+                .border_color(c.line)
                 .child(
-                    self.button(
-                        "new-provider",
-                        self.t("settings.channels.add"),
-                        cx,
-                        move |view, window, cx| {
-                            view.present(Dialog::Channel(kind, String::new()), window, cx);
-                        },
-                    )
-                    .bg(self.colors.ink)
-                    .text_color(self.colors.surface)
-                    .child(crate::assets::icon("plus")),
-                ),
+                    div()
+                        .text_size(px(13. * s))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.ink_2)
+                        .child(self.t(if kind == ChannelKind::Asr {
+                            "settings.channels.asrTitle"
+                        } else {
+                            "settings.channels.llmTitle"
+                        })),
+                )
+                .child(self.ol_button_icon(
+                    "new-provider",
+                    "plus",
+                    self.t("settings.channels.add"),
+                    ButtonVariant::Primary,
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, window, cx| {
+                        view.present(Dialog::Channel(kind, String::new()), window, cx);
+                    },
+                )),
         );
         if channels.is_empty() {
-            list = list.child(self.label(self.t("settings.channels.empty")));
+            list = list.child(self.empty_state_row(
+                EmptyStateKind::Neutral,
+                self.t("settings.channels.empty"),
+                None,
+            ));
         }
         for (i, channel) in channels.iter().enumerate() {
             let id = channel.id.clone();
             let edit = id.clone();
             let toggle = id.clone();
+            let promote = id.clone();
             let remove = id.clone();
-            let status = match &channel.last_test {
-                Some(test) if test.ok => format!(
-                    "{}  {} ms",
-                    self.t("settings.channels.passed"),
-                    test.latency_ms.unwrap_or_default()
+            let is_primary = first_enabled_id == Some(channel.id.as_str());
+            let (status_text, status_tone) = match &channel.last_test {
+                Some(test) if test.ok => (
+                    format!(
+                        "{} · {} ms",
+                        self.t("settings.channels.passed"),
+                        test.latency_ms.unwrap_or_default()
+                    ),
+                    PillTone::Ok,
                 ),
-                Some(test) => test
-                    .error
-                    .clone()
-                    .filter(|error| !error.is_empty())
-                    .unwrap_or_else(|| self.t("settings.channels.failedPlain")),
-                None => self.t("settings.channels.notVerified"),
+                Some(test) => (
+                    test.error
+                        .clone()
+                        .filter(|error| !error.is_empty())
+                        .unwrap_or_else(|| self.t("settings.channels.failedPlain")),
+                    PillTone::Warn,
+                ),
+                None => (self.t("settings.channels.notVerified"), PillTone::Default),
             };
             let enabled = channel.enabled;
             let name = channel.name.clone();
@@ -230,51 +381,108 @@ impl Desktop {
                 .find(|p| p.provider_type.as_str() == channel.provider_type)
                 .map(|p| self.t(&format!("settings.providers.presets.{}", p.label_key)))
                 .unwrap_or_else(|| channel.provider_type.clone());
-            let mut row = self
-                .row()
-                .border_t_1()
-                .border_color(self.colors.line)
-                .pt_3()
+            let mut row = div()
+                .w_full()
+                .px(px(14. * s))
+                .py(px(12. * s))
+                .rounded(px(RADIUS_PANEL * s))
+                .bg(c.surface_raised)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8. * s))
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(name.clone()))
-                        .child(self.label(provider)),
+                        .min_w(px(140. * s))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2. * s))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6. * s))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(13.5 * s))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c.ink)
+                                        .child(name.clone()),
+                                )
+                                .when(is_primary, |r| {
+                                    r.child(self.pill(
+                                        self.t("settings.channels.current"),
+                                        PillTone::Blue,
+                                        PillSize::Sm,
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5 * s))
+                                .text_color(c.ink_3)
+                                .truncate()
+                                .child(provider),
+                        ),
                 )
-                .child(self.label(status).max_w(px(160.)).truncate())
-                .child(self.button(
+                .child(
+                    div()
+                        .max_w(px(180. * s))
+                        .child(self.pill(status_text, status_tone, PillSize::Sm)),
+                )
+                .child(self.ol_button(
                     ("verify", i),
                     self.t("settings.channels.verify"),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
                     cx,
                     move |view, _, cx| view.validate_channel(kind, id.clone(), cx),
                 ))
-                .child(
-                    self.button(
-                        ("enabled", i),
-                        self.t(if enabled {
-                            "settings.channels.enabled"
-                        } else {
-                            "settings.channels.disabled"
-                        }),
+                .when(enabled && !is_primary, |r| {
+                    let slot = if kind == ChannelKind::Asr {
+                        ProviderSlot::Asr
+                    } else {
+                        ProviderSlot::Llm
+                    };
+                    r.child(self.ol_button(
+                        ("use-now", i),
+                        self.t("settings.channels.current"),
+                        ButtonVariant::Blue,
+                        ButtonSize::Sm,
                         cx,
                         move |view, _, cx| {
-                            let id = toggle.clone();
                             let backend = view.backend.clone();
+                            let id = promote.clone();
                             view.perform(cx, async move {
-                                backend.set_channel_enabled(kind, id, !enabled).await?;
+                                backend.set_active_provider(slot, id).await?;
                                 Ok(())
                             });
                         },
-                    )
-                    .when(enabled, |b| {
-                        b.text_color(self.colors.accent).bg(self.colors.active)
-                    }),
-                )
-                .child(self.icon_button(
+                    ))
+                })
+                .child(self.ol_switch(
+                    ("enabled", i),
+                    enabled,
+                    false,
+                    self.pending,
+                    cx,
+                    move |view, next, _, cx| {
+                        let id = toggle.clone();
+                        let backend = view.backend.clone();
+                        view.perform(cx, async move {
+                            backend.set_channel_enabled(kind, id, next).await?;
+                            Ok(())
+                        });
+                    },
+                ))
+                .child(self.ol_icon_button(
                     ("edit", i),
                     "pencil",
                     self.t("settings.channels.edit"),
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
                     cx,
                     move |view, window, cx| {
                         view.present(Dialog::Channel(kind, edit.clone()), window, cx)
@@ -283,19 +491,28 @@ impl Desktop {
             if i > 0 {
                 let mut ids: Vec<_> = channels.iter().map(|channel| channel.id.clone()).collect();
                 ids.swap(i, i - 1);
-                row = row.child(self.button(("raise", i), "↑", cx, move |view, _, cx| {
-                    let ids = ids.clone();
-                    let backend = view.backend.clone();
-                    view.perform(cx, async move {
-                        backend.reorder_channels(kind, ids).await?;
-                        Ok(())
-                    });
-                }));
+                row = row.child(self.ol_button(
+                    ("raise", i),
+                    "↑",
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, _, cx| {
+                        let ids = ids.clone();
+                        let backend = view.backend.clone();
+                        view.perform(cx, async move {
+                            backend.reorder_channels(kind, ids).await?;
+                            Ok(())
+                        });
+                    },
+                ));
             }
-            list = list.child(row.child(self.icon_button(
+            let row = row.child(self.ol_icon_button(
                 ("remove", i),
                 "trash",
                 self.t("settings.channels.delete"),
+                ButtonVariant::DangerGhost,
+                ButtonSize::Sm,
                 cx,
                 move |view, window, cx| {
                     let answer = window.prompt(
@@ -321,10 +538,19 @@ impl Desktop {
                         Ok(())
                     });
                 },
-            )));
+            ));
+            let mut item_box = div().w_full().flex().flex_col().gap(px(8. * s)).child(row);
             if let Some(status) = self.data.account_status.get(&channel.id) {
-                list = list.child(self.account_panel(&channel.id, status, cx));
+                item_box = item_box.child(
+                    div()
+                        .px(px(14. * s))
+                        .py(px(10. * s))
+                        .rounded(px(RADIUS_CONTROL * s))
+                        .bg(c.surface_2)
+                        .child(self.account_panel(&channel.id, status, cx)),
+                );
             }
+            list = list.child(item_box);
         }
         body = body.child(list);
         body.child(self.label(self.t("settings.channels.orderHint")))
@@ -332,13 +558,29 @@ impl Desktop {
 
     fn experiment_models(&self, cx: &Context<Self>) -> Div {
         use openless_core::experimental_asr::ExperimentalAsrPhase as Phase;
+        let s = self.scale();
+        let c = self.colors;
         let mut panel = div()
+            .w_full()
+            .max_w(px(1000. * s))
+            .mx_auto()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(self.label(self.t("experimentalAsr.description")));
+            .gap(px(12. * s))
+            .child(
+                div()
+                    .text_size(px(13. * s))
+                    .text_color(c.ink_3)
+                    .child(self.t("experimentalAsr.description")),
+            );
         let Some(service) = &self.backend.services().experimental_asr else {
-            return panel.child(self.label(self.t("experimentalAsr.desktopRuntimeRequired")));
+            return panel.child(self.empty_state_card(
+                "mic",
+                EmptyStateKind::Neutral,
+                self.t("experimentalAsr.desktopRuntimeRequired"),
+                None,
+                None,
+            ));
         };
         for (i, item) in self.data.experimental_models.iter().enumerate() {
             let model = item.model;
@@ -348,44 +590,68 @@ impl Desktop {
                 Phase::Downloading | Phase::Preparing | Phase::Removing
             );
             let phase = serde_json::to_value(item.phase).unwrap_or_default();
+            let phase_tone = match item.phase {
+                Phase::Ready => PillTone::Ok,
+                Phase::Failed => PillTone::Warn,
+                Phase::Downloading | Phase::Preparing => PillTone::Blue,
+                _ => PillTone::Default,
+            };
             let mut row = self
                 .row()
-                .child(div().flex_1().min_w_0().child(model.name()))
-                .child(self.label(self.t(&format!(
-                    "experimentalAsr.phases.{}",
-                    phase.as_str().unwrap_or("disabled")
-                ))));
+                .flex_wrap()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(140. * s))
+                        .text_size(px(14. * s))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.ink)
+                        .child(model.name()),
+                )
+                .child(self.pill(
+                    self.t(&format!(
+                        "experimentalAsr.phases.{}",
+                        phase.as_str().unwrap_or("disabled")
+                    )),
+                    phase_tone,
+                    PillSize::Sm,
+                ));
             if item.available || enabled {
                 let task = service.clone();
                 let retry = item.phase == Phase::Failed;
-                row = row.child(
-                    self.button(
-                        ("experiment-enable", i),
-                        self.t(if retry {
-                            "experimentalAsr.retry"
-                        } else if enabled {
-                            "settings.advanced.disable"
-                        } else {
-                            "settings.advanced.enable"
-                        }),
-                        cx,
-                        move |view, _, cx| {
-                            let task = task.clone();
-                            view.perform(cx, async move {
-                                task.set_enabled(model, retry || !enabled)?;
-                                Ok(())
-                            });
-                        },
-                    )
-                    .bg(self.colors.active),
-                );
+                row = row.child(self.ol_button(
+                    ("experiment-enable", i),
+                    self.t(if retry {
+                        "experimentalAsr.retry"
+                    } else if enabled {
+                        "settings.advanced.disable"
+                    } else {
+                        "settings.advanced.enable"
+                    }),
+                    if enabled && !retry {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Blue
+                    },
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, _, cx| {
+                        let task = task.clone();
+                        view.perform(cx, async move {
+                            task.set_enabled(model, retry || !enabled)?;
+                            Ok(())
+                        });
+                    },
+                ));
             }
             if !enabled && item.downloaded_bytes > 0 && !loading {
                 let task = service.clone();
-                row = row.child(self.icon_button(
+                row = row.child(self.ol_icon_button(
                     ("experiment-delete", i),
                     "trash",
                     self.t("experimentalAsr.deleteSupportLibrary"),
+                    ButtonVariant::DangerGhost,
+                    ButtonSize::Sm,
                     cx,
                     move |view, window, cx| {
                         let reply = window.prompt(
@@ -408,30 +674,37 @@ impl Desktop {
                     },
                 ));
             }
-            let mut card = self.card().child(row);
+            let mut card = self.card().rounded(px(RADIUS_CARD * s)).child(row);
             if let Some(reason) = &item.unavailable_reason {
                 card = card.child(self.label(self.t(&format!("experimentalAsr.{reason}"))));
             }
             if let Some(error) = &item.error {
-                card = card.child(self.label(error.clone()));
+                card = card.child(
+                    div()
+                        .text_size(px(12. * s))
+                        .text_color(c.err)
+                        .child(error.clone()),
+                );
             }
             if loading && item.total_bytes > 0 {
                 let progress = item.downloaded_bytes as f32 / item.total_bytes as f32;
                 card = card.child(
-                    div().w_full().rounded_full().bg(self.colors.muted).child(
+                    div().w_full().rounded_full().bg(c.surface_2).child(
                         div()
                             .w(gpui::relative(progress.clamp(0., 1.)))
-                            .h(px(5.))
-                            .bg(self.colors.accent)
+                            .h(px(5. * s))
+                            .bg(c.blue)
                             .rounded_full(),
                     ),
                 );
             }
             if item.needs_guidance && item.phase == Phase::Ready {
                 let task = service.clone();
-                card = card.child(self.button(
+                card = card.child(self.ol_button(
                     ("open-channels", i),
                     self.t("experimentalAsr.openChannels"),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
                     cx,
                     move |view, window, cx| {
                         if let Err(error) = task.acknowledge(model) {
@@ -453,13 +726,62 @@ impl Desktop {
         if cfg!(target_os = "macos") {
             return self.experiment_models(cx);
         }
-        let mut list = self.card();
+        let s = self.scale();
+        let c = self.colors;
+        let prefs = self.backend.get_preferences();
+        let mut container = div()
+            .w_full()
+            .max_w(px(1000. * s))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(12. * s));
+        if prefs.pipeline_mode == PipelineMode::Multimodal {
+            container = container.child(self.empty_state_row(
+                EmptyStateKind::Neutral,
+                self.t("settings.providers.pipelineIsolationNotice"),
+                Some(
+                    self.ol_button(
+                        "switch-traditional",
+                        self.t("settings.providers.pipelineModeTraditional"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, _, cx| {
+                            view.update_setting(cx, |p| {
+                                p.pipeline_mode = PipelineMode::Traditional;
+                                p.multimodal_pipeline_enabled = false;
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                ),
+            ));
+        }
+        let mut list = self.card().gap(px(10. * s));
         for (i, model) in self.data.models.iter().enumerate() {
             let target = model.target.clone();
             let test_target = target.clone();
             let delete_target = target.clone();
             let installed = model.installed;
+            let runtime_status = self
+                .data
+                .model_runtimes
+                .iter()
+                .find(|st| st.runtime == target.runtime);
+            let is_active = runtime_status.is_some_and(|st| {
+                st.active_model == target.model_id()
+                    || st.model_id.as_deref() == Some(target.model_id())
+            });
+            let restart_required = runtime_status.is_some_and(|st| st.restart_required);
+            let loaded = is_active && runtime_status.is_some_and(|st| st.loaded);
+
             if let Some(progress) = self.downloads.get(target.model_id()) {
+                let pct = if progress.bytes_total > 0 {
+                    (progress.bytes_downloaded as f32 / progress.bytes_total as f32).clamp(0., 1.)
+                } else {
+                    0.0
+                };
                 let size = if progress.bytes_total > 0 {
                     format!(
                         "{}%",
@@ -469,89 +791,180 @@ impl Desktop {
                     format!("{} MiB", progress.bytes_downloaded / 1_048_576)
                 };
                 list = list.child(
-                    self.row()
-                        .child(div().flex_1().child(model.display_name.clone()))
-                        .child(self.label(size))
-                        .child(self.button(
-                            ("cancel-download", i),
-                            self.t("localAsr.cancelDownload"),
-                            cx,
-                            move |view, _, _| {
-                                let backend = view.backend.clone();
-                                let sender = view.sender.clone();
-                                let target = target.clone();
-                                tokio::spawn(async move {
-                                    if let Err(error) =
-                                        backend.services().local_asr.cancel_download(target).await
-                                    {
-                                        let _ = sender
-                                            .send(crate::Message::Failure(error.to_string()))
-                                            .await;
-                                    }
-                                });
-                            },
-                        )),
+                    div()
+                        .w_full()
+                        .p(px(12. * s))
+                        .rounded(px(RADIUS_PANEL * s))
+                        .bg(c.surface)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8. * s))
+                        .child(
+                            self.row()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(px(13.5 * s))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c.ink)
+                                        .child(model.display_name.clone()),
+                                )
+                                .child(self.pill(size, PillTone::Blue, PillSize::Sm))
+                                .child(self.ol_button(
+                                    ("cancel-download", i),
+                                    self.t("localAsr.cancelDownload"),
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Sm,
+                                    cx,
+                                    move |view, _, _| {
+                                        let backend = view.backend.clone();
+                                        let sender = view.sender.clone();
+                                        let target = target.clone();
+                                        tokio::spawn(async move {
+                                            let engine = &backend.services().local_asr;
+                                            let res = match target.runtime {
+                                                openless_core::LocalAsrRuntime::Foundry => {
+                                                    engine.cancel_prepare(target.runtime).await
+                                                }
+                                                _ => engine.cancel_download(target).await,
+                                            };
+                                            if let Err(error) = res {
+                                                let _ = sender
+                                                    .send(crate::Message::Failure(
+                                                        error.to_string(),
+                                                    ))
+                                                    .await;
+                                            }
+                                        });
+                                    },
+                                )),
+                        )
+                        .child(
+                            div().w_full().rounded_full().bg(c.surface_2).child(
+                                div()
+                                    .w(gpui::relative(pct))
+                                    .h(px(4. * s))
+                                    .rounded_full()
+                                    .bg(c.blue),
+                            ),
+                        ),
                 );
                 continue;
             }
-            let label = self.t(if installed {
-                "settings.channels.enabled"
+            let action_label = if is_active {
+                self.t("settings.channels.current")
+            } else if installed {
+                self.t("settings.channels.enabled")
             } else {
-                "localAsr.download"
-            });
-            list = list.child(
-                self.row()
-                    .child(div().flex_1().child(model.display_name.clone()))
-                    .child(self.label(model.family.clone()))
-                    .when(installed, |row| {
-                        row.child(self.icon_button(
-                            ("model-delete", i),
-                            "trash",
-                            self.t("common.delete"),
-                            cx,
-                            move |view, window, cx| {
-                                let answer = window.prompt(
-                                    PromptLevel::Warning,
-                                    &view.t("settings.providers.localAsrDelete"),
-                                    Some(delete_target.model_id()),
-                                    &[
-                                        PromptButton::ok(view.t("common.delete")),
-                                        PromptButton::cancel(view.t("common.cancel")),
-                                    ],
-                                    cx,
-                                );
-                                let backend = view.backend.clone();
-                                let target = delete_target.clone();
-                                view.perform(cx, async move {
-                                    if answer.await? == 0 {
-                                        backend.services().local_asr.delete_model(target).await?;
-                                    }
-                                    Ok(())
-                                });
-                            },
-                        ))
-                    })
-                    .when(installed, |row| {
-                        row.child(self.button(
-                            ("test-model", i),
-                            self.t("localAsr.test"),
-                            cx,
-                            move |view, _, cx| {
-                                let backend = view.backend.clone();
-                                let sender = view.sender.clone();
-                                let target = test_target.clone();
-                                view.perform(cx, async move {
-                                    let result =
-                                        backend.services().local_asr.test_model(target).await?;
-                                    let _ = sender
-                                        .send(crate::Message::ModelTest(Box::new(result)))
-                                        .await;
-                                    Ok(())
-                                });
-                            },
-                        ))
-                    })
-                    .child(self.button(("model", i), label, cx, move |view, _, cx| {
+                self.t("localAsr.download")
+            };
+            let mut row = div()
+                .w_full()
+                .px(px(14. * s))
+                .py(px(12. * s))
+                .rounded(px(RADIUS_PANEL * s))
+                .bg(if is_active { c.blue_soft } else { c.surface })
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8. * s))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(140. * s))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2. * s))
+                        .child(
+                            div()
+                                .text_size(px(13.5 * s))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c.ink)
+                                .child(model.display_name.clone()),
+                        )
+                        .child(self.label(model.family.clone())),
+                );
+            if restart_required && is_active {
+                row = row.child(self.pill("Restart required", PillTone::Warn, PillSize::Sm));
+            } else if loaded {
+                row = row.child(self.pill(
+                    self.t("settings.channels.current"),
+                    PillTone::Ok,
+                    PillSize::Sm,
+                ));
+            } else if is_active {
+                row = row.child(self.pill(
+                    self.t("settings.channels.current"),
+                    PillTone::Blue,
+                    PillSize::Sm,
+                ));
+            }
+            row = row
+                .when(installed, |row| {
+                    row.child(self.ol_icon_button(
+                        ("model-delete", i),
+                        "trash",
+                        self.t("common.delete"),
+                        ButtonVariant::DangerGhost,
+                        ButtonSize::Sm,
+                        cx,
+                        move |view, window, cx| {
+                            let answer = window.prompt(
+                                PromptLevel::Warning,
+                                &view.t("settings.providers.localAsrDelete"),
+                                Some(delete_target.model_id()),
+                                &[
+                                    PromptButton::ok(view.t("common.delete")),
+                                    PromptButton::cancel(view.t("common.cancel")),
+                                ],
+                                cx,
+                            );
+                            let backend = view.backend.clone();
+                            let target = delete_target.clone();
+                            view.perform(cx, async move {
+                                if answer.await? == 0 {
+                                    backend.services().local_asr.delete_model(target).await?;
+                                }
+                                Ok(())
+                            });
+                        },
+                    ))
+                })
+                .when(installed, |row| {
+                    row.child(self.ol_button(
+                        ("test-model", i),
+                        self.t("localAsr.test"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        move |view, _, cx| {
+                            let backend = view.backend.clone();
+                            let sender = view.sender.clone();
+                            let target = test_target.clone();
+                            view.perform(cx, async move {
+                                let result =
+                                    backend.services().local_asr.test_model(target).await?;
+                                let _ = sender
+                                    .send(crate::Message::ModelTest(Box::new(result)))
+                                    .await;
+                                Ok(())
+                            });
+                        },
+                    ))
+                })
+                .child(self.ol_button(
+                    ("model", i),
+                    action_label,
+                    if is_active {
+                        ButtonVariant::Secondary
+                    } else if installed {
+                        ButtonVariant::Blue
+                    } else {
+                        ButtonVariant::Primary
+                    },
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, _, cx| {
                         let backend = view.backend.clone();
                         let target = target.clone();
                         view.perform(cx, async move {
@@ -582,19 +995,26 @@ impl Desktop {
                             }
                             Ok(())
                         });
-                    })),
-            );
+                    },
+                ));
+            list = list.child(row);
             if let Some(result) = self
                 .tested_model
                 .as_ref()
                 .filter(|result| result.target == model.target)
             {
                 list = list.child(
-                    self.card()
-                        .child(self.label(format!(
-                            "{} · {} ms + {} ms",
-                            result.backend, result.load_ms, result.transcribe_ms
-                        )))
+                    self.inset_frame()
+                        .p(px(12. * s))
+                        .gap(px(6. * s))
+                        .child(self.pill(
+                            format!(
+                                "{} · {} ms + {} ms",
+                                result.backend, result.load_ms, result.transcribe_ms
+                            ),
+                            PillTone::Ok,
+                            PillSize::Sm,
+                        ))
                         .child(
                             self.row()
                                 .child(self.label(self.t("localAsr.testExpected")))
@@ -608,6 +1028,6 @@ impl Desktop {
                 );
             }
         }
-        list
+        container.child(list)
     }
 }

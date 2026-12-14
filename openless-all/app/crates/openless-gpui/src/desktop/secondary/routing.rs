@@ -1,6 +1,8 @@
+use super::super::components::{ActionMenuItem, EmptyStateKind};
+use super::super::theme::{RADIUS_CONTROL, RADIUS_DIALOG};
 use super::*;
-use gpui::{Entity, Subscription, anchored, deferred, point, rgba};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui::{Entity, Subscription, anchored, deferred, point};
+use gpui_component::input::{InputEvent, InputState};
 use openless_core::app_style_routing::{AppStyleAssignment, AppStyleRouting};
 use std::collections::BTreeMap;
 
@@ -216,45 +218,115 @@ impl Desktop {
             .id(gpui::SharedString::from(format!("members-{query}")))
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(8. * s));
         if visible.is_empty() {
-            rows = rows.child(self.label(self.t("appStyles.noApps")).p_4());
-        }
-        for (i, (id, (name, category))) in visible.into_iter().enumerate() {
-            let active = category.as_deref() == Some(target);
-            let to = target.to_owned();
-            rows = rows.child(
-                self.row()
-                    .id(("member", i))
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .min_h(px(40. * s))
-                    .px_2()
-                    .rounded_md()
-                    .hover(move |r| r.bg(colors.active))
-                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                    .when_some(category.as_deref().filter(|_| !active), |row, source| {
-                        row.child(self.label(self.category_name(routing, source)))
-                    })
-                    .when(active, |row| {
-                        row.child(crate::assets::icon("check").text_color(colors.accent))
-                    })
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.move_member(id.clone(), &name, category.as_deref(), &to, window, cx)
-                    })),
-            );
+            rows = rows.child(self.empty_state_row(
+                EmptyStateKind::Neutral,
+                self.t("appStyles.noApps"),
+                None,
+            ));
+        } else {
+            for (row_idx, chunk) in visible.chunks(3).enumerate() {
+                let mut line = div().flex().gap(px(8. * s)).w_full();
+                for (col_idx, (id, (name, category))) in chunk.iter().enumerate() {
+                    let i = row_idx * 3 + col_idx;
+                    let active = category.as_deref() == Some(target);
+                    let to = target.to_owned();
+                    let id = id.clone();
+                    let name = name.clone();
+                    let category = category.clone();
+                    line = line.child(
+                        div()
+                            .id(("member", i))
+                            .tab_index(0)
+                            .flex_1()
+                            .min_w_0()
+                            .min_h(px(58. * s))
+                            .px(px(10. * s))
+                            .py(px(8. * s))
+                            .rounded(px(RADIUS_CONTROL * s))
+                            .border_1()
+                            .border_color(if active { colors.blue } else { colors.line })
+                            .bg(if active {
+                                colors.blue_soft
+                            } else {
+                                colors.surface
+                            })
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(6. * s))
+                            .hover(move |r| r.border_color(colors.blue))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5 * s))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(colors.ink)
+                                            .truncate()
+                                            .child(name.clone()),
+                                    )
+                                    .when_some(
+                                        category.as_deref().filter(|_| !active),
+                                        |col, source| {
+                                            col.child(
+                                                self.label(self.category_name(routing, source))
+                                                    .text_size(px(11. * s))
+                                                    .truncate(),
+                                            )
+                                        },
+                                    ),
+                            )
+                            .when(active, |row| {
+                                row.child(
+                                    crate::assets::icon("check")
+                                        .size(px(13. * s))
+                                        .text_color(colors.blue)
+                                        .flex_shrink_0(),
+                                )
+                            })
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.move_member(
+                                    id.clone(),
+                                    &name,
+                                    category.as_deref(),
+                                    &to,
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    );
+                }
+                for _ in chunk.len()..3 {
+                    line = line.child(div().flex_1());
+                }
+                rows = rows.child(line);
+            }
         }
         let close = state.clone();
         let outside = state.clone();
         let escape = state.clone();
-        let panel = self
-            .card()
+        let panel = div()
             .id("membership-panel")
             .occlude()
-            .shadow_lg()
-            .w(px(465. * s))
+            .flex()
+            .flex_col()
+            .gap(px(14. * s))
+            .p(px(24. * s))
+            .rounded(px(RADIUS_DIALOG * s))
+            .bg(colors.surface_raised)
+            .border_1()
+            .border_color(colors.line)
+            .shadow(colors.shadow_dialog())
+            .w(px(620. * s))
             .max_w(gpui::relative(0.92))
-            .h(px(525. * s))
+            .h(px(540. * s))
             .max_h(gpui::relative(0.88))
             .capture_key_down(
                 cx.listener(move |view, event: &gpui::KeyDownEvent, win, cx| {
@@ -279,12 +351,18 @@ impl Desktop {
                 self.row()
                     .justify_between()
                     .child(
-                        self.t("appStyles.appsFor")
-                            .replace("{{name}}", &self.category_name(routing, target)),
+                        div()
+                            .text_size(px(17. * s))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.ink)
+                            .child(
+                                self.t("appStyles.appsFor")
+                                    .replace("{{name}}", &self.category_name(routing, target)),
+                            ),
                     )
                     .child(self.icon_button(
                         "close-members",
-                        "x",
+                        "close",
                         self.t("common.close"),
                         cx,
                         move |view, win, cx| {
@@ -296,11 +374,7 @@ impl Desktop {
                         },
                     )),
             )
-            .child(
-                Input::new(&picker.query)
-                    .prefix(crate::assets::icon("search"))
-                    .cleanable(true),
-            )
+            .child(self.search_field(&picker.query))
             .child(rows)
             .child(
                 self.label(
@@ -309,7 +383,7 @@ impl Desktop {
                 ),
             )
             .when_some(self.notice.clone(), |node, notice| {
-                node.child(self.label(notice))
+                node.child(self.label(notice).text_color(colors.err))
             });
         let overlay = div()
             .occlude()
@@ -318,11 +392,61 @@ impl Desktop {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x00000055))
+            .bg(colors.overlay_bg)
             .child(panel);
         deferred(anchored().position(point(px(0.), px(0.))).child(overlay))
             .with_priority(2)
             .into_any_element()
+    }
+
+    pub(in crate::desktop) fn app_styles_header_menu(&self, cx: &Context<Self>) -> AnyElement {
+        let items = vec![
+            ActionMenuItem::new("catalog-refresh", self.t("common.refresh"), |view, _, cx| {
+                let backend = view.backend.clone();
+                view.perform(cx, async move {
+                    backend.refresh_app_style_catalog().await?;
+                    Ok(())
+                });
+            })
+            .icon("refresh"),
+            ActionMenuItem::new(
+                "clear-apps",
+                self.t("appStyles.clearHistory"),
+                |view, win, cx| {
+                    if view.pending {
+                        return;
+                    }
+                    let answer = win.prompt(
+                        gpui::PromptLevel::Warning,
+                        &view.t("appStyles.clearHistory"),
+                        Some(&view.t("appStyles.clearConfirm")),
+                        &[
+                            gpui::PromptButton::ok(view.t("common.clear")),
+                            gpui::PromptButton::cancel(view.t("common.cancel")),
+                        ],
+                        cx,
+                    );
+                    let backend = view.backend.clone();
+                    view.perform(cx, async move {
+                        if answer.await? == 0 {
+                            backend.clear_input_app_history()?;
+                        }
+                        Ok(())
+                    });
+                },
+            )
+            .icon("trash")
+            .divider_before()
+            .danger(),
+        ];
+        self.ol_action_menu(
+            "app-styles-more",
+            "more",
+            36.0,
+            Corner::TopRight,
+            items,
+            cx,
+        )
     }
 
     pub(in crate::desktop) fn app_styles(
@@ -331,6 +455,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Div {
         let s = self.scale();
+        let c = self.colors;
         let narrow = self.content_width(window) < 615.;
         let picker = window.use_state(cx, Picker::new);
         let mut page = div()
@@ -340,60 +465,64 @@ impl Desktop {
             .flex_col()
             .gap(px(14. * s))
             .child(
-                self.row()
-                    .child(
-                        self.label(self.t("appStyles.priority"))
-                            .flex_1()
-                            .text_size(px(13. * s)),
-                    )
-                    .child(self.icon_button(
-                        "catalog-refresh",
-                        "refresh",
-                        self.t("common.refresh"),
-                        cx,
-                        |view, _, cx| {
-                            let backend = view.backend.clone();
-                            view.perform(cx, async move {
-                                backend.refresh_app_style_catalog().await?;
-                                Ok(())
-                            });
-                        },
-                    ))
-                    .child(self.icon_button(
-                        "clear-apps",
-                        "trash",
-                        self.t("appStyles.clearHistory"),
-                        cx,
-                        |view, win, cx| {
-                            if view.pending {
-                                return;
-                            }
-                            let answer = win.prompt(
-                                gpui::PromptLevel::Warning,
-                                &view.t("appStyles.clearHistory"),
-                                Some(&view.t("appStyles.clearConfirm")),
-                                &[
-                                    gpui::PromptButton::ok(view.t("common.clear")),
-                                    gpui::PromptButton::cancel(view.t("common.cancel")),
-                                ],
-                                cx,
-                            );
-                            let backend = view.backend.clone();
-                            view.perform(cx, async move {
-                                if answer.await? == 0 {
-                                    backend.clear_input_app_history()?;
-                                }
-                                Ok(())
-                            });
-                        },
-                    )),
+                self.label(self.t("appStyles.priority"))
+                    .text_size(px(13. * s))
+                    .text_color(c.ink_3),
             );
         let Some(routing) = self.data.routing.as_ref() else {
-            return page.child(self.label(self.t(if self.loading {
-                "common.loading"
-            } else {
-                "appStyles.catalogUnavailable"
-            })));
+            if self.loading {
+                let skeleton_card = |title: &str| {
+                    let mut card = self.card().flex_1().child(
+                        div()
+                            .text_size(px(15. * s))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t(title)),
+                    );
+                    for _ in 0..5 {
+                        card = card.child(
+                            div()
+                                .w_full()
+                                .h(px(44. * s))
+                                .rounded(px(RADIUS_CONTROL * s))
+                                .bg(c.surface_2),
+                        );
+                    }
+                    card
+                };
+                return page.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .gap(px(16. * s))
+                        .when(narrow, |d| d.flex_col())
+                        .child(skeleton_card("appStyles.byCategory"))
+                        .child(skeleton_card("appStyles.byApp")),
+                );
+            }
+            let retry = self
+                .ol_button_icon(
+                    "retry-catalog",
+                    "refresh",
+                    self.t("common.refresh"),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    |view, _, cx| {
+                        let backend = view.backend.clone();
+                        view.perform(cx, async move {
+                            backend.refresh_app_style_catalog().await?;
+                            Ok(())
+                        });
+                    },
+                )
+                .into_any_element();
+            return page.child(self.empty_state_card(
+                "layout",
+                EmptyStateKind::Neutral,
+                self.t("appStyles.catalogUnavailable"),
+                None,
+                Some(retry),
+            ));
         };
         let mut groups = div()
             .id("routing-groups")
@@ -448,14 +577,17 @@ impl Desktop {
             .collect::<Vec<_>>();
         list.sort_by_cached_key(|app| app.app.name.to_lowercase());
         if list.is_empty() {
-            apps = apps.child(
-                self.label(self.t(if query.is_empty() {
+            apps = apps.child(self.empty_state_card(
+                "layout",
+                EmptyStateKind::Neutral,
+                self.t(if query.is_empty() {
                     "appStyles.empty"
                 } else {
                     "appStyles.noApps"
-                }))
-                .p_4(),
-            );
+                }),
+                None,
+                None,
+            ));
         }
         for app in list {
             let inherited = app
@@ -469,18 +601,36 @@ impl Desktop {
                 })
                 .unwrap_or_else(|| self.t("appStyles.useCurrent"));
             apps = apps.child(
-                self.row()
-                    .min_h(px(56. * s))
-                    .py_1()
-                    .border_b_1()
-                    .border_color(self.colors.line)
+                div()
+                    .w_full()
+                    .min_h(px(58. * s))
+                    .mb(px(6. * s))
+                    .px(px(12. * s))
+                    .py(px(8. * s))
+                    .rounded(px(RADIUS_PANEL * s))
+                    .bg(c.surface)
+                    .border_1()
+                    .border_color(c.line)
+                    .flex()
+                    .items_center()
+                    .gap(px(10. * s))
                     .child(
                         div()
                             .min_w_0()
                             .w(gpui::relative(0.42))
-                            .child(div().truncate().child(app.app.name.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(13. * s))
+                                    .truncate()
+                                    .child(app.app.name.clone()),
+                            )
                             .when_some(app.category.as_deref(), |node, id| {
-                                node.child(self.label(self.category_name(routing, id)).truncate())
+                                node.child(
+                                    self.label(self.category_name(routing, id))
+                                        .text_size(px(11.5 * s))
+                                        .truncate(),
+                                )
                             }),
                     )
                     .child(div().flex_1().min_w_0().child(self.assignment_menu(
@@ -495,7 +645,7 @@ impl Desktop {
         let panel = |key: &str| {
             self.card().flex_1().min_h_0().overflow_hidden().child(
                 div()
-                    .text_size(px(16. * s))
+                    .text_size(px(15. * s))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.t(key)),
             )
@@ -505,16 +655,12 @@ impl Desktop {
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .gap(px(18. * s))
+                .gap(px(16. * s))
                 .when(narrow, |node| node.flex_col())
                 .child(panel("appStyles.byCategory").child(groups))
                 .child(
                     panel("appStyles.byApp")
-                        .child(
-                            Input::new(&self.input)
-                                .prefix(crate::assets::icon("search"))
-                                .cleanable(true),
-                        )
+                        .child(self.search_field(&self.input))
                         .child(apps),
                 ),
         );

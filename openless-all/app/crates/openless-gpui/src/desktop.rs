@@ -4,12 +4,15 @@ mod ask;
 #[cfg(not(target_os = "linux"))]
 mod capsule;
 mod channel;
+mod components;
 mod controls;
 mod dashboard;
 mod guide;
 mod history;
 mod sync;
+mod theme;
 mod vocabulary;
+mod updates;
 pub(crate) use sync::SyncEvent;
 mod import;
 mod languages;
@@ -29,10 +32,11 @@ use crate::{
 use async_channel::{Receiver, Sender};
 #[cfg(not(target_os = "linux"))]
 use capsule::Capsule;
-use controls::{Dialog, Palette};
+use controls::Dialog;
+use theme::Palette;
 use gpui::{
-    Animation, AnimationExt, AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement,
-    KeyDownEvent, Render, Subscription, Window, WindowAppearance, div, prelude::*, px,
+    AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render,
+    Subscription, Window, WindowAppearance, div, prelude::*, px,
 };
 use gpui_component::{
     InteractiveElementExt, Theme, ThemeMode,
@@ -74,9 +78,12 @@ pub struct Desktop {
     shortcut_capture: Option<ShortcutCapture>,
     return_page: Page,
     data: Data,
+    loaded_once: bool,
+    load_task: Option<tokio::task::JoinHandle<()>>,
     request: u64,
     operation: u64,
     clear_on_success: Option<(Page, String, String)>,
+    updates: updates::Checks,
     loading: bool,
     pending: bool,
     notice: Option<String>,
@@ -106,6 +113,7 @@ pub struct Desktop {
     style_editor: Option<secondary::StyleEditor>,
     records: history::Records,
     vocab: vocabulary::Workspace,
+    search_open: bool,
     copied_row: Option<String>,
     expanded_style: bool,
     expanded_tools: bool,
@@ -236,9 +244,12 @@ impl Desktop {
             shortcut_capture: None,
             return_page: Page::Overview,
             data: Data::default(),
+            loaded_once: false,
+            load_task: None,
             request: 0,
             operation: 0,
             clear_on_success: None,
+            updates:updates::Checks::default(),
             loading: false,
             pending: false,
             notice: None,
@@ -265,6 +276,7 @@ impl Desktop {
             style_editor: None,
             records: history::Records::default(),
             vocab: vocabulary::Workspace::default(),
+            search_open: false,
             copied_row: None,
             expanded_tools: false,
             expanded_style: false,
@@ -288,6 +300,13 @@ impl Desktop {
             view.setup_name(window, cx);
         }
         view.reload(cx);
+        view.schedule_update_checks(cx);
+        cx.on_release(|view, _| {
+            if let Some(task) = view.load_task.take() {
+                task.abort();
+            }
+        })
+        .detach();
         view
     }
 
@@ -330,6 +349,7 @@ impl Desktop {
             ThemeMode::Light
         };
         Theme::change(mode, Some(window), cx);
+        theme::sync_gpui_theme(self.colors, window, cx);
         cx.notify();
     }
 
@@ -363,6 +383,7 @@ impl Desktop {
             }
             self.records = history::Records::default();
             self.vocab = vocabulary::Workspace::default();
+            self.search_open = false;
             self.copied_row = None;
             self.cancel_capture(cx);
             self.settings_ui.reset();
@@ -374,6 +395,7 @@ impl Desktop {
                 _ => "general",
             };
             self.data = Data::default();
+            self.loaded_once = false;
             self.selected = None;
             self.player = None;
             self.preview = None;
@@ -425,11 +447,16 @@ impl Desktop {
 
     fn clear_fields(&self, window: &mut Window, cx: &mut Context<Self>) {
         for field in [&self.input, &self.secondary] {
-            field.update(cx, |state, cx| state.set_value("", window, cx));
+            if !field.read(cx).value().is_empty() {
+                field.update(cx, |state, cx| state.set_value("", window, cx));
+            }
         }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if let Some(previous) = self.load_task.take() {
+            previous.abort();
+        }
         self.request += 1;
         self.loading = true;
         let request = self.request;
@@ -439,10 +466,10 @@ impl Desktop {
         let sender = self.sender.clone();
         let sort = self.market.sort;
         let settings_target = self.detail.unwrap_or(self.section);
-        tokio::spawn(async move {
+        self.load_task = Some(tokio::spawn(async move {
             let data = Data::load(&backend, page, query, sort, settings_target).await;
             let _ = sender.send(Message::Loaded(request, data)).await;
-        });
+        }));
         cx.notify();
     }
 
@@ -500,13 +527,14 @@ impl Desktop {
             Message::Sync(token, event) => self.receive_sync(token, *event, window, cx),
             Message::Loaded(request, result) if request == self.request => {
                 self.loading = false;
+                self.load_task = None;
                 match result {
                     Ok(data) => {
                         #[cfg(not(target_os = "linux"))]
                         if data.accessibility == Some(openless_core::PermissionState::Granted) {
                             self.ensure_shortcuts();
                         }
-                        if data.active_group != self.data.active_group {
+                        if self.loaded_once && data.active_group != self.data.active_group {
                             if matches!(self.dialog, Some(Dialog::Dictionary(_))) && !self.pending {
                                 self.dismiss(window, cx);
                             }
@@ -515,6 +543,7 @@ impl Desktop {
                             }
                             self.clear_fields(window, cx);
                         }
+                        self.loaded_once = true;
                         if let Some(player) = &self.player {
                             if !data.history.iter().any(|entry| entry.id == player.id) {
                                 self.player = None;
@@ -651,6 +680,44 @@ impl Desktop {
                     self.data.credentials = Some(status)
                 }
                 BackendEventKind::QaState(_) if self.page == Page::Ask => self.reload(cx),
+                BackendEventKind::LocalAsrPrepareProgress(progress) => {
+                    use openless_core::events::{
+                        LocalAsrDownloadPhase, LocalAsrDownloadProgress, LocalAsrPreparePhase,
+                    };
+                    match progress.phase {
+                        LocalAsrPreparePhase::Runtime
+                        | LocalAsrPreparePhase::Model
+                        | LocalAsrPreparePhase::Load => {
+                            let pct = progress.percent.unwrap_or(0.0).clamp(0.0, 100.0);
+                            self.downloads.insert(
+                                progress.model_alias.clone(),
+                                LocalAsrDownloadProgress {
+                                    runtime: progress.runtime,
+                                    model_id: progress.model_alias,
+                                    file: progress.label,
+                                    file_index: 0,
+                                    file_count: 1,
+                                    bytes_downloaded: pct.round() as u64,
+                                    bytes_total: 100,
+                                    phase: LocalAsrDownloadPhase::Progress,
+                                    error: None,
+                                },
+                            );
+                            if self.page != Page::Models {
+                                return;
+                            }
+                        }
+                        LocalAsrPreparePhase::Finished | LocalAsrPreparePhase::Failed => {
+                            self.downloads.remove(&progress.model_alias);
+                            if let Some(error) = progress.error {
+                                self.notice = Some(error);
+                            }
+                            if self.page == Page::Models {
+                                self.reload(cx);
+                            }
+                        }
+                    }
+                }
                 BackendEventKind::LocalAsrDownloadProgress(progress) => {
                     use openless_core::LocalAsrDownloadPhase::*;
                     match progress.phase {
@@ -726,7 +793,10 @@ impl Desktop {
                     let _ = view.update_in(cx, |view, window, cx| {
                         if request != view.selection_request || matches!(view.dialog,Some(Dialog::Selection(current,_)) if current==id) {return;}
                         view.present(Dialog::Selection(id,text),window,cx);
-                        if matches!(view.dialog,Some(Dialog::Selection(current,_)) if current==id) {window.activate_window();}
+                        if matches!(view.dialog,Some(Dialog::Selection(current,_)) if current==id) {
+                            cx.activate(true);
+                            window.activate_window();
+                        }
                     });
                 }).detach();
             }
@@ -891,6 +961,9 @@ impl Desktop {
                 ) {
                     self.navigate(Page::History, window, cx);
                 }
+                if self.page == Page::Vocabulary {
+                    self.search_open = true;
+                }
                 self.input.update(cx, |input, cx| input.focus(window, cx));
             }
             _ => return,
@@ -943,7 +1016,7 @@ impl Render for Desktop {
                 (14., 16., 16., 10.)
             } else {
                 (
-                    if mac { 38. } else { 8. },
+                    if mac { 38. } else { 20. },
                     24.,
                     if overview { 24. } else { 32. },
                     if overview { 10. } else { 16. },
@@ -976,18 +1049,7 @@ impl Render for Desktop {
                 .gap(px(gap * scale))
                 .child(header.flex_shrink_0())
                 .child(div().flex_1().min_h_0().flex().flex_col().child(body));
-            if cfg!(target_os = "linux") {
-                // Present an opaque first frame even before the compositor resumes frame callbacks.
-                root = root.child(page);
-            } else {
-                let transition = Animation::new(std::time::Duration::from_millis(35))
-                    .with_easing(gpui::ease_out_quint());
-                root = root.child(page.with_animation(
-                    self.page.title(),
-                    transition,
-                    |page, progress| page.opacity(progress),
-                ));
-            }
+            root = root.child(page);
         }
         if mac && !self.detached {
             #[cfg(target_os = "macos")]
@@ -1015,30 +1077,7 @@ impl Render for Desktop {
         if self.dialog.is_some() {
             root = root.child(self.render_dialog(cx));
         } else if let Some(notice) = self.notice.clone().filter(|_| self.page != Page::Guide) {
-            root = root.child(
-                div()
-                    .absolute()
-                    .bottom(px(18.))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        self.row()
-                            .max_w(gpui::relative(0.75))
-                            .bg(palette.card)
-                            .shadow_lg()
-                            .rounded(px(14.))
-                            .pl_4()
-                            .pr_1()
-                            .py_1()
-                            .child(div().min_w_0().child(notice))
-                            .child(self.button("dismiss-notice", "×", cx, |view, _, cx| {
-                                view.notice = None;
-                                cx.notify();
-                            })),
-                    ),
-            );
+            root = root.child(self.render_toast(notice, cx));
         }
         root
     }

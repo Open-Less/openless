@@ -1,4 +1,6 @@
 use super::*;
+use crate::desktop::components::{ButtonSize, ButtonVariant};
+use crate::desktop::theme::RADIUS_CONTROL;
 use openless_core::{HotkeyMode, ShortcutBinding, shared_types::StylePackHotkey};
 
 const COMMANDS: [(&str, &str); 7] = [
@@ -298,6 +300,8 @@ impl Desktop {
         prefs: &UserPreferences,
         cx: &Context<Self>,
     ) -> Div {
+        let s = self.scale();
+        let c = self.colors;
         let key = binding(prefs, id);
         let target = id.to_owned();
         let recording = self.shortcut_target.as_deref() == Some(id);
@@ -307,50 +311,57 @@ impl Desktop {
             key.map(|k| k.display_label(self.backend.platform_profile()))
                 .unwrap_or_else(|| self.t("settings.recording.comboRecordBtn"))
         };
-        let mut row = self
-            .row()
-            .id(gpui::SharedString::from(format!("shortcut-{id}")))
-            .flex_wrap()
-            .min_h(px(48. * self.scale()))
-            .border_b_1()
-            .border_color(self.colors.line)
-            .child(div().flex_1().min_w(px(108. * self.scale())).child(title))
-            .child(
-                self.button("capture", text, cx, move |view, window, cx| {
-                    if view.pending {
-                        return;
-                    }
-                    view.notice = None;
-                    if recording {
-                        view.cancel_capture(cx);
-                        return;
-                    }
-                    view.begin_capture(target.clone(), window, cx);
-                })
-                .bg(self.colors.surface)
-                .border_1()
-                .border_color(if recording {
-                    self.colors.accent
-                } else {
-                    self.colors.line
-                }),
-            );
+        let mut trigger = self.ol_button(
+            "capture",
+            text,
+            ButtonVariant::Secondary,
+            ButtonSize::Sm,
+            cx,
+            move |view, window, cx| {
+                if view.pending {
+                    return;
+                }
+                view.notice = None;
+                if recording {
+                    view.cancel_capture(cx);
+                    return;
+                }
+                view.begin_capture(target.clone(), window, cx);
+            },
+        );
+        if recording {
+            trigger = trigger
+                .bg(c.blue_soft)
+                .border_color(c.blue)
+                .text_color(c.blue);
+        }
+        let mut right = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(6. * s))
+            .flex_shrink_0()
+            .child(trigger);
         if key.is_some() && !recording {
             let target = id.to_owned();
-            row = row.child(self.icon_button(
+            right = right.child(self.ol_icon_button(
                 "clear",
                 "x",
                 self.t("settings.recording.comboClear"),
+                ButtonVariant::Ghost,
+                ButtonSize::Sm,
                 cx,
                 move |view, _, cx| view.store_binding(target.clone(), None, cx),
             ));
         }
         if !id.starts_with("pack:") && !recording {
             let target = id.to_owned();
-            row = row.child(self.icon_button(
+            right = right.child(self.ol_icon_button(
                 "reset",
                 "refresh",
                 self.t("settings.recording.comboResetBtn"),
+                ButtonVariant::Ghost,
+                ButtonSize::Sm,
                 cx,
                 move |view, _, cx| {
                     let defaults =
@@ -359,14 +370,50 @@ impl Desktop {
                 },
             ));
         }
-        let mut column = div().flex().flex_col().child(row);
+        let row = div()
+            .id(gpui::SharedString::from(format!("shortcut-{id}")))
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12. * s))
+            .min_h(px(58. * s))
+            .py(px(10. * s))
+            .border_b(px(0.5))
+            .border_color(c.line_soft)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(140. * s))
+                    .text_size(px(13.5 * s))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c.ink)
+                    .child(title),
+            )
+            .child(right);
+        let mut column = div().w_full().flex().flex_col().child(row);
         if recording {
-            let mut controls = self.row().flex_wrap().child(self.button(
-                "abort-binding",
-                self.t("common.cancel"),
-                cx,
-                |view, _, cx| view.cancel_capture(cx),
-            ));
+            let mut controls = div()
+                .mt(px(8. * s))
+                .mb(px(6. * s))
+                .p(px(10. * s))
+                .rounded(px(RADIUS_CONTROL * s))
+                .bg(c.blue_soft)
+                .border_1()
+                .border_color(c.blue)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6. * s))
+                .child(self.ol_button(
+                    "abort-binding",
+                    self.t("common.cancel"),
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
+                    cx,
+                    |view, _, cx| view.cancel_capture(cx),
+                ));
             let options: &[&str] = match id {
                 "translation" => &["Shift"],
                 "skip" if cfg!(target_os = "macos") => &[
@@ -402,17 +449,16 @@ impl Desktop {
                     primary: primary.into(),
                     modifiers: Vec::new(),
                 };
-                controls = controls.child(
-                    self.button(
-                        primary,
-                        key.display_label(self.backend.platform_profile()),
-                        cx,
-                        move |view, _, cx| {
-                            view.store_binding(target.clone(), Some(key.clone()), cx);
-                        },
-                    )
-                    .bg(self.colors.active),
-                );
+                controls = controls.child(self.ol_button(
+                    primary,
+                    key.display_label(self.backend.platform_profile()),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, _, cx| {
+                        view.store_binding(target.clone(), Some(key.clone()), cx);
+                    },
+                ));
             }
             column = column
                 .track_focus(&self.settings_ui.capture_focus)
@@ -493,6 +539,9 @@ impl Desktop {
     }
 
     pub(super) fn shortcuts(&self, prefs: &UserPreferences, cx: &Context<Self>) -> Div {
+        let s = self.scale();
+        let c = self.colors;
+        let wide = self.settings_ui.viewport.width >= px(840. * s);
         let needle = self
             .settings_ui
             .shortcut_query
@@ -519,110 +568,84 @@ impl Desktop {
                 .unwrap_or_default();
             format!("{title} {label}").to_lowercase().contains(&needle)
         };
-        let mut toolbar = self.row().flex_wrap().child(
-            div().min_w(px(140. * self.scale())).flex_1().child(
-                Input::new(&self.settings_ui.shortcut_query)
-                    .prefix(crate::assets::icon("search"))
-                    .cleanable(true),
-            ),
-        );
-        for (index, key) in [
-            "uiRefinement.all",
-            "uiRefinement.recording",
-            "uiRefinement.styles",
-            "uiRefinement.system",
-        ]
-        .into_iter()
-        .enumerate()
+
+        let mut results = div().flex_1().min_w_0().flex().flex_col();
+        let mut shown = 0usize;
+        let total = COMMANDS.len() + self.data.packs.len();
+        for (id, key) in COMMANDS {
+            let filter = match id {
+                "style" => 2,
+                "open" => 3,
+                _ => 1,
+            };
+            if self.settings_ui.shortcut_filter != 0 && self.settings_ui.shortcut_filter != filter {
+                continue;
+            }
+            let title = self.t(key);
+            if !matches(&title, id) && self.shortcut_target.as_deref() != Some(id) {
+                continue;
+            }
+            results = results.child(self.shortcut_row(id, title, prefs, cx));
+            if id == "skip" {
+                results = results.child(self.switch(
+                    "settings.shortcuts.skipAutoStylePicker",
+                    prefs.skip_auto_style_picker_enabled,
+                    cx,
+                    |p, v| p.skip_auto_style_picker_enabled = v,
+                ));
+            }
+            shown += 1;
+        }
+        if needle.is_empty()
+            && self.settings_ui.shortcut_filter <= 1
+            && self.settings_ui.assigned_filter != 2
         {
-            toolbar = toolbar.child(
-                self.button(("filter", index), self.t(key), cx, move |view, _, cx| {
-                    view.cancel_capture(cx);
-                    view.settings_ui.shortcut_filter = index;
-                })
-                .when(index == self.settings_ui.shortcut_filter, |b| {
-                    b.bg(self.colors.active)
-                }),
+            results = results
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12. * s))
+                        .min_h(px(58. * s))
+                        .py(px(10. * s))
+                        .border_b(px(0.5))
+                        .border_color(c.line_soft)
+                        .child(
+                            div()
+                                .text_size(px(13.5 * s))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c.ink)
+                                .child(self.t("settings.shortcuts.cancel")),
+                        )
+                        .child(self.kbd_badge("Esc")),
+                )
+                .child(self.mode_controls(prefs, cx));
+        } else if shown == 0 && self.settings_ui.shortcut_filter != 2 {
+            results = results.child(
+                div()
+                    .py(px(24. * s))
+                    .text_size(px(13. * s))
+                    .text_color(c.ink_3)
+                    .child(self.t("emptyStates.noResults.shortcutsTitle")),
             );
         }
-        let mut assigned = self
-            .row()
-            .flex_wrap()
-            .child(self.label(self.t("uiRefinement.status")));
-        for (i, key) in [
-            "uiRefinement.all",
-            "uiRefinement.assigned",
-            "uiRefinement.unassigned",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            assigned = assigned.child(
-                self.button(("assigned", i), self.t(key), cx, move |view, _, cx| {
-                    view.settings_ui.assigned_filter = i;
-                    view.cancel_capture(cx);
-                })
-                .when(i == self.settings_ui.assigned_filter, |b| {
-                    b.bg(self.colors.active)
-                }),
-            );
-        }
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(toolbar)
-            .child(assigned)
-            .child(self.label(self.t("uiRefinement.shortcutHint")));
-        {
-            let mut group = self.card().gap_1();
-            let mut count = 0;
-            for (id, key) in COMMANDS {
-                let filter = match id {
-                    "style" => 2,
-                    "open" => 3,
-                    _ => 1,
-                };
-                if self.settings_ui.shortcut_filter != 0
-                    && self.settings_ui.shortcut_filter != filter
-                {
-                    continue;
-                }
-                let title = self.t(key);
-                if !matches(&title, id) && self.shortcut_target.as_deref() != Some(id) {
-                    continue;
-                }
-                group = group.child(self.shortcut_row(id, title, prefs, cx));
-                if id == "skip" {
-                    group = group.child(self.switch(
-                        "settings.shortcuts.skipAutoStylePicker",
-                        prefs.skip_auto_style_picker_enabled,
-                        cx,
-                        |p, v| p.skip_auto_style_picker_enabled = v,
-                    ));
-                }
-                count += 1;
-            }
-            if needle.is_empty()
-                && self.settings_ui.shortcut_filter <= 1
-                && self.settings_ui.assigned_filter != 2
-            {
-                group = group
-                    .child(
-                        self.setting_row("settings.shortcuts.cancel")
-                            .child(self.label("Esc")),
-                    )
-                    .child(self.mode_controls(prefs, cx));
-            } else if count == 0 && self.settings_ui.shortcut_filter != 2 {
-                group = group.child(self.label(self.t("emptyStates.noResults.shortcutsTitle")));
-            }
-            content = content.child(group);
-        }
+
         if matches!(self.settings_ui.shortcut_filter, 0 | 2) {
-            let mut packs = self
-                .card()
-                .child(self.t("settings.shortcuts.stylePackTitle"))
-                .child(self.label(self.t("settings.shortcuts.stylePackDesc")));
+            let mut packs = div()
+                .w_full()
+                .mt(px(24. * s))
+                .flex()
+                .flex_col()
+                .child(self.section_title(self.t("settings.shortcuts.stylePackTitle")))
+                .child(
+                    div()
+                        .pb(px(8. * s))
+                        .text_size(px(12.5 * s))
+                        .text_color(c.ink_3)
+                        .child(self.t("settings.shortcuts.stylePackDesc")),
+                );
             for pack in &self.data.packs {
                 let id = format!("pack:{}", pack.id);
                 if !matches(&pack.name, &id) && self.shortcut_target.as_ref() != Some(&id) {
@@ -634,23 +657,208 @@ impl Desktop {
                     || !needle.is_empty()
                 {
                     packs = packs.child(self.shortcut_row(&id, pack.name.clone(), prefs, cx));
+                    shown += 1;
                 }
             }
-            content = content.child(packs.child(self.button(
-                "pick-pack",
-                self.t(if self.settings_ui.picking_pack {
-                    "common.cancel"
-                } else {
-                    "settings.shortcuts.stylePackAdd"
-                }),
-                cx,
-                |view, _, cx| {
-                    view.settings_ui.picking_pack ^= true;
-                    view.cancel_capture(cx);
-                },
-            )));
+            packs = packs.child(
+                div().w_full().flex().justify_end().mt(px(12. * s)).child(
+                    self.ol_button_icon(
+                        "pick-pack",
+                        if self.settings_ui.picking_pack {
+                            "x"
+                        } else {
+                            "plus"
+                        },
+                        self.t(if self.settings_ui.picking_pack {
+                            "common.cancel"
+                        } else {
+                            "settings.shortcuts.stylePackAdd"
+                        }),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, _, cx| {
+                            view.settings_ui.picking_pack ^= true;
+                            view.cancel_capture(cx);
+                        },
+                    ),
+                ),
+            );
+            results = results.child(packs);
         }
-        content
+
+        let toolbar = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12. * s))
+            .pb(px(14. * s))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(520. * s))
+                    .flex_1()
+                    .child(self.search_field(&self.settings_ui.shortcut_query)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(px(12. * s))
+                    .text_color(c.ink_3)
+                    .when_some(self.font_family("numbers"), |el, f| el.font_family(f))
+                    .child(format!("{shown} / {total}")),
+            );
+
+        let filter_item = |id: (&'static str, usize),
+                           label: String,
+                           active: bool,
+                           action: Box<
+            dyn Fn(&mut Desktop, &mut gpui::Window, &mut Context<Desktop>),
+        >| {
+            div()
+                .id(id)
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .justify_start()
+                .when(wide, |d| d.w_full())
+                .px(px(10. * s))
+                .py(px(8. * s))
+                .rounded(px(RADIUS_CONTROL * s))
+                .text_size(px(13. * s))
+                .cursor_pointer()
+                .when(active, |d| {
+                    d.bg(c.surface_2)
+                        .text_color(c.ink)
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .when(!active, |d| {
+                    d.text_color(c.inactive)
+                        .font_weight(FontWeight::MEDIUM)
+                        .hover(move |st| st.bg(c.choice_hover_bg).text_color(c.choice_hover_ink))
+                })
+                .child(label)
+                .on_click(cx.listener(move |view, _, window, cx| action(view, window, cx)))
+        };
+
+        let mut category_list = div()
+            .flex()
+            .when(wide, |d| d.flex_col().gap(px(2. * s)))
+            .when(!wide, |d| d.flex_wrap().gap(px(4. * s)));
+        for (index, key) in [
+            "uiRefinement.all",
+            "uiRefinement.recording",
+            "uiRefinement.styles",
+            "uiRefinement.system",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            category_list = category_list.child(filter_item(
+                ("filter", index),
+                self.t(key),
+                index == self.settings_ui.shortcut_filter,
+                Box::new(move |view, _, cx| {
+                    view.cancel_capture(cx);
+                    view.settings_ui.shortcut_filter = index;
+                }),
+            ));
+        }
+
+        let mut status_list = div()
+            .flex()
+            .when(wide, |d| d.flex_col().gap(px(2. * s)))
+            .when(!wide, |d| d.flex_wrap().gap(px(4. * s)));
+        for (index, key) in [
+            "uiRefinement.all",
+            "uiRefinement.assigned",
+            "uiRefinement.unassigned",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            status_list = status_list.child(filter_item(
+                ("assigned", index),
+                self.t(key),
+                index == self.settings_ui.assigned_filter,
+                Box::new(move |view, _, cx| {
+                    view.settings_ui.assigned_filter = index;
+                    view.cancel_capture(cx);
+                }),
+            ));
+        }
+
+        let filters = div()
+            .flex()
+            .when(wide, |d| {
+                d.w(px(196. * s))
+                    .flex_shrink_0()
+                    .flex_col()
+                    .gap(px(22. * s))
+            })
+            .when(!wide, |d| d.w_full().flex_wrap().gap(px(14. * s)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6. * s))
+                    .child(
+                        div()
+                            .px(px(10. * s))
+                            .text_size(px(11. * s))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c.ink_3)
+                            .child(self.t("uiRefinement.category")),
+                    )
+                    .child(category_list),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6. * s))
+                    .child(
+                        div()
+                            .px(px(10. * s))
+                            .text_size(px(11. * s))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c.ink_3)
+                            .child(self.t("uiRefinement.status")),
+                    )
+                    .child(status_list),
+            );
+
+        let right_col = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .pb(px(8. * s))
+                    .text_size(px(12. * s))
+                    .text_color(c.ink_3)
+                    .child(self.t("uiRefinement.shortcutHint")),
+            )
+            .child(results);
+
+        let layout = div()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(24. * s))
+            .when(!wide, |d| d.flex_col())
+            .child(filters)
+            .child(right_col);
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(toolbar)
+            .child(layout)
     }
 }
 

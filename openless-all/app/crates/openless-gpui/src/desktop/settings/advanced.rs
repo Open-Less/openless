@@ -1,5 +1,7 @@
 use super::editor::Field;
 use super::*;
+use crate::desktop::components::{ButtonSize, ButtonVariant, EmptyStateKind, PillSize, PillTone};
+use crate::desktop::theme::{RADIUS_CARD, RADIUS_CONTROL, RADIUS_PANEL};
 use openless_core::{
     audio_dsp::{AecMode, AudioDspConfig, AudioDspStage},
     shared_types::{VocabularyLearningSettings, VocabularySuggestionPosition},
@@ -21,15 +23,37 @@ pub(super) fn provider_name(provider: &SearchProvider) -> &'static str {
 
 impl Desktop {
     pub(super) fn advanced(&self, p: &UserPreferences, cx: &Context<Self>) -> Div {
+        let s = self.scale();
+        let c = self.colors;
         match self.detail {
             Some("localModels") => self
-                .card()
+                .settings_section()
+                .gap(px(10. * s))
                 .child(self.label(self.t("experimentalAsr.description")))
                 .child(self.label(self.t("experimentalAsr.memoryHint")))
-                .child(self.link("local-asr", "modal.serviceViews.models", Page::Models, cx))
-                .child(self.link("asr", "overview.actions.services", Page::Services, cx)),
+                .child(
+                    self.row()
+                        .flex_wrap()
+                        .pt(px(6. * s))
+                        .child(self.ol_button(
+                            "local-asr",
+                            self.t("modal.serviceViews.models"),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            cx,
+                            |view, window, cx| view.navigate(Page::Models, window, cx),
+                        ))
+                        .child(self.ol_button(
+                            "asr",
+                            self.t("overview.actions.services"),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            cx,
+                            |view, window, cx| view.navigate(Page::Services, window, cx),
+                        )),
+                ),
             Some("intentRouting") => self.routing_settings(cx),
-            Some("dictationReferences") => self.card().child(self.switch(
+            Some("dictationReferences") => self.settings_section().child(self.switch(
                 "settings.dictationReferences.enabledLabel",
                 p.dictation_references_enabled,
                 cx,
@@ -37,42 +61,98 @@ impl Desktop {
             )),
             Some("cursorContext") => self.awareness(p, cx),
             Some("voiceEnhancement") if self.settings_ui.dsp => self.dsp(p, cx),
-            Some("voiceEnhancement") => self
-                .card()
-                .child(self.switch(
-                    "settings.recording.echoCancellationLabel",
-                    p.echo_cancellation_enabled,
-                    cx,
-                    |p, v| p.echo_cancellation_enabled = v,
-                ))
-                .child(self.switch(
-                    "settings.recording.audioEnhancementLabel",
-                    p.audio_enhancement_enabled,
-                    cx,
-                    |p, v| p.audio_enhancement_enabled = v,
-                ))
+            Some("voiceEnhancement") => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(14. * s))
                 .child(
-                    self.button(
-                        "dsp",
-                        self.t("settings.recording.dsp.title"),
-                        cx,
-                        |view, _, cx| {
-                            view.settings_ui.dsp = true;
-                            cx.notify();
-                        },
-                    )
-                    .justify_between()
-                    .child(crate::assets::icon("chevRight")),
+                    self.settings_section()
+                        .child(self.switch(
+                            "settings.recording.echoCancellationLabel",
+                            p.echo_cancellation_enabled,
+                            cx,
+                            |p, v| p.echo_cancellation_enabled = v,
+                        ))
+                        .child(self.switch(
+                            "settings.recording.audioEnhancementLabel",
+                            p.audio_enhancement_enabled,
+                            cx,
+                            |p, v| p.audio_enhancement_enabled = v,
+                        )),
                 )
-                .child(self.label(self.t("settings.recording.dsp.description"))),
-            Some("liveInput") => self.card().child(self.switch(
+                .child(
+                    div()
+                        .w_full()
+                        .p(px(8. * s))
+                        .rounded(px(RADIUS_CARD * s))
+                        .bg(c.surface_raised)
+                        .child(
+                            div()
+                                .id("dsp")
+                                .tab_index(0)
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(12. * s))
+                                .p(px(14. * s))
+                                .rounded(px(20. * s))
+                                .cursor_pointer()
+                                .hover(move |st| st.bg(c.surface_2))
+                                .child(
+                                    div()
+                                        .size(px(36. * s))
+                                        .rounded(px(RADIUS_CONTROL * s))
+                                        .bg(c.surface_2)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(c.ink_2)
+                                        .child(crate::assets::icon("mic").size(px(18. * s))),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3. * s))
+                                        .child(
+                                            div()
+                                                .text_size(px(14. * s))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(c.ink)
+                                                .child(self.t("settings.recording.dsp.title")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12. * s))
+                                                .text_color(c.ink_3)
+                                                .child(
+                                                    self.t("settings.recording.dsp.description"),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    crate::assets::icon("chevRight")
+                                        .size(px(16. * s))
+                                        .text_color(c.ink_4),
+                                )
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.settings_ui.dsp = true;
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+            Some("liveInput") => self.settings_section().child(self.switch(
                 "settings.advanced.windowsCompositionInputLabel",
                 p.windows_composition_input,
                 cx,
                 |p, v| p.windows_composition_input = v,
             )),
             Some("polishStrategy") => self
-                .card()
+                .settings_section()
+                .gap(px(10. * s))
                 .child(self.switch(
                     "settings.recording.polishStrategyEnabledLabel",
                     p.polish_strategy_enabled,
@@ -81,36 +161,58 @@ impl Desktop {
                 ))
                 .child(self.edit_setting(Field::Script, cx))
                 .child(
-                    self.label(p.polish_strategy_script.clone())
+                    div()
+                        .w_full()
+                        .p(px(12. * s))
+                        .rounded(px(RADIUS_PANEL * s))
+                        .bg(c.surface_raised)
+                        .text_size(px(12. * s))
+                        .text_color(c.ink_2)
                         .font_family("monospace")
-                        .line_clamp(10),
+                        .line_clamp(10)
+                        .child(p.polish_strategy_script.clone()),
                 )
-                .child(self.button(
-                    "copy-strategy",
-                    self.t("settings.recording.polishStrategySkillCopy"),
-                    cx,
-                    |view, _, cx| {
-                        let instructions = format!(
-                            "{}\n{}\n{}",
-                            view.t("settings.recording.polishStrategyScriptDesc"),
-                            openless_core::polish_strategy::INPUT_KEYS.join(", "),
-                            view.t("settings.recording.polishStrategyScriptPlaceholder")
-                        );
-                        view.copy(instructions, cx);
-                    },
-                )),
+                .child(
+                    div().pt(px(4. * s)).child(self.ol_button_icon(
+                        "copy-strategy",
+                        "copy",
+                        self.t("settings.recording.polishStrategySkillCopy"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, _, cx| {
+                            let instructions = format!(
+                                "{}\n{}\n{}",
+                                view.t("settings.recording.polishStrategyScriptDesc"),
+                                openless_core::polish_strategy::INPUT_KEYS.join(", "),
+                                view.t("settings.recording.polishStrategyScriptPlaceholder")
+                            );
+                            view.copy(instructions, cx);
+                        },
+                    )),
+                ),
             Some("webSearch") => self.search_settings(cx),
             Some("startupDiagnostics") => self.diagnostics(cx),
             Some("customSyncServer") => self
-                .card()
+                .settings_section()
+                .gap(px(8. * s))
                 .child(self.label(self.t("cloudSyncE2ee.customServerHint")))
                 .child(self.edit_setting(Field::Server, cx))
                 .when_some(p.sync_custom_server_origin.clone(), |card, url| {
-                    card.child(self.label(url))
+                    card.child(
+                        div()
+                            .px(px(12. * s))
+                            .py(px(8. * s))
+                            .rounded(px(RADIUS_CONTROL * s))
+                            .bg(c.surface_raised)
+                            .text_size(px(12.5 * s))
+                            .font_family("monospace")
+                            .text_color(c.ink_2)
+                            .child(url),
+                    )
                 }),
             Some("debug") => self
-                .card()
-                .gap_1()
+                .settings_section()
                 .child(self.switch(
                     "settings.recording.recordAudioForDebugLabel",
                     p.record_audio_for_debug,
@@ -145,108 +247,233 @@ impl Desktop {
                     cx,
                     |p, v| p.use_system_proxy = v,
                 ))
-                .child(self.button(
-                    "recordings",
-                    self.t("settings.recording.historyGroupTitle"),
-                    cx,
-                    |view, _, cx| {
-                        let folder = view.backend.data_dir().join("recordings");
-                        if folder.is_dir() {
-                            cx.open_with_system(&folder);
-                        } else {
-                            cx.open_with_system(view.backend.data_dir());
-                        }
-                    },
-                )),
+                .child(
+                    div()
+                        .pt(px(14. * s))
+                        .border_t(px(0.5))
+                        .border_color(c.line_soft)
+                        .child(self.ol_button_icon(
+                            "recordings",
+                            "archive",
+                            self.t("settings.recording.historyGroupTitle"),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            cx,
+                            |view, _, cx| {
+                                let folder = view.backend.data_dir().join("recordings");
+                                if folder.is_dir() {
+                                    cx.open_with_system(&folder);
+                                } else {
+                                    cx.open_with_system(view.backend.data_dir());
+                                }
+                            },
+                        )),
+                ),
             _ => self.section_list(cx),
         }
     }
 
     fn routing_settings(&self, cx: &Context<Self>) -> Div {
+        let s = self.scale();
+        let c = self.colors;
         let Some(chosen) = &self.data.intent else {
-            return self.card().child(self.label(self.t(if self.loading {
-                "common.loading"
-            } else {
-                "askEntrySettings.loadFailed"
-            })));
+            return self.settings_section().child(self.empty_state_card(
+                "sparkle",
+                if self.loading {
+                    EmptyStateKind::Neutral
+                } else {
+                    EmptyStateKind::Failed
+                },
+                self.t(if self.loading {
+                    "common.loading"
+                } else {
+                    "askEntrySettings.loadFailed"
+                }),
+                None,
+                None,
+            ));
         };
-        let mut panel = self.card();
+        let mut panel = self.settings_section().gap(px(8. * s));
         for mode in ["semanticHybrid", "separateModel", "mainModelTool"] {
-            panel = panel
-                .child(
-                    self.button(
-                        mode,
-                        self.t(&format!("askEntrySettings.{mode}")),
-                        cx,
-                        move |view, _, cx| {
-                            let root = view.backend.data_dir().to_owned();
-                            view.perform(cx, async move {
-                                use std::io::Write;
-                                let mut value = crate::service::load_entry_settings(&root)?;
-                                value["intentMode"] = serde_json::json!(mode);
-                                let path = root.join("ask-entry-settings.json");
-                                let temp = root.join(format!(".ask-{}.tmp", uuid::Uuid::new_v4()));
-                                let mut file = std::fs::OpenOptions::new()
-                                    .create_new(true)
-                                    .write(true)
-                                    .open(&temp)?;
-                                let result = file
-                                    .write_all(&serde_json::to_vec(&value)?)
-                                    .and_then(|_| file.sync_all());
-                                drop(file);
-                                if let Err(error) =
-                                    result.and_then(|_| std::fs::rename(&temp, &path))
-                                {
-                                    let _ = std::fs::remove_file(temp);
-                                    return Err(error.into());
-                                }
-                                Ok(())
-                            });
-                        },
-                    )
+            let active = chosen == mode;
+            panel = panel.child(
+                div()
+                    .id(mode)
+                    .tab_index(0)
+                    .w_full()
+                    .p(px(14. * s))
+                    .rounded(px(RADIUS_PANEL * s))
+                    .bg(if active {
+                        c.blue_soft
+                    } else {
+                        c.surface_raised
+                    })
+                    .border_1()
+                    .border_color(if active {
+                        c.pill_blue_border
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .hover(move |st| {
+                        if active {
+                            st
+                        } else {
+                            st.bg(c.surface_2)
+                        }
+                    })
+                    .flex()
+                    .items_start()
                     .justify_between()
-                    .when(chosen == mode, |b| {
-                        b.bg(self.colors.active).child(crate::assets::icon("check"))
-                    }),
-                )
-                .child(self.label(self.t(&format!("askEntrySettings.{mode}Hint"))));
+                    .gap(px(12. * s))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4. * s))
+                            .child(
+                                div()
+                                    .text_size(px(13.5 * s))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if active { c.blue } else { c.ink })
+                                    .child(self.t(&format!("askEntrySettings.{mode}"))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12. * s))
+                                    .text_color(c.ink_3)
+                                    .child(self.t(&format!("askEntrySettings.{mode}Hint"))),
+                            ),
+                    )
+                    .when(active, |row| {
+                        row.child(
+                            crate::assets::icon("check")
+                                .size(px(15. * s))
+                                .text_color(c.blue)
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        let root = view.backend.data_dir().to_owned();
+                        view.perform(cx, async move {
+                            use std::io::Write;
+                            let mut value = crate::service::load_entry_settings(&root)?;
+                            value["intentMode"] = serde_json::json!(mode);
+                            let path = root.join("ask-entry-settings.json");
+                            let temp = root.join(format!(".ask-{}.tmp", uuid::Uuid::new_v4()));
+                            let mut file = std::fs::OpenOptions::new()
+                                .create_new(true)
+                                .write(true)
+                                .open(&temp)?;
+                            let result = file
+                                .write_all(&serde_json::to_vec(&value)?)
+                                .and_then(|_| file.sync_all());
+                            drop(file);
+                            if let Err(error) =
+                                result.and_then(|_| std::fs::rename(&temp, &path))
+                            {
+                                let _ = std::fs::remove_file(temp);
+                                return Err(error.into());
+                            }
+                            Ok(())
+                        });
+                    })),
+            );
         }
         panel
     }
 
     fn search_settings(&self, cx: &Context<Self>) -> Div {
         use SearchProvider::*;
+        let s = self.scale();
+        let c = self.colors;
         let Some((selected, endpoint, configured)) = &self.data.search_provider else {
-            return self
-                .card()
-                .child(self.label(self.t(if self.loading {
+            return self.settings_section().child(self.empty_state_card(
+                "search",
+                if self.loading {
+                    EmptyStateKind::Neutral
+                } else {
+                    EmptyStateKind::Failed
+                },
+                self.t(if self.loading {
                     "common.loading"
                 } else {
                     "emptyStates.failed.settingsTitle"
-                })))
-                .child(
-                    self.button("retry", self.t("common.retry"), cx, |view, _, cx| {
-                        view.reload(cx)
-                    }),
-                );
+                }),
+                None,
+                (!self.loading).then(|| {
+                    self.ol_button(
+                        "retry",
+                        self.t("common.retry"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, _, cx| view.reload(cx),
+                    )
+                    .into_any_element()
+                }),
+            ));
         };
-        let mut panel = self.card();
+        let mut panel = self.settings_section().gap(px(8. * s));
         for provider in [Free, Hybrid, Tavily, Brave, Searxng, Off] {
             let current = selected == &provider || (*selected == Auto && provider == Free);
             let title = provider_name(&provider);
             panel = panel.child(
-                self.button(title, title, cx, move |view, window, cx| {
-                    view.begin_settings_editor(Field::Search(provider.clone()), window, cx);
-                })
-                .justify_between()
-                .when(current, |b| {
-                    b.bg(self.colors.active).child(crate::assets::icon("check"))
-                }),
+                div()
+                    .id(title)
+                    .tab_index(0)
+                    .w_full()
+                    .px(px(14. * s))
+                    .py(px(12. * s))
+                    .rounded(px(RADIUS_PANEL * s))
+                    .bg(if current {
+                        c.blue_soft
+                    } else {
+                        c.surface_raised
+                    })
+                    .border_1()
+                    .border_color(if current {
+                        c.pill_blue_border
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .hover(move |st| if current { st } else { st.bg(c.surface_2) })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(13.5 * s))
+                            .font_weight(if current {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if current { c.blue } else { c.ink })
+                            .child(title),
+                    )
+                    .when(current, |row| {
+                        row.child(
+                            crate::assets::icon("check")
+                                .size(px(14. * s))
+                                .text_color(c.blue),
+                        )
+                    })
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.begin_settings_editor(Field::Search(provider.clone()), window, cx);
+                    })),
             );
         }
         panel
             .when(*configured, |card| {
-                card.child(self.label(self.t("common.apiKeySaved")))
+                card.child(div().pt(px(4. * s)).child(self.pill(
+                    self.t("common.apiKeySaved"),
+                    PillTone::Ok,
+                    PillSize::Md,
+                )))
             })
             .when(!endpoint.is_empty(), |card| {
                 card.child(self.label(endpoint.clone()))
@@ -254,11 +481,16 @@ impl Desktop {
     }
 
     fn diagnostics(&self, cx: &Context<Self>) -> Div {
-        let mut panel = self.card().child(self.permission_controls(cx));
+        let s = self.scale();
+        let mut panel = self.settings_section().child(self.permission_controls(cx));
         if let Some(status) = &self.data.hotkey_status {
             panel = panel.child(
                 self.setting_row("settings.shortcuts.title")
-                    .child(self.label(format!("{:?} · {:?}", status.adapter, status.state))),
+                    .child(self.pill(
+                        format!("{:?} · {:?}", status.adapter, status.state),
+                        PillTone::Default,
+                        PillSize::Md,
+                    )),
             );
             if let Some(message) = &status.message {
                 panel = panel.child(self.label(message.clone()));
@@ -267,18 +499,22 @@ impl Desktop {
         for (key, ms) in &self.data.settings_latency {
             panel = panel.child(self.setting_row(key).child(self.label(format!("{ms} ms"))));
         }
-        panel.child(
-            self.button("rerun", self.t("common.refresh"), cx, |view, _, cx| {
-                view.reload(cx)
-            }),
-        )
+        panel.child(div().pt(px(14. * s)).child(self.ol_button_icon(
+            "rerun",
+            "refresh",
+            self.t("common.refresh"),
+            ButtonVariant::Secondary,
+            ButtonSize::Sm,
+            cx,
+            |view, _, cx| view.reload(cx),
+        )))
     }
 
     fn awareness(&self, p: &UserPreferences, cx: &Context<Self>) -> Div {
+        let s = self.scale();
         let tuning = p.vocabulary_learning_settings;
         let context = self
-            .card()
-            .gap_1()
+            .settings_section()
             .child(self.switch(
                 "settings.dataStorage.cursorContextLabel",
                 p.cursor_context_enabled,
@@ -294,10 +530,15 @@ impl Desktop {
                 |p, v| p.polish_skip_max_chars = v as u32,
             ));
         let vocabulary = self
-            .card()
-            .gap_1()
-            .child(self.t("settings.vocabularyLearning.title"))
-            .child(self.label(self.t("settings.vocabularyLearning.description")))
+            .settings_section()
+            .child(self.section_title(self.t("settings.vocabularyLearning.title")))
+            .child(
+                div()
+                    .pb(px(8. * s))
+                    .text_size(px(12.5 * s))
+                    .text_color(self.colors.ink_3)
+                    .child(self.t("settings.vocabularyLearning.description")),
+            )
             .child(self.switch(
                 "settings.vocabularyLearning.enabled",
                 p.vocabulary_learning_enabled,
@@ -345,22 +586,29 @@ impl Desktop {
                     cx,
                     |p, v| p.vocabulary_learning_settings.max_phrase_chars = v as u32,
                 ))
-                .child(self.button(
+                .child(div().pt(px(12. * s)).child(self.ol_button(
                     "reset-learning",
                     self.t("settings.vocabularyLearning.reset"),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
                     cx,
                     |view, _, cx| {
                         view.update_setting(cx, |p| {
                             p.vocabulary_learning_settings = VocabularyLearningSettings::default()
                         });
                     },
-                ))
+                )))
             });
         let mut expression = self
-            .card()
-            .gap_1()
-            .child(self.t("settings.expressionLearning.title"))
-            .child(self.label(self.t("settings.expressionLearning.description")))
+            .settings_section()
+            .child(self.section_title(self.t("settings.expressionLearning.title")))
+            .child(
+                div()
+                    .pb(px(8. * s))
+                    .text_size(px(12.5 * s))
+                    .text_color(self.colors.ink_3)
+                    .child(self.t("settings.expressionLearning.description")),
+            )
             .child(self.switch(
                 "settings.expressionLearning.enabled",
                 p.expression_learning_enabled,
@@ -369,20 +617,24 @@ impl Desktop {
             ));
         if let Some(items) = &self.data.expression_directions {
             expression = expression.child(
-                self.label(
+                div().pt(px(8. * s)).child(self.label(
                     self.t("settings.expressionLearning.status")
                         .replace("{{count}}", &items.len().to_string()),
-                ),
+                )),
             );
+            let mut chips = div().flex().flex_wrap().gap(px(6. * s)).py(px(6. * s));
             for key in items {
-                expression = expression.child(self.label(self.t(key)));
+                chips = chips.child(self.pill(self.t(key), PillTone::Default, PillSize::Md));
             }
-            expression = expression.child(self.edit_setting(Field::ForgetExpression, cx));
+            expression = expression
+                .child(chips)
+                .child(self.edit_setting(Field::ForgetExpression, cx));
         }
         div()
+            .w_full()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(8. * s))
             .child(context)
             .child(vocabulary)
             .child(expression)
@@ -390,19 +642,29 @@ impl Desktop {
 
     fn dsp(&self, p: &UserPreferences, cx: &Context<Self>) -> Div {
         use AudioDspStage::*;
+        let s = self.scale();
         let d = p.audio_dsp;
         let mut panel = self
-            .card()
-            .gap_1()
-            .child(self.button(
-                "reset-dsp",
-                self.t("settings.recording.dsp.reset"),
-                cx,
-                |view, _, cx| {
-                    view.update_setting(cx, |p| p.audio_dsp = AudioDspConfig::default());
-                },
-            ))
-            .child(self.label(self.t("settings.recording.dsp.order")));
+            .settings_section()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pb(px(12. * s))
+                    .child(self.label(self.t("settings.recording.dsp.order")))
+                    .child(self.ol_button(
+                        "reset-dsp",
+                        self.t("settings.recording.dsp.reset"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, _, cx| {
+                            view.update_setting(cx, |p| p.audio_dsp = AudioDspConfig::default());
+                        },
+                    )),
+            );
         for (i, stage) in d.processing_order.into_iter().enumerate() {
             let name = match stage {
                 AcousticEchoCancellation => "aec",
@@ -413,20 +675,30 @@ impl Desktop {
                 Agc => "agc",
                 Vad => "vad",
             };
-            let mut title = self.row().mt_2().child(
-                div()
-                    .flex_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.t(&format!("settings.recording.dsp.{name}"))),
-            );
+            let mut title = self
+                .row()
+                .mt(px(14. * s))
+                .pb(px(6. * s))
+                .border_b(px(0.5))
+                .border_color(self.colors.line)
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(13. * s))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(self.colors.ink_2)
+                        .child(self.t(&format!("settings.recording.dsp.{name}"))),
+                );
             for (key, offset) in [("up", -1isize), ("down", 1)] {
                 if let Some(j) = i
                     .checked_add_signed(offset)
                     .filter(|j| *j < d.processing_order.len())
                 {
-                    title = title.child(self.button(
+                    title = title.child(self.ol_button(
                         (key, i),
                         self.t(&format!("settings.recording.dsp.{key}")),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
                         cx,
                         move |view, _, cx| {
                             view.update_setting(cx, move |p| {

@@ -1,6 +1,8 @@
 use super::Desktop;
+use super::components::{ButtonSize, ButtonVariant};
+use super::theme::RADIUS_CONTROL;
 use gpui::{Context, Div, Entity, Window, div, prelude::*, px};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use openless_core::{
     ChannelKind, CredentialKey, OpenLessBackend, ProviderKind, ProviderRequest, SecretValue,
     credential_accounts::credential_key,
@@ -306,6 +308,8 @@ impl Editor {
     }
 
     pub fn render(&self, panel: Div, view: &Desktop, cx: &Context<Desktop>) -> Div {
+        let s = view.scale();
+        let c = view.colors;
         if self.loading {
             return panel.child(view.label(view.t("common.loading")));
         }
@@ -315,69 +319,92 @@ impl Editor {
         ));
         let mut content = div()
             .id("channel-fields")
-            .max_h(px(390. * view.scale()))
+            .max_h(px(390. * s))
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_2();
+            .gap(px(10. * s));
         if self.new {
             content = content.child(
-                view.button("select-provider", current, cx, |view, _, cx| {
-                    if let Some(editor) = view.channel.as_mut() {
-                        editor.picking = !editor.picking;
-                        cx.notify();
-                    }
-                })
-                .justify_between()
-                .bg(view.colors.muted)
-                .child(crate::assets::icon("chevDown")),
+                div()
+                    .id("select-provider")
+                    .tab_index(0)
+                    .w_full()
+                    .h(px(36. * s))
+                    .px(px(12. * s))
+                    .rounded(px(RADIUS_CONTROL * s))
+                    .bg(c.field_bg)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(13. * s))
+                    .text_color(c.ink)
+                    .hover(move |st| st.bg(c.choice_active_bg))
+                    .child(current)
+                    .child(crate::assets::icon("chevDown").size(px(12. * s)).text_color(c.ink_3))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(editor) = view.channel.as_mut() {
+                            editor.picking = !editor.picking;
+                            cx.notify();
+                        }
+                    })),
             );
         } else {
             content = content.child(view.label(current));
         }
         if self.picking {
+            let mut list = div().flex().flex_col().gap(px(4. * s));
             for (i, preset) in self.presets.iter().enumerate() {
                 let label = view.t(&format!("settings.providers.presets.{}", preset.label_key));
-                content = content.child(
-                    view.button(("preset", i), label, cx, move |view, window, cx| {
-                        if let Some(editor) = view.channel.as_mut() {
-                            editor.provider = editor.presets[i].clone();
-                            editor.picking = false;
-                            editor.configure(window, cx);
-                            editor.name.update(cx, |input, cx| input.focus(window, cx));
-                            cx.notify();
-                        }
-                    })
-                    .justify_start(),
-                );
-            }
-            return panel.child(content);
-        }
-        if self.provider.kind != ProviderKind::Omni {
-            content = content
-                .child(view.label(view.t("settings.channels.nameLabel")))
-                .child(Input::new(&self.name));
-        }
-        if self.provider.auth_requirement == AuthRequirement::Volcengine {
-            let mut modes = view.row();
-            for (key, mode) in [
-                ("volcengineAuthModeAppIdToken", false),
-                ("volcengineAuthModeApiKey", true),
-            ] {
-                modes = modes.child(
-                    view.button(
-                        key,
-                        view.t(&format!("settings.providers.{key}")),
+                list = list.child(
+                    view.ol_button(
+                        ("preset", i),
+                        label,
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
                         cx,
-                        move |view, _, cx| {
+                        move |view, window, cx| {
                             if let Some(editor) = view.channel.as_mut() {
-                                editor.api_key_mode = mode;
+                                editor.provider = editor.presets[i].clone();
+                                editor.picking = false;
+                                editor.configure(window, cx);
+                                editor.name.update(cx, |input, cx| input.focus(window, cx));
                                 cx.notify();
                             }
                         },
                     )
-                    .when(self.api_key_mode == mode, |b| b.bg(view.colors.active)),
+                    .w_full()
+                    .justify_start(),
                 );
+            }
+            return panel.child(content.child(list));
+        }
+        if self.provider.kind != ProviderKind::Omni {
+            content = content
+                .child(view.label(view.t("settings.channels.nameLabel")))
+                .child(view.text_field(&self.name));
+        }
+        if self.provider.auth_requirement == AuthRequirement::Volcengine {
+            let mut modes = view.segmented_track();
+            for (key, mode) in [
+                ("volcengineAuthModeAppIdToken", false),
+                ("volcengineAuthModeApiKey", true),
+            ] {
+                modes = modes.child(view.segmented_option(
+                    key,
+                    view.t(&format!("settings.providers.{key}")),
+                    None,
+                    self.api_key_mode == mode,
+                    true,
+                    cx,
+                    move |view, _, cx| {
+                        if let Some(editor) = view.channel.as_mut() {
+                            editor.api_key_mode = mode;
+                            cx.notify();
+                        }
+                    },
+                ));
             }
             content = content.child(modes);
         }
@@ -393,17 +420,24 @@ impl Editor {
             )));
         }
         for field in self.fields.iter().filter(|f| self.visible(f)) {
+            let tf = if field.secret {
+                view.text_field(&field.input).mask_toggle()
+            } else {
+                view.text_field(&field.input)
+            };
             content = content
                 .child(view.label(view.t(&format!("settings.providers.{}", field.label))))
-                .child(Input::new(&field.input).disabled(view.pending));
+                .child(tf);
             if field.label == "modelLabel" && !self.provider.static_models.is_empty() {
-                let mut models = view.row().flex_wrap();
+                let mut models = view.row().flex_wrap().gap(px(6. * s));
                 for (index, model) in self.provider.static_models.iter().enumerate() {
                     let model = model.clone();
                     let state = field.input.clone();
-                    models = models.child(view.button(
+                    models = models.child(view.ol_button(
                         ("model-choice", index),
                         model.clone(),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
                         cx,
                         move |_, window, cx| {
                             state.update(cx, |field, cx| field.set_value(model.clone(), window, cx))

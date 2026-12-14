@@ -36,7 +36,7 @@ impl Page {
             Self::Usage => "shell.footer.usage",
             Self::History => "history.title",
             Self::Vocabulary => "vocab.title",
-            Self::Styles => "style.title",
+            Self::Styles => "style.pack.title",
             Self::Marketplace => "marketplace.title",
             Self::AppStyles => "appStyles.title",
             Self::Ask => "nav.selectionAsk",
@@ -79,7 +79,9 @@ pub struct Data {
     pub selected_language: String,
     pub credentials: Option<CredentialsStatus>,
     pub channels: Vec<(ChannelKind, ChannelSummary)>,
+    pub active_omni: String,
     pub models: Vec<LocalAsrModel>,
+    pub model_runtimes: Vec<openless_core::domains::LocalAsrRuntimeStatus>,
     pub experimental_models: Vec<openless_core::experimental_asr::ExperimentalAsrStatus>,
     pub microphones: Vec<String>,
     pub hotkey_status: Option<openless_core::HotkeyStatus>,
@@ -102,7 +104,15 @@ impl Data {
             Page::Guide => {
                 data.credentials = backend.get_credentials_status().await.ok();
             }
-            Page::Sync => data.sync = Some(backend.cloud_sync_e2ee_status()?),
+            Page::Sync => {
+                data.sync = Some(backend.cloud_sync_e2ee_status()?);
+                data.market_auth = backend
+                    .services()
+                    .marketplace
+                    .auth_status()
+                    .await
+                    .is_ok_and(|status| status.signed_in);
+            }
             Page::Overview => {
                 data.history = backend.list_history()?;
                 let today = Local::now().date_naive();
@@ -254,6 +264,10 @@ impl Data {
             }
             Page::Services => {
                 data.credentials = Some(backend.get_credentials_status().await?);
+                data.active_omni = backend
+                    .active_provider(openless_core::ProviderSlot::Omni)
+                    .await
+                    .unwrap_or_default();
                 let suite_key = openless_core::credential_accounts::credential_key(
                     openless_core::deepseek_suite::CONFIG_ACCOUNT,
                     None,
@@ -300,6 +314,9 @@ impl Data {
                     match engine.list_models(runtime).await {
                         Ok(models) => data.models.extend(models),
                         Err(error) => failure = Some(error),
+                    }
+                    if let Ok(status) = engine.runtime_status(runtime).await {
+                        data.model_runtimes.push(status);
                     }
                 }
                 if data.models.is_empty() {

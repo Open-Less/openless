@@ -1,5 +1,8 @@
 use super::editor::Field;
 use super::*;
+use crate::desktop::components::{ButtonSize, ButtonVariant, SelectOption};
+use crate::desktop::theme::RADIUS_CONTROL;
+use gpui::Corner;
 use openless_core::shared_types::{
     CapsuleDisplayMode, CapsuleStyle, MacosNewlineMode, PasteShortcut, UpdateChannel,
 };
@@ -31,38 +34,37 @@ impl Desktop {
     }
 
     fn remote_input(&self, cx: &Context<Self>) -> Div {
+        let s = self.scale();
+        let c = self.colors;
         let p = self.backend.get_preferences();
         let enabled = p.remote_input_enabled;
         let port = p.remote_input_port;
         let status = match self.backend.services().remote_input.status() {
             Ok(status) => status,
-            Err(error) => return self.card().child(self.label(error.to_string())),
+            Err(error) => return self.settings_section().child(self.label(error.to_string())),
         };
         let mut panel = self
-            .card()
-            .child(
-                self.setting_row("settings.remoteInput.enableLabel").child(
-                    self.button(
-                        "remote-toggle",
-                        self.t(if enabled {
-                            "settings.advanced.disable"
-                        } else {
-                            "settings.advanced.enable"
-                        }),
-                        cx,
-                        move |view, _, cx| view.configure_remote(!enabled, port, cx),
-                    )
-                    .bg(self.colors.active),
+            .settings_section()
+            .child(self.setting_row("settings.remoteInput.enableLabel").child(
+                self.ol_switch(
+                    "remote-toggle",
+                    enabled,
+                    false,
+                    self.pending,
+                    cx,
+                    move |view, next, _, cx| view.configure_remote(next, port, cx),
                 ),
-            )
-            .child(
-                self.setting_row("settings.remoteInput.portLabel")
-                    .child(
-                        self.button("port", port.to_string(), cx, |view, window, cx| {
-                            view.begin_settings_editor(Field::Port, window, cx)
-                        }),
-                    ),
-            )
+            ))
+            .child(self.setting_row("settings.remoteInput.portLabel").child(
+                self.ol_button(
+                    "port",
+                    port.to_string(),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    |view, window, cx| view.begin_settings_editor(Field::Port, window, cx),
+                ),
+            ))
             .child(self.choices(
                 "settings.remoteInput.defaultModeLabel",
                 p.remote_input_default_mode == "hold",
@@ -76,40 +78,96 @@ impl Desktop {
                 },
             ));
         if enabled {
-            panel = panel.child(self.label(self.t("settings.remoteInput.securityHint")));
+            panel = panel.child(
+                div()
+                    .mt(px(12. * s))
+                    .text_size(px(12.5 * s))
+                    .text_color(c.ink_3)
+                    .child(self.t("settings.remoteInput.securityHint")),
+            );
             for url in status.urls {
-                panel = panel.child(self.row().child(self.label(url.clone()).flex_1()).child(
-                    self.icon_button(
-                        gpui::SharedString::from(url.clone()),
-                        "copy",
-                        self.t("common.copy"),
-                        cx,
-                        move |view, _, cx| view.copy(url.clone(), cx),
-                    ),
-                ));
+                panel = panel.child(
+                    div()
+                        .mt(px(8. * s))
+                        .px(px(12. * s))
+                        .py(px(8. * s))
+                        .rounded(px(RADIUS_CONTROL * s))
+                        .bg(c.surface_raised)
+                        .flex()
+                        .items_center()
+                        .gap(px(8. * s))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5 * s))
+                                .text_color(c.ink)
+                                .font_family("monospace")
+                                .child(url.clone()),
+                        )
+                        .child(self.ol_icon_button(
+                            gpui::SharedString::from(url.clone()),
+                            "copy",
+                            self.t("common.copy"),
+                            ButtonVariant::Ghost,
+                            ButtonSize::Sm,
+                            cx,
+                            move |view, _, cx| view.copy(url.clone(), cx),
+                        )),
+                );
             }
             if status.urls_stale {
-                panel = panel.child(self.label(self.t("settings.remoteInput.urlsStale")));
+                panel = panel.child(
+                    div()
+                        .mt(px(6. * s))
+                        .text_size(px(12. * s))
+                        .text_color(c.warn)
+                        .child(self.t("settings.remoteInput.urlsStale")),
+                );
             }
             if let Some(hash) = status.ca_fingerprint_sha256 {
-                panel = panel
-                    .child(self.label(self.t("settings.remoteInput.certFingerprintLabel")))
-                    .child(
-                        self.row()
-                            .child(self.label(hash.clone()).flex_1().truncate())
-                            .child(self.icon_button(
-                                "fingerprint",
-                                "copy",
-                                self.t("settings.remoteInput.certFingerprintCopy"),
-                                cx,
-                                move |view, _, cx| view.copy(hash.clone(), cx),
-                            )),
-                    );
+                panel = panel.child(
+                    self.setting_row("settings.remoteInput.certFingerprintLabel")
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(8. * s))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12. * s))
+                                        .text_color(c.ink_2)
+                                        .font_family("monospace")
+                                        .child(hash.clone()),
+                                )
+                                .child(self.ol_icon_button(
+                                    "fingerprint",
+                                    "copy",
+                                    self.t("settings.remoteInput.certFingerprintCopy"),
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Sm,
+                                    cx,
+                                    move |view, _, cx| view.copy(hash.clone(), cx),
+                                )),
+                        ),
+                );
             }
             panel = panel.child(
                 self.setting_row("settings.remoteInput.pinLabel")
-                    .child(
-                        self.button("copy-pin", self.t("common.copy"), cx, |view, _, cx| {
+                    .child(self.ol_button_icon(
+                        "copy-pin",
+                        "copy",
+                        self.t("common.copy"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, _, cx| {
                             let backend = view.backend.clone();
                             let read = tokio::spawn(async move {
                                 backend.services().remote_input.read_pairing_pin().await
@@ -130,11 +188,13 @@ impl Desktop {
                                 });
                             })
                             .detach();
-                        }),
-                    )
-                    .child(self.button(
+                        },
+                    ))
+                    .child(self.ol_button(
                         "regenerate",
                         self.t("settings.remoteInput.regeneratePin"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
                         cx,
                         |view, _, cx| {
                             let backend = view.backend.clone();
@@ -154,61 +214,46 @@ impl Desktop {
     }
 
     pub(super) fn appearance_settings(&self, cx: &Context<Self>) -> Div {
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(self.label(self.t("settings.theme.label")));
-        let mut themes = self.row();
+        let s = self.scale();
+        let c = self.colors;
+        let prefs = self.backend.get_preferences();
+
+        let mut theme_track = self.segmented_track();
         for theme in ["system", "light", "dark"] {
-            themes = themes.child(
-                self.button(
-                    theme,
-                    self.t(&format!("settings.theme.{theme}")),
+            theme_track = theme_track.child(self.segmented_option(
+                theme,
+                self.t(&format!("settings.theme.{theme}")),
+                None,
+                self.settings.theme == theme,
+                false,
+                cx,
+                move |view, window, cx| {
+                    view.preference(window, cx, |prefs| prefs.theme = theme.into());
+                },
+            ));
+        }
+
+        let appearance_section = self
+            .settings_section()
+            .child(self.section_title(self.t("settings.theme.title")))
+            .child(self.setting_row_2col(self.t("settings.theme.label"), None, true, theme_track))
+            .child(self.setting_row_2col(
+                self.t("settings.theme.activityHeatmapLabel"),
+                None,
+                false,
+                self.ol_switch(
+                    "settings.theme.activityHeatmapLabel",
+                    prefs.show_overview_activity_heatmap,
+                    false,
+                    self.pending,
                     cx,
-                    move |view, window, cx| {
-                        view.preference(window, cx, |prefs| prefs.theme = theme.into());
+                    |view, next, _, cx| {
+                        view.update_setting(cx, move |p| p.show_overview_activity_heatmap = next);
                     },
-                )
-                .when(self.settings.theme == theme, |button| {
-                    button.bg(self.colors.muted)
-                }),
-            );
-        }
-        panel = panel
-            .child(themes)
-            .child(self.label(self.t("settings.language.label")));
-        let mut locales = self.row().flex_wrap();
-        for (code, label) in std::iter::once(("system", self.t("settings.language.followSystem")))
-            .chain(LANGUAGES.map(|(code, label)| (code, label.to_owned())))
-        {
-            locales = locales.child(
-                self.button(
-                    gpui::SharedString::from(format!("lang-{code}")),
-                    label,
-                    cx,
-                    move |view, window, cx| {
-                        view.preference(window, cx, |prefs| prefs.locale = code.into());
-                    },
-                )
-                .when(self.settings.locale == code, |button| {
-                    button.bg(self.colors.muted)
-                }),
-            );
-        }
-        let mut roles = self.row().flex_wrap();
-        for role in ["ui", "body", "title", "numbers", "code"] {
-            let key = self.t(&format!("uiRefinement.{role}"));
-            roles = roles.child(
-                self.button(role, key, cx, move |view, _, cx| {
-                    view.settings_ui.role = role;
-                    cx.notify();
-                })
-                .when(self.settings_ui.role == role, |b| b.bg(self.colors.active)),
-            );
-        }
-        let mut fonts = self.row().flex_wrap();
-        for (id, name) in [
+                ),
+            ));
+
+        let font_catalog: [(&str, String); 7] = [
             ("system", self.t("uiRefinement.native")),
             ("humanist", "Avenir Next · Aptos".into()),
             ("cjk", "PingFang · 微软雅黑".into()),
@@ -216,83 +261,157 @@ impl Desktop {
             ("song", "Songti · 宋体".into()),
             ("mono", "SF Mono · Cascadia Code".into()),
             ("menlo", "Menlo · Consolas".into()),
-        ] {
-            let active = self
-                .settings
-                .typography
-                .fonts
-                .get(self.settings_ui.role)
-                .is_some_and(|font| font == id);
-            fonts = fonts.child(
-                self.button(
-                    gpui::SharedString::from(format!("font-{id}")),
-                    name,
-                    cx,
-                    move |view, window, cx| {
-                        let role = view.settings_ui.role;
-                        view.preference(window, cx, |settings| {
-                            settings.typography.fonts.insert(role.into(), id.into());
-                            settings.recent_fonts.retain(|value| value != id);
-                            settings.recent_fonts.insert(0, id.into());
-                            settings.recent_fonts.truncate(5);
-                        });
-                    },
-                )
-                .when(active, |button| button.bg(self.colors.muted)),
-            );
-        }
-        let mut widths = self.row();
-        for width in ["narrow", "comfortable", "wide"] {
-            widths = widths.child(
-                self.button(
-                    width,
-                    self.t(&format!("uiRefinement.{width}")),
-                    cx,
-                    move |view, window, cx| {
-                        view.preference(window, cx, |settings| {
-                            settings.typography.width = width.into()
-                        });
-                    },
-                )
-                .when(self.settings.typography.width == width, |button| {
-                    button.bg(self.colors.muted)
-                }),
-            );
-        }
-        panel = panel
-            .child(locales)
-            .child(self.label(self.t("uiRefinement.family")))
-            .child(roles)
-            .child(fonts)
-            .child(self.label(self.t("uiRefinement.width")))
-            .child(widths)
-            .child(self.label(self.t("uiRefinement.fontSize")));
-        let mut scales = self.row();
-        for (scale, key) in [("small", "90%"), ("medium", "100%"), ("large", "110%")] {
-            scales = scales.child(
-                self.button(scale, key, cx, move |view, window, cx| {
-                    view.preference(window, cx, |prefs| prefs.font_scale = scale.into());
-                })
-                .when(self.settings.font_scale == scale, |button| {
-                    button.bg(self.colors.muted)
-                }),
-            );
-        }
-        let prefs = self.backend.get_preferences();
-        let preview = div()
-            .p_4()
-            .rounded_lg()
-            .bg(self.colors.card)
-            .when_some(self.font_family(self.settings_ui.role), |node, family| {
-                node.font_family(family)
-            })
-            .child(self.t("uiRefinement.previewText"));
-        panel.child(scales).child(preview).child(self.switch(
-            "settings.theme.activityHeatmapLabel",
-            prefs.show_overview_activity_heatmap,
+        ];
+        let current_font = self
+            .settings
+            .typography
+            .fonts
+            .get("ui")
+            .map(String::as_str)
+            .unwrap_or("system");
+        let current_font_label = font_catalog
+            .iter()
+            .find(|(id, _)| *id == current_font)
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| self.t("uiRefinement.native"));
+        let font_options: Vec<SelectOption> = font_catalog
+            .iter()
+            .map(|(id, name)| SelectOption::new(*id, name.clone()))
+            .collect();
+        let font_picker = div().w(px(280. * s)).max_w_full().child(self.ol_select(
+            "appearance-font",
+            current_font_label,
+            current_font.to_owned(),
+            font_options,
+            Corner::TopLeft,
+            Some(c.surface_2),
+            240.0,
             cx,
-            |prefs, value| prefs.show_overview_activity_heatmap = value,
-        ))
+            |view, val, window, cx| {
+                view.preference(window, cx, |settings| {
+                    for role in ["ui", "body", "title", "numbers"] {
+                        settings.typography.fonts.insert(role.into(), val.clone());
+                    }
+                    settings.recent_fonts.retain(|v| v != &val);
+                    settings.recent_fonts.insert(0, val);
+                    settings.recent_fonts.truncate(5);
+                });
+            },
+        ));
+
+        let scale_options = [
+            ("small", "90%"),
+            ("medium", "100%"),
+            ("large", "110%"),
+        ];
+        let current_scale_label = scale_options
+            .iter()
+            .find(|(id, _)| *id == self.settings.font_scale.as_str())
+            .map(|(_, label)| (*label).to_owned())
+            .unwrap_or_else(|| "100%".into());
+        let scale_picker = div().w(px(280. * s)).max_w_full().child(self.ol_select(
+            "appearance-scale",
+            current_scale_label,
+            self.settings.font_scale.clone(),
+            scale_options
+                .iter()
+                .map(|(id, label)| SelectOption::new(*id, *label))
+                .collect(),
+            Corner::TopLeft,
+            Some(c.surface_2),
+            240.0,
+            cx,
+            |view, val, window, cx| {
+                view.preference(window, cx, |prefs| prefs.font_scale = val);
+            },
+        ));
+
+        let width_options = ["narrow", "comfortable", "wide"];
+        let current_width_label = self.t(&format!("uiRefinement.{}", self.settings.typography.width));
+        let width_picker = div().w(px(280. * s)).max_w_full().child(self.ol_select(
+            "appearance-width",
+            current_width_label,
+            self.settings.typography.width.clone(),
+            width_options
+                .iter()
+                .map(|id| SelectOption::new(*id, self.t(&format!("uiRefinement.{id}"))))
+                .collect(),
+            Corner::TopLeft,
+            Some(c.surface_2),
+            240.0,
+            cx,
+            |view, val, window, cx| {
+                view.preference(window, cx, |settings| settings.typography.width = val);
+            },
+        ));
+
+        let typography_section = self
+            .settings_section()
+            .child(self.section_title(self.t("uiRefinement.typography")))
+            .child(self.setting_row_2col(
+                self.t("uiRefinement.family"),
+                self.t_opt("uiRefinement.fontHint").map(Into::into),
+                true,
+                font_picker,
+            ))
+            .child(self.setting_row_2col(
+                self.t("uiRefinement.fontSize"),
+                None,
+                false,
+                scale_picker,
+            ))
+            .child(self.setting_row_2col(
+                self.t("uiRefinement.width"),
+                None,
+                false,
+                width_picker,
+            ));
+
+        let mut locale_options = Vec::with_capacity(LANGUAGES.len() + 1);
+        locale_options.push(SelectOption::new(
+            "system",
+            self.t("settings.language.followSystem"),
+        ));
+        for (code, label) in LANGUAGES {
+            locale_options.push(SelectOption::new(code, label));
+        }
+        let current_locale_label = locale_options
+            .iter()
+            .find(|opt| opt.value == self.settings.locale)
+            .map(|opt| opt.label.clone())
+            .unwrap_or_else(|| self.t("settings.language.followSystem"));
+        let locale_picker = div().w(px(280. * s)).max_w_full().child(self.ol_select(
+            "appearance-locale",
+            current_locale_label,
+            self.settings.locale.clone(),
+            locale_options,
+            Corner::TopLeft,
+            Some(c.surface_2),
+            240.0,
+            cx,
+            |view, val, window, cx| {
+                view.preference(window, cx, |prefs| prefs.locale = val);
+            },
+        ));
+
+        let language_section = self
+            .settings_section()
+            .child(self.section_title(self.t("settings.language.title")))
+            .child(self.setting_row_2col(
+                self.t("settings.language.label"),
+                None,
+                true,
+                locale_picker,
+            ));
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8. * s))
+            .child(appearance_section)
+            .child(typography_section)
+            .child(language_section)
     }
 }
 
@@ -302,39 +421,42 @@ impl Desktop {
             Some("recording") => self.recording(p, cx),
             Some("phone") => self.remote_input(cx),
             Some("translation") => {
-                let mut taps = self.row().flex_wrap();
+                let mut taps = self.segmented_track();
                 let count = p.translation_shift_tap_count();
                 let mut counts = vec![1, 2, 3, count];
                 counts.sort_unstable();
                 counts.dedup();
                 for n in counts {
-                    taps = taps.child(
-                        self.button(
-                            ("taps", n as usize),
-                            self.t(if n == 1 {
-                                "shiftTranslation.times_one"
-                            } else {
-                                "shiftTranslation.times_other"
+                    taps = taps.child(self.segmented_option(
+                        ("taps", n as usize),
+                        self.t(if n == 1 {
+                            "shiftTranslation.times_one"
+                        } else {
+                            "shiftTranslation.times_other"
+                        })
+                        .replace("{{count}}", &n.to_string()),
+                        None,
+                        n == count,
+                        true,
+                        cx,
+                        move |view, _, cx| {
+                            view.update_setting(cx, move |p| {
+                                p.translation_shift_tap_count = std::num::NonZeroU8::new(n)
                             })
-                            .replace("{{count}}", &n.to_string()),
-                            cx,
-                            move |view, _, cx| {
-                                view.update_setting(cx, move |p| {
-                                    p.translation_shift_tap_count = std::num::NonZeroU8::new(n)
-                                })
-                            },
-                        )
-                        .when(n == count, |b| b.bg(self.colors.active)),
-                    );
+                        },
+                    ));
                 }
-                self.card()
-                    .child(self.t("shiftTranslation.count"))
-                    .child(taps)
-                    .child(self.label(self.t("shiftTranslation.scope")))
+                self.settings_section()
+                    .child(self.setting_row_2col(
+                        self.t("shiftTranslation.count"),
+                        self.t_opt("shiftTranslation.scope").map(Into::into),
+                        true,
+                        taps,
+                    ))
                     .child(self.shortcut_row("translation", self.t("translation.title"), p, cx))
             }
             Some("capsule") => self
-                .card()
+                .settings_section()
                 .child(self.switch(
                     "settings.recording.capsuleLabel",
                     p.show_capsule,
@@ -405,45 +527,55 @@ impl Desktop {
     }
 
     fn recording(&self, p: &UserPreferences, cx: &Context<Self>) -> Div {
-        let mut devices = self.row().flex_wrap();
-        for (i, name) in std::iter::once("")
-            .chain(self.data.microphones.iter().map(String::as_str))
-            .enumerate()
-        {
-            let title = if name.is_empty() {
-                self.t("settings.recording.microphoneDefault")
-            } else {
-                name.to_owned()
-            };
-            let device = name.to_owned();
-            devices = devices.child(
-                self.button(("microphone", i), title, cx, move |view, _, cx| {
-                    let device = device.clone();
+        let s = self.scale();
+        let c = self.colors;
+        let default_label = self.t("settings.recording.microphoneDefault");
+        let mut mic_options = vec![SelectOption::new("", default_label.clone())];
+        for name in &self.data.microphones {
+            mic_options.push(SelectOption::new(name.clone(), name.clone()));
+        }
+        let current_mic_label = if p.microphone_device_name.is_empty() {
+            default_label
+        } else {
+            p.microphone_device_name.clone()
+        };
+        let mic_picker = self
+            .row()
+            .flex_1()
+            .min_w_0()
+            .child(div().w(px(280. * s)).max_w_full().child(self.ol_select(
+                "recording-mic",
+                current_mic_label,
+                p.microphone_device_name.clone(),
+                mic_options,
+                Corner::TopLeft,
+                Some(c.surface_2),
+                240.0,
+                cx,
+                |view, device, _, cx| {
                     view.update_control("settings.recording.microphoneLabel", cx, move |p| {
                         p.microphone_device_name = device
                     });
-                })
-                .when(p.microphone_device_name == name, |b| {
-                    b.bg(self.colors.active).child(crate::assets::icon("check"))
-                }),
-            );
-        }
+                },
+            )))
+            .child(self.ol_icon_button(
+                "devices",
+                "refresh",
+                self.t("common.refresh"),
+                ButtonVariant::Ghost,
+                ButtonSize::Sm,
+                cx,
+                |view, _, cx| view.reload(cx),
+            ));
+
         let basic = self
-            .card()
-            .gap_1()
-            .child(
-                self.row()
-                    .justify_between()
-                    .child(self.t("settings.recording.microphoneLabel"))
-                    .child(self.icon_button(
-                        "devices",
-                        "refresh",
-                        self.t("common.refresh"),
-                        cx,
-                        |view, _, cx| view.reload(cx),
-                    )),
-            )
-            .child(devices)
+            .settings_section()
+            .child(self.setting_row_2col(
+                self.t("settings.recording.microphoneLabel"),
+                None,
+                true,
+                mic_picker,
+            ))
             .child(self.mode_controls(p, cx))
             .child(self.switch(
                 "settings.recording.audioCueLabel",
@@ -506,8 +638,8 @@ impl Desktop {
                 |p, v| p.start_minimized = v,
             ));
         let activation = self
-            .card()
-            .gap_1()
+            .settings_section()
+            .child(self.section_title(self.t("settings.recording.voiceActivationLabel")))
             .child(self.switch(
                 "settings.recording.voiceActivationLabel",
                 p.voice_activation_enabled,
@@ -557,25 +689,30 @@ impl Desktop {
                         |p, v| p.voice_activation_timeout_seconds = v as u32,
                     ))
                 })
-                .child(self.link(
-                    "activation-model",
-                    "modal.serviceViews.models",
-                    Page::Models,
-                    cx,
-                ))
+                .child(
+                    div().pt(px(12. * s)).child(self.ol_button(
+                        "activation-model",
+                        self.t("modal.serviceViews.models"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, window, cx| view.navigate(Page::Models, window, cx),
+                    )),
+                )
             });
         div()
+            .w_full()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(8. * s))
             .child(basic)
             .child(activation)
     }
 
     fn text_input(&self, p: &UserPreferences, cx: &Context<Self>) -> Div {
+        let s = self.scale();
         let selection = self
-            .card()
-            .gap_1()
+            .settings_section()
             .child(self.shortcut_row(
                 "selection",
                 self.t("settings.selectionWorkspace.polishHotkey"),
@@ -605,8 +742,7 @@ impl Desktop {
                 .child(self.edit_setting(Field::Prompt, cx))
             });
         let insertion = self
-            .card()
-            .gap_1()
+            .settings_section()
             .child(self.switch(
                 "settings.recording.insertAtCurrentCursorLabel",
                 p.insert_at_current_cursor,
@@ -692,19 +828,26 @@ impl Desktop {
                 ))
             });
         div()
+            .w_full()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(8. * s))
             .child(selection)
             .child(insertion)
     }
 
     pub(super) fn privacy_settings(&self, p: &UserPreferences, cx: &Context<Self>) -> Div {
+        let s = self.scale();
         let data = self
-            .card()
-            .gap_1()
-            .child(self.t("settings.dataStorage.title"))
-            .child(self.label(self.t("settings.dataStorage.desc")))
+            .settings_section()
+            .child(self.section_title(self.t("settings.dataStorage.title")))
+            .child(
+                div()
+                    .pb(px(10. * s))
+                    .text_size(px(12.5 * s))
+                    .text_color(self.colors.ink_3)
+                    .child(self.t("settings.dataStorage.desc")),
+            )
             .child(self.number_control(
                 "settings.recording.historyRetentionLabel",
                 p.history_retention_days as i32,
@@ -730,11 +873,19 @@ impl Desktop {
                 |p, v| p.polish_context_window_minutes = v as u32,
             ))
             .child(
-                self.row()
+                div()
+                    .pt(px(14. * s))
+                    .border_t(px(0.5))
+                    .border_color(self.colors.line_soft)
+                    .flex()
                     .flex_wrap()
-                    .child(self.button(
+                    .items_center()
+                    .gap(px(8. * s))
+                    .child(self.ol_button(
                         "privacy-defaults",
                         self.t("settings.recording.comboResetBtn"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
                         cx,
                         |view, _, cx| {
                             let defaults = UserPreferences::default_for_profile(
@@ -748,61 +899,145 @@ impl Desktop {
                             });
                         },
                     ))
-                    .child(self.icon_button(
+                    .child(self.ol_button_icon(
                         "data-dir",
                         "archive",
                         self.backend.data_dir().display().to_string(),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
                         cx,
                         |view, _, cx| cx.open_with_system(view.backend.data_dir()),
                     )),
             );
         div()
+            .w_full()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(self.card().child(self.permission_controls(cx)))
+            .gap(px(8. * s))
+            .child(self.settings_section().child(self.permission_controls(cx)))
             .child(data)
             .when(
                 crate::profile_copy::available(self.backend.data_dir()),
-                |body| body.child(self.card().child(self.import_button(cx))),
+                |body| body.child(self.settings_section().child(self.import_button(cx))),
             )
     }
 
     pub(super) fn about_settings(&self, p: &UserPreferences, cx: &Context<Self>) -> Div {
-        let mut panel = self
-            .card()
-            .child(
-                div()
-                    .text_size(px(22. * self.scale()))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("OpenLess {}", env!("CARGO_PKG_VERSION"))),
-            )
-            .child(self.label(self.t("modal.about.tagline")));
-        for (key, url) in [
-            (
-                "modal.about.docsBtn",
-                "https://openless.top/en/docs/installation/",
-            ),
-            (
-                "modal.about.feedbackBtn",
-                "https://github.com/Open-Less/openless/issues",
-            ),
-            (
-                "modal.about.source",
-                "https://github.com/Open-Less/openless",
-            ),
-            (
-                "modal.sections.releaseNotes",
-                "https://github.com/Open-Less/openless/releases",
-            ),
-        ] {
-            panel = panel.child(
-                self.button(key, self.t(key), cx, move |_, _, cx| cx.open_url(url))
-                    .justify_between()
-                    .child(crate::assets::icon("external")),
-            );
-        }
-        panel
+        let s = self.scale();
+        let c = self.colors;
+        let hero = self.settings_section().child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(14. * s))
+                .py(px(6. * s))
+                .child(
+                    gpui::img(crate::assets::app_icon())
+                        .size(px(56. * s))
+                        .rounded(px(14. * s))
+                        .shadow(c.shadow_sm())
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3. * s))
+                        .child(
+                            div()
+                                .text_size(px(17. * s))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c.ink)
+                                .child("OpenLess"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12. * s))
+                                .text_color(c.ink_3)
+                                .truncate()
+                                .child(format!(
+                                    "{} · v{}",
+                                    self.t("modal.about.tagline"),
+                                    env!("CARGO_PKG_VERSION")
+                                )),
+                        ),
+                )
+                .child(self.update_controls(cx)),
+        );
+
+        let resources = self
+            .settings_section()
+            .child(self.setting_row_2col(
+                self.t("aboutResources.website"),
+                None,
+                true,
+                self.ol_button(
+                    "about-website",
+                    "openless.top ↗",
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    |_, _, cx| cx.open_url("https://openless.top"),
+                ),
+            ))
+            .child(self.setting_row_2col(
+                self.t("aboutResources.docs"),
+                None,
+                false,
+                self.ol_button(
+                    "modal.about.docsBtn",
+                    format!("{} ↗", self.t("modal.about.docs")),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    |_, _, cx| cx.open_url("https://openless.top/en/docs/installation/"),
+                ),
+            ))
+            .child(self.setting_row_2col(
+                self.t("modal.about.source"),
+                None,
+                false,
+                self.ol_button(
+                    "modal.about.source",
+                    "GitHub",
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    |_, _, cx| cx.open_url("https://github.com/Open-Less/openless"),
+                ),
+            ))
+            .child(self.setting_row_2col(
+                self.t("modal.about.feedback"),
+                None,
+                false,
+                self.ol_button(
+                    "modal.about.feedbackBtn",
+                    self.t("modal.about.feedbackBtn"),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    |_, _, cx| cx.open_url("https://github.com/Open-Less/openless/issues"),
+                ),
+            ))
+            .child(self.setting_row_2col(
+                self.t("modal.sections.releaseNotes"),
+                None,
+                false,
+                self.ol_button(
+                    "modal.sections.releaseNotes",
+                    format!("{} ↗", self.t("modal.sections.releaseNotes")),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    |_, _, cx| cx.open_url("https://github.com/Open-Less/openless/releases"),
+                ),
+            ));
+
+        let updates = self
+            .settings_section()
             .child(self.switch(
                 "settings.recording.autoUpdateCheckLabel",
                 p.auto_update_check,
@@ -811,7 +1046,7 @@ impl Desktop {
             ))
             .child(self.switch(
                 "settings.about.betaChannelToggleLabel",
-                p.update_channel == UpdateChannel::Beta,
+                crate::desktop::updates::effective_beta(p),
                 cx,
                 |p, v| {
                     p.update_channel = if v {
@@ -822,18 +1057,34 @@ impl Desktop {
                     p.update_channel_explicit = true;
                 },
             ))
-            .child(self.button(
-                "reopen",
+            .child(self.setting_row_2col(
                 self.t("desktopGuide.reopen"),
-                cx,
-                |view, window, cx| {
-                    if view.preference(window, cx, |prefs| {
-                        prefs.onboarding_step = Some("welcome".into());
-                        prefs.onboarding_answers.clear();
-                    }) {
-                        view.navigate(Page::Guide, window, cx);
-                    }
-                },
-            ))
+                None,
+                false,
+                self.ol_button(
+                    "reopen",
+                    self.t("desktopGuide.reopen"),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    |view, window, cx| {
+                        if view.preference(window, cx, |prefs| {
+                            prefs.onboarding_step = Some("welcome".into());
+                            prefs.onboarding_answers.clear();
+                        }) {
+                            view.navigate(Page::Guide, window, cx);
+                        }
+                    },
+                ),
+            ));
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4. * s))
+            .child(hero)
+            .child(resources)
+            .child(updates)
     }
 }

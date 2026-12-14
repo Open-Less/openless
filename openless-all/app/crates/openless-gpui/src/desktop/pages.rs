@@ -1,6 +1,6 @@
-use gpui::{AnyElement, Context, Div, Window, div, prelude::*};
-use gpui_component::input::Input;
+use gpui::{AnyElement, Context, Div, Window, div, prelude::*, px};
 
+use super::components::{ButtonSize, ButtonVariant};
 use super::{Desktop, Page};
 
 impl Desktop {
@@ -19,7 +19,7 @@ impl Desktop {
             Page::Translation => self.languages(window, cx),
             Page::Styles => return self.styles(window, cx).into_any_element(),
             Page::AppStyles => return self.app_styles(window, cx).into_any_element(),
-            Page::Marketplace => self.marketplace(cx),
+            Page::Marketplace => self.marketplace(window, cx),
             Page::Ask => self.ask_page(window, cx),
             Page::Settings => self.settings_page(cx),
             Page::Services => self.services(cx),
@@ -51,16 +51,31 @@ impl Desktop {
     }
 
     pub(super) fn form(&self, label: &str, cx: &Context<Self>) -> Div {
+        let s = self.scale();
         self.row()
-            .child(div().min_w_0().flex_1().child(Input::new(&self.input)))
+            .gap(px(10. * s))
+            .child(div().min_w_0().flex_1().child(self.text_field(&self.input)))
             .when(self.page == Page::Corrections, |row| {
-                row.child("→")
-                    .child(div().min_w_0().flex_1().child(Input::new(&self.secondary)))
+                row.child(
+                    div()
+                        .text_size(px(13. * s))
+                        .text_color(self.colors.ink_4)
+                        .child("→"),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(self.text_field(&self.secondary)),
+                )
             })
-            .child(
-                self.button("submit", self.t(label), cx, Self::submit)
-                    .bg(self.colors.ink)
-                    .text_color(self.colors.surface),
-            )
+            .child(self.ol_button(
+                "submit",
+                self.t(label),
+                ButtonVariant::Primary,
+                ButtonSize::Sm,
+                cx,
+                Self::submit,
+            ))
     }
 }

@@ -1,4 +1,6 @@
 use super::Desktop;
+use super::components::{ButtonSize, ButtonVariant, PillSize, PillTone};
+use super::theme::{RADIUS_CARD, RADIUS_PANEL};
 use chrono::{Days, Local, NaiveDate};
 use gpui::{
     Context, Div, FontWeight, PromptButton, PromptLevel, Window, div, prelude::*, px, relative,
@@ -260,61 +262,50 @@ impl Desktop {
         let s = self.scale();
         let width = self.content_width(window);
         let totals = Report::collect(self);
-        let segmented = || {
-            self.row()
-                .gap(px(3. * s))
-                .p(px(3. * s))
-                .rounded(px(13. * s))
-                .bg(self.colors.card)
-        };
-        let mut tabs = segmented();
+        let mut tabs = self.segmented_track();
         for (i, key) in ["overview", "purpose", "services"].into_iter().enumerate() {
-            tabs = tabs.child(
-                self.button(
-                    ("usage-tab", i),
-                    self.t(&format!("desktopUsage.tabs.{key}")),
-                    cx,
-                    move |view, _, cx| {
-                        view.usage_tab = i;
-                        cx.notify();
-                    },
-                )
-                .text_size(px(12. * s))
-                .text_color(self.colors.subtle)
-                .when(self.usage_tab == i, |b| {
-                    b.bg(self.colors.active).text_color(self.colors.ink)
-                }),
-            );
+            tabs = tabs.child(self.segmented_option(
+                ("usage-tab", i),
+                self.t(&format!("desktopUsage.tabs.{key}")),
+                None,
+                self.usage_tab == i,
+                false,
+                cx,
+                move |view, _, cx| {
+                    view.usage_tab = i;
+                    cx.notify();
+                },
+            ));
         }
-        let mut periods = segmented();
+        let mut periods = self.segmented_track();
         for days in [7, 30] {
-            periods = periods.child(
-                self.button(
-                    ("usage-period", days as usize),
-                    self.t(&format!("desktopUsage.periods.last{days}Days")),
-                    cx,
-                    move |view, _, cx| {
-                        view.usage_days = days;
-                        cx.notify();
-                    },
-                )
-                .text_size(px(12. * s))
-                .text_color(self.colors.subtle)
-                .when(self.usage_days == days, |b| {
-                    b.bg(self.colors.active).text_color(self.colors.ink)
-                }),
-            );
+            periods = periods.child(self.segmented_option(
+                ("usage-period", days as usize),
+                self.t(&format!("desktopUsage.periods.last{days}Days")),
+                None,
+                self.usage_days == days,
+                true,
+                cx,
+                move |view, _, cx| {
+                    view.usage_days = days;
+                    cx.notify();
+                },
+            ));
         }
         let controls = self.row().justify_between().flex_wrap().child(tabs).child(
             self.row()
                 .flex_wrap()
                 .child(periods)
                 .when(self.usage_tab == 1, |row| {
-                    row.child(
-                        self.button("clear-usage", self.t("usage.clear"), cx, Self::clear_usage)
-                            .child(crate::assets::icon("trash").size(px(14. * s)))
-                            .bg(self.colors.card),
-                    )
+                    row.child(self.ol_button_icon(
+                        "clear-usage",
+                        "trash",
+                        self.t("usage.clear"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        Self::clear_usage,
+                    ))
                 }),
         );
         let mut body = div()
@@ -339,12 +330,7 @@ impl Desktop {
     }
 
     fn usage_badge(&self, text: String) -> Div {
-        self.label(text)
-            .text_size(px(10.5 * self.scale()))
-            .rounded_full()
-            .px_2()
-            .py_1()
-            .bg(self.colors.surface)
+        self.pill(text, PillTone::Default, PillSize::Sm)
     }
 
     fn usage_metrics(&self, report: &Report, width: f32) -> Div {
@@ -415,36 +401,40 @@ impl Desktop {
                             .unwrap_or_else(|| value.clone())
                     )
                 };
-                line =
-                    line.child(
-                        self.card()
-                            .id(*key)
-                            .flex_1()
-                            .rounded(px(17. * s))
-                            .p(px(14. * s))
-                            .gap_2()
-                            .tooltip(move |win, cx| Tooltip::new(hint.clone()).build(win, cx))
-                            .child(
-                                self.row()
-                                    .gap_1()
-                                    .text_color(self.colors.subtle)
-                                    .child(crate::assets::icon(icon).size(px(14. * s)))
-                                    .child(self.label(label).flex_1().min_w_0().line_clamp(2))
-                                    .when(*key == "rate", |row| {
-                                        row.child(self.usage_badge(format!(
-                                            "{}/{}",
-                                            total.coverage, total.calls
-                                        )))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(23. * s))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .when(value == "—", |v| v.text_color(self.colors.faint))
-                                    .child(value.clone()),
-                            ),
-                    );
+                line = line.child(
+                    self.card()
+                        .id(*key)
+                        .flex_1()
+                        .rounded(px(RADIUS_CARD * s))
+                        .p(px(16. * s))
+                        .gap(px(8. * s))
+                        .tooltip(move |win, cx| Tooltip::new(hint.clone()).build(win, cx))
+                        .child(
+                            self.row()
+                                .gap(px(6. * s))
+                                .text_color(self.colors.ink_3)
+                                .child(
+                                    crate::assets::icon(icon)
+                                        .size(px(14. * s))
+                                        .flex_shrink_0(),
+                                )
+                                .child(self.label(label).flex_1().min_w_0().truncate())
+                                .when(*key == "rate", |row| {
+                                    row.child(self.usage_badge(format!(
+                                        "{}/{}",
+                                        total.coverage, total.calls
+                                    )))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(24. * s))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .when_some(self.font_family("numbers"), |el, f| el.font_family(f))
+                                .when(value == "—", |v| v.text_color(self.colors.ink_4))
+                                .child(value.clone()),
+                        ),
+                );
             }
             grid = grid.child(line);
         }
@@ -495,11 +485,11 @@ impl Desktop {
                                 .mb_1(),
                         )
                     })
-                    .child(div().rounded(px(4. * s)).w_full().h(px(height * s)).bg(
+                    .child(div().rounded(px(6. * s)).w_full().h(px(height * s)).bg(
                         if value == 0 {
-                            self.colors.bar.opacity(0.35)
+                            self.colors.line
                         } else {
-                            self.colors.accent
+                            self.colors.blue
                         },
                     )),
             );
@@ -511,11 +501,17 @@ impl Desktop {
             }
         }
         self.card()
-            .rounded(px(18. * s))
+            .rounded(px(RADIUS_CARD * s))
             .child(
                 self.row()
                     .flex_wrap()
-                    .child(self.t("desktopUsage.daily"))
+                    .child(
+                        div()
+                            .text_size(px(14. * s))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.colors.ink)
+                            .child(self.t("desktopUsage.daily")),
+                    )
                     .child(
                         self.label(
                             self.t("desktopUsage.summary")
@@ -531,7 +527,7 @@ impl Desktop {
                         ),
                     ),
             )
-            .child(bars)
+            .child(bars.border_b(px(0.5)).border_color(self.colors.line_soft).pb(px(4. * s)))
             .child(labels)
     }
 
@@ -548,7 +544,7 @@ impl Desktop {
         for (i, group) in report.purposes.chunks(count).enumerate() {
             let mut row = div().flex().gap(px(14. * s));
             for (j, stats) in group.iter().enumerate() {
-                let mut panel = self.card().flex_1().gap_2().rounded(px(18. * s)).child(
+                let mut panel = self.card().flex_1().gap_2().rounded(px(RADIUS_CARD * s)).child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .mb_1()
@@ -593,7 +589,7 @@ impl Desktop {
         let panel_height = (f32::from(window.viewport_size().height) / s - 260.).max(250.);
         let panel = |key: &str, items: usize, body: gpui::Stateful<Div>| {
             self.card()
-                .rounded(px(18. * s))
+                .rounded(px(RADIUS_CARD * s))
                 .when(!narrow, |node| node.flex_1())
                 .h(px(panel_height * s))
                 .child(
@@ -606,9 +602,9 @@ impl Desktop {
                     body.flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .rounded(px(12. * s))
+                        .rounded(px(RADIUS_PANEL * s))
                         .bg(self.colors.surface)
-                        .px(px(12. * s)),
+                        .px(px(14. * s)),
                 )
         };
         let meter = |ratio: f32| {
@@ -616,13 +612,13 @@ impl Desktop {
                 .rounded_full()
                 .w_full()
                 .h(px(5. * s))
-                .bg(self.colors.active)
+                .bg(self.colors.surface_2)
                 .child(
                     div()
                         .rounded_full()
                         .h_full()
                         .w(relative(ratio.clamp(0., 1.)))
-                        .bg(self.colors.accent),
+                        .bg(self.colors.blue),
                 )
         };
         let translated = |group: &str, name: &str| {

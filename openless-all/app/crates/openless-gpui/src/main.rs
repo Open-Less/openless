@@ -19,6 +19,11 @@ mod platform_voice_edit;
 mod preferences;
 mod profile_copy;
 mod service;
+#[cfg(target_os="linux")]
+use openless_linux_host::update_check;
+#[cfg(not(target_os="linux"))]
+#[path="../../../../linux/host/src/update_check.rs"]
+mod update_check;
 
 use anyhow::Result;
 use gpui::{
@@ -159,8 +164,9 @@ fn main() -> Result<()> {
         };
         if let Some(display) = cx.primary_display() {
             let available = display.bounds().size;
+            let inset = if cfg!(windows) { px(96.) } else { px(68.) };
             dimensions.width = dimensions.width.min(available.width);
-            dimensions.height = dimensions.height.min(available.height - px(68.));
+            dimensions.height = dimensions.height.min(available.height - inset);
         }
         let bounds = Bounds::centered(None, dimensions, cx);
         let options = WindowOptions {

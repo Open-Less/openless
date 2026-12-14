@@ -1,16 +1,8 @@
+use super::components::{ButtonSize, ButtonVariant, PillSize, PillTone, SelectOption};
 use super::{Desktop, Page};
 use crate::locale::LANGUAGES;
-use gpui::{Animation, AnimationExt, Context, Div, FontWeight, Window, div, prelude::*, px};
-use gpui_component::input::Input;
+use gpui::{Animation, AnimationExt, Context, Corner, Div, FontWeight, Window, div, prelude::*, px};
 use openless_core::{PermissionState, UserPreferences, shared_types::PipelineMode};
-use std::sync::{Arc, LazyLock};
-
-static BRAND: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
-    Arc::new(gpui::Image::from_bytes(
-        gpui::ImageFormat::Png,
-        include_bytes!("../../../../public/AppIcon.png").to_vec(),
-    ))
-});
 
 const STEPS: [&str; 11] = [
     "welcome",
@@ -107,9 +99,12 @@ impl Desktop {
     pub(super) fn setup_name(&self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.settings.onboarding_name.clone();
         let hint = self.t("desktopGuide.name");
+        let changed = self.input.read(cx).value().as_str() != name;
         self.input.update(cx, |field, cx| {
             field.set_placeholder(hint, window, cx);
-            field.set_value(name, window, cx);
+            if changed {
+                field.set_value(name, window, cx);
+            }
         });
     }
 
@@ -221,48 +216,66 @@ impl Desktop {
     }
 
     pub(super) fn permission_controls(&self, cx: &Context<Self>) -> Div {
-        let mut panel = div().flex().flex_col().gap_2();
-        for (key, state, mic) in [
+        let s = self.scale();
+        let mut panel = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(self.section_title(self.t("modal.sections.privacy")));
+        for (idx, (key, state, mic)) in [
             ("onboarding.micTitle", self.data.mic, true),
             (
                 "onboarding.accessibilityTitle",
                 self.data.accessibility,
                 false,
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if !mic && !cfg!(target_os = "macos") {
                 continue;
             }
-            let row = self.row().child(div().flex_1().child(self.t(key)));
-            panel = panel.child(if granted(state) {
-                row.child(
-                    self.label(self.t(if state == Some(PermissionState::Unsupported) {
+            let control: gpui::AnyElement = if granted(state) {
+                self.pill(
+                    self.t(if state == Some(PermissionState::Unsupported) {
                         "onboarding.actionNotApplicable"
                     } else {
                         "onboarding.actionGranted"
-                    }))
-                    .text_color(gpui::rgb(0x22c55e)),
+                    }),
+                    PillTone::Ok,
+                    PillSize::Md,
                 )
+                .into_any_element()
             } else if state == Some(PermissionState::NoDevice) {
-                row.child(self.label(self.t("desktopGuide.unavailable")).flex_1())
-            } else {
-                row.child(
-                    self.button(
-                        key,
-                        self.t("onboarding.actionGrant"),
-                        cx,
-                        move |view, _, cx| view.permission_action(mic, cx),
-                    )
-                    .bg(self.colors.active),
+                self.pill(
+                    self.t("desktopGuide.unavailable"),
+                    PillTone::Warn,
+                    PillSize::Md,
                 )
-            });
+                .into_any_element()
+            } else {
+                self.ol_button(
+                    key,
+                    self.t("onboarding.actionGrant"),
+                    ButtonVariant::Blue,
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, _, cx| view.permission_action(mic, cx),
+                )
+                .into_any_element()
+            };
+            panel = panel.child(self.setting_row_2col(self.t(key), None, idx == 0, control));
         }
-        panel.child(self.button(
+        panel.child(div().pt(px(10. * s)).child(self.ol_button_icon(
             "refresh-permissions",
+            "refresh",
             self.t("desktopGuide.recheck"),
+            ButtonVariant::Secondary,
+            ButtonSize::Sm,
             cx,
             |view, _, cx| view.reload(cx),
-        ))
+        )))
     }
 
     pub(super) fn guide_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -373,7 +386,7 @@ impl Desktop {
             .justify_center()
             .items_center()
             .h(px(255. * s))
-            .tab_stop(true)
+            .tab_index(0)
             .child(
                 gpui::img(poster)
                     .absolute()
@@ -386,7 +399,8 @@ impl Desktop {
                     .justify_center()
                     .size(px(48. * s))
                     .rounded_full()
-                    .bg(self.colors.surface.opacity(0.9))
+                    .bg(self.colors.surface.opacity(0.92))
+                    .shadow(self.colors.shadow_sm())
                     .child(crate::assets::icon("play").size(px(21. * s))),
             )
             .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)));
@@ -445,14 +459,24 @@ impl Desktop {
                     .child(self.t("desktopGuide.welcomeBody"))
                     .child(
                         div()
-                            .mt(px(18. * s))
-                            .child(Input::new(&self.input).cleanable(true)),
+                            .mt(px(14. * s))
+                            .child(self.text_field(&self.input).height(42.0).cleanable(true)),
                     )
                     .child(
                         self.row()
+                            .mt(px(4. * s))
                             .flex_wrap()
+                            .gap(px(8. * s))
                             .child(self.import_button(cx))
-                            .child(self.link("restore", "cloudSync.restore", Page::Sync, cx)),
+                            .child(self.ol_button_icon(
+                                "restore",
+                                "cloud",
+                                self.t("cloudSync.restore"),
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                cx,
+                                |view, window, cx| view.navigate(Page::Sync, window, cx),
+                            )),
                     );
             }
             "microphone" | "accessibility" => {
@@ -479,14 +503,19 @@ impl Desktop {
                 } else {
                     "desktopGuide.pending"
                 };
+                let tone = if granted(permission) {
+                    PillTone::Ok
+                } else if permission == Some(PermissionState::NoDevice) {
+                    PillTone::Warn
+                } else {
+                    PillTone::Default
+                };
                 copy = copy
                     .child(
                         self.row()
-                            .child(crate::assets::icon(if mic { "mic" } else { "shield" }))
-                            .child(self.t(label))
-                            .when(granted(permission), |row| {
-                                row.text_color(gpui::rgb(0x22c55e))
-                            }),
+                            .gap(px(8. * s))
+                            .child(crate::assets::icon(if mic { "mic" } else { "shield" }).size(px(16. * s)))
+                            .child(self.pill(self.t(label), tone, PillSize::Md)),
                     )
                     .child(self.label(self.t(if mic && cfg!(windows) {
                         "desktopGuide.windowsMicrophoneHint"
@@ -498,7 +527,7 @@ impl Desktop {
             }
             "mode" => {
                 disabled |= prefs.pipeline_mode == PipelineMode::Deepseek;
-                let mut modes = self.row().flex_wrap();
+                let mut modes = self.row().flex_wrap().gap(px(12. * s));
                 for (mode, id, icon) in [
                     (PipelineMode::Traditional, "traditional", "mic"),
                     (PipelineMode::Multimodal, "multimodal", "sparkle"),
@@ -509,17 +538,37 @@ impl Desktop {
                             .id(id)
                             .flex_1()
                             .min_w(px(180. * s))
-                            .tab_stop(true)
+                            .tab_index(0)
                             .cursor_pointer()
                             .border_1()
-                            .border_color(if selected { colors.accent } else { colors.line })
-                            .when(selected, |card| card.bg(colors.accent.opacity(0.09)))
-                            .hover(move |card| card.border_color(colors.accent))
+                            .border_color(if selected {
+                                colors.blue
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .when(selected, |card| card.bg(colors.blue_soft))
+                            .hover(move |card| card.border_color(colors.blue))
                             .child(
                                 self.row()
-                                    .child(crate::assets::icon(icon))
-                                    .child(self.t(&format!("desktopGuide.{id}")))
-                                    .when(selected, |row| row.child(crate::assets::icon("check"))),
+                                    .child(
+                                        crate::assets::icon(icon)
+                                            .size(px(16. * s))
+                                            .text_color(if selected { colors.blue } else { colors.ink_2 }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(colors.ink)
+                                            .child(self.t(&format!("desktopGuide.{id}"))),
+                                    )
+                                    .when(selected, |row| {
+                                        row.child(
+                                            crate::assets::icon("check")
+                                                .size(px(14. * s))
+                                                .text_color(colors.blue),
+                                        )
+                                    }),
                             )
                             .child(self.label(self.t(&format!("desktopGuide.{id}Hint"))))
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -551,29 +600,48 @@ impl Desktop {
                         .child(
                             div()
                                 .flex_1()
-                                .child(self.t(&format!("modal.serviceViews.{kind}")))
-                                .child(self.label(self.t(if configured {
-                                    "desktopGuide.configured"
-                                } else {
-                                    "desktopGuide.notConfigured"
-                                }))),
+                                .flex()
+                                .flex_col()
+                                .gap(px(4. * s))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(colors.ink)
+                                        .child(self.t(&format!("modal.serviceViews.{kind}"))),
+                                )
+                                .child(self.pill(
+                                    self.t(if configured {
+                                        "desktopGuide.configured"
+                                    } else {
+                                        "desktopGuide.notConfigured"
+                                    }),
+                                    if configured {
+                                        PillTone::Ok
+                                    } else {
+                                        PillTone::Default
+                                    },
+                                    PillSize::Sm,
+                                )),
                         )
-                        .child(
-                            self.button(
-                                "configure",
-                                self.t(if configured {
-                                    "desktopGuide.edit"
-                                } else {
-                                    "desktopGuide.configure"
-                                }),
-                                cx,
-                                move |view, window, cx| {
-                                    view.navigate(Page::Services, window, cx);
-                                    view.detail = Some(kind);
-                                },
-                            )
-                            .bg(colors.active),
-                        ),
+                        .child(self.ol_button(
+                            "configure",
+                            self.t(if configured {
+                                "desktopGuide.edit"
+                            } else {
+                                "desktopGuide.configure"
+                            }),
+                            if configured {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Blue
+                            },
+                            ButtonSize::Sm,
+                            cx,
+                            move |view, window, cx| {
+                                view.navigate(Page::Services, window, cx);
+                                view.detail = Some(kind);
+                            },
+                        )),
                 );
             }
             "shortcut" => {
@@ -594,7 +662,7 @@ impl Desktop {
             }
             "finish" => {
                 primary = "desktopGuide.enter";
-                let mut summary = self.card().gap_2();
+                let mut summary = self.card().gap(px(10. * s));
                 for &id in flow.steps.iter().filter(|id| {
                     matches!(
                         **id,
@@ -608,15 +676,26 @@ impl Desktop {
                         .is_some_and(|v| v == "done");
                     summary = summary.child(
                         self.row()
-                            .child(div().flex_1().child(flow.title(id, self, &key)))
                             .child(
-                                self.label(self.t(if done {
+                                div()
+                                    .flex_1()
+                                    .text_size(px(13.5 * s))
+                                    .text_color(colors.ink)
+                                    .child(flow.title(id, self, &key)),
+                            )
+                            .child(self.pill(
+                                self.t(if done {
                                     "desktopGuide.allSet"
                                 } else {
                                     "desktopGuide.deferred"
-                                }))
-                                .when(done, |label| label.text_color(gpui::rgb(0x22c55e))),
-                            ),
+                                }),
+                                if done {
+                                    PillTone::Ok
+                                } else {
+                                    PillTone::Default
+                                },
+                                PillSize::Sm,
+                            )),
                     );
                 }
                 other = Some(summary);
@@ -661,56 +740,98 @@ impl Desktop {
             .px(px(6. * s))
             .pt(px(16. * s))
             .when(flow.index > 0, |row| {
-                row.child(self.button(
+                row.child(self.ol_button(
                     "previous",
                     self.t("desktopGuide.back"),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Md,
                     cx,
                     |view, window, cx| view.guide_step(None, window, cx),
                 ))
             })
             .child(div().flex_1())
             .when(matches!(step, "microphone" | "accessibility"), |row| {
-                row.child(self.button(
+                row.child(self.ol_button_icon(
                     "recheck",
+                    "refresh",
                     self.t("desktopGuide.recheck"),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Md,
                     cx,
                     |view, _, cx| view.reload(cx),
                 ))
             })
             .child(
-                self.button("next", self.t(primary), cx, move |view, window, cx| {
-                    if !disabled {
-                        view.guide_next(window, cx);
-                    }
-                })
-                .min_w(px(150. * s))
-                .min_h(px(42. * s))
-                .bg(colors.ink)
-                .text_color(colors.surface)
+                self.ol_button(
+                    "next",
+                    self.t(primary),
+                    ButtonVariant::Primary,
+                    ButtonSize::Lg,
+                    cx,
+                    move |view, window, cx| {
+                        if !disabled {
+                            view.guide_next(window, cx);
+                        }
+                    },
+                )
+                .min_w(px(156. * s))
+                .child(crate::assets::icon("arrowRight").size(px(16. * s)))
                 .when(disabled, |b| b.opacity(0.45)),
             );
         let mut footer = self.row().flex_wrap().justify_between().py(px(18. * s));
         if !split && step != "welcome" {
-            footer = footer.child(self.button(
+            footer = footer.child(self.ol_button(
                 "later",
                 self.t("desktopGuide.later"),
+                ButtonVariant::Ghost,
+                ButtonSize::Sm,
                 cx,
                 |view, window, cx| view.guide_step(Some("later"), window, cx),
             ));
         }
         if step == "welcome" {
+            let mut locale_options = Vec::with_capacity(LANGUAGES.len() + 1);
+            locale_options.push(SelectOption::new(
+                "system",
+                self.t("settings.language.followSystem"),
+            ));
             for (code, label) in LANGUAGES {
-                footer = footer.child(
-                    self.button(code, label, cx, move |view, window, cx| {
-                        if view.preference(window, cx, |prefs| prefs.locale = code.into()) {
-                            let hint = view.t("desktopGuide.name");
-                            view.input
-                                .update(cx, |field, cx| field.set_placeholder(hint, window, cx));
-                        }
-                    })
-                    .when(code == self.settings.locale, |b| b.bg(colors.active)),
-                );
+                locale_options.push(SelectOption::new(code, label));
             }
+            let current_locale_label = locale_options
+                .iter()
+                .find(|opt| opt.value == self.settings.locale)
+                .map(|opt| opt.label.clone())
+                .unwrap_or_else(|| self.t("settings.language.followSystem"));
+            footer = footer.child(div().flex_1()).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10. * s))
+                    .child(
+                        div()
+                            .text_size(px(12.5 * s))
+                            .text_color(colors.ink_3)
+                            .child(self.t("settings.language.title")),
+                    )
+                    .child(div().w(px(176. * s)).child(self.ol_select(
+                        "guide-locale",
+                        current_locale_label,
+                        self.settings.locale.clone(),
+                        locale_options,
+                        Corner::BottomRight,
+                        Some(colors.surface_2),
+                        160.0,
+                        cx,
+                        |view, code, window, cx| {
+                            if view.preference(window, cx, |prefs| prefs.locale = code) {
+                                let hint = view.t("desktopGuide.name");
+                                view.input
+                                    .update(cx, |field, cx| field.set_placeholder(hint, window, cx));
+                            }
+                        },
+                    ))),
+            );
         }
         div()
             .size_full()
@@ -729,18 +850,23 @@ impl Desktop {
                             .text_size(px(17. * s))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(
-                                gpui::img(BRAND.clone())
+                                gpui::img(crate::assets::app_icon())
                                     .size(px(25. * s))
                                     .rounded(px(6. * s)),
                             )
                             .child("OpenLess"),
                     )
-                    .child(self.button(
-                        "explore",
-                        self.t("desktopGuide.skipAll"),
-                        cx,
-                        |view, window, cx| view.explore_first(window, cx),
-                    )),
+                    .child(
+                        self.ol_button(
+                            "explore",
+                            self.t("desktopGuide.skipAll"),
+                            ButtonVariant::Text,
+                            ButtonSize::Sm,
+                            cx,
+                            |view, window, cx| view.explore_first(window, cx),
+                        )
+                        .child(crate::assets::icon("arrowRight").size(px(14. * s))),
+                    ),
             )
             .child(
                 div()

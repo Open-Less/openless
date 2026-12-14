@@ -206,7 +206,10 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::c_void;
 
 unsafe extern "C" {
+    #[cfg(not(windows))]
     fn openless_panel_show(raw: *mut c_void);
+    #[cfg(windows)]
+    fn openless_panel_show_at(raw: *mut c_void, x: i32, y: i32, width: i32, height: i32);
     fn openless_panel_pointer(raw: *mut c_void, x: *mut f32, y: *mut f32);
     fn openless_panel_input(raw: *mut c_void, enabled: i32);
     fn openless_order_out(raw: *mut c_void);
@@ -232,9 +235,22 @@ pub fn hide_main(window: &mut gpui::Window) {
     }
 }
 
-pub fn show_panel(window: &gpui::Window) {
+pub fn show_panel_at(window: &gpui::Window, bounds: gpui::Bounds<gpui::Pixels>) {
     if let Some(raw) = native_handle(window) {
-        unsafe { openless_panel_show(raw) };
+        #[cfg(windows)]
+        {
+            let scale = window.scale_factor();
+            let x = (f32::from(bounds.origin.x) * scale).round() as i32;
+            let y = (f32::from(bounds.origin.y) * scale).round() as i32;
+            let w = (f32::from(bounds.size.width) * scale).round() as i32;
+            let h = (f32::from(bounds.size.height) * scale).round() as i32;
+            unsafe { openless_panel_show_at(raw, x, y, w, h) };
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = bounds;
+            unsafe { openless_panel_show(raw) };
+        }
     }
 }
 

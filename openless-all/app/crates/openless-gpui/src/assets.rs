@@ -1,6 +1,18 @@
-use gpui::{AssetSource, SharedString};
+use gpui::{AssetSource, Image, ImageFormat, SharedString};
 use gpui_component::Icon;
 use std::borrow::Cow;
+use std::sync::{Arc, LazyLock};
+
+static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../../../public/AppIcon.png").to_vec(),
+    ))
+});
+
+pub fn app_icon() -> Arc<Image> {
+    APP_ICON.clone()
+}
 
 pub struct Assets;
 

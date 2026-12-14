@@ -48,14 +48,17 @@ impl Field {
 impl Desktop {
     pub(super) fn edit_setting(&self, field: Field, cx: &Context<Self>) -> Div {
         let title = field.title();
-        self.setting_row(title).child(self.icon_button(
+        let danger = matches!(field, Field::ForgetExpression);
+        self.setting_row(title).child(self.ol_icon_button(
             title,
-            if matches!(field, Field::ForgetExpression) {
-                "trash"
-            } else {
-                "pencil"
-            },
+            if danger { "trash" } else { "pencil" },
             self.t(title),
+            if danger {
+                ButtonVariant::DangerGhost
+            } else {
+                ButtonVariant::Secondary
+            },
+            ButtonSize::Sm,
             cx,
             move |view, window, cx| view.begin_settings_editor(field.clone(), window, cx),
         ))
@@ -137,7 +140,11 @@ impl Desktop {
 
     pub(super) fn settings_editor(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         let s = self.scale();
-        let mut panel = self.card().child(self.t(editor.field.title()));
+        let mut panel = self
+            .card()
+            .p(px(20. * s))
+            .gap(px(14. * s))
+            .child(self.section_title(self.t(editor.field.title())));
         match &editor.field {
             Field::Script | Field::Prompt | Field::Keywords => {
                 let hint = match editor.field {
@@ -147,10 +154,12 @@ impl Desktop {
                 };
                 panel = panel
                     .child(self.label(self.t(hint)))
-                    .child(Input::new(&editor.value).h(px(245. * s)))
-                    .child(self.button(
+                    .child(self.text_field(&editor.value).multiline(220.0))
+                    .child(self.ol_button(
                         "reset-editor",
                         self.t("settings.recording.comboResetBtn"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
                         cx,
                         |view, window, cx| {
                             let Some(editor) = &view.settings_ui.editor else {
@@ -173,12 +182,12 @@ impl Desktop {
             Field::Server => {
                 panel = panel
                     .child(self.label(self.t("cloudSyncE2ee.customServerHint")))
-                    .child(Input::new(&editor.value).cleanable(true))
+                    .child(self.text_field(&editor.value).cleanable(true))
             }
             Field::Search(SearchProvider::Searxng) => {
                 panel = panel
                     .child(self.label("SearXNG · https://…/search"))
-                    .child(Input::new(&editor.value))
+                    .child(self.text_field(&editor.value))
             }
             Field::Search(provider) => {
                 panel = panel.child(self.label(super::advanced::provider_name(provider)))
@@ -186,7 +195,7 @@ impl Desktop {
             Field::ForgetExpression => {
                 panel = panel.child(self.label(self.t("settings.expressionLearning.description")))
             }
-            _ => panel = panel.child(Input::new(&editor.value)),
+            _ => panel = panel.child(self.text_field(&editor.value)),
         }
         if let Some(secret) = &editor.secret {
             let label = if matches!(editor.field, Field::Server) {
@@ -196,14 +205,18 @@ impl Desktop {
             };
             panel = panel
                 .child(self.label(label))
-                .child(Input::new(secret).mask_toggle());
+                .child(self.text_field(secret).mask_toggle());
         }
+        let is_clear = matches!(editor.field, Field::ForgetExpression);
         panel.child(
             self.row()
                 .justify_end()
-                .child(self.button(
+                .pt(px(6. * s))
+                .child(self.ol_button(
                     "cancel-edit",
                     self.t("common.cancel"),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
                     cx,
                     |view, window, cx| {
                         view.close_settings_editor();
@@ -211,20 +224,22 @@ impl Desktop {
                         cx.notify();
                     },
                 ))
-                .child(
-                    self.button(
-                        "save-edit",
-                        self.t(if matches!(editor.field, Field::ForgetExpression) {
-                            "common.clear"
-                        } else {
-                            "style.pack.save"
-                        }),
-                        cx,
-                        |view, _, cx| view.save_settings_editor(cx),
-                    )
-                    .bg(self.colors.ink)
-                    .text_color(self.colors.surface),
-                ),
+                .child(self.ol_button(
+                    "save-edit",
+                    self.t(if is_clear {
+                        "common.clear"
+                    } else {
+                        "style.pack.save"
+                    }),
+                    if is_clear {
+                        ButtonVariant::Danger
+                    } else {
+                        ButtonVariant::Primary
+                    },
+                    ButtonSize::Sm,
+                    cx,
+                    |view, _, cx| view.save_settings_editor(cx),
+                )),
         )
     }
 

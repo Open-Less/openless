@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, env, fs, path::Path};
 mod build_namespace;
 
 fn main() {
+    println!("cargo:rustc-env=OPENLESS_APP_VERSION={}",env!("CARGO_PKG_VERSION"));
     if env::var_os("OPENLESS_BUNDLE_ID").is_some() || env::var_os("OPENLESS_APP_DIR_NAME").is_some()
     {
         build_namespace::emit("com.openless.app", true);
