@@ -32,7 +32,13 @@ use gpui::{
 use gpui_component::Root;
 use openless_core::{BackendEvent, ports::HostAction};
 use service::Data;
-use std::sync::Arc;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 enum Message {
     RestartWithCopy,
@@ -47,6 +53,7 @@ enum Message {
     PlaybackEnded(Arc<std::sync::atomic::AtomicBool>, Result<()>),
     HistoryPreview(String, String),
     ModelTest(Box<openless_core::LocalAsrTestResult>),
+    ModelOpFinished(openless_core::LocalAsrRuntime, String, Result<()>),
     Sync(u64, Box<desktop::SyncEvent>),
     Failure(String),
     Host(HostAction),
@@ -56,6 +63,78 @@ enum Message {
     Microphone(String),
     PreviousStyle,
     Quit,
+}
+
+// AppKit can terminate inside run(). Keep teardown independent of GPUI's
+// time-limited quit future so a returning run loop can await the same work.
+struct Shutdown {
+    started: AtomicBool,
+    done: tokio::sync::watch::Sender<Option<Result<(), String>>>,
+    listener: tokio::task::JoinHandle<()>,
+    receive: async_channel::Receiver<Message>,
+    #[cfg(not(target_os = "linux"))]
+    backend: Arc<openless_core::OpenLessBackend>,
+    #[cfg(target_os = "linux")]
+    worker: std::sync::Mutex<Option<std::thread::JoinHandle<Result<()>>>>,
+}
+
+impl Shutdown {
+    fn start(&self) {
+        if self.started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.listener.abort();
+        let flush = tokio::task::spawn_blocking(preferences::flush_saves);
+        #[cfg(not(target_os = "linux"))]
+        let teardown = {
+            // Core still enqueues HideDictationFeedback when cancelling a session.
+            // Keep a receiver alive and make room even after GPUI drops its views.
+            let backend = self.backend.clone();
+            let receive = self.receive.clone();
+            tokio::spawn(async move {
+                for _ in 0..receive.len() {
+                    let _ = receive.try_recv();
+                }
+                let result = backend.shutdown().await;
+                receive.close();
+                result.map_err(anyhow::Error::from)
+            })
+        };
+        #[cfg(target_os = "linux")]
+        let teardown = {
+            // LinuxNativeRuntime::shutdown stops native listeners and calls Core itself.
+            self.receive.close();
+            let worker = self.worker.lock().unwrap().take().expect("first shutdown");
+            worker.thread().unpark();
+            tokio::task::spawn_blocking(move || {
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Linux desktop worker panicked"))?
+            })
+        };
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let (flush, teardown) = tokio::join!(flush, teardown);
+            let result = teardown
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r)
+                .and_then(|_| flush.map_err(anyhow::Error::from));
+            if let Err(error) = &result {
+                eprintln!("OpenLess shutdown: {error}");
+            }
+            let _ = done.send_replace(Some(result.map_err(|error| error.to_string())));
+        });
+    }
+
+    async fn wait(&self, limit: Duration) -> Result<()> {
+        let mut done = self.done.subscribe();
+        let result = tokio::time::timeout(limit, done.wait_for(Option::is_some)).await??;
+        result
+            .as_ref()
+            .expect("completed shutdown")
+            .clone()
+            .map_err(anyhow::Error::msg)
+    }
 }
 
 fn main() -> Result<()> {
@@ -143,7 +222,28 @@ fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     let has_tray = host.tray_available();
     #[cfg(target_os = "linux")]
-    let worker = host.serve(send.clone(), executor.handle().clone());
+    let minimized = platform_login::minimized(&settings, &backend, has_tray);
+    #[cfg(target_os = "linux")]
+    let pending_startup_minimize = Arc::new(AtomicBool::new(minimized));
+    #[cfg(target_os = "linux")]
+    let shortcut_portal = host.shortcut_portal();
+    #[cfg(target_os = "linux")]
+    let worker = host.serve(
+        send.clone(),
+        executor.handle().clone(),
+        pending_startup_minimize.clone(),
+    );
+    let shutdown = Arc::new(Shutdown {
+        started: AtomicBool::new(false),
+        done: tokio::sync::watch::channel(None).0,
+        listener,
+        receive: receive.clone(),
+        #[cfg(not(target_os = "linux"))]
+        backend: backend.clone(),
+        #[cfg(target_os = "linux")]
+        worker: std::sync::Mutex::new(Some(worker)),
+    });
+    let on_quit = shutdown.clone();
     let app_backend = Arc::clone(&backend);
     let notify = send.clone();
     let application = Application::new().with_assets(assets::Assets);
@@ -155,11 +255,13 @@ fn main() -> Result<()> {
         });
     }
     application.run(move |cx: &mut App| {
-        // AppKit can terminate inside the run loop. Drain before GPUI starts
-        // its time-limited wait for asynchronous quit handlers.
-        cx.on_app_quit(|_| {
-            preferences::flush_saves();
-            async {}
+        cx.on_app_quit(move |_| {
+            on_quit.start();
+            let shutdown = on_quit.clone();
+            async move {
+                // GPUI 0.2.2 gives the combined quit handlers 100ms.
+                let _ = shutdown.wait(Duration::from_millis(90)).await;
+            }
         })
         .detach();
         gpui_component::init(cx);
@@ -186,6 +288,7 @@ fn main() -> Result<()> {
                 false
             }
         };
+        #[cfg(not(target_os = "linux"))]
         let minimized = platform_login::minimized(&settings, &app_backend, has_tray);
         let mut dimensions = if cfg!(target_os = "macos") {
             size(px(1400.), px(900.))
@@ -226,22 +329,27 @@ fn main() -> Result<()> {
                     false
                 });
             }
-            #[cfg(target_os = "linux")]
-            if minimized {
-                // GPUI 0.2.2 maps Linux windows unconditionally. Wait for initial configure.
-                window.on_next_frame(|window, _| window.minimize_window());
-            }
-            #[cfg(target_os = "macos")]
-            if !minimized {
-                window.on_next_frame(|window, cx| {
-                    cx.activate(true);
-                    window.activate_window();
-                    window.refresh();
-                });
-            }
             let view = cx.new(|cx| {
                 desktop::Desktop::new(app_backend, settings, notify, receive, window, cx)
             });
+            #[cfg(target_os = "linux")]
+            view.update(cx, |view, _| view.shortcut_portal = shortcut_portal);
+            #[cfg(target_os = "linux")]
+            if minimized {
+                // GPUI 0.2.2 maps Linux windows unconditionally. Wait for initial configure.
+                view.update(cx, |view, _| {
+                    view.pending_startup_minimize = Some(pending_startup_minimize.clone());
+                });
+                window.on_next_frame(move |window, _| {
+                    if pending_startup_minimize.swap(false, Ordering::AcqRel) {
+                        window.minimize_window();
+                    }
+                });
+            }
+            #[cfg(target_os = "macos")]
+            if !minimized {
+                view.update(cx, |view, cx| view.schedule_startup_activation(window, cx));
+            }
             cx.new(|cx| Root::new(view, window, cx))
         }) {
             eprintln!("OpenLess window: {error}");
@@ -258,19 +366,13 @@ fn main() -> Result<()> {
             cx.activate(true);
         }
     });
-    preferences::flush_saves();
-    send.close();
-    listener.abort();
-    #[cfg(target_os = "linux")]
-    {
-        worker.thread().unpark();
-        worker
-            .join()
-            .map_err(|_| anyhow::anyhow!("Linux desktop worker panicked"))?;
+    shutdown.start();
+    let result = executor.block_on(shutdown.wait(Duration::from_secs(5)));
+    drop(_entered);
+    if let Ok(runtime) = Arc::try_unwrap(executor) {
+        runtime.shutdown_timeout(Duration::from_millis(250));
     }
-    #[cfg(not(target_os = "linux"))]
-    executor.block_on(backend.shutdown())?;
-    Ok(())
+    result
 }
 
 struct RestoreEffects;

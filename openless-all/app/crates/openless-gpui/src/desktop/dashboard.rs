@@ -763,6 +763,8 @@ impl Desktop {
             .pl(px(4. * s))
             .text_size(px(16. * s))
             .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .flex_shrink_0()
             .child(title);
         let mut left = div().flex().flex_1().min_w_0().flex_col().justify_between();
         let mut panel = self
@@ -792,7 +794,8 @@ impl Desktop {
                     .child(
                         self.row()
                             .justify_between()
-                            .child(heading.text_size(px(14. * s)).min_w_0())
+                            .gap(px(8. * s))
+                            .child(heading.text_size(px(14. * s)))
                             .child(summary),
                     )
                     .child(grid);

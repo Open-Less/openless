@@ -934,7 +934,7 @@ impl Desktop {
                 .items_center()
                 .justify_between()
                 .gap(px(16. * s))
-                .py(px(7. * s))
+                .py(px(5. * s))
                 .when(!first, |row| {
                     row.border_t(px(0.5)).border_color(c.line_soft)
                 })
@@ -950,7 +950,7 @@ impl Desktop {
                 .child(div().flex_shrink_0().child(control))
         };
 
-        let hero = self.card().p(px(16. * s)).child(
+        let hero = self.card().p(px(14. * s)).child(
             div()
                 .w_full()
                 .flex()
@@ -958,8 +958,8 @@ impl Desktop {
                 .gap(px(14. * s))
                 .child(
                     gpui::img(crate::assets::app_icon())
-                        .size(px(52. * s))
-                        .rounded(px(13. * s))
+                        .size(px(46. * s))
+                        .rounded(px(12. * s))
                         .shadow(c.shadow_sm())
                         .flex_shrink_0(),
                 )
@@ -994,7 +994,7 @@ impl Desktop {
         let resources = self
             .card()
             .px(px(18. * s))
-            .py(px(6. * s))
+            .py(px(4. * s))
             .gap_0()
             .child(compact_row(
                 self.t("aboutResources.website"),
@@ -1040,7 +1040,7 @@ impl Desktop {
                 false,
                 self.ol_button(
                     "modal.about.feedbackBtn",
-                    format!("{} ↗", self.t("modal.about.feedbackBtn")),
+                    self.t("modal.about.feedbackBtn"),
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     cx,
@@ -1067,7 +1067,7 @@ impl Desktop {
         let updates = self
             .card()
             .px(px(18. * s))
-            .py(px(6. * s))
+            .py(px(4. * s))
             .gap_0()
             .child(compact_row(
                 self.t("settings.recording.autoUpdateCheckLabel"),
@@ -1106,32 +1106,48 @@ impl Desktop {
                 )
                 .into_any_element(),
             ))
-            .child(compact_row(
-                self.t("desktopGuide.reopen"),
-                false,
-                self.ol_button(
-                    "reopen",
-                    self.t("desktopGuide.reopen"),
-                    ButtonVariant::Secondary,
-                    ButtonSize::Sm,
-                    cx,
-                    |view, window, cx| {
-                        if view.preference(window, cx, |prefs| {
-                            prefs.onboarding_step = Some("welcome".into());
-                            prefs.onboarding_answers.clear();
-                        }) {
-                            view.navigate(Page::Guide, window, cx);
-                        }
-                    },
-                )
-                .into_any_element(),
-            ));
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16. * s))
+                    .py(px(6. * s))
+                    .border_t(px(0.5))
+                    .border_color(c.line_soft)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(12. * s))
+                            .text_color(c.ink_3)
+                            .child(self.t("desktopGuide.reopenHint")),
+                    )
+                    .child(
+                        div().flex_shrink_0().child(self.ol_button(
+                            "reopen",
+                            self.t("desktopGuide.reopen"),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            cx,
+                            |view, window, cx| {
+                                if view.preference(window, cx, |prefs| {
+                                    prefs.onboarding_step = Some("welcome".into());
+                                    prefs.onboarding_answers.clear();
+                                }) {
+                                    view.navigate(Page::Guide, window, cx);
+                                }
+                            },
+                        )),
+                    ),
+            );
 
         div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(12. * s))
+            .gap(px(8. * s))
             .child(hero)
             .child(resources)
             .child(updates)

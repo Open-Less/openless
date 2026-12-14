@@ -13,23 +13,42 @@ use openless_core::{
     DictationInsertStatus, DictationPhase as Phase, DictationResult, DictationStateSnapshot,
     OpenLessBackend, shared_types::CapsuleDisplayMode,
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 pub(super) struct Capsule {
     backend: Arc<OpenLessBackend>,
     sender: Sender<Message>,
     model: Rc<RefCell<Model>>,
     mode: CapsuleDisplayMode,
+    wake: Option<gpui::Task<()>>,
 }
 
 impl Render for Capsule {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = div().relative().size_full();
-        if self.model.borrow().expired() {
-            window.on_next_frame(|window, _| window.remove_window());
-            return root;
+        match self.model.borrow().next_frame_delay() {
+            None => {
+                self.wake = None;
+                window.on_next_frame(|window, _| window.remove_window());
+                return root;
+            }
+            Some(Duration::ZERO) => {
+                self.wake = None;
+                window.request_animation_frame();
+            }
+            Some(delay) if self.wake.is_none() => {
+                // Dropping a GPUI task cancels it, including on a phase change or close.
+                let timer = gpui::Timer::after(delay);
+                self.wake = Some(cx.spawn(async move |view, cx| {
+                    timer.await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.wake = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            Some(_) => {}
         }
-        window.request_animation_frame();
         let pointer = native::panel_pointer(window);
         let scene = self.model.borrow_mut().draw(pointer);
         native::panel_input(
@@ -56,7 +75,12 @@ impl Render for Capsule {
                     .whitespace_nowrap()
                     .child(text)
             } else {
-                element.rounded(px(layer.radius)).bg(rgba(layer.color))
+                element
+                    .rounded(px(layer.radius))
+                    .bg(rgba(layer.color))
+                    .when_some(layer.border, |element, (width, color)| {
+                        element.border(px(width)).border_color(rgba(color))
+                    })
             });
         }
         for (index, (r, action)) in scene.hits.into_iter().enumerate() {
@@ -69,6 +93,7 @@ impl Render for Capsule {
                     .w(px(r.w))
                     .h(px(r.h))
                     .cursor_pointer()
+                    .on_hover(cx.listener(|_, _, _, cx| cx.notify()))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.model.borrow_mut().click(
                             action.clone(),
@@ -84,10 +109,23 @@ impl Render for Capsule {
 }
 
 impl Desktop {
+    pub(super) fn set_capsule_theme(&self, cx: &mut Context<Self>) {
+        for panel in &self.capsules {
+            let _ = panel.update(cx, |view, _, cx| {
+                view.model.borrow_mut().dark = self.colors.is_dark;
+                cx.notify();
+            });
+        }
+    }
+
     pub(super) fn update_transcript(&self, cx: &mut Context<Self>) {
         if let Some(panel) = self.capsules.first() {
             let _ = panel.update(cx, |view, _, cx| {
-                view.model.borrow_mut().transcript = self.transcript.text().to_owned();
+                let mut model = view.model.borrow_mut();
+                if terminal(model.state.phase) {
+                    return;
+                }
+                model.transcript = self.transcript.text().to_owned();
                 cx.notify();
             });
         }
@@ -121,6 +159,10 @@ impl Desktop {
                 model.update(state, &view.backend.get_preferences(), &view.backend);
                 cx.notify();
             });
+            // Panels share a model, but a sleeping panel needs its own invalidation.
+            for other in self.capsules.iter().skip(1) {
+                let _ = other.update(cx, |_, _, cx| cx.notify());
+            }
         }
     }
 
@@ -176,7 +218,9 @@ impl Desktop {
                         return false;
                     }
                     existing = Some(view.model.clone());
-                    cx.notify();
+                    if view.model.borrow().needs_repaint(&state, &prefs) {
+                        cx.notify();
+                    }
                     true
                 })
                 .unwrap_or(false)
@@ -192,6 +236,7 @@ impl Desktop {
             return;
         };
         let mut model = Model::new(session, Catalog::new(&self.settings.locale));
+        model.dark = self.colors.is_dark;
         model.update(state, &prefs, &self.backend);
         model.transcript = self.transcript.text().to_owned();
         let model = Rc::new(RefCell::new(model));
@@ -244,6 +289,7 @@ impl Desktop {
                 sender: self.sender.clone(),
                 model: model.clone(),
                 mode,
+                wake: None,
             };
             match cx.open_window(options, move |window, cx| {
                 native::show_panel_at(window, display_id, panel_bounds);

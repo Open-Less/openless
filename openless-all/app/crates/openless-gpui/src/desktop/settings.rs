@@ -53,6 +53,8 @@ impl Desktop {
 }
 
 pub(super) struct Workspace {
+    #[cfg(target_os = "linux")]
+    portal_busy: bool,
     pub dsp: bool,
     voice_operation: Option<u64>,
     capture_focus: gpui::FocusHandle,
@@ -74,6 +76,8 @@ impl Workspace {
             |_, _, _: &gpui_component::input::InputEvent, cx| cx.notify(),
         );
         Self {
+            #[cfg(target_os = "linux")]
+            portal_busy: false,
             capture_focus: cx.focus_handle(),
             modifier: None,
             editor: None,
@@ -340,7 +344,7 @@ impl Desktop {
         };
         let changed = self.page != page;
         if changed {
-            self.navigate(page, window, cx);
+            self.switch_page(page, window, cx);
         } else if !self.input.read(cx).value().is_empty() {
             self.input
                 .update(cx, |field, cx| field.set_value("", window, cx));
@@ -359,9 +363,7 @@ impl Desktop {
         }
         self.section = item.section;
         self.detail = item.id;
-        if page == Page::Settings
-            && (!changed || self.detail.is_some() || self.section == "privacy")
-        {
+        if changed || page == Page::Settings {
             self.reload(cx);
         }
         self.cancel_capture(cx);
@@ -929,6 +931,68 @@ impl Desktop {
         self.setting_row(key).child(buttons)
     }
 
+    #[cfg(target_os = "linux")]
+    fn wayland_shortcuts(&self, prefs: &UserPreferences, cx: &Context<Self>) -> Div {
+        let shortcuts = self.shortcuts(prefs, cx);
+        let Some(portal) = &self.shortcut_portal else {
+            return shortcuts;
+        };
+        let status = portal.status();
+        let enabled = status["enabled"] == true;
+        let busy = self.settings_ui.portal_busy || status["authorizing"] == true;
+        let label = if busy {
+            "settings.permissions.hotkeyStarting"
+        } else if enabled {
+            "settings.shortcuts.disable"
+        } else {
+            "settings.shortcuts.enable"
+        };
+        let button = self.ol_button(
+            "wayland-shortcuts",
+            self.t(label),
+            ButtonVariant::Secondary,
+            ButtonSize::Sm,
+            cx,
+            move |view, _, cx| {
+                if busy || view.settings_ui.portal_busy || view.shortcut_capture.is_some() {
+                    return;
+                }
+                let Some(portal) = view.shortcut_portal.clone() else {
+                    return;
+                };
+                let backend = view.backend.clone();
+                let sender = view.sender.clone();
+                view.settings_ui.portal_busy = true;
+                view.notice = None;
+                cx.notify();
+                let task = tokio::task::spawn_blocking(move || {
+                    crate::linux::set_shortcut_portal(&portal, &backend, &sender, !enabled)
+                });
+                cx.spawn(async move |view, cx| {
+                    let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
+                    let _ = view.update(cx, |view, cx| {
+                        view.settings_ui.portal_busy = false;
+                        if let Err(error) = result {
+                            view.notice = Some(error.to_string());
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            },
+        );
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(
+                self.setting_row("settings.permissions.hotkeyLabel")
+                    .child("Wayland")
+                    .child(button),
+            )
+            .child(shortcuts)
+    }
+
     pub(super) fn settings_page(&self, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let inner = if let Some(editor) = &self.settings_ui.editor {
@@ -937,6 +1001,9 @@ impl Desktop {
             let prefs = self.backend.get_preferences();
             match self.section {
                 "appearance" => self.appearance_settings(cx),
+                #[cfg(target_os = "linux")]
+                "shortcuts" => self.wayland_shortcuts(&prefs, cx),
+                #[cfg(not(target_os = "linux"))]
                 "shortcuts" => self.shortcuts(&prefs, cx),
                 "privacy" => self.privacy_settings(&prefs, cx),
                 "advanced" if self.detail.is_some() => self.advanced(&prefs, cx),

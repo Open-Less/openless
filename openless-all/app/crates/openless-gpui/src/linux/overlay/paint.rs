@@ -1,7 +1,34 @@
 use super::{Rect, Scene};
 use crate::platform_capsule::{HEIGHT, WIDTH};
 use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache};
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
+
+fn rounded_rect(rect: Rect, radius: f32, inset: f32) -> Option<Path> {
+    let (x, y) = (rect.x + inset, rect.y + inset);
+    let (right, bottom) = (rect.x + rect.w - inset, rect.y + rect.h - inset);
+    let r = (radius.min(rect.w * 0.5).min(rect.h * 0.5) - inset).max(0.);
+    // Cubic quarter-circle, also used for the centerline of the inset stroke.
+    let k = r * 0.552_284_8;
+    let mut path = PathBuilder::new();
+    path.move_to(x + r, y);
+    path.line_to(right - r, y);
+    path.cubic_to(right - r + k, y, right, y + r - k, right, y + r);
+    path.line_to(right, bottom - r);
+    path.cubic_to(
+        right,
+        bottom - r + k,
+        right - r + k,
+        bottom,
+        right - r,
+        bottom,
+    );
+    path.line_to(x + r, bottom);
+    path.cubic_to(x + r - k, bottom, x, bottom - r + k, x, bottom - r);
+    path.line_to(x, y + r);
+    path.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    path.close();
+    path.finish()
+}
 
 pub(super) struct Painter {
     fonts: FontSystem,
@@ -30,29 +57,24 @@ impl Painter {
                 self.label(text, *size, Color::rgba(r, g, b, a), layer.rect, scale);
                 continue;
             }
-            let Rect { x, y, w, h } = layer.rect;
-            let radius = layer.radius.min(w * 0.5).min(h * 0.5);
-            let mut path = PathBuilder::new();
-            path.move_to(x + radius, y);
-            path.line_to(x + w - radius, y);
-            path.quad_to(x + w, y, x + w, y + radius);
-            path.line_to(x + w, y + h - radius);
-            path.quad_to(x + w, y + h, x + w - radius, y + h);
-            path.line_to(x + radius, y + h);
-            path.quad_to(x, y + h, x, y + h - radius);
-            path.line_to(x, y + radius);
-            path.quad_to(x, y, x + radius, y);
-            path.close();
-            if let Some(path) = path.finish() {
+            if let Some(path) = rounded_rect(layer.rect, layer.radius, 0.) {
                 let mut paint = Paint::default();
                 paint.set_color_rgba8(r, g, b, a);
-                self.image.fill_path(
-                    &path,
-                    &paint,
-                    FillRule::Winding,
-                    Transform::from_scale(scale, scale),
-                    None,
-                );
+                let transform = Transform::from_scale(scale, scale);
+                self.image
+                    .fill_path(&path, &paint, FillRule::Winding, transform, None);
+                if let Some((width, color)) = layer.border
+                    && let Some(edge) = rounded_rect(layer.rect, layer.radius, width * 0.5)
+                {
+                    let [r, g, b, a] = color.to_be_bytes();
+                    paint.set_color_rgba8(r, g, b, a);
+                    let stroke = Stroke {
+                        width,
+                        ..Default::default()
+                    };
+                    self.image
+                        .stroke_path(&edge, &paint, &stroke, transform, None);
+                }
             }
         }
         // Both XRender ARGB32 and wl_shm::Argb8888 use premultiplied native-endian words.

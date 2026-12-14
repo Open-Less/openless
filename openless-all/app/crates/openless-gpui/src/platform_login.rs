@@ -140,7 +140,11 @@ pub fn minimized(ui: &UiPreferences, backend: &OpenLessBackend, tray: bool) -> b
     }
     #[cfg(not(target_os = "linux"))]
     {
-        (explicit || backend.get_preferences().start_minimized)
+        #[cfg(windows)]
+        let login = std::env::args_os().any(|arg| arg == "--autostart");
+        #[cfg(not(windows))]
+        let login = true;
+        (explicit || (login && backend.get_preferences().start_minimized))
             && !openless_gpui_native::login::permission_recovery_required()
     }
 }

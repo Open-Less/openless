@@ -3,7 +3,7 @@ use super::theme::{RADIUS_CARD, RADIUS_CONTROL, RADIUS_PANEL};
 use super::{Desktop, Dialog, Page};
 use gpui::{Context, Div, FontWeight, PromptButton, PromptLevel, div, prelude::*, px};
 use openless_core::{
-    ChannelKind, ProviderKind, ProviderSlot, provider_rules::provider_descriptors,
+    ChannelKind, LocalAsrTarget, ProviderKind, ProviderSlot, provider_rules::provider_descriptors,
     shared_types::PipelineMode,
 };
 
@@ -104,11 +104,11 @@ impl Desktop {
                     .flex_col()
                     .items_center()
                     .justify_end()
-                    .px(px(14. * s))
-                    .pt(px(12. * s))
-                    .pb(px(10. * s))
+                    .px(px(9. * s))
+                    .pt(px(10. * s))
+                    .pb(px(9. * s))
                     .cursor_pointer()
-                    .text_size(px(13. * s))
+                    .text_size(px(12.5 * s))
                     .whitespace_nowrap()
                     .when(active, |el| {
                         el.text_color(c.ink)
@@ -559,6 +559,28 @@ impl Desktop {
         body.child(self.label(self.t("settings.channels.orderHint")))
     }
 
+    fn perform_model(
+        &mut self,
+        target: &LocalAsrTarget,
+        cx: &mut Context<Self>,
+        task: impl Future<Output = anyhow::Result<()>> + Send + 'static,
+    ) {
+        let runtime = target.runtime;
+        let id = target.model_id().to_owned();
+        if !self.model_ops.insert((runtime, id.clone())) {
+            return;
+        }
+        self.notice = None;
+        let sender = self.sender.clone();
+        tokio::spawn(async move {
+            let result = task.await;
+            let _ = sender
+                .send(crate::Message::ModelOpFinished(runtime, id, result))
+                .await;
+        });
+        cx.notify();
+    }
+
     fn experiment_models(&self, cx: &Context<Self>) -> Div {
         use openless_core::experimental_asr::ExperimentalAsrPhase as Phase;
         let s = self.scale();
@@ -640,8 +662,11 @@ impl Desktop {
                     cx,
                     move |view, _, cx| {
                         let task = task.clone();
-                        view.perform(cx, async move {
-                            task.set_enabled(model, retry || !enabled)?;
+                        view.perform_model(&model.target(), cx, async move {
+                            tokio::task::spawn_blocking(move || {
+                                task.set_enabled(model, retry || !enabled)
+                            })
+                            .await??;
                             Ok(())
                         });
                     },
@@ -657,6 +682,12 @@ impl Desktop {
                     ButtonSize::Sm,
                     cx,
                     move |view, window, cx| {
+                        if view
+                            .model_ops
+                            .contains(&(model.target().runtime, model.model_id().to_owned()))
+                        {
+                            return;
+                        }
                         let reply = window.prompt(
                             PromptLevel::Warning,
                             &view.t("experimentalAsr.deleteSupportLibraryConfirm"),
@@ -668,7 +699,7 @@ impl Desktop {
                             cx,
                         );
                         let task = task.clone();
-                        view.perform(cx, async move {
+                        view.perform_model(&model.target(), cx, async move {
                             if reply.await? == 0 {
                                 task.delete_model(model).await?;
                             }
@@ -779,19 +810,17 @@ impl Desktop {
             let restart_required = runtime_status.is_some_and(|st| st.restart_required);
             let loaded = is_active && runtime_status.is_some_and(|st| st.loaded);
 
-            if let Some(progress) = self.downloads.get(target.model_id()) {
-                let pct = if progress.bytes_total > 0 {
-                    (progress.bytes_downloaded as f32 / progress.bytes_total as f32).clamp(0., 1.)
-                } else {
-                    0.0
-                };
-                let size = if progress.bytes_total > 0 {
-                    format!(
-                        "{}%",
-                        progress.bytes_downloaded.saturating_mul(100) / progress.bytes_total
-                    )
-                } else {
-                    format!("{} MiB", progress.bytes_downloaded / 1_048_576)
+            let key = (target.runtime, target.model_id().to_owned());
+            let progress = self.downloads.get(&key);
+            // Manifest lookup is already cancellable before the first byte event.
+            if progress.is_some() || (!installed && self.model_ops.contains(&key)) {
+                let (pct, size) = match progress {
+                    Some(p) if p.bytes_total > 0 => (
+                        (p.bytes_downloaded as f32 / p.bytes_total as f32).clamp(0., 1.),
+                        format!("{}%", p.bytes_downloaded.saturating_mul(100) / p.bytes_total),
+                    ),
+                    Some(p) => (0., format!("{} MiB", p.bytes_downloaded / 1_048_576)),
+                    None => (0., self.t("common.loading")),
                 };
                 list = list.child(
                     div()
@@ -912,6 +941,9 @@ impl Desktop {
                         ButtonSize::Sm,
                         cx,
                         move |view, window, cx| {
+                            if view.model_ops.contains(&key) {
+                                return;
+                            }
                             let answer = window.prompt(
                                 PromptLevel::Warning,
                                 &view.t("settings.providers.localAsrDelete"),
@@ -924,7 +956,7 @@ impl Desktop {
                             );
                             let backend = view.backend.clone();
                             let target = delete_target.clone();
-                            view.perform(cx, async move {
+                            view.perform_model(&delete_target, cx, async move {
                                 if answer.await? == 0 {
                                     backend.services().local_asr.delete_model(target).await?;
                                 }
@@ -944,7 +976,7 @@ impl Desktop {
                             let backend = view.backend.clone();
                             let sender = view.sender.clone();
                             let target = test_target.clone();
-                            view.perform(cx, async move {
+                            view.perform_model(&test_target, cx, async move {
                                 let result =
                                     backend.services().local_asr.test_model(target).await?;
                                 let _ = sender
@@ -969,8 +1001,9 @@ impl Desktop {
                     cx,
                     move |view, _, cx| {
                         let backend = view.backend.clone();
-                        let target = target.clone();
-                        view.perform(cx, async move {
+                        let operation = target.clone();
+                        view.perform_model(&target, cx, async move {
+                            let target = operation;
                             let engine = &backend.services().local_asr;
                             if installed {
                                 let provider_id = match target.runtime {

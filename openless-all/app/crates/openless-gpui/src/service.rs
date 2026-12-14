@@ -5,7 +5,7 @@ use openless_core::{
     DictionaryEntry, HistorySource, LocalAsrModel, LocalAsrRuntime, MarketplaceListItem,
     MarketplaceQuery, OpenLessBackend, app_style_routing::AppStyleRouting, style_packs::StylePack,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -92,26 +92,12 @@ pub struct Data {
 }
 
 impl Data {
-    pub async fn load(
-        backend: &OpenLessBackend,
-        page: Page,
-        query: String,
-        sort: &'static str,
-        settings_target: &'static str,
-    ) -> Result<Self> {
+    fn read_repositories(backend: &OpenLessBackend, page: Page) -> Result<Self> {
         let mut data = Self::default();
         match page {
-            Page::Guide => {
-                data.credentials = backend.get_credentials_status().await.ok();
-            }
+            Page::Guide | Page::Ask | Page::Services => {}
             Page::Sync => {
                 data.sync = Some(backend.cloud_sync_e2ee_status()?);
-                data.market_auth = backend
-                    .services()
-                    .marketplace
-                    .auth_status()
-                    .await
-                    .is_ok_and(|status| status.signed_in);
             }
             Page::Overview => {
                 data.history = backend.list_history()?;
@@ -148,7 +134,6 @@ impl Data {
                     }
                     Err(_) => data.apps_failed = true,
                 }
-                data.credentials = backend.get_credentials_status().await.ok();
             }
             Page::Usage => {
                 data.history = backend.list_history()?;
@@ -207,12 +192,107 @@ impl Data {
                     .map(|item| (item.id, item.pattern, item.replacement))
                     .collect();
             }
-            Page::Styles | Page::AppStyles => {
+            Page::Styles | Page::AppStyles | Page::Marketplace | Page::Translation => {
                 data.packs =
                     backend.list_style_packs(&backend.get_preferences().active_style_pack_id)?;
                 if page == Page::AppStyles {
                     data.routing = Some(backend.app_style_routing()?);
+                } else if page == Page::Translation {
+                    (data.languages, data.selected_language) = backend.list_translation_targets();
                 }
+            }
+            Page::Models if cfg!(target_os = "macos") => {
+                if let Some(models) = &backend.services().experimental_asr {
+                    data.experimental_models = models.status()?;
+                }
+            }
+            Page::Models => {
+                // Both futures inspect the model store synchronously before awaiting
+                // native adapters. Drive those mixed reads on the blocking pool.
+                let runtime_handle = tokio::runtime::Handle::current();
+                let engine = &backend.services().local_asr;
+                #[cfg(target_os = "windows")]
+                let runtimes = [LocalAsrRuntime::Foundry, LocalAsrRuntime::SherpaOnnx];
+                #[cfg(target_os = "macos")]
+                let runtimes = [LocalAsrRuntime::Generic, LocalAsrRuntime::SherpaOnnx];
+                #[cfg(target_os = "linux")]
+                let runtimes = [LocalAsrRuntime::SherpaOnnx];
+                let mut failure = None;
+                for runtime in runtimes {
+                    match runtime_handle.block_on(engine.list_models(runtime)) {
+                        Ok(models) => data.models.extend(models),
+                        Err(error) => failure = Some(error),
+                    }
+                    if let Ok(status) = runtime_handle.block_on(engine.runtime_status(runtime)) {
+                        data.model_runtimes.push(status);
+                    }
+                }
+                if data.models.is_empty()
+                    && let Some(error) = failure
+                {
+                    return Err(error.into());
+                }
+            }
+            Page::Settings => {
+                let started = std::time::Instant::now();
+                data.packs = backend
+                    .list_style_packs(&backend.get_preferences().active_style_pack_id)
+                    .unwrap_or_default();
+                data.expression_directions =
+                    backend
+                        .expression_profile_directions()
+                        .ok()
+                        .map(|directions| {
+                            directions
+                                .into_iter()
+                                .filter_map(|direction| {
+                                    let feature = serde_json::to_value(direction.feature).ok()?;
+                                    let suffix = if direction.direction > 0 {
+                                        "More"
+                                    } else {
+                                        "Less"
+                                    };
+                                    Some(format!(
+                                        "settings.expressionLearning.{}{suffix}",
+                                        feature.as_str()?
+                                    ))
+                                })
+                                .collect()
+                        });
+                data.intent = load_entry_settings(backend.data_dir())
+                    .ok()
+                    .and_then(|value| value.get("intentMode")?.as_str().map(str::to_owned));
+                data.settings_latency
+                    .push(("modal.sections.general", started.elapsed().as_millis()));
+            }
+        }
+        Ok(data)
+    }
+
+    pub async fn load(
+        backend: &Arc<OpenLessBackend>,
+        page: Page,
+        query: String,
+        sort: &'static str,
+        settings_target: &'static str,
+    ) -> Result<Self> {
+        let mut data = if matches!(page, Page::Guide | Page::Ask | Page::Services) {
+            Self::default()
+        } else {
+            let backend = backend.clone();
+            tokio::task::spawn_blocking(move || Self::read_repositories(&backend, page)).await??
+        };
+        match page {
+            Page::Guide | Page::Overview => {
+                data.credentials = backend.get_credentials_status().await.ok();
+            }
+            Page::Sync => {
+                data.market_auth = backend
+                    .services()
+                    .marketplace
+                    .auth_status()
+                    .await
+                    .is_ok_and(|status| status.signed_in);
             }
             Page::Marketplace => {
                 let market = &backend.services().marketplace;
@@ -220,8 +300,6 @@ impl Data {
                     .auth_status()
                     .await
                     .is_ok_and(|status| status.signed_in);
-                data.packs =
-                    backend.list_style_packs(&backend.get_preferences().active_style_pack_id)?;
                 if data.market_auth {
                     data.liked = market
                         .my_likes()
@@ -255,12 +333,6 @@ impl Data {
                             .retain(|item| data.liked.contains(&item.id));
                     }
                 }
-            }
-            Page::Ask => {}
-            Page::Translation => {
-                data.packs =
-                    backend.list_style_packs(&backend.get_preferences().active_style_pack_id)?;
-                (data.languages, data.selected_language) = backend.list_translation_targets();
             }
             Page::Services => {
                 data.credentials = Some(backend.get_credentials_status().await?);
@@ -296,71 +368,7 @@ impl Data {
                         .extend(channels.into_iter().map(|channel| (kind, channel)));
                 }
             }
-            Page::Models if cfg!(target_os = "macos") => {
-                if let Some(models) = &backend.services().experimental_asr {
-                    data.experimental_models = models.status()?;
-                }
-            }
-            Page::Models => {
-                let engine = &backend.services().local_asr;
-                #[cfg(target_os = "windows")]
-                let runtimes = [LocalAsrRuntime::Foundry, LocalAsrRuntime::SherpaOnnx];
-                #[cfg(target_os = "macos")]
-                let runtimes = [LocalAsrRuntime::Generic, LocalAsrRuntime::SherpaOnnx];
-                #[cfg(target_os = "linux")]
-                let runtimes = [LocalAsrRuntime::SherpaOnnx];
-                let mut failure = None;
-                for runtime in runtimes {
-                    match engine.list_models(runtime).await {
-                        Ok(models) => data.models.extend(models),
-                        Err(error) => failure = Some(error),
-                    }
-                    if let Ok(status) = engine.runtime_status(runtime).await {
-                        data.model_runtimes.push(status);
-                    }
-                }
-                if data.models.is_empty() {
-                    if let Some(error) = failure {
-                        return Err(error.into());
-                    }
-                }
-            }
             Page::Settings => {
-                let started = std::time::Instant::now();
-                data.packs = backend
-                    .list_style_packs(&backend.get_preferences().active_style_pack_id)
-                    .unwrap_or_default();
-                data.expression_directions =
-                    backend
-                        .expression_profile_directions()
-                        .ok()
-                        .map(|directions| {
-                            directions
-                                .into_iter()
-                                .filter_map(|direction| {
-                                    let feature = serde_json::to_value(direction.feature).ok()?;
-                                    let suffix = if direction.direction > 0 {
-                                        "More"
-                                    } else {
-                                        "Less"
-                                    };
-                                    Some(format!(
-                                        "settings.expressionLearning.{}{suffix}",
-                                        feature.as_str()?
-                                    ))
-                                })
-                                .collect()
-                        });
-                data.intent = load_entry_settings(backend.data_dir())
-                    .ok()
-                    .and_then(|value| {
-                        value
-                            .get("intentMode")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_owned)
-                    });
-                data.settings_latency
-                    .push(("modal.sections.general", started.elapsed().as_millis()));
                 let started = std::time::Instant::now();
                 data.hotkey_status = backend.services().platform.hotkey_status().await.ok();
                 data.settings_latency
@@ -399,6 +407,7 @@ impl Data {
                     started.elapsed().as_millis(),
                 ));
             }
+            _ => {}
         }
         if page == Page::Guide
             || (page == Page::Settings

@@ -1,5 +1,6 @@
 mod overlay;
 mod shortcut;
+pub(crate) use overlay::set_capsule_dark;
 pub use shortcut::ShortcutCapture;
 
 use std::{path::PathBuf, sync::Arc, thread, time::Duration};
@@ -8,9 +9,9 @@ use anyhow::{Context, Result};
 use async_channel::Sender;
 use openless_core::{BackendConfig, OpenLessBackend, ports::HostAction};
 use openless_linux_host::{
-    Fcitx5HotkeyListener, LinuxBackendBuilder, LinuxCapabilitySnapshot, LinuxHostActions,
-    LinuxHotkeyEvent, LinuxLaunchIntent, LinuxNativeRuntime, LinuxTextInserter, LinuxTray,
-    SingleInstanceBroker, SingleInstanceRole, TextAccess, TrayCommand, X11HotkeyListener,
+    Fcitx5HotkeyListener, GlobalShortcuts, LinuxBackendBuilder, LinuxCapabilitySnapshot,
+    LinuxHostActions, LinuxHotkeyEvent, LinuxLaunchIntent, LinuxNativeRuntime, LinuxTextInserter,
+    LinuxTray, SingleInstanceBroker, SingleInstanceRole, TextAccess, TrayCommand, X11HotkeyListener,
 };
 
 use crate::Message;
@@ -41,9 +42,51 @@ pub struct Host {
     tray: Option<LinuxTray>,
 }
 
+pub(crate) fn set_shortcut_portal(
+    portal: &GlobalShortcuts,
+    backend: &OpenLessBackend,
+    sender: &Sender<Message>,
+    enable: bool,
+) -> Result<()> {
+    use openless_core::DictationPhase as Phase;
+
+    if !enable {
+        portal.disable();
+        return Ok(());
+    }
+    let idle = || {
+        matches!(
+            backend.snapshot().dictation.phase,
+            Phase::Idle | Phase::Completed | Phase::Cancelled | Phase::Failed
+        )
+    };
+    anyhow::ensure!(
+        idle(),
+        "Stop recording before authorizing desktop shortcuts"
+    );
+    if sender.is_closed() {
+        return Ok(());
+    }
+    portal.enable(&backend.get_preferences())?;
+    if sender.is_closed() || !idle() {
+        portal.disable();
+        anyhow::bail!("Desktop shortcut authorization interrupted");
+    }
+    portal.check_preferences(&backend.get_preferences());
+    Ok(())
+}
+
 impl Host {
     pub fn tray_available(&self) -> bool {
         self.tray.is_some()
+    }
+
+    pub fn shortcut_portal(&self) -> Option<Arc<GlobalShortcuts>> {
+        // This host has no silent restore API. Share its existing session and
+        // event queue; only the explicit Shortcuts action may call enable().
+        std::env::var_os("WAYLAND_DISPLAY").filter(|display| !display.is_empty())?;
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS")?;
+        Some(self.control.global_shortcuts())
     }
 
     pub fn open(
@@ -126,7 +169,8 @@ impl Host {
         self,
         sender: Sender<Message>,
         executor: tokio::runtime::Handle,
-    ) -> thread::JoinHandle<()> {
+        pending_startup_minimize: Arc<std::sync::atomic::AtomicBool>,
+    ) -> thread::JoinHandle<Result<()>> {
         let capture = self.control.shortcut_control();
         shortcut::bind(capture.clone());
         let overlay = overlay::start(self.backend.clone(), sender.clone(), executor.clone());
@@ -167,23 +211,6 @@ impl Host {
             }
             let shortcuts = self.control.global_shortcuts();
             shortcuts.set_waker(thread::current());
-            if x11.is_none()
-                && !self.runtime.hotkeys_available()
-                && std::env::var_os("WAYLAND_DISPLAY").is_some()
-                && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
-            {
-                let portal = shortcuts.clone();
-                let prefs = self.backend.get_preferences();
-                let notify = sender.clone();
-                thread::spawn(move || {
-                    if let Err(error) = portal.enable(&prefs) {
-                        let _ = notify.try_send(Message::Failure(error.to_string()));
-                    }
-                    if notify.is_closed() {
-                        portal.disable();
-                    }
-                });
-            }
             let mut lease = openless_linux_control::native_control::ShortcutLease::default();
             let mut input_lease = None;
             let mut resume_x11 = false;
@@ -238,18 +265,9 @@ impl Host {
                             self.control.set_x11_active(listener.is_active());
                         }
                     }
-                    if shortcuts.finish_capture() {
-                        let portal = shortcuts.clone();
-                        let notify = sender.clone();
-                        thread::spawn(move || {
-                            if let Err(error) = portal.enable(&prefs) {
-                                let _ = notify.try_send(Message::Failure(error.to_string()));
-                            }
-                            if notify.is_closed() {
-                                portal.disable();
-                            }
-                        });
-                    }
+                    // A lease may also end on blur or timeout. Neither is consent
+                    // to display a new BindShortcuts dialog.
+                    shortcuts.finish_capture();
                     if let Some(reply) = release {
                         let _ = reply.send(Ok(()));
                     }
@@ -361,9 +379,19 @@ impl Host {
                 for error in errors {
                     let _ = sender.send_blocking(Message::Failure(error.to_string()));
                 }
-                self.runtime.host_actions().drain(|action| {
-                    let _ = sender.send_blocking(Message::Host(action));
-                });
+                // Cancel before enqueueing, even if the UI channel is currently full.
+                let dispatch = |message: Message| {
+                    if matches!(
+                        &message,
+                        Message::Host(HostAction::ShowMain | HostAction::FocusMain)
+                    ) {
+                        pending_startup_minimize.store(false, std::sync::atomic::Ordering::Release);
+                    }
+                    let _ = sender.send_blocking(message);
+                };
+                self.runtime
+                    .host_actions()
+                    .drain(|action| dispatch(Message::Host(action)));
                 if let Some(tray) = &self.tray {
                     tray.drain(|command| {
                         let message = match command {
@@ -373,7 +401,7 @@ impl Host {
                             TrayCommand::ActivatePreviousStyle => Message::PreviousStyle,
                             TrayCommand::SelectMicrophone(name) => Message::Microphone(name),
                         };
-                        let _ = sender.send_blocking(message);
+                        dispatch(message);
                     });
                 }
                 // Fcitx wakes this thread directly. The tray and launcher only expose drain().
@@ -384,9 +412,8 @@ impl Host {
             watcher.abort();
             let _ = overlay.join();
             drop(self.control);
-            if let Err(error) = executor.block_on(self.runtime.shutdown()) {
-                eprintln!("OpenLess shutdown failed: {error}");
-            }
+            executor.block_on(self.runtime.shutdown())?;
+            Ok(())
         })
     }
 }

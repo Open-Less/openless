@@ -32,8 +32,8 @@ use crate::{
 use async_channel::{Receiver, Sender};
 #[cfg(not(target_os = "linux"))]
 use capsule::Capsule;
+use chrono::{Local, NaiveDate};
 use controls::Dialog;
-use theme::Palette;
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render,
     Subscription, Window, WindowAppearance, div, prelude::*, px,
@@ -46,9 +46,33 @@ use gpui_component::{
 };
 use openless_core::{
     BackendEventKind, DictationOutputTarget, DictationPhase, DictationStartOptions, HostAction,
-    OpenLessBackend,
+    LocalAsrRuntime, LocalAsrRuntimeKind, OpenLessBackend,
 };
-use std::{future::Future, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    sync::Arc,
+};
+use theme::Palette;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OverviewKey {
+    history: u64,
+    preferences: u64,
+    credentials_epoch: u64,
+    date: NaiveDate,
+}
+
+type ModelKey = (LocalAsrRuntime, String);
+
+fn model_key(runtime: LocalAsrRuntimeKind, id: &str) -> ModelKey {
+    let runtime = match runtime {
+        LocalAsrRuntimeKind::Foundry => LocalAsrRuntime::Foundry,
+        LocalAsrRuntimeKind::SherpaOnnx => LocalAsrRuntime::SherpaOnnx,
+        LocalAsrRuntimeKind::Generic => LocalAsrRuntime::Generic,
+    };
+    (runtime, id.to_owned())
+}
 
 struct ShortcutCapture {
     #[cfg(target_os = "linux")]
@@ -71,6 +95,12 @@ enum TrayEdit {
 }
 
 pub struct Desktop {
+    #[cfg(target_os = "linux")]
+    pub(crate) pending_startup_minimize: Option<Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) shortcut_portal: Option<Arc<openless_linux_host::GlobalShortcuts>>,
+    #[cfg(target_os = "macos")]
+    startup_activate_pending: bool,
     #[cfg(not(target_os = "linux"))]
     hotkeys: Option<openless_gpui_native::Hotkeys>,
     backend: Arc<OpenLessBackend>,
@@ -85,7 +115,11 @@ pub struct Desktop {
     binding_shortcut: bool,
     shortcut_capture: Option<ShortcutCapture>,
     return_page: Page,
-    data: Data,
+    data: Arc<Data>,
+    overview_cache: Option<(OverviewKey, Arc<Data>)>,
+    overview_request: Option<OverviewKey>,
+    credentials_epoch: u64,
+    reload_batch: Option<bool>,
     loaded_once: bool,
     load_task: Option<tokio::task::JoinHandle<()>>,
     request: u64,
@@ -129,7 +163,8 @@ pub struct Desktop {
     period: usize,
     metric: usize,
     show_apps: bool,
-    downloads: std::collections::BTreeMap<String, openless_core::LocalAsrDownloadProgress>,
+    model_ops: HashSet<ModelKey>,
+    downloads: HashMap<ModelKey, openless_core::LocalAsrDownloadProgress>,
     tested_model: Option<Box<openless_core::LocalAsrTestResult>>,
     #[cfg(not(target_os = "linux"))]
     capsules: Vec<gpui::WindowHandle<Capsule>>,
@@ -172,6 +207,10 @@ impl Desktop {
         .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
+                #[cfg(target_os = "macos")]
+                {
+                    view.startup_activate_pending = false;
+                }
                 if view.binding_shortcut {
                     view.cancel_capture(cx);
                 }
@@ -225,7 +264,19 @@ impl Desktop {
             while let Ok(message) = receiver.recv().await {
                 if view
                     .update_in(cx, |view, window, cx| {
+                        // Bound the drain even when audio events keep arriving. Apply all
+                        // mutations in order, then read the final destination just once.
+                        view.reload_batch = Some(false);
                         view.receive(message, window, cx);
+                        for _ in 1..128 {
+                            let Ok(message) = receiver.try_recv() else {
+                                break;
+                            };
+                            view.receive(message, window, cx);
+                        }
+                        if view.reload_batch.take() == Some(true) {
+                            view.load_page(cx);
+                        }
                     })
                     .is_err()
                 {
@@ -235,6 +286,12 @@ impl Desktop {
         })
         .detach();
         let mut view = Self {
+            #[cfg(target_os = "linux")]
+            pending_startup_minimize: None,
+            #[cfg(target_os = "linux")]
+            shortcut_portal: None,
+            #[cfg(target_os = "macos")]
+            startup_activate_pending: false,
             #[cfg(not(target_os = "linux"))]
             hotkeys: None,
             backend,
@@ -252,7 +309,11 @@ impl Desktop {
             binding_shortcut: false,
             shortcut_capture: None,
             return_page: Page::Overview,
-            data: Data::default(),
+            data: Arc::default(),
+            overview_cache: None,
+            overview_request: None,
+            credentials_epoch: 0,
+            reload_batch: None,
             loaded_once: false,
             load_task: None,
             request: 0,
@@ -293,7 +354,8 @@ impl Desktop {
             period: 7,
             metric: 0,
             show_apps: false,
-            downloads: Default::default(),
+            model_ops: HashSet::new(),
+            downloads: HashMap::new(),
             tested_model: None,
             #[cfg(not(target_os = "linux"))]
             capsules: Vec::new(),
@@ -318,6 +380,18 @@ impl Desktop {
         })
         .detach();
         view
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn schedule_startup_activation(&mut self, window: &mut Window, cx: &Context<Self>) {
+        self.startup_activate_pending = true;
+        cx.on_next_frame(window, |view, window, cx| {
+            if std::mem::take(&mut view.startup_activate_pending) {
+                cx.activate(true);
+                window.activate_window();
+                window.refresh();
+            }
+        });
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -360,10 +434,21 @@ impl Desktop {
         };
         Theme::change(mode, Some(window), cx);
         theme::sync_gpui_theme(self.colors, window, cx);
+        #[cfg(not(target_os = "linux"))]
+        self.set_capsule_theme(cx);
+        #[cfg(target_os = "linux")]
+        if !self.detached {
+            crate::linux::set_capsule_dark(self.colors.is_dark);
+        }
         cx.notify();
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_page(page, window, cx);
+        self.reload(cx);
+    }
+
+    fn switch_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if page == Page::Ask && ask::AVAILABLE && self.ask.is_none() {
             self.ask = Some(ask::Conversation::new(&self.backend, self.sender.clone()));
         }
@@ -404,7 +489,7 @@ impl Desktop {
                 Page::Services | Page::Models => "services",
                 _ => "general",
             };
-            self.data = Data::default();
+            self.data = Arc::default();
             self.loaded_once = false;
             self.selected = None;
             self.player = None;
@@ -452,7 +537,6 @@ impl Desktop {
                 Page::Ask | Page::Corrections | Page::Translation | Page::QuickNote
             );
         }
-        self.reload(cx);
     }
 
     fn clear_fields(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -463,14 +547,55 @@ impl Desktop {
         }
     }
 
+    fn overview_key(&self) -> OverviewKey {
+        let snapshot = self.backend.snapshot();
+        OverviewKey {
+            history: snapshot.history_revision,
+            preferences: snapshot.preferences_revision,
+            credentials_epoch: self.credentials_epoch,
+            date: Local::now().date_naive(),
+        }
+    }
+
+    fn invalidate_credentials(&mut self) {
+        self.credentials_epoch = self.credentials_epoch.wrapping_add(1);
+        self.overview_cache = None;
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.reload_batch == Some(true) {
+            return;
+        }
         if let Some(previous) = self.load_task.take() {
             previous.abort();
         }
         self.request += 1;
-        self.loading = true;
+        if let Some(dirty) = &mut self.reload_batch {
+            *dirty = true;
+            return;
+        }
+        self.load_page(cx);
+    }
+
+    fn load_page(&mut self, cx: &mut Context<Self>) {
         let request = self.request;
         let page = self.page;
+        self.overview_request = None;
+        if page == Page::Overview {
+            let key = self.overview_key();
+            if let Some((cached, data)) = &self.overview_cache
+                && *cached == key
+            {
+                self.data = data.clone();
+                self.loaded_once = true;
+                self.loading = false;
+                cx.notify();
+                return;
+            }
+            self.overview_cache = None;
+            self.overview_request = Some(key);
+        }
+        self.loading = true;
         let query = self.input.read(cx).value().trim().to_owned();
         let backend = self.backend.clone();
         let sender = self.sender.clone();
@@ -566,6 +691,12 @@ impl Desktop {
             Message::Loaded(request, result) if request == self.request => {
                 self.loading = false;
                 self.load_task = None;
+                let overview = self.overview_request.take();
+                // Never stamp an older read with the revisions (or date) at delivery.
+                if overview.is_some_and(|key| key != self.overview_key()) {
+                    self.reload(cx);
+                    return;
+                }
                 match result {
                     Ok(data) => {
                         #[cfg(not(target_os = "linux"))]
@@ -622,7 +753,10 @@ impl Desktop {
                             })
                             .detach();
                         }
-                        self.data = data;
+                        self.data = Arc::new(data);
+                        if let Some(key) = overview {
+                            self.overview_cache = Some((key, self.data.clone()));
+                        }
                     }
                     Err(error) => self.notice = Some(error.to_string()),
                 }
@@ -640,6 +774,7 @@ impl Desktop {
                 self.finish_voice_setting(token, result.is_ok());
                 match result {
                     Ok(()) => {
+                        self.invalidate_credentials();
                         self.notice = None;
                         if let Some((page, input, secondary)) = self.clear_on_success.take() {
                             if page == self.page
@@ -664,6 +799,18 @@ impl Desktop {
                 }
             }
             Message::Loaded(..) | Message::Finished(..) => return,
+            Message::ModelOpFinished(runtime, id, result) => {
+                let key = (runtime, id);
+                self.model_ops.remove(&key);
+                self.downloads.remove(&key);
+                self.invalidate_credentials();
+                if let Err(error) = result {
+                    self.notice = Some(error.to_string());
+                }
+                if matches!(self.page, Page::Models | Page::Services) {
+                    self.reload(cx);
+                }
+            }
             Message::ModelTest(result) => self.tested_model = Some(result),
             Message::Failure(error) => self.notice = Some(error),
             Message::PlaybackEnded(generation, result) => self.playback_ended(generation, result),
@@ -674,6 +821,7 @@ impl Desktop {
             }
             Message::Core(event) => match event.kind {
                 BackendEventKind::DictationCompleted(result) => {
+                    self.overview_cache = None;
                     #[cfg(not(target_os = "linux"))]
                     self.capsule_receipt(&result, cx);
                     #[cfg(target_os = "linux")]
@@ -701,24 +849,58 @@ impl Desktop {
                     }
                     return;
                 }
-                BackendEventKind::HistoryChanged(_)
-                    if matches!(self.page, Page::History | Page::QuickNote | Page::Overview) =>
-                {
-                    self.reload(cx)
+                BackendEventKind::HistoryChanged(_) => {
+                    self.overview_cache = None;
+                    if matches!(
+                        self.page,
+                        Page::History | Page::QuickNote | Page::Overview | Page::Usage
+                    ) {
+                        self.reload(cx);
+                    }
                 }
-                BackendEventKind::VocabularyChanged(_)
-                | BackendEventKind::VocabularySuggestionsChanged(_)
+                BackendEventKind::VocabularyChanged(_) => {
+                    self.overview_cache = None;
+                    if matches!(
+                        self.page,
+                        Page::Vocabulary | Page::Corrections | Page::Overview
+                    ) {
+                        self.reload(cx);
+                    }
+                }
+                BackendEventKind::VocabularySuggestionsChanged(_)
                     if matches!(self.page, Page::Vocabulary | Page::Corrections) =>
                 {
                     self.reload(cx)
                 }
-                BackendEventKind::StylePacksChanged(_)
-                    if matches!(self.page, Page::Styles | Page::AppStyles) =>
-                {
-                    self.reload(cx)
+                BackendEventKind::StylePacksChanged(_) => {
+                    self.overview_cache = None;
+                    if matches!(
+                        self.page,
+                        Page::Styles | Page::AppStyles | Page::Overview | Page::Settings
+                    ) {
+                        self.reload(cx);
+                    }
                 }
                 BackendEventKind::CredentialsChanged(status) => {
-                    self.data.credentials = Some(status)
+                    self.invalidate_credentials();
+                    if let Some(data) = Arc::get_mut(&mut self.data) {
+                        data.credentials = Some(status);
+                    }
+                    if matches!(
+                        self.page,
+                        Page::Overview | Page::Models | Page::Services | Page::Guide
+                    ) {
+                        self.reload(cx);
+                    }
+                }
+                BackendEventKind::LocalAsrEngineChanged(_) => {
+                    self.invalidate_credentials();
+                    if matches!(
+                        self.page,
+                        Page::Overview | Page::Models | Page::Services | Page::Guide
+                    ) {
+                        self.reload(cx);
+                    }
                 }
                 BackendEventKind::QaState(_) if self.page == Page::Ask => self.reload(cx),
                 BackendEventKind::LocalAsrPrepareProgress(progress) => {
@@ -731,7 +913,7 @@ impl Desktop {
                         | LocalAsrPreparePhase::Load => {
                             let pct = progress.percent.unwrap_or(0.0).clamp(0.0, 100.0);
                             self.downloads.insert(
-                                progress.model_alias.clone(),
+                                model_key(progress.runtime, &progress.model_alias),
                                 LocalAsrDownloadProgress {
                                     runtime: progress.runtime,
                                     model_id: progress.model_alias,
@@ -749,11 +931,13 @@ impl Desktop {
                             }
                         }
                         LocalAsrPreparePhase::Finished | LocalAsrPreparePhase::Failed => {
-                            self.downloads.remove(&progress.model_alias);
+                            self.downloads
+                                .remove(&model_key(progress.runtime, &progress.model_alias));
+                            self.invalidate_credentials();
                             if let Some(error) = progress.error {
                                 self.notice = Some(error);
                             }
-                            if self.page == Page::Models {
+                            if matches!(self.page, Page::Models | Page::Overview | Page::Services) {
                                 self.reload(cx);
                             }
                         }
@@ -763,17 +947,20 @@ impl Desktop {
                     use openless_core::LocalAsrDownloadPhase::*;
                     match progress.phase {
                         Started | Progress => {
-                            self.downloads.insert(progress.model_id.clone(), progress);
+                            self.downloads
+                                .insert(model_key(progress.runtime, &progress.model_id), progress);
                             if self.page != Page::Models {
                                 return;
                             }
                         }
                         Cancelled | Finished | Failed => {
-                            self.downloads.remove(&progress.model_id);
+                            self.downloads
+                                .remove(&model_key(progress.runtime, &progress.model_id));
+                            self.invalidate_credentials();
                             if let Some(error) = progress.error {
                                 self.notice = Some(error);
                             }
-                            if self.page == Page::Models {
+                            if matches!(self.page, Page::Models | Page::Overview | Page::Services) {
                                 self.reload(cx);
                             }
                         }
@@ -790,11 +977,13 @@ impl Desktop {
                     }
                 }
                 BackendEventKind::PreferencesChanged(_) => {
+                    self.overview_cache = None;
                     #[cfg(not(target_os = "linux"))]
                     self.reconcile_capsule(window, cx);
                     self.reload(cx);
                 }
                 BackendEventKind::CloudSyncRestoreCompleted(restored) => {
+                    self.invalidate_credentials();
                     let status = self.backend.cloud_sync_e2ee_status();
                     if status.is_ok_and(|current| {
                         current.service_origin == restored.service_origin
@@ -848,6 +1037,14 @@ impl Desktop {
                 }
             }
             Message::Host(HostAction::ShowMain | HostAction::FocusMain) => {
+                #[cfg(target_os = "linux")]
+                if let Some(pending) = self.pending_startup_minimize.take() {
+                    pending.store(false, std::sync::atomic::Ordering::Release);
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    self.startup_activate_pending = false;
+                }
                 cx.activate(true);
                 window.activate_window();
             }
@@ -871,6 +1068,7 @@ impl Desktop {
             Message::PreviousStyle => self.tray_edit(TrayEdit::PreviousStyle, cx),
             Message::Quit => cx.quit(),
             Message::Resync => {
+                self.invalidate_credentials();
                 #[cfg(not(target_os = "linux"))]
                 self.reconcile_capsule(window, cx);
                 self.reload(cx);
@@ -971,7 +1169,10 @@ impl Desktop {
                 cx.notify();
             }
             "," if command && self.dialog.is_none() => self.navigate(Page::Settings, window, cx),
-            "r" if command => self.reload(cx),
+            "r" if command => {
+                self.invalidate_credentials();
+                self.reload(cx);
+            }
             "k" | "f"
                 if command
                     && matches!(
@@ -1025,7 +1226,13 @@ impl Render for Desktop {
             .flex()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::shortcut_key_down))
+            .capture_key_down(cx.listener(|view, event, window, cx| {
+                #[cfg(target_os = "macos")]
+                {
+                    view.startup_activate_pending = false;
+                }
+                view.shortcut_key_down(event, window, cx);
+            }))
             .capture_key_up(cx.listener(Self::shortcut_key_up))
             .on_key_down(cx.listener(Self::key))
             .text_size(px(14. * scale))
@@ -1034,11 +1241,17 @@ impl Render for Desktop {
             })
             .text_color(palette.ink)
             .bg(palette.surface);
+        #[cfg(target_os = "macos")]
+        if self.startup_activate_pending {
+            root = root.capture_any_mouse_down(cx.listener(|view, _, _, _| {
+                view.startup_activate_pending = false;
+            }));
+        }
         if self.page == Page::Guide {
             root = root.child(self.guide(cx));
         } else {
             let (top, horizontal, bottom, gap) = if settings {
-                (if mac { 48. } else { 24. }, 28., 28., 16.)
+                (if mac { 44. } else { 22. }, 28., 16., 14.)
             } else if self.detached {
                 (14., 16., 16., 10.)
             } else {

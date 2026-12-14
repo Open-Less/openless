@@ -490,13 +490,17 @@ impl Desktop {
                 .dictation_hotkey
                 .display_label(self.backend.platform_profile());
             let empty_desc = if self.page == Page::QuickNote {
-                self.t_opt("quickNote.desc")
+                None
             } else {
                 self.t_opt("emptyStates.firstUse.historyDesc")
                     .map(|text| text.replace("{{trigger}}", &trigger))
             };
             list_card = list_card.child(self.empty_state_page(
-                "history",
+                if self.page == Page::QuickNote {
+                    "text"
+                } else {
+                    "history"
+                },
                 EmptyStateKind::Normal,
                 message,
                 empty_desc.map(gpui::SharedString::from),

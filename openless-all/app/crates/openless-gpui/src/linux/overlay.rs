@@ -12,7 +12,21 @@ use openless_core::{
     BackendEventKind as Event, DictationInsertStatus, DictationPhase as Phase, EventRecvError,
     OpenLessBackend, SessionId, TranscriptAccumulator, shared_types::CapsuleDisplayMode,
 };
-use std::{sync::Arc, thread, time::Duration};
+use std::{
+    sync::{Arc, LazyLock},
+    thread,
+    time::{Duration, Instant},
+};
+
+const FRAME: Duration = Duration::from_millis(16);
+
+// Desktop resolves the UI preference and observes system appearance changes.
+static DARK: LazyLock<tokio::sync::watch::Sender<bool>> =
+    LazyLock::new(|| tokio::sync::watch::channel(false).0);
+
+pub(crate) fn set_capsule_dark(dark: bool) {
+    DARK.send_if_modified(|previous| std::mem::replace(previous, dark) != dark);
+}
 
 #[derive(Default)]
 struct Pointer {
@@ -57,6 +71,7 @@ pub(super) fn start(
     executor: tokio::runtime::Handle,
 ) -> thread::JoinHandle<()> {
     let mut events = backend.subscribe();
+    let mut theme = DARK.subscribe();
     thread::spawn(move || {
         let _entered = executor.enter();
         let mut prefs = backend.get_preferences();
@@ -68,16 +83,27 @@ pub(super) fn start(
         let mut painter = None;
         let mut disabled = None;
         let mut initial = true;
+        let mut dirty = false;
+        let mut next_paint = Instant::now();
+        let mut earliest_paint = next_paint;
         while !sender.is_closed() {
             let mut state = None;
             let mut reconcile = std::mem::take(&mut initial);
             if !reconcile {
                 let showing = surface.is_some();
+                let deadline = if dirty { earliest_paint } else { next_paint };
                 let event = executor.block_on(async {
                     tokio::select! {
                         _ = sender.closed() => None,
                         event = events.recv() => Some(event),
-                        _ = tokio::time::sleep(Duration::from_millis(16)), if showing => None,
+                        _ = theme.changed() => {
+                            if let Some(current) = &mut model {
+                                current.dark = *theme.borrow_and_update();
+                                dirty = true;
+                            }
+                            None
+                        },
+                        _ = tokio::time::sleep_until(deadline.into()), if showing => None,
                     }
                 });
                 match event {
@@ -113,9 +139,11 @@ pub(super) fn start(
                         Event::TranscriptDelta(delta) => {
                             if let Some(current) = model.as_mut()
                                 && event.session_id == Some(current.session)
+                                && !terminal(current.state.phase)
                                 && transcript.apply(&delta).is_ok()
                             {
                                 current.transcript = transcript.text().to_owned();
+                                dirty = true;
                             }
                         }
                         Event::DictationCompleted(result) => {
@@ -132,18 +160,21 @@ pub(super) fn start(
                                     } else {
                                         &result.polished_text
                                     };
-                                    current.receipt =
-                                        Some(current.catalog.text("capsule.inserted").replace(
-                                            "{{count}}",
-                                            &text.chars().count().to_string(),
-                                        ));
+                                    let receipt = current
+                                        .catalog
+                                        .text("capsule.inserted")
+                                        .replace("{{count}}", &text.chars().count().to_string());
+                                    if current.receipt.as_ref() != Some(&receipt) {
+                                        current.receipt = Some(receipt);
+                                        dirty = true;
+                                    }
                                 }
                                 let mut done = current.state.clone();
                                 done.phase = Phase::Completed;
                                 state = Some(done);
                             }
                         }
-                        _ => continue,
+                        _ => {}
                     },
                     _ => {}
                 }
@@ -184,6 +215,9 @@ pub(super) fn start(
                         disabled = None;
                     }
                     if let Some(current) = &mut model {
+                        let dark = *theme.borrow_and_update();
+                        dirty |= current.dark != dark || current.needs_repaint(&next, &prefs);
+                        current.dark = dark;
                         current.update(next, &prefs, &backend);
                     }
                 } else {
@@ -196,12 +230,19 @@ pub(super) fn start(
             if !prefs.show_capsule || model.is_none() {
                 surface = None;
                 pointer = Default::default();
+                dirty = false;
                 continue;
             }
             let Some(current) = model.as_mut() else {
                 continue;
             };
             if disabled == Some(current.session) {
+                continue;
+            }
+            // Bursts can change the model many times per frame. A real change can
+            // interrupt a static hold, but cannot bypass the frame-rate limit.
+            let now = Instant::now();
+            if surface.is_some() && (now < earliest_paint || (!dirty && now < next_paint)) {
                 continue;
             }
             let result = (|| -> Result<()> {
@@ -217,6 +258,11 @@ pub(super) fn start(
                 if let Some(action) = pointer.click.take() {
                     current.click(action, backend.clone(), sender.clone());
                 }
+                let started = Instant::now();
+                let delay = current.next_frame_delay().unwrap_or_default();
+                earliest_paint = started + FRAME;
+                next_paint = earliest_paint.max(started + delay);
+                dirty = false;
                 scene = current.draw(pointer.position);
                 let painter = painter.get_or_insert_with(paint::Painter::new);
                 let pixels = painter.paint(&scene, window.scale());

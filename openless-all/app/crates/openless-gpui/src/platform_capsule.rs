@@ -5,15 +5,96 @@ use openless_core::{
     DictationPhase as Phase, DictationStateSnapshot, DictationStyleSelection, OpenLessBackend,
     SessionId, UserPreferences, shared_types::CapsuleStyle,
 };
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 pub const WIDTH: u32 = 464;
 pub const HEIGHT: u32 = 224;
 const CENTER: f32 = WIDTH as f32 / 2.;
 const BASE: f32 = HEIGHT as f32 - 30.;
-const BLUE: u32 = 0x3578ffff;
-const INK: u32 = 0x222938ff;
 const WHITE: u32 = 0xffffffff;
+const ENVELOPE: [f32; 11] = [
+    0.22, 0.34, 0.48, 0.65, 0.82, 1., 0.82, 0.65, 0.48, 0.34, 0.22,
+];
+const ENTER: Duration = Duration::from_millis(140);
+const MORPH: Duration = Duration::from_millis(250);
+const COMPLETE_WAVE: Duration = Duration::from_millis(450);
+const EXIT_FADE: Duration = Duration::from_millis(180);
+
+// Colors are straight-alpha RGBA. Button/row pairs are [rest, hover].
+struct Palette {
+    fill: u32,
+    border: Option<(f32, u32)>,
+    ink: u32,
+    waveform: u32,
+    cancel: [u32; 2],
+    cancel_ink: u32,
+    confirm: [u32; 2],
+    confirm_ink: u32,
+    error: u32,
+    wave: u32,
+    row: [u32; 2],
+    row_ink: u32,
+}
+
+const LIGHT: Palette = Palette {
+    fill: 0xffffffeb,
+    border: Some((1., 0x4f5b733d)),
+    ink: 0x1d4ed8ff,
+    waveform: 0x1d4ed8ff,
+    cancel: [0x66748b1a, 0x66748b2e],
+    cancel_ink: 0x525d6eff,
+    confirm: [0x2563ebff, 0x1d4ed8ff],
+    confirm_ink: WHITE,
+    error: 0xc92d36ff,
+    wave: 0x3b82f624,
+    row: [WHITE, 0xe5efffff],
+    row_ink: 0x222938ff,
+};
+
+const DARK: Palette = Palette {
+    fill: 0x202734eb,
+    border: Some((1., 0xdae7ff42)),
+    ink: 0xa7c7ffff,
+    waveform: 0xa7c7ffff,
+    cancel: [0xe1ebff1a, 0xe1ebff2e],
+    cancel_ink: 0xe2eaf7ff,
+    confirm: [0x3979f3ff, 0x528effff],
+    confirm_ink: WHITE,
+    error: 0xff9b99ff,
+    wave: 0x60a5fa2e,
+    row: [0x202734f5, 0x313d54ff],
+    row_ink: 0xf1f5f9ff,
+};
+
+const TYPELESS: Palette = Palette {
+    fill: 0x18181bff,
+    border: Some((0.5, 0x52525bff)),
+    ink: 0xfafafaff,
+    waveform: WHITE,
+    cancel: [0x3f3f46ff, 0x52525bff],
+    cancel_ink: 0xfafafaff,
+    confirm: [0xfafafaff, 0xfafafad9],
+    confirm_ink: 0x18181bff,
+    ..DARK
+};
+
+const SIRI: Palette = Palette {
+    fill: 0x101221fa,
+    border: None,
+    ink: WHITE,
+    cancel: [0x8a9cb630, 0x8a9cb661],
+    cancel_ink: WHITE,
+    confirm: [0x3578ffff, 0x225de0ff],
+    wave: 0x408aff22,
+    ..DARK
+};
+
+fn opacity(color: u32, factor: f32) -> u32 {
+    (color & 0xffffff00) | ((color & 255) as f32 * factor).round() as u32
+}
 
 #[derive(Clone, Copy)]
 pub struct Rect {
@@ -52,6 +133,7 @@ pub struct Layer {
     pub rect: Rect,
     pub color: u32,
     pub radius: f32,
+    pub border: Option<(f32, u32)>,
     pub text: Option<(String, f32)>,
 }
 
@@ -67,11 +149,12 @@ impl Scene {
             rect,
             radius,
             color,
+            border: None,
             text: None,
         });
     }
 
-    fn panel(&mut self, rect: Rect, radius: f32, color: u32) {
+    fn panel(&mut self, rect: Rect, radius: f32, color: u32, border: Option<(f32, u32)>) {
         for inset in [5., 3., 1.] {
             let shadow = Rect {
                 x: rect.x - inset,
@@ -81,7 +164,13 @@ impl Scene {
             };
             self.fill(shadow, radius + inset, 0x0a163611);
         }
-        self.fill(rect, radius, color);
+        self.layers.push(Layer {
+            rect,
+            radius,
+            color,
+            border,
+            text: None,
+        });
     }
 
     fn label(&mut self, rect: Rect, text: String, size: f32, color: u32) {
@@ -89,6 +178,7 @@ impl Scene {
             rect,
             color,
             radius: 0.,
+            border: None,
             text: Some((text, size)),
         });
     }
@@ -108,6 +198,7 @@ pub struct Model {
     pub receipt: Option<String>,
     pub catalog: Catalog,
     pub style: CapsuleStyle,
+    pub dark: bool,
     font: f32,
     show_transcript: bool,
     phase_start: Instant,
@@ -171,6 +262,7 @@ impl Model {
             transcript: String::new(),
             receipt: None,
             style: CapsuleStyle::Classic,
+            dark: false,
             font: 14.,
             show_transcript: false,
             phase_start: now,
@@ -183,6 +275,14 @@ impl Model {
             choices: Vec::new(),
             badge: String::new(),
         }
+    }
+
+    // Elapsed time and late audio samples cannot change a terminal receipt.
+    pub fn needs_repaint(&self, next: &DictationStateSnapshot, prefs: &UserPreferences) -> bool {
+        !terminal(next.phase)
+            || self.state.phase != next.phase
+            || self.style != prefs.capsule_style
+            || (next.phase == Phase::Failed && self.state.message != next.message)
     }
 
     pub fn update(
@@ -254,14 +354,37 @@ impl Model {
         }
     }
 
+    fn exit_after(&self) -> Duration {
+        Duration::from_millis(if self.state.phase == Phase::Failed {
+            3000
+        } else {
+            1150
+        })
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn expired(&self) -> bool {
-        terminal(self.state.phase)
-            && self.phase_start.elapsed().as_millis()
-                > if self.state.phase == Phase::Failed {
-                    3000
-                } else {
-                    1150
-                }
+        terminal(self.state.phase) && self.phase_start.elapsed() >= self.exit_after()
+    }
+
+    pub fn next_frame_delay(&self) -> Option<Duration> {
+        self.frame_delay_at(Instant::now())
+    }
+
+    fn frame_delay_at(&self, now: Instant) -> Option<Duration> {
+        let phase = self.state.phase;
+        let elapsed = now.saturating_duration_since(self.phase_start);
+        if phase == Phase::Idle || (terminal(phase) && elapsed >= self.exit_after()) {
+            return None;
+        }
+        if now.saturating_duration_since(self.born) < ENTER
+            || elapsed < MORPH
+            || !terminal(phase)
+            || (phase == Phase::Completed && elapsed < COMPLETE_WAVE)
+        {
+            return Some(Duration::ZERO);
+        }
+        Some(self.exit_after().saturating_sub(EXIT_FADE + elapsed))
     }
 
     pub fn click(&mut self, action: Action, core: Arc<OpenLessBackend>, sender: Sender<Message>) {
@@ -347,6 +470,13 @@ impl Model {
             phase == Phase::Starting || phase == Phase::Recording && !self.state.recording_ready;
         let recording = phase == Phase::Recording && !warming && self.pending.is_none();
         let siri = self.style == CapsuleStyle::Siri;
+        let typeless = self.style == CapsuleStyle::Typeless;
+        let palette = match self.style {
+            CapsuleStyle::Classic if self.dark => &DARK,
+            CapsuleStyle::Classic => &LIGHT,
+            CapsuleStyle::Typeless => &TYPELESS,
+            CapsuleStyle::Siri => &SIRI,
+        };
         let label = if warming || recording {
             String::new()
         } else if phase == Phase::Cancelled || self.pending == Some(Action::Cancel) {
@@ -369,14 +499,30 @@ impl Model {
             68.
         } else if siri && recording {
             146.
+        } else if typeless && recording {
+            232. * 0.447
+        } else if phase == Phase::Failed && self.style == CapsuleStyle::Classic {
+            let max = if label == self.catalog.text("capsule.emptyTranscript") {
+                444.
+            } else {
+                300.
+            };
+            (text_width(&label, 12.) + 28.).clamp(116., max)
         } else {
             (text_width(&label, 13.) + 30.).clamp(116., 440.)
         };
-        let width = 68. + (target - 68.) * (1. - (1. - elapsed * 5.).max(0.).powi(3));
-        let height = if siri { 44. } else { 32. };
+        let width =
+            68. + (target - 68.) * (1. - (1. - elapsed / MORPH.as_secs_f32()).max(0.).powi(3));
+        let height = if siri {
+            44.
+        } else if typeless {
+            64. * 0.447
+        } else {
+            32.
+        };
         let pill = Rect::centered(CENTER, BASE, width, height);
-        let foreground = if siri { WHITE } else { INK };
-        scene.panel(pill, height * 0.5, if siri { 0x101221fa } else { WHITE });
+        let foreground = palette.ink;
+        scene.panel(pill, height * 0.5, palette.fill, palette.border);
         if warming || recording {
             if siri {
                 for index in 0..39 {
@@ -398,38 +544,35 @@ impl Model {
                     }
                 }
             } else {
-                for (index, weight) in [
-                    0.22, 0.34, 0.48, 0.65, 0.82, 1., 0.82, 0.65, 0.48, 0.34, 0.22,
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                let amplitude = if warming { 0. } else { self.level.powf(0.6) };
+                let bar = if typeless { 3. * 0.447 } else { 1.5 };
+                let pitch = if typeless { 6. * 0.447 } else { 3.5 };
+                for (index, weight) in ENVELOPE.into_iter().enumerate() {
                     let x = index as f32 - 5.;
                     let ripple = 0.86 + 0.14 * (time / 0.085 + index as f32 * 0.8).sin();
-                    let amplitude = if warming { 0. } else { self.level.powf(0.6) };
                     let h = 1.5 + 14.5 * amplitude * weight * ripple;
-                    scene.fill(Rect::centered(CENTER + x * 4.4, BASE, 2.7, h), 1.35, BLUE);
+                    scene.fill(
+                        Rect::centered(CENTER + x * pitch, BASE, bar, h),
+                        bar * 0.5,
+                        palette.waveform,
+                    );
                 }
             }
-            if recording && width >= 105. {
+            let controls_width = if typeless { 96. } else { 105. };
+            if recording && width >= controls_width {
                 for (side, action, icon) in [(-1., Action::Cancel, "×"), (1., Action::Confirm, "✓")]
                 {
-                    let x = CENTER + side * (width * 0.5 - 16.);
-                    let hit = Rect::centered(x, BASE, 24., 24.);
-                    let hovered = pointer.is_some_and(|(x, y)| hit.contains(x, y));
-                    let color = match (side > 0., hovered) {
-                        (true, true) => 0x225de0ff,
-                        (true, false) => BLUE,
-                        (false, true) => 0x8a9cb661,
-                        (false, false) => 0x8a9cb630,
+                    let size = if typeless { 46. * 0.447 } else { 24. };
+                    let x = CENTER + side * (width * 0.5 - 4. - size * 0.5);
+                    let hit = Rect::centered(x, BASE, size, size);
+                    let hover = pointer.is_some_and(|(x, y)| hit.contains(x, y)) as usize;
+                    let (color, ink) = if side > 0. {
+                        (palette.confirm[hover], palette.confirm_ink)
+                    } else {
+                        (palette.cancel[hover], palette.cancel_ink)
                     };
-                    scene.fill(hit, 12., color);
-                    scene.label(
-                        hit,
-                        icon.into(),
-                        17.,
-                        if side > 0. { WHITE } else { foreground },
-                    );
+                    scene.fill(hit, size * 0.5, color);
+                    scene.label(hit, icon.into(), if side > 0. { 17. } else { 15. }, ink);
                     scene.hits.push((hit, action));
                 }
             }
@@ -438,12 +581,12 @@ impl Model {
                 let progress = if phase == Phase::Completed {
                     1.
                 } else {
-                    0.92 * (1. - (1. - elapsed / 4.2).max(0.).powi(3))
+                    0.93 * (1. - (1. - elapsed / 4.2).max(0.).powi(3))
                 };
-                let alpha = if phase == Phase::Completed {
-                    ((0.4 - elapsed) * 155.).min(34.) as u32
+                let wave = if phase == Phase::Completed {
+                    opacity(palette.wave, ((0.4 - elapsed) / 0.22).clamp(0., 1.))
                 } else {
-                    34
+                    palette.wave
                 };
                 for line in 0..height as usize {
                     let y = line as f32 + 0.5;
@@ -460,7 +603,7 @@ impl Model {
                                 h: 1.,
                             },
                             0.,
-                            0x408aff00 | alpha,
+                            wave,
                         );
                     }
                 }
@@ -482,7 +625,7 @@ impl Model {
                 }
             } else {
                 let color = if phase == Phase::Failed {
-                    0xef4444ff
+                    palette.error
                 } else {
                     foreground
                 };
@@ -494,15 +637,20 @@ impl Model {
                 CENTER,
                 BASE - 46.,
                 (text_width(&self.badge, 12.) + 34.).clamp(78., 300.),
-                26.,
+                28.,
             );
-            scene.panel(badge, 13., WHITE);
+            scene.panel(
+                badge,
+                8.,
+                palette.fill,
+                palette.border.map(|(_, ink)| (0.5, ink)),
+            );
             let selectable = !self.choices.is_empty();
             scene.label(
                 badge,
                 format!("{}{}", self.badge, if selectable { " ⌄" } else { "" }),
-                12.,
-                BLUE,
+                11.,
+                palette.ink,
             );
             if selectable {
                 scene.hits.push((badge, Action::Picker));
@@ -514,16 +662,9 @@ impl Model {
             let mut y = BASE - 77.;
             for (name, action) in entries {
                 let row = Rect::centered(CENTER, y, 204., 26.);
-                scene.fill(
-                    row,
-                    5.,
-                    if pointer.is_some_and(|(x, y)| row.contains(x, y)) {
-                        0xe5efffff
-                    } else {
-                        WHITE
-                    },
-                );
-                scene.label(row, name.clone(), 13., INK);
+                let hover = pointer.is_some_and(|(x, y)| row.contains(x, y)) as usize;
+                scene.fill(row, 5., palette.row[hover]);
+                scene.label(row, name.clone(), 13., palette.row_ink);
                 scene.hits.push((row, action.clone()));
                 y -= 27.;
             }
@@ -537,8 +678,9 @@ impl Model {
             ] {
                 if let Some(destination) = destination {
                     let rect = Rect::centered(CENTER + x, BASE - 77., 26., 26.);
-                    scene.fill(rect, 13., WHITE);
-                    scene.label(rect, icon.into(), 18., BLUE);
+                    let hover = pointer.is_some_and(|(x, y)| rect.contains(x, y)) as usize;
+                    scene.fill(rect, 13., palette.row[hover]);
+                    scene.label(rect, icon.into(), 18., palette.ink);
                     scene.hits.push((rect, Action::Page(destination)));
                 }
             }
@@ -569,19 +711,20 @@ impl Model {
                 (text_width(&tail, self.font) + 30.).min(448.),
                 self.font + 17.,
             );
-            scene.panel(rect, 12., 0x171a23ee);
+            scene.panel(rect, 12., 0x171a23ee, None);
             scene.label(rect, tail, self.font, WHITE);
         }
-        let exit = if phase == Phase::Failed { 3.0 } else { 1.15 };
         let presence = if terminal(phase) {
-            ((exit - elapsed) / 0.16).clamp(0., 1.)
+            ((self.exit_after().as_secs_f32() - elapsed) / EXIT_FADE.as_secs_f32()).clamp(0., 1.)
         } else {
-            (time / 0.12).min(1.)
+            (time / ENTER.as_secs_f32()).min(1.)
         };
         if presence < 1. {
             for layer in &mut scene.layers {
-                let alpha = ((layer.color & 255) as f32 * presence) as u32;
-                layer.color = (layer.color & 0xffffff00) | alpha;
+                layer.color = opacity(layer.color, presence);
+                if let Some((_, color)) = &mut layer.border {
+                    *color = opacity(*color, presence);
+                }
             }
         }
         scene
@@ -597,6 +740,87 @@ fn text_width(text: &str, size: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipts_sleep_until_fade_and_then_expire() {
+        let mut model = Model::new(SessionId::new(), Catalog::new("en"));
+        for (phase, settled, fade) in [
+            (Phase::Completed, 450, 970),
+            (Phase::Cancelled, 250, 970),
+            (Phase::Failed, 250, 2820),
+        ] {
+            model.state.phase = phase;
+            let delay = |ms| model.frame_delay_at(model.phase_start + Duration::from_millis(ms));
+            assert_eq!(delay(settled - 1), Some(Duration::ZERO));
+            assert_eq!(delay(settled), Some(Duration::from_millis(fade - settled)));
+            assert_eq!(delay(fade - 1), Some(Duration::from_millis(1)));
+            assert_eq!(delay(fade), Some(Duration::ZERO));
+            assert_eq!(delay(fade + 179), Some(Duration::ZERO));
+            assert_eq!(delay(fade + 180), None);
+        }
+        for phase in [Phase::Starting, Phase::Recording, Phase::Polishing] {
+            model.state.phase = phase;
+            assert_eq!(
+                model.frame_delay_at(model.born + Duration::from_secs(5)),
+                Some(Duration::ZERO)
+            );
+        }
+    }
+
+    #[test]
+    fn late_audio_does_not_wake_a_receipt_but_visible_changes_do() {
+        let mut model = Model::new(SessionId::new(), Catalog::new("en"));
+        model.state.phase = Phase::Failed;
+        let mut prefs = UserPreferences::default();
+        let mut next = model.state.clone();
+        next.level = 0.7;
+        next.elapsed_ms = 500;
+        assert!(!model.needs_repaint(&next, &prefs));
+        next.message = Some("Connection failed".into());
+        assert!(model.needs_repaint(&next, &prefs));
+        prefs.capsule_style = CapsuleStyle::Siri;
+        assert!(model.needs_repaint(&model.state, &prefs));
+    }
+
+    #[test]
+    fn classic_bars_and_button_hover_follow_live_theme_changes() {
+        let mut model = Model::new(SessionId::new(), Catalog::new("en"));
+        model.born -= Duration::from_secs(1);
+        model.phase_start = model.born;
+        model.state.phase = Phase::Recording;
+        model.state.recording_ready = true;
+        for (dark, fill, edge, ink, hover) in [
+            (false, 0xffffffeb, 0x4f5b733d, 0x1d4ed8ff, 0x66748b2e),
+            (true, 0x202734eb, 0xdae7ff42, 0xa7c7ffff, 0xe1ebff2e),
+        ] {
+            model.dark = dark;
+            let scene = model.draw(Some((CENTER - 42., BASE)));
+            let pill = scene
+                .layers
+                .iter()
+                .find(|layer| layer.border.is_some())
+                .unwrap();
+            assert_eq!((pill.color, pill.border), (fill, Some((1., edge))));
+            let bars: Vec<_> = scene.layers.iter().filter(|l| l.rect.w == 1.5).collect();
+            assert_eq!(bars.len(), 11);
+            for (i, bar) in bars.iter().enumerate() {
+                assert_eq!(bar.color, ink);
+                assert_eq!(bar.radius, 0.75);
+                assert_eq!(bar.rect.x + 0.75, CENTER + (i as f32 - 5.) * 3.5);
+            }
+            assert!(scene.layers.iter().any(|layer| layer.color == hover));
+            assert_eq!(scene.hit(CENTER - 42., BASE), Some(Action::Cancel));
+        }
+        model.style = CapsuleStyle::Typeless;
+        let scene = model.draw(None);
+        assert!(
+            scene
+                .layers
+                .iter()
+                .any(|layer| layer.color == 0x18181bff && layer.border == Some((0.5, 0x52525bff)))
+        );
+        assert_eq!(scene.layers.iter().filter(|l| l.color == WHITE).count(), 11);
+    }
 
     #[test]
     fn reconcile_overlapping_submissions_and_new_capture() {

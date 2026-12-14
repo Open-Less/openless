@@ -463,7 +463,7 @@ impl Desktop {
         let dense = count > 7;
         let mut bars = div()
             .flex()
-            .h(px(172. * s))
+            .h(px(124. * s))
             .gap(px(if dense { 4. } else { 10. } * s));
         let mut labels = self.row().justify_between();
         for (i, &value) in report.daily.iter().enumerate() {

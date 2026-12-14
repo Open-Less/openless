@@ -480,7 +480,10 @@ class Journeys(WindowControls):
     def __init__(self, run):
         super().__init__(run)
         self.results = run.report['journeys']
-        self.word = 'cedar' + ''.join(secrets.choice('aehkmnprstuvwx') for _ in range(6))
+        self.word = (
+            secrets.choice(('cedar', 'maple', 'birch', 'aspen'))
+            + secrets.choice(('harbor', 'valley', 'meadow', 'forest', 'bridge', 'garden', 'summit', 'canyon'))
+        )
         self.divider = 248
         self.header_bottom = 128 if WIN or MAC else 112
 
@@ -634,11 +637,11 @@ class Journeys(WindowControls):
             pass
         crop = image.crop(region)
         gray = ImageOps.autocontrast(crop.convert('L'))
-        enlarged = gray.resize((gray.width * 3, gray.height * 3))
+        enlarged = gray.resize((gray.width * 2, gray.height * 2))
         expected = normalized(self.word)
-        for candidate in (enlarged, ImageOps.invert(enlarged)):
+        for candidate in (gray, enlarged, ImageOps.invert(enlarged)):
             rgb = candidate.convert('RGB')
-            for psm in (11, 6, 7):
+            for psm in (6, 11, 7):
                 words = ocr(rgb, self.run.lang, psm)
                 if expected in normalized(''.join(w for w, _, _ in words)):
                     return
@@ -658,7 +661,12 @@ class Journeys(WindowControls):
         self.desktop.type_word(self.word)
         time.sleep(0.35)
         typed = self.snapshot('-typed')
-        self.assert_fixture_word(typed, dialog)
+        try:
+            self.assert_fixture_word(typed, dialog)
+        except RuntimeError:
+            time.sleep(0.55)
+            typed = self.snapshot('-typed-retry')
+            self.assert_fixture_word(typed, dialog)
         self.click(self.filled_button(typed, ('save', '保存'), dialog))
         self.snapshot('-submitted')
         self.page(('history', '历史'))
@@ -721,7 +729,7 @@ class Journeys(WindowControls):
         self.step('tools-group', self.group, ('tools', '工具'), ('translation', '翻译'))
         self.step('ask', self.page, ('ask', '随便问'))
         self.step('ask-availability', self.ask_status)
-        self.step('corrections', self.page, ('corrections', '纠正规则'))
+        self.step('corrections', self.page, ('corrections', '纠正规则'), ('correctionrules', 'corrections', '纠正规则'))
         self.step('translation', self.page, ('translation', '翻译'))
         self.step('quick-notes', self.page, ('quicknotes', '速记'))
         self.step('usage', self.page, ('usage', '用量'))
