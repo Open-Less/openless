@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 
 const val SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS = 200
 const val SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS = 80
+const val SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS = 256
 const val SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS = 240
 const val SETTINGS_SECONDARY_PORTAL_Z_INDEX = 68f
 const val SETTINGS_SECONDARY_PICKER_Z_INDEX = 66f
@@ -89,6 +90,9 @@ data class ProviderUi(
 ) {
     init {
         require(id.isNotBlank()) { "Provider identity must not be blank" }
+        require(id.codePointCount(0, id.length) <= SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS) {
+            "Provider identity exceeds the presentation bound"
+        }
         require(name.isNotBlank()) { "Provider name must not be blank" }
         require(name.codePointCount(0, name.length) <= SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS) {
             "Provider name exceeds the presentation bound"
@@ -507,7 +511,19 @@ private fun applyCredentialOutcome(
         val overlay = state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration
             ?: return SettingsSecondaryReduction(settledState.copy(saving = false))
         val draft = overlay.draft
-        val id = outcome.providerId ?: draft.existingProviderId ?: stableProviderId(draft)
+        // A native identity is untrusted: blank, padded, control-bearing, or oversized results
+        // fail closed instead of reaching ProviderUi or its provider semantics tags.
+        val id = admitProviderId(outcome.providerId ?: draft.existingProviderId ?: stableProviderId(draft))
+        if (id == null) {
+            val message = "Provider identity was rejected."
+            return SettingsSecondaryReduction(
+                settledState.copy(
+                    saving = false,
+                    overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft.copy(validationMessage = message)),
+                    toast = message,
+                ),
+            )
+        }
         val existing = settledState.providers.firstOrNull { it.id == id }
         val provider = ProviderUi(
             id = id,
@@ -536,6 +552,16 @@ private fun applyCredentialOutcome(
 
 private fun stableProviderId(draft: ProviderDraft): String =
     "${draft.kind.stableId}:${draft.name.trim().lowercase().replace(Regex("\\s+"), "-")}"
+        .takeCodePoints(SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS)
+
+/** Admits a provider identity from the native seam only when it is bounded and printable. */
+internal fun admitProviderId(value: String?): String? {
+    val id = value ?: return null
+    if (id.isBlank() || id != id.trim()) return null
+    if (id.codePointCount(0, id.length) > SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS) return null
+    if (id.any { it.isISOControl() }) return null
+    return id
+}
 
 private fun SettingsSecondaryUiState.updateProviderDraft(
     update: ProviderDraft.() -> ProviderDraft,
@@ -558,6 +584,17 @@ private fun SettingsSecondaryUiState.changeAndSave(
     effect,
 )
 
+/** The search field renders and the section filter reads the same bounded query prefix. */
+internal fun settingsSecondaryBoundedQuery(rawQuery: String): String =
+    rawQuery.takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)
+
+/** Case folding can expand, so the filter query is bounded again after normalizing. */
+internal fun settingsSecondaryNormalizedQuery(rawQuery: String): String =
+    settingsSecondaryBoundedQuery(rawQuery)
+        .trim()
+        .lowercase()
+        .takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)
+
 private fun boundedProviderName(value: String): String =
     value.takeCodePoints(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS)
 
@@ -565,7 +602,7 @@ private fun boundedValidationMessage(value: String): String =
     value.ifBlank { "Provider validation failed." }
         .takeCodePoints(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)
 
-private fun String.takeCodePoints(maxCodePoints: Int): String {
+internal fun String.takeCodePoints(maxCodePoints: Int): String {
     if (codePointCount(0, length) <= maxCodePoints) return this
     return substring(0, offsetByCodePoints(0, maxCodePoints))
 }

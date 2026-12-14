@@ -1,6 +1,9 @@
 package com.openless.app.mainui.compose.secondary.settings
 
 import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.readText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -17,5 +20,28 @@ class SettingsSecondaryStaticContractTest {
         assertTrue(contract.sheetMasksUnderlyingPage)
         assertFalse(contract.toastBlocksPointerInput)
         assertTrue(OpenLessMochiAdapter.PINNED_SOURCE_REVISION == "ab16d1a2b8e2c348c0196e7762ce9e39e2694ad3")
+    }
+
+    @Test
+    fun sourcesShareOneBoundedQueryOneScopeImportAndOneIdentityAdmission() {
+        val root = locateSettingsRoot()
+        val models = root.resolve("SettingsSecondaryModels.kt").readText()
+        val screen = root.resolve("SettingsSecondaryScreen.kt").readText()
+
+        assertTrue(models.contains("val apiKey: ProviderApiKey?"))
+        assertTrue(models.contains("internal fun String.takeCodePoints"))
+        assertTrue(models.contains("admitProviderId(outcome.providerId"))
+        assertTrue(screen.contains("import androidx.compose.foundation.layout.BoxScope"))
+        assertTrue(screen.contains("val boundedQuery = settingsSecondaryBoundedQuery(query)"))
+        assertTrue(screen.contains("query = boundedQuery"))
+        assertFalse(screen.contains("val normalizedQuery = query.trim()"))
+    }
+
+    private fun locateSettingsRoot(): Path {
+        val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+        return generateSequence(cwd) { it.parent }
+            .map { it.resolve("app/src/main/java/com/openless/app/mainui/compose/secondary/settings") }
+            .firstOrNull { Files.isDirectory(it) }
+            ?: error("Cannot locate settings secondary source root from $cwd")
     }
 }

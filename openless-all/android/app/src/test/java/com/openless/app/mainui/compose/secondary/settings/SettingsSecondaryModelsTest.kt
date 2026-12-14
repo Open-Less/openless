@@ -3,6 +3,7 @@ package com.openless.app.mainui.compose.secondary.settings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -240,5 +241,76 @@ class SettingsSecondaryModelsTest {
         val dismissed = reduceSettingsSecondary(deleted.state, SettingsSecondaryIntent.DismissToast)
         assertNull(dismissed.state.lastDeletedProvider)
         assertEquals(dismissed.state, reduceSettingsSecondary(dismissed.state, SettingsSecondaryIntent.UndoDeleteProvider).state)
+    }
+
+    private fun pendingCredentialValidation(): Pair<SettingsSecondaryUiState, SettingsSecondaryPlatformIntent.ValidateProviderCredential> {
+        val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        return pending.state to request
+    }
+
+    @Test
+    fun acceptedCredentialRejectsBlankOrOversizedProviderIdentityBeforeStateInsertion() {
+        val (pendingState, request) = pendingCredentialValidation()
+        listOf(
+            "",
+            "   ",
+            " padded-identity",
+            "line\nbreak",
+            "x".repeat(SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS + 1),
+        ).forEach { rejectedId ->
+            val rejected = reduceSettingsSecondary(
+                pendingState,
+                SettingsSecondaryIntent.CredentialValidationCompleted(
+                    requestId = request.requestId,
+                    draft = request.draft,
+                    outcome = SettingsSecondaryCredentialOutcome.Accepted(rejectedId),
+                ),
+            )
+            assertTrue(rejected.state.providers.isEmpty())
+            assertNull(rejected.effect)
+            assertFalse(rejected.state.saving)
+            assertEquals("Provider identity was rejected.", rejected.state.toast)
+            val overlay = rejected.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration
+            assertEquals("Provider identity was rejected.", overlay.draft.validationMessage)
+        }
+    }
+
+    @Test
+    fun acceptedCredentialStillAdmitsABoundedProviderIdentity() {
+        val (pendingState, request) = pendingCredentialValidation()
+        val accepted = reduceSettingsSecondary(
+            pendingState,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = request.requestId,
+                draft = request.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Accepted("asr:cloud-1"),
+            ),
+        )
+        assertEquals("asr:cloud-1", accepted.state.providers.single().id)
+        assertEquals(SettingsSecondaryOverlay.None, accepted.state.overlay)
+        assertTrue(accepted.effect is SettingsSecondaryEffect.AutoSave)
+    }
+
+    @Test
+    fun providerIdentityModelBoundaryRejectsBlankAndOversizedIds() {
+        assertThrows(IllegalArgumentException::class.java) { ProviderUi("  ", "One", ProviderKind.ASR) }
+        assertThrows(IllegalArgumentException::class.java) {
+            ProviderUi("x".repeat(SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS + 1), "One", ProviderKind.ASR)
+        }
+    }
+
+    @Test
+    fun searchQueryBoundsDisplayAndFilterOnTheSameCodePointPrefix() {
+        val raw = "a".repeat(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS - 1) + "😀" + "b".repeat(64)
+        val bounded = settingsSecondaryBoundedQuery(raw)
+        val expanded = settingsSecondaryNormalizedQuery("İ".repeat(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS))
+        assertEquals(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS, bounded.codePointCount(0, bounded.length))
+        assertTrue(bounded.endsWith("😀"))
+        assertEquals(bounded.trim().lowercase(), settingsSecondaryNormalizedQuery(raw))
+        assertEquals(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS, expanded.codePointCount(0, expanded.length))
     }
 }

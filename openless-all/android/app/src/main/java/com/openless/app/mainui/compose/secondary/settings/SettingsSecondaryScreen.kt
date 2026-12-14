@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,7 +58,8 @@ fun SettingsSecondaryScreen(
     modifier: Modifier = Modifier,
 ) {
     val tokens = OpenLessTheme.tokens
-    val normalizedQuery = query.trim().lowercase()
+    val boundedQuery = settingsSecondaryBoundedQuery(query)
+    val normalizedQuery = settingsSecondaryNormalizedQuery(query)
     val voiceMatches = normalizedQuery.isBlank() || listOf("voice", "engine", "model", "microphone", "capture").any { it in normalizedQuery }
     val keyboardMatches = normalizedQuery.isBlank() || listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset").any { it in normalizedQuery }
     val developerMatches = normalizedQuery.isBlank() || listOf("developer", "pipeline", "traditional", "multimodal", "provider", "add").any { it in normalizedQuery }
@@ -80,7 +82,7 @@ fun SettingsSecondaryScreen(
         ) {
             BasicText("Settings", style = tokens.typography.largeTitle)
             OpenLessSearchField(
-                query = query.takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS),
+                query = boundedQuery,
                 onQueryChange = { onQueryChange(it.takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)) },
                 placeholder = "Search settings",
                 contentDescription = "Search settings",
