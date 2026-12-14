@@ -132,22 +132,7 @@ class ProviderApiKey private constructor(private val value: String) {
     // order afterwards. A locale-inserted dot need not be the first mark on its base.
     private fun folded(text: String): String {
         val decomposed = Normalizer.normalize(text, Normalizer.Form.NFD)
-        val mapped = Normalizer.normalize(decomposed.lowercase().uppercase(), Normalizer.Form.NFD)
-        if ('\u0307' !in mapped) return mapped
-        return buildString {
-            var start = 0
-            while (start < mapped.length) {
-                val end = nextBoundary(mapped, start)
-                if (mapped[start] == 'I' || mapped[start] == 'J') {
-                    for (index in start until end) {
-                        if (mapped[index] != '\u0307') append(mapped[index])
-                    }
-                } else {
-                    append(mapped, start, end)
-                }
-                start = end
-            }
-        }
+        return Normalizer.normalize(decomposed.lowercase().uppercase(), Normalizer.Form.NFD)
     }
 
     // NFD can move a mark across a character that expands into a new base.
@@ -163,17 +148,17 @@ class ProviderApiKey private constructor(private val value: String) {
         else -> false
     }
 
-    // Group marks only for dot removal, not for selecting possible echo boundaries.
-    private fun nextBoundary(text: String, start: Int): Int {
-        var end = text.offsetByCodePoints(start, 1)
-        while (end < text.length && isMark(text.codePointAt(end))) {
-            end = text.offsetByCodePoints(end, 1)
-        }
-        return end
+    // A locale can remove a dot for each soft-dotted base, regardless of script.
+    // Use the same projection on both sides, but retain literal dots for keys that
+    // would collapse below half the minimum input length (including all-dot keys).
+    private fun withoutDots(mapped: String): String = mapped.filterNot { it == '\u0307' }
+
+    private fun dotlessTarget(target: String): String? {
+        val projected = withoutDots(target)
+        return projected.takeIf { it.codePointCount(0, it.length) >= MIN_LENGTH / 2 }
     }
 
-    // Reordering preserves this additive filter. Ignore dots because their removal
-    // depends on the base inside the span. Only an exact isolated fold proves a match.
+    // Reordering preserves this additive filter. Only an isolated fold proves a match.
     private fun weight(mapped: String): Long = mapped.sumOf { if (it == '\u0307') 0L else it.code + 1L }
 
     private fun echoSpans(text: String, targets: Set<String>): List<IntRange>? {
@@ -186,6 +171,7 @@ class ProviderApiKey private constructor(private val value: String) {
     }
 
     private fun matchingSpans(text: String, target: String, fold: (String) -> String): List<IntRange>? {
+        val expected = dotlessTarget(target)
         val wanted = weight(target)
         val weights = LongArray(text.length)
         var index = 0
@@ -215,7 +201,8 @@ class ProviderApiKey private constructor(private val value: String) {
             while (sum == wanted && candidate > start) {
                 budget -= candidate - start
                 if (budget < 0) return null
-                if (fold(text.substring(start, candidate)) == target) {
+                val mapped = fold(text.substring(start, candidate))
+                if (mapped == target || (expected != null && withoutDots(mapped) == expected)) {
                     matches.add(start until candidate)
                     start = candidate
                     // Only zero-weight dots can follow a shorter matching candidate.
@@ -255,17 +242,19 @@ class ProviderApiKey private constructor(private val value: String) {
     private fun containsForm(text: String, targets: Set<String>): Boolean {
         val fields = comparisonForms(text)
         if (fields.any { field -> targets.any { target -> field.contains(target) } }) return true
+        val projectedFields = fields.map(::withoutDots)
+        val projectedTargets = targets.mapNotNull(::dotlessTarget)
+        if (projectedTargets.any { key -> projectedFields.any { it.contains(key) } }) return true
         // Mark placement cannot differ in plain text. In particular, a mark-heavy
         // key must not turn an empty or single-letter projection into a wildcard.
-        val target = targets.first()
+        val target = projectedTargets.firstOrNull() ?: targets.first()
         val needle = bases(target)
         if (needle.isEmpty() || needle == target) return false
-        val field = fields.first()
+        val field = if (projectedTargets.isEmpty()) fields.first() else projectedFields.first()
         val haystack = bases(field)
         if (haystack == field || !haystack.contains(needle)) return false
         // For short projections also require enough mark units for the key.
-        // Locale dots can disappear during folding and are not required evidence.
-        val required = target.length - needle.length - target.count { it == '\u0307' }
+        val required = target.length - needle.length
         return needle.length >= MIN_LENGTH || field.length - haystack.length >= required
     }
 

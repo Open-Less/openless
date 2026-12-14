@@ -151,9 +151,35 @@ class SettingsSecondaryModelsTest {
     }
 
     @Test
+    fun lithuanianDotLossAndInternalExpansionsAreBlockedInEitherDirection() {
+        val locale = java.util.Locale.forLanguageTag("lt")
+        val dot = 0x0307.toChar()
+        val edge = (0..2).joinToString("") { ('p'.code + it).toChar().toString() }
+        for (softDotted in listOf(0x0456, 0x0458)) {
+            for (expanding in listOf(0x00DF, 0xFB03)) {
+                val original = edge + softDotted.toChar() + dot + expanding.toChar() + edge
+                val upper = original.uppercase(locale)
+                assertTrue(dot !in upper && upper.length > original.length - 1)
+                val pairs = listOf(original to upper, upper to original)
+                assertReducerMasksEchoes(pairs)
+
+                // Only one cluster expands before canonical ordering. Neither whole-key
+                // order can safely identify a mask; even a residual echo must fail closed.
+                val cluster = 0x1FB3.toChar().toString() + 0x0301.toChar()
+                val raw = original + cluster + cluster
+                val partial = java.text.Normalizer.normalize(
+                    upper + cluster.uppercase() + cluster, java.text.Normalizer.Form.NFD,
+                )
+                assertReducerMasksEchoes(listOf(raw to partial, partial to raw), ambiguous = true)
+            }
+        }
+    }
+
+    @Test
     fun shortOrEmptyBaseSequencesDoNotSuppressUnrelatedFeedback() {
         val marks = 0x0301.toChar().toString().repeat(8)
-        for (raw in listOf(marks, 'e' + marks)) {
+        val dots = 0x0307.toChar().toString().repeat(8)
+        for (raw in listOf(marks, 'e' + marks, dots, 'e' + dots, 'i' + dots)) {
             val input = ProviderApiKey.fromInput(raw)
             assertTrue(input.isAcceptable())
             for (message in listOf("Please try again later.", "R\u00e9essayez plus tard.")) {
@@ -211,10 +237,12 @@ class SettingsSecondaryModelsTest {
             val admitted = finish("Cloud", SettingsSecondaryCredentialOutcome.Accepted("asr:cloud"))
             assertTrue(admitted.effect is SettingsSecondaryEffect.AutoSave)
             assertTrue(admitted.state.providers.single().id == "asr:cloud")
-            val ordinary = "Please try again later."
-            val safe = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(ordinary)).state
-            assertTrue(safe.toast == ordinary)
-            assertTrue((safe.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft.validationMessage == ordinary)
+            for (ordinary in listOf("Please try again later.", "Network error: retry in 1000 ms.")) {
+                val safe = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(ordinary)).state
+                assertTrue(safe.toast == ordinary)
+                val editor = (safe.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+                assertTrue(editor.validationMessage == ordinary)
+            }
         }
     }
 
