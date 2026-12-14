@@ -158,6 +158,79 @@ class ImeFinalEngineeringTest {
     @Test fun physicalArrowThenEnterSelectsHighlightedCandidate() {withStrip{s,chosen->assertTrue(s.handleHardwareKey(KeyEvent.KEYCODE_DPAD_DOWN));assertTrue(s.handleHardwareKey(KeyEvent.KEYCODE_ENTER));assertEquals(listOf(1),chosen)} }
     @Test fun blockedAndHiddenCandidateActionsNeverCommit() {withStrip{s,chosen->s.setBlocked(true);assertFalse(s.handleHardwareKey(KeyEvent.KEYCODE_1));s.setBlocked(false);s.visibility=View.GONE;assertFalse(s.handleHardwareKey(KeyEvent.KEYCODE_1));assertTrue(chosen.isEmpty())} }
     @Test fun candidateReplacementUsesCurrentGrantNotOldCallback() {withStrip{s,chosen->s.submit(listOf(ImeCandidateStrip.Item("新",{chosen+=42})),composition="new",displayFrame=true);assertTrue(s.handleHardwareKey(KeyEvent.KEYCODE_1));assertEquals(listOf(42),chosen)} }
+    @Test fun physicalPagingUsesCurrentPageForDigitsAndSpace() = withStrip { strip, chosen ->
+        for (key in listOf(KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_MINUS,
+            KeyEvent.KEYCODE_9, KeyEvent.KEYCODE_RIGHT_BRACKET, KeyEvent.KEYCODE_SPACE,
+            KeyEvent.KEYCODE_LEFT_BRACKET, KeyEvent.KEYCODE_SPACE)) assertTrue(strip.handleHardwareKey(key))
+        assertEquals(listOf(9, 8, 9, 0), chosen)
+    }
+
+    @Test fun hardwareCollapseRequiresKeyboardAndPlainTyping() {
+        val config = android.content.res.Configuration().apply {
+            keyboard = android.content.res.Configuration.KEYBOARD_QWERTY
+            hardKeyboardHidden = android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
+        }
+        assertTrue(PhysicalKeyboard.compact(PhysicalKeyboard.connected(config), false, true))
+        config.keyboard = android.content.res.Configuration.KEYBOARD_NOKEYS
+        assertFalse(PhysicalKeyboard.compact(PhysicalKeyboard.connected(config), false, true))
+        assertTrue(PhysicalKeyboard.compact(false, true, true))
+        assertFalse(PhysicalKeyboard.compact(true, true, false))
+    }
+
+    @Test fun languageSwitchIgnoresChordsAndCanceledShift() {
+        val tap = PhysicalKeyboard.ShiftTap()
+        val shift = KeyEvent.KEYCODE_SHIFT_LEFT
+        tap.down(shift, true)
+        assertTrue(tap.up(shift, false))
+        tap.down(shift, true)
+        tap.down(KeyEvent.KEYCODE_A, true)
+        assertFalse(tap.up(shift, false))
+        tap.down(shift, true)
+        assertFalse(tap.up(shift, true))
+        assertEquals(PhysicalKeyboard.Shortcut.LANGUAGE, PhysicalKeyboard.shortcut(KeyEvent.KEYCODE_SPACE, true, false, false, false))
+    }
+
+    @Test fun physicalInputShrinksMeasuredKeyboardAndRestoresTouchHeight() {
+        val ime = service(TestEditor(context))
+        ime.inputMode = OpenLessImeService.InputMode.ENGLISH
+        val root = ime.onCreateInputView()
+        val shell = OpenLessImeService::class.java.getDeclaredField("flexShell").apply { isAccessible = true }.get(ime) as ImeFlexShell
+        fun height(): Int {
+            root.requestLayout()
+            root.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2200, View.MeasureSpec.AT_MOST))
+            return shell.getChildAt(0).measuredHeight
+        }
+        val full = height()
+        setField(ime, "physicalInput", true)
+        shell.requestLayout()
+        assertEquals(ime.dp(54), height())
+        assertTrue(full > ime.dp(54))
+        setField(ime, "physicalInput", false)
+        shell.requestLayout()
+        assertEquals(full, height())
+    }
+
+    @Test fun voiceKeyDownRepeatAndReleaseBelongToOneShortcut() {
+        val ime = service(TestEditor(context))
+        val key = KeyEvent.KEYCODE_F4
+        assertTrue(ime.onKeyDown(key, KeyEvent(KeyEvent.ACTION_DOWN, key)))
+        assertTrue(ime.onKeyDown(key, KeyEvent(0, 1, KeyEvent.ACTION_DOWN, key, 1)))
+        assertTrue(ime.onKeyUp(key, KeyEvent(KeyEvent.ACTION_UP, key)))
+        ime.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).edit().putBoolean("ime_hardware_voice", false).apply()
+        assertFalse(ime.onKeyDown(key, KeyEvent(KeyEvent.ACTION_DOWN, key)))
+    }
+
+    @Test fun voiceShortcutHonorsToggleAndHostModifiers() {
+        for (key in listOf(KeyEvent.KEYCODE_F4, KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_V)) {
+            val chord = key == KeyEvent.KEYCODE_V
+            assertEquals(PhysicalKeyboard.Shortcut.VOICE, PhysicalKeyboard.shortcut(key, chord, chord, false, true))
+            assertNull(PhysicalKeyboard.shortcut(key, chord, chord, false, false))
+            assertNull(PhysicalKeyboard.shortcut(key, chord, chord, true, true))
+        }
+        assertNull(PhysicalKeyboard.shortcut(KeyEvent.KEYCODE_V, true, false, false, true))
+    }
+
     @Test fun ctrlAltAndMetaHostShortcutsAreNotIntercepted() {
         val service=Robolectric.buildService(OpenLessImeService::class.java).get()
         val method=OpenLessImeService::class.java.getDeclaredMethod("handleHardwareTyping",Int::class.javaPrimitiveType,KeyEvent::class.java).apply{isAccessible=true}

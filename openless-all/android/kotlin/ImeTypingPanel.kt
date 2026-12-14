@@ -1180,6 +1180,9 @@ internal class ImeTypingPanel(
         candidateStrip.setRetryablePagination(loadMore, source, expandedOnly = studioOwner?.expandedPageOnly == true)
     }
 
+    fun canCollapseKeys() = !hasSubPanel() && !candidateExpanded && !preeditExpanded &&
+        currentLayer == ImeKeyboardLayer.LETTERS && !listening && !processing
+
     fun handleHardwareCandidateKey(keyCode: Int): Boolean =
         !listening && !processing && !coversCandidates() && candidateStrip.handleHardwareKey(keyCode)
 

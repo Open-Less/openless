@@ -106,6 +106,7 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
     private fun appearance() {
         val feedback = group("显示与排版", "Display and typography")
         toggle(feedback, "ime_secondary_preview", "显示按键副字符", "Secondary key labels", com.openless.app.OpenLessAndroidPreferences.DEFAULT_SECONDARY_KEY_LABELS)
+        toggle(feedback, "ime_hardware_voice", "实体键盘语音快捷键（F4 / Ctrl+Shift+V / 语音键）", "Hardware voice shortcuts (F4 / Ctrl+Shift+V / Voice)", true)
         toggle(feedback, "ime_number_row", "顶部独立数字行", "Dedicated number row")
         intChoice(feedback, "ime_candidate_size", "候选字号", "Candidate size", listOf(0, 1, 2), 1,
             listOf(t("小", "Small"), t("中", "Medium"), t("大", "Large")))

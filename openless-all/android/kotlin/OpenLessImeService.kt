@@ -1200,6 +1200,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // Panel content height comes from keyboard settings (stretch); optional
     // raise adds empty space below so the whole keyboard sits higher without
     // stretching keys. Keep Android's fullscreen-extract heuristic off.
+    private var physicalInput = false
+    private val shiftTap = PhysicalKeyboard.ShiftTap()
+    private val physicalKeyboard get() = PhysicalKeyboard.connected(resources.configuration)
+    override fun onEvaluateInputViewShown() = physicalKeyboard || physicalInput || super.onEvaluateInputViewShown()
+    override fun onShowInputRequested(flags: Int, configChange: Boolean) =
+        physicalKeyboard || physicalInput || super.onShowInputRequested(flags, configChange)
+
+    internal fun compactHardwarePanel() = PhysicalKeyboard.compact(physicalKeyboard, physicalInput,
+        typingPanel?.canCollapseKeys() == true && !recording && !processing && draftEdit == null)
+
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     /** Key-panel height in px (prefs `keyboard_height_dp`, default 300). */
@@ -1305,6 +1315,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var presentationBeforeConfiguration:ImeTypingPanel.Presentation?=null
     private var changingPresentationConfiguration=false
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration) {
+        physicalInput = false
+        shiftTap.reset()
         presentationBeforeConfiguration=typingPanel?.presentation()
         typingPanel?.detachRenderer()
         changingPresentationConfiguration=true
@@ -2926,6 +2938,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        shiftTap.reset()
+        hardwareConsumed.clear()
         clipOffer = null
         calculation = null
         dismissQuickChip()
@@ -3108,7 +3122,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (inputMode != InputMode.ENGLISH) return false
         val composing = liveIme?.hasDraft() ?: (localChinese.composing || rimePinyinController.hasCompositionWork())
         if (composing && liveIme == null && rimePinyinController.outcomeUnknown()) return true
-        if (composing && localChineseMode() != "pinyin9" && typingPanel?.handleHardwareCandidateKey(keyCode) == true) return true
+        if (composing && !event.isShiftPressed) {
+            if (keyCode == android.view.KeyEvent.KEYCODE_ENTER || keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                if (localChineseMode() != null) handleTypingAction(ImeKeyAction.Enter) else commitRawPinyinInput()
+                return true
+            }
+            if (localChineseMode() != "pinyin9" && typingPanel?.handleHardwareCandidateKey(keyCode) == true) return true
+        }
         if (composing && keyCode in listOf(android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)) {
             val delta = if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
             if (liveIme != null) typingPanel?.moveHardwarePreedit(delta)
@@ -3127,6 +3147,31 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        val other = event.isAltPressed || event.isMetaPressed || event.isCanceled
+        val physical = event.device?.isVirtual == false && event.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD)
+        if (physical && !physicalInput && !event.isCtrlPressed && !other && event.isPrintingKey) {
+            physicalInput = true
+            flexShell?.requestLayout()
+            if (!isInputViewShown && currentInputConnection != null) requestShowSelf(0)
+        }
+        shiftTap.down(keyCode, !other && !event.isCtrlPressed && event.repeatCount == 0 && canSwitchHardwareLanguage())
+        if (event.repeatCount > 0 && keyCode in hardwareConsumed &&
+            (keyCode == android.view.KeyEvent.KEYCODE_F4 || keyCode == android.view.KeyEvent.KEYCODE_VOICE_ASSIST || event.isCtrlPressed)) return true
+        if (currentInputConnection != null && !other) {
+            val shortcut = PhysicalKeyboard.shortcut(keyCode, event.isCtrlPressed, event.isShiftPressed, other,
+                getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("ime_hardware_voice", true))
+            if (shortcut != null && event.repeatCount == 0) {
+                when (shortcut) {
+                    PhysicalKeyboard.Shortcut.LANGUAGE -> if (canSwitchHardwareLanguage()) toggleLatinInputMode() else return super.onKeyDown(keyCode, event)
+                    PhysicalKeyboard.Shortcut.VOICE -> {
+                        if (!isInputViewShown || isSensitiveField(currentInputEditorInfo)) return super.onKeyDown(keyCode, event)
+                        startToolbarDictation()
+                    }
+                }
+                hardwareConsumed += keyCode
+                return true
+            }
+        }
         if (handleHardwareTyping(keyCode, event)) { hardwareConsumed += keyCode; return true }
         if (keyCode == android.view.KeyEvent.KEYCODE_BACK && draftEdit != null && isInputViewShown) {
             event.startTracking()
@@ -3136,7 +3181,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
-        if (hardwareConsumed.remove(keyCode) && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) return true
+        if (shiftTap.up(keyCode, event.isCanceled || event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) && canSwitchHardwareLanguage()) toggleLatinInputMode()
+        if (hardwareConsumed.remove(keyCode)) return true
         if (keyCode == android.view.KeyEvent.KEYCODE_BACK && draftEdit != null && event.isTracking && !event.isCanceled) {
             discardDraft()
             return true
@@ -3144,7 +3190,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return super.onKeyUp(keyCode, event)
     }
 
+    private fun canSwitchHardwareLanguage() = isInputViewShown && currentInputConnection != null &&
+        inputMode == InputMode.ENGLISH && !recording && !processing && !dictationEditingLocked() &&
+        !liveQuarantined && pendingKeyboardChoice == null && draftEdit == null && !isSensitiveField(currentInputEditorInfo)
+
     override fun onFinishInput() {
+        physicalInput = false
+        shiftTap.reset()
         hardwareConsumed.clear()
         clipOffer = null
         calculation = null
@@ -4505,11 +4557,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         var extensionHeight = 0
         private var navigationColor: Int? = null
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val preferredPanel = panelHeightPx(context) + extensionHeight +
+            val ime = context as? OpenLessImeService
+            val compact = ime?.compactHardwarePanel() == true
+            val preferredPanel = if (compact) ime!!.dp(54) else panelHeightPx(context) + extensionHeight +
                 ((context as? OpenLessImeService)?.typingPanel?.preeditHeadroomPx ?: 0)
             val floating = context.getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
                 .getString("ime_keyboard_form", "Normal") == "Floating"
-            val preferredRaise = if (floating) 0 else raiseHeightPx(context)
+            val preferredRaise = if (floating || compact) 0 else raiseHeightPx(context)
             val bound = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) {
                 preferredPanel + preferredRaise
             } else View.MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(0)

@@ -57,7 +57,8 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     private val prefs = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
     private val density get() = resources.displayMetrics.density
     private fun dp(n: Int) = (n * density).toInt()
-    private val form get() = ImeKeyboardForm.entries.firstOrNull { it.name == prefs.getString("ime_keyboard_form", "Normal") } ?: ImeKeyboardForm.Normal
+    private val form get() = if (!voiceMode && (context as? OpenLessImeService)?.compactHardwarePanel() == true)
+        ImeKeyboardForm.Normal else ImeKeyboardForm.entries.firstOrNull { it.name == prefs.getString("ime_keyboard_form", "Normal") } ?: ImeKeyboardForm.Normal
     val floating get() = form == ImeKeyboardForm.Floating
     var onBoundsChanged: (() -> Unit)? = null
     private var offsetX = prefs.getInt("ime_floating_x", 50) / 100f

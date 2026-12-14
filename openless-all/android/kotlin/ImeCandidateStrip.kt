@@ -185,7 +185,7 @@ internal class ImeCandidateStrip(
         pageRequest = null
     }
 
-    private fun loadNearEnd() {
+    private fun loadNearEnd(force: Boolean = false) {
         // A new composition may already be in the mailbox while geometry still
         // belongs to the old (possibly empty) row. Never paginate that geometry.
         if (!isExpanded && (displayLease.active || expandedPageOnly)) return
@@ -195,7 +195,7 @@ internal class ImeCandidateStrip(
         } else {
             rowOffsets.size > items.size && scroll.width > 0 && row.width - scroll.scrollX - scroll.width <= dp(120)
         }
-        if (nearEnd) loadMore?.let { load ->
+        if (force || nearEnd) loadMore?.let { load ->
             val request = Any()
             pageRequest = request
             load { post { if (pageRequest === request) pageRequest = null } }
@@ -863,18 +863,20 @@ internal class ImeCandidateStrip(
             android.view.KeyEvent.KEYCODE_0 -> 9
             else -> -1
         }
-        if (digit < 0 && keyCode !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT &&
+        val page = PhysicalKeyboard.pageDelta(keyCode)
+        if (page == 0 && keyCode != KeyEvent.KEYCODE_SPACE && digit < 0 && keyCode !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT &&
             keyCode != KeyEvent.KEYCODE_ENTER && keyCode != KeyEvent.KEYCODE_NUMPAD_ENTER) return false
         val displayed = if (isExpanded) filteredExpandedItems() else IntArray(items.size) { it }
         val active = displayed.filter { items[it].authorized }
         if (active.isEmpty()) return keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
-        if (digit >= 0) {
-            items[active.getOrNull(digit) ?: return false].select()
+        val current = active.indexOfFirst { items[it].identity.presentationId == hardwareId }
+        val selection = PhysicalKeyboard.selection(keyCode, current)
+        if (selection != null || digit >= 0) {
+            active.getOrNull(selection ?: digit)?.let { items[it].select() }
             return true
         }
-        val current = active.indexOfFirst { items[it].identity.presentationId == hardwareId }
         val step = if (isExpanded) 4 else 1
-        val delta = when (keyCode) {
+        val delta = if (page != 0) page else when (keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT -> if (isExpanded) -1 else return false
             KeyEvent.KEYCODE_DPAD_RIGHT -> if (isExpanded) 1 else return false
             android.view.KeyEvent.KEYCODE_DPAD_DOWN -> step
@@ -886,7 +888,12 @@ internal class ImeCandidateStrip(
             }
             else -> return false
         }
-        val index = active[(current.coerceAtLeast(0) + delta).coerceIn(0, active.lastIndex)]
+        val base = if (page != 0) PhysicalKeyboard.pageStart(current) else current.coerceAtLeast(0)
+        if (page > 0 && base + page >= active.size) {
+            loadNearEnd(force = true)
+            return true
+        }
+        val index = active[(base + delta).coerceIn(0, active.lastIndex)]
         hardwareId = items[index].identity.presentationId
         if (isExpanded) {
             val top = displayed.indexOf(index) / 4 * dp(46)
