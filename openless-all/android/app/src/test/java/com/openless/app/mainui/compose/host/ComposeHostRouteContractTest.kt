@@ -308,8 +308,7 @@ class ComposeHostRouteContractTest {
     fun hostExposesTheUnresolvedSettingsSaveFence() {
         val host = locateComposeRoot().resolve("host/ComposeMainHost.kt").readText()
         assertTrue(host.contains("fun hasUnresolvedSettingsSave(): Boolean"))
-        assertTrue(host.contains("settings.pendingSave != null ||"))
-        assertTrue(host.contains("SettingsRouteFeedback.Uncertain"))
+        assertTrue(host.contains("state.settings.hasUnresolvedSaveFence"))
         assertTrue(
             host.indexOf("fun reconcileStoppedSettingsSave()") <
                 host.indexOf("fun hasUnresolvedSettingsSave(): Boolean"),

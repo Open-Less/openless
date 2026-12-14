@@ -44,6 +44,9 @@ object SettingsRouteSemantics {
     fun theme(theme: SettingsRouteTheme): String = "$ROOT.theme.${theme.wireValue}"
 }
 
+internal fun settingsFeedbackOffersReload(feedback: SettingsRouteFeedback): Boolean =
+    feedback is SettingsRouteFeedback.Conflict || feedback is SettingsRouteFeedback.Uncertain
+
 /** P06 settings root. Platform actions are represented only by typed intents. */
 @Composable
 fun SettingsRoute(
@@ -314,6 +317,7 @@ private fun SettingsSection(
 private fun SettingsFeedback(state: SettingsRouteState, onIntent: (SettingsRouteIntent) -> Unit) {
     val feedback = state.feedback
     if (feedback is SettingsRouteFeedback.Idle) return
+    val offersReload = settingsFeedbackOffersReload(feedback)
     val tokens = OpenLessTheme.tokens
     val message = when (feedback) {
         SettingsRouteFeedback.Idle -> ""
@@ -335,19 +339,19 @@ private fun SettingsFeedback(state: SettingsRouteState, onIntent: (SettingsRoute
                 color = if (feedback is SettingsRouteFeedback.Saved) tokens.colors.contentSecondary else tokens.colors.error,
             ),
         )
-        if (feedback is SettingsRouteFeedback.Validation ||
-            feedback is SettingsRouteFeedback.Error ||
-            feedback is SettingsRouteFeedback.Uncertain
+        if (offersReload ||
+            feedback is SettingsRouteFeedback.Validation ||
+            feedback is SettingsRouteFeedback.Error
         ) {
             OpenLessSemanticButton(
-                label = if (feedback is SettingsRouteFeedback.Uncertain) "Reload settings" else "Dismiss",
+                label = if (offersReload) "Reload settings" else "Dismiss",
                 state = OpenLessComponentState(
-                    contentDescription = if (feedback is SettingsRouteFeedback.Uncertain) {
+                    contentDescription = if (offersReload) {
                         "Reload settings before editing"
                     } else "Dismiss settings feedback",
                 ),
                 onClick = {
-                    if (feedback is SettingsRouteFeedback.Uncertain) {
+                    if (offersReload) {
                         onIntent(SettingsRouteIntent.RetryLoad)
                     } else {
                         onIntent(SettingsRouteIntent.Restore(state.query, state.draft))

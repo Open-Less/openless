@@ -257,6 +257,10 @@ data class SettingsRouteState(
         get() = load is SettingsRouteLoad.Ready && feedback !is SettingsRouteFeedback.Saving &&
             feedback !is SettingsRouteFeedback.Uncertain
 
+    /** True until a successful authoritative read resolves the last unconfirmed save. */
+    val hasUnresolvedSaveFence: Boolean
+        get() = pendingSave != null || feedback is SettingsRouteFeedback.Uncertain
+
     fun saveRequest(): SettingsRouteSaveRequest? {
         val snapshot = (load as? SettingsRouteLoad.Ready)?.snapshot ?: return null
         val currentDraft = draft ?: return null
@@ -326,12 +330,13 @@ fun reduceSettingsRoute(
     SettingsRouteIntent.Save -> beginSettingsRouteSave(state)
     SettingsRouteIntent.RetryLoad -> {
         val generation = state.requestGeneration + 1L
+        val preserveSaveFence = state.hasUnresolvedSaveFence
         SettingsRouteReduction(
             state.copy(
                 load = SettingsRouteLoad.Loading,
-                feedback = SettingsRouteFeedback.Idle,
+                feedback = if (preserveSaveFence) state.feedback else SettingsRouteFeedback.Idle,
                 requestGeneration = generation,
-                pendingSave = null,
+                pendingSave = if (preserveSaveFence) state.pendingSave else null,
             ),
             SettingsRouteEffect.Load(generation),
         )
@@ -351,11 +356,12 @@ fun reduceSettingsRoute(
     is SettingsRouteIntent.LoadFailed -> if (intent.generation != state.requestGeneration) {
         SettingsRouteReduction(state)
     } else {
+        val preserveSaveFence = state.hasUnresolvedSaveFence
         SettingsRouteReduction(
             state.copy(
                 load = SettingsRouteLoad.Error(intent.message.take(SETTINGS_ROUTE_MAX_ERROR_LENGTH)),
-                feedback = SettingsRouteFeedback.Idle,
-                pendingSave = null,
+                feedback = if (preserveSaveFence) state.feedback else SettingsRouteFeedback.Idle,
+                pendingSave = if (preserveSaveFence) state.pendingSave else null,
             ),
         )
     }

@@ -285,9 +285,7 @@ class ComposeMainHost(
      * "nothing was ever written".
      */
     fun hasUnresolvedSettingsSave(): Boolean {
-        val settings = state.settings
-        return settings.pendingSave != null ||
-            settings.feedback is com.openless.app.mainui.compose.routes.settings.SettingsRouteFeedback.Uncertain
+        return state.settings.hasUnresolvedSaveFence
     }
 
     fun dispatch(intent: ComposeHostIntent) {

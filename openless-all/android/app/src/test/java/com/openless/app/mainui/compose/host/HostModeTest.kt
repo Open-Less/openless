@@ -61,6 +61,22 @@ class HostModeTest {
         assertFalse(save.contains("SettingsRouteSaveFailure.Error(\"Invalid settings response\")"))
     }
 
+    @Test fun composeSettingsReloadReturnsTheAuthoritativeReadToTheRouteReducer() {
+        val root = locateAppSource()
+        val host = root.resolve("mainui/compose/host/ComposeMainHost.kt").readText()
+        val settingsDispatch = host.substringAfter("is ComposeHostIntent.Settings ->")
+            .substringBefore("is ComposeHostIntent.HistoryQueryChanged")
+        assertTrue(settingsDispatch.contains("reduceSettingsRoute"))
+        assertTrue(settingsDispatch.contains("reduction.effect?.let(onSettingsEffect)"))
+
+        val activity = root.resolve("MainActivity.kt").readText()
+        val load = activity.substringAfter("is SettingsRouteEffect.Load ->")
+            .substringBefore("is SettingsRouteEffect.Save ->")
+        assertTrue(load.contains("\"get_settings_snapshot\""))
+        assertTrue(load.contains("SettingsRouteIntent.LoadSucceeded(effect.generation, typed)"))
+        assertTrue(load.contains("ComposeHostIntent.Settings(intent)"))
+    }
+
     @Test fun settingsReconciliationIsFencedToSettingsRouteRequestAndScreenOwnership() {
         val source = locateAppSource().resolve("MainActivity.kt").readText()
         val route = source.substringAfter("private fun showRoute(resetScroll: Boolean)")
