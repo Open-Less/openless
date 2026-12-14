@@ -1,4 +1,5 @@
-use egui::{self, RichText};
+use crate::{icons, ui as design};
+use egui::{self, vec2, Align, Color32, Layout, RichText, Stroke, Vec2};
 use serde_json::{json, Value};
 
 mod channel_list;
@@ -27,9 +28,7 @@ const INVALIDATE: &[&str] = &[
 #[derive(Default)]
 pub(crate) struct Services {
     kind: usize,
-    add_open: bool,
     provider: String,
-    name: String,
     created_before: Option<u64>,
     editor: Option<credentials::Editor>,
     tools: tools::Tools,
@@ -39,6 +38,7 @@ pub(crate) struct Services {
     siwc_generation: u64,
     initialized: bool,
     models: models::Models,
+    row_testing: Option<(String, f64, u64)>,
 }
 
 pub(crate) fn pipeline(prefs: &Value) -> &'static str {
@@ -67,11 +67,10 @@ impl Services {
     pub(crate) fn select(&mut self, kind: usize) {
         self.clear_sensitive();
         self.editor = None;
-        self.add_open = false;
         self.provider.clear();
-        self.name.clear();
         self.created_before = None;
         self.tools = tools::Tools::default();
+        self.row_testing = None;
         self.kind = kind;
         self.initialized = true;
     }
@@ -95,6 +94,36 @@ impl Services {
             self.select(kind);
         }
         self.render(ui, view, true);
+    }
+
+    fn start_create(&mut self, view: &mut crate::View<'_>) {
+        let Some(first) = items(view.data(DESCRIPTORS)).iter().find(|d| available(d)) else {
+            return;
+        };
+        let provider = string(first, "providerType").to_owned();
+        self.provider = provider.clone();
+        self.created_before = Some(view.success("create_channel"));
+        view.run(
+            "create_channel",
+            json!({"kind": self.kind_name(), "providerType": provider, "name": ""}),
+            INVALIDATE,
+        );
+    }
+
+    fn close_editor(&mut self, view: &mut crate::View<'_>, kind: &str) {
+        if let Some(mut editor) = self.editor.take() {
+            let recycle = editor.is_draft && !editor.touched && !editor.provider.is_empty();
+            let id = editor.provider.clone();
+            editor.clear_sensitive();
+            if recycle {
+                view.run(
+                    "delete_channel_if_blank",
+                    json!({"kind": kind, "id": id}),
+                    INVALIDATE,
+                );
+            }
+        }
+        self.tools = tools::Tools::default();
     }
 
     fn render(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, setup: bool) {
@@ -163,6 +192,32 @@ impl Services {
             self.retry_editor(ui, view, key);
             return;
         }
+        // Complete inline row test if running.
+        if let Some((testing_id, started_at, _)) = self.row_testing.clone() {
+            if !view.loading("services.row.check") {
+                self.row_testing = None;
+                if let Some(passed) = view.data("services.row.check")["ok"]
+                    .as_bool()
+                    .filter(|_| view.settled("services.row.check"))
+                {
+                    let now = ui.input(|i| i.time);
+                    let latency =
+                        ((now - started_at).max(0.0) * 1000.0).min(u32::MAX as f64) as u32;
+                    view.run(
+                        "record_channel_test",
+                        json!({
+                            "kind": kind,
+                            "id": testing_id,
+                            "ok": passed,
+                            "latencyMs": if passed { Some(latency) } else { None },
+                            "error": if passed { None } else { Some("validateFailed") },
+                        }),
+                        &[ASR, LLM],
+                    );
+                }
+            }
+        }
+        // Open centered channel editor modal right after `create_channel` returns the new channel.
         if !view.loading(key)
             && self
                 .created_before
@@ -175,33 +230,431 @@ impl Services {
                     && string(channel, "providerType") == self.provider
             }) {
                 let preset = descriptor(view.data(DESCRIPTORS), &self.provider);
-                if !preset.is_null() && self.editor.is_none() {
-                    self.editor = Some(credentials::Editor::channel(kind, channel, preset));
+                if !preset.is_null() {
+                    self.editor = Some(credentials::Editor::channel(kind, channel, preset, true));
                     self.tools = tools::Tools::default();
                 }
             }
             self.created_before = None;
-            self.add_open = false;
-            self.name.clear();
         }
-        if self.editor.is_some()
-            && !self.pending()
-            && ui.button(view.t("settings.channels.backToList")).clicked()
-        {
-            self.clear_sensitive();
-            self.editor = None;
-            self.tools = tools::Tools::default();
+
+        // In onboarding (`setup == true`), render editor inline inside onboarding's existing modal.
+        if setup && self.editor.is_some() {
+            if !self.pending() && ui.button(view.t("settings.channels.backToList")).clicked() {
+                self.close_editor(view, kind);
+                return;
+            }
+            self.render_editor_body(ui, view, kind, key, true);
             return;
         }
+
+        // Render the channel list behind (always visible behind the modal backdrop, matching Image #1).
+        let can_add =
+            !view.busy("create_channel") && items(view.data(DESCRIPTORS)).iter().any(available);
+        if channel_list::heading(ui, view, kind, can_add) {
+            self.start_create(view);
+        }
+        let channels = items(view.data(key));
+        if channels.is_empty() {
+            if view.loading(key) {
+                ui.spinner();
+            } else if channel_list::empty(ui, view, kind, can_add) {
+                self.start_create(view);
+            }
+        }
+        let active = view.prefs()[if self.kind == 0 {
+            "activeAsrProvider"
+        } else {
+            "activeLlmProvider"
+        }]
+        .as_str()
+        .unwrap_or_default();
+        for (index, channel) in channels.iter().enumerate() {
+            let id = string(channel, "id");
+            let is_active = id == active;
+            ui.push_id(id, |ui| {
+                channel_list::channel(ui, is_active, |ui| {
+                    let desc = descriptor(view.data(DESCRIPTORS), string(channel, "providerType"));
+                    let label = provider_label(desc, string(channel, "providerType"), view);
+                    let name = string(channel, "name").trim();
+                    let display = if name.is_empty() { &label } else { name };
+                    let mut enabled = boolean(channel, "enabled");
+                    let can_test = string(desc, "validationProbe") != "unsupported";
+                    let is_testing = self
+                        .row_testing
+                        .as_ref()
+                        .is_some_and(|(tid, _, _)| tid == id);
+
+                    ui.horizontal_top(|ui| {
+                        // Left: reorder affordance + channel title/badges/status
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                // Subtle reorder grip arrows
+                                if channels.len() > 1 {
+                                    for (glyph, offset) in [("↑", -1_isize), ("↓", 1_isize)] {
+                                        let dest = index
+                                            .checked_add_signed(offset)
+                                            .filter(|d| *d < channels.len());
+                                        if ui
+                                            .add_enabled(
+                                                dest.is_some() && !view.busy("reorder_channels"),
+                                                egui::Button::new(
+                                                    RichText::new(glyph)
+                                                        .size(11.0)
+                                                        .color(ui.visuals().weak_text_color()),
+                                                )
+                                                .frame(false)
+                                                .min_size(vec2(16.0, 18.0)),
+                                            )
+                                            .on_hover_text(view.t("settings.channels.orderHint"))
+                                            .clicked()
+                                        {
+                                            let mut ids: Vec<&str> = channels
+                                                .iter()
+                                                .map(|c| string(c, "id"))
+                                                .collect();
+                                            if let Some(dest) = dest {
+                                                ids.swap(index, dest);
+                                            }
+                                            view.run(
+                                                "reorder_channels",
+                                                json!({"kind":kind,"ids":ids}),
+                                                INVALIDATE,
+                                            );
+                                        }
+                                    }
+                                }
+                                ui.label(
+                                    RichText::new(display).font(design::semibold(14.0)),
+                                );
+                                if is_active {
+                                    design::pill_badge(
+                                        ui,
+                                        view.t("settings.channels.current"),
+                                        design::BadgeTone::Blue,
+                                    );
+                                } else if !enabled {
+                                    design::pill_badge(
+                                        ui,
+                                        view.t("settings.channels.disabled"),
+                                        design::BadgeTone::Neutral,
+                                    );
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if !name.is_empty() {
+                                    ui.label(RichText::new(&label).size(12.0).weak());
+                                    ui.label(RichText::new("·").size(12.0).weak());
+                                }
+                                let subtitle = if string(desc, "authRequirement") == "none" {
+                                    view.t("settings.channels.localModelManaged")
+                                } else if !string(desc, "defaultModel").is_empty() {
+                                    string(desc, "defaultModel")
+                                } else {
+                                    view.t("settings.channels.modelNotSet")
+                                };
+                                ui.label(RichText::new(subtitle).size(12.0).weak());
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                test_status(ui, view, &channel["lastTest"]);
+                            });
+                        });
+
+                        // Right: Verify + Enabled switch + Edit button (matching Image #1 background & ChannelList.tsx)
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let edit_label = view.t("settings.channels.edit");
+                            let fg = design::secondary(ui);
+                            let pencil = egui::Atom::paint(Vec2::splat(13.0), move |ui, args| {
+                                icons::paint(ui, "line-pencil", args.rect.center(), 13.0, fg);
+                            });
+                            let edit_btn = egui::Button::new((
+                                pencil,
+                                RichText::new(edit_label).font(design::medium(12.5)).color(fg),
+                            ))
+                            .gap(5.0)
+                            .corner_radius(10)
+                            .min_size(vec2(0.0, 30.0));
+                            if ui.add(edit_btn).clicked() && !desc.is_null() {
+                                self.editor = Some(credentials::Editor::channel(
+                                    kind, channel, desc, false,
+                                ));
+                                self.tools = tools::Tools::default();
+                            }
+
+                            // Compact spring switch + "启用"
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(
+                                    RichText::new(view.t("settings.channels.enabled"))
+                                        .size(12.5)
+                                        .weak(),
+                                );
+                                let toggled = ui
+                                    .add_enabled_ui(!view.busy("set_channel_enabled"), |ui| {
+                                        design::inline_switch(
+                                            ui,
+                                            view.t("settings.channels.enabled"),
+                                            &mut enabled,
+                                            true,
+                                        )
+                                    })
+                                    .inner;
+                                if toggled {
+                                    view.run(
+                                        "set_channel_enabled",
+                                        json!({"kind":kind,"id":channel["id"],"enabled":enabled}),
+                                        INVALIDATE,
+                                    );
+                                }
+                            });
+
+                            if can_test {
+                                let verify_label = view.t(if is_testing {
+                                    "settings.channels.verifying"
+                                } else {
+                                    "settings.channels.verify"
+                                });
+                                if ui
+                                    .add_enabled(
+                                        !is_testing && !view.loading("services.row.check"),
+                                        egui::Button::new(
+                                            RichText::new(verify_label)
+                                                .font(design::medium(12.5))
+                                                .color(design::secondary(ui)),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    let attempt = ui.ctx().cumulative_frame_nr();
+                                    let now = ui.input(|i| i.time);
+                                    self.row_testing = Some((id.to_owned(), now, attempt));
+                                    view.query(
+                                        "services.row.check",
+                                        "validate_provider_credentials",
+                                        json!({"kind":kind,"channelId":id,"attempt":attempt}),
+                                    );
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+            ui.add_space(6.0);
+        }
+        self.channel_failover(ui, view, kind, &channels, active);
+        ui.add_space(38.0);
+        ui.label(
+            RichText::new(view.t("settings.providers.credentialStorageNotice"))
+                .size(12.0)
+                .line_height(Some(19.2))
+                .weak(),
+        );
+
+        // Centered Modal Channel Editor (1:1 with User Image #1 & React ChannelEditor.tsx).
+        if self.editor.is_some() {
+            self.render_channel_modal(ui, view, kind, key);
+        }
+    }
+
+    fn render_channel_modal(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &mut crate::View<'_>,
+        kind: &'static str,
+        key: &'static str,
+    ) {
+        let Some((is_draft, channel_id, delete_name)) = self.editor.as_ref().map(|e| {
+            let desc = descriptor(view.data(DESCRIPTORS), &e.provider_type);
+            let fallback = provider_label(desc, &e.provider_type, view);
+            (
+                e.is_draft,
+                e.provider.clone(),
+                e.display_name(&fallback).to_owned(),
+            )
+        }) else {
+            return;
+        };
+
+        let title = view.t(if is_draft {
+            "settings.channels.createTitle"
+        } else {
+            "settings.channels.editTitle"
+        });
+        let kind_badge = view.t(if kind == "asr" {
+            "settings.channels.asrTitle"
+        } else {
+            "settings.channels.llmTitle"
+        });
+
+        let modal_id = egui::Id::unique(("channel-editor-modal", &channel_id));
+        let dark = ui.visuals().dark_mode;
+        let card_fill = if dark {
+            Color32::from_rgb(30, 31, 35)
+        } else {
+            Color32::WHITE
+        };
+        let card_stroke = Stroke::new(
+            1.0,
+            if dark {
+                Color32::from_rgb(52, 53, 58)
+            } else {
+                Color32::from_rgb(228, 228, 231)
+            },
+        );
+
+        let mut close_requested = false;
+        let mut save_clicked = false;
+        let mut delete_clicked = false;
+
+        let modal = egui::Modal::new(modal_id)
+            .backdrop_color(Color32::from_rgba_unmultiplied(0, 0, 0, 148))
+            .frame(
+                egui::Frame::new()
+                    .fill(card_fill)
+                    .stroke(card_stroke)
+                    .corner_radius(22)
+                    .inner_margin(0),
+            )
+            .show(ui.ctx(), |ui| {
+                crate::motion::paint_modal_enter(ui, modal_id, |ui| {
+                    let screen = ui.ctx().content_rect();
+                    let modal_w = (screen.width() - 80.0).clamp(320.0, 580.0);
+                    ui.set_width(modal_w);
+
+                    // Header
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(24, 20))
+                        .show(ui, |ui| {
+                            ui.set_width(modal_w - 48.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                ui.label(RichText::new(title).font(design::semibold(18.0)));
+                                design::pill_badge(ui, kind_badge, design::BadgeTone::Neutral);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if design::icon_button(
+                                        ui,
+                                        "close",
+                                        view.t("common.close"),
+                                        28.0,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        close_requested = true;
+                                    }
+                                });
+                            });
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(view.t("settings.channels.autoSaveHint"))
+                                    .size(12.5)
+                                    .weak(),
+                            );
+                        });
+                    credentials::hairline(ui);
+
+                    // Scrollable Body
+                    let max_body_h = (screen.height() - 250.0).clamp(180.0, 540.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("channel-modal-body", &channel_id))
+                        .max_height(max_body_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(24, 20))
+                                .show(ui, |ui| {
+                                    ui.set_width(modal_w - 48.0);
+                                    self.render_editor_body(ui, view, kind, key, false);
+                                });
+                        });
+
+                    credentials::hairline(ui);
+
+                    // Sticky Footer (left: red outlined delete; right: auto-save hint + blue Save pill)
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(24, 16))
+                        .show(ui, |ui| {
+                            ui.set_width(modal_w - 48.0);
+                            ui.horizontal(|ui| {
+                                let busy = self.pending() || view.busy("delete_channel");
+                                if design::danger_outline_button(
+                                    ui,
+                                    Some("line-trash"),
+                                    view.t("settings.channels.delete"),
+                                    !busy,
+                                )
+                                .clicked()
+                                {
+                                    delete_clicked = true;
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 12.0;
+                                    if design::primary_pill_button(
+                                        ui,
+                                        view.t("style.pack.save"),
+                                        !busy,
+                                    )
+                                    .clicked()
+                                    {
+                                        save_clicked = true;
+                                    }
+                                    ui.label(
+                                        RichText::new(view.t("modal.autoSaveHint"))
+                                            .size(12.0)
+                                            .weak(),
+                                    );
+                                });
+                            });
+                        });
+                });
+            });
+
+        if delete_clicked {
+            view.confirm(
+                view.t("settings.channels.deleteScope")
+                    .replace("{{name}}", &delete_name),
+                "delete_channel",
+                json!({"kind": kind, "id": channel_id}),
+                INVALIDATE,
+            );
+        } else if save_clicked {
+            if let Some(editor) = &mut self.editor {
+                editor.touched = true;
+                editor.flush_all(view);
+            }
+            if !self.pending() {
+                self.close_editor(view, kind);
+            }
+        } else if close_requested || modal.should_close() {
+            self.close_editor(view, kind);
+        }
+    }
+
+    fn render_editor_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &mut crate::View<'_>,
+        kind: &'static str,
+        key: &'static str,
+        setup: bool,
+    ) {
         let mut siwc_channel = None;
+        let mut drop_editor = false;
+        let mut open_models = false;
+
         if let Some(editor) = &mut self.editor {
             let channel = items(view.data(key))
                 .iter()
                 .find(|channel| string(channel, "id") == editor.provider);
             if let Some(channel) = channel {
-                let descriptor =
-                    descriptor(view.data(DESCRIPTORS), string(channel, "providerType"));
-                if descriptor.is_null() {
+                let desc = descriptor(view.data(DESCRIPTORS), string(channel, "providerType"));
+                if desc.is_null() {
                     self.retry_editor(ui, view, DESCRIPTORS);
                     return;
                 }
@@ -210,7 +663,10 @@ impl Services {
                         self.retry_editor(ui, view, key);
                         return;
                     }
-                    *editor = credentials::Editor::channel(kind, channel, descriptor);
+                    let was_draft = editor.is_draft;
+                    let was_touched = editor.touched;
+                    *editor = credentials::Editor::channel(kind, channel, desc, was_draft);
+                    editor.touched = was_touched;
                     self.tools = tools::Tools::default();
                 }
                 let changing = view.busy("set_channel_provider_type") || view.loading(key);
@@ -218,28 +674,63 @@ impl Services {
                     && !editor.pending()
                     && !view.loading("services.check")
                     && !view.loading("services.models");
+
+                credentials::section_heading(
+                    ui,
+                    "cloud",
+                    view.t("settings.channels.connectionTitle"),
+                );
+                ui.add_space(12.0);
+
+                // Provider selector row (2-column, matching Image #1)
+                let mut picked_provider: Option<String> = None;
                 ui.add_enabled_ui(editable, |ui| {
-                    ui.label(view.t("settings.channels.providerLabel"));
-                    egui::ComboBox::from_id_salt("channel-provider")
-                        .selected_text(provider_label(descriptor, &editor.provider_type, view))
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for preset in items(view.data(DESCRIPTORS)).iter().filter(|item| available(item)) {
-                                let provider = string(preset, "providerType");
-                                let label = provider_label(preset, provider, view);
-                                let selected = provider == editor.provider_type;
-                                if ui.selectable_label(selected, label.as_str()).clicked() && !selected {
-                                    view.confirm(
-                                        format!("{} · {label}",view.t("settings.channels.providerLabel")),
-                                        "set_channel_provider_type",
-                                        json!({"kind":kind,"id":channel["id"],"providerType":provider}),
-                                        INVALIDATE,
-                                    );
-                                }
-                            }
-                        });
+                    let current_label = provider_label(desc, &editor.provider_type, view);
+                    credentials::form_row(
+                        ui,
+                        view.t("settings.channels.providerLabel"),
+                        None,
+                        false,
+                        |ui| {
+                            credentials::styled_combo(
+                                ui,
+                                ("channel-provider", &editor.provider),
+                                &current_label,
+                                ui.available_width(),
+                                |ui| {
+                                    for preset in items(view.data(DESCRIPTORS))
+                                        .iter()
+                                        .filter(|item| available(item))
+                                    {
+                                        let provider = string(preset, "providerType");
+                                        let label = provider_label(preset, provider, view);
+                                        let selected = provider == editor.provider_type;
+                                        if ui.selectable_label(selected, label.as_str()).clicked()
+                                            && !selected
+                                        {
+                                            picked_provider = Some(provider.to_owned());
+                                        }
+                                    }
+                                },
+                            );
+                        },
+                    );
                 });
-                ui.add_enabled_ui(!changing, |ui| editor.show(ui, view, descriptor));
+                if let Some(provider) = picked_provider {
+                    editor.touched = true;
+                    view.run(
+                        "set_channel_provider_type",
+                        json!({"kind":kind,"id":channel["id"],"providerType":provider}),
+                        INVALIDATE,
+                    );
+                }
+                ui.add_space(14.0);
+
+                ui.add_enabled_ui(!changing, |ui| {
+                    editor.show_connection_fields(ui, view, desc, false);
+                    editor.show_model_fields(ui, view, desc);
+                });
+
                 if !setup
                     && kind == "asr"
                     && models::supported(view)
@@ -255,168 +746,44 @@ impl Services {
                         })
                         .inner;
                     if manage {
-                        self.select(MODELS);
-                        ui.ctx().request_repaint();
+                        open_models = true;
                     }
-                    return;
-                }
-                self.tools.show(
-                    ui,
-                    view,
-                    kind,
-                    Some(string(channel, "id")),
-                    descriptor,
-                    changing || editor.pending(),
-                );
-                if !changing && string(descriptor, "authRequirement") == "siwc" {
-                    siwc_channel = Some(string(channel, "id"));
+                } else {
+                    self.tools.show(
+                        ui,
+                        view,
+                        kind,
+                        Some(string(channel, "id")),
+                        desc,
+                        changing || editor.pending(),
+                    );
+                    if !changing && string(desc, "authRequirement") == "siwc" {
+                        siwc_channel = Some(string(channel, "id").to_owned());
+                    }
                 }
             } else if !view.loading(key) {
                 if editor.pending() {
                     self.retry_editor(ui, view, key);
                     return;
                 }
-                self.clear_sensitive();
-                self.editor = None;
+                drop_editor = true;
             } else {
                 loading(ui, view, key);
             }
-            if let Some(channel) = siwc_channel {
-                self.siwc(ui, view, channel);
-            }
+        }
+        if drop_editor {
+            self.clear_sensitive();
+            self.editor = None;
             return;
         }
-        let can_add =
-            !view.busy("create_channel") && items(view.data(DESCRIPTORS)).iter().any(available);
-        if channel_list::heading(ui, view, kind, can_add) {
-            self.add_open = !self.add_open;
+        if open_models {
+            self.select(MODELS);
+            ui.ctx().request_repaint();
+            return;
         }
-        if self.add_open {
-            ui.add_enabled_ui(!view.busy("create_channel"), |ui| self.add(ui, view));
+        if let Some(channel) = siwc_channel {
+            self.siwc(ui, view, &channel);
         }
-        let channels = items(view.data(key));
-        if channels.is_empty() && !self.add_open {
-            if view.loading(key) {
-                ui.spinner();
-            } else if channel_list::empty(ui, view, kind, can_add) {
-                self.add_open = true;
-            }
-        }
-        let active = view.prefs()[if self.kind == 0 {
-            "activeAsrProvider"
-        } else {
-            "activeLlmProvider"
-        }]
-        .as_str()
-        .unwrap_or_default();
-        for (index, channel) in channels.iter().enumerate() {
-            let id = string(channel, "id");
-            ui.push_id(id, |ui| {
-                channel_list::channel(ui, id == active, |ui| {
-                    let descriptor =
-                        descriptor(view.data(DESCRIPTORS), string(channel, "providerType"));
-                    let label = provider_label(descriptor, string(channel, "providerType"), view);
-                    let name = string(channel, "name");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(if name.is_empty() { &label } else { name }).strong(),
-                        );
-                        if !name.is_empty() {
-                            ui.weak(&label);
-                        }
-                        if string(channel, "id") == active {
-                            ui.weak(view.t("settings.channels.current"));
-                        }
-                    });
-                    test_status(ui, view, &channel["lastTest"]);
-                    ui.horizontal_wrapped(|ui| {
-                        let mut enabled = boolean(channel, "enabled");
-                        if ui
-                            .add_enabled(
-                                !view.busy("set_channel_enabled"),
-                                egui::Checkbox::new(
-                                    &mut enabled,
-                                    view.t("settings.channels.enabled"),
-                                ),
-                            )
-                            .changed()
-                        {
-                            view.run(
-                                "set_channel_enabled",
-                                json!({"kind":kind,"id":channel["id"],"enabled":enabled}),
-                                INVALIDATE,
-                            );
-                        }
-                        let activate = if self.kind == 0 {
-                            "set_active_asr_provider"
-                        } else {
-                            "set_active_llm_provider"
-                        };
-                        if button(
-                            ui,
-                            view,
-                            activate,
-                            "style.pack.activate",
-                            enabled && string(channel, "id") != active,
-                        ) {
-                            view.run(activate, json!({"provider":channel["id"]}), INVALIDATE);
-                        }
-                        if ui.button(view.t("settings.channels.edit")).clicked()
-                            && !descriptor.is_null()
-                        {
-                            self.editor =
-                                Some(credentials::Editor::channel(kind, channel, descriptor));
-                            self.tools = tools::Tools::default();
-                        }
-                        if button(ui, view, "delete_channel", "settings.channels.delete", true) {
-                            view.confirm(
-                                view.t("settings.channels.deleteScope").replace(
-                                    "{{name}}",
-                                    if name.is_empty() { &label } else { name },
-                                ),
-                                "delete_channel",
-                                json!({"kind":kind,"id":channel["id"]}),
-                                INVALIDATE,
-                            );
-                        }
-                        for (direction, offset) in [("↑", -1_isize), ("↓", 1_isize)] {
-                            let destination = index
-                                .checked_add_signed(offset)
-                                .filter(|destination| *destination < channels.len());
-                            if ui
-                                .add_enabled(
-                                    destination.is_some() && !view.busy("reorder_channels"),
-                                    egui::Button::new(direction),
-                                )
-                                .on_hover_text(view.t("settings.channels.orderHint"))
-                                .clicked()
-                            {
-                                let mut identifiers: Vec<&str> = channels
-                                    .iter()
-                                    .map(|channel| string(channel, "id"))
-                                    .collect();
-                                if let Some(destination) = destination {
-                                    identifiers.swap(index, destination);
-                                }
-                                view.run(
-                                    "reorder_channels",
-                                    json!({"kind":kind,"ids":identifiers}),
-                                    INVALIDATE,
-                                );
-                            }
-                        }
-                    });
-                });
-            });
-        }
-        self.channel_failover(ui, view, kind, &channels, active);
-        ui.add_space(38.0);
-        ui.label(
-            RichText::new(view.t("settings.providers.credentialStorageNotice"))
-                .size(12.0)
-                .line_height(Some(19.2))
-                .weak(),
-        );
     }
 
     fn channel_failover(
@@ -506,50 +873,6 @@ impl Services {
         }
     }
 
-    fn add(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        panel(ui, |ui| {
-            ui.strong(view.t("settings.channels.createTitle"));
-            let descriptors = items(view.data(DESCRIPTORS));
-            egui::ComboBox::from_id_salt("services.add.provider")
-                .selected_text(provider_label(
-                    descriptor(view.data(DESCRIPTORS), &self.provider),
-                    &self.provider,
-                    view,
-                ))
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for descriptor in descriptors
-                        .iter()
-                        .filter(|descriptor| available(descriptor))
-                    {
-                        ui.selectable_value(
-                            &mut self.provider,
-                            string(descriptor, "providerType").to_owned(),
-                            provider_label(descriptor, string(descriptor, "providerType"), view),
-                        );
-                    }
-                });
-            ui.add(
-                egui::TextEdit::singleline(&mut self.name)
-                    .hint_text(view.t("settings.channels.namePlaceholder"))
-                    .desired_width(f32::INFINITY),
-            );
-            if button(
-                ui,
-                view,
-                "create_channel",
-                "settings.channels.create",
-                !view.loading(self.channel_key())
-                    && descriptors.iter().any(|descriptor| {
-                        string(descriptor, "providerType") == self.provider && available(descriptor)
-                    }),
-            ) {
-                self.created_before = Some(view.success("create_channel"));
-                view.run("create_channel", json!({"kind":self.kind_name(),"providerType":self.provider,"name":self.name.trim()}), INVALIDATE);
-            }
-        });
-    }
-
     fn omni(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         let current = view.prefs()["activeOmniProvider"]
             .as_str()
@@ -561,14 +884,16 @@ impl Services {
             .unwrap_or(current)
             .to_owned();
         ui.add_enabled_ui(!self.pending(), |ui| {
-            egui::ComboBox::from_id_salt("services.omni.provider")
-                .selected_text(provider_label(
+            credentials::styled_combo(
+                ui,
+                "services.omni.provider",
+                &provider_label(
                     descriptor(view.data(DESCRIPTORS), &selected),
                     &selected,
                     view,
-                ))
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
+                ),
+                ui.available_width(),
+                |ui| {
                     for descriptor in items(view.data(DESCRIPTORS)) {
                         ui.selectable_value(
                             &mut selected,
@@ -576,7 +901,8 @@ impl Services {
                             provider_label(descriptor, string(descriptor, "providerType"), view),
                         );
                     }
-                });
+                },
+            );
         });
         let descriptor = descriptor(view.data(DESCRIPTORS), &selected);
         if descriptor.is_null() {
@@ -592,6 +918,7 @@ impl Services {
             self.editor = Some(credentials::Editor::omni(&selected, descriptor));
             self.tools = tools::Tools::default();
         }
+        ui.add_space(10.0);
         if button(
             ui,
             view,
@@ -605,6 +932,7 @@ impl Services {
                 INVALIDATE,
             );
         }
+        ui.add_space(12.0);
         if let Some(editor) = &mut self.editor {
             editor.show(ui, view, descriptor);
             self.tools.show(

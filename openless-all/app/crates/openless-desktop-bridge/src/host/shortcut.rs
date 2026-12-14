@@ -1,14 +1,15 @@
+use super::Dispatch;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
 pub(super) struct ShortcutSession {
-    dispatch: Arc<Dispatch>,
-    shared_owner: Arc<Mutex<Option<String>>>,
-    owner: Option<String>,
+    pub(super) dispatch: Arc<Dispatch>,
+    pub(super) shared_owner: Arc<Mutex<Option<String>>>,
+    pub(super) owner: Option<String>,
 }
 
 impl ShortcutSession {
-    fn set(&mut self, args: &Value) -> Result<Value, String> {
+    pub(super) fn set(&mut self, args: &Value) -> Result<Value, String> {
         let active = args["active"].as_bool().ok_or("missing active")?;
         let owner = args["owner"]
             .as_str()

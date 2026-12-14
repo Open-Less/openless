@@ -1,5 +1,4 @@
-use crate::{Message, Request};
-use chrono::Timelike;
+use crate::{checked_size, Message, Request};
 use std::io;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

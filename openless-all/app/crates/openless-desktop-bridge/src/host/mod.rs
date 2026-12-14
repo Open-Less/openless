@@ -7,12 +7,15 @@ mod transport;
 pub use helpers::{owns_process, track_helper, HelperLease};
 pub(crate) use transport::{receive, send};
 
-use dispatch::{debug_asr_hotwords, guide_progress, history_learning, save_rule, save_typography, usage_history};
+use dispatch::{
+    debug_asr_hotwords, guide_progress, history_learning, read_channel_credentials, save_rule,
+    save_typography, usage_history,
+};
 use policy::{allowed, invalidations};
 use shortcut::ShortcutSession;
 use transport::{enqueue, read_request, until_midnight};
 
-use crate::{checked_size, Message, Request, VERSION};
+use crate::{Message, Request, VERSION};
 use openless_core::{BackendEventKind, EventRecvError, OpenLessBackend};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -21,12 +24,11 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
-type Dispatch = dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync;
+pub(super) type Dispatch = dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync;
 
 #[derive(Default)]
 struct WindowSlot {
@@ -416,6 +418,24 @@ async fn serve(
                 }
                 "usage_history" => usage_history(&core),
                 "debug_asr_hotwords" => debug_asr_hotwords(&request.args),
+                "export_error_log" => {
+                    let ts = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+                    let name = format!("openless-{ts}.log");
+                    handler(
+                        "pick_error_log_target",
+                        &serde_json::json!({"fileName": name}),
+                    )
+                    .and_then(|selection| {
+                        let Some(path) = selection.as_str().filter(|p| !p.is_empty()) else {
+                            return Ok(Value::Null);
+                        };
+                        handler("export_error_log", &serde_json::json!({"targetPath": path}))
+                            .map(|_| Value::String(path.to_owned()))
+                    })
+                }
+                "read_channel_credentials" => {
+                    Handle::current().block_on(read_channel_credentials(&core, &request.args))
+                }
                 "begin_history_learning" | "submit_history_learning"
                 | "accept_history_learning" | "cancel_history_learning" => {
                     history_learning(&core, &request.command, &request.args)

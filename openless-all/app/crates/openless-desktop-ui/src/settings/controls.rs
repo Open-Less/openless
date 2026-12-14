@@ -131,15 +131,29 @@ pub(super) fn row<R>(
 }
 
 pub(super) fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(36.0, 30.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(38.0, 30.0), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, label)
     });
     if response.clicked() {
         *on = !*on;
     }
-    let amount = ui.ctx().animate_bool(response.id, *on);
-    let track = Rect::from_center_size(rect.center(), vec2(36.0, 20.0));
+    let amount = crate::motion::spring_bool(
+        ui,
+        response.id,
+        *on,
+        0.22,
+        crate::motion::ease_spring_soft,
+    )
+    .clamp(0.0, 1.0);
+    let press = crate::motion::spring_bool(
+        ui,
+        response.id.with("press"),
+        response.is_pointer_button_down_on(),
+        0.12,
+        crate::motion::ease_out,
+    );
+    let track = Rect::from_center_size(rect.center(), vec2(38.0, 22.0));
     let off = if ui.visuals().dark_mode {
         Color32::from_rgb(67, 67, 73)
     } else {
@@ -147,22 +161,31 @@ pub(super) fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
     };
     ui.painter().rect_filled(
         track,
-        10,
+        11,
         off.lerp_to_gamma(ui.visuals().hyperlink_color, amount),
     );
     if response.has_focus() && !response.hovered() {
         ui.painter().rect_stroke(
             track.expand(2.0),
-            12,
+            13,
             Stroke::new(1.0, ui.visuals().hyperlink_color),
             egui::StrokeKind::Outside,
         );
     }
-    ui.painter().circle_filled(
-        track.left_center() + vec2(10.0 + 16.0 * amount, 0.0),
-        8.0,
-        Color32::WHITE,
+    let stretch = 3.0 * press;
+    let knob_w = 17.0 + stretch;
+    let travel = (16.0 - stretch).max(0.0);
+    let knob_x = track.min.x + 2.5 + travel * amount;
+    let knob_rect = Rect::from_min_size(
+        egui::pos2(knob_x, track.center().y - 8.5),
+        vec2(knob_w, 17.0),
     );
+    ui.painter().rect_filled(
+        knob_rect.translate(vec2(0.0, 1.0)),
+        8.5,
+        Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+    );
+    ui.painter().rect_filled(knob_rect, 8.5, Color32::WHITE);
     response.clicked()
 }
 

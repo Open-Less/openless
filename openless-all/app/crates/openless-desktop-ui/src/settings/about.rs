@@ -1,20 +1,43 @@
 use super::Settings;
 use crate::{ui as design, View};
-use egui::{Button, RichText, Ui};
+use egui::{vec2, Align, Button, Layout, RichText, Sense, Stroke, Ui};
 use serde_json::json;
 
 const ABOUT: &str = "desktop_about";
 
+fn hairline(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(0.5, ui.visuals().window_stroke.color),
+    );
+}
+
+fn with_arrow(label: &str) -> String {
+    if label.contains('↗') {
+        label.to_owned()
+    } else {
+        format!("{label} ↗")
+    }
+}
+
 fn links(ui: &mut Ui, label: &str, items: &[(&str, &str)]) {
     let width = ui.available_width();
+    let pill_fill = ui.visuals().faint_bg_color.gamma_multiply(0.65);
+    let pill_stroke = Stroke::new(0.7, ui.visuals().window_stroke.color);
     let buttons = |ui: &mut Ui| {
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            ui.spacing_mut().button_padding = vec2(12.0, 5.0);
             for &(name, url) in items {
                 if ui
                     .add(
-                        Button::new(name)
+                        Button::new(RichText::new(name).font(design::medium(12.5)))
+                            .fill(pill_fill)
+                            .stroke(pill_stroke)
                             .corner_radius(15)
-                            .min_size(egui::vec2(74.0, 30.0))
+                            .min_size(vec2(64.0, 29.0))
                             .wrap(),
                     )
                     .on_hover_text(url)
@@ -25,20 +48,28 @@ fn links(ui: &mut Ui, label: &str, items: &[(&str, &str)]) {
             }
         });
     };
-    ui.add_space(9.0);
+    ui.add_space(7.0);
     if width < 430.0 {
-        ui.label(label);
+        ui.label(RichText::new(label).font(design::medium(13.0)));
+        ui.add_space(6.0);
         buttons(ui);
     } else {
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [(width * 0.30).min(220.0), 30.0],
-                egui::Label::new(label).wrap(),
+        let label_w = (width * 0.30).min(200.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(label_w, 29.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(label_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(label).font(design::medium(13.0))).wrap(),
+                    );
+                },
             );
             ui.vertical(buttons);
         });
     }
-    ui.add_space(9.0);
+    ui.add_space(7.0);
 }
 
 impl Settings {
@@ -59,50 +90,65 @@ impl Settings {
                 ));
             }
         }
-        ui.add_space(20.0);
-        ui.horizontal_wrapped(|ui| {
+        ui.add_space(16.0);
+        // Hero row: app icon + title/version left, update check pill right-aligned on the same row.
+        let show_beta = view.data("get_update_channel") == "beta";
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
             if let Some(icon) = &self.app_icon {
-                ui.add(egui::Image::from_texture(icon).fit_to_exact_size(egui::Vec2::splat(60.0)));
+                ui.add(
+                    egui::Image::from_texture(icon)
+                        .fit_to_exact_size(egui::Vec2::splat(52.0))
+                        .corner_radius(13),
+                );
             }
             ui.vertical(|ui| {
-                ui.label(RichText::new("OpenLess").font(design::semibold(19.0)));
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.label(RichText::new("OpenLess").font(design::semibold(18.0)));
                 let tagline = view.t("settings.about.tagline");
                 if let Some(version) = view.data(ABOUT)["version"].as_str() {
-                    ui.weak(format!("{tagline} · v{}", version.trim_start_matches('v')));
+                    ui.label(
+                        RichText::new(format!("{tagline} · v{}", version.trim_start_matches('v')))
+                            .size(12.5)
+                            .weak(),
+                    );
                 } else {
-                    ui.weak(tagline);
+                    ui.label(RichText::new(tagline).size(12.5).weak());
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                crate::updates::check_button(ui, view, "stable");
+                if show_beta {
+                    crate::updates::check_button(ui, view, "beta");
                 }
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            crate::updates::check_button(ui, view, "stable");
-            if view.data("get_update_channel") == "beta" {
-                crate::updates::check_button(ui, view, "beta");
-            }
-        });
-        ui.add_space(35.0);
+        ui.add_space(24.0);
         let lang = if view.locale == "zh-CN" { "zh" } else { "en" };
         let home = format!("https://openless.top/{lang}/");
-        ui.separator();
+        let docs_label = with_arrow(view.t("settings.about.docs"));
+        let qq_label = with_arrow(view.t("settings.about.qq"));
+        hairline(ui);
         links(
             ui,
             view.t("aboutResources.website"),
             &[("openless.top ↗", &home)],
         );
-        ui.separator();
+        hairline(ui);
         links(
             ui,
             view.t("aboutResources.docs"),
-            &[(view.t("settings.about.docs"), &format!("{home}docs/"))],
+            &[(&docs_label, &format!("{home}docs/"))],
         );
-        ui.add_space(24.0);
-        ui.separator();
+        ui.add_space(18.0);
+        hairline(ui);
         links(
             ui,
             view.t("modal.about.source"),
             &[("GitHub", "https://github.com/Open-Less/openless")],
         );
-        ui.separator();
+        hairline(ui);
         links(
             ui,
             view.t("modal.about.feedback"),
@@ -111,13 +157,13 @@ impl Settings {
                 "https://github.com/Open-Less/openless/issues",
             )],
         );
-        ui.separator();
+        hairline(ui);
         links(
             ui,
             view.t("modal.about.qq"),
-            &[(view.t("settings.about.qq"), &format!("{home}#qq-support"))],
+            &[(&qq_label, &format!("{home}#qq-support"))],
         );
-        ui.separator();
+        hairline(ui);
         links(
             ui,
             view.t("shell.footer.helpPopover.credits"),
@@ -130,7 +176,7 @@ impl Settings {
                     "Rare UI · Password Input",
                     "https://www.rareui.com/components/passwordinput",
                 ),
-                ("Rare UI · Toast", "https://www.rareui.com/components/toast"),
+                ("Rare UI · Toast", "https://rareui.com/components/toast"),
                 (
                     "Rare UI · Prompt Box",
                     "https://rareui.com/components/promptbox",
@@ -138,7 +184,7 @@ impl Settings {
                 ("Kubai Icons", "https://icons.kubai.design/"),
             ],
         );
-        ui.add_space(18.0);
+        ui.add_space(16.0);
     }
 
     pub(super) fn startup_diagnostics(&self, ui: &mut Ui, view: &mut View<'_>) {

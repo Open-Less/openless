@@ -61,64 +61,119 @@ impl Cloud {
         const AUTH: &str = "marketplace_auth_status";
         const LOGOUT: &str = "marketplace_logout";
         view.read(AUTH);
-        crate::ui::panel(ui).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.strong(view.t("settings.marketplace.title"));
-            let login = view.prefs()["marketplaceDevLogin"]
-                .as_str()
-                .unwrap_or_default()
-                .trim();
-            if view.loading(AUTH) || view.busy(LOGOUT) {
-                ui.spinner();
-                return;
-            }
-            match view.data(AUTH)["signedIn"].as_bool() {
-                Some(true) => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(view.t("settings.marketplace.github.signedIn"));
-                        if !login.is_empty() {
-                            ui.monospace(format!("@{login}"));
-                        }
-                        if ui
-                            .button(view.t("settings.marketplace.github.signOut"))
-                            .clicked()
-                        {
-                            view.run(
-                                LOGOUT,
-                                Value::Null,
-                                &[
-                                    AUTH,
-                                    STATUS,
-                                    REFRESH_BACKUP,
-                                    "marketplace_my_likes",
-                                    "marketplace_my_packs",
-                                ],
+        ui.label(
+            egui::RichText::new(view.t("settings.marketplace.title"))
+                .font(crate::ui::semibold(13.5)),
+        );
+        ui.add_space(10.0);
+        let (line_rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().hline(
+            line_rect.x_range(),
+            line_rect.center().y,
+            egui::Stroke::new(0.5, ui.visuals().window_stroke.color),
+        );
+        ui.add_space(12.0);
+        egui::Frame::new()
+            .fill(ui.visuals().window_fill())
+            .stroke(egui::Stroke::new(0.6, ui.visuals().window_stroke.color))
+            .corner_radius(18)
+            .inner_margin(egui::Margin::symmetric(16, 14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let login = view.prefs()["marketplaceDevLogin"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim();
+                if view.loading(AUTH) || view.busy(LOGOUT) {
+                    ui.spinner();
+                    return;
+                }
+                match view.data(AUTH)["signedIn"].as_bool() {
+                    Some(true) => {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            crate::ui::icon_tile(ui, "user", true);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(
+                                    egui::RichText::new(view.t("settings.marketplace.github.signedIn"))
+                                        .font(crate::ui::medium(13.5)),
+                                );
+                                if !login.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(format!("@{login}"))
+                                            .size(12.0)
+                                            .weak(),
+                                    );
+                                }
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                view.t("settings.marketplace.github.signOut"),
+                                            )
+                                            .corner_radius(16),
+                                        )
+                                        .clicked()
+                                    {
+                                        view.run(
+                                            LOGOUT,
+                                            Value::Null,
+                                            &[
+                                                AUTH,
+                                                STATUS,
+                                                REFRESH_BACKUP,
+                                                "marketplace_my_likes",
+                                                "marketplace_my_packs",
+                                            ],
+                                        );
+                                    }
+                                },
                             );
+                        });
+                    }
+                    Some(false) => {
+                        if !login.is_empty()
+                            && !view.busy("update_setting_fields")
+                            && self.cleared_auth != Some(view.revision(AUTH))
+                        {
+                            self.cleared_auth = Some(view.revision(AUTH));
+                            view.edit("/marketplaceDevLogin", json!(""));
                         }
-                    });
-                }
-                Some(false) => {
-                    if !login.is_empty()
-                        && !view.busy("update_setting_fields")
-                        && self.cleared_auth != Some(view.revision(AUTH))
-                    {
-                        self.cleared_auth = Some(view.revision(AUTH));
-                        view.edit("/marketplaceDevLogin", json!(""));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            crate::ui::icon_tile(ui, "shield", false);
+                            ui.label(
+                                egui::RichText::new(view.t("emptyStates.noAccess.myPacksTitle"))
+                                    .font(crate::ui::medium(13.5)),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if crate::ui::primary_pill_button(
+                                        ui,
+                                        view.t("settings.marketplace.github.signIn"),
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        view.actions.sign_in = true;
+                                    }
+                                },
+                            );
+                        });
                     }
-                    if ui
-                        .button(view.t("settings.marketplace.github.signIn"))
-                        .clicked()
-                    {
-                        view.actions.sign_in = true;
+                    None => {
+                        if ui.button(view.t("common.retry")).clicked() {
+                            view.actions.invalidate.push(AUTH);
+                        }
                     }
                 }
-                None => {
-                    if ui.button(view.t("common.retry")).clicked() {
-                        view.actions.invalidate.push(AUTH);
-                    }
-                }
-            }
-        });
+            });
     }
 
     pub(crate) fn server(&mut self, ui: &mut Ui, view: &mut crate::View<'_>) {

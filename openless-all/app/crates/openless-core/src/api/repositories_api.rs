@@ -980,6 +980,18 @@ impl OpenLessBackend {
         self.history.list()
     }
 
+    pub fn history_entry(&self, id: &str) -> Result<Option<DictationSession>, BackendError> {
+        self.history.read_entry(id)
+    }
+
+    pub fn list_history_page(
+        &self,
+        before_id: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::history::HistoryPage, BackendError> {
+        self.history.list_page(before_id, limit)
+    }
+
     pub fn enable_main_dictation_trace(&self) {
         self.main_dictation_trace.enable();
     }
@@ -1674,6 +1686,15 @@ impl OpenLessBackend {
         let group = crate::vocabulary::write_vocab_group(&self.config.data_dir, expected, draft)?;
         self.publish_vocabulary_changed();
         Ok(group)
+    }
+
+    pub fn delete_vocabulary_group(
+        &self,
+        expected: &crate::VocabPreset,
+    ) -> Result<(), BackendError> {
+        crate::vocabulary::delete_vocab_group(&self.config.data_dir, expected)?;
+        self.publish_vocabulary_changed();
+        Ok(())
     }
 
     pub fn append_vocabulary_phrases(

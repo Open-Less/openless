@@ -144,12 +144,7 @@ impl Navigation {
                     if locked {
                         ui.disable();
                     }
-                    // The entire rail scrolls, including search and the two external links.
-                    let scroll = &mut ui.spacing_mut().scroll;
-                    scroll.floating = false;
-                    scroll.bar_width = 10.0;
-                    scroll.bar_inner_margin = 3.0;
-                    scroll.bar_outer_margin = 3.0;
+                    // Auto-hiding floating scrollbar from global style (no thick solid bar).
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .id_salt("settings-rail-scroll")
@@ -163,6 +158,7 @@ impl Navigation {
                                     false,
                                     false,
                                     36.0,
+                                    true,
                                 )
                                 .clicked();
                                 ui.add_space(18.0);
@@ -179,6 +175,8 @@ impl Navigation {
 
     fn sections(&mut self, ui: &mut Ui, view: &View<'_>, menu: bool) {
         ui.spacing_mut().item_spacing.y = 0.0;
+        let indicator = (!menu).then(|| ui.painter().add(egui::Shape::Noop));
+        let mut active_target = None;
         for (index, entry) in SECTIONS
             .iter()
             .filter(|entry| available(entry, view))
@@ -189,7 +187,19 @@ impl Navigation {
             }
             let selected = self.section == entry.id && self.query.trim().is_empty();
             let height = if menu { 36.0 } else { 43.0 };
-            if rail_row(ui, view.t(entry.title), entry.icon, selected, false, height).clicked() {
+            let resp = rail_row(
+                ui,
+                view.t(entry.title),
+                entry.icon,
+                selected,
+                false,
+                height,
+                menu,
+            );
+            if selected && !menu {
+                active_target = Some((resp.id, resp.rect));
+            }
+            if resp.clicked() {
                 self.section = entry.id;
                 self.page = None;
                 self.return_to = None;
@@ -198,6 +208,17 @@ impl Navigation {
                     ui.close();
                 }
             }
+        }
+        if let (Some(slot), Some((id, rect))) = (indicator, active_target) {
+            let animated = crate::motion::selection_rect(ui, id, rect);
+            ui.painter().set(
+                slot,
+                egui::Shape::rect_filled(
+                    animated,
+                    12,
+                    ui.visuals().widgets.inactive.weak_bg_fill,
+                ),
+            );
         }
     }
 
@@ -234,7 +255,7 @@ impl Navigation {
             if index > 0 {
                 ui.add_space(4.0);
             }
-            if rail_row(ui, view.t(key), icon, false, true, 34.0).clicked() {
+            if rail_row(ui, view.t(key), icon, false, true, 34.0, true).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(link));
             }
         }
@@ -261,6 +282,7 @@ fn rail_row(
     selected: bool,
     link: bool,
     height: f32,
+    paint_selected: bool,
 ) -> Response {
     let large = !link && icon != "chevLeft";
     let icon_size = if link { 14.0 } else { 16.0 };
@@ -284,7 +306,7 @@ fn rail_row(
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
     });
-    design::hover(ui, &response, selected, 12);
+    design::hover(ui, &response, selected && paint_selected, 12);
     let ink = if selected || response.hovered() {
         ui.visuals().text_color()
     } else {
@@ -741,7 +763,44 @@ fn page_row(ui: &mut Ui, view: &View<'_>, entry: &Entry, selected: bool) -> Resp
     icons::paint(ui, entry.icon, center, 18.0, design::secondary(ui));
     let top = rect.left_center() + vec2(62.0, -height / 2.0);
     let second = top + vec2(0.0, title_galley.size().y + 6.0);
+    let title_w = title_galley.size().x;
+    let title_h = title_galley.size().y;
     ui.painter().galley(top, title_galley, ink);
+    let is_beta = matches!(
+        entry.id,
+        "localModels"
+            | "intentRouting"
+            | "cursorContext"
+            | "dictationReferences"
+            | "voiceEnhancement"
+            | "liveInput"
+            | "polishStrategy"
+    );
+    if is_beta {
+        let accent = ui.visuals().hyperlink_color;
+        let badge_galley =
+            ui.painter()
+                .layout_no_wrap("Beta".to_owned(), design::medium(11.0), accent);
+        let badge_w = badge_galley.size().x + 12.0;
+        let badge_h = 18.0;
+        let badge_rect = Rect::from_min_size(
+            egui::pos2(top.x + title_w + 8.0, top.y + (title_h - badge_h) / 2.0),
+            vec2(badge_w, badge_h),
+        );
+        ui.painter()
+            .rect_filled(badge_rect, 9, accent.gamma_multiply(0.15));
+        ui.painter().rect_stroke(
+            badge_rect,
+            9,
+            egui::Stroke::new(0.6, accent.gamma_multiply(0.35)),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            badge_rect.center() - badge_galley.size() / 2.0,
+            badge_galley,
+            accent,
+        );
+    }
     if !description.is_empty() {
         ui.painter().galley(second, subtitle, muted);
     }

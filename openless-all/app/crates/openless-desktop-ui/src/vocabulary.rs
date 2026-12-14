@@ -60,14 +60,54 @@ impl Vocabulary {
         let selected = groups[0].as_str();
         let list = groups[1].as_array().map(Vec::as_slice).unwrap_or_default();
         let active = list.iter().find(|group| group["id"].as_str() == selected);
-        ui.label(
-            RichText::new(view.t("vocab.kicker"))
-                .small()
-                .strong()
-                .weak(),
-        );
-        ui.heading(view.t("vocab.title"));
-        ui.weak(view.t("vocab.desc"));
+        ui.horizontal_top(|ui| {
+            let header_w = (ui.available_width() - 48.0).max(160.0);
+            ui.allocate_ui_with_layout(
+                vec2(header_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.label(
+                        RichText::new(view.t("vocab.kicker"))
+                            .small()
+                            .strong()
+                            .weak(),
+                    );
+                    ui.heading(view.t("vocab.title"));
+                    ui.weak(view.t("vocab.desc"));
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                let more = design::round_button(
+                    ui,
+                    "line-more-horizontal",
+                    view.t("vocabGroups.import"),
+                    false,
+                );
+                egui::Popup::menu(&more).show(|ui| {
+                    ui.set_min_width(170.0);
+                    if ui
+                        .add(egui::Button::new(view.t("vocabGroups.import")).frame(false))
+                        .clicked()
+                    {
+                        self.import = Some(batch::Import::default());
+                        ui.close();
+                    }
+                    if ui
+                        .add(egui::Button::new(view.t("vocabGroups.create")).frame(false))
+                        .clicked()
+                    {
+                        self.group = Some(Group {
+                            expected: Value::Null,
+                            id: format!("user-{}", uuid::Uuid::new_v4()),
+                            name: String::new(),
+                            phrases: String::new(),
+                            submitted: None,
+                        });
+                        ui.close();
+                    }
+                });
+            });
+        });
         ui.add_space(14.0);
         if !groups.is_array() {
             if view.loading("list_vocab_groups") {
@@ -165,36 +205,51 @@ impl Vocabulary {
         self.update_filter(view.revision(key), filter, items);
         self.batch_controls(ui, view, items, active, key);
         if items.is_empty() {
-            let space = ((ui.available_height() - 160.0) * 0.34).clamp(0.0, 90.0);
+            let space = ((ui.available_height() - 210.0) * 0.34).clamp(12.0, 96.0);
             ui.add_space(space);
             ui.vertical_centered(|ui| {
                 if ui.available_height() > 160.0 {
-                    icons::icon(ui, "vocab", 44.0, design::dim(ui));
-                    ui.add_space(8.0);
+                    paint_empty_vocab_grid(ui);
+                    ui.add_space(16.0);
                 }
-                ui.strong(view.t("emptyStates.firstUse.vocabTitle"));
-                ui.weak(view.t("emptyStates.firstUse.vocabDesc"));
-                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(view.t("emptyStates.firstUse.vocabTitle"))
+                        .font(design::semibold(14.5)),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(view.t("emptyStates.firstUse.vocabDesc"))
+                        .size(12.5)
+                        .weak(),
+                );
+                ui.add_space(14.0);
                 let add = view.t("emptyStates.firstUse.vocabAdd");
                 let import = view.t("vocabGroups.import");
-                let width = text_width(ui, add)
+                let add_label = format!("+ {add}");
+                let width = text_width(ui, &add_label)
                     + text_width(ui, import)
-                    + 4.0 * ui.spacing().button_padding.x
-                    + ui.spacing().item_spacing.x
-                    + 4.0;
+                    + 54.0
+                    + ui.spacing().item_spacing.x;
                 ui.allocate_ui_with_layout(
-                    vec2(width.min(ui.available_width()), 32.0),
+                    vec2(width.min(ui.available_width()), 36.0),
                     egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
                     |ui| {
-                        let primary =
-                            egui::Button::new(RichText::new(add).color(egui::Color32::WHITE))
-                                .fill(crate::ui::primary_fill(ui))
-                                .corner_radius(15);
-                        if ui.add(primary).clicked() {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        if design::primary_pill_button(ui, &add_label, true).clicked() {
                             self.editor = Some(Editor::new(None, ""));
                             ui.ctx().request_repaint();
                         }
-                        if ui.add(egui::Button::new(import).frame(false)).clicked() {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(import)
+                                        .font(design::medium(13.0))
+                                        .color(design::secondary(ui)),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
                             self.import = Some(batch::Import::default());
                             ui.ctx().request_repaint();
                         }
@@ -251,10 +306,10 @@ impl Vocabulary {
         let space = ui.spacing().item_spacing.x;
         let search_width = (width - 36.0 - space).clamp(90.0, 208.0);
         let left = if self.search_open { search_width } else { 36.0 } + space + 36.0;
-        let filters = [
-            "vocab.filter.all",
-            "vocab.filter.auto",
-            "vocab.filter.manual",
+        let filters: [(&str, Option<&str>); 3] = [
+            ("vocab.filter.all", None),
+            ("vocab.filter.auto", Some("sparkle")),
+            ("vocab.filter.manual", Some("line-pencil")),
         ];
         let measure = |label: &str| text_width(ui, label) + 20.0;
         let controls = if active.is_some() {
@@ -264,7 +319,11 @@ impl Vocabulary {
                 + space
                 + 4.0
         } else {
-            filters.iter().map(|key| measure(view.t(key))).sum::<f32>() + 10.0
+            filters
+                .iter()
+                .map(|(key, icon)| measure(view.t(key)) + if icon.is_some() { 18.0 } else { 0.0 })
+                .sum::<f32>()
+                + 14.0
         };
         let group_width = list
             .iter()
@@ -407,8 +466,17 @@ impl Vocabulary {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             design::segments(ui, |ui| {
-                                for (index, key) in filters.iter().enumerate() {
-                                    design::segment_value(ui, &mut self.filter, index, view.t(key));
+                                for (index, (key, icon)) in filters.iter().enumerate() {
+                                    if design::segment_with_icon(
+                                        ui,
+                                        self.filter == index,
+                                        *icon,
+                                        view.t(key),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.filter = index;
+                                    }
                                 }
                             });
                         },
@@ -417,9 +485,9 @@ impl Vocabulary {
                     egui::ComboBox::from_id_salt("vocab-filter")
                         .width(width.min(220.0))
                         .truncate()
-                        .selected_text(view.t(filters[self.filter]))
+                        .selected_text(view.t(filters[self.filter].0))
                         .show_ui(ui, |ui| {
-                            for (index, key) in filters.iter().enumerate() {
+                            for (index, (key, _)) in filters.iter().enumerate() {
                                 ui.selectable_value(&mut self.filter, index, view.t(key));
                             }
                         });
@@ -869,4 +937,73 @@ fn presets() -> &'static [Value] {
         serde_json::from_str(include_str!("../../../assets/vocab-presets.json"))
             .expect("vocabulary templates")
     })
+}
+
+/// 2x2 mini-card grid illustration with a dashed blue "+" tile matching web-vocabulary.png.
+fn paint_empty_vocab_grid(ui: &mut Ui) {
+    let tile = vec2(44.0, 28.0);
+    let gap = 8.0;
+    let total = vec2(tile.x * 2.0 + gap, tile.y * 2.0 + gap);
+    let (rect, _) = ui.allocate_exact_size(total, Sense::hover());
+    let dark = ui.visuals().dark_mode;
+    let card_fill = if dark {
+        egui::Color32::from_rgb(35, 36, 40)
+    } else {
+        egui::Color32::from_rgb(244, 244, 246)
+    };
+    let card_stroke = egui::Stroke::new(0.7, ui.visuals().window_stroke.color);
+    let bar_1 = if dark {
+        egui::Color32::from_rgb(66, 68, 76)
+    } else {
+        egui::Color32::from_rgb(209, 213, 219)
+    };
+    let bar_2 = bar_1.gamma_multiply(0.65);
+    let accent = ui.visuals().hyperlink_color;
+
+    for row in 0..2 {
+        for col in 0..2 {
+            let min = rect.min
+                + vec2(
+                    col as f32 * (tile.x + gap),
+                    row as f32 * (tile.y + gap),
+                );
+            let cell = Rect::from_min_size(min, tile);
+            if row == 1 && col == 1 {
+                // Dashed blue "+" tile
+                let fill = if dark {
+                    egui::Color32::from_rgb(30, 39, 54)
+                } else {
+                    egui::Color32::from_rgb(239, 244, 255)
+                };
+                ui.painter().rect_filled(cell, 8, fill);
+                let dash_stroke = egui::Stroke::new(1.1, accent.gamma_multiply(0.75));
+                let r = cell.shrink(0.5);
+                let dash = 4.0;
+                let step = 7.0;
+                let mut x = r.left() + 6.0;
+                while x < r.right() - 6.0 {
+                    let end = (x + dash).min(r.right() - 6.0);
+                    ui.painter().hline(x..=end, r.top(), dash_stroke);
+                    ui.painter().hline(x..=end, r.bottom(), dash_stroke);
+                    x += step;
+                }
+                let mut y = r.top() + 5.0;
+                while y < r.bottom() - 5.0 {
+                    let end = (y + dash).min(r.bottom() - 5.0);
+                    ui.painter().vline(r.left(), y..=end, dash_stroke);
+                    ui.painter().vline(r.right(), y..=end, dash_stroke);
+                    y += step;
+                }
+                icons::paint(ui, "line-plus", cell.center(), 13.0, accent);
+            } else {
+                ui.painter().rect_filled(cell, 8, card_fill);
+                ui.painter()
+                    .rect_stroke(cell, 8, card_stroke, egui::StrokeKind::Inside);
+                let b1 = Rect::from_min_size(cell.min + vec2(8.0, 9.0), vec2(22.0, 3.0));
+                let b2 = Rect::from_min_size(cell.min + vec2(8.0, 16.0), vec2(14.0, 2.5));
+                ui.painter().rect_filled(b1, 2, bar_1);
+                ui.painter().rect_filled(b2, 2, bar_2);
+            }
+        }
+    }
 }

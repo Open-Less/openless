@@ -3,65 +3,109 @@ use super::*;
 impl Styles {
     pub(super) fn routing(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
         view.read(ROUTING);
-        header(ui, view.t("appStyles.title"), view.t("appStyles.priority"));
         let routing = view.data(ROUTING);
         let packs = array(view.data(PACKS));
-        ui.horizontal_wrapped(|ui| {
-            if action(
-                ui,
-                view,
-                "refresh_app_style_catalog",
-                "common.refresh",
-                true,
-            ) {
-                view.run("refresh_app_style_catalog", json!({}), &[ROUTING]);
-            }
-            if action(
-                ui,
-                view,
-                "clear_input_app_history",
-                "appStyles.clearHistory",
-                array(&routing["apps"])
-                    .iter()
-                    .any(|entry| flag(entry, "seen")),
-            ) {
-                view.confirm(
-                    view.t("appStyles.clearConfirm").to_owned(),
-                    "clear_input_app_history",
-                    json!({}),
-                    &[ROUTING],
-                );
-            }
-        });
-        if cfg!(any(target_os = "macos", windows)) {
+        let has_seen_apps = array(&routing["apps"])
+            .iter()
+            .any(|entry| flag(entry, "seen"));
+
+        // Header row: title + subtitle left, circular `...` overflow menu top-right (1:1 with web-routing.png).
+        let mut do_refresh = false;
+        let mut do_clear = false;
+        let mut toggle_skip: Option<bool> = None;
+        let skip_keys = if cfg!(any(target_os = "macos", windows)) {
             let binding = &view.prefs()["skipAutoStyleHotkey"];
-            let keys = array(&binding["modifiers"])
+            array(&binding["modifiers"])
                 .iter()
                 .filter_map(Value::as_str)
                 .chain(binding["primary"].as_str())
                 .filter(|name| *name != "ModifierChord" && !name.is_empty())
                 .collect::<Vec<_>>()
-                .join(" + ");
-            if !keys.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(view.t("settings.shortcuts.skipAutoStyle"));
-                    ui.monospace(keys);
-                    let mut enabled = flag(view.prefs(), "skipAutoStylePickerEnabled");
+                .join(" + ")
+        } else {
+            String::new()
+        };
+        let mut skip_enabled = flag(view.prefs(), "skipAutoStylePickerEnabled");
+
+        ui.horizontal_top(|ui| {
+            let header_w = (ui.available_width() - 48.0).max(160.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(header_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    header(ui, view.t("appStyles.title"), view.t("appStyles.priority"));
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                let more = crate::ui::round_button(
+                    ui,
+                    "line-more-horizontal",
+                    view.t("common.refresh"),
+                    false,
+                );
+                egui::Popup::menu(&more).show(|ui| {
+                    ui.set_min_width(210.0);
                     if ui
                         .add_enabled(
-                            !view.busy("update_setting_fields"),
-                            egui::Checkbox::new(
-                                &mut enabled,
-                                view.t("settings.shortcuts.skipAutoStylePicker"),
-                            ),
+                            !view.busy("refresh_app_style_catalog"),
+                            egui::Button::new(view.t("common.refresh")).frame(false),
                         )
-                        .changed()
+                        .clicked()
                     {
-                        view.edit("skipAutoStylePickerEnabled", json!(enabled));
+                        do_refresh = true;
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            has_seen_apps && !view.busy("clear_input_app_history"),
+                            egui::Button::new(view.t("appStyles.clearHistory")).frame(false),
+                        )
+                        .clicked()
+                    {
+                        do_clear = true;
+                        ui.close();
+                    }
+                    if !skip_keys.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!(
+                                "{} ({skip_keys})",
+                                view.t("settings.shortcuts.skipAutoStyle")
+                            ))
+                            .size(11.5)
+                            .weak(),
+                        );
+                        if ui
+                            .add_enabled(
+                                !view.busy("update_setting_fields"),
+                                egui::Checkbox::new(
+                                    &mut skip_enabled,
+                                    view.t("settings.shortcuts.skipAutoStylePicker"),
+                                ),
+                            )
+                            .changed()
+                        {
+                            toggle_skip = Some(skip_enabled);
+                        }
                     }
                 });
-            }
+            });
+        });
+        if do_refresh {
+            view.run("refresh_app_style_catalog", json!({}), &[ROUTING]);
         }
+        if do_clear {
+            view.confirm(
+                view.t("appStyles.clearConfirm").to_owned(),
+                "clear_input_app_history",
+                json!({}),
+                &[ROUTING],
+            );
+        }
+        if let Some(enabled) = toggle_skip {
+            view.edit("/skipAutoStylePickerEnabled", json!(enabled));
+        }
+        ui.add_space(6.0);
         if routing.is_null() {
             pending(ui, view, ROUTING, "appStyles.catalogUnavailable");
             return;
@@ -73,17 +117,18 @@ impl Styles {
         );
         let categories = array(&routing["catalog"]["categories"]);
         let opening = self.member_category.is_none();
-        // Each column needs room for a category, its picker and the panel margins.
+        // Equal-height balanced cards matching web-routing.png.
         let gap = 18.0;
+        let min_card_h = (ui.available_height() - 16.0).max(400.0);
         if ui.available_width() >= 2.0 * 260.0 + gap {
             ui.spacing_mut().item_spacing.x = gap;
             ui.columns(2, |columns| {
-                self.categories(&mut columns[0], view, routing, packs, categories);
-                self.apps(&mut columns[1], view, routing, packs, categories);
+                self.categories(&mut columns[0], view, routing, packs, categories, min_card_h);
+                self.apps(&mut columns[1], view, routing, packs, categories, min_card_h);
             });
         } else {
-            self.categories(ui, view, routing, packs, categories);
-            self.apps(ui, view, routing, packs, categories);
+            self.categories(ui, view, routing, packs, categories, 0.0);
+            self.apps(ui, view, routing, packs, categories, 0.0);
         }
         if let Some(id) = self.member_category.as_deref() {
             let Some(category) = categories.iter().find(|item| text(item, "id") == id) else {
@@ -129,12 +174,16 @@ impl Styles {
         routing: &Value,
         packs: &[Value],
         categories: &[Value],
+        min_height: f32,
     ) {
         card(ui, |ui| {
+            if min_height > 0.0 {
+                ui.set_min_height(min_height);
+            }
             ui.spacing_mut().item_spacing.x = 10.0;
             ui.label(RichText::new(view.t("appStyles.byCategory")).font(crate::ui::semibold(15.0)));
             ui.add_space(6.0);
-            for category in categories {
+            for (idx, category) in categories.iter().enumerate() {
                 let id = text(category, "id");
                 ui.push_id(("category", id), |ui| {
                     let label = category_name(category, view);
@@ -193,7 +242,17 @@ impl Styles {
                             );
                         }
                     });
-                    ui.separator();
+                    if idx + 1 < categories.len() {
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 1.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().hline(
+                            rect.x_range(),
+                            rect.center().y,
+                            egui::Stroke::new(0.5, ui.visuals().window_stroke.color),
+                        );
+                    }
                 });
             }
             if categories.is_empty() {
@@ -209,8 +268,12 @@ impl Styles {
         routing: &Value,
         packs: &[Value],
         categories: &[Value],
+        min_height: f32,
     ) {
         card(ui, |ui| {
+            if min_height > 0.0 {
+                ui.set_min_height(min_height);
+            }
             ui.spacing_mut().item_spacing.x = 10.0;
             ui.label(RichText::new(view.t("appStyles.byApp")).font(crate::ui::semibold(15.0)));
             ui.add_space(6.0);
@@ -219,6 +282,7 @@ impl Styles {
                     .hint_text(view.t("appStyles.searchApps"))
                     .desired_width(f32::INFINITY),
             );
+            ui.add_space(6.0);
             let search = self.app_search.trim().to_lowercase();
             let stamp = (view.revision(ROUTING), search.clone());
             let apps = array(&routing["apps"]);
@@ -259,11 +323,26 @@ impl Styles {
                 });
             }
             if self.app_indices.is_empty() {
-                ui.weak(view.t(if search.is_empty() {
-                    "appStyles.empty"
-                } else {
-                    "appStyles.noApps"
-                }));
+                egui::Frame::new()
+                    .fill(ui.visuals().faint_bg_color.gamma_multiply(0.65))
+                    .stroke(egui::Stroke::new(0.6, ui.visuals().window_stroke.color))
+                    .corner_radius(15)
+                    .inner_margin(egui::Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            crate::ui::icon_tile(ui, "layout", true);
+                            ui.label(
+                                RichText::new(view.t(if search.is_empty() {
+                                    "appStyles.empty"
+                                } else {
+                                    "appStyles.noApps"
+                                }))
+                                .font(crate::ui::medium(13.0)),
+                            );
+                        });
+                    });
             }
         });
     }

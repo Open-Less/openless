@@ -20,6 +20,7 @@ mod text_input;
 mod translation;
 mod workspace;
 
+use crate::ui as design;
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
@@ -40,6 +41,8 @@ pub(crate) struct Settings {
     hotword_capture_id: Option<String>,
     hotword_started: Option<f64>,
     hotword_last_poll: f64,
+    probe_deadline: Option<f64>,
+    probe_attempt: u64,
     #[cfg(target_os = "linux")]
     linux_permissions: linux_permissions::Permissions,
     #[cfg(target_os = "linux")]
@@ -244,58 +247,81 @@ impl Settings {
         pane: &'static str,
     ) {
         view.read(read);
-        ui.group(|ui| {
-            ui.label(egui::RichText::new(view.t(label)).strong());
-            let status = view.data(read).as_str().unwrap_or("");
-            ui.label(view.t(match status {
-                "granted" => "settings.permissions.granted",
-                "noDevice" => "settings.permissions.micNoDevice",
-                "denied" | "restricted" => "settings.permissions.denied",
-                "notApplicable" => "settings.permissions.notApplicable",
-                _ => "settings.permissions.indeterminate",
-            }));
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        !view.busy(request) && !view.loading(read),
-                        egui::Button::new(view.t("settings.permissions.grant")),
-                    )
-                    .clicked()
-                {
-                    view.run(
-                        request,
-                        json!({}),
-                        if pane == "microphone" {
-                            &["check_microphone_permission"]
-                        } else {
-                            &["check_accessibility_permission"]
-                        },
-                    );
-                }
-                if ui
-                    .button(view.t("settings.permissions.openSystem"))
-                    .clicked()
-                {
-                    view.run("open_system_settings", json!({"pane":pane}), &[]);
-                }
-                if ui
-                    .add_enabled(
-                        !view.busy(read),
-                        egui::Button::new(view.t("emptyStates.tryAgain")),
-                    )
-                    .clicked()
-                {
-                    view.run(
-                        read,
-                        json!({}),
-                        if pane == "microphone" {
-                            &["check_microphone_permission"]
-                        } else {
-                            &["check_accessibility_permission"]
-                        },
-                    );
+        let status = view.data(read).as_str().unwrap_or("");
+        let granted = status == "granted";
+        let invalidate = if pane == "microphone" {
+            &["check_microphone_permission"][..]
+        } else {
+            &["check_accessibility_permission"][..]
+        };
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(view.t(label)).font(design::medium(13.5)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if granted {
+                    let badge = format!("✓ {}", view.t("settings.permissions.granted"));
+                    design::pill_badge(ui, &badge, design::BadgeTone::Success);
+                } else {
+                    if ui
+                        .add_enabled(
+                            !view.busy(read),
+                            egui::Button::new(
+                                egui::RichText::new(view.t("emptyStates.tryAgain")).size(12.0),
+                            )
+                            .corner_radius(14),
+                        )
+                        .clicked()
+                    {
+                        view.run(read, json!({}), invalidate);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(view.t("settings.permissions.openSystem"))
+                                    .size(12.0),
+                            )
+                            .corner_radius(14),
+                        )
+                        .clicked()
+                    {
+                        view.run("open_system_settings", json!({"pane":pane}), &[]);
+                    }
+                    if ui
+                        .add_enabled(
+                            !view.busy(request) && !view.loading(read),
+                            egui::Button::new(
+                                egui::RichText::new(view.t("settings.permissions.grant"))
+                                    .size(12.0),
+                            )
+                            .corner_radius(14),
+                        )
+                        .clicked()
+                    {
+                        view.run(request, json!({}), invalidate);
+                    }
+                    let (text_key, tone) = match status {
+                        "noDevice" => (
+                            "settings.permissions.micNoDevice",
+                            design::BadgeTone::Danger,
+                        ),
+                        "denied" | "restricted" => (
+                            "settings.permissions.denied",
+                            design::BadgeTone::Danger,
+                        ),
+                        "notApplicable" => (
+                            "settings.permissions.notApplicable",
+                            design::BadgeTone::Neutral,
+                        ),
+                        _ => (
+                            "settings.permissions.indeterminate",
+                            design::BadgeTone::Neutral,
+                        ),
+                    };
+                    design::pill_badge(ui, view.t(text_key), tone);
                 }
             });
         });
+        ui.add_space(10.0);
     }
 }

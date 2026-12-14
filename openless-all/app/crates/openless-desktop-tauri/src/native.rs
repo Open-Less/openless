@@ -77,7 +77,7 @@ pub fn install(
             if updates::handles(command) {
                 return runtime.block_on(updates::dispatch(&handle, command, args, platform));
             }
-            if command.starts_with("ask_") {
+            if command.starts_with("ask_") || command == "debug_read_cursor_context" {
                 return platform(&handle, command, args);
             }
             if command == "set_remote_locale" {
@@ -278,6 +278,19 @@ async fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Result<Value,
                 .transpose()
                 .and_then(|path| reply(Ok(path)))
         }
+        "pick_error_log_target" => {
+            let selected = app
+                .dialog()
+                .file()
+                .add_filter("Log", &["log", "txt"])
+                .set_file_name(args["fileName"].as_str().unwrap_or("openless.log"))
+                .blocking_save_file();
+            selected
+                .map(|path| path.into_path().map_err(|error| error.to_string()))
+                .transpose()
+                .and_then(|path| reply(Ok(path)))
+        }
+        "export_error_log" => reply(commands::export_error_log(argument(args, "targetPath")?)),
         "experimental_asr_status" => reply(commands::experimental_asr::model_status(&core)),
         "experimental_asr_set_enabled" => reply(
             commands::experimental_asr::service(&core)?

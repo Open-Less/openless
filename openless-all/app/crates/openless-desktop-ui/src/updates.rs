@@ -55,7 +55,28 @@ pub(crate) fn check_button(ui: &mut Ui, view: &mut View<'_>, channel: &str) {
     } else {
         "settings.about.checkStableUpdateBtn"
     };
-    let response = ui.add_enabled(!busy(view), egui::Button::new(view.t(label)).wrap());
+    let fg = design::secondary(ui);
+    let icon = egui::Atom::paint(egui::Vec2::splat(13.0), move |ui, args| {
+        crate::icons::paint(ui, "refresh", args.rect.center(), 13.0, fg);
+    });
+    let text = egui::RichText::new(view.t(label))
+        .font(design::medium(13.0))
+        .color(fg);
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(14.0, 6.0);
+            ui.add_enabled(
+                !busy(view),
+                egui::Button::new((icon, text))
+                    .gap(6.0)
+                    .fill(ui.visuals().faint_bg_color.gamma_multiply(0.65))
+                    .stroke(egui::Stroke::new(0.7, ui.visuals().window_stroke.color))
+                    .corner_radius(17)
+                    .min_size(egui::vec2(0.0, 32.0))
+                    .wrap(),
+            )
+        })
+        .inner;
     if response.clicked() {
         check(view, channel);
     }

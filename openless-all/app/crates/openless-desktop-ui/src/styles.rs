@@ -77,9 +77,8 @@ impl Styles {
         } else {
             "style.pack.importZip"
         });
-        let market = view.t("style.pack.marketplaceBtn");
         let width = ui.available_width();
-        let actions = (text_width(ui, label) + 58.0).max(112.0) + text_width(ui, market) + 36.0;
+        let actions = (text_width(ui, label) + 58.0).max(112.0);
         let stacked = view.prefs()["stackedRowLayout"] == true || width < actions + 180.0;
         let kicker = view.t("style.pack.kicker");
         let title = view.t("style.pack.title");
@@ -101,7 +100,7 @@ impl Styles {
             }
             ui.vertical(|ui| {
                 if !stacked {
-                    ui.add_space(40.0);
+                    ui.add_space(36.0);
                 }
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 40.0),
@@ -115,12 +114,6 @@ impl Styles {
                             true,
                         ) {
                             view.run("import_style_pack_from_zip", Value::Null, LOCAL_INVALIDATE);
-                        }
-                        if ui
-                            .add(egui::Button::new(RichText::new(market).size(12.0)).frame(false))
-                            .clicked()
-                        {
-                            view.navigate(crate::Page::Marketplace);
                         }
                     },
                 );
@@ -347,12 +340,34 @@ impl Styles {
             });
             height = height.max(ui.min_size().y);
         }
-        for (column, (_, _, mut frame)) in panels.iter_mut().zip(cards) {
+        for (column, (pack, _, mut frame)) in panels.iter_mut().zip(cards) {
             // egui 0.37 measures set_min_height from the next widget, after the actions.
             // Equalize the row from the content origin instead.
             let bottom = frame.content_ui.min_rect().top() + height;
             frame.content_ui.expand_to_include_y(bottom);
-            frame.end(column);
+            let card_resp = frame.end(column);
+            let can_toggle = !flag(pack, "active")
+                && text(pack, "id") != selection_id
+                && !view.busy("set_style_pack_enabled");
+            let mut enabled = flag(pack, "enabled");
+            card_resp.context_menu(|ui| {
+                if ui.button(view.t("common.copy")).clicked() {
+                    self.editor = Some(editor::Editor::duplicate(pack, view));
+                    ui.close();
+                }
+                if can_toggle
+                    && ui
+                        .checkbox(&mut enabled, view.t("settings.channels.enabled"))
+                        .changed()
+                {
+                    view.run(
+                        "set_style_pack_enabled",
+                        json!({"id":pack["id"],"enabled":enabled}),
+                        LOCAL_INVALIDATE,
+                    );
+                    ui.close();
+                }
+            });
         }
         if let Some(column) = panels.get_mut(packs.len()) {
             self.add_tile(column, view, height + 2.0 * f32::from(INSET));
@@ -502,7 +517,7 @@ impl Styles {
         let show_labels = label_width
             + text_width(ui, view.t("style.pack.exportShort"))
             + text_width(ui, view.t("style.pack.edit"))
-            + 166.0
+            + 78.0
             + extra
             <= width;
         ui.horizontal_wrapped(|ui| {
@@ -546,9 +561,6 @@ impl Styles {
             ) {
                 self.editor = Some(editor::Editor::existing(pack));
             }
-            if pack_action(ui, "line-copy", view.t("common.copy"), false, true) {
-                self.editor = Some(editor::Editor::duplicate(pack, view));
-            }
             if imported
                 && pack_action(
                     ui,
@@ -568,27 +580,8 @@ impl Styles {
                     LOCAL_INVALIDATE,
                 );
             }
-            let can_toggle = !flag(pack, "active")
-                && text(pack, "id") != selection_id
-                && !view.busy("set_style_pack_enabled");
-            let mut enabled = flag(pack, "enabled");
-            // Center the shared 40-point switch in the compact row, keeping its hit box inside the card.
-            let (_, slot) = ui.allocate_space(egui::vec2(40.0, 28.0));
-            let mut switch = crate::ui::child(ui, slot.expand2(egui::vec2(0.0, 6.0)), "enabled");
-            switch.set_clip_rect(ui.clip_rect().intersect(slot));
-            let changed = switch
-                .add_enabled_ui(can_toggle, |ui| {
-                    crate::ui::toggle(ui, "", None, &mut enabled)
-                })
-                .inner;
-            if changed {
-                view.run(
-                    "set_style_pack_enabled",
-                    json!({"id":pack["id"],"enabled":enabled}),
-                    LOCAL_INVALIDATE,
-                );
-            }
         });
+        let _ = selection_id;
     }
 }
 

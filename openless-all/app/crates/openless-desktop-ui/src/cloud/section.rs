@@ -45,39 +45,222 @@ impl Cloud {
             || busy(view)
             || status["syncState"] == "syncing"
             || !status["taskId"].is_null();
-        ui.heading(view.t("cloudSyncE2ee.title"));
-        ui.weak(view.t("cloudSyncE2ee.description"));
-        ui.strong(view.t(sync_state_key(
-            status["syncState"].as_str().unwrap_or_default(),
-        )));
-        if let Some(login) = status["account"]["login"].as_str().or_else(|| {
-            view.prefs()["marketplaceDevLogin"]
-                .as_str()
-                .filter(|login| identity_available && !custom && !login.is_empty())
-        }) {
-            ui.label(format!("{} · @{login}", view.t("cloudSyncE2ee.account")));
+        let consent = status["consentVersion"] == CONSENT_VERSION;
+        let enabled = status["enabled"] == true;
+        let card = |ui: &Ui| {
+            egui::Frame::new()
+                .fill(ui.visuals().window_fill())
+                .stroke(egui::Stroke::new(0.6, ui.visuals().window_stroke.color))
+                .corner_radius(18)
+                .inner_margin(egui::Margin::symmetric(16, 14))
+        };
+
+        ui.add_space(16.0);
+        // Header row: cloud icon tile + title + description (matching web-cloudServices.png)
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            crate::ui::icon_tile(ui, "cloud", false);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(
+                    egui::RichText::new(view.t("cloudSyncE2ee.title"))
+                        .font(crate::ui::semibold(15.5)),
+                );
+                ui.label(
+                    egui::RichText::new(view.t("cloudSyncE2ee.description"))
+                        .size(12.5)
+                        .weak(),
+                );
+            });
+        });
+
+        ui.add_space(14.0);
+        // "启用加密同步" toggle row
+        let can_toggle = !working && identity_available && stable(status);
+        let mut switch_on = enabled;
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(view.t("cloudSyncE2ee.enable"))
+                    .font(crate::ui::semibold(13.5)),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let toggled = ui
+                    .add_enabled_ui(can_toggle, |ui| {
+                        crate::ui::inline_switch(
+                            ui,
+                            view.t("cloudSyncE2ee.enable"),
+                            &mut switch_on,
+                            false,
+                        )
+                    })
+                    .inner;
+                if toggled {
+                    if switch_on {
+                        self.begin(view, status, Intent::Enable);
+                    } else {
+                        self.setup_step = Some("disable".into());
+                    }
+                }
+            });
+        });
+
+        ui.add_space(12.0);
+        // Signed-out prompt card (1:1 with web-cloudServices.png)
+        if !identity_available && !working {
+            card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    crate::ui::icon_tile(ui, "shield", false);
+                    ui.label(
+                        egui::RichText::new(
+                            view.t("emptyStates.noAccess.cloudSyncSignedOutTitle"),
+                        )
+                        .font(crate::ui::medium(13.5)),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if custom {
+                            if stable(status)
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(
+                                                view.t("cloudSyncE2ee.customServerToken"),
+                                            )
+                                            .font(crate::ui::medium(13.0)),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                            {
+                                view.run(
+                                    "cloud_sync_e2ee_sign_in_with_token",
+                                    checked(status, json!({})),
+                                    INVALIDATE_STATUS,
+                                );
+                            }
+                        } else if !view.loading("marketplace_auth_status")
+                            && ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(
+                                            view.t("emptyStates.noAccess.cloudSyncSignIn"),
+                                        )
+                                        .font(crate::ui::medium(13.0))
+                                        .color(crate::ui::secondary(ui)),
+                                    )
+                                    .frame(false),
+                                )
+                                .clicked()
+                        {
+                            view.actions.sign_in = true;
+                        }
+                    });
+                });
+            });
+            ui.add_space(12.0);
         }
-        ui.weak(status["serviceOrigin"].as_str().unwrap_or_default());
-        ui.label(view.t(if status["keyState"] == "unlocked" {
-            "cloudSyncE2ee.keyUnlocked"
+
+        // Step & status summary card (1:1 with web-cloudServices.png)
+        let (step_title, step_detail) = if enabled && status["keyState"] == "unlocked" && consent {
+            ("cloudSyncE2ee.stepDoneTitle", "cloudSyncE2ee.stepDoneDetail")
+        } else if enabled && status["keyState"] == "locked" {
+            if status["hasCloudSnapshot"] == true {
+                (
+                    "cloudSyncE2ee.stepUnlockTitle",
+                    "cloudSyncE2ee.stepUnlockDetail",
+                )
+            } else {
+                (
+                    "cloudSyncE2ee.stepPasswordTitle",
+                    "cloudSyncE2ee.stepPasswordDetail",
+                )
+            }
+        } else if !enabled && status["hasCloudSnapshot"] == true {
+            (
+                "cloudSyncE2ee.stepClosedTitle",
+                "cloudSyncE2ee.stepClosedDetail",
+            )
         } else {
-            "cloudSyncE2ee.keyLocked"
-        }));
-        ui.label(view.t(match status["hasCloudSnapshot"].as_bool() {
-            Some(true) => "cloudSyncE2ee.hasSnapshot",
-            Some(false) => "cloudSyncE2ee.noSnapshot",
-            None => "cloudSyncE2ee.snapshotUnknown",
-        }));
-        if let Some(time) = status["lastSuccessfulSyncAt"].as_str() {
-            ui.label(view.t("cloudSyncE2ee.lastSync").replace("{{time}}", time));
-        }
-        if let Some(code) = status["lastError"]["code"].as_str() {
-            ui.colored_label(ui.visuals().error_fg_color, view.t(sync_error_key(code)));
-        }
-        if let Some(key) = self.notice {
-            ui.strong(view.t(key));
-        }
+            (
+                "cloudSyncE2ee.stepEnableTitle",
+                "cloudSyncE2ee.stepEnableDetail",
+            )
+        };
+        card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(view.t(step_title)).font(crate::ui::semibold(13.5)));
+                if signed_in {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        crate::ui::pill_badge(
+                            ui,
+                            view.t(sync_state_key(
+                                status["syncState"].as_str().unwrap_or_default(),
+                            )),
+                            if status["syncState"] == "ready" {
+                                crate::ui::BadgeTone::Success
+                            } else if matches!(
+                                status["syncState"].as_str(),
+                                Some("failed" | "conflict" | "recovery_required")
+                            ) {
+                                crate::ui::BadgeTone::Danger
+                            } else {
+                                crate::ui::BadgeTone::Neutral
+                            },
+                        );
+                    });
+                }
+            });
+            ui.label(egui::RichText::new(view.t(step_detail)).size(12.5).weak());
+            if let Some(login) = status["account"]["login"].as_str().or_else(|| {
+                view.prefs()["marketplaceDevLogin"]
+                    .as_str()
+                    .filter(|login| identity_available && !custom && !login.is_empty())
+            }) {
+                ui.label(
+                    egui::RichText::new(format!("{} · @{login}", view.t("cloudSyncE2ee.account")))
+                        .size(12.5),
+                );
+            }
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(view.t(if status["keyState"] == "unlocked" {
+                    "cloudSyncE2ee.keyUnlocked"
+                } else {
+                    "cloudSyncE2ee.keyLocked"
+                }))
+                .size(13.0),
+            );
+            ui.label(
+                egui::RichText::new(view.t(match status["hasCloudSnapshot"].as_bool() {
+                    Some(true) => "cloudSyncE2ee.hasSnapshot",
+                    Some(false) => "cloudSyncE2ee.noSnapshot",
+                    None => "cloudSyncE2ee.snapshotUnknown",
+                }))
+                .size(12.5)
+                .weak(),
+            );
+            if let Some(time) = status["lastSuccessfulSyncAt"].as_str() {
+                ui.label(
+                    egui::RichText::new(
+                        view.t("cloudSyncE2ee.lastSync").replace("{{time}}", time),
+                    )
+                    .size(12.0)
+                    .weak(),
+                );
+            }
+            if let Some(code) = status["lastError"]["code"].as_str() {
+                ui.colored_label(ui.visuals().error_fg_color, view.t(sync_error_key(code)));
+            }
+            if let Some(key) = self.notice {
+                ui.strong(view.t(key));
+            }
+        });
+
         if working {
+            ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
                 ui.label(view.t("cloudSyncE2ee.working"));
@@ -97,59 +280,44 @@ impl Cloud {
             return;
         }
         if self.restore_preview_id.is_some() {
+            ui.add_space(10.0);
             let preview = view.data(PREVIEW);
             self.show_restore_review(ui, view, preview, status);
             return;
         }
         if let Some(step) = self.setup_step.clone() {
+            ui.add_space(10.0);
             self.show_step(ui, view, status, &step, now, identity_available);
             return;
         }
-        let consent = status["consentVersion"] == CONSENT_VERSION;
-        let enabled = status["enabled"] == true;
         if enabled && !consent {
+            ui.add_space(8.0);
             ui.strong(entry::updated_notice(view.locale));
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(view.t("cloudSyncE2ee.refresh")).clicked() {
-                view.actions.invalidate.extend(INVALIDATE_STATUS);
-                ui.ctx().request_repaint();
-            }
-            if !identity_available {
-                if custom {
-                    if stable(status)
-                        && ui
-                            .button(view.t("cloudSyncE2ee.customServerToken"))
-                            .clicked()
-                    {
-                        view.run(
-                            "cloud_sync_e2ee_sign_in_with_token",
-                            checked(status, json!({})),
-                            INVALIDATE_STATUS,
-                        );
-                    }
-                } else if !view.loading("marketplace_auth_status")
-                    && ui.button(view.t("cloudSyncE2ee.signIn")).clicked()
-                {
-                    view.actions.sign_in = true;
+        if identity_available {
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(view.t("cloudSyncE2ee.refresh")).clicked() {
+                    view.actions.invalidate.extend(INVALIDATE_STATUS);
+                    ui.ctx().request_repaint();
                 }
-            }
-            if signed_in && ui.button(view.t("cloudSyncE2ee.signOut")).clicked() {
-                self.setup_step = Some("sign_out".into());
-            }
-            if signed_in
-                && !consent
-                && status["consentVersion"].is_string()
-                && stable(status)
-                && ui.button(view.t("cloudSyncE2ee.refreshBackup")).clicked()
-            {
-                view.run(
-                    REFRESH_BACKUP,
-                    checked(status, json!({})),
-                    INVALIDATE_STATUS,
-                );
-            }
-        });
+                if signed_in && ui.button(view.t("cloudSyncE2ee.signOut")).clicked() {
+                    self.setup_step = Some("sign_out".into());
+                }
+                if signed_in
+                    && !consent
+                    && status["consentVersion"].is_string()
+                    && stable(status)
+                    && ui.button(view.t("cloudSyncE2ee.refreshBackup")).clicked()
+                {
+                    view.run(
+                        REFRESH_BACKUP,
+                        checked(status, json!({})),
+                        INVALIDATE_STATUS,
+                    );
+                }
+            });
+        }
         if identity_available && stable(status) {
             ui.horizontal_wrapped(|ui| {
                 if (!enabled || !consent)
@@ -240,7 +408,10 @@ impl Cloud {
                 view.require_acknowledgment(details, view.t("cloudSyncE2ee.deleteCheck").into());
             }
         });
-        ui.weak(view.t("cloudSyncE2ee.passwordWarning"));
+        if identity_available {
+            ui.add_space(8.0);
+            ui.weak(view.t("cloudSyncE2ee.passwordWarning"));
+        }
     }
 
     fn begin(&mut self, view: &mut View<'_>, status: &Value, intent: Intent) {

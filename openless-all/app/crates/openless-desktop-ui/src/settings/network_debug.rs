@@ -54,7 +54,109 @@ impl Settings {
             );
             ui.add_space(6.0);
             self.hotword_inspector(ui, view);
+            if cfg!(any(target_os = "macos", windows)) {
+                self.cursor_probe(ui, view);
+                self.error_log_export(ui, view);
+            }
         });
+    }
+
+    fn cursor_probe(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+        const KEY: &str = "settings.debug.cursor_probe";
+        let now = ui.ctx().input(|i| i.time);
+        let loading = view.loading(KEY);
+        if !loading {
+            self.probe_deadline = None;
+        } else if self.probe_deadline.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let remaining = self
+            .probe_deadline
+            .map(|until| (until - now).ceil().max(1.0) as u64);
+        let btn_label = if let Some(secs) = remaining {
+            view.t("settings.debug.cursorProbeCountdown")
+                .replace("{{n}}", &secs.to_string())
+        } else {
+            view.t("settings.debug.cursorProbeBtn").to_owned()
+        };
+        row(
+            ui,
+            view.t("settings.debug.cursorProbeLabel"),
+            Some(view.t("settings.debug.cursorProbeDesc")),
+            |ui| {
+                if ui
+                    .add_enabled(!loading, egui::Button::new(btn_label).corner_radius(10))
+                    .clicked()
+                {
+                    self.probe_attempt += 1;
+                    self.probe_deadline = Some(now + 5.0);
+                    view.query(
+                        KEY,
+                        "debug_read_cursor_context",
+                        json!({"delayMs": 5000, "attempt": self.probe_attempt}),
+                    );
+                    view.actions.invalidate.push(KEY);
+                }
+                if self.probe_attempt > 0 && !loading && view.data(KEY).is_object() {
+                    let result = view.data(KEY);
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(ui.visuals().faint_bg_color)
+                        .stroke(ui.visuals().window_stroke)
+                        .corner_radius(10)
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                            ui.set_max_width(420.0);
+                            let status = result["status"].as_str().unwrap_or("unknown");
+                            let reason = result["reason"].as_str().unwrap_or_default();
+                            let elapsed = result["elapsedMs"].as_u64().unwrap_or(0);
+                            let header = if reason.is_empty() {
+                                format!("{status} · {elapsed}ms")
+                            } else {
+                                format!("{status} — {reason} · {elapsed}ms")
+                            };
+                            ui.monospace(header);
+                            let app = result["appName"].as_str().unwrap_or("?");
+                            let bundle = result["bundleId"].as_str().unwrap_or("?");
+                            ui.small(format!("{app} ({bundle})"));
+                            if let Some(text) = result["window"]["text"].as_str() {
+                                let cursor = result["window"]["cursor"].as_u64().unwrap_or(0) as usize;
+                                let split = text
+                                    .char_indices()
+                                    .nth(cursor)
+                                    .map(|(i, _)| i)
+                                    .unwrap_or(text.len());
+                                let marker = format!("⟦{}⟧", view.t("settings.debug.cursorLabel"));
+                                ui.add_space(4.0);
+                                ui.monospace(format!("{}{marker}{}", &text[..split], &text[split..]));
+                            }
+                        });
+                }
+            },
+        );
+    }
+
+    fn error_log_export(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
+        let busy = view.busy("export_error_log");
+        let btn_label = view.t(if busy {
+            "modal.about.exporting"
+        } else {
+            "modal.about.exportErrorLogBtn"
+        });
+        row(
+            ui,
+            view.t("modal.about.exportErrorLog"),
+            Some(view.t("modal.about.exportErrorLogDesc")),
+            |ui| {
+                if ui
+                    .add_enabled(!busy, egui::Button::new(btn_label).corner_radius(10))
+                    .clicked()
+                {
+                    view.run("export_error_log", json!({}), &[]);
+                }
+            },
+        );
     }
 
     fn hotword_inspector(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {

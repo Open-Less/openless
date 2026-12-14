@@ -223,6 +223,7 @@ fn group(
         let height = (children.len() as f32 * (ROW + 1.0) + 2.0) * progress;
         let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
         let mut nested = design::child(ui, area, key);
+        nested.multiply_opacity(progress.clamp(0.0, 1.0));
         if !*expanded {
             nested.disable();
         }

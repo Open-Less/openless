@@ -148,6 +148,7 @@ pub(super) fn allowed(command: &str) -> bool {
             | "github_device_flow_poll"
             | "github_device_flow_cancel"
             | "get_credentials"
+            | "read_channel_credentials"
             | "get_search_settings"
             | "save_search_settings"
             | "experimental_asr_status"

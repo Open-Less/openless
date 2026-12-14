@@ -1,5 +1,7 @@
+use super::Dispatch;
 use openless_core::OpenLessBackend;
 use serde_json::Value;
+use std::io;
 use std::sync::Arc;
 
 pub(super) fn usage_history(core: &OpenLessBackend) -> Result<Value, String> {
@@ -140,4 +142,41 @@ pub(super) fn debug_asr_hotwords(args: &Value) -> Result<Value, String> {
         .ok_or_else(|| "Missing captureId".to_owned())?;
     let rows = openless_core::asr::hotword_trace::control(action, capture_id)?;
     serde_json::to_value(rows).map_err(|error| error.to_string())
+}
+
+pub(super) async fn read_channel_credentials(
+    core: &OpenLessBackend,
+    args: &Value,
+) -> Result<Value, String> {
+    let provider = args["provider"]
+        .as_str()
+        .filter(|value| !value.is_empty());
+    let accounts = args["accounts"]
+        .as_array()
+        .ok_or_else(|| "Missing accounts list".to_owned())?;
+    let mut values = serde_json::Map::with_capacity(accounts.len());
+    for entry in accounts {
+        let Some(account) = entry.as_str().filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        let Ok(key) = openless_core::credential_accounts::credential_key(
+            account,
+            provider.map(str::to_owned),
+        ) else {
+            continue;
+        };
+        let secret = core
+            .read_credential(key)
+            .await
+            .map_err(|error| error.to_string())?;
+        values.insert(
+            account.to_owned(),
+            Value::String(
+                secret
+                    .map(openless_core::SecretValue::into_exposed)
+                    .unwrap_or_default(),
+            ),
+        );
+    }
+    Ok(Value::Object(values))
 }

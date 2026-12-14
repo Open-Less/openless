@@ -154,40 +154,39 @@ impl Vocabulary {
             ui.set_width(ui.available_width());
             ui.add_enabled_ui(available, |ui| self.rule.form(ui, view, rules));
             if rules.is_empty() {
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 egui::Frame::new()
-                    .fill(ui.visuals().faint_bg_color)
+                    .fill(ui.visuals().faint_bg_color.gamma_multiply(0.65))
+                    .stroke(egui::Stroke::new(0.6, ui.visuals().window_stroke.color))
                     .corner_radius(15)
-                    .inner_margin(12)
+                    .inner_margin(egui::Margin::symmetric(14, 12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            icons::icon(ui, "chevLR", 18.0, ui.visuals().hyperlink_color);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            design::icon_tile(ui, "chevLR", true);
                             let title = view.t("emptyStates.firstUse.correctionsTitle");
                             let add = view.t("emptyStates.firstUse.correctionsAdd");
-                            ui.label(title);
-                            let gap = ui.available_size_before_wrap().x
-                                - text_width(ui, add)
-                                - 2.0 * ui.spacing().button_padding.x
-                                - 44.0;
-                            if gap > 0.0 {
-                                ui.add_space(gap);
-                            }
-                            if ui.add(egui::Button::new(add).frame(false)).clicked() {
-                                self.rule.focus = true;
-                                ui.ctx().request_repaint();
-                            }
-                            if design::icon_button(
-                                ui,
-                                "refresh",
-                                view.t("common.refresh"),
-                                28.0,
-                                available,
-                            )
-                            .clicked()
-                            {
-                                view.actions.invalidate.push(LIST);
-                            }
+                            ui.label(RichText::new(title).font(design::medium(13.5)));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(add)
+                                                    .font(design::medium(13.0))
+                                                    .color(design::secondary(ui)),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.rule.focus = true;
+                                        ui.ctx().request_repaint();
+                                    }
+                                },
+                            );
                         });
                     });
             }

@@ -1,6 +1,91 @@
 use crate::Page;
 use egui::{emath::TSTransform, vec2, Id, Rect, Ui};
 
+pub(super) const EASE_OUT: [f32; 4] = [0.22, 1.0, 0.36, 1.0];
+pub(super) const EASE_SPRING: [f32; 4] = [0.18, 1.32, 0.32, 1.0];
+pub(super) const EASE_SPRING_SOFT: [f32; 4] = [0.2, 1.24, 0.36, 1.0];
+
+pub(super) fn ease_out(t: f32) -> f32 {
+    bezier(t, EASE_OUT)
+}
+
+pub(super) fn ease_spring_soft(t: f32) -> f32 {
+    bezier(t, EASE_SPRING_SOFT)
+}
+
+pub(super) fn spring_bool(
+    ui: &Ui,
+    id: Id,
+    target: bool,
+    duration: f32,
+    easing: fn(f32) -> f32,
+) -> f32 {
+    if ui.style().animation_time == 0.0 {
+        return if target { 1.0 } else { 0.0 };
+    }
+    ui.ctx()
+        .animate_bool_with_time_and_easing(id, target, duration, easing)
+}
+
+#[derive(Clone, Copy)]
+struct EnterMotion {
+    started: f64,
+    frame: u64,
+}
+
+/// 1:1 translation of `ol-modal-card-in` (`motion.css`: 260ms spring scale 0.94->1.0, 8px->0, 110ms fade).
+pub(super) fn paint_modal_enter(ui: &mut Ui, id: Id, draw: impl FnOnce(&mut Ui)) {
+    if ui.style().animation_time == 0.0 {
+        draw(ui);
+        return;
+    }
+    let now = ui.ctx().time();
+    let frame = ui.ctx().cumulative_frame_nr();
+    let elapsed = ui.ctx().data_mut(|data| {
+        let state = data.get_temp_mut_or(
+            id.with("modal-enter"),
+            EnterMotion {
+                started: now,
+                frame,
+            },
+        );
+        if frame > state.frame + 2 {
+            state.started = now;
+        }
+        state.frame = frame;
+        (now - state.started) as f32
+    });
+    if elapsed >= 0.26 {
+        draw(ui);
+        return;
+    }
+    ui.ctx().request_repaint();
+    let t = bezier((elapsed / 0.26).clamp(0.0, 1.0), EASE_SPRING);
+    let opacity = bezier((elapsed / 0.11).clamp(0.0, 1.0), EASE_OUT);
+    let layer = ui.layer_id();
+    let start = ui
+        .ctx()
+        .graphics_mut(|graphics| graphics.entry(layer).next_idx());
+    ui.multiply_opacity(opacity);
+    draw(ui);
+    let rect = ui.min_rect();
+    let pivot = rect.center();
+    let scaling = 0.94 + 0.06 * t;
+    let translation = pivot.to_vec2() * (1.0 - scaling) + vec2(0.0, 8.0 * (1.0 - t));
+    ui.ctx().graphics_mut(|graphics| {
+        let shapes = graphics.entry(layer);
+        let end = shapes.next_idx();
+        shapes.transform_after_rounding_range(
+            start,
+            end,
+            TSTransform {
+                scaling,
+                translation,
+            },
+        );
+    });
+}
+
 /// CSS cubic-bezier defines time on the x axis, not the curve parameter.
 pub(super) fn bezier(progress: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
     if progress <= 0.0 || progress >= 1.0 {

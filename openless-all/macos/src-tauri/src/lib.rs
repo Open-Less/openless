@@ -881,6 +881,14 @@ fn run_desktop() {
                         tauri::async_runtime::block_on(desktop.open())?;
                         return Ok(serde_json::Value::Null);
                     }
+                    if command == "debug_read_cursor_context" {
+                        let budget = args["budgetChars"].as_u64().map(|v| v as usize);
+                        let delay = args["delayMs"].as_u64();
+                        let res = tauri::async_runtime::block_on(
+                            commands::debug_read_cursor_context(budget, delay),
+                        );
+                        return serde_json::to_value(res).map_err(|e| e.to_string());
+                    }
                     ask_window::chat::native_settings(handle, command, args)
                 });
             }
