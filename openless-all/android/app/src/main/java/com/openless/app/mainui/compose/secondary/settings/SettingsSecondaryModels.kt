@@ -6,6 +6,7 @@ const val SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS = 200
 const val SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS = 80
 const val SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS = 256
 const val SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS = 240
+private const val SETTINGS_SECONDARY_REDACTED_CREDENTIAL = "<redacted-credential>"
 internal const val SETTINGS_SECONDARY_PROVIDER_REMOVED_TOAST = "Provider removed"
 const val SETTINGS_SECONDARY_PORTAL_Z_INDEX = 68f
 const val SETTINGS_SECONDARY_PICKER_Z_INDEX = 66f
@@ -111,7 +112,10 @@ class ProviderApiKey private constructor(private val value: String) {
 
     internal fun revealForCredentialAdapter(): String = value
 
-    override fun toString(): String = "<redacted-credential>"
+    internal fun redactFrom(message: String): String =
+        if (value.isEmpty()) message else message.replace(value, SETTINGS_SECONDARY_REDACTED_CREDENTIAL)
+
+    override fun toString(): String = SETTINGS_SECONDARY_REDACTED_CREDENTIAL
 
     companion object {
         private const val MIN_LENGTH = 8
@@ -157,6 +161,7 @@ data class SettingsSecondaryModelCheckRequest(
 data class SettingsSecondaryCredentialValidationRequest(
     val requestId: Long,
     val draft: SettingsSecondaryProviderDraftIdentity,
+    val credential: ProviderApiKey,
     val deleteGeneration: Long,
 )
 
@@ -263,7 +268,10 @@ sealed interface SettingsSecondaryPlatformIntent {
 
 sealed interface SettingsSecondaryEffect {
     data class AutoSave(val snapshot: SettingsSecondaryPersistedState) : SettingsSecondaryEffect
-    data class CheckVoiceModel(val request: SettingsSecondaryModelCheckRequest) : SettingsSecondaryEffect
+    data class CheckVoiceModel(
+        val request: SettingsSecondaryModelCheckRequest,
+        val autoSave: AutoSave,
+    ) : SettingsSecondaryEffect
     data class DeleteProvider(val snapshot: SettingsSecondaryPersistedState) : SettingsSecondaryEffect
     /**
      * Undo carries the exact restored provider plus the resulting authoritative snapshot so the
@@ -273,7 +281,10 @@ sealed interface SettingsSecondaryEffect {
         val provider: ProviderUi,
         val snapshot: SettingsSecondaryPersistedState,
     ) : SettingsSecondaryEffect
-    data class Platform(val intent: SettingsSecondaryPlatformIntent) : SettingsSecondaryEffect
+    data class Platform(
+        val intent: SettingsSecondaryPlatformIntent,
+        val autoSave: AutoSave? = null,
+    ) : SettingsSecondaryEffect
 }
 
 sealed interface SettingsSecondaryModelCheckOutcome {
@@ -355,16 +366,20 @@ fun reduceSettingsSecondary(
         } else {
             val requestId = state.nextModelCheckRequestId + 1
             val request = SettingsSecondaryModelCheckRequest(requestId, state.voice.engine)
+            val next = state.copy(
+                voice = state.voice.copy(model = state.voice.model.copy(checking = true),),
+                toast = null,
+                pendingModelCheckRequestId = requestId,
+                nextModelCheckRequestId = requestId,
+                pendingModelCheckEngine = request.engine,
+                pendingModelCheckDeleteGeneration = state.deleteGeneration,
+            )
             SettingsSecondaryReduction(
-                state.copy(
-                    voice = state.voice.copy(model = state.voice.model.copy(checking = true),),
-                    toast = null,
-                    pendingModelCheckRequestId = requestId,
-                    nextModelCheckRequestId = requestId,
-                    pendingModelCheckEngine = request.engine,
-                    pendingModelCheckDeleteGeneration = state.deleteGeneration,
+                next,
+                SettingsSecondaryEffect.CheckVoiceModel(
+                    request = request,
+                    autoSave = SettingsSecondaryEffect.AutoSave(next.persisted()),
                 ),
-                SettingsSecondaryEffect.CheckVoiceModel(request),
             )
         }
     }
@@ -609,20 +624,23 @@ private fun validateProvider(state: SettingsSecondaryUiState): SettingsSecondary
             name = draft.name,
             kind = draft.kind,
         ),
+        credential = credential,
         deleteGeneration = state.deleteGeneration,
     )
+    val next = state.copy(
+        saving = true,
+        pendingCredentialValidation = request,
+        nextCredentialValidationRequestId = request.requestId,
+    )
     return SettingsSecondaryReduction(
-        state.copy(
-            saving = true,
-            pendingCredentialValidation = request,
-            nextCredentialValidationRequestId = request.requestId,
-        ),
+        next,
         SettingsSecondaryEffect.Platform(
-            SettingsSecondaryPlatformIntent.ValidateProviderCredential(
+            intent = SettingsSecondaryPlatformIntent.ValidateProviderCredential(
                 requestId = request.requestId,
                 draft = request.draft,
                 credential = credential,
             ),
+            autoSave = SettingsSecondaryEffect.AutoSave(next.persisted()),
         ),
     )
 }
@@ -643,15 +661,16 @@ private fun applyCredentialOutcome(
     }
     return when (outcome) {
     is SettingsSecondaryCredentialOutcome.Rejected -> {
+        val message = boundedValidationMessage(outcome.message, pending.credential)
         val rejected = SettingsSecondaryReduction(
             settledState.copy(
                 saving = false,
                 overlay = (state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration)?.let {
                     SettingsSecondaryOverlay.ProviderConfiguration(
-                        it.draft.copy(validationMessage = boundedValidationMessage(outcome.message)),
+                        it.draft.copy(validationMessage = message),
                     )
                 } ?: state.overlay,
-                toast = boundedValidationMessage(outcome.message),
+                toast = message,
             ),
         )
         SettingsSecondaryReduction(rejected.state.clearUndoTarget(), rejected.effect)
@@ -816,9 +835,47 @@ internal fun settingsSecondarySectionMatches(
 private fun boundedProviderName(value: String): String =
     value.takeCodePoints(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS)
 
-private fun boundedValidationMessage(value: String): String =
-    value.ifBlank { "Provider validation failed." }
+private val SETTINGS_SECONDARY_AUTHORIZATION_PATTERN = Regex(
+    "(?i)\\bauthorization\\b[\"']?\\s*[:=]\\s*[^\\r\\n]+",
+)
+private val SETTINGS_SECONDARY_CREDENTIAL_LABEL_PATTERN = Regex(
+    "(?i)\\b(api[ _-]?key|credential|password|passwd|secret|token)\\b[\"']?\\s*(?:[:=]\\s*|\\s+)\\S+",
+)
+private val SETTINGS_SECONDARY_BEARER_PATTERN = Regex("(?i)\\b(bearer|basic)\\s+[A-Za-z0-9._~+/-]+=*")
+private val SETTINGS_SECONDARY_CREDENTIAL_TOKEN_PATTERN = Regex(
+    "\\b(?:sk|pk|rk|ak|api)[_-][A-Za-z0-9._-]{8,}\\b|\\b(?:gh[pousr]_[A-Za-z0-9]+|xox[baprs]-[A-Za-z0-9-]+|AIza[0-9A-Za-z_-]{8,})\\b",
+)
+private val SETTINGS_SECONDARY_LONG_OPAQUE_TOKEN_PATTERN = Regex("(?<![A-Za-z0-9])[A-Za-z0-9._~+/-]{16,}(?![A-Za-z0-9])")
+
+private fun boundedValidationMessage(
+    value: String,
+    credential: ProviderApiKey? = null,
+): String {
+    val redacted = credential?.redactFrom(value) ?: value
+    val withoutSecrets = redacted
+        .replace(SETTINGS_SECONDARY_AUTHORIZATION_PATTERN, "authorization: $SETTINGS_SECONDARY_REDACTED_CREDENTIAL")
+        .replace(SETTINGS_SECONDARY_BEARER_PATTERN) { match ->
+            val scheme = match.groupValues[1]
+            "$scheme $SETTINGS_SECONDARY_REDACTED_CREDENTIAL"
+        }
+        .replace(SETTINGS_SECONDARY_CREDENTIAL_LABEL_PATTERN) { match ->
+            "${match.groupValues[1]}: $SETTINGS_SECONDARY_REDACTED_CREDENTIAL"
+        }
+        .replace(SETTINGS_SECONDARY_CREDENTIAL_TOKEN_PATTERN, SETTINGS_SECONDARY_REDACTED_CREDENTIAL)
+        .replace(SETTINGS_SECONDARY_LONG_OPAQUE_TOKEN_PATTERN) { match ->
+            val token = match.value
+            if (
+                token == "redacted-credential" ||
+                token.none { it.isDigit() || it.isUpperCase() || it in "._~+/-" }
+            ) {
+                token
+            } else {
+                SETTINGS_SECONDARY_REDACTED_CREDENTIAL
+            }
+        }
+    return withoutSecrets.ifBlank { "Provider validation failed." }
         .takeCodePoints(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)
+}
 
 internal fun String.takeCodePoints(maxCodePoints: Int): String {
     if (codePointCount(0, length) <= maxCodePoints) return this

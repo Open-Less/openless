@@ -46,7 +46,12 @@ class SettingsSecondaryModelsTest {
         val checking = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.CheckVoiceModel)
         assertTrue(checking.state.voice.model.checking)
         assertTrue(checking.effect is SettingsSecondaryEffect.CheckVoiceModel)
-        val request = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        val checkEffect = checking.effect as SettingsSecondaryEffect.CheckVoiceModel
+        val request = checkEffect.request
+        val issuedSnapshot = checkEffect.autoSave.snapshot
+        assertEquals(checking.state.persisted(), issuedSnapshot)
+        assertEquals(request.requestId, issuedSnapshot.nextModelCheckRequestId)
+        assertFalse(issuedSnapshot.voice.model.checking)
         val completed = reduceSettingsSecondary(
             checking.state,
             SettingsSecondaryIntent.ModelCheckCompleted(
@@ -210,8 +215,10 @@ class SettingsSecondaryModelsTest {
     @Test
     fun restoredSettingsKeepModelRequestIdsMonotonicAndRejectStalePreRestoreCompletion() {
         val checking = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.CheckVoiceModel)
-        val staleRequest = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request
-        val persisted = checking.state.persisted()
+        val checkEffect = checking.effect as SettingsSecondaryEffect.CheckVoiceModel
+        val staleRequest = checkEffect.request
+        val persisted = checkEffect.autoSave.snapshot
+        assertEquals(checking.state.persisted(), persisted)
         assertEquals(staleRequest.requestId, persisted.nextModelCheckRequestId)
         assertFalse(persisted.voice.model.checking)
 
@@ -249,9 +256,41 @@ class SettingsSecondaryModelsTest {
     }
 
     @Test
+    fun restoringLastAutoSaveSnapshotAfterModelCheckIssuanceKeepsRetryFenced() {
+        val checking = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.CheckVoiceModel)
+        val issued = checking.effect as SettingsSecondaryEffect.CheckVoiceModel
+        val staleRequest = issued.request
+        val restored = restoreSettingsSecondary(issued.autoSave.snapshot)
+        assertEquals(staleRequest.requestId, restored.nextModelCheckRequestId)
+        assertFalse(restored.voice.model.checking)
+
+        val retried = reduceSettingsSecondary(restored, SettingsSecondaryIntent.CheckVoiceModel)
+        val retryRequest = (retried.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        assertEquals(staleRequest.requestId + 1, retryRequest.requestId)
+
+        val preRestoreCompletion = reduceSettingsSecondary(
+            retried.state,
+            SettingsSecondaryIntent.ModelCheckCompleted(
+                requestId = staleRequest.requestId,
+                engine = staleRequest.engine,
+                outcome = SettingsSecondaryModelCheckOutcome.Completed(true, "pre-restore"),
+            ),
+        )
+        assertEquals(retried.state, preRestoreCompletion.state)
+        assertNull(preRestoreCompletion.effect)
+        assertTrue(retryRequest.requestId > staleRequest.requestId)
+    }
+
+    @Test
     fun restoredSettingsKeepCredentialRequestIdsMonotonicAndRejectStalePreRestoreCompletion() {
-        val (pendingState, staleRequest) = pendingCredentialValidation()
-        val persisted = pendingState.persisted()
+        val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val pendingEffect = pending.effect as SettingsSecondaryEffect.Platform
+        val staleRequest = pendingEffect.intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        val persisted = requireNotNull(pendingEffect.autoSave).snapshot
+        assertEquals(pending.state.persisted(), persisted)
         assertEquals(staleRequest.requestId, persisted.nextCredentialValidationRequestId)
 
         val restored = restoreSettingsSecondary(persisted)
@@ -260,9 +299,9 @@ class SettingsSecondaryModelsTest {
         assertNull(restored.pendingCredentialValidation)
 
         val reopened = reduceSettingsSecondary(restored, SettingsSecondaryIntent.OpenProviderConfiguration(null))
-        val named = reduceSettingsSecondary(reopened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
-        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
-        val retried = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val restoredNamed = reduceSettingsSecondary(reopened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val restoredKeyed = reduceSettingsSecondary(restoredNamed.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
+        val retried = reduceSettingsSecondary(restoredKeyed.state, SettingsSecondaryIntent.ValidateProvider)
         val retryRequest = (retried.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
         assertEquals(staleRequest.draft, retryRequest.draft)
         assertEquals(staleRequest.requestId + 1, retryRequest.requestId)
@@ -291,6 +330,43 @@ class SettingsSecondaryModelsTest {
         )
         assertEquals("asr:cloud", accepted.state.providers.single().id)
         assertTrue(accepted.effect is SettingsSecondaryEffect.AutoSave)
+    }
+
+    @Test
+    fun restoringLastAutoSaveSnapshotAfterCredentialIssuanceKeepsRetryFenced() {
+        val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val effect = pending.effect as SettingsSecondaryEffect.Platform
+        val staleRequest = effect.intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        val issuedSnapshot = requireNotNull(effect.autoSave).snapshot
+        assertEquals(staleRequest.requestId, issuedSnapshot.nextCredentialValidationRequestId)
+        assertFalse(issuedSnapshot.saving)
+
+        val restored = restoreSettingsSecondary(issuedSnapshot)
+        assertEquals(staleRequest.requestId, restored.nextCredentialValidationRequestId)
+        assertNull(restored.pendingCredentialValidation)
+        val reopened = reduceSettingsSecondary(restored, SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val restoredNamed = reduceSettingsSecondary(reopened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val restoredKeyed = reduceSettingsSecondary(restoredNamed.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
+        val retried = reduceSettingsSecondary(restoredKeyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val retryRequest = (retried.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        assertEquals(staleRequest.requestId + 1, retryRequest.requestId)
+        assertEquals(staleRequest.draft, retryRequest.draft)
+
+        val preRestoreCompletion = reduceSettingsSecondary(
+            retried.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = staleRequest.requestId,
+                draft = staleRequest.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Accepted("asr:pre-restore"),
+            ),
+        )
+        assertEquals(retried.state, preRestoreCompletion.state)
+        assertNull(preRestoreCompletion.effect)
+        assertTrue(preRestoreCompletion.state.saving)
+        assertTrue(preRestoreCompletion.state.providers.isEmpty())
     }
 
     @Test
@@ -590,6 +666,68 @@ class SettingsSecondaryModelsTest {
     }
 
     @Test
+    fun credentialRejectionSanitizesSubmittedAndCredentialLikeTextBeforeBoundedDisplay() {
+        val submittedSecret = "sk-live-secret-abcd1234"
+        val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput(submittedSecret)))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        val echoed = reduceSettingsSecondary(
+            pending.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = request.requestId,
+                draft = request.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Rejected(
+                    "Adapter rejected key $submittedSecret (401): retry later",
+                ),
+            ),
+        )
+        assertFalse(echoed.state.toast!!.contains(submittedSecret))
+        assertTrue(echoed.state.toast!!.contains("Adapter rejected key"))
+        assertTrue(echoed.state.toast!!.contains("<redacted-credential>"))
+        val echoedDraft = (echoed.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+        assertFalse(echoedDraft.validationMessage!!.contains(submittedSecret))
+        assertTrue(echoedDraft.validationMessage!!.contains("Adapter rejected key"))
+
+        val other = pendingCredentialValidationWithEffect()
+        val credentialLike = reduceSettingsSecondary(
+            other.first.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = other.second.requestId,
+                draft = other.second.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Rejected(
+                    "Provider error token=ghp_1234567890abcdef api_key: \"xyz123\" long abcdefghijklmnopqrstuvwx123",
+                ),
+            ),
+        )
+        val message = credentialLike.state.toast!!
+        assertFalse(message.contains("ghp_1234567890abcdef"))
+        assertFalse(message.contains("xyz123"))
+        assertFalse(message.contains("abcdefghijklmnopqrstuvwx123"))
+        assertTrue(message.contains("Provider error"))
+        assertTrue(message.contains("<redacted-credential>"))
+        assertTrue(message.codePointCount(0, message.length) <= SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)
+
+        val authorization = pendingCredentialValidationWithEffect()
+        val bearerRejected = reduceSettingsSecondary(
+            authorization.first.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = authorization.second.requestId,
+                draft = authorization.second.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Rejected(
+                    "Provider error Authorization: Bearer abc.def-123",
+                ),
+            ),
+        )
+        val bearerMessage = bearerRejected.state.toast!!
+        assertFalse(bearerMessage.contains("abc.def-123"))
+        assertTrue(bearerMessage.contains("Provider error"))
+        assertTrue(bearerMessage.contains("<redacted-credential>"))
+        assertTrue(submittedSecret.isNotEmpty())
+    }
+
+    @Test
     fun undoRestoresOriginalIndexAndDismissInvalidatesUndoTarget() {
         val first = ProviderUi("asr:first", "First", ProviderKind.ASR)
         val middle = ProviderUi("llm:middle", "Middle", ProviderKind.LLM, enabled = false)
@@ -613,6 +751,15 @@ class SettingsSecondaryModelsTest {
         val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
         val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
         return pending.state to request
+    }
+
+    private fun pendingCredentialValidationWithEffect(): Pair<SettingsSecondaryReduction, SettingsSecondaryPlatformIntent.ValidateProviderCredential> {
+        val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        return pending to request
     }
 
     @Test
