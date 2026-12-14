@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.bridge.ConnectionState
@@ -27,16 +28,17 @@ import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
 import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.compose.history.HistoryDetailPhase
+import com.openless.app.mainui.compose.history.HistoryIntent
+import com.openless.app.mainui.compose.history.HistoryListPhase
+import com.openless.app.mainui.compose.history.HistoryScreen
+import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
+import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 import com.openless.app.mainui.compose.routes.home.HomeRoute
-import com.openless.app.mainui.compose.routes.vocab.VocabularyRoute
 import com.openless.app.mainui.compose.routes.settings.SettingsRoute
 import com.openless.app.mainui.compose.routes.styles.StyleRoute
-import com.openless.app.mainui.components.DockLabels
-import com.openless.app.mainui.components.MainDestination
-import com.openless.app.mainui.components.MainDockModel
-import com.openless.app.mainui.compose.navigation.PrimaryRouteId
-import java.util.Locale
-import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
+import com.openless.app.mainui.compose.routes.vocab.VocabularyRoute
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryScreen
 import com.openless.app.mainui.components.DockLabels
 
 internal object ComposeHostGlobalNavigationContract {
@@ -97,6 +99,28 @@ fun ComposeMochiShell(
 }
 
 @Composable
+private fun ComposeHostFallbackNotice(
+    state: ComposeHostState,
+    onIntent: (ComposeHostIntent) -> Unit,
+) {
+    val notice = state.migrationNotice ?: state.hostError ?: return
+    val tokens = OpenLessTheme.tokens
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(tokens.spacing.page),
+        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+    ) {
+        BasicText(notice, style = tokens.typography.body)
+        OpenLessSemanticButton(
+            label = "Return to Views",
+            state = OpenLessComponentState(),
+            onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
+        )
+    }
+}
+
+@Composable
 private fun ComposeMochiShellContent(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
@@ -111,15 +135,59 @@ private fun ComposeMochiShellContent(
     }
 
     Box(modifier = modifier) {
+        if (state.historySecondary != null) {
+            Box(Modifier.fillMaxSize()) {
+                val secondaryDetailOpen = state.historySecondary.detailOpen
+                HistorySecondaryScreen(
+                    state = state.historySecondary,
+                    history = state.history,
+                    records = state.history.items,
+                    onQueryChange = { value -> onIntent(ComposeHostIntent.HistoryQueryChanged(value)) },
+                    onRetry = { onIntent(ComposeHostIntent.History(HistoryIntent.Retry)) },
+                    onIntent = { value -> onIntent(ComposeHostIntent.HistorySecondary(value)) },
+                    onOpenRecord = { value -> onIntent(ComposeHostIntent.HistoryRecordOpened(value)) },
+                    modifier = if (secondaryDetailOpen || state.history.detail != HistoryDetailPhase.Closed) {
+                        Modifier
+                            .fillMaxSize()
+                            .semantics(mergeDescendants = true) { invisibleToUser() }
+                    } else {
+                        Modifier.fillMaxSize()
+                    },
+                )
+                if (state.history.listPhase == HistoryListPhase.Ready && state.history.hasMore &&
+                    state.historySecondary.detailOpen.not()
+                ) {
+                    OpenLessSemanticButton(
+                        label = "Load more",
+                        state = OpenLessComponentState(),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = tokens.spacing.dockClearance),
+                        onClick = { onIntent(ComposeHostIntent.History(HistoryIntent.LoadMore)) },
+                    )
+                }
+                if (state.history.detail != HistoryDetailPhase.Closed) {
+                    HistoryScreen(
+                        state = state.history,
+                        onIntent = { onIntent(ComposeHostIntent.History(it)) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            ComposeHostFallbackNotice(state, onIntent)
+            return@Box
+        }
         val registeredRoute = state.primaryNavigation.route.id
         if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES) {
             Column(modifier = Modifier.fillMaxSize()) {
+                val styleSection = (state.primaryNavigation.route as?
+                    com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles)?.section
                 StyleRoute(
-                    state = if (state.primaryNavigation.route is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles &&
-                        state.primaryNavigation.route.section != com.openless.app.mainui.components.StyleSection.MY_STYLES
+                    state = if (styleSection != null &&
+                        styleSection != com.openless.app.mainui.components.StyleSection.MY_STYLES
                     ) state.style.copy(
                         content = com.openless.app.mainui.compose.routes.styles.StyleRouteContent.Unavailable(
-                            "${state.primaryNavigation.route.section.name.lowercase()} is not connected in this native slice.",
+                            "${styleSection.name.lowercase()} is not connected in this native slice.",
                         ),
                     ) else state.style,
                     onIntent = { value -> onIntent(ComposeHostIntent.Style(value)) },
@@ -151,7 +219,7 @@ private fun ComposeMochiShellContent(
                 when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id) {
                     PrimaryRouteId.HOME -> key(state.bridge.route, state.bridge.section) {
                         HomeRoute(
-                            state = state.overview,
+                            state = overviewUiStateForHost(state.bridge, state.history),
                             onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
                             initialScrollPosition = scrollPositionForRoute(state.bridge),
                             onScrollPositionChanged = { position ->
@@ -160,9 +228,17 @@ private fun ComposeMochiShellContent(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
                     }
+                    PrimaryRouteId.HISTORY -> key(state.bridge.route, state.bridge.section) {
+                        HistoryScreen(
+                            state = state.history,
+                            onIntent = { value -> onIntent(ComposeHostIntent.History(value)) },
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    }
                     PrimaryRouteId.VOCABULARY -> key(state.bridge.route, state.bridge.section) {
                         VocabularyRoute(
                             state = state.bridge,
+                            filter = state.vocabularyFilter,
                             onIntent = { value -> onIntent(ComposeHostIntent.Vocabulary(value)) },
                             onBridgeIntent = { value -> onIntent(ComposeHostIntent.Bridge(value)) },
                             initialScrollPosition = scrollPositionForRoute(state.bridge),

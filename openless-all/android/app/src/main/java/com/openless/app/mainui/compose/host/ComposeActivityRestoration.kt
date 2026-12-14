@@ -2,12 +2,25 @@ package com.openless.app.mainui.compose.host
 
 import android.os.Bundle
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
+import com.openless.app.mainui.compose.history.HistoryRestoration
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteDraft
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteEdits
 import com.openless.app.mainui.compose.routes.settings.SettingsRoutePendingSave
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveRequest
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteSnapshot
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteTheme
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRestoration
+
+/** Complete Compose presentation snapshot carried by the existing Activity seam. */
+data class ComposeHostRestoration(
+    val bridge: Issue14Restoration,
+    val history: HistoryRestoration = HistoryRestoration("history", 0L, null),
+    val historySecondary: HistorySecondaryRestoration? = null,
+    val primaryFabMenuOpen: Boolean = false,
+    val historySecondaryMenuOpen: Boolean = false,
+    val historySecondaryLiftedRecordId: String? = null,
+    val historySecondarySelectionMode: Boolean = false,
+)
 
 /** Exact conversion to the existing Activity/View restoration representation. */
 data class ComposeActivityRestoration(
