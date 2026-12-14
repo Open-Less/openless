@@ -1290,10 +1290,20 @@ impl TextPolisher for SharedCloudTextPolisher {
             }
             let mut provider =
                 build_cloud_polisher_provider(credentials.as_ref(), context.as_ref()).await?;
-            if context.failover.llm.iter().any(|p| p.provider_id == context.llm.provider_id)
-                && !context.can_retry_polish()
+            // The engine already checked the primary. Here the invocation names the
+            // destination, which may be LM Studio even though a local primary cannot fail over.
+            if let Some(backup) = context
+                .failover
+                .llm
+                .iter()
+                .find(|p| p.provider_id == context.llm.provider_id)
             {
-                return Err(cancelled_provider_error());
+                if backup.provider_type != context.llm.provider_type
+                    || !context.failover.valid()
+                    || !crate::channel_failover::eligible(&context)
+                {
+                    return Err(cancelled_provider_error());
+                }
             }
             let usage_label = match &provider {
                 CloudPolisherProvider::OpenAi(provider) => Some(provider.call_label()),
@@ -4945,6 +4955,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn approved_lmstudio_backup_can_receive_polish_after_cloud_failure() {
+        let events = "data: {\"choices\":[{\"delta\":{\"content\":\"local result\"}}]}\n\ndata: [DONE]\n\n";
+        let (endpoint, bodies, server) = serve_omni_responses(vec![("200 OK", events)]).await;
+        let store = Arc::new(InMemoryCredentialStore::default());
+        write_channel_secret(
+            &store,
+            CredentialNamespace::Llm,
+            "local",
+            LLM_ENDPOINT_ACCOUNT,
+            &endpoint,
+        )
+        .await;
+        let mut llm = ProviderInvocation::new("local", "lmstudio");
+        llm.model = Some("local-model".into());
+        let context = DictationContext {
+            failover: crate::channel_failover::Plan::for_test(vec![], vec![llm.clone()]),
+            llm,
+            ..DictationContext::default()
+        };
+        assert!(
+            !context.can_retry_polish(),
+            "local primary cannot start failover"
+        );
+        let result = SharedCloudTextPolisher::new(store)
+            .polish(
+                SessionId::new(),
+                Arc::new(context),
+                "raw text".into(),
+                Arc::new(IgnoreTextStreamSink),
+            )
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(bodies.lock()[0]["model"], "local-model");
+        assert_eq!(result.text, "local result");
     }
 
     #[tokio::test]
