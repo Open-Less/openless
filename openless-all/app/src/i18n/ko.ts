@@ -1440,6 +1440,15 @@ export const ko: typeof zhCN = {
       cursorProbeLabel: '커서 문맥 프로브',
       cursorProbeDesc:
         '누른 뒤 카운트다운 안에 대상 앱으로 전환해 입력란을 클릭하세요. 그곳의 커서 주변 원문을 읽어, 어떤 앱이 읽히고 어떤 앱이 안전 게이트에 막히는지 확인할 수 있습니다. 한 번만 읽으며 어떤 제공자에게도 보내지 않습니다.',
+      hotwordLabel: '전송한 핫워드',
+      hotwordDesc:
+        'Volcengine 및 Whisper 호환 서비스에 보낸 단어를 확인합니다. 최근 20건은 메모리에만 남으며 중지하거나 이 페이지를 벗어나거나 5분이 지나면 삭제됩니다.',
+      hotwordWait: '한 문장을 받아쓰면 다음 요청을 볼 수 있습니다.',
+      hotwordCandidates: '후보 {{n}}개',
+      hotwordNone: '이 요청에서 확인된 핫워드가 없습니다',
+      hotwordError: '기록을 시작할 수 없습니다. 다시 시도하세요.',
+      hotwordStop: '중지 및 지우기',
+      hotwordStart: '기록 시작',
       cursorProbeBtn: '프로브 (5초 후)',
       cursorProbeCountdown: '{{n}}초 후 읽기…',
     },

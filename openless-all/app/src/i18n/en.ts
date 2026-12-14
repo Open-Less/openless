@@ -1468,6 +1468,15 @@ export const en: typeof zhCN = {
       cursorProbeLabel: 'Cursor context probe',
       cursorProbeDesc:
         'Click, then switch to the target app and click into a text field before the countdown ends. The probe reads the text around your cursor there, so you can see which apps are readable and which the safety gate blocks. One read, sent to no provider.',
+      hotwordLabel: 'Sent hotwords',
+      hotwordDesc:
+        'Inspect terms sent to Volcengine and Whisper-compatible services. The last 20 entries stay in memory until you stop, leave this page or reach five minutes.',
+      hotwordWait: 'Dictate a sentence to inspect the next request.',
+      hotwordCandidates: '{{n}} candidates',
+      hotwordNone: 'No confirmed hotwords in this request',
+      hotwordError: 'Capture unavailable. Try starting again.',
+      hotwordStop: 'Stop and clear',
+      hotwordStart: 'Start capture',
       cursorProbeBtn: 'Probe (in 5s)',
       cursorProbeCountdown: 'Reading in {{n}}s…',
     },

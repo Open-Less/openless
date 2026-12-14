@@ -1403,6 +1403,15 @@ export const zhTW: typeof zhCN = {
       cursorProbeLabel: '遊標上下文探針',
       cursorProbeDesc:
         '點一下，然後在倒數內切到目標 app 並點進輸入框——探針會讀那裡的遊標附近原文，用來確認哪些 app 讀得到、哪些被安全閘門擋住。只讀一次，不送給任何服務商。',
+      hotwordLabel: '熱詞傳送記錄',
+      hotwordDesc:
+        '查看火山引擎和 Whisper 相容介面實際傳送的詞條。僅在本機記憶體中保留最近 20 筆，關閉或離開本頁後清空，5 分鐘後自動停止。',
+      hotwordWait: '錄音說一句話，完成辨識後在這裡查看。',
+      hotwordCandidates: '候選 {{n}} 個',
+      hotwordNone: '請求中沒有可確認的熱詞',
+      hotwordError: '記錄無法使用，請重新開啟。',
+      hotwordStop: '停止並清空',
+      hotwordStart: '開始記錄',
       cursorProbeBtn: '探測（5 秒後）',
       cursorProbeCountdown: '{{n}} 秒後讀取…',
     },

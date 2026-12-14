@@ -1492,6 +1492,15 @@ export const es: typeof zhCN = {
       cursorProbeLabel: 'Comprobar contexto del cursor',
       cursorProbeDesc:
         'Pulsa y, antes de que termine la cuenta atrás, cambia a la aplicación de destino y selecciona un campo de texto. Se leerá el texto que rodea al cursor para comprobar qué aplicaciones permiten la lectura y cuáles bloquean las protecciones. Una sola lectura, sin enviarla a ningún proveedor.',
+      hotwordLabel: 'Términos enviados',
+      hotwordDesc:
+        'Consulta los términos enviados a Volcengine y servicios compatibles con Whisper. Las últimas 20 entradas se mantienen en memoria hasta que detengas el registro, salgas de la página o pasen cinco minutos.',
+      hotwordWait: 'Dicta una frase para ver la próxima solicitud.',
+      hotwordCandidates: '{{n}} candidatos',
+      hotwordNone: 'No hay términos confirmados en esta solicitud',
+      hotwordError: 'Registro no disponible. Vuelve a iniciarlo.',
+      hotwordStop: 'Detener y borrar',
+      hotwordStart: 'Iniciar registro',
       cursorProbeBtn: 'Comprobar en 5 s',
       cursorProbeCountdown: 'Se leerá en {{n}}s…',
     },

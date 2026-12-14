@@ -1508,6 +1508,15 @@ export const fr: typeof zhCN = {
       cursorProbeLabel: 'Sonde du contexte du curseur',
       cursorProbeDesc:
         'Cliquez, puis passez à l’application cible et placez le curseur dans un champ avant la fin du décompte. La sonde lit le texte autour du curseur pour vérifier quelles applications sont lisibles et lesquelles sont bloquées par les protections. Une seule lecture, sans envoi à un fournisseur.',
+      hotwordLabel: 'Termes envoyés',
+      hotwordDesc:
+        'Consultez les termes envoyés à Volcengine et aux services compatibles Whisper. Les 20 dernières entrées restent en mémoire jusqu’à l’arrêt, à la fermeture de la page ou pendant cinq minutes.',
+      hotwordWait: 'Dictez une phrase pour examiner la prochaine requête.',
+      hotwordCandidates: '{{n}} candidats',
+      hotwordNone: 'Aucun terme confirmé dans cette requête',
+      hotwordError: 'Enregistrement indisponible. Réessayez.',
+      hotwordStop: 'Arrêter et effacer',
+      hotwordStart: 'Démarrer le suivi',
       cursorProbeBtn: 'Sonder dans 5 s',
       cursorProbeCountdown: 'Lecture dans {{n}}s…',
     },

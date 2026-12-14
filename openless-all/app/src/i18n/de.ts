@@ -1498,6 +1498,15 @@ export const de: typeof zhCN = {
       cursorProbeLabel: 'Cursorkontext prüfen',
       cursorProbeDesc:
         'Klicke hier, wechsle dann zur Ziel-App und klicke vor Ablauf des Countdowns in ein Textfeld. Die Prüfung liest den Text rund um den Cursor. So erkennst du, welche Apps lesbar sind und welche die Schutzfunktion blockiert. Einmaliger Lesezugriff, ohne Übertragung an einen Anbieter.',
+      hotwordLabel: 'Gesendete Begriffe',
+      hotwordDesc:
+        'Zeigt die an Volcengine und Whisper-kompatible Dienste gesendeten Begriffe. Die letzten 20 Einträge bleiben bis zum Stoppen oder Verlassen der Seite höchstens fünf Minuten im Speicher.',
+      hotwordWait: 'Diktieren Sie einen Satz, um die nächste Anfrage zu sehen.',
+      hotwordCandidates: '{{n}} Kandidaten',
+      hotwordNone: 'Keine bestätigten Begriffe in dieser Anfrage',
+      hotwordError: 'Aufzeichnung nicht verfügbar. Bitte erneut starten.',
+      hotwordStop: 'Stoppen und löschen',
+      hotwordStart: 'Aufzeichnung starten',
       cursorProbeBtn: 'Prüfen (in 5s)',
       cursorProbeCountdown: 'Lesen in {{n}}s…',
     },

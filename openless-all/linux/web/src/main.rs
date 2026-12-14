@@ -2144,6 +2144,11 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .map_err(|error| format!("{error}"))?;
             Ok(json!({ "written": destination.display().to_string() }))
         }
+        "debug_asr_hotwords" => {
+            let action = required_str(_args, "action")?;
+            let capture_id = required_str(_args, "captureId")?;
+            openless_core::asr::hotword_trace::control(action, capture_id).map(json_value)
+        }
         "debug_read_cursor_context" => {
             // 用 fcitx5 的 surrounding text 探一下焦点应用能不能读到文本。
             let started = std::time::Instant::now();
