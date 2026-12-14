@@ -1290,6 +1290,11 @@ impl TextPolisher for SharedCloudTextPolisher {
             }
             let mut provider =
                 build_cloud_polisher_provider(credentials.as_ref(), context.as_ref()).await?;
+            if context.failover.llm.iter().any(|p| p.provider_id == context.llm.provider_id)
+                && !context.can_retry_polish()
+            {
+                return Err(cancelled_provider_error());
+            }
             let usage_label = match &provider {
                 CloudPolisherProvider::OpenAi(provider) => Some(provider.call_label()),
                 CloudPolisherProvider::Gemini(_) => None,

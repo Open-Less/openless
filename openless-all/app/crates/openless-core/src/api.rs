@@ -3044,7 +3044,7 @@ pub struct OpenLessBackend {
     preferences: Arc<PreferencesStore>,
     preferences_revision: Arc<AtomicU64>,
     dictation_provider_warmth: Mutex<Option<DictationProviderWarmth>>,
-    provider_credentials_revision: AtomicU64,
+    provider_credentials_revision: Arc<AtomicU64>,
     settings_write_gate: Arc<Mutex<()>>,
     // Serialize channel ownership changes through runtime cleanup, not status reads.
     local_asr_channel_gate: tokio::sync::Mutex<()>,
@@ -11505,6 +11505,21 @@ impl OpenLessBackend {
         context.input_app = input_app;
         context.pipeline_mode = pipeline_mode;
         if purpose == DictationContextPurpose::Dictation
+            && crate::channel_failover::eligible(&context)
+            && (!preferences.asr_failover_channels.is_empty()
+                || !preferences.llm_failover_channels.is_empty())
+        {
+            context.failover = crate::channel_failover::Plan::freeze(
+                &self.deps.credential_store,
+                &preferences,
+                &context,
+                revision,
+                Arc::clone(&self.preferences_revision),
+                Arc::clone(&self.provider_credentials_revision),
+            )
+            .await;
+        }
+        if purpose == DictationContextPurpose::Dictation
             && options.output_target != DictationOutputTarget::AskComposer
             && preferences.expression_learning_enabled
         {
@@ -19020,9 +19035,25 @@ mod tests {
             .set_active_provider(ProviderSlot::Llm, first_llm.clone())
             .await
             .unwrap();
+        let mut prefs = backend.get_preferences();
+        prefs.asr_failover_channels.push(crate::shared_types::BackupChannel {
+            id: second_asr.clone(),
+            provider_type: "openai-compatible".into(),
+        });
+        prefs.llm_failover_channels.push(crate::shared_types::BackupChannel {
+            id: second_llm.clone(),
+            provider_type: "deepseek".into(),
+        });
+        backend.set_preferences(prefs).unwrap();
         backend.start().await.unwrap();
 
         backend.start_dictation().await.unwrap();
+        let captured = engine.contexts().remove(0);
+        assert!(captured.can_retry_asr() && captured.can_retry_polish());
+        assert_eq!(captured.failover.asr[0].provider_id, second_asr);
+        assert_eq!(captured.failover.llm[0].provider_id, second_llm);
+        assert_eq!(captured.failover.asr[0].model.as_deref(), Some("asr-model-second"));
+        assert_eq!(captured.failover.llm[0].model.as_deref(), Some("llm-model-second"));
         backend
             .set_active_provider(ProviderSlot::Asr, second_asr)
             .await
@@ -19031,6 +19062,7 @@ mod tests {
             .set_active_provider(ProviderSlot::Llm, second_llm)
             .await
             .unwrap();
+        assert!(!captured.can_retry_asr() && !captured.can_retry_polish());
         backend.stop_dictation().await.unwrap();
 
         let contexts = engine.contexts();

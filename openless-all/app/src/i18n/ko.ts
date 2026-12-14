@@ -1730,8 +1730,10 @@ export const ko: typeof zhCN = {
       passed: '확인 성공',
       failed: '확인 실패 · {{reason}}',
       failedPlain: '확인 실패',
-      failureKeepsEnabled:
-        '확인에 실패해도 이 서비스는 자동으로 꺼지지 않습니다. 요청은 켜진 목록의 첫 항목을 쓰며, 다음 항목으로 자동 전환되지 않습니다.',
+      failoverTitle: '예비 채널 · {{n}}',
+      failoverAsr: '이 기기에서 일반 받아쓰기가 실패하면 녹음 전체를 선택한 채널에 목록 순서대로 전송합니다. 추가 요금이 발생할 수 있습니다.',
+      failoverLlm: '이 기기에서 일반 받아쓰기 교정이 실패하면 원문과 허용된 문맥을 선택한 채널에 목록 순서대로 전송합니다. 추가 요금이 발생할 수 있으며 결과는 한 번에 입력합니다.',
+      failureKeepsEnabled: '확인 실패로 채널이 비활성화되거나 순서가 바뀌지 않습니다.',
       reverify: '다시 확인',
       elapsed: '소요 시간 {{ms}}\u00a0ms',
       staleResult: '24시간이 지난 결과',

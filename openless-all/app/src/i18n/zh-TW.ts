@@ -1676,8 +1676,10 @@ export const zhTW: typeof zhCN = {
       passed: '驗證通過',
       failed: '驗證失敗 · {{reason}}',
       failedPlain: '驗證失敗',
-      failureKeepsEnabled:
-        '驗證失敗不會自動停用。請求仍使用列表中第一個已啟用的渠道，不會自動改用下一個。',
+      failoverTitle: '備用渠道 · {{n}}',
+      failoverAsr: '選擇僅在本機生效。一般聽寫辨識失敗後，依清單順序將完整錄音傳送至勾選的渠道，可能額外計費。',
+      failoverLlm: '選擇僅在本機生效。一般聽寫潤飾失敗後，依序將原文與已授權的上下文傳送至勾選的渠道，可能額外計費。啟用後一次寫入結果。',
+      failureKeepsEnabled: '驗證失敗不會停用渠道或變更順序。',
       reverify: '重新驗證',
       elapsed: '耗時 {{ms}}\u00a0ms',
       staleResult: '結果已超過 24 小時',

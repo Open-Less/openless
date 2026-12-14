@@ -1808,8 +1808,10 @@ export const fr: typeof zhCN = {
       passed: 'Vérification réussie',
       failed: 'Échec de la vérification · {{reason}}',
       failedPlain: 'Échec de la vérification',
-      failureKeepsEnabled:
-        'Un échec ne désactive pas ce service. Les requêtes utilisent le premier service activé et ne passent pas automatiquement au suivant.',
+      failoverTitle: 'Canaux de secours · {{n}}',
+      failoverAsr: 'Sur cet appareil, en cas d’échec de la reconnaissance pendant une dictée, l’audio complet est envoyé aux canaux cochés dans l’ordre de la liste. Des frais peuvent s’appliquer.',
+      failoverLlm: 'Sur cet appareil, en cas d’échec de la reformulation, le texte et le contexte autorisé sont envoyés aux canaux cochés dans l’ordre. Des frais peuvent s’appliquer. Seul le résultat final est inséré.',
+      failureKeepsEnabled: 'Un échec de vérification ne désactive pas le canal et ne modifie pas son ordre.',
       reverify: 'Vérifier à nouveau',
       elapsed: 'Durée : {{ms}}\u00a0ms',
       staleResult: 'Le résultat date de plus de 24 heures',

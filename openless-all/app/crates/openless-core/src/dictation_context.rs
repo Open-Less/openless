@@ -242,6 +242,7 @@ pub struct DictationContext {
     /// Local model a failed cloud ASR call is retried with, frozen at session
     /// start (see local_asr_fallback()); None when the fallback doesn't apply.
     pub asr_fallback: Option<ProviderInvocation>,
+    pub(crate) failover: crate::channel_failover::Plan,
     pub llm: ProviderInvocation,
     /// Raw may start without an LLM. If translation is requested at stop,
     /// preserve the start-time resolution failure instead of using a disabled
@@ -472,6 +473,7 @@ impl DictationContext {
             voice_activation: None,
             asr,
             asr_fallback,
+            failover: Default::default(),
             llm,
             deferred_llm_error: None,
             unconfigured_llm_raw: None,

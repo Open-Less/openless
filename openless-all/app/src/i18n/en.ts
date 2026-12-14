@@ -1756,8 +1756,10 @@ export const en: typeof zhCN = {
       passed: 'Check passed',
       failed: 'Check failed · {{reason}}',
       failedPlain: 'Check failed',
-      failureKeepsEnabled:
-        'A failed check does not turn this service off. Requests still use the first enabled service and do not switch to the next one.',
+      failoverTitle: 'Backup channels · {{n}}',
+      failoverAsr: 'On this device, if recognition fails during regular dictation, send the full recording to selected channels in list order. Extra charges may apply.',
+      failoverLlm: 'On this device, if polishing fails during regular dictation, send the text and allowed context to selected channels in list order. Extra charges may apply. Insert only the final result.',
+      failureKeepsEnabled: 'A failed check leaves the channel enabled and keeps its position.',
       reverify: 'Check again',
       elapsed: 'Took {{ms}}\u00a0ms',
       staleResult: 'Result is over 24 hours old',

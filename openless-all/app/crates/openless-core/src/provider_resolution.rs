@@ -48,6 +48,15 @@ pub(crate) async fn resolve_session_provider(
         };
         (legacy_id.clone(), legacy_id)
     };
+    channel_invocation(credential_store, slot, provider_id, provider_type).await
+}
+
+pub(crate) async fn channel_invocation(
+    credential_store: &Arc<dyn CredentialStore>,
+    slot: ProviderSlot,
+    provider_id: String,
+    provider_type: String,
+) -> Result<ProviderInvocation, BackendError> {
     let provider_id = ProviderChannelId::new(provider_id)?;
     let provider_type = ProviderType::new(provider_type)?;
     let (namespace, channel_id, account) = match slot {
