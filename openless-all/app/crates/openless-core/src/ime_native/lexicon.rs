@@ -153,6 +153,7 @@ impl<'a> Node<'a> {
 pub(super) trait Lexicon {
     fn packs(&self) -> impl Iterator<Item = &Pack>;
     fn generation(&self) -> u64;
+    fn models(&self) -> &rank::Models;
 }
 // Distinct base dictionaries and replacements must never share cache keys.
 fn next_generation() -> u64 {
@@ -165,6 +166,7 @@ pub(super) struct Dictionary {
     domains: BTreeMap<String, Pack>,
     hot: Option<Pack>,
     version: u64,
+    models: rank::Models,
 }
 impl Dictionary {
     pub fn new(base: Vec<Pack>) -> Self {
@@ -173,7 +175,12 @@ impl Dictionary {
             domains: BTreeMap::new(),
             hot: None,
             version: next_generation(),
+            models: Default::default(),
         }
+    }
+    pub fn set_models(&mut self, models: rank::Models) {
+        self.models = models;
+        self.version = next_generation();
     }
     pub fn mount(&mut self, slot: &str, pack: Option<Pack>) -> Result<(), Reject> {
         match (slot, pack) {
@@ -192,6 +199,9 @@ impl Dictionary {
     }
 }
 impl Lexicon for Dictionary {
+    fn models(&self) -> &rank::Models {
+        &self.models
+    }
     fn packs(&self) -> impl Iterator<Item = &Pack> {
         self.base
             .iter()

@@ -370,6 +370,81 @@ fn reject_focus_revision_and_invalid_utf8_ranges() {
     }
 }
 #[test]
+fn lexical_cost_and_tail_budget() {
+    let mut rows = vec![
+        ("shan", "山", 20_000_000),
+        ("he", "和", 30_000_000),
+        ("shan he", "山河", 1_000_000),
+    ];
+    rows.extend(std::iter::repeat_n(("shu", "树", 20), 100));
+    let d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+    assert_eq!(top(&d, "shanhe", FULL), "山河");
+    let (_, stamp) = reserve(&mut session("sh"), &d, FULL);
+    let tail = phonetic::edges(&request("sh", stamp), &d, 0);
+    assert_eq!(tail.len(), 12);
+    assert!(tail.iter().all(|e| e.completion && e.end == 2));
+    assert!(phonetic::edges(&request("shan", stamp), &d, 0)
+        .iter()
+        .all(|e| !e.completion));
+    assert_eq!(top(&d, "shanQZXhe", FULL), "山QZX和");
+    assert_eq!(top(&d, "shanqzxhe", FULL), "山qzx和");
+    assert_eq!(top(&d, "shandockerhe", FULL), "山Docker和");
+}
+
+#[test]
+fn statistical_models_resolve_homophones_and_invalidate_tickets() {
+    use crate::{
+        ime_compact_lm::CompactLm,
+        ime_resources::{ResourceKey, ResourceOwner},
+    };
+    use std::sync::Arc;
+    // Same unigrams; the bigram and trigram each favor the rarer spelling.
+    let header = r#"{"format":"OLZHNG1","version":1,"order":3,"vocabulary":["<unk>","春","风","来","莱"],"counts":[2,1,1],"quantization_bits":8,"backoff_penalty_log2":1.0}"#;
+    let mut bytes = b"OLZHNG1\0".to_vec();
+    bytes.extend((header.len() as u32).to_le_bytes());
+    bytes.extend(header.as_bytes());
+    for (key, q) in [
+        (3u64, 80),
+        (4, 80),
+        ((2 << 21) | 3, 8),
+        ((1 << 42) | (2 << 21) | 3, 8),
+    ] {
+        bytes.extend(key.to_le_bytes());
+        bytes.push(q);
+    }
+    let key = ResourceKey {
+        kind: "lm".into(),
+        locale: "zh".into(),
+        content_hash: "fixture".into(),
+        format_version: 1,
+    };
+    let model = Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap());
+    let mut d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("chun", "春", 30),
+            ("feng", "风", 20),
+            ("lai", "来", 30),
+            ("lai", "莱", 35),
+        ],
+    )]);
+    let raw = "chunfenglai";
+    assert_eq!(top(&d, raw, FULL), "春风莱");
+    for chars in [true, false] {
+        let (_, stamp) = reserve(&mut session(raw), &d, FULL);
+        d.set_models(rank::Models {
+            chars: chars.then(|| model.clone()),
+            words: (!chars).then(|| model.clone()),
+        });
+        assert!(matches!(
+            decode(&request(raw, stamp), &d, &mut Default::default()),
+            Err(Reject::Stale)
+        ));
+        assert_eq!(top(&d, raw, FULL), "春风来");
+    }
+}
+
+#[test]
 fn reject_corrupt_packs() {
     let b = vec![0; 32];
     assert!(Pack::load(b, [0; 32]).is_err());

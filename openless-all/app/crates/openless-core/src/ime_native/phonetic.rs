@@ -48,6 +48,9 @@ struct Walk<'a> {
     paired: bool,
 }
 
+pub(super) const NAME_SPAN: usize = 16;
+const TAIL_LIMIT: usize = 12;
+
 pub(super) fn edges(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> Vec<Edge> {
     let mode = req.stamp.mode;
     let raw = req.raw.as_bytes();
@@ -67,6 +70,35 @@ pub(super) fn edges(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> Vec<
             completion: false,
         });
     }
+    // Conventional names may not occur in the English pack. Only match
+    // contiguous ASCII; the graph still decides both token boundaries.
+    if mode == Mode::Keys(Scheme::Full) && literal.is_ascii_alphabetic() {
+        let len = raw[start..]
+            .iter()
+            .take(NAME_SPAN)
+            .take_while(|b| b.is_ascii_alphabetic())
+            .count();
+        let folded = req.raw[start..start + len].to_ascii_lowercase();
+        for end in 2..=len {
+            let key = &folded[..end];
+            if let Some(name) = crate::ime_joint::english::canonical(key) {
+                if name == key {
+                    continue;
+                }
+                let ambiguous = crate::ime_joint::english::ambiguous(key)
+                    && req.raw[start..start + end] == *key;
+                result.push(Edge {
+                    end: start + end,
+                    word: name.into(),
+                    source: Kind::English,
+                    frequency: if ambiguous { 100 } else { 10_000_000 },
+                    touch: None,
+                    completion: false,
+                });
+            }
+        }
+    }
+    let mut remaining = TAIL_LIMIT;
     for pack in lex.packs() {
         let source = pack.kind;
         let wubi = matches!(source, Kind::Wubi86 | Kind::Wubi98);
@@ -98,10 +130,32 @@ pub(super) fn edges(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> Vec<
             let confirm = wubi && raw[at..] == *b" ";
             if at > start && (!wubi || key.is_none() || confirm) {
                 for completion in [false, true] {
-                    if completion && key.is_some() {
+                    // Do not enumerate whole subtries for a complete syllable.
+                    // Share one budget across packs and alternate traversals.
+                    if completion
+                        && (key.is_some()
+                            || remaining == 0
+                            || (!wubi && node.postings(false).next().is_some()))
+                    {
                         continue;
                     }
-                    for (word, frequency) in node.postings(completion) {
+                    let partial = completion || odd;
+                    let limit = if partial { remaining } else { usize::MAX };
+                    for (word, frequency) in node.postings(completion).take(limit) {
+                        if partial {
+                            remaining -= 1;
+                        }
+                        if source == Kind::English
+                            && !partial
+                            && result.iter().any(|e| {
+                                e.source == source
+                                    && e.end == at
+                                    && e.word.eq_ignore_ascii_case(word)
+                                    && e.touch.is_none()
+                            })
+                        {
+                            continue;
+                        }
                         result.push(Edge {
                             end: at + usize::from(confirm),
                             word: word.into(),
@@ -207,6 +261,30 @@ pub(super) fn edges(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> Vec<
                     }
                 }
             }
+        }
+    }
+    // An explicit uppercase run is a strong boundary even if its letters
+    // also happen to parse as pinyin. Prefer an existing lexical spelling.
+    if mode == Mode::Keys(Scheme::Full) && literal.is_ascii_uppercase() {
+        let len = raw[start..]
+            .iter()
+            .take(NAME_SPAN)
+            .take_while(|b| b.is_ascii_uppercase())
+            .count();
+        let end = start + len;
+        if len >= 2
+            && !result.iter().any(|e| {
+                e.source == Kind::English && e.end == end && !e.completion && e.touch.is_none()
+            })
+        {
+            result.push(Edge {
+                end,
+                word: req.raw[start..end].into(),
+                source: Kind::English,
+                frequency: 10_000_000,
+                touch: None,
+                completion: false,
+            });
         }
     }
     result

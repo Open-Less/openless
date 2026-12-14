@@ -31,7 +31,8 @@ impl Cache {
             .count();
         // A syllable takes at most two double keys per indexed letter;
         // leave a lookahead byte for confirmations and unfinished tails.
-        let span = lex.packs().map(|p| p.depth).max().unwrap_or(0) * 2 + 1;
+        let span =
+            (lex.packs().map(|p| p.depth).max().unwrap_or(0) * 2 + 1).max(phonetic::NAME_SPAN);
         let keep = if compatible
             && req.touches.is_empty()
             && !matches!(s.mode,Mode::Keys(k) if k.is_wubi())
@@ -55,9 +56,10 @@ impl Cache {
 }
 
 #[derive(Clone, Default)]
-struct Path {
+struct Path<'a> {
     text: String,
-    last: Option<(String, Kind)>,
+    last: Option<(&'a str, Kind)>,
+    words: Vec<&'a str>,
     score: i64,
     edited: bool,
     languages: u8,
@@ -71,6 +73,9 @@ fn prune(paths: &mut Vec<Path>) {
             &b.text,
             b.edited,
         ))
+    });
+    paths.dedup_by(|a, b| {
+        a.text == b.text && a.last == b.last && a.edited == b.edited && a.completion == b.completion
     });
     let mut classes = HashSet::new();
     let mut protected = Vec::new();
@@ -88,14 +93,55 @@ fn prune(paths: &mut Vec<Path>) {
 pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -> Vec<Choice> {
     cache.update(req, lex);
     let n = req.raw.len();
+    // If lexical coverage fails, allow ASCII gaps at a high per-byte cost.
+    // Keep fallback edges decode-local: a later edit can close the gap.
+    let mut reachable = vec![false; n + 1];
+    reachable[0] = true;
+    for (i, edges) in cache.edges.iter().enumerate() {
+        if !reachable[i] {
+            continue;
+        }
+        if i > 0 && req.raw.as_bytes()[i] == b'\'' && req.raw.as_bytes()[i - 1] != b'\'' {
+            reachable[i + 1] = true;
+        }
+        for edge in edges {
+            reachable[edge.end] = true;
+        }
+    }
+    let fallback: Vec<_> = if !reachable[n] && req.stamp.mode == Mode::Keys(Scheme::Full) {
+        req.raw
+            .bytes()
+            .enumerate()
+            .map(|(i, b)| {
+                b.is_ascii_alphabetic().then(|| Edge {
+                    end: i + 1,
+                    word: char::from(b).into(),
+                    source: Kind::English,
+                    frequency: 1,
+                    touch: None,
+                    completion: false,
+                })
+            })
+            .collect()
+    } else {
+        vec![]
+    };
     let mut graph = vec![vec![]; n + 1];
+    // Only skip allocations for plain Chinese after its protected class
+    // is present in a full, exact beam. Ties still use lexical ordering.
+    let mut floors = vec![i64::MIN; n + 1];
     graph[0].push(Path::default());
     let mut choices = Vec::new();
     for at in 0..=n {
         let mut beam = std::mem::take(&mut graph[at]);
         prune(&mut beam);
-        for path in beam {
-            let last = path.last.as_ref().map(|(w, k)| (w.as_str(), *k));
+        for mut path in beam {
+            // Bound statistical lookups to the final beam, not the Cartesian
+            // product of prefixes and postings. Keep true lexical boundaries.
+            if at == n {
+                path.score += lex.models().rescore(req, &path.text, &path.words);
+            }
+            let last = path.last;
             if let Some((_, source)) = last {
                 choices.push(Choice {
                     id: CandidateId(0),
@@ -116,21 +162,50 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 graph[at + 1].push(path);
                 continue;
             }
-            for edge in &cache.edges[at] {
+            for edge in cache.edges[at]
+                .iter()
+                .chain(fallback.get(at).and_then(Option::as_ref))
+            {
                 if path.edited && edge.touch.is_some() {
                     continue;
                 }
                 let target = &mut graph[edge.end];
+                let score = path.score + rank::l1(req, last, edge);
+                if score < floors[edge.end]
+                    && edge.touch.is_none()
+                    && !path.edited
+                    && path.languages & 1 == 0
+                    && edge.source != Kind::English
+                    && !edge.completion
+                {
+                    continue;
+                }
+                let mut text = String::with_capacity(path.text.len() + edge.word.len());
+                text.push_str(&path.text);
+                text.push_str(&edge.word);
+                let mut words = Vec::new();
+                if lex.models().words.is_some() {
+                    words.reserve(path.words.len() + 1);
+                    words.extend_from_slice(&path.words);
+                    words.push(edge.word.as_str());
+                }
                 target.push(Path {
-                    text: format!("{}{}", path.text, edge.word),
-                    last: Some((edge.word.clone(), edge.source)),
-                    score: path.score + rank::l1(req, last, edge),
+                    words,
+                    text,
+                    last: Some((&edge.word, edge.source)),
+                    score,
                     edited: path.edited || edge.touch.is_some(),
                     languages: path.languages | if edge.source == Kind::English { 1 } else { 2 },
                     completion: edge.completion,
                 });
                 if target.len() >= BEAM * 4 {
-                    prune(target)
+                    prune(target);
+                    if target.len() == BEAM
+                        && target.iter().all(|p| !p.completion)
+                        && target.iter().any(|p| p.languages == 2 && !p.edited)
+                    {
+                        floors[edge.end] = target.iter().map(|p| p.score).min().unwrap();
+                    }
                 }
             }
         }
