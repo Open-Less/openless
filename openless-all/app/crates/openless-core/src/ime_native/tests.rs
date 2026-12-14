@@ -484,6 +484,46 @@ fn tail_frequency_is_global_across_blocks_and_packs() {
 }
 
 #[test]
+fn adjacent_nasal_finals_share_the_single_edit_budget() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("en", "恩", 100),
+            ("me", "么", 10000),
+            ("eng", "鞥", 100),
+            ("peng you", "朋友", 100),
+            ("ming tian", "明天", 100),
+            ("mang", "忙", 100),
+            ("dong", "东", 100),
+            ("jin", "金", 100),
+            ("men", "门", 100),
+            ("wo men", "我们", 10),
+            ("wo nen", "我嫩", 10000),
+        ],
+    )]);
+    for (raw, exact, word) in [
+        ("em", "en", "恩"),
+        ("emg", "eng", "鞥"),
+        ("pemgyou", "pengyou", "朋友"),
+        ("mimgtian", "mingtian", "明天"),
+        ("mamg", "mang", "忙"),
+        ("domg", "dong", "东"),
+        ("jim", "jin", "金"),
+        ("mem", "men", "门"),
+    ] {
+        assert_eq!(top(&d, raw, FULL), word, "{raw}");
+        assert_eq!(top(&d, exact, FULL), word, "{exact}");
+    }
+    assert_eq!(top(&d, "women", FULL), "我们");
+    for raw in ["mimgtiam", "mimgtain", "mi'mgtian"] {
+        assert!(!query(&d, raw, FULL)
+            .choices
+            .iter()
+            .any(|c| c.text == "明天"));
+    }
+}
+
+#[test]
 fn initials_retroflex_and_one_transposition_only() {
     let d = Dictionary::new(vec![fixture(
         Kind::Pinyin,

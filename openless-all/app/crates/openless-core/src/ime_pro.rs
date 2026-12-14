@@ -480,6 +480,34 @@ fn segment(policy: PrivacyPolicy, input: &str, all: &[&str]) -> Option<Vec<Strin
     }
     Some(result.segments.into_iter().map(|s| s.text).collect())
 }
+// A syllable-initial m needs a vowel. Keep it intact in e.g. ni'men and women.
+// Only consider the adjacent n after a vowel, never across a forced boundary.
+pub(crate) fn nasal_typo(raw: &[u8], at: usize) -> bool {
+    at > 0
+        && raw[at] == b'm'
+        && matches!(raw[at - 1], b'a' | b'e' | b'i' | b'o' | b'u')
+        && !matches!(
+            raw.get(at + 1),
+            Some(b'a' | b'e' | b'i' | b'o' | b'u' | b'v')
+        )
+}
+
+pub(crate) fn nasal_query(policy: PrivacyPolicy, input: &str) -> Option<String> {
+    if input.len() > 128 || !input.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'') {
+        return None;
+    }
+    // Two malformed finals cannot be repaired by one substitution.
+    let mut positions = (1..input.len()).filter(|&at| nasal_typo(input.as_bytes(), at));
+    let at = positions.next()?;
+    if positions.next().is_some() {
+        return None;
+    }
+    let mut text = input.to_owned();
+    text.replace_range(at..at + 1, "n");
+    segment(policy, &text, syllables())?;
+    Some(text)
+}
+
 const FUZZY: &[(&str, &str)] = &[
     ("z", "zh"),
     ("c", "ch"),

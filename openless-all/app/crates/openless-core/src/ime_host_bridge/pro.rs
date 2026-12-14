@@ -165,8 +165,18 @@ impl Controller {
             self.pro.config.t9.then(|| self.lexicon.t9_vocabulary()),
         )
         .map_err(error)?;
+        let full =
+            !english && self.pro.config.scheme == features::Scheme::Full && !self.pro.config.t9;
+        if full && queries.len() < 8 {
+            if let Some(text) = features::nasal_query(policy, &input) {
+                queries.push(Query {
+                    text,
+                    cost: self.pro.config.penalty,
+                });
+            }
+        }
         let initial_start = queries.len();
-        if !english && self.pro.config.scheme == features::Scheme::Full && !self.pro.config.t9 {
+        if full {
             for text in self.lexicon.initial_queries(&input) {
                 if queries.len() == 8 {
                     break;
@@ -212,9 +222,7 @@ impl Controller {
             input,
             queries,
             initial_start,
-            lexicon_enabled: !english
-                && self.pro.config.scheme == features::Scheme::Full
-                && !self.pro.config.t9,
+            lexicon_enabled: full,
             lease: None,
             reservation,
         });

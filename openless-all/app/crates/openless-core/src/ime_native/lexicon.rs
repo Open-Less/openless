@@ -148,6 +148,9 @@ pub(super) struct Node<'a> {
     depth: usize,
 }
 impl<'a> Node<'a> {
+    pub fn ends_in_n(self) -> bool {
+        self.depth > 0 && self.pack.row(self.lo)[self.depth - 1] == b'n'
+    }
     pub fn syllable_start(self) -> bool {
         self.depth == 0 || self.pack.row(self.lo)[self.depth - 1] == b' '
     }

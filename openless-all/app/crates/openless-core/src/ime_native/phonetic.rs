@@ -207,7 +207,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                 // Inspect at most 32 homophones per approximate state, never
                 // limiting the exact channel with the correction budget.
                 if correction {
-                    if at - start >= 3 {
+                    // The standalone nasal final en is shorter than the usual edit floor.
+                    if at - start >= 3 || (&raw[start..at] == b"em" && node.ends_in_n()) {
                         corrected.extend(
                             node.postings()
                                 .take(32)
@@ -337,6 +338,11 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                 {
                     if let Some(next) = node.child(b).and_then(|n| n.child(key)) {
                         push(next, at + 2, -350);
+                    }
+                }
+                if key == b'm' && !node.syllable_start() && ime_pro::nasal_typo(raw, at) {
+                    if let Some(next) = node.child(b'n') {
+                        push(next, at + 1, -350);
                     }
                 }
                 if matches!(key, b'z' | b'c' | b's') && node.syllable_start() {

@@ -851,6 +851,39 @@ fn mixed_and_touch_commands_protect_boundaries_and_keep_raw_preferred() {
     }
 }
 #[test]
+fn full_pinyin_nasal_queries_keep_raw_first_and_require_one_edit() {
+    let mut d = Driver::new(Platform::Android);
+    for (input, correction) in [
+        ("emg", Some("eng")),
+        ("pemgyou", Some("pengyou")),
+        ("mimgtian", Some("mingtian")),
+        ("pemg'you", Some("peng'you")),
+        ("mimgtiam", None),
+        ("women", None),
+        ("mingtian", None),
+    ] {
+        d.refresh(input);
+        let plan = d.send(Command::PlanPro {
+            scope: d.bridge.controller.transaction.scope().into(),
+            input: input.into(),
+            english: false,
+        });
+        ok(&plan);
+        let queries = plan
+            .events
+            .iter()
+            .find_map(|event| match event {
+                Event::ProPlanned { queries, .. } => Some(queries),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(queries[0], input);
+        assert!(queries.len() <= 8);
+        assert_eq!(queries.get(1).map(String::as_str), correction, "{input}");
+    }
+}
+
+#[test]
 fn shared_pro_recalls_initials_and_single_characters_without_raw_duplicates() {
     for platform in [Platform::Android, Platform::Harmony] {
         let mut d = Driver::new(platform);
