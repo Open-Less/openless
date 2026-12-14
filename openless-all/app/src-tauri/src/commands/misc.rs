@@ -376,3 +376,13 @@ pub async fn debug_read_cursor_context(
     );
     result
 }
+
+#[tauri::command]
+pub fn debug_asr_hotwords(
+    window: Window,
+    action: String,
+    capture_id: String,
+) -> Result<Option<Vec<openless_core::asr::hotword_trace::Request>>, String> {
+    ensure_main_window(&window)?;
+    openless_core::asr::hotword_trace::control(&action, &capture_id)
+}

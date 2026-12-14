@@ -917,6 +917,11 @@ impl ProviderInvocation {
 }
 
 pub fn build_asr_prompt(phrases: &[String]) -> Option<String> {
+    let included = asr_prompt_phrases(phrases);
+    (!included.is_empty()).then(|| format!("{}.", included.join(", ")))
+}
+
+pub(crate) fn asr_prompt_phrases(phrases: &[String]) -> Vec<&str> {
     let mut included = Vec::new();
     let mut used_chars = 0_usize;
     for phrase in phrases {
@@ -931,10 +936,7 @@ pub fn build_asr_prompt(phrases: &[String]) -> Option<String> {
         included.push(phrase);
         used_chars += added;
     }
-    if included.is_empty() {
-        return None;
-    }
-    Some(format!("{}.", included.join(", ")))
+    included
 }
 
 /// Keep only recent successful turns from the same style pack. The input and

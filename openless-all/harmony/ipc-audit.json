@@ -1,7 +1,7 @@
 {
   "scope": "Static shared IPC and runtime adapter command coverage; excludes event subscriptions and dynamic command names.",
-  "total": 210,
-  "wired": 108,
+  "total": 211,
+  "wired": 109,
   "missing": 102,
   "commands": [
     {
@@ -358,6 +358,13 @@
       "name": "create_style_pack_from_template",
       "calledFrom": [
         "src/lib/ipc/style-packs.ts"
+      ],
+      "implementation": "rust"
+    },
+    {
+      "name": "debug_asr_hotwords",
+      "calledFrom": [
+        "src/lib/ipc/utils.ts"
       ],
       "implementation": "rust"
     },

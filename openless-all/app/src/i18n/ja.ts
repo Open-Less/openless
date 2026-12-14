@@ -1448,6 +1448,15 @@ export const ja: typeof zhCN = {
       cursorProbeLabel: 'カーソル文脈プローブ',
       cursorProbeDesc:
         'クリックしたあと、カウントダウン中に対象アプリへ切り替えて入力欄をクリックしてください。そこのカーソル周辺の原文を読み取り、どのアプリが読めてどれが安全ゲートに阻まれるかを確認できます。読み取りは一度きりで、どのプロバイダにも送信しません。',
+      hotwordLabel: '送信したホットワード',
+      hotwordDesc:
+        '火山引擎と Whisper 互換サービスに送った語句を確認します。直近 20 件だけをメモリに保持し、停止時、ページを離れたとき、または 5 分後に消去します。',
+      hotwordWait: '音声入力すると、次のリクエストをここで確認できます。',
+      hotwordCandidates: '候補 {{n}} 件',
+      hotwordNone: '送信を確認できた語句はありません',
+      hotwordError: '記録できません。再度開始してください。',
+      hotwordStop: '停止して消去',
+      hotwordStart: '記録を開始',
       cursorProbeBtn: 'プローブ（5 秒後）',
       cursorProbeCountdown: '{{n}} 秒後に読み取り…',
     },
