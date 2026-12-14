@@ -445,6 +445,67 @@ fn statistical_models_resolve_homophones_and_invalidate_tickets() {
 }
 
 #[test]
+fn production_engine_reserves_and_rejects_replaced_resources() {
+    let mut engine =
+        NativeImeEngine::new(FULL, vec![fixture(Kind::Pinyin, &[("ni", "你", 20)])]).unwrap();
+    let mut tx = session("ni");
+    let (ticket, reply) = engine.query(&mut tx, &[], &|_, _| 0).unwrap();
+    assert_eq!(reply.l2_window()[0].text, "你");
+    assert!(reply.l3_claim(engine.stamp(&tx, &ticket)).is_none());
+    engine
+        .mount("hot", Some(fixture(Kind::Hot, &[("ni", "拟", 999)])))
+        .unwrap();
+    assert_eq!(engine.publish(&mut tx, ticket, reply), Err(Reject::Stale));
+    engine.layers = ImeModelLayers {
+        l2_nnlm: false,
+        l3_slm: true,
+    };
+    let (ticket, reply) = engine.query(&mut tx, &[], &|_, _| 0).unwrap();
+    assert!(reply.l2_window().is_empty());
+    assert_eq!(reply.l3_claim(engine.stamp(&tx, &ticket)), Some("ni"));
+    assert_eq!(reply.choices()[0].text, "拟");
+    engine.publish(&mut tx, ticket, reply).unwrap();
+}
+
+#[test]
+fn basic_cjk_is_complete_and_outside_the_daily_beam() {
+    use crate::ime_handwriting::Readings;
+    use std::fmt::Write;
+    let mut tsv = String::new();
+    for c in '\u{4e00}'..='\u{9fff}' {
+        let row = match c {
+            '你' => "ni\t100",
+            '鿿' => "xing\t1",
+            '行' => "xing,hang\t90",
+            '伱' => "ni\t1",
+            _ => "a\t1",
+        };
+        writeln!(tsv, "{c}\t{row}").unwrap();
+    }
+    assert_eq!(tsv.lines().count(), 20992);
+    let mut engine =
+        NativeImeEngine::new(FULL, vec![fixture(Kind::Pinyin, &[("ni", "你", 1)])]).unwrap();
+    engine.set_cjk(&Readings::parse(&tsv).unwrap()).unwrap();
+    assert_eq!(
+        engine.set_cjk(&Readings::parse("你\tni").unwrap()),
+        Err(Reject::Resource)
+    );
+    let (_, r) = engine.query(&mut session("ni"), &[], &|_, _| 0).unwrap();
+    assert_eq!(r.choices()[0].text, "你");
+    assert!(r.choices().iter().any(|c| c.text == "伱"));
+    assert!(r.l2_window().iter().all(|c| c.source != Kind::Cjk));
+    let (_, r) = engine.query(&mut session("xing"), &[], &|_, _| 0).unwrap();
+    assert_eq!(
+        r.choices()
+            .iter()
+            .filter(|c| c.source == Kind::Cjk)
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        ["行", "鿿"]
+    );
+}
+
+#[test]
 fn reject_corrupt_packs() {
     let b = vec![0; 32];
     assert!(Pack::load(b, [0; 32]).is_err());

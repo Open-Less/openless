@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
-pub(super) enum Kind {
+pub enum Kind {
     Pinyin,
     English,
     Wubi86,
@@ -14,13 +14,14 @@ pub(super) enum Kind {
     Domain,
     Hot,
     Literal,
+    Cjk,
 }
 
-pub(super) struct Pack {
+pub struct Pack {
     bytes: Box<[u8]>,
     count: usize,
-    pub kind: Kind,
-    pub depth: usize,
+    pub(super) kind: Kind,
+    pub(super) depth: usize,
 }
 fn number(bytes: &[u8]) -> usize {
     u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize
@@ -90,7 +91,7 @@ impl Pack {
         let pool = &self.bytes[13 + 4 * self.count..];
         &pool[self.offset(i)..self.offset(i + 1)]
     }
-    pub fn root(&self) -> Node<'_> {
+    pub(super) fn root(&self) -> Node<'_> {
         Node {
             pack: self,
             lo: 0,
@@ -180,6 +181,9 @@ impl Dictionary {
     }
     pub fn set_models(&mut self, models: rank::Models) {
         self.models = models;
+        self.invalidate();
+    }
+    pub(super) fn invalidate(&mut self) {
         self.version = next_generation();
     }
     pub fn mount(&mut self, slot: &str, pack: Option<Pack>) -> Result<(), Reject> {
@@ -194,7 +198,7 @@ impl Dictionary {
             }
             _ => return Err(Reject::Resource),
         }
-        self.version = next_generation();
+        self.invalidate();
         Ok(())
     }
 }

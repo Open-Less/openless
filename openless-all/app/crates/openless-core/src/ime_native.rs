@@ -1,22 +1,27 @@
-//! Test-only read side. No OS handle, learning sink, runtime or default entry point.
+//! Local keyboard decoder. No OS handle, learning sink or network access.
+mod engine;
+pub use engine::NativeImeEngine;
 mod lattice;
 mod lexicon;
 mod phonetic;
 mod rank;
+#[cfg(test)]
 mod tests;
 mod transaction_adapter;
 
 use crate::{config::ImeModelLayers, ime_pro::Scheme, ime_spatial::Point, ime_transaction::*};
-use lexicon::{Kind, Lexicon};
+use lexicon::Lexicon;
+pub use lexicon::{Kind, Pack};
+pub use rank::Models;
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub enum Mode {
     Keys(Scheme),
     Nine,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
+pub struct Stamp {
     scope: Scope,
     revision: u64,
     generation: u64,
@@ -25,7 +30,7 @@ struct Stamp {
     layers: ImeModelLayers,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reject {
+pub enum Reject {
     Stale,
     Privacy,
     Input,
@@ -39,15 +44,15 @@ struct Request<'a> {
     personal: &'a dyn Fn(&str, &str) -> i32,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Choice {
-    id: CandidateId,
-    text: String,
-    bytes: Range<usize>,
-    source: Kind,
-    score: i64,
-    completion: bool,
+pub struct Choice {
+    pub id: CandidateId,
+    pub text: String,
+    pub bytes: Range<usize>,
+    pub source: Kind,
+    pub score: i64,
+    pub completion: bool,
 }
-struct Reply {
+pub struct Reply {
     stamp: Stamp,
     raw: String,
     choices: Vec<Choice>,

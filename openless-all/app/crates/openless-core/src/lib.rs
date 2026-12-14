@@ -39,8 +39,8 @@ pub mod ime_live_host;
 pub mod ime_mixed;
 pub mod ime_joint;
 pub mod ime_knowledge_sync;
-#[cfg(test)]
-mod ime_native;
+pub mod ime_native;
+pub mod ime_handwriting;
 pub mod ime_pro;
 pub mod ime_reranker;
 pub mod ime_context_lexicon;

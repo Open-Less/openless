@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 /// Independently parsed OLZHNG1 tables. Only add conditional evidence:
 /// the lexical prior already accounts for unigram frequency.
 #[derive(Default)]
-pub(super) struct Models {
+pub struct Models {
     pub chars: Option<Arc<CompactLm>>,
     pub words: Option<Arc<CompactLm>>,
 }
@@ -23,7 +23,7 @@ fn gain(model: &CompactLm, history: &[&str], token: &str) -> i64 {
     ((conditional - prior).clamp(-4., 8.) * 10.) as i64
 }
 impl Models {
-    pub fn rescore(&self, req: &Request<'_>, text: &str, words: &[&str]) -> i64 {
+    pub(super) fn rescore(&self, req: &Request<'_>, text: &str, words: &[&str]) -> i64 {
         let prefix = if req.stamp.policy.permits(DataUse::Context) {
             req.previous
         } else {
@@ -84,20 +84,24 @@ pub(super) fn l1(req: &Request<'_>, last: Option<(&str, Kind)>, edge: &Edge) -> 
 impl Reply {
     // An opt-in local worker may claim the current composition only. It
     // receives no history and cannot turn this claim into a host write.
-    pub(super) fn l3_claim(&self, current: Stamp) -> Option<&str> {
+    pub fn l3_claim(&self, current: Stamp) -> Option<&str> {
         (current == self.stamp && current.layers.l3_slm && current.policy.permits(DataUse::Context))
             .then_some(self.raw.as_str())
     }
 
-    pub(super) fn l2_window(&self) -> &[Choice] {
+    pub fn l2_window(&self) -> &[Choice] {
         let n = if self.stamp.layers.l2_nnlm {
-            self.choices.len().min(16)
+            self.choices
+                .iter()
+                .take(16)
+                .take_while(|c| c.source != Kind::Cjk)
+                .count()
         } else {
             0
         };
         &self.choices[..n]
     }
-    pub(super) fn propose(
+    pub fn propose(
         &self,
         stamp: Stamp,
         elapsed: Duration,

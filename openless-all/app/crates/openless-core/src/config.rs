@@ -31,6 +31,14 @@ impl Default for ImeModelLayers {
     }
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HandwritingSettings {
+    pub handwriting_overlap_multi_char: bool,
+    pub handwriting_horizontal_multi_char: bool,
+    pub handwriting_show_rare_pinyin: bool,
+}
+
 pub trait Clock: Send + Sync {
     fn now_utc(&self) -> chrono::DateTime<chrono::Utc>;
     fn today_local(&self) -> chrono::NaiveDate;

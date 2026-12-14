@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Offline experiments only, NOT cleared for redistribution. No mobile build hook.
+"""Offline compiler. Sources NOT cleared for redistribution. No mobile build hook.
+
+python3 scripts/ime-native.py /tmp/ime characters cjk --cjk-extra /tmp/reviewed.tsv
+Extra rows: character TAB toneless pinyin (comma-separated, ü as v). The pinned
+source lacks 68 basic ideographs, including non-Mandarin units. Never invent readings.
 
 python3 scripts/ime-native.py /tmp/ime base characters english it wubi86 hot
 To refresh hot, pass --hot-pin YYYY-MM-DD COMMIT SHA256 after reviewing
@@ -13,6 +17,7 @@ import re
 import struct
 import tempfile
 import urllib.request
+import unicodedata
 
 HERE = Path(__file__).resolve().parent
 SOURCES = json.loads((HERE / 'ime-native-sources.json').read_text())
@@ -85,11 +90,52 @@ def compile_pack(kind, rows):
     return index + pool
 
 
+def compile_cjk(source, common, extra=''):
+    # Keep a separate exact-match tail, never inject rare postings into the beam.
+    codes, weights = {}, {}
+
+    def add(char, code):
+        if len(char) != 1 or not '\u4e00' <= char <= '\u9fff':
+            raise ValueError(f'outside basic CJK: {char!r}')
+        decomposed = unicodedata.normalize('NFD', code).replace('u\u0308', 'v')
+        key = ''.join(c for c in decomposed if not unicodedata.combining(c))
+        if not re.fullmatch('[a-z]{1,8}', key):
+            raise ValueError(f'invalid reading: {char} {code}')
+        codes.setdefault(char, {})[key] = None
+
+    for char, code, weight in common:
+        if len(char) == 1 and '\u4e00' <= char <= '\u9fff':
+            add(char, code)
+            weights[char] = min(0xffffffff, max(2, weight, weights.get(char, 0)))
+    for line in source.splitlines():
+        if line.startswith('U+'):
+            point, readings = line.split()[:2]
+            char = chr(int(point[2:-1], 16))
+            if '\u4e00' <= char <= '\u9fff':
+                for code in readings.split(','):
+                    add(char, code)
+    for line in extra.splitlines():
+        char, readings = line.split('\t')
+        for code in readings.split(','):
+            add(char, code)
+    missing = ''.join(chr(i) for i in range(0x4e00, 0xa000) if chr(i) not in codes)
+    if missing:
+        raise ValueError(f'--cjk-extra missing {len(missing)} readings: {missing}')
+    rows = []
+    for char in sorted(codes):
+        keys = ','.join(codes[char])
+        if len(keys) > 128:
+            raise ValueError(f'too many readings: {char}')
+        rows.append(f'{char}\t{keys}\t{weights.get(char, 1)}\n')
+    return ''.join(rows).encode()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
     parser.add_argument('packs', choices=SOURCES, nargs='+')
     parser.add_argument('--hot-pin', nargs=3, metavar=('DATE', 'COMMIT', 'SHA256'))
+    parser.add_argument('--cjk-extra', type=Path, help='reviewed supplemental readings TSV')
     args = parser.parse_args()
     if args.hot_pin:
         day, commit, digest = args.hot_pin
@@ -108,8 +154,13 @@ def main():
         kind = SOURCES[name][0]
         if kind in ('domain', 'hot') and not pronunciation:
             pronunciation = readings()
-        pack = compile_pack(kind, entries(kind, fetch(name), pronunciation))
-        dest = out / (name + '.olx')
+        if kind == 'readings':
+            extra = args.cjk_extra.read_text(encoding='utf-8-sig') if args.cjk_extra else ''
+            pack = compile_cjk(fetch(name), table(fetch('characters')), extra)
+            dest = out / 'pinyin_lookup.tsv'
+        else:
+            pack = compile_pack(kind, entries(kind, fetch(name), pronunciation))
+            dest = out / (name + '.olx')
         with tempfile.NamedTemporaryFile(dir=out, delete=False) as tmp:
             tmp.write(pack)
         Path(tmp.name).replace(dest)
