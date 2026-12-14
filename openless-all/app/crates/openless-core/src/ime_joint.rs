@@ -1,5 +1,7 @@
 //! Explicit opt-in joint text/emoji suggestions. Rules and labels are authored
 //! locally; no proprietary lexicon. Exact text is always retained at rank zero.
+pub(crate) mod english;
+pub(crate) mod intent;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
     pub smart_spacing: bool,
@@ -24,7 +26,7 @@ pub fn joint_candidates(
     }];
     if exact_field
         || text.len() > 4096
-        || text.contains("://")
+        || text.contains(['/', '\\', '.', '_', ':', '='])
         || text.contains('`')
         || text.contains('@')
     {
@@ -35,7 +37,11 @@ pub fn joint_candidates(
     let flush = |token: &mut String, out: &mut String| {
         if !token.is_empty() {
             let name = names.iter().find(|n| n.eq_ignore_ascii_case(token));
-            out.push_str(name.copied().unwrap_or(token));
+            out.push_str(
+                name.copied()
+                    .or_else(|| english::canonical(&token.to_ascii_lowercase()))
+                    .unwrap_or(token),
+            );
             token.clear();
         }
     };
@@ -49,18 +55,7 @@ pub fn joint_candidates(
     }
     flush(&mut token, &mut restored);
     if options.smart_spacing {
-        let mut spaced = String::new();
-        let mut previous = None;
-        for c in restored.chars() {
-            if previous.is_some_and(|p: char| {
-                (han(p) && c.is_ascii_alphanumeric()) || (p.is_ascii_alphanumeric() && han(c))
-            }) {
-                spaced.push(' ');
-            }
-            spaced.push(c);
-            previous = Some(c);
-        }
-        restored = spaced;
+        restored = spaced(&restored);
     }
     if restored != text {
         result.push(Suggestion {
@@ -81,6 +76,11 @@ pub fn joint_candidates(
             "再见" | "挥手" | "bye" => &["👋"],
             _ => &[],
         };
+        if let Some(text) = intent::suggestion(&intent, Some(&intent)) {
+            if !emojis.contains(&text.as_str()) {
+                result.push(Suggestion { text, emoji: true });
+            }
+        }
         for emoji in emojis {
             result.push(Suggestion {
                 text: (*emoji).into(),
@@ -119,6 +119,20 @@ pub fn co_rank(
         }
     }
     result
+}
+pub(crate) fn spaced(text: &str) -> String {
+    let mut spaced = String::with_capacity(text.len());
+    let mut previous = None;
+    for c in text.chars() {
+        if previous.is_some_and(|p: char| {
+            (han(p) && c.is_ascii_alphabetic()) || (p.is_ascii_alphabetic() && han(c))
+        }) {
+            spaced.push(' ');
+        }
+        spaced.push(c);
+        previous = Some(c);
+    }
+    spaced
 }
 fn han(c: char) -> bool {
     matches!(c, '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{323af}')

@@ -552,6 +552,14 @@ class ImeLiveSession(
         }
     }
     fun confirm() { lastRows.firstOrNull()?.let { choose(it) } }
+    // Enter is the raw escape; Space continues to accept the visible preferred row.
+    fun enterDraft() {
+        val config = JSONObject(proConfig)
+        if (!english && !config.optBoolean("t9") && config.optString("scheme", "full") == "full" &&
+            raw.isNotEmpty() && raw.all { it in 'a'..'z' || it in 'A'..'Z' }) {
+            commitRaw()
+        } else confirm()
+    }
     fun hasDraft(): Boolean = raw.isNotEmpty()
     fun commitRaw() { lastRows.firstOrNull { it.id == "0" }?.let { choose(it) } }
     fun clearDraft() { invalidate(); enqueue { raw = ""; ink=emptyList();literalDraft=false; samples.clear(); command(JSONObject().put("command", "cancel")); refresh(capture());paintStudio() } }

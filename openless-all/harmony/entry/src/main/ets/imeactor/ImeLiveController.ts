@@ -225,6 +225,12 @@ export class ImeLiveController {
   });}
   clearPersonal(): void {this.enqueue(async()=>{await this.command({command:'clear_touch_calibration'});await this.command({command:'clear_rejections'});await this.command({command:'delete_all_learning'});await this.command({command:'reset_symbol_frequency'});this.samples=[];this.render(this.raw,this.rows,'已清除本地实验会话学习与校准');});}
   confirm(): void {const row=this.rows[0];if(row)this.choose(row);}
+  enterDraft(): void {
+    if (!this.english && !this.proConfig.t9 && (this.proConfig.scheme || 'full') === 'full' && /^[a-zA-Z]+$/.test(this.raw)) {
+      const original = this.rows.find(r => r.id === '0');
+      if (original) this.choose(original);
+    } else this.confirm();
+  }
   hasDraft(): boolean {return this.raw.length>0;}
   canHandoff(): boolean {return !this.closed&&!this.blocked&&!this.raw&&this.pending===0;}
   async handoff(): Promise<boolean> {if(!this.canHandoff())return false;this.closed=true;try{await this.destroyNative();return true;}catch(_){this.blocked=true;this.render(this.raw,[],'原生清理未确认，请重启输入法');return false;}}

@@ -1,5 +1,6 @@
 //! Ticketed Chinese queries and finite local expansions. No host edits outside commit().
 use super::*;
+use crate::ime_joint::{english, intent};
 use crate::ime_pro::{self as features, Clock, Config, Query};
 #[derive(Default)]
 pub(super) struct ProState {
@@ -383,14 +384,14 @@ impl Controller {
         let native_full = native_rows.keys().any(|text| !text.is_ascii());
         // The primary publication has already exposed these rows. Supplemental
         // queries may extend the lease, but must not decode the same beam again.
-        let composed = if p.lexicon_enabled && p.lease.is_none() {
+        let mut composed = if p.lexicon_enabled && p.lease.is_none() {
             let native = p
                 .queries
                 .iter()
                 .zip(&results)
                 .find(|(query, _)| query.cost == 0 && query.text == p.input)
                 .map_or(&[][..], |(_, rows)| rows.as_slice());
-            lexicon.composed(&p.input, native)
+            lexicon.composed(&p.input, native, self.pro.config.emoji)
         } else {
             Vec::new()
         };
@@ -400,7 +401,28 @@ impl Controller {
             .zip(&results)
             .find(|(query, _)| query.cost == 0 && query.text == p.input)
             .map_or(&[][..], |(_, rows)| rows.as_slice());
-        reserve_exact_and_composed(&mut texts, exact, &composed, &p.input);
+        if self.daily.auto_space_letters {
+            for row in composed.iter_mut().filter(|r| r.mixed) {
+                row.text = crate::ime_joint::spaced(&row.text);
+            }
+        }
+        let folded = p.input.to_ascii_lowercase();
+        let direct = p.lexicon_enabled
+            && p.lease.is_none()
+            && folded.bytes().all(|c| c.is_ascii_alphabetic());
+        let canonical = direct.then(|| english::canonical(&folded)).flatten();
+        let ambiguous = english::ambiguous(&folded);
+        let typed = folded != p.input;
+        let raw_word = direct
+            && ((typed && canonical.is_some())
+                || matches!(folded.as_str(), "hello" | "email" | "bug"));
+        let mut joint: Vec<String> = canonical
+            .filter(|&s| s != p.input)
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
+        joint.extend(composed.iter().map(|r| r.text.clone()));
+        reserve_exact_and_composed(&mut texts, exact, &joint, &p.input);
         // Fair round-robin: an ambiguous T9 path must not consume the entire merge budget
         // before later paths (e.g. ni'hao) contribute even their first candidate.
         for row in 0..16 {
@@ -472,16 +494,56 @@ impl Controller {
             && !texts
                 .iter()
                 .any(|(text, cost)| *cost == 0 && text.is_ascii());
-        let prefer_raw = abbreviation
-            || ((composed.is_empty() || native_full)
+        let prefer_raw = raw_word
+            || abbreviation
+            || ((canonical.is_none() || ambiguous)
+                && (composed.is_empty() || native_full)
                 && result.ranked.first().is_some_and(|c| c.id == 0));
+        let best = composed.iter().map(|r| r.score).max().unwrap_or_default();
+        let strong_graph = composed
+            .iter()
+            .any(|r| !r.pinyin_competitor || (!r.mixed && folded.len() >= 16));
         let mut ranked: Vec<_> = result
             .ranked
             .into_iter()
             .filter(|c| c.id != 0)
             .filter_map(|c| {
                 let cost = texts[c.id as usize - 1].1;
-                let adjusted = c.score - i64::from(cost) / 100;
+                // Calibrate relative to this input's best path, not absolute sentence length.
+                // Keep this signal below a rejection, and don't add a second frequency prior.
+                let joint_gain = if canonical == Some(c.text.as_str()) {
+                    if ambiguous {
+                        -12
+                    } else {
+                        75
+                    }
+                } else if let Some(row) = composed.iter().find(|r| r.text == c.text) {
+                    let base = if row.completion > 0 {
+                        22
+                    } else if row.mixed {
+                        24
+                    } else {
+                        25
+                    };
+                    let weak = row.pinyin_competitor
+                        && row.completion == 0
+                        && (row.mixed || (folded.len() < 16 && !exact.is_empty()));
+                    let context = if row.mixed {
+                        english::context_gain(&row.text)
+                    } else {
+                        0
+                    };
+                    let gain = base - (best - row.score).min(48) - i64::from(weak) * 40 + context;
+                    // Overlapping evidence must not demote a real native conversion.
+                    if exact.contains(&c.text) {
+                        gain.max(0)
+                    } else {
+                        gain
+                    }
+                } else {
+                    0
+                };
+                let adjusted = c.score + joint_gain - i64::from(cost) / 100;
                 if cost > 0 && adjusted <= raw_score {
                     return None;
                 }
@@ -493,8 +555,8 @@ impl Controller {
                 if row.1 != 0 {
                     2
                 } else if !native_full
-                    && !composed.is_empty()
-                    && !composed.contains(&row.0)
+                    && strong_graph
+                    && !joint.contains(&row.0)
                     && !hits.iter().any(|hit| hit.text == row.0)
                 {
                     1
@@ -538,6 +600,11 @@ impl Controller {
             (0, &[][..])
         };
         let prefer_single = single_end == p.input.len() && !singles.is_empty();
+        // Without a native row, an ambiguous canonical form (AI) must not hide
+        // a whole-syllable fallback (爱). Keep the raw escape separate.
+        if ambiguous && prefer_single && !typed && !snippet {
+            output.insert(0, singles[0].clone());
+        }
         let no_words = output.is_empty() && !prefer_single;
         let mut consumption = BTreeMap::new();
         for single in singles {
@@ -553,6 +620,12 @@ impl Controller {
                 .filter(|(_, snippet)| !*snippet)
                 .map(|(s, _)| s),
         );
+        let intent = (self.pro.config.emoji && direct && !snippet)
+            .then(|| intent::suggestion(&p.input, output.first().map(String::as_str)))
+            .flatten();
+        if let Some(text) = &intent {
+            output.insert(1.min(output.len()), text.clone());
+        }
         if p.lease.is_none() {
             self.pro.originals.clear();
         }
@@ -714,6 +787,7 @@ impl Controller {
             // Preserve layer priority from the deterministic score when lexicon rows are
             // present; Rank32 has no contextual-lexicon features and cannot rescore them.
             let fallback = snippet
+                || intent.is_some()
                 || !display_hits.is_empty()
                 || !self.daily.preferences.is_empty()
                 || self.rank32_models.active().is_none()

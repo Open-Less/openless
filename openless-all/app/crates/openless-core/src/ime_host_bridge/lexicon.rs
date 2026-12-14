@@ -1,6 +1,18 @@
 //! Build-generated, attributed assets, shared by immutable content generation. No runtime downloads.
 use super::*;
+use crate::ime_joint::{english, intent};
+mod address;
+#[cfg(test)]
+mod probe;
 use std::{path::Path, sync::OnceLock};
+#[derive(Debug)]
+pub(super) struct Decoded {
+    pub text: String,
+    pub score: i64,
+    pub completion: usize,
+    pub mixed: bool,
+    pub pinyin_competitor: bool,
+}
 struct Term {
     key: String,
     text: String,
@@ -16,6 +28,7 @@ type EndpointIndex = BTreeMap<(u8, u8), Vec<(String, u64)>>;
 pub(super) struct Lexicon {
     zh: Vec<Term>,
     zh_long: Vec<Term>,
+    addresses: address::AddressIndex,
     singles: BTreeMap<String, Vec<String>>,
     en: Vec<Term>,
     emoji: std::collections::BTreeMap<String, Vec<String>>,
@@ -24,7 +37,7 @@ pub(super) struct Lexicon {
     prefixes: OnceLock<BTreeMap<String, Vec<(usize, usize)>>>,
     t9: OnceLock<crate::ime_fourteen::T9Vocabulary>,
     words: OnceLock<std::collections::BTreeSet<String>>,
-    english: OnceLock<std::collections::BTreeSet<String>>,
+    english: OnceLock<BTreeMap<String, u8>>,
     composition: OnceLock<BTreeMap<String, Vec<usize>>>,
     // Retain actual installed mappings for the actor lifetime. Registry pressure can evict its
     // own refs but never invalidates a live actor's dictionary views.
@@ -119,12 +132,14 @@ impl Lexicon {
             };
             let mut singles = BTreeMap::<String, Vec<String>>::new();
             let mut zh = Self::parse(source(0)?, false)?;
+            let mut addresses = address::AddressIndex::default();
             // Generator orders rows by frequency. Keep a small per-syllable fallback;
             // single characters must not change the phrase/glide/prediction vocabularies.
             zh.retain(|term| {
                 if term.text.chars().count() != 1 {
                     return true;
                 }
+                addresses.add(term);
                 let rows = singles.entry(term.key.clone()).or_default();
                 if rows.len() < 8 && !rows.contains(&term.text) {
                     rows.push(term.text.clone());
@@ -133,6 +148,7 @@ impl Lexicon {
             });
             let mut data = Self {
                 zh,
+                addresses,
                 singles,
                 en: Self::parse(source(1)?, true)?,
                 ..Self::default()
@@ -213,6 +229,13 @@ impl Lexicon {
             )
             .unwrap(),
         );
+        data.zh.extend(
+            Self::parse(
+                "geiwo\t给我\t100\nwohen\t我很\t100\nkaixin\t开心\t100\n",
+                false,
+            )
+            .unwrap(),
+        );
         data.singles.insert("yong".into(), vec!["用".into()]);
         data.singles.insert("fa".into(), vec!["发".into()]);
         data.en
@@ -247,9 +270,39 @@ impl Lexicon {
         }
     }
 
+    fn english_index(&self) -> &BTreeMap<String, u8> {
+        self.english.get_or_init(|| {
+            self.en
+                .iter()
+                .map(|t| (t.key.clone(), t.frequency.ilog2().min(24) as u8))
+                .collect()
+        })
+    }
+
     /// Full-cover paths only. Separate beams keep all-pinyin paths from starving
     /// mixed paths (and keep an initial English token alive until Chinese appears).
-    pub(super) fn composed(&self, input: &str, native: &[String]) -> Vec<String> {
+    pub(super) fn composed(&self, input: &str, native: &[String], emoji: bool) -> Vec<Decoded> {
+        let model = (input.len() >= 16)
+            .then(crate::ime_compact_lm::snapshot)
+            .flatten();
+        self.decode(
+            input,
+            native,
+            emoji,
+            model.as_deref(),
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    fn decode(
+        &self,
+        input: &str,
+        native: &[String],
+        emoji: bool,
+        model: Option<&crate::ime_compact_lm::CompactLm>,
+        #[cfg(test)] mut observer: Option<&mut probe::Probe>,
+    ) -> Vec<Decoded> {
         if self.zh.is_empty()
             || !(3..=128).contains(&input.len())
             || !input.bytes().all(|b| b.is_ascii_alphabetic())
@@ -260,15 +313,12 @@ impl Lexicon {
         let raw = input;
         let input = normalized.as_str();
         let zh = self.composition_index();
-        let en = self
-            .english
-            .get_or_init(|| self.en.iter().map(|t| t.key.clone()).collect());
+        let en = self.english_index();
         let base_has = |key: &str| zh.get(key).is_some_and(|rows| rows[0] < self.zh.len());
         let long = input.len() >= 16 && !base_has(input);
-        let lm = long.then(crate::ime_compact_lm::snapshot).flatten();
         let sentence = input.len() >= 48 && long;
-        let mut lm = lm
-            .as_deref()
+        let mut lm = model
+            .filter(|_| long)
             .map(crate::ime_compact_lm::CompactLm::composition);
         let width = if sentence { 20 } else { 24 };
         let has_zh = |key: &str| {
@@ -284,67 +334,10 @@ impl Lexicon {
                 native_pairs.extend(candidate.chars().zip(candidate.chars().skip(1)).take(64));
             }
         }
-        // Technical terms can be shorter than four letters, absent from the
-        // general dictionary, or ambiguous with pinyin (e.g. API).
-        let technical = |key| match key {
-            "ai" => Some("AI"),
-            "api" => Some("API"),
-            "app" => Some("App"),
-            "ascii" => Some("ASCII"),
-            "aws" => Some("AWS"),
-            "bbc" => Some("BBC"),
-            "bios" => Some("BIOS"),
-            "cdn" => Some("CDN"),
-            "cli" => Some("CLI"),
-            "css" => Some("CSS"),
-            "dns" => Some("DNS"),
-            "cpu" => Some("CPU"),
-            "docker" => Some("Docker"),
-            "git" => Some("Git"),
-            "github" => Some("GitHub"),
-            "gpu" => Some("GPU"),
-            "gui" => Some("GUI"),
-            "html" => Some("HTML"),
-            "http" => Some("HTTP"),
-            "https" => Some("HTTPS"),
-            "ieee" => Some("IEEE"),
-            "ide" => Some("IDE"),
-            "ios" => Some("iOS"),
-            "iot" => Some("IoT"),
-            "ip" => Some("IP"),
-            "javascript" => Some("JavaScript"),
-            "json" => Some("JSON"),
-            "llm" => Some("LLM"),
-            "macos" => Some("macOS"),
-            "mba" => Some("MBA"),
-            "ocr" => Some("OCR"),
-            "onnx" => Some("ONNX"),
-            "openai" => Some("OpenAI"),
-            "pdf" => Some("PDF"),
-            "python" => Some("Python"),
-            "ram" => Some("RAM"),
-            "rest" => Some("REST"),
-            "sdk" => Some("SDK"),
-            "ssh" => Some("SSH"),
-            "ssl" => Some("SSL"),
-            "rust" => Some("Rust"),
-            "sql" => Some("SQL"),
-            "tcp" => Some("TCP"),
-            "tls" => Some("TLS"),
-            "udp" => Some("UDP"),
-            "ui" => Some("UI"),
-            "url" => Some("URL"),
-            "usb" => Some("USB"),
-            "utf" => Some("UTF"),
-            "ux" => Some("UX"),
-            "vpn" => Some("VPN"),
-            "wifi" => Some("WiFi"),
-            "xml" => Some("XML"),
-            _ => None,
-        };
+        let technical = english::canonical;
         // Don't inject incidental English substrings into valid pinyin sentences.
         // This uses the syllable inventory, not the size of the local vocabulary.
-        if (technical(input).is_some() || en.contains(input)) && !has_zh(input) {
+        if (technical(input).is_some() || en.contains_key(input)) && !has_zh(input) {
             return Vec::new();
         }
         static SYLLABLES: OnceLock<std::collections::BTreeSet<&'static str>> = OnceLock::new();
@@ -357,13 +350,39 @@ impl Lexicon {
                 .any(|start| pinyin[start] && syllables.contains(&input[start..end]));
         }
         let generic_english = !pinyin[input.len()] || raw != input;
+        let emotion = emoji && intent::sentence_key(input);
+        let connector = |key: &str| match key {
+            "he" => Some("和"),
+            "yu" => Some("与"),
+            "huo" => Some("或"),
+            "jia" => Some("加"),
+            "jian" => Some("减"),
+            "cheng" => Some("乘"),
+            "chu" => Some("除"),
+            _ => None,
+        };
+        let mut addresses = self.addresses.decode(input);
+        for row in &mut addresses {
+            row.pinyin_competitor = !generic_english;
+        }
+        let extended = sentence || (generic_english && input.len() <= 32 && !base_has(input));
+        let name_tail = |start: usize| {
+            (3..=12).contains(&(input.len() - start)) && english::predicts_name(&input[start..])
+        };
         if !long
+            && !emotion
+            && !(1..input.len()).any(name_tail)
             && !generic_english
-            && !(0..input.len().saturating_sub(2)).any(|i| {
-                (i + 3..=input.len().min(i + 10)).any(|end| technical(&input[i..end]).is_some())
+            && !(0..input.len().saturating_sub(1)).any(|i| {
+                (i + 2..=input.len().min(i + 12)).any(|end| {
+                    let k = &input[i..end];
+                    technical(k).is_some()
+                        || english::ambiguous(k)
+                        || (k.len() >= 4 && en.contains_key(k))
+                })
             })
         {
-            return Vec::new();
+            return addresses;
         }
         struct Path {
             score: i64,
@@ -372,6 +391,7 @@ impl Lexicon {
             english_edges: u8,
             technical_only: bool,
             last_english: bool,
+            completion: usize,
         }
         let mut beams: Vec<[Vec<Path>; 4]> =
             (0..=input.len()).map(|_| Default::default()).collect();
@@ -383,7 +403,9 @@ impl Lexicon {
             english_edges: 0,
             technical_only: true,
             last_english: false,
+            completion: 0,
         });
+        let mut prefix_budget = 12;
         for start in 0..input.len() {
             let source = std::mem::take(&mut beams[start]);
             if source.iter().all(Vec::is_empty) {
@@ -391,10 +413,22 @@ impl Lexicon {
             }
             for end in start + 1..=input.len().min(start + 32) {
                 let key = &input[start..end];
+                // Mathematical/coordinate variables require a complete connector,
+                // never a chain of arbitrary one-letter literal edges.
+                let pair = ((4..=7).contains(&key.len())
+                    && end == input.len()
+                    && start > 0
+                    && generic_english)
+                    .then(|| connector(&key[1..key.len() - 1]))
+                    .flatten();
                 let mut extend =
-                    |kind: usize, text: &str, weight: i64, technical: bool| {
+                    |kind: usize, text: &str, weight: i64, technical: bool, completion: usize| {
                         let chinese = kind == 1;
-                        let ids = if chinese && (!source[0].is_empty() || !source[1].is_empty()) {
+                        #[cfg(test)]
+                        if let Some(probe) = observer.as_deref_mut() {
+                            probe.edge(start, end, text, !chinese, technical);
+                        }
+                        let ids = if chinese {
                             lm.as_ref().map(|lm| lm.tokens(text))
                         } else {
                             None
@@ -410,27 +444,49 @@ impl Lexicon {
                             0
                         };
                         for (state, paths) in source.iter().enumerate() {
+                            if paths.is_empty() || (!chinese && !technical && state & 2 != 0) {
+                                continue;
+                            }
                             let dest = &mut beams[end][state | kind];
+                            let width = if !generic_english && (state | kind) >= 2 {
+                                6
+                            } else {
+                                width
+                            };
                             for path in paths {
                                 if !chinese
                                     && (path.english_edges >= 3
                                         || (path.english_edges != 0
-                                            && (!technical
-                                                || !path.technical_only
-                                                || path.last_english)))
+                                            && (!technical || !path.technical_only)))
                                 {
                                     continue;
                                 }
                                 let mut score = path.score + weight;
+                                // Predecessors are sorted. Without an LM the remaining paths can gain
+                                // at most the verb bonus; skip this entire tail once it cannot enter.
+                                if (!chinese || lm.is_none() && native_pairs.is_empty())
+                                    && dest.len() >= width
+                                    && score + if chinese { 0 } else { 5 } <= dest[width - 1].score
+                                {
+                                    break;
+                                }
                                 let mut ctx = EMPTY;
-                                if chinese && state & 2 == 0 {
+                                // The mask records coverage, not adjacency. Restart at a language
+                                // boundary, then carry the new Chinese history normally.
+                                if chinese {
                                     if let (Some(lm), Some((ids, len))) = (&mut lm, &ids) {
-                                        let (gain, next) = lm.advance(path.ctx, &ids[..*len]);
+                                        let history = if path.last_english {
+                                            lm.start()
+                                        } else {
+                                            path.ctx
+                                        };
+                                        let (gain, next) = lm.advance(history, &ids[..*len]);
                                         score += gain;
                                         ctx = next;
                                     }
                                     score += internal;
-                                    if !native_pairs.is_empty()
+                                    if !path.last_english
+                                        && !native_pairs.is_empty()
                                         && path.text.chars().next_back().is_some_and(|last| {
                                             native_pairs.contains(&(last, first))
                                         })
@@ -438,11 +494,26 @@ impl Lexicon {
                                         score += 8;
                                     }
                                 }
+                                let space = !chinese && path.last_english;
+                                if space {
+                                    score -= 5;
+                                }
+                                if !chinese
+                                    && technical
+                                    && path.text.ends_with(['用', '开', '给', '修', '发'])
+                                {
+                                    score += 5;
+                                }
                                 if dest.len() >= width && score <= dest[width - 1].score {
                                     continue;
                                 }
                                 if let Some(i) = dest.iter().position(|row| {
-                                    row.text.len() == path.text.len() + text.len()
+                                    row.english_edges == path.english_edges + u8::from(!chinese)
+                                        && row.technical_only
+                                            == (path.technical_only && (chinese || technical))
+                                        && (state == 1 || end == input.len() || row.ctx == ctx)
+                                        && row.text.len()
+                                            == path.text.len() + text.len() + usize::from(space)
                                         && row.text.starts_with(&path.text)
                                         && row.text.ends_with(text)
                                 }) {
@@ -453,9 +524,13 @@ impl Lexicon {
                                 }
                                 let i = dest.partition_point(|row| row.score >= score);
                                 if i < width {
-                                    let mut candidate =
-                                        String::with_capacity(path.text.len() + text.len());
+                                    let mut candidate = String::with_capacity(
+                                        path.text.len() + text.len() + usize::from(space),
+                                    );
                                     candidate.push_str(&path.text);
+                                    if space {
+                                        candidate.push(' ');
+                                    }
                                     candidate.push_str(text);
                                     dest.insert(
                                         i,
@@ -467,6 +542,7 @@ impl Lexicon {
                                             technical_only: path.technical_only
                                                 && (chinese || technical),
                                             last_english: !chinese,
+                                            completion,
                                         },
                                     );
                                     dest.truncate(width);
@@ -476,7 +552,7 @@ impl Lexicon {
                     };
                 if let Some(rows) = zh.get(key) {
                     for &i in rows {
-                        if !sentence && i >= self.zh.len() {
+                        if !extended && i >= self.zh.len() {
                             break;
                         }
                         let term = self.composition_term(i);
@@ -487,30 +563,71 @@ impl Lexicon {
                             &term.text,
                             i64::from(term.frequency.ilog2().min(24)) - 28,
                             true,
+                            0,
                         );
                     }
                 }
                 if let Some(rows) = self.singles.get(key) {
                     for (rank, text) in rows.iter().take(if sentence { 8 } else { 6 }).enumerate() {
-                        extend(1, text, -21 - rank as i64, true);
+                        extend(1, text, -21 - rank as i64, true, 0);
                     }
                 }
-                if let Some(word) = technical(key).filter(|_| {
-                    key.len() >= 3 || !syllables.contains(key) || &raw[start..end] != key
-                }) {
-                    extend(2, word, -12, true);
-                    // Keep the typed spelling as an alternate, not a raw duplicate.
-                    if en.contains(key) || key == "github" {
-                        extend(2, key, -15, true);
+                if let Some(word) = pair {
+                    let surface = format!("{}{word}{}", &raw[start..start + 1], &raw[end - 1..end]);
+                    extend(2, &surface, -29, false, 0);
+                }
+                let mut name_prediction = false;
+                if end == input.len()
+                    && start > 0
+                    && (2..=16).contains(&key.len())
+                    && prefix_budget > 0
+                    && (!source[1].is_empty() || !source[3].is_empty())
+                    && (generic_english
+                        || (name_tail(start)
+                            && !syllables.contains(key)
+                            && !english::ambiguous(key)))
+                {
+                    for word in english::completions(key, en)
+                        .into_iter()
+                        .take(prefix_budget)
+                    {
+                        let registered = technical(&word.to_ascii_lowercase()).is_some();
+                        if !registered && !generic_english {
+                            continue;
+                        }
+                        name_prediction |= registered;
+                        let missing = word.len() - key.len();
+                        let cost = 15 - i64::from(registered && key.len() >= 3) * 6
+                            + (missing * 10 / word.len()) as i64
+                            + i64::from(key.len() == 2) * 3
+                            + i64::from(en.contains_key(key) && !registered) * 10;
+                        extend(2, word, -cost, true, missing);
+                        prefix_budget -= 1;
                     }
-                } else if generic_english {
-                    let known = key.len() >= 2
-                        && en.contains(key)
-                        && !has_zh(key)
-                        && !self.singles.contains_key(key);
+                }
+                if let Some(word) = technical(key) {
+                    let typed = &raw[start..end];
+                    let cost = if syllables.contains(key) && typed == key {
+                        -26
+                    } else {
+                        -12
+                    };
+                    let trusted = typed != key || !syllables.contains(key);
+                    extend(2, word, cost, trusted, 0);
+                    if typed != word && (en.contains_key(key) || key == "github" || typed != key) {
+                        extend(2, typed, cost - 3, trusted, 0);
+                    }
+                } else {
+                    let known = english::ambiguous(key)
+                        || (key.len() >= 2
+                            && en.contains_key(key)
+                            && (generic_english || key.len() >= 4));
                     // On a non-pinyin input, allow a short uncovered Latin island (e.g.
                     // a building letter or initialism), but do not eat valid syllables.
-                    let island = key.len() <= 4
+                    let explicit =
+                        raw != input && raw[start..end].bytes().any(|b| b.is_ascii_uppercase());
+                    let island = generic_english
+                        && (key.len() <= 4 || (key.len() <= 8 && explicit))
                         && (key.len() == 1 || !key.bytes().all(|b| b == key.as_bytes()[0]))
                         && !syllables.contains(key)
                         && !has_zh(key)
@@ -518,29 +635,93 @@ impl Lexicon {
                     if known || island {
                         let literal = &raw[start..end];
                         let cost = if known {
-                            -17
+                            let bucket = i64::from(en.get(key).copied().unwrap_or(12));
+                            -20 + bucket / 5
+                                - if syllables.contains(key) || has_zh(key) {
+                                    12
+                                } else {
+                                    0
+                                }
+                        } else if explicit {
+                            -16
+                        } else if key.len() == 1 {
+                            -24
                         } else {
                             -28 - key.len() as i64 * 2
                         };
+                        let trusted = explicit
+                            || (known
+                                && key.len() >= 4
+                                && !syllables.contains(key)
+                                && !has_zh(key)
+                                && !sentence);
+                        extend(2, literal, cost, trusted, 0);
+                        // A two-letter prediction seed must not lose three slots to
+                        // speculative case variants of the same fragment.
+                        if !generic_english || name_prediction {
+                            continue;
+                        }
                         let upper = literal.to_ascii_uppercase();
-                        let mut title = key.to_owned();
-                        title[..1].make_ascii_uppercase();
-                        for (text, penalty) in [(literal, 0), (&title, 1), (&upper, 2)] {
-                            extend(2, text, cost - penalty, false);
+                        if key.len() > 1 {
+                            let mut title = key.to_owned();
+                            title[..1].make_ascii_uppercase();
+                            if title != literal {
+                                extend(2, &title, cost - 1, trusted, 0);
+                            }
+                        }
+                        if upper != literal {
+                            extend(2, &upper, cost - 2, trusted, 0);
                         }
                     }
                 }
             }
         }
         let [_, chinese, _, mixed] = beams.pop().unwrap();
-        mixed
+        #[cfg(test)]
+        if let Some(probe) = observer {
+            probe.finalists.extend(mixed.iter().map(|p| p.text.clone()));
+        }
+        let mixed_limit = if generic_english {
+            // Return unused Chinese reservations to the mixed beam.
+            if long || emotion {
+                20 - chinese.len().min(2)
+            } else {
+                20
+            }
+        } else if long {
+            2
+        } else {
+            6
+        };
+        let graph = mixed
             .into_iter()
-            .take(if generic_english { 18 } else { 6 })
-            .chain(chinese.into_iter().filter(|_| long))
+            .take(mixed_limit)
+            .chain(chinese.into_iter().take(if long {
+                20
+            } else if emotion || !generic_english {
+                2
+            } else {
+                0
+            }))
             .take(20)
-            .map(|path| path.text)
-            .filter(|text| text != raw)
-            .collect()
+            .filter(|path| path.text != raw)
+            .map(|path| Decoded {
+                text: path.text,
+                score: path.score,
+                completion: path.completion,
+                mixed: path.english_edges != 0,
+                pinyin_competitor: !generic_english,
+            });
+        let mut rows = Vec::with_capacity(20);
+        for row in addresses.into_iter().chain(graph) {
+            if !rows.iter().any(|prev: &Decoded| prev.text == row.text) {
+                rows.push(row);
+            }
+            if rows.len() == 20 {
+                break;
+            }
+        }
+        rows
     }
 
     pub(super) fn single_fallback(&self, input: &str) -> (usize, &[String]) {
@@ -747,14 +928,8 @@ impl Lexicon {
                 .contains(text)
         });
         let en = (!self.en.is_empty()).then(|| {
-            self.english
-                .get_or_init(|| {
-                    self.en
-                        .iter()
-                        .map(|t| t.text.to_ascii_lowercase())
-                        .collect()
-                })
-                .contains(&text.to_ascii_lowercase())
+            self.english_index()
+                .contains_key(&text.to_ascii_lowercase())
         });
         (zh, en)
     }
@@ -823,6 +998,39 @@ fn center(c: u8) -> spatial::Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chinese_lm_restarts_after_english_then_carries_trigram() {
+        let model = crate::ime_compact_lm::tests::composition_model();
+        let mut lex = Lexicon::composition_fixture();
+        lex.zh
+            .extend(Lexicon::parse("jiayi\t甲乙\t100\n", false).unwrap());
+        lex.singles.insert("bing".into(), vec!["丙".into()]);
+        let input = "javascriptjiayibing";
+        let score = |lm| {
+            lex.decode(input, &[], false, lm, None)
+                .into_iter()
+                .find(|r| r.text == "JavaScript甲乙丙")
+                .unwrap()
+                .score
+        };
+        let mut lm = model.composition();
+        let (ids, n) = lm.tokens("甲乙丙");
+        let gain = lm.advance(lm.start(), &ids[..n]).0;
+        assert_ne!(gain, 0);
+        assert_eq!(score(Some(&model)) - score(None), gain);
+    }
+
+    #[test]
+    fn property_readings_are_scoped_to_block_letters() {
+        let mut index = address::AddressIndex::default();
+        for term in Lexicon::parse("qing\t青\t10\nshan\t山\t10\nyuan\t苑\t10\n", false).unwrap()
+        {
+            index.add(&term);
+        }
+        assert_eq!(index.decode("qingshanyuanbzuo")[0].text, "青山苑B座");
+        assert!(index.decode("qingshan").is_empty());
+    }
     fn initial_queries(input: &str) -> Vec<String> {
         Lexicon::fixture().initial_queries(input)
     }

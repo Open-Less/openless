@@ -239,9 +239,11 @@ impl CompositionLm<'_> {
             // entry and cannot change the score or increase the memory budget.
             const MASK21: u32 = (1 << 21) - 1;
             let packed = (u64::from(key[0] & MASK21) << 42)
-                | (u64::from(key[1] & MASK21) << 21) | u64::from(id);
-            let slot = (packed.wrapping_mul(0xa24baed4963ee407) ^ (packed >> 21))
-                .rotate_right(17) as usize & (TRANSITION_SLOTS - 1);
+                | (u64::from(key[1] & MASK21) << 21)
+                | u64::from(id);
+            let slot = (packed.wrapping_mul(0xa24baed4963ee407) ^ (packed >> 21)).rotate_right(17)
+                as usize
+                & (TRANSITION_SLOTS - 1);
             let entry = &mut self.transitions[slot];
             if entry.0 != key {
                 let unigram = *self
@@ -257,7 +259,8 @@ impl CompositionLm<'_> {
                 // Downweight an isolated unigram relative to attested context;
                 // cap the gain and avoid the full unknown-token backoff cost.
                 let gain = (conditional - unigram).clamp(-2.0, 9.0);
-                let value = (unigram.max(-15.0) * 1.5 + gain * 3.0 + f32::from(backoff) * 0.5).round() as i64;
+                let value = (unigram.max(-15.0) * 1.5 + gain * 3.0 + f32::from(backoff) * 0.5)
+                    .round() as i64;
                 *entry = (key, value);
             }
             score += entry.1;
@@ -315,8 +318,11 @@ pub fn install(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    pub(crate) fn composition_model() -> CompactLm {
+        parse(fixture()).unwrap()
+    }
     fn fixture() -> Vec<u8> {
         let h = serde_json::json!({"format":"OLZHNG1","version":1,"order":3,"vocabulary":["<unk>","甲","乙","丙"],"counts":[2,1,1],"quantization_bits":8,"backoff_penalty_log2":1.0});
         let h = serde_json::to_vec(&h).unwrap();

@@ -13,6 +13,25 @@ import java.util.concurrent.TimeUnit
  * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
  */
 class ImeLiveSessionTest {
+    @Test fun mixedEnterKeepsRawAndSpaceAcceptsVisibleBrandExactlyOnce() {
+        for (enter in listOf(true, false)) {
+            val h = Harness()
+            try {
+                h.model.input("wifi")
+                val rows = h.await { it.first == "wifi" && it.second.any { r -> r.text == "WiFi" } }.second
+                assertEquals("WiFi", rows.first().text)
+                assertEquals(1, rows.count { it.text == "wifi" })
+                assertEquals(0, h.editor.writes)
+                h.views.clear()
+                if (enter) h.model.enterDraft() else h.model.space()
+                h.await { h.editor.writes == 1 && it.first.isEmpty() }
+                assertEquals(if (enter) "wifi" else "WiFi", h.editor.text)
+                h.views.clear()
+                h.model.backspace()
+                h.await { it.first == "wifi" && h.editor.text.isEmpty() }
+            } finally { h.model.close() }
+        }
+    }
     @Test fun twentyDLocalContactCandidatePreviewCommitAckAndUndoWithoutLearning(){
         val h=Harness(personalization=false)
         try{
@@ -158,7 +177,7 @@ class ImeLiveSessionTest {
     @Test fun proFuzzyNeverBeatsExactAndPenaltyCanSuppressRecall(){
         for((penalty,expected)in listOf(800 to true,5000 to false)){
             val h=Harness(pro="{\"fuzzy\":1,\"penalty\":$penalty}");try{
-                h.model.input("zong");val rows=h.await{it.second.any{r->r.text=="总"}}.second;assertEquals("总",rows.first().text);assertEquals(expected,rows.any{it.text=="中"})
+                h.model.input("zong");val rows=h.await{it.second.any{r->r.text=="总"} && (!expected || it.second.any{r->r.text=="中"})}.second;assertEquals("总",rows.first().text);assertEquals(expected,rows.any{it.text=="中"})
             }finally{h.model.close()}
         }
     }

@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 #[path = "batch1_tests.rs"]
 mod batch1;
+mod joint;
 
 #[derive(Clone, Copy)]
 enum Platform {
@@ -1058,9 +1059,23 @@ fn production_mixed_and_long_recall_replay() {
             .any(|c| c.text() == row.text);
         let baseline = row.candidates.iter().take(20).any(|c| c == &row.text);
         if trace && (mixed || long) {
+            // Run the offline observer after the timer; never send a reference to PublishPro.
+            let diagnostic = mixed.then(|| {
+                lexicon.replay_diagnostic(
+                    &row.input,
+                    &row.candidates[..16.min(row.candidates.len())],
+                    &row.text,
+                )
+            });
+            let rank = snapshot
+                .candidates()
+                .iter()
+                .position(|c| c.text() == row.text)
+                .map(|i| i + 1);
             println!(
                 "{}",
-                serde_json::json!({"input": row.input, "text": row.text,
+                serde_json::json!({"row_id":total,"preferred":snapshot.preferred().text(),"input": row.input, "text": row.text,
+                "rank_publish":rank, "raw_len":row.input.len(),"publish_us":publish_micros,"diagnostic":diagnostic,
                 "hit": hit, "published": snapshot.candidates().iter().take(20)
                     .map(|c| c.text()).collect::<Vec<_>>() })
             );
@@ -1088,9 +1103,10 @@ fn production_mixed_and_long_recall_replay() {
         timing.sort_unstable();
         if count > 0 {
             println!(
-                "{name} publish p50/p95: {}/{} µs",
+                "{name} publish p50/p95/p99: {}/{}/{} µs",
                 timing[(count - 1) / 2],
-                timing[(count - 1) * 95 / 100]
+                timing[(count - 1) * 95 / 100],
+                timing[(count - 1) * 99 / 100]
             );
         }
         if name != "overall" {

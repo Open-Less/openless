@@ -1519,7 +1519,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 is ImeKeyAction.Text -> { actor.input(action.value); consumeShiftOnce(); return }
                 ImeKeyAction.Backspace -> { actor.backspace(); return }
                 ImeKeyAction.Space -> { actor.space(); return }
-                ImeKeyAction.Enter -> { if (actor.hasDraft()) { actor.confirm(); return }; if (!liveHandoff()) return }
+                ImeKeyAction.Enter -> { if (actor.hasDraft()) { actor.enterDraft(); return }; if (!liveHandoff()) return }
                 else -> Unit
             }
         }

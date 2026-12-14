@@ -52,6 +52,19 @@ function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=und
  console.log('Late Unknown after close: production controller/C ABI persists session-owner barrier without renderer PASS');
  let local=harness(false,new Editor(),{},undefined,undefined,()=>[],false);await local.wait(f=>f.raw==='');local.model.input('zhang');let named=await local.wait(f=>f.rows.some(r=>r.text==='张三'));assert.equal(local.editor.writes,0);local.frames.length=0;local.model.choose(named.rows.find(r=>r.text==='张三'));await local.wait(()=>local.editor.writes===1);assert.equal(local.editor.text,'张三');local.frames.length=0;local.model.backspace();await local.wait(f=>f.raw==='zhang'&&local.editor.writes===2&&local.editor.text==='');await local.model.closeAndWait();
  console.log('Phase twenty D local contact name: zero-write preview, explicit candidate transaction/ack and Undo with learning disabled C ABI PASS');
+ for (const enter of [true, false]) {
+   const mixed=harness(); await mixed.wait(f=>f.raw==='');
+   mixed.model.input('wifi');
+   const frame=await mixed.wait(f=>f.raw==='wifi' && f.rows.some(r=>r.text==='WiFi'));
+   assert.equal(frame.rows[0].text,'WiFi');
+   assert.equal(frame.rows.filter(r=>r.text==='wifi').length,1);
+   assert.equal(mixed.editor.writes,0); mixed.frames.length=0;
+   if (enter) mixed.model.enterDraft(); else mixed.model.space();
+   await mixed.wait(f=>mixed.editor.writes===1 && f.raw==='');
+   assert.equal(mixed.editor.text,enter?'wifi':'WiFi'); mixed.frames.length=0;
+   mixed.model.backspace(); await mixed.wait(f=>f.raw==='wifi' && mixed.editor.text==='');
+   await mixed.model.closeAndWait();
+ }
  let h=harness();await h.wait(f=>f.raw==='');
  for(const c of 'nihao')h.model.input(c);
  let rows=await h.wait(f=>f.raw==='nihao'&&f.rows.some(r=>r.text==='你好'));
@@ -127,7 +140,7 @@ function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=und
   h=harness(false,new Editor(),{scheme});await h.wait(f=>f.raw==='');h.model.input(code);rows=await h.wait(f=>f.raw===code&&f.rows.some(r=>r.text==='你好'));h.frames.length=0;h.model.choose(rows.rows.find(r=>r.text==='你好'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'你好');h.frames.length=0;h.model.backspace();await h.wait(f=>f.raw===code&&f.rows.some(r=>r.text==='你好'));assert.equal(h.editor.text,'');await h.model.closeAndWait();
  }
  for(const [penalty,present]of [[800,true],[5000,false]]){
-  h=harness(false,new Editor(),{fuzzy:1,penalty});await h.wait(f=>f.raw==='');h.model.input('zong');rows=await h.wait(f=>f.rows.some(r=>r.text==='总'));assert.equal(rows.rows[0].text,'总');assert.equal(rows.rows.some(r=>r.text==='中'),present);await h.model.closeAndWait();
+  h=harness(false,new Editor(),{fuzzy:1,penalty});await h.wait(f=>f.raw==='');h.model.input('zong');rows=await h.wait(f=>f.rows.some(r=>r.text==='总')&&(!present||f.rows.some(r=>r.text==='中')));assert.equal(rows.rows[0].text,'总');assert.equal(rows.rows.some(r=>r.text==='中'),present);await h.model.closeAndWait();
  }
  h=harness(false,new Editor(),{emoji:true});await h.wait(f=>f.raw==='');h.model.input('nihao');rows=await h.wait(f=>f.rows.some(r=>r.text==='👋'));assert.equal(rows.rows[0].text,'你好');h.frames.length=0;h.model.choose(rows.rows.find(r=>r.text==='👋'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'👋');await h.model.closeAndWait();
  h=harness(false,new Editor(),{snippet_prefix:true,snippets:[{trigger:'a',template:'你好，普通问候',category:'问候'},{trigger:'b',template:'你好，置顶问候',category:'问候',pinned:true}]});await h.wait(f=>f.raw==='');h.model.input('nihao');rows=await h.wait(f=>f.rows.some(r=>r.text==='你好，置顶问候'));assert.equal(rows.rows[0].text,'你好');assert.ok(rows.rows.findIndex(r=>r.text==='你好，置顶问候')<rows.rows.findIndex(r=>r.text==='你好，普通问候'));assert.equal(h.editor.writes,0);h.frames.length=0;h.model.choose(rows.rows.find(r=>r.text==='你好，置顶问候'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'你好，置顶问候');h.frames.length=0;h.model.backspace();await h.wait(f=>f.raw==='nihao');assert.equal(h.editor.text,'');await h.model.closeAndWait();

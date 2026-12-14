@@ -1002,7 +1002,7 @@ class InputSession {
   enter(): void {
     this.playKeySound();
     if(this.liveQuarantined)return;
-    if(this.live){const controller=this.live;if(!controller.canHandoff()){if(controller.hasDraft())controller.confirm();else imeStorage.setOrCreate('status','事务输入准备中，请稍后');return;}controller.handoff().then((ok:boolean)=>{if(ok&&this.live===controller){this.stopLive();this.enter();}}).catch(()=>{});return;}
+    if(this.live){const controller=this.live;if(!controller.canHandoff()){if(controller.hasDraft())controller.enterDraft();else imeStorage.setOrCreate('status','事务输入准备中，请稍后');return;}controller.handoff().then((ok:boolean)=>{if(ok&&this.live===controller){this.stopLive();this.enter();}}).catch(()=>{});return;}
     const action = this.action;
     const generation = this.generation;
     const epoch = this.queueEpoch;
