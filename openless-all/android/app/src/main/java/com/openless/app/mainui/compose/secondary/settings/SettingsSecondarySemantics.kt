@@ -22,6 +22,7 @@ object SettingsSecondarySemantics {
     const val PIPELINE = "$DEVELOPER_SECTION.pipeline"
     const val PROVIDERS = "$DEVELOPER_SECTION.providers"
     const val PROVIDER_PICKER = "$DEVELOPER_SECTION.provider_picker"
+    const val CANCEL_PROVIDER_PICKER = "$PROVIDER_PICKER.cancel"
     const val PROVIDER_CONFIG = "$DEVELOPER_SECTION.provider_config"
     const val PROVIDER_NAME = "$PROVIDER_CONFIG.name"
     const val PROVIDER_API_KEY = "$PROVIDER_CONFIG.api_key"

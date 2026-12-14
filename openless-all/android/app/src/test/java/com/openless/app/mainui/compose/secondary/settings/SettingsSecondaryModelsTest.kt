@@ -58,6 +58,67 @@ class SettingsSecondaryModelsTest {
         assertTrue(completed.state.voice.model.available)
         assertFalse(completed.state.voice.model.checking)
         assertEquals("Model is ready", completed.state.toast)
+        val save = completed.effect as SettingsSecondaryEffect.AutoSave
+        assertEquals(completed.state.persisted(), save.snapshot)
+    }
+
+    @Test
+    fun failedModelCheckAutosavesItsResultAndNewerRemovalUndoSurvivesCompletion() {
+        val provider = ProviderUi("asr:old", "Old", ProviderKind.ASR)
+        val checking = reduceSettingsSecondary(
+            SettingsSecondaryUiState(providers = listOf(provider)),
+            SettingsSecondaryIntent.CheckVoiceModel,
+        )
+        val request = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        val deleted = reduceSettingsSecondary(
+            checking.state,
+            SettingsSecondaryIntent.DeleteProvider(provider.id),
+        )
+        val completed = reduceSettingsSecondary(
+            deleted.state,
+            SettingsSecondaryIntent.ModelCheckCompleted(
+                request.requestId,
+                request.engine,
+                SettingsSecondaryModelCheckOutcome.Failed("native unavailable"),
+            ),
+        )
+        assertTrue(completed.state.voice.model.checked)
+        assertFalse(completed.state.voice.model.checking)
+        assertNull(completed.state.pendingModelCheckRequestId)
+        assertNull(completed.state.pendingModelCheckDeleteGeneration)
+        assertEquals(SETTINGS_SECONDARY_PROVIDER_REMOVED_TOAST, completed.state.toast)
+        assertEquals(provider, completed.state.lastDeletedProvider)
+        assertEquals(listOf(provider), reduceSettingsSecondary(completed.state, SettingsSecondaryIntent.UndoDeleteProvider).state.providers)
+        val save = completed.effect as SettingsSecondaryEffect.AutoSave
+        assertEquals(completed.state.persisted(), save.snapshot)
+    }
+
+    @Test
+    fun successfulModelCheckPreservesNewerRemovalUndoState() {
+        val provider = ProviderUi("asr:old", "Old", ProviderKind.ASR)
+        val checking = reduceSettingsSecondary(
+            SettingsSecondaryUiState(providers = listOf(provider)),
+            SettingsSecondaryIntent.CheckVoiceModel,
+        )
+        val request = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        val deleted = reduceSettingsSecondary(
+            checking.state,
+            SettingsSecondaryIntent.DeleteProvider(provider.id),
+        )
+        val completed = reduceSettingsSecondary(
+            deleted.state,
+            SettingsSecondaryIntent.ModelCheckCompleted(
+                request.requestId,
+                request.engine,
+                SettingsSecondaryModelCheckOutcome.Completed(true, "ready"),
+            ),
+        )
+        assertTrue(completed.state.voice.model.available)
+        assertEquals(SETTINGS_SECONDARY_PROVIDER_REMOVED_TOAST, completed.state.toast)
+        assertEquals(provider, completed.state.lastDeletedProvider)
+        assertNull(completed.state.pendingModelCheckDeleteGeneration)
+        val save = completed.effect as SettingsSecondaryEffect.AutoSave
+        assertEquals(completed.state.persisted(), save.snapshot)
     }
 
     @Test
@@ -272,7 +333,23 @@ class SettingsSecondaryModelsTest {
     }
 
     @Test
-    fun providerPickerPreservesDraftAndSelectionChangesKind() {
+    fun providerPickerCancelReturnsToConfigurationWithTheCurrentDraft() {
+        val opened = reduceSettingsSecondary(
+            SettingsSecondaryUiState(),
+            SettingsSecondaryIntent.OpenProviderConfiguration(null),
+        )
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val picked = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.OpenProviderPicker)
+        val picker = picked.state.overlay as SettingsSecondaryOverlay.ProviderPickerPortal
+        val cancelled = reduceSettingsSecondary(picked.state, SettingsSecondaryIntent.CancelProviderPicker)
+        val configuration = cancelled.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration
+        assertEquals(picker.draft, configuration.draft)
+        assertEquals("Cloud", configuration.draft.name)
+        assertNull(cancelled.effect)
+    }
+
+    @Test
+    fun providerPickerSelectionChangesKindInTheConfigurationDraft() {
         val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
         val picked = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.OpenProviderPicker)
         assertTrue(picked.state.overlay is SettingsSecondaryOverlay.ProviderPickerPortal)
@@ -504,15 +581,30 @@ class SettingsSecondaryModelsTest {
 
     @Test
     fun sectionSearchMatchesPartialAndMultiWordQueries() {
-        val voice = listOf("voice", "engine", "model", "microphone", "capture")
+        val voice = listOf(
+            "voice",
+            "engine",
+            "model",
+            "microphone",
+            "capture",
+            "system",
+            "system voice",
+            "dictus",
+            "dictusengine",
+            "whisper",
+        )
         val keyboard = listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset")
         val developer = listOf("developer", "pipeline", "traditional", "multimodal", "provider", "add")
 
         assertTrue(settingsSecondarySectionMatches("voi", voice))
+        assertTrue(settingsSecondarySectionMatches("sys", voice))
+        assertTrue(settingsSecondarySectionMatches("dictusengine", voice))
+        assertTrue(settingsSecondarySectionMatches("whis", voice))
         assertFalse(settingsSecondarySectionMatches("voi", keyboard))
         assertTrue(settingsSecondarySectionMatches("key", keyboard))
         assertTrue(settingsSecondarySectionMatches("dev", developer))
         assertTrue(settingsSecondarySectionMatches("voice engine", voice))
+        assertTrue(settingsSecondarySectionMatches("system voice", voice))
         assertTrue(settingsSecondarySectionMatches("model voice", voice))
         assertTrue(settingsSecondarySectionMatches("voice model check", voice))
         assertTrue(settingsSecondarySectionMatches("", voice))

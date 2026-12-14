@@ -63,7 +63,7 @@ fun SettingsSecondaryScreen(
     val normalizedQuery = settingsSecondaryNormalizedQuery(query)
     val voiceMatches = settingsSecondarySectionMatches(
         normalizedQuery,
-        listOf("voice", "engine", "model", "microphone", "capture"),
+        listOf("voice", "engine", "model", "microphone", "capture", "system", "system voice", "dictus", "dictusengine", "whisper"),
     )
     val keyboardMatches = settingsSecondarySectionMatches(
         normalizedQuery,
@@ -432,7 +432,7 @@ private fun BoxScope.ProviderPickerPortal(
                 onClick = { onIntent(SettingsSecondaryIntent.SelectProviderKind(kind)) },
             )
         }
-        CloseOverlayButton(onIntent)
+        OpenLessSemanticButton("Cancel", modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.CANCEL_PROVIDER_PICKER), onClick = { onIntent(SettingsSecondaryIntent.CancelProviderPicker) })
     }
 }
 

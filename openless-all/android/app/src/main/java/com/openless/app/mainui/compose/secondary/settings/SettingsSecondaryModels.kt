@@ -198,6 +198,7 @@ data class SettingsSecondaryUiState(
     val pendingModelCheckRequestId: Long? = null,
     val nextModelCheckRequestId: Long = 0,
     val pendingModelCheckEngine: VoiceEngine? = null,
+    val pendingModelCheckDeleteGeneration: Long? = null,
 ) {
     init {
         require(providers.map { it.id }.distinct().size == providers.size) {
@@ -280,6 +281,7 @@ sealed interface SettingsSecondaryIntent {
     data class OpenProviderConfiguration(val providerId: String?) : SettingsSecondaryIntent
     data object OpenProviderPicker : SettingsSecondaryIntent
     data class SelectProviderKind(val kind: ProviderKind) : SettingsSecondaryIntent
+    data object CancelProviderPicker : SettingsSecondaryIntent
     data object CloseOverlay : SettingsSecondaryIntent
     data class SetProviderName(val name: String) : SettingsSecondaryIntent
     data class SetProviderApiKey(val value: ProviderApiKey) : SettingsSecondaryIntent
@@ -318,6 +320,7 @@ fun reduceSettingsSecondary(
                 ),
                 pendingModelCheckRequestId = if (engineChanged) null else state.pendingModelCheckRequestId,
                 pendingModelCheckEngine = if (engineChanged) null else state.pendingModelCheckEngine,
+                pendingModelCheckDeleteGeneration = if (engineChanged) null else state.pendingModelCheckDeleteGeneration,
             ),
         )
     }
@@ -334,6 +337,7 @@ fun reduceSettingsSecondary(
                     pendingModelCheckRequestId = requestId,
                     nextModelCheckRequestId = requestId,
                     pendingModelCheckEngine = request.engine,
+                    pendingModelCheckDeleteGeneration = state.deleteGeneration,
                 ),
                 SettingsSecondaryEffect.CheckVoiceModel(request),
             )
@@ -470,6 +474,17 @@ fun reduceSettingsSecondary(
             ),
         )
     }
+    SettingsSecondaryIntent.CancelProviderPicker -> {
+        val picker = state.overlay as? SettingsSecondaryOverlay.ProviderPickerPortal
+        if (picker == null) SettingsSecondaryReduction(state)
+        else SettingsSecondaryReduction(
+            state.copy(
+                overlay = SettingsSecondaryOverlay.ProviderConfiguration(picker.draft),
+                pendingCredentialValidation = null,
+                saving = false,
+            ),
+        )
+    }
     SettingsSecondaryIntent.CloseOverlay -> SettingsSecondaryReduction(
         state.copy(overlay = SettingsSecondaryOverlay.None, pendingCredentialValidation = null, saving = false),
     )
@@ -487,6 +502,11 @@ fun reduceSettingsSecondary(
         ) {
             SettingsSecondaryReduction(state)
         } else {
+            val preserveNewerProviderRemoval = state.pendingModelCheckDeleteGeneration?.let { requestDeleteGeneration ->
+                state.deleteGeneration > requestDeleteGeneration &&
+                    state.toast == SETTINGS_SECONDARY_PROVIDER_REMOVED_TOAST &&
+                    state.lastDeletedProvider != null
+            } == true
             when (val outcome = intent.outcome) {
                 is SettingsSecondaryModelCheckOutcome.Completed -> {
                     val message = boundedCompletedModelCheckMessage(outcome.message)
@@ -501,9 +521,16 @@ fun reduceSettingsSecondary(
                         ),
                         pendingModelCheckRequestId = null,
                         pendingModelCheckEngine = null,
-                        toast = message ?: if (outcome.available) "Model is ready" else "Model is unavailable",
+                        pendingModelCheckDeleteGeneration = null,
+                        toast = if (preserveNewerProviderRemoval) {
+                            state.toast
+                        } else {
+                            message ?: if (outcome.available) "Model is ready" else "Model is unavailable"
+                        },
+                        lastDeletedProvider = if (preserveNewerProviderRemoval) state.lastDeletedProvider else null,
+                        lastDeletedProviderIndex = if (preserveNewerProviderRemoval) state.lastDeletedProviderIndex else null,
                     )
-                    SettingsSecondaryReduction(next.clearUndoTarget())
+                    SettingsSecondaryReduction(next, SettingsSecondaryEffect.AutoSave(next.persisted()))
                 }
                 is SettingsSecondaryModelCheckOutcome.Failed -> {
                     val message = boundedModelCheckMessage(outcome.message, state.voice.engine)
@@ -513,9 +540,12 @@ fun reduceSettingsSecondary(
                         ),
                         pendingModelCheckRequestId = null,
                         pendingModelCheckEngine = null,
-                        toast = message,
+                        pendingModelCheckDeleteGeneration = null,
+                        toast = if (preserveNewerProviderRemoval) state.toast else message,
+                        lastDeletedProvider = if (preserveNewerProviderRemoval) state.lastDeletedProvider else null,
+                        lastDeletedProviderIndex = if (preserveNewerProviderRemoval) state.lastDeletedProviderIndex else null,
                     )
-                    SettingsSecondaryReduction(next.clearUndoTarget())
+                    SettingsSecondaryReduction(next, SettingsSecondaryEffect.AutoSave(next.persisted()))
                 }
             }
         }
