@@ -407,23 +407,26 @@ fun reduceSettingsSecondary(
     SettingsSecondaryIntent.ValidateProvider -> validateProvider(state)
 
     is SettingsSecondaryIntent.ModelCheckCompleted -> when (val outcome = intent.outcome) {
-        is SettingsSecondaryModelCheckOutcome.Completed -> SettingsSecondaryReduction(
-            state.copy(
-                voice = state.voice.copy(
-                    model = VoiceModelStatus(
-                        checked = true,
-                        checking = false,
-                        available = outcome.available,
-                        message = outcome.message,
+        is SettingsSecondaryModelCheckOutcome.Completed -> {
+            val message = outcome.message?.let(::boundedValidationMessage)
+            SettingsSecondaryReduction(
+                state.copy(
+                    voice = state.voice.copy(
+                        model = VoiceModelStatus(
+                            checked = true,
+                            checking = false,
+                            available = outcome.available,
+                            message = message,
+                        ),
                     ),
+                    toast = message ?: if (outcome.available) "Model is ready" else "Model is unavailable",
                 ),
-                toast = outcome.message ?: if (outcome.available) "Model is ready" else "Model is unavailable",
-            ),
-        )
+            )
+        }
         is SettingsSecondaryModelCheckOutcome.Failed -> SettingsSecondaryReduction(
             state.copy(
-                voice = state.voice.copy(model = VoiceModelStatus(checked = true, message = outcome.message)),
-                toast = outcome.message,
+                voice = state.voice.copy(model = VoiceModelStatus(checked = true, message = boundedValidationMessage(outcome.message))),
+                toast = boundedValidationMessage(outcome.message),
             ),
         )
     }

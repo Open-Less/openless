@@ -80,8 +80,8 @@ fun SettingsSecondaryScreen(
         ) {
             BasicText("Settings", style = tokens.typography.largeTitle)
             OpenLessSearchField(
-                query = query.take(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS),
-                onQueryChange = { onQueryChange(it.take(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)) },
+                query = query.takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS),
+                onQueryChange = { onQueryChange(it.takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)) },
                 placeholder = "Search settings",
                 contentDescription = "Search settings",
                 modifier = Modifier.padding(vertical = tokens.spacing.control),

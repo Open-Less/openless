@@ -55,6 +55,36 @@ class SettingsSecondaryModelsTest {
     }
 
     @Test
+    fun modelCheckBoundsUntrustedMessagesBeforeStateInsertion() {
+        val checking = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.CheckVoiceModel)
+        val completed = reduceSettingsSecondary(
+            checking.state,
+            SettingsSecondaryIntent.ModelCheckCompleted(
+                SettingsSecondaryModelCheckOutcome.Completed(
+                    available = false,
+                    message = "x".repeat(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS + 1),
+                ),
+            ),
+        )
+        assertEquals(
+            SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS,
+            completed.state.voice.model.message!!.codePointCount(0, completed.state.voice.model.message.length),
+        )
+        assertEquals(
+            SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS,
+            completed.state.toast!!.codePointCount(0, completed.state.toast.length),
+        )
+    }
+
+    @Test
+    fun providerQueryBoundUsesCodePointsWithoutSplittingSupplementaryCharacters() {
+        val source = "a".repeat(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS - 1) + "😀"
+        val bounded = source.takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)
+        assertEquals(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS, bounded.codePointCount(0, bounded.length))
+        assertFalse(bounded.toCharArray().lastOrNull()?.isHighSurrogate == true)
+    }
+
+    @Test
     fun providerDeleteAndUndoUseTypedEffectsWithoutInventingUnknownIds() {
         val provider = ProviderUi("asr:one", "One", ProviderKind.ASR)
         val initial = SettingsSecondaryUiState(providers = listOf(provider))
