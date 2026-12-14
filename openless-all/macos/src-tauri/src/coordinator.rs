@@ -1296,6 +1296,9 @@ impl Coordinator {
         self.inner
             .host
             .cache_capsule_style(preferences.capsule_style);
+        self.inner
+            .host
+            .cache_capsule_sensitivity(preferences.capsule_sensitivity);
     }
     /// Apply only the Tauri presentation side of the Core-owned vocabulary
     /// suggestion state. Commands mutate the Core collection first, then pass

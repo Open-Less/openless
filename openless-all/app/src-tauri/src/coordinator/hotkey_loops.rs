@@ -2700,6 +2700,7 @@ pub(crate) mod windows_less_computer_tests {
             selection_polish: false,
             qa: false,
             capsule_style: CapsuleStyle::Classic,
+            capsule_sensitivity: 1.0,
         };
         coordinator.present_core_capsule(expected.clone());
         let (_, actual) = coordinator.inner.host.dismiss_insert_fallback_card();

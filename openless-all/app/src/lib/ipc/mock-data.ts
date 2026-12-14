@@ -52,6 +52,7 @@ export let mockSettings: UserPreferences = {
   launchAtLogin: true,
   showCapsule: true,
   capsuleStyle: 'classic',
+  capsuleSensitivity: 1.0,
   capsuleDisplayMode: 'cursorScreen',
   capsuleTranscriptEnabled: true,
   capsuleTranscriptFontSize: 14,

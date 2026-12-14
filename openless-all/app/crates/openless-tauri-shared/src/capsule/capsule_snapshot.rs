@@ -153,6 +153,7 @@ impl CapsuleSnapshotState {
             selection_polish: false,
             qa: false,
             capsule_style: displayed.capsule_style,
+            capsule_sensitivity: displayed.capsule_sensitivity,
         };
         Some(displayed.clone())
     }

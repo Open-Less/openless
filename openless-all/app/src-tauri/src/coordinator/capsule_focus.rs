@@ -191,6 +191,7 @@ fn emit_capsule_with_context_locked(
         selection_polish,
         qa: false,
         capsule_style: inner.host.cached_capsule_style(),
+        capsule_sensitivity: inner.host.cached_capsule_sensitivity(),
     };
     let captured_revision = inner.host.capsule_revision();
     emit_capsule_payload_locked(inner, payload, captured_revision)
@@ -322,7 +323,10 @@ fn present_capsule_payload(
         }
         let preferences = inner_for_window.backend.get_preferences();
         if entering {
-            window_payload.capsule_style = preferences.capsule_style;
+            crate::capsule_feedback::apply_entering_capsule_preferences(
+                &mut window_payload,
+                &preferences,
+            );
         } else {
             inner_for_window
                 .host
@@ -448,6 +452,7 @@ mod epoch_tests {
                 selection_polish: false,
                 qa: false,
                 capsule_style: CapsuleStyle::Classic,
+                capsule_sensitivity: 1.0,
             };
             assert!(emit_core_capsule(inner, recording.clone(), None, 0).is_none());
             assert_eq!(inner.capsule_event_epoch.load(Ordering::SeqCst), epoch);
@@ -548,6 +553,7 @@ mod tests {
             selection_polish: false,
             qa: false,
             capsule_style: CapsuleStyle::Siri,
+            capsule_sensitivity: 1.0,
         }
     }
 

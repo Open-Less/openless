@@ -464,6 +464,7 @@ fn frame(
     elapsed_ms: u64,
     warming: bool,
 ) {
+    let preferences = desktop.backend.get_preferences();
     desktop.ports.capsule(CapsulePayload {
         reference_count: 0,
         reference_notice: None,
@@ -479,7 +480,8 @@ fn frame(
         style_pack_id: None,
         style_pack_name: None,
         operating: false,
-        capsule_style: desktop.backend.get_preferences().capsule_style,
+        capsule_style: preferences.capsule_style,
+        capsule_sensitivity: preferences.capsule_sensitivity,
         selection_polish: false,
         qa: false,
     });

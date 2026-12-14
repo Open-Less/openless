@@ -191,14 +191,21 @@ struct Waveform {
 }
 
 impl Waveform {
-    fn heights(&mut self, now: f64, level: f32, active: bool, reduced: bool) -> [f32; 11] {
+    fn heights(
+        &mut self,
+        now: f64,
+        level: f32,
+        sensitivity: f32,
+        active: bool,
+        reduced: bool,
+    ) -> [f32; 11] {
         if self.active != Some(active) {
             self.active = Some(active);
             self.smoothed = 0.0;
             self.previous = None;
         }
         let voice = if active {
-            ((level - 0.008) / 0.32).clamp(0.0, 1.0)
+            crate::siri_gl::map_voice_level(level, sensitivity)
         } else {
             0.0
         };
@@ -854,6 +861,7 @@ impl DefaultCapsule {
             let heights = self.waveform.heights(
                 now,
                 state.audio_level.unwrap_or(0.0),
+                state.capsule_sensitivity,
                 recording && !leaving,
                 reduced,
             );
@@ -1319,15 +1327,21 @@ mod tests {
     #[test]
     fn the_waveform_rests_until_the_voice_clears_the_noise_floor() {
         let mut waveform = Waveform::default();
-        let quiet = waveform.heights(0.0, 0.008, true, false);
+        let quiet = waveform.heights(0.0, 0.012, 1.0, true, false);
         assert!(quiet.iter().all(|height| (height - 1.5).abs() < 1e-4));
         let mut loud = quiet;
         for frame in 1..30 {
-            loud = waveform.heights(frame as f64 / 60.0, 1.0, true, false);
+            loud = waveform.heights(frame as f64 / 60.0, 1.0, 1.0, true, false);
         }
         assert!(loud[5] > 13.0 && loud[5] <= 16.0);
         assert!(loud[0] < loud[5] * 0.3);
-        let dots = waveform.heights(1.0, 1.0, false, false);
+        let mut soft_default = Waveform::default();
+        let mut soft_high = Waveform::default();
+        let h_default = soft_default.heights(0.0, 0.04, 1.0, true, true);
+        let h_high = soft_high.heights(0.0, 0.04, 2.0, true, true);
+        assert!(h_default[5] > 5.0);
+        assert!(h_high[5] > h_default[5]);
+        let dots = waveform.heights(1.0, 1.0, 1.0, false, false);
         assert!(dots.iter().all(|height| (height - 1.5).abs() < 1e-4));
     }
 

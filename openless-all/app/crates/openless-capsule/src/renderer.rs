@@ -82,6 +82,7 @@ pub fn dictation_capsule(
             if phase == "recording" {
                 let drive = siri_gl::SiriDrive {
                     level: state.audio_level.unwrap_or_default(),
+                    sensitivity: state.capsule_sensitivity,
                     resolved: 1.0,
                     speed: 1.0,
                     warming: state.audio_level.is_none(),
@@ -98,6 +99,7 @@ pub fn dictation_capsule(
             } else if processing {
                 let drive = siri_gl::SiriDrive {
                     level: 0.0,
+                    sensitivity: state.capsule_sensitivity,
                     resolved: 0.0,
                     speed: 1.3,
                     warming: false,

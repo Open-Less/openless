@@ -131,7 +131,18 @@ impl OfflineRecognizer {
         };
         config.lm_config.scale = 1.0;
         let model = &mut config.model_config;
-        model.num_threads = 1;
+        #[cfg(target_os = "windows")]
+        let sense_voice_threads = openless_core::asr::decode_threads::sense_voice_decode_threads_for(
+            std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(1),
+        );
+        #[cfg(not(target_os = "windows"))]
+        let sense_voice_threads = 1;
+        model.num_threads = match family {
+            SherpaModelFamily::SenseVoice => sense_voice_threads,
+            _ => 1,
+        };
         model.provider = c"cpu".as_ptr();
         if family != SherpaModelFamily::Qwen3Asr {
             model.tokens = paths.file("tokens.txt")?;

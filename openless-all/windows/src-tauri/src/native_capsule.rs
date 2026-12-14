@@ -348,6 +348,7 @@ impl NativeCapsule {
                 style_pack_id: payload.style_pack_id.clone(),
                 style_pack_name: payload.style_pack_name.clone(),
                 style: style.into(),
+                capsule_sensitivity: preferences.capsule_sensitivity,
                 warming: payload.warming && payload.state == CapsuleState::Recording,
                 operating: payload.operating,
                 inserted_chars: payload.inserted_chars,

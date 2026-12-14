@@ -1407,6 +1407,9 @@ impl Coordinator {
         self.inner
             .host
             .cache_capsule_style(preferences.capsule_style);
+        self.inner
+            .host
+            .cache_capsule_sensitivity(preferences.capsule_sensitivity);
     }
     pub(crate) fn refresh_vocab_suggestion_presentation(&self, has_pending: bool) {
         if has_pending {

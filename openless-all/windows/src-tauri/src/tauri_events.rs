@@ -159,13 +159,15 @@ async fn forward_legacy_event(
             selection_voice.map(|snapshot| snapshot.phase),
         );
         let previous_voice = capsule_owners.qa_voice;
+        let preferences = backend.get_preferences();
         if let Some(payload) = qa_capsule_payload(
             capsule_owners,
             session_id,
             &kind,
             qa.as_ref(),
             other_voice_active,
-            backend.get_preferences().capsule_style,
+            preferences.capsule_style,
+            preferences.capsule_sensitivity,
         ) {
             if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
                 if let Some(owner) = capsule_owners.qa_voice.or(previous_voice) {
@@ -324,6 +326,7 @@ async fn forward_legacy_event(
                             LessComputerVoicePhase::Transcribing => CapsuleState::Transcribing,
                             LessComputerVoicePhase::Idle => CapsuleState::Idle,
                         };
+                        let preferences = backend.get_preferences();
                         coordinator.present_core_capsule(CapsulePayload {
                             reference_count: 0,
                             reference_notice: None,
@@ -340,7 +343,8 @@ async fn forward_legacy_event(
                             style_pack_name: None,
                             operating: true,
                             warming: *phase == LessComputerVoicePhase::Starting,
-                            capsule_style: backend.get_preferences().capsule_style,
+                            capsule_style: preferences.capsule_style,
+                            capsule_sensitivity: preferences.capsule_sensitivity,
                             selection_polish: false,
                             qa: false,
                         });
@@ -399,6 +403,7 @@ async fn forward_legacy_event(
         BackendEventKind::SelectionVoiceLevel(level) => {
             if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
                 if coordinator.selection_voice_accepts_level(&level.session_id) {
+                    let preferences = backend.get_preferences();
                     coordinator.present_core_capsule(CapsulePayload {
                         reference_count: 0,
                         reference_notice: None,
@@ -415,7 +420,8 @@ async fn forward_legacy_event(
                         operating: false,
                         // First PCM frame proves capture is live (mirrors QA / Less Computer).
                         warming: false,
-                        capsule_style: backend.get_preferences().capsule_style,
+                        capsule_style: preferences.capsule_style,
+                        capsule_sensitivity: preferences.capsule_sensitivity,
                         selection_polish: false,
                         qa: false,
                     });
@@ -441,13 +447,15 @@ async fn forward_legacy_event(
                 session_id.is_some() && qa.as_ref().is_some_and(|qa| qa.session_id == session_id);
             if let Some(payload) = (!qa_notice)
                 .then(|| {
+                    let preferences = backend.get_preferences();
                     transcription_notice_payload(
                         session_id,
                         &notice.message,
                         &backend.snapshot().dictation,
                         qa.as_ref(),
                         less_voice.as_ref(),
-                        backend.get_preferences().capsule_style,
+                        preferences.capsule_style,
+                        preferences.capsule_sensitivity,
                     )
                 })
                 .flatten()
@@ -524,7 +532,12 @@ fn emit_dictation_state(
     if selection_voice_blocks_dictation_capsule(app) {
         return;
     }
-    let payload = map_dictation_state(snapshot, backend.get_preferences().capsule_style);
+    let preferences = backend.get_preferences();
+    let payload = map_dictation_state(
+        snapshot,
+        preferences.capsule_style,
+        preferences.capsule_sensitivity,
+    );
     if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
         coordinator.present_core_capsule(payload);
         return;
@@ -548,6 +561,7 @@ fn selection_voice_blocks_dictation_capsule(app: &AppHandle) -> bool {
 fn map_dictation_state(
     snapshot: DictationStateSnapshot,
     capsule_style: CapsuleStyle,
+    capsule_sensitivity: f32,
 ) -> CapsulePayload {
     let state = match snapshot.phase {
         DictationPhase::Idle => CapsuleState::Idle,
@@ -600,6 +614,7 @@ fn map_dictation_state(
             DictationPhase::Starting | DictationPhase::Recording
         ) && !snapshot.recording_ready,
         capsule_style,
+        capsule_sensitivity,
         selection_polish: false,
         qa: false,
     }
@@ -640,6 +655,7 @@ fn transcription_notice_payload(
     qa: Option<&QaSnapshot>,
     less_voice: Option<&openless_core::LessComputerEvent>,
     style: CapsuleStyle,
+    sensitivity: f32,
 ) -> Option<CapsulePayload> {
     let session_id = session_id?;
     if message.trim().is_empty() {
@@ -690,6 +706,7 @@ fn transcription_notice_payload(
         operating,
         warming: false,
         capsule_style: style,
+        capsule_sensitivity: sensitivity,
         selection_polish: false,
         qa: false,
     })
@@ -715,6 +732,7 @@ fn qa_capsule_payload(
     qa: Option<&QaSnapshot>,
     other_voice_active: bool,
     style: CapsuleStyle,
+    sensitivity: f32,
 ) -> Option<CapsulePayload> {
     use openless_core::{QaPhase, QaStateKind};
 
@@ -814,6 +832,7 @@ fn qa_capsule_payload(
         // real PCM level proves the microphone is ready, including level zero.
         warming: state == CapsuleState::Recording && !matches!(event, BackendEventKind::QaLevel(_)),
         capsule_style: style,
+        capsule_sensitivity: sensitivity,
         selection_polish: false,
         qa: true,
     })
@@ -880,9 +899,11 @@ async fn emit_resync(app: &AppHandle, backend: &OpenLessBackend, owners: &mut Ca
         .filter(|_| snapshot.dictation.phase == DictationPhase::Idle)
     {
         if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
+            let preferences = backend.get_preferences();
             let payload = map_dictation_state(
                 snapshot.dictation.clone(),
-                backend.get_preferences().capsule_style,
+                preferences.capsule_style,
+                preferences.capsule_sensitivity,
             );
             present_qa_capsule(owners, owner, payload, |payload, expected| {
                 coordinator.present_core_capsule_if_current(payload, expected)
@@ -974,7 +995,7 @@ mod tests {
             ..Default::default()
         };
         let payload =
-            || map_dictation_state(DictationStateSnapshot::default(), CapsuleStyle::Classic);
+            || map_dictation_state(DictationStateSnapshot::default(), CapsuleStyle::Classic, 1.0);
         assert!(present_qa_capsule(
             &mut owners,
             session_id,
@@ -1030,6 +1051,7 @@ mod tests {
             Some(&qa),
             false,
             CapsuleStyle::Classic,
+            1.0,
         )
         .expect("QA recording uses the overlay capsule");
         assert_eq!(payload.state, CapsuleState::Recording);
@@ -1046,6 +1068,7 @@ mod tests {
                 Some(&qa),
                 false,
                 CapsuleStyle::Classic,
+                1.0,
             )
             .unwrap();
             assert_eq!(level.state, CapsuleState::Recording);
@@ -1096,6 +1119,7 @@ mod tests {
                 Some(&qa),
                 false,
                 CapsuleStyle::Classic,
+                1.0,
             )
             .unwrap_or_else(|| panic!("QA {kind:?} must retain its capsule feedback"));
             assert_eq!(payload.state, expected, "{kind:?}");
@@ -1144,6 +1168,7 @@ mod tests {
                     Some(&qa),
                     false,
                     CapsuleStyle::Classic,
+                    1.0,
                 )
                 .is_none(),
                 "old {kind:?} must not overwrite the new QA capsule"
@@ -1161,6 +1186,7 @@ mod tests {
             Some(&qa),
             false,
             CapsuleStyle::Classic,
+            1.0,
         )
         .is_none());
         let mut completed = qa.clone();
@@ -1193,6 +1219,7 @@ mod tests {
                     Some(&completed),
                     blocked,
                     CapsuleStyle::Classic,
+                    1.0,
                 )
                 .is_none(),
                 "an old QA terminal must not hide the other voice capsule"
@@ -1209,6 +1236,7 @@ mod tests {
                     Some(&completed),
                     false,
                     CapsuleStyle::Classic,
+                    1.0,
                 )
                 .is_none(),
                 "a late level from completed QA cannot reclaim retired feedback"
@@ -1225,6 +1253,7 @@ mod tests {
                     Some(&qa),
                     blocked,
                     CapsuleStyle::Classic,
+                    1.0,
                 )
                 .is_none(),
                 "a queued QA level must not replace another voice capsule"
@@ -1240,6 +1269,7 @@ mod tests {
                     Some(&completed),
                     false,
                     CapsuleStyle::Classic,
+                    1.0,
                 )
                 .is_none(),
                 "a late terminal cannot regain ownership after the other voice finishes"
@@ -1272,6 +1302,7 @@ mod tests {
                     Some(&qa),
                     false,
                     CapsuleStyle::Classic,
+                    1.0,
                 )
                 .is_none(),
                 "text-only or unknown {phase:?} is not a voice recording"
@@ -1286,6 +1317,7 @@ mod tests {
             Some(&qa),
             false,
             CapsuleStyle::Classic,
+            1.0,
         )
         .expect("a following text turn retires the previous voice feedback");
         assert_eq!(idle.state, CapsuleState::Idle);
@@ -1300,6 +1332,7 @@ mod tests {
                 Some(&qa),
                 false,
                 CapsuleStyle::Classic,
+                1.0,
             )
             .unwrap()
             .state,
@@ -1314,6 +1347,7 @@ mod tests {
                 Some(&qa),
                 false,
                 CapsuleStyle::Classic,
+                1.0,
             )
             .unwrap()
             .state,
@@ -1329,6 +1363,7 @@ mod tests {
                 Some(&closed),
                 false,
                 CapsuleStyle::Classic,
+                1.0,
             )
             .unwrap()
             .state,
@@ -1360,6 +1395,7 @@ mod tests {
             None,
             None,
             CapsuleStyle::Classic,
+            1.0,
         )
         .expect("active Foundry notice must be displayed in the capsule");
         assert_eq!(payload.state, CapsuleState::Transcribing);
@@ -1376,7 +1412,8 @@ mod tests {
                 &dictation,
                 None,
                 None,
-                CapsuleStyle::Classic
+                CapsuleStyle::Classic,
+                1.0,
             )
             .is_none());
         }
@@ -1397,7 +1434,8 @@ mod tests {
                     &dictation,
                     None,
                     None,
-                    CapsuleStyle::Classic
+                    CapsuleStyle::Classic,
+                    1.0,
                 )
                 .is_none(),
                 "{phase:?}"
@@ -1414,7 +1452,8 @@ mod tests {
             &dictation,
             Some(&qa),
             None,
-            CapsuleStyle::Classic
+            CapsuleStyle::Classic,
+            1.0,
         )
         .is_some());
         for phase in [
@@ -1430,7 +1469,8 @@ mod tests {
                 &dictation,
                 Some(&qa),
                 None,
-                CapsuleStyle::Classic
+                CapsuleStyle::Classic,
+                1.0,
             )
             .is_none());
         }
@@ -1453,6 +1493,7 @@ mod tests {
             None,
             Some(&voice),
             CapsuleStyle::Classic,
+            1.0,
         )
         .unwrap();
         assert!(payload.operating);
@@ -1465,7 +1506,8 @@ mod tests {
             &dictation,
             None,
             Some(&voice),
-            CapsuleStyle::Classic
+            CapsuleStyle::Classic,
+            1.0,
         )
         .is_none());
     }
@@ -1535,6 +1577,7 @@ mod tests {
                     style_pack_name: None,
                 },
                 CapsuleStyle::Classic,
+                1.0,
             );
             assert_eq!(payload.state, expected_state);
             assert_eq!(payload.warming, expected_warming);
@@ -1576,6 +1619,7 @@ mod tests {
                     ..DictationStateSnapshot::default()
                 },
                 CapsuleStyle::Classic,
+                1.0,
             );
             assert_ne!(payload.message.as_deref(), Some(token), "{token}");
         }

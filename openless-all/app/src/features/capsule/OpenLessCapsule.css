@@ -17,10 +17,9 @@
   position: absolute;
   inset: 0;
   z-index: -2;
-  background: var(--ol-pill-fill);
+  background: var(--ol-pill-sheen), var(--ol-pill-fill);
   backdrop-filter: blur(16px) saturate(140%);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: inset 0 1px 0 var(--ol-pill-highlight);
   border: 1px solid var(--ol-pill-border);
   border-radius: inherit;
   transition: box-shadow var(--duration-hover) var(--ease-out);
@@ -329,10 +328,9 @@
   padding: 0 10px 3px;
   border-radius: 11px;
   border: 1px solid var(--ol-satellite-border);
-  background: var(--ol-satellite-fill);
+  background: var(--ol-pill-sheen), var(--ol-satellite-fill);
   backdrop-filter: blur(16px) saturate(130%);
   -webkit-backdrop-filter: blur(16px) saturate(130%);
-  box-shadow: inset 0 1px 0 var(--ol-pill-highlight);
   color: var(--ol-satellite-ink);
   font-family: var(--ol-font-sans);
   font-size: 10px;

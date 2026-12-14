@@ -23,7 +23,7 @@ pub mod supervisor;
 #[cfg(feature = "ui")]
 mod theme;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CapsulePopupState {
     #[serde(default)]
     pub reference_count: u32,
@@ -38,6 +38,8 @@ pub struct CapsulePopupState {
     pub audio_level: Option<f32>,
     pub translation_active: bool,
     pub style: String,
+    #[serde(default = "default_capsule_sensitivity")]
+    pub capsule_sensitivity: f32,
     #[serde(default)]
     pub warming: bool,
     #[serde(default)]
@@ -56,6 +58,36 @@ pub struct CapsulePopupState {
     pub style_pack_id: Option<String>,
     #[serde(default)]
     pub style_pack_name: Option<String>,
+}
+
+fn default_capsule_sensitivity() -> f32 {
+    1.0
+}
+
+impl Default for CapsulePopupState {
+    fn default() -> Self {
+        Self {
+            reference_count: 0,
+            reference_notice: None,
+            reference_notice_id: None,
+            reference_notice_expires_at_ms: None,
+            phase: String::new(),
+            text: String::new(),
+            audio_level: None,
+            translation_active: false,
+            style: String::new(),
+            capsule_sensitivity: default_capsule_sensitivity(),
+            warming: false,
+            operating: false,
+            inserted_chars: None,
+            selection_polish: false,
+            qa: false,
+            translation_target: None,
+            skip_auto_style: false,
+            style_pack_id: None,
+            style_pack_name: None,
+        }
+    }
 }
 
 #[cfg(feature = "ui")]
