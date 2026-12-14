@@ -1,10 +1,13 @@
-use crate::overview::{date_string, parse_date, shift_date};
+//! Usage ledger & dictation history analytics decoupled from the egui presentation layer.
+
+use crate::calendar::{date_string, days_in_month, parse_date, shift_date};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 const DAY_MS: i64 = 86_400_000;
 const MAX_SAFE: u64 = (1 << 53) - 1;
-pub(super) const PURPOSES: [&str; 6] = [
+
+pub const PURPOSES: [&str; 6] = [
     "dictationPostprocess",
     "quickNote",
     "translation",
@@ -14,7 +17,7 @@ pub(super) const PURPOSES: [&str; 6] = [
 ];
 
 #[derive(Default)]
-pub(super) struct Metric {
+pub struct Metric {
     pub count: usize,
     sum: u64,
 }
@@ -31,7 +34,7 @@ impl Metric {
 }
 
 #[derive(Default)]
-pub(super) struct Reports {
+pub struct Reports {
     pub records: usize,
     pub metrics: [Metric; 4],
     pub comparable: Metric,
@@ -80,7 +83,7 @@ fn is_model(row: &Value) -> bool {
 }
 
 #[derive(Default)]
-pub(super) struct Dashboard {
+pub struct Dashboard {
     pub overall: Reports,
     pub purposes: [Reports; 6],
     pub models: Vec<([String; 4], Reports)>,
@@ -186,18 +189,18 @@ impl Dashboard {
 
 // The bridge emits local RFC 3339. Compare instants for the rolling window,
 // but keep the original calendar date for daily buckets across DST changes.
-fn timestamp_ms(stamp: &str) -> Option<i64> {
+pub fn timestamp_ms(stamp: &str) -> Option<i64> {
     let (year, month, day) = parse_date(stamp.get(..10)?)?;
     if !(1..=9999).contains(&year)
         || !(1..=12).contains(&month)
-        || !(1..=crate::overview::days_in_month(year, month)).contains(&day)
+        || !(1..=days_in_month(year, month)).contains(&day)
     {
         return None;
     }
     let prior = i64::from(year - 1);
     let days = prior * 365 + prior / 4 - prior / 100 + prior / 400 - 719162
         + (1..month)
-            .map(|m| i64::from(crate::overview::days_in_month(year, m)))
+            .map(|m| i64::from(days_in_month(year, m)))
             .sum::<i64>()
         + i64::from(day)
         - 1;
@@ -220,4 +223,44 @@ fn timestamp_ms(stamp: &str) -> Option<i64> {
         ms += i64::from(digit.to_digit(10)?) * factor;
     }
     Some(days * DAY_MS + (seconds - offset) * 1000 + ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn builds_cache_rate_and_daily_buckets() {
+        let now = timestamp_ms("2026-12-14T12:00:00Z").unwrap();
+        let ledger = json!({
+            "records": [{
+                "occurredAtMs": now - 1000,
+                "kind": "llm",
+                "purpose": "dictationPostprocess",
+                "service": "openai",
+                "channel": "ch1",
+                "model": "gpt-4o",
+                "protocol": "chat",
+                "inputTokens": 100,
+                "outputTokens": 20,
+                "cachedInputTokens": 40,
+                "inputAccounting": "inclusive"
+            }]
+        });
+        let history = json!([{
+            "source": "voice",
+            "createdAt": "2026-12-14T11:30:00Z",
+            "durationMs": 2500,
+            "asrProvider": "volcengine",
+            "asrModel": "bigmodel",
+            "llmProvider": "openai",
+            "llmModel": "gpt-4o"
+        }]);
+        let dash = Dashboard::build(&history, &ledger, 7, "2026-12-14", now);
+        assert_eq!(dash.overall.records, 1);
+        assert!((dash.overall.rate().unwrap() - 0.4).abs() < 1e-6);
+        assert_eq!(dash.daily.get("2026-12-14"), Some(&1));
+        assert_eq!(dash.duration, Some(2500));
+    }
 }

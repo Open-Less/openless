@@ -2,6 +2,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, Read, Write};
 
+pub mod calendar;
+pub mod failover;
+pub mod usage;
+pub mod vocab_import;
+
 #[cfg(any(feature = "linux-host", feature = "tauri-host"))]
 mod cloud;
 #[cfg(any(feature = "linux-host", feature = "tauri-host"))]

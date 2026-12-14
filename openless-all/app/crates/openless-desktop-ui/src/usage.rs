@@ -1,7 +1,6 @@
-mod model;
 use crate::{ui as design, View};
 use egui::{vec2, RichText, Ui};
-use model::{Dashboard, Reports, PURPOSES};
+use openless_desktop_bridge::usage::{Dashboard, Reports, PURPOSES};
 use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
 

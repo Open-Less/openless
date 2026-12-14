@@ -1,13 +1,22 @@
 mod about;
+mod about_entry;
 mod advanced;
+mod appearance;
+mod audio_dsp;
+mod awareness;
+mod capsule;
 mod controls;
 #[cfg(target_os = "linux")]
 mod linux_permissions;
 #[cfg(target_os = "linux")]
 mod linux_voice_edit;
-mod preferences;
+mod network_debug;
+mod privacy;
+mod recording;
+mod remote;
 mod shortcuts;
 pub(crate) use shortcuts::keycap;
+mod text_input;
 mod translation;
 mod workspace;
 

@@ -1,4 +1,7 @@
-use super::{group, row, Settings};
+use super::{
+    controls::{group, row},
+    Settings,
+};
 use crate::{ui as design, View};
 use egui::{Context, FontFamily, Id, TextStyle, Ui};
 use serde_json::{json, Value};

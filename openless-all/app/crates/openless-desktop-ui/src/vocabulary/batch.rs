@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::HashSet;
 
 pub(super) fn key(entry: &Value) -> &str {
     entry
@@ -426,43 +425,17 @@ impl Import {
     }
 
     fn preview(&mut self, items: &[Value], rows: &[Value]) {
-        self.phrases.clear();
-        self.skipped = 0;
-        self.invalid = false;
-        let mut known: HashSet<_> = items
-            .iter()
-            .map(|entry| word(entry).trim().to_lowercase())
-            .collect();
-        let mut add = |value: &str| {
-            let phrase = value.trim();
-            if phrase.is_empty()
-                || phrase.contains(['\r', '\n'])
-                || !known.insert(phrase.to_lowercase())
-            {
-                self.skipped += 1;
-            } else {
-                self.phrases.push(phrase.to_owned());
-            }
-        };
-        match self.mode {
-            0 if self.paste.contains('\t') => self.invalid = true,
-            0 if !self.paste.is_empty() => self
-                .paste
-                .replace("\r\n", "\n")
-                .split(['\r', '\n'])
-                .for_each(add),
-            1 if !self.json.trim().is_empty() => {
-                match serde_json::from_str::<Vec<String>>(&self.json) {
-                    Ok(words) => words.iter().for_each(|word| add(word)),
-                    Err(_) => self.invalid = true,
-                }
-            }
-            2 => {
-                for row in rows.iter().skip(usize::from(self.skip_header)) {
-                    add(row[self.column].as_str().unwrap_or_default());
-                }
-            }
-            _ => {}
-        }
+        let preview = openless_desktop_bridge::vocab_import::ImportPreview::build(
+            self.mode,
+            &self.paste,
+            &self.json,
+            rows,
+            self.column,
+            self.skip_header,
+            items.iter().map(|entry| word(entry).to_owned()),
+        );
+        self.phrases = preview.phrases;
+        self.skipped = preview.skipped;
+        self.invalid = preview.invalid;
     }
 }
