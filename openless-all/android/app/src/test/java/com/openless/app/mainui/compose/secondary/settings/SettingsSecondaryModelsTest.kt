@@ -45,10 +45,13 @@ class SettingsSecondaryModelsTest {
     fun modelCheckUsesTypedEffectAndConfirmedOutcomeUpdatesInPlace() {
         val checking = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.CheckVoiceModel)
         assertTrue(checking.state.voice.model.checking)
-        assertEquals(SettingsSecondaryEffect.CheckVoiceModel, checking.effect)
+        assertTrue(checking.effect is SettingsSecondaryEffect.CheckVoiceModel)
         val completed = reduceSettingsSecondary(
             checking.state,
-            SettingsSecondaryIntent.ModelCheckCompleted(SettingsSecondaryModelCheckOutcome.Completed(true)),
+            SettingsSecondaryIntent.ModelCheckCompleted(
+                requestId = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request.requestId,
+                outcome = SettingsSecondaryModelCheckOutcome.Completed(true),
+            ),
         )
         assertTrue(completed.state.voice.model.available)
         assertFalse(completed.state.voice.model.checking)
@@ -61,7 +64,8 @@ class SettingsSecondaryModelsTest {
         val completed = reduceSettingsSecondary(
             checking.state,
             SettingsSecondaryIntent.ModelCheckCompleted(
-                SettingsSecondaryModelCheckOutcome.Completed(
+                requestId = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request.requestId,
+                outcome = SettingsSecondaryModelCheckOutcome.Completed(
                     available = false,
                     message = "x".repeat(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS + 1),
                 ),

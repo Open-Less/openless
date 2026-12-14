@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.layout.animateContentSize
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
@@ -364,6 +364,12 @@ private fun ProviderRow(provider: ProviderUi, onIntent: (SettingsSecondaryIntent
                 onClick = { onIntent(SettingsSecondaryIntent.ToggleProvider(provider.id)) },
             )
             OpenLessSemanticButton(
+                label = "Configure",
+                state = OpenLessComponentState(contentDescription = "Configure ${provider.name}"),
+                modifier = Modifier.testTag("${SettingsSecondarySemantics.provider(provider.id)}.configure"),
+                onClick = { onIntent(SettingsSecondaryIntent.OpenProviderConfiguration(provider.id)) },
+            )
+            OpenLessSemanticButton(
                 label = "Delete",
                 state = OpenLessComponentState(contentDescription = "Delete ${provider.name}"),
                 modifier = Modifier.testTag(SettingsSecondarySemantics.providerDelete(provider.id)),
@@ -428,7 +434,7 @@ private fun BoxScope.ProviderConfigurationSheet(
     onIntent: (SettingsSecondaryIntent) -> Unit,
 ) {
     val tokens = OpenLessTheme.tokens
-    var secretInput by remember(draft.existingProviderId) { mutableStateOf("") }
+    var secretInput by remember(draft.existingProviderId, draft.kind) { mutableStateOf("") }
     SettingsPortalSurface(SettingsSecondarySemantics.PROVIDER_CONFIG, high = true) {
         BasicText("Configure provider", style = OpenLessTheme.tokens.typography.title)
         BasicText("Provider name", style = tokens.typography.footnote)
@@ -443,8 +449,9 @@ private fun BoxScope.ProviderConfigurationSheet(
         BasicTextField(
             value = secretInput,
             onValueChange = { input ->
-                secretInput = input
-                onIntent(SettingsSecondaryIntent.SetProviderApiKey(input))
+                val boundedInput = input.takeCodePoints(ProviderApiKey.MAX_LENGTH)
+                secretInput = boundedInput
+                onIntent(SettingsSecondaryIntent.SetProviderApiKey(boundedInput))
             },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().semantics {
@@ -510,7 +517,9 @@ private fun BoxScope.SettingsPortalSurface(tag: String, high: Boolean = false, c
                 .animateContentSize(animationSpec = tween(tokens.motion.panelMillis)),
             contentDescription = if (high) "Provider configuration sheet" else "Settings portal menu",
         ) {
-            Column(Modifier.fillMaxWidth().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(tokens.spacing.control), content = content)
+            Column(Modifier.fillMaxWidth().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+                content()
+            }
         }
     }
 }

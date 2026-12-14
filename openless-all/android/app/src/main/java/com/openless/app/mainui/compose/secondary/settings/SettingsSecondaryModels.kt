@@ -6,6 +6,7 @@ const val SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS = 200
 const val SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS = 80
 const val SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS = 256
 const val SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS = 240
+internal const val SETTINGS_SECONDARY_PROVIDER_REMOVED_TOAST = "Provider removed"
 const val SETTINGS_SECONDARY_PORTAL_Z_INDEX = 68f
 const val SETTINGS_SECONDARY_PICKER_Z_INDEX = 66f
 
@@ -102,11 +103,11 @@ data class ProviderUi(
 
 /** Secret input is intentionally non-data and redacts itself in diagnostics. */
 class ProviderApiKey private constructor(private val value: String) {
-    fun isAcceptable(): Boolean = value.length >= MIN_LENGTH && value.none(Char::isWhitespace)
+    fun isAcceptable(): Boolean = value.codePointCount(0, value.length) >= MIN_LENGTH && value.none(Char::isWhitespace)
 
-    fun length(): Int = value.length
+    fun length(): Int = value.codePointCount(0, value.length)
 
-    fun maskedInput(): String = "•".repeat(value.length)
+    fun maskedInput(): String = "•".repeat(length())
 
     internal fun revealForCredentialAdapter(): String = value
 
@@ -114,7 +115,7 @@ class ProviderApiKey private constructor(private val value: String) {
 
     companion object {
         private const val MIN_LENGTH = 8
-        fun fromInput(value: String): ProviderApiKey = ProviderApiKey(value.take(MAX_LENGTH))
+        fun fromInput(value: String): ProviderApiKey = ProviderApiKey(value.takeCodePoints(MAX_LENGTH))
         const val MAX_LENGTH: Int = 512
     }
 }
@@ -144,6 +145,12 @@ data class SettingsSecondaryProviderDraftIdentity(
     val existingProviderId: String?,
     val name: String,
     val kind: ProviderKind,
+)
+
+@Immutable
+data class SettingsSecondaryModelCheckRequest(
+    val requestId: Long,
+    val engine: VoiceEngine,
 )
 
 @Immutable
@@ -184,8 +191,11 @@ data class SettingsSecondaryUiState(
     val saving: Boolean = false,
     val lastDeletedProvider: ProviderUi? = null,
     val lastDeletedProviderIndex: Int? = null,
+    val deleteGeneration: Long = 0,
     val pendingCredentialValidation: SettingsSecondaryCredentialValidationRequest? = null,
     val nextCredentialValidationRequestId: Long = 0,
+    val pendingModelCheckRequestId: Long? = null,
+    val nextModelCheckRequestId: Long = 0,
 ) {
     init {
         require(providers.map { it.id }.distinct().size == providers.size) {
@@ -223,7 +233,7 @@ sealed interface SettingsSecondaryPlatformIntent {
 
 sealed interface SettingsSecondaryEffect {
     data class AutoSave(val snapshot: SettingsSecondaryPersistedState) : SettingsSecondaryEffect
-    data object CheckVoiceModel : SettingsSecondaryEffect
+    data class CheckVoiceModel(val request: SettingsSecondaryModelCheckRequest) : SettingsSecondaryEffect
     data class DeleteProvider(val snapshot: SettingsSecondaryPersistedState) : SettingsSecondaryEffect
     /**
      * Undo carries the exact restored provider plus the resulting authoritative snapshot so the
@@ -271,7 +281,10 @@ sealed interface SettingsSecondaryIntent {
     data class SetProviderApiKey(val value: String) : SettingsSecondaryIntent
     data object ValidateProvider : SettingsSecondaryIntent
 
-    data class ModelCheckCompleted(val outcome: SettingsSecondaryModelCheckOutcome) : SettingsSecondaryIntent
+    data class ModelCheckCompleted(
+        val requestId: Long,
+        val outcome: SettingsSecondaryModelCheckOutcome,
+    ) : SettingsSecondaryIntent
     data class CredentialValidationCompleted(
         val requestId: Long,
         val draft: SettingsSecondaryProviderDraftIdentity,
@@ -293,10 +306,23 @@ fun reduceSettingsSecondary(
     is SettingsSecondaryIntent.SelectVoiceEngine -> state.changeAndSave(
         state.copy(voice = state.voice.copy(engine = intent.engine)),
     )
-    SettingsSecondaryIntent.CheckVoiceModel -> SettingsSecondaryReduction(
-        state.copy(voice = state.voice.copy(model = state.voice.model.copy(checking = true),), toast = null),
-        SettingsSecondaryEffect.CheckVoiceModel,
-    )
+    SettingsSecondaryIntent.CheckVoiceModel -> {
+        if (state.voice.model.checking) {
+            SettingsSecondaryReduction(state)
+        } else {
+            val requestId = state.nextModelCheckRequestId + 1
+            val request = SettingsSecondaryModelCheckRequest(requestId, state.voice.engine)
+            SettingsSecondaryReduction(
+                state.copy(
+                    voice = state.voice.copy(model = state.voice.model.copy(checking = true),),
+                    toast = null,
+                    pendingModelCheckRequestId = requestId,
+                    nextModelCheckRequestId = requestId,
+                ),
+                SettingsSecondaryEffect.CheckVoiceModel(request),
+            )
+        }
+    }
     SettingsSecondaryIntent.RequestMicrophonePermission -> SettingsSecondaryReduction(
         state,
         SettingsSecondaryEffect.Platform(SettingsSecondaryPlatformIntent.RequestMicrophonePermission),
@@ -338,16 +364,21 @@ fun reduceSettingsSecondary(
         else state.changeAndSave(state.copy(providers = updated))
     }
     is SettingsSecondaryIntent.DeleteProvider -> {
+        if (state.pendingCredentialValidation != null || state.overlay is SettingsSecondaryOverlay.ProviderConfiguration) {
+            SettingsSecondaryReduction(state)
+        } else {
         val deleted = state.providers.firstOrNull { it.id == intent.providerId }
         if (deleted == null) {
             SettingsSecondaryReduction(state)
         } else {
+            val deleteGeneration = state.deleteGeneration + 1
             SettingsSecondaryReduction(
                 state = state.copy(
                     providers = state.providers.filterNot { it.id == intent.providerId },
                     lastDeletedProvider = deleted,
                     lastDeletedProviderIndex = state.providers.indexOfFirst { it.id == intent.providerId },
-                    toast = "Provider removed",
+                    deleteGeneration = deleteGeneration,
+                    toast = SETTINGS_SECONDARY_PROVIDER_REMOVED_TOAST,
                     saving = state.pendingCredentialValidation != null,
                 ),
                 effect = SettingsSecondaryEffect.DeleteProvider(state.copy(
@@ -355,26 +386,31 @@ fun reduceSettingsSecondary(
                 ).persisted()),
             )
         }
+        }
     }
     SettingsSecondaryIntent.UndoDeleteProvider -> state.lastDeletedProvider?.let { deleted ->
-        val restoreIndex = (state.lastDeletedProviderIndex ?: state.providers.size)
-            .coerceIn(0, state.providers.size)
-        val restoredProviders = state.providers.toMutableList().apply {
-            if (none { it.id == deleted.id }) add(restoreIndex, deleted)
+        if (state.toast != SETTINGS_SECONDARY_PROVIDER_REMOVED_TOAST) {
+            SettingsSecondaryReduction(state)
+        } else {
+            val restoreIndex = (state.lastDeletedProviderIndex ?: state.providers.size)
+                .coerceIn(0, state.providers.size)
+            val restoredProviders = state.providers.toMutableList().apply {
+                if (none { it.id == deleted.id }) add(restoreIndex, deleted)
+            }
+            val restoredState = state.copy(
+                providers = restoredProviders,
+                lastDeletedProvider = null,
+                lastDeletedProviderIndex = null,
+                toast = "Provider restored",
+            )
+            state.changeAndSave(
+                restoredState,
+                effect = SettingsSecondaryEffect.RestoreProvider(
+                    provider = deleted,
+                    snapshot = restoredState.persisted(),
+                ),
+            )
         }
-        val restoredState = state.copy(
-            providers = restoredProviders,
-            lastDeletedProvider = null,
-            lastDeletedProviderIndex = null,
-            toast = "Provider restored",
-        )
-        state.changeAndSave(
-            restoredState,
-            effect = SettingsSecondaryEffect.RestoreProvider(
-                provider = deleted,
-                snapshot = restoredState.persisted(),
-            ),
-        )
     } ?: SettingsSecondaryReduction(state)
     is SettingsSecondaryIntent.OpenProviderConfiguration -> {
         val provider = state.providers.firstOrNull { it.id == intent.providerId }
@@ -396,7 +432,10 @@ fun reduceSettingsSecondary(
         if (draft == null) SettingsSecondaryReduction(state)
         else SettingsSecondaryReduction(
             state.copy(
-                overlay = SettingsSecondaryOverlay.ProviderPickerPortal(draft),
+                // The sheet's local secret field is disposed while the picker is shown. Clear the
+                // draft secret as well so it cannot be validated after the visible input is gone.
+                // Credentials must be entered again when returning to the configuration sheet.
+                overlay = SettingsSecondaryOverlay.ProviderPickerPortal(draft.copy(apiKey = null)),
                 pendingCredentialValidation = null,
                 saving = false,
             ),
@@ -424,29 +463,40 @@ fun reduceSettingsSecondary(
     }
     SettingsSecondaryIntent.ValidateProvider -> validateProvider(state)
 
-    is SettingsSecondaryIntent.ModelCheckCompleted -> when (val outcome = intent.outcome) {
-        is SettingsSecondaryModelCheckOutcome.Completed -> {
-            val message = outcome.message?.let(::boundedValidationMessage)
-            SettingsSecondaryReduction(
-                state.copy(
-                    voice = state.voice.copy(
-                        model = VoiceModelStatus(
-                            checked = true,
-                            checking = false,
-                            available = outcome.available,
-                            message = message,
+    is SettingsSecondaryIntent.ModelCheckCompleted -> {
+        if (state.pendingModelCheckRequestId != intent.requestId) {
+            SettingsSecondaryReduction(state)
+        } else {
+            when (val outcome = intent.outcome) {
+                is SettingsSecondaryModelCheckOutcome.Completed -> {
+                    val message = outcome.message?.let { boundedModelCheckMessage(it, state.voice.engine) }
+                    val next = state.copy(
+                        voice = state.voice.copy(
+                            model = VoiceModelStatus(
+                                checked = true,
+                                checking = false,
+                                available = outcome.available,
+                                message = message,
+                            ),
                         ),
-                    ),
-                    toast = message ?: if (outcome.available) "Model is ready" else "Model is unavailable",
-                ),
-            )
+                        pendingModelCheckRequestId = null,
+                        toast = message ?: if (outcome.available) "Model is ready" else "Model is unavailable",
+                    )
+                    SettingsSecondaryReduction(next.clearUndoTarget())
+                }
+                is SettingsSecondaryModelCheckOutcome.Failed -> {
+                    val message = boundedModelCheckMessage(outcome.message, state.voice.engine)
+                    val next = state.copy(
+                        voice = state.voice.copy(
+                            model = VoiceModelStatus(checked = true, checking = false, message = message),
+                        ),
+                        pendingModelCheckRequestId = null,
+                        toast = message,
+                    )
+                    SettingsSecondaryReduction(next.clearUndoTarget())
+                }
+            }
         }
-        is SettingsSecondaryModelCheckOutcome.Failed -> SettingsSecondaryReduction(
-            state.copy(
-                voice = state.voice.copy(model = VoiceModelStatus(checked = true, message = boundedValidationMessage(outcome.message))),
-                toast = boundedValidationMessage(outcome.message),
-            ),
-        )
     }
     is SettingsSecondaryIntent.CredentialValidationCompleted -> applyCredentialOutcome(
         state,
@@ -455,7 +505,7 @@ fun reduceSettingsSecondary(
         intent.outcome,
     )
     SettingsSecondaryIntent.DismissToast -> SettingsSecondaryReduction(
-        state.copy(toast = null, lastDeletedProvider = null, lastDeletedProviderIndex = null),
+        state.clearUndoTarget().copy(toast = null),
     )
 }
 
@@ -511,21 +561,27 @@ private fun applyCredentialOutcome(
     }
     val settledState = state.copy(pendingCredentialValidation = null, saving = false)
     return when (outcome) {
-    is SettingsSecondaryCredentialOutcome.Rejected -> SettingsSecondaryReduction(
-        settledState.copy(
-            saving = false,
-            overlay = (state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration)?.let {
-                SettingsSecondaryOverlay.ProviderConfiguration(
-                    it.draft.copy(validationMessage = boundedValidationMessage(outcome.message)),
-                )
-            } ?: state.overlay,
-            toast = boundedValidationMessage(outcome.message),
-        ),
-    )
+    is SettingsSecondaryCredentialOutcome.Rejected -> {
+        val rejected = SettingsSecondaryReduction(
+            settledState.copy(
+                saving = false,
+                overlay = (state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration)?.let {
+                    SettingsSecondaryOverlay.ProviderConfiguration(
+                        it.draft.copy(validationMessage = boundedValidationMessage(outcome.message)),
+                    )
+                } ?: state.overlay,
+                toast = boundedValidationMessage(outcome.message),
+            ),
+        )
+        SettingsSecondaryReduction(rejected.state.clearUndoTarget(), rejected.effect)
+    }
     is SettingsSecondaryCredentialOutcome.Accepted -> {
         val overlay = state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration
             ?: return SettingsSecondaryReduction(settledState.copy(saving = false))
         val draft = overlay.draft
+        if (settledState.lastDeletedProvider != null || settledState.toast == SETTINGS_SECONDARY_PROVIDER_REMOVED_TOAST) {
+            return SettingsSecondaryReduction(settledState.clearUndoTarget())
+        }
         val editTarget = draft.existingProviderId
         // A native identity is untrusted: blank, padded, control-bearing, or oversized results
         // fail closed instead of reaching ProviderUi or its provider semantics tags.
@@ -587,7 +643,7 @@ private fun rejectProviderIdentity(
     draft: ProviderDraft,
     message: String,
 ): SettingsSecondaryReduction = SettingsSecondaryReduction(
-    state.copy(
+    state.clearUndoTarget().copy(
         saving = false,
         overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft.copy(validationMessage = message)),
         toast = message,
@@ -605,6 +661,18 @@ internal fun admitProviderId(value: String?): String? {
     if (id.codePointCount(0, id.length) > SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS) return null
     if (id.any { it.isISOControl() }) return null
     return id
+}
+
+private fun SettingsSecondaryUiState.clearUndoTarget(): SettingsSecondaryUiState =
+    copy(lastDeletedProvider = null, lastDeletedProviderIndex = null)
+
+private fun boundedModelCheckMessage(value: String, engine: VoiceEngine): String {
+    val fallback = when (engine) {
+        VoiceEngine.SYSTEM -> "System voice model check failed."
+        VoiceEngine.DICTUS -> "DictusEngine model check failed."
+        VoiceEngine.WHISPER -> "Whisper model check failed."
+    }
+    return value.ifBlank { fallback }.takeCodePoints(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)
 }
 
 private fun SettingsSecondaryUiState.updateProviderDraft(
