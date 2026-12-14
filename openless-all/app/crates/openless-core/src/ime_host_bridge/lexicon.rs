@@ -435,10 +435,11 @@ impl Lexicon {
         let mut beams: Vec<[Vec<Path>; 4]> =
             (0..=input.len()).map(|_| Default::default()).collect();
         const EMPTY: [u32; 2] = crate::ime_compact_lm::CompositionLm::EMPTY;
+        let lm_start = lm.as_ref().map_or(EMPTY, |lm| lm.start());
         beams[0][0].push(Path {
             score: 0,
             text: String::new(),
-            ctx: lm.as_ref().map_or(EMPTY, |lm| lm.start()),
+            ctx: lm_start,
             english_edges: 0,
             technical_only: true,
             last_english: false,
@@ -505,6 +506,9 @@ impl Lexicon {
                         } else {
                             0
                         };
+                        // All Latin predecessors restart from the same context.
+                        // Cache only this edge's transition, not a cross-request score.
+                        let mut restart = None;
                         for (state, paths) in source.iter().enumerate() {
                             if paths.is_empty() || (!chinese && !technical && state & 2 != 0) {
                                 continue;
@@ -516,7 +520,12 @@ impl Lexicon {
                                 width
                             };
                             for path in paths {
-                                if !scope.allows(&path.text, path.english_edges, path.last_english)
+                                if scope != mixed::Scope::Any
+                                    && !scope.allows(
+                                        &path.text,
+                                        path.english_edges,
+                                        path.last_english,
+                                    )
                                 {
                                     continue;
                                 }
@@ -541,15 +550,6 @@ impl Lexicon {
                                     }
                                 }
                                 let mut score = path.score + weight;
-                                if !chinese
-                                    && text.len() == 1
-                                    && completion == 0
-                                    && !path.last_english
-                                    && (mixed::identifier_after(&path.text)
-                                        || path.text.ends_with(['语', '州', '族', '性']))
-                                {
-                                    score += 18;
-                                }
                                 // Bound both the one-letter boundary bonus and the verb bonus
                                 // before skipping the remaining sorted predecessors.
                                 if (!chinese || lm.is_none() && native_pairs.is_empty())
@@ -575,12 +575,13 @@ impl Lexicon {
                                 // boundary, then carry the new Chinese history normally.
                                 if chinese {
                                     if let (Some(lm), Some((ids, len))) = (&mut lm, &ids) {
-                                        let history = if path.last_english {
-                                            lm.start()
+                                        let (gain, next) = if path.last_english {
+                                            *restart.get_or_insert_with(|| {
+                                                lm.advance(lm_start, &ids[..*len])
+                                            })
                                         } else {
-                                            path.ctx
+                                            lm.advance(path.ctx, &ids[..*len])
                                         };
-                                        let (gain, next) = lm.advance(history, &ids[..*len]);
                                         score += gain;
                                         ctx = next;
                                     }
@@ -593,6 +594,15 @@ impl Lexicon {
                                     {
                                         score += 8;
                                     }
+                                }
+                                if !chinese
+                                    && text.len() == 1
+                                    && completion == 0
+                                    && !path.last_english
+                                    && (path.text.ends_with(['语', '州', '族', '性'])
+                                        || mixed::identifier_after(&path.text))
+                                {
+                                    score += 18;
                                 }
                                 let space = !chinese && path.last_english;
                                 if space {
@@ -607,46 +617,51 @@ impl Lexicon {
                                 if dest.len() >= width && score <= dest[width - 1].score {
                                     continue;
                                 }
-                                if let Some(i) = dest.iter().position(|row| {
-                                    row.english_edges == path.english_edges + u8::from(!chinese)
+                                let bytes = path.text.len() + text.len() + usize::from(space);
+                                let duplicate = dest.iter().position(|row| {
+                                    row.text.len() == bytes
+                                        && row.english_edges
+                                            == path.english_edges + u8::from(!chinese)
                                         && row.technical_only
                                             == (path.technical_only && (chinese || technical))
                                         && (state == 1 || end == input.len() || row.ctx == ctx)
-                                        && row.text.len()
-                                            == path.text.len() + text.len() + usize::from(space)
-                                        && row.text.starts_with(&path.text)
                                         && row.text.ends_with(text)
-                                }) {
+                                        && row.text.starts_with(&path.text)
+                                });
+                                // The cutoff above guarantees entry. Evict first so that
+                                // the destination never needs width+1 slots, and recycle
+                                // the old path's text allocation on this hot path.
+                                let mut candidate = if let Some(i) = duplicate {
                                     if dest[i].score >= score {
                                         continue;
                                     }
-                                    dest.remove(i);
-                                }
+                                    dest.remove(i).text
+                                } else if dest.len() == width {
+                                    dest.pop().unwrap().text
+                                } else {
+                                    String::with_capacity(bytes)
+                                };
                                 let i = dest.partition_point(|row| row.score >= score);
-                                if i < width {
-                                    let mut candidate = String::with_capacity(
-                                        path.text.len() + text.len() + usize::from(space),
-                                    );
-                                    candidate.push_str(&path.text);
-                                    if space {
-                                        candidate.push(' ');
-                                    }
-                                    candidate.push_str(text);
-                                    dest.insert(
-                                        i,
-                                        Path {
-                                            score,
-                                            text: candidate,
-                                            ctx,
-                                            english_edges: path.english_edges + u8::from(!chinese),
-                                            technical_only: path.technical_only
-                                                && (chinese || technical),
-                                            last_english: !chinese,
-                                            completion,
-                                        },
-                                    );
-                                    dest.truncate(width);
+                                candidate.clear();
+                                candidate.reserve(bytes);
+                                candidate.push_str(&path.text);
+                                if space {
+                                    candidate.push(' ');
                                 }
+                                candidate.push_str(text);
+                                dest.insert(
+                                    i,
+                                    Path {
+                                        score,
+                                        text: candidate,
+                                        ctx,
+                                        english_edges: path.english_edges + u8::from(!chinese),
+                                        technical_only: path.technical_only
+                                            && (chinese || technical),
+                                        last_english: !chinese,
+                                        completion,
+                                    },
+                                );
                             }
                         }
                     };
