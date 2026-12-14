@@ -1418,25 +1418,25 @@ internal class ImeTypingPanel(
 
         override fun onDraw(canvas: Canvas) {
             val scale = (this@ImeTypingPanel.width / 1080f).coerceAtLeast(0.1f)
-            val radius = kotlin.math.round(24f * scale)
             val pad = 0.5f
             val topHeight = minOf(98f * scale, height * 0.72f)
-            rect.set(pad, pad, width - pad, topHeight)
+            val radius: Float
+            val centerY: Float
+            if (accentHighlight) {
+                // Swipe-up preview: clean square box centered horizontally.
+                val side = minOf(width - 2f * pad, topHeight - 2f * pad).coerceAtLeast(1f)
+                val left = (width - side) / 2f
+                rect.set(left, pad, left + side, pad + side)
+                radius = kotlin.math.round(10f * scale)
+                centerY = pad + side / 2f
+            } else {
+                // Key-press preview: clean rounded rectangle without bottom triangular tail.
+                rect.set(pad, pad, width - pad, topHeight)
+                radius = kotlin.math.round(18f * scale)
+                centerY = topHeight / 2f
+            }
             outline.reset()
-            // One continuous outline: no stroked seam across the bubble/neck join.
-            val neck = (width - 36f * scale).coerceAtLeast(width * 0.4f) / 2f
-            outline.moveTo(radius, pad)
-            outline.lineTo(width - radius, pad)
-            outline.quadTo(width - pad, pad, width - pad, radius)
-            outline.lineTo(width - pad, topHeight - radius)
-            outline.quadTo(width - pad, topHeight, width - radius, topHeight)
-            outline.cubicTo(width - neck, topHeight, width - neck, topHeight + 12f * scale, width - neck, height - pad)
-            outline.lineTo(neck, height - pad)
-            outline.cubicTo(neck, topHeight + 12f * scale, neck, topHeight, radius, topHeight)
-            outline.quadTo(pad, topHeight, pad, topHeight - radius)
-            outline.lineTo(pad, radius)
-            outline.quadTo(pad, pad, radius, pad)
-            outline.close()
+            outline.addRoundRect(rect, radius, radius, Path.Direction.CW)
             bgPaint.color = if (accentHighlight) { if (palette.dark) 0xFF2C2C2C.toInt() else 0xFF4C4C4C.toInt() }
                 else if (palette.dark) 0xFF535353.toInt() else palette.key
             canvas.drawPath(outline, bgPaint)
@@ -1453,7 +1453,7 @@ internal class ImeTypingPanel(
                 else -> 82f
             } * scale
             val fm = textPaint.fontMetrics
-            val baseline = topHeight / 2f - (fm.ascent + fm.descent) / 2f
+            val baseline = centerY - (fm.ascent + fm.descent) / 2f
             canvas.drawText(glyph, width / 2f, baseline, textPaint)
         }
     }
