@@ -38,12 +38,13 @@ internal class StrokeInputRepository(context: Context) {
     fun searchAsync(pattern: String, predictionContext: String, callback: (List<String>) -> Unit) {
         val epoch = queryEpoch.incrementAndGet()
         executor.execute {
+            if (epoch != queryEpoch.get()) return@execute
             val result = if (pattern.isEmpty()) emptyList() else runCatching {
                 val candidates = queryRime(pattern).ifEmpty { fallbackCandidates(pattern) }
                 rankWithUserPicks(pattern, RimePrediction.rank(candidates, predictionContext))
             }.getOrElse { failure ->
                 android.util.Log.w("OpenLessStroke", "rime stroke query failed: ${failure.javaClass.simpleName}")
-                rankWithUserPicks(pattern, fallbackCandidates(pattern))
+                runCatching { rankWithUserPicks(pattern, fallbackCandidates(pattern)) }.getOrDefault(emptyList())
             }
             main.post { if (epoch == queryEpoch.get()) callback(result) }
         }

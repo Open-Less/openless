@@ -311,54 +311,51 @@ class ImeRemainingPanelsInstrumentedTest {
             findKey(strokePanel, "乙").performClick()
             findKey(strokePanel, "通配").performClick()
             findKey(strokePanel, "分词").performClick()
-            findKey(strokePanel, "繁").performClick()
+            findKey(strokePanel, "符号").performClick()
             findKey(strokePanel, "空格").performClick()
             findKey(strokePanel, "←").performClick()
             findKey(strokePanel, "↵").performClick()
-            findKey(strokePanel, "清除").performClick()
+            findKey(strokePanel, "重输").performClick()
             findKey(strokePanel, "123").performClick()
-            findKey(strokePanel, "：").performClick()
-            findKey(strokePanel, "；").performClick()
+            findKey(strokePanel, "，").performClick()
+            findKey(strokePanel, "。").performClick()
         }
         assertEquals(
-            listOf("h", "s", "p", "n", "z", "*", "segment", "script", "space", "backspace", "enter", "clear", "numbers"),
+            listOf("h", "s", "p", "n", "z", "*", "segment", "symbols", "space", "backspace", "enter", "clear", "numbers"),
             commands,
         )
-        assertEquals(listOf(":", ";"), texts)
+        assertEquals(listOf("，", "。"), texts)
     }
 
     @Test
-    fun digitKeysSwipeUpEmitDigits() {
+    fun strokeKeysNeverLeakDigitsOnSwipe() {
         onMain {
             buildStrokePanel()
             strokeRender()
-            val digitOne = findKey(strokePanel, "一")
-            val digitNine = findKey(strokePanel, "；")
-            listOf(digitOne to "1", digitNine to "9").forEach { (key, digit) ->
+            listOf("一", "乙", "通配").forEach { glyph ->
+                val key = findKey(strokePanel, glyph)
                 val x = key.width / 2f
                 dispatch(key, MotionEvent.ACTION_DOWN, x, key.height / 2f)
                 dispatch(key, MotionEvent.ACTION_MOVE, x, -dp(40).toFloat())
                 dispatch(key, MotionEvent.ACTION_UP, x, -dp(40).toFloat())
-                assertTrue("swipe up 应产生 $digit", texts.contains(digit))
             }
         }
-        assertTrue(texts.contains("1"))
-        assertTrue(texts.contains("9"))
+        assertTrue(texts.isEmpty())
         assertFalse(commands.contains("h"))
     }
 
     @Test
-    fun punctuationPageFlipUsesLatestValues() {
+    fun fixedPunctuationIgnoresLegacyPages() {
         val firstPage = listOf("、", "。", "，")
         val secondPage = listOf("〈", "〉", "「")
         onMain {
             buildStrokePanel()
             strokeRender(punctuation = firstPage)
-            val railKey = findKey(strokePanel, "、")
+            val railKey = findKey(strokePanel, "，")
             strokeRender(punctuation = secondPage)
             railKey.performClick()
         }
-        assertEquals(listOf("〈"), texts)
+        assertEquals(listOf("，"), texts)
     }
 
     @Test
@@ -401,13 +398,12 @@ class ImeRemainingPanelsInstrumentedTest {
     }
 
     @Test
-    fun strokeDigitLabelsExposeDigitAndStrokeGlyphOnTwoLines() {
+    fun strokeLabelsExposeOnlyStrokeGlyph() {
         onMain {
             buildStrokePanel()
             strokeRender()
             val one = findKey(strokePanel, "一")
-            assertTrue("标签应同时含数字 1 与笔画字形 一", one.text.toString().contains("1"))
-            assertTrue("笔画键至少两行以容纳数字提示", one.maxLines >= 2 || one.lineCount >= 2)
+            assertEquals("一", one.text.toString())
         }
     }
 

@@ -39,7 +39,8 @@ internal class ImeLocalChineseSession(
             showLocalChinese(mode, strokes, ::ink)
             setCandidatePagination(null)
             submitCandidates(words.map { text -> ImeTypingPanel.Candidate(text, {
-                if (generation == ticket && active() == mode) choose(text)
+                if (generation == ticket && active() == mode &&
+                    (mode != "handwriting" || acceptsLocalInk(strokes))) choose(text)
             }) }, code.ifEmpty { null }, error ?: mode, composition = ticket, displayFrame = true)
         }
     }

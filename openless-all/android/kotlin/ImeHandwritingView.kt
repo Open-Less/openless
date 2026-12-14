@@ -20,6 +20,8 @@ internal class ImeHandwritingView(context:Context, private val overlay:Boolean=f
     private fun baseWidth()=prefs.getInt("ime_ink_width",3).coerceIn(1,8)*resources.displayMetrics.density
     var recognitionDelayMs = 0L
     private var waiting = false
+    // The preceding recognition may finish while the next stroke is still in flight.
+    fun acceptsCandidatesFor(ink: List<List<Pair<Float, Float>>>) = !drawing && !waiting && strokes == ink
     private val recognize = Runnable { waiting = false; changed(strokes.map { it.toList() }) }
     private fun stopTimer() { removeCallbacks(recognize); waiting = false }
     fun flushRecognition() { if (waiting) { stopTimer(); recognize.run() } }
@@ -31,7 +33,9 @@ internal class ImeHandwritingView(context:Context, private val overlay:Boolean=f
         contentDescription = "手写画板，支持多笔画"
         if (!overlay) {
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(0xfff3f4f6.toInt()); setStroke(1, 0xffc8cbd0.toInt())
+                orientation = android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM
+                colors = intArrayOf(0xfff8f9fa.toInt(), 0xffeceef1.toInt())
+                setStroke(1, 0xffc8cbd0.toInt())
                 cornerRadius = 12f * resources.displayMetrics.density
             }
             guide.pathEffect = android.graphics.DashPathEffect(floatArrayOf(9f, 8f), 0f)
@@ -80,17 +84,32 @@ internal class ImeHandwritingView(context:Context, private val overlay:Boolean=f
     }
     private fun point(e:MotionEvent){
         val index=e.findPointerIndex(pointer);if(index<0){cancelStroke();return};val s=strokes.lastOrNull()?:return
-        val x=(e.getX(index)/width).coerceIn(0f,1f);val y=(e.getY(index)/height).coerceIn(0f,1f)
-        if(!x.isFinite()||!y.isFinite()||s.size>=256||strokes.sumOf{it.size}>=4096)return
-        val d=display.last();val last=d.lastOrNull();val dt=if(last==null)0 else e.eventTime-last.time
+        for (i in 0 until e.historySize) {
+            sample(s, e, index, e.getHistoricalX(index,i), e.getHistoricalY(index,i), e.getHistoricalEventTime(i), false)
+        }
+        sample(s, e, index, e.getX(index), e.getY(index), e.eventTime, e.actionMasked == MotionEvent.ACTION_UP)
+        invalidate()
+    }
+    private fun sample(s: MutableList<Pair<Float,Float>>, e: MotionEvent, index: Int, px: Float, py: Float, time: Long, end: Boolean) {
+        if (!px.isFinite() || !py.isFinite()) return
+        val x=(px/width).coerceIn(0f,1f);val y=(py/height).coerceIn(0f,1f)
+        val d = display.last()
+        val last = d.lastOrNull()
+        if (last != null && !end && hypot((x-last.x)*width, (y-last.y)*height) < resources.displayMetrics.density) return
+        // Decimate rather than truncating a long curve and losing its final hook.
+        if (s.size >= 256 || strokes.sumOf { it.size } >= 4096) {
+            if (s.size < 3) { if (s.isNotEmpty()) { s.removeAt(s.lastIndex); d.removeAt(d.lastIndex) } else return }
+            else for (i in s.lastIndex - 1 downTo 1 step 2) { s.removeAt(i); d.removeAt(i) }
+        }
+        val dt=if(last==null)0 else time-last.time
         val speed=if(last!=null&&dt>0)hypot((x-last.x)*width,(y-last.y)*height)/dt/resources.displayMetrics.density else 0f
         val pressure=e.getPressure(index);val stylus=e.getToolType(index)==MotionEvent.TOOL_TYPE_STYLUS||e.getToolType(index)==MotionEvent.TOOL_TYPE_ERASER
         val range=e.device?.getMotionRange(MotionEvent.AXIS_PRESSURE,e.source)
         val hardware=stylus&&range!=null&&range.range>0f&&pressure.isFinite()&&pressure>range.min&&pressure<=range.max
-        val normalized=if(hardware&&range!=null)((pressure-range.min)/range.range).coerceIn(0f,1f)else 0f
+        val normalized=if(hardware)((pressure-range.min)/range.range).coerceIn(0f,1f)else 0f
         val factor=if(!prefs.getBoolean("ime_ink_dynamic",true))1f else if(hardware)0.45f+normalized*1.1f else (1.2f/(1f+speed*0.55f)).coerceIn(0.45f,1.2f)
         val target=baseWidth()*factor;val w=last?.let{it.width*0.65f+target*0.35f}?:target
-        s.add(x to y);d.add(Ink(x,y,e.eventTime,w));invalidate()
+        s.add(x to y);d.add(Ink(x,y,time,w))
     }
     override fun onDetachedFromWindow(){if(drawing)cancelStroke();stopTimer();super.onDetachedFromWindow()}
     override fun performClick():Boolean{super.performClick();return true}

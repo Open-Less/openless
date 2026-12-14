@@ -4,10 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.res.Configuration
 import android.content.pm.PackageManager
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.icu.text.Transliterator
@@ -846,13 +843,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // comment for the shared-vs-owned boundary.
     private val strokeController by lazy { StrokeInputController(this) }
 
-    // Single source of truth for the encode row's blue text, reused as-is
-    // (not a new similar blue) for the selected/first candidate. A property,
-    // not a val, since it must track the live system theme, not whatever it
-    // resolved to when the service was first created.
-    internal val strokeEncodeAccentColor: Int
-        get() = tone(Color.rgb(120, 190, 255), Color.rgb(20, 110, 220))
-
     /**
      * True when the keyboard should render its dark palette — follows the
      * OpenLess app's OWN Settings > Appearance choice, written by native
@@ -895,79 +885,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return runCatching { simplifiedToTraditional.transliterate(text) }.getOrDefault(text)
     }
 
-        // The 5th stroke has no plain-text glyph in the encode preview — it's
-    // drawn as the same shape as the "5" key's own icon (an ImageSpan), so
-    // the preview and the key read as the same stroke instead of the bare
-    // "乙" character.
-    internal fun displayStrokeCode(code: String): CharSequence {
-        val builder = android.text.SpannableStringBuilder()
-        code.forEach { stroke ->
-            when (stroke) {
-                'h' -> builder.append('一')
-                's' -> builder.append('丨')
-                'p' -> builder.append('丿')
-                'n' -> builder.append('丶')
-                'z' -> {
-                    val start = builder.length
-                    builder.append(' ')
-                    val align = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        android.text.style.DynamicDrawableSpan.ALIGN_CENTER
-                    } else {
-                        android.text.style.ImageSpan.ALIGN_BOTTOM
-                    }
-                    builder.setSpan(
-                        android.text.style.ImageSpan(strokeFifthGlyphDrawable(), align),
-                        start,
-                        builder.length,
-                        android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
-                    )
-                }
-                '*' -> builder.append('＊')
-                else -> builder.append(stroke)
-            }
-        }
-        return builder
-    }
-
-    /** Same diagonal-then-horizontal shape as the "5" key's own icon, sized and colored to sit inline in strokePreview's text. */
-    private fun strokeFifthGlyphDrawable(): android.graphics.drawable.Drawable {
-        val sizePx = (14f * resources.displayMetrics.scaledDensity).toInt().coerceAtLeast(dp(12))
-        val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = strokeEncodeAccentColor
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            strokeWidth = sizePx * 0.09f
-        }
-        return object : android.graphics.drawable.Drawable() {
-            override fun draw(canvas: Canvas) {
-                // The path's ink only ever spanned y=[34.67, 68] of its
-                // original 100-unit design space (a bare third of the box).
-                // Rescaled + repositioned here so the ink fills the box with
-                // a small, even margin top and bottom — matching how a
-                // plain character glyph (e.g. the "丨" stroke's own) sits
-                // within its line — instead of either that ~33%-tall island
-                // or (an earlier attempt) flush against the bottom edge with
-                // all the blank space pushed to the top.
-                val inkTop = 34.67f
-                val inkBottom = 68f
-                val marginFraction = 0.12f
-                val boxHeight = bounds.height().toFloat()
-                val unit = (boxHeight * (1f - 2f * marginFraction)) / (inkBottom - inkTop)
-                val topPixels = bounds.top + boxHeight * marginFraction
-                val cx = bounds.left + bounds.width() / 2f
-                val path = Path().apply {
-                    moveTo(cx + 1f * unit, topPixels)
-                    lineTo(cx - 14f * unit, topPixels + (inkBottom - inkTop) * unit)
-                    lineTo(cx + 16f * unit, topPixels + (inkBottom - inkTop) * unit)
-                }
-                canvas.drawPath(path, glyphPaint)
-            }
-            override fun setAlpha(alpha: Int) { glyphPaint.alpha = alpha }
-            override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { glyphPaint.colorFilter = colorFilter }
-            @Deprecated("Deprecated in Java", ReplaceWith("PixelFormat.TRANSLUCENT", "android.graphics.PixelFormat"))
-            override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
-        }.apply { setBounds(0, 0, sizePx, sizePx) }
+    internal fun displayStrokeCode(code: String): String = buildString {
+        for (key in code) append("一丨丿丶乙？".getOrNull("hspnz*".indexOf(key)) ?: key)
     }
 
     private fun restoreScriptPreference() {

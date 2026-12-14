@@ -55,13 +55,12 @@ internal class ImeStrokePanel(
     private var symbolPage = 0
     private var symbolPageCount = 1
     private var symbols: List<String> = emptyList()
-    private var punctuation: List<String> = emptyList()
+    private val fixedMarks = listOf("，", "。", "？", "！")
     private var blocked = false
     private var expandedOverlay: View? = null
     private var lastCandidates: List<Candidate> = emptyList()
 
     private val keys = mutableListOf<ImeActionButton>()
-    private var punctuationKeys = emptyList<ImeActionButton>()
     private var symbolKeys = emptyList<ImeActionButton>()
     private var symbolPageLabel: TextView? = null
 
@@ -101,16 +100,13 @@ internal class ImeStrokePanel(
             numberMode -> Geometry.NUMBER
             else -> Geometry.STROKE
         }
-        val punctuationCapacityChanged =
-            nextGeometry == Geometry.STROKE && punctuation.size != this.punctuation.size
 
         this.preeditText = preedit
         this.symbolPage = symbolPage
         this.symbolPageCount = symbolPageCount.coerceAtLeast(1)
         this.symbols = symbols
-        this.punctuation = punctuation
 
-        if (nextGeometry != geometry || punctuationCapacityChanged) {
+        if (nextGeometry != geometry) {
             cancelInteractions()
             geometry = nextGeometry
             rebuildBody()
@@ -157,7 +153,6 @@ internal class ImeStrokePanel(
     private fun rebuildBody() {
         closeExpandedOverlay()
         keys.clear()
-        punctuationKeys = emptyList()
         symbolKeys = emptyList()
         symbolPageLabel = null
         body.removeAllViews()
@@ -183,16 +178,12 @@ internal class ImeStrokePanel(
             setPadding(dp(1), dp(1), dp(1), dp(1))
             background = rounded(palette.auxiliary, dp(6))
         }
-        rail.addView(
-            commandKey("▲", ui("上一组标点", "Previous punctuation set"), "", labelSize = 12f, explicitAction = { onPunctuationPage(-1) }),
-            LayoutParams(LayoutParams.MATCH_PARENT, dp(20)),
-        )
-        val marks = punctuationList()
-        val buttons = marks.mapIndexed { index, mark ->
+        rail.tag = "ime-stroke-punctuation"
+        fixedMarks.forEach { mark ->
             keyButton(
                 label = mark,
                 description = ui("标点 $mark", "Punctuation $mark"),
-                onAction = { punctuationList().getOrNull(index)?.let(onText) },
+                onAction = { onText(mark) },
                 labelSize = 17f,
             ).also { key ->
                 rail.addView(key, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
@@ -200,11 +191,6 @@ internal class ImeStrokePanel(
                 })
             }
         }
-        punctuationKeys = buttons
-        rail.addView(
-            commandKey("▼", ui("下一组标点", "Next punctuation set"), "", labelSize = 12f, explicitAction = { onPunctuationPage(1) }),
-            LayoutParams(LayoutParams.MATCH_PARENT, dp(20)),
-        )
         return rail
     }
 
@@ -215,36 +201,36 @@ internal class ImeStrokePanel(
         }
         val rows = listOf(
             listOf(
-                commandKey("1\n一", ui("横", "Horizontal stroke"), "h", swipeDigit = "1"),
-                commandKey("2\n丨", ui("竖", "Vertical stroke"), "s", swipeDigit = "2"),
-                commandKey("3\n丿", ui("撇", "Left falling stroke"), "p", swipeDigit = "3"),
+                commandKey("一", ui("横", "Horizontal stroke"), "h"),
+                commandKey("丨", ui("竖", "Vertical stroke"), "s"),
+                commandKey("丿", ui("撇", "Left falling stroke"), "p"),
             ),
             listOf(
-                commandKey("4\n丶", ui("点", "Dot stroke"), "n", swipeDigit = "4"),
-                commandKey("5\n乙", ui("折", "Turning stroke"), "z", swipeDigit = "5"),
-                commandKey("6\n？", ui("通配符", "Wildcard"), "*", swipeDigit = "6"),
+                commandKey("丶", ui("点", "Dot stroke"), "n"),
+                commandKey("乙", ui("折", "Turning stroke"), "z"),
+                commandKey("通配\n？", ui("通配符", "Wildcard"), "*"),
             ),
             listOf(
-                commandKey("7\n分词", ui("分词", "Segment word"), "segment", swipeDigit = "7"),
-                textKey("8\n：", ui("冒号", "Colon"), ":", swipeDigit = "8"),
-                commandKey("9\n语音", ui("语音输入", "Voice input"), "voice", swipeDigit = "9"),
+                commandKey("123", ui("数字与符号", "Numbers and symbols"), "numbers"),
+                commandKey("分词", ui("分词", "Segment word"), "segment"),
+                commandKey("语音", ui("语音输入", "Voice input"), "voice"),
             ),
             listOf(
+                commandKey("符号", ui("符号", "Symbols"), "symbols", labelSize = 15f),
+                spaceButton(),
                 commandKey("中/EN", ui("切换中英文", "Switch language"), "language", labelSize = 14f).apply {
                     tag = "ime-stroke-language"; keyboardSwipe.bind(this)
                 },
-                spaceButton(),
-                commandKey("符号", ui("符号", "Symbols"), "symbols", labelSize = 15f),
             ),
         )
-        rows.forEachIndexed { index, rowKeys ->
+        rows.forEach { rowKeys ->
             val row = LinearLayout(context).apply { gravity = Gravity.CENTER }
             rowKeys.forEach { key ->
                 row.addView(key, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
                     setMargins(dp(2), dp(2), dp(2), dp(2))
                 })
             }
-            grid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 0, if (index < 2) 1.22f else 1f))
+            grid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         }
         return grid
     }
@@ -256,9 +242,9 @@ internal class ImeStrokePanel(
         }
         val cells = listOf(
             commandKey("←", ui("退格", "Backspace"), "backspace", repeat = true, labelSize = 22f),
+            commandKey("重输", ui("清除笔画编码", "Clear stroke code"), "clear", labelSize = 15f),
             commandKey("↵", ui("回车", "Enter"), "enter", labelSize = 22f),
-            commandKey("清除", ui("清除笔画编码", "Clear stroke code"), "clear", labelSize = 15f),
-            commandKey("123", ui("数字与符号", "Numbers and symbols"), "numbers", labelSize = 15f),
+            commandKey("回车", ui("回车", "Enter"), "enter", labelSize = 15f),
         )
         cells.forEach { key ->
             actions.addView(key, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
@@ -366,17 +352,7 @@ internal class ImeStrokePanel(
 
     private fun updateDynamicContent() {
         when (geometry) {
-            Geometry.STROKE -> {
-                val marks = punctuationList()
-                punctuationKeys.forEachIndexed { index, key ->
-                    val label = marks.getOrNull(index).orEmpty()
-                    key.text = label
-                    key.contentDescription = if (label.isEmpty()) "" else ui("标点 $label", "Punctuation $label")
-                    key.visibility = if (label.isEmpty()) INVISIBLE else VISIBLE
-                    key.isEnabled = label.isNotEmpty() && isEnabled && !blocked
-                }
-            }
-            Geometry.NUMBER -> Unit
+            Geometry.STROKE, Geometry.NUMBER -> Unit
             Geometry.SYMBOL -> {
                 val items = symbolItems()
                 symbolKeys.forEachIndexed { index, key ->
@@ -447,25 +423,21 @@ internal class ImeStrokePanel(
         label: String,
         description: String,
         command: String,
-        swipeDigit: String? = null,
         repeat: Boolean = false,
         labelSize: Float = 16f,
-        explicitAction: (() -> Unit)? = null,
     ): ImeActionButton = keyButton(
         label = label,
         description = description,
-        onAction = explicitAction ?: { if (command.isNotEmpty()) onCommand(command) },
-        onSwipeUp = swipeDigit?.let { digit -> { onText(digit) } },
+        onAction = { onCommand(command) },
         repeat = repeat,
         labelSize = labelSize,
     )
 
-    private fun textKey(label: String, description: String, text: String, swipeDigit: String? = null, labelSize: Float = 16f): ImeActionButton =
+    private fun textKey(label: String, description: String, text: String, labelSize: Float = 16f): ImeActionButton =
         keyButton(
             label = label,
             description = description,
             onAction = { onText(text) },
-            onSwipeUp = swipeDigit?.let { digit -> { onText(digit) } },
             labelSize = labelSize,
         )
 
@@ -473,9 +445,9 @@ internal class ImeStrokePanel(
         label = ui("空格", "space"),
         description = ui("空格，长按说话", "Space, hold to speak"),
         onAction = { onCommand("space") },
-        onSwipeUp = { onText("0") },
         onHold = { onCommand("voice_hold") },
-        holdDelay = 900L,
+        holdDelay = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
+            .getInt("ime_hold_delay", android.view.ViewConfiguration.getLongPressTimeout()).coerceIn(200, 1000).toLong(),
         labelSize = 15f,
     )
 
@@ -483,7 +455,6 @@ internal class ImeStrokePanel(
         label: String,
         description: String,
         onAction: () -> Unit,
-        onSwipeUp: (() -> Unit)? = null,
         onHold: (() -> Unit)? = null,
         repeat: Boolean = false,
         holdDelay: Long = 500L,
@@ -497,12 +468,11 @@ internal class ImeStrokePanel(
             onAction = onAction,
             onHold = onHold,
             repeatOnHold = repeat,
-            onSwipeUp = onSwipeUp,
             holdDelayMs = holdDelay,
             onFeedback = onFeedback,
             interactionPolicy = policy,
         )
-        val stroke = label.substringAfter('\n') in listOf("一", "丨", "丿", "丶", "乙", "？")
+        val stroke = label in listOf("一", "丨", "丿", "丶", "乙", "通配\n？")
         button.textSize = if (stroke) 26f else labelSize
         button.background = android.graphics.drawable.StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), rounded(palette.pressed, dp(9)))
@@ -518,9 +488,6 @@ internal class ImeStrokePanel(
         keys.add(button)
         return button
     }
-
-    private fun punctuationList(): List<String> =
-        punctuation.ifEmpty { listOf(",", "°", "?", "!", "~") }
 
     private fun symbolItems(): List<String> = symbols
 

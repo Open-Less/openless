@@ -2,18 +2,92 @@ package com.openless.app
 
 import android.view.View
 
+/** Main-thread composition. Only an answer for the current prefix can be selected. */
+internal class StrokeComposition(
+    private val lookup: (String, String, (List<String>) -> Unit) -> Unit,
+    private val commit: (String) -> Boolean,
+    private val learn: (String, String, Boolean) -> Unit,
+    private val changed: () -> Unit,
+) {
+    var code = ""; private set
+    private val segments = mutableListOf<String>()
+    val prefix get() = segments.joinToString("")
+    var matches = emptyList<String>(); private set
+    var revision = 0L; private set
+    private var pending = false
+    private val queued = ArrayDeque<() -> Unit>()
+
+    fun reset() {
+        queued.clear()
+        clearCode()
+        segments.clear()
+        changed()
+    }
+    private fun clearCode() {
+        revision++
+        code = ""
+        matches = emptyList()
+        pending = false
+    }
+    fun append(key: String) {
+        if (code.length < 32 && key.length == 1 && key[0] in "hspnz*") update(code + key)
+    }
+    fun backspace(): Boolean {
+        when {
+            code.isNotEmpty() -> update(code.dropLast(1))
+            segments.isNotEmpty() -> { segments.removeAt(segments.lastIndex); revision++; changed() }
+            else -> return false
+        }
+        return true
+    }
+    private fun update(value: String) {
+        clearCode()
+        code = value
+        pending = value.isNotEmpty()
+        val ticket = revision
+        changed()
+        if (pending) lookup(value, prefix) { result ->
+            if (revision != ticket) return@lookup
+            matches = result.distinct()
+            pending = false
+            changed()
+            val replay = queued.toList()
+            queued.clear()
+            replay.forEach { it() }
+        }
+    }
+    // Preserve order across a fast space/segment followed by more input, without
+    // serializing ordinary strokes behind obsolete prefix queries.
+    fun dispatch(boundary: Boolean, action: () -> Unit) {
+        if (pending && (boundary || queued.isNotEmpty())) queued.addLast { dispatch(boundary, action) }
+        else action()
+    }
+    fun segment() {
+        segments.add(matches.firstOrNull() ?: return)
+        clearCode()
+        changed()
+    }
+    fun select(ticket: Long, word: String): Boolean {
+        if (ticket != revision || pending) return false
+        if (code.isNotEmpty() && word !in matches) return false
+        val value = prefix + word
+        if (value.isEmpty() || !commit(value)) return false
+        if (code.isNotEmpty()) learn(code, word, word == matches.firstOrNull())
+        reset()
+        return true
+    }
+    val composing get() = code.isNotEmpty() || segments.isNotEmpty()
+    fun confirm(): Boolean = select(revision, matches.firstOrNull().orEmpty())
+}
+
 internal class StrokeInputController(private val service: OpenLessImeService) {
     private val strokeRepository by lazy { StrokeInputRepository(service) }
-
-    private var strokeCode = ""
-    private var strokeQueryEpoch = 0L
-    private val wordSegments = mutableListOf<String>()
-    private var lastStrokeCandidates: List<String> = emptyList()
     private var confirmedText = ""
     private var panel: ImeStrokePanel? = null
-    private var candidateEntries = emptyList<CandidateSpec>()
-    private var inputGeneration = 0L
-
+    private val input = StrokeComposition(::lookup, ::commitWord, { code, word, top ->
+        if (service.personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(service))
+            strokeRepository.recordPick(code, word, top)
+    }) { refreshPanel() }
     var strokeNumberMode = false
     private var numberSymbolMode = false
     private var symbolPageIndex = 0
@@ -22,246 +96,105 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         listOf("）", "《", "》", "“", "”", "‘", "’", "【", "】", "「", "」", "￥"),
         listOf("%", "#", "&", "*", "=", "/", "\\", "<", ">", "^", "_", "|"),
     )
-    private var punctuationGroupIndex = 0
-    private val punctuationGroups = listOf(
-        listOf(",", "°", "?", "!", "~"),
-        listOf(".", "、", ";", ":", "\""),
-        listOf("(", ")", "[", "]", "-"),
-        listOf("@", "#", "$", "%", "&"),
-        listOf("*", "+", "=", "/", "_"),
-    )
-
     fun preloadAsync() = strokeRepository.preloadAsync()
-
     fun shutdown() = strokeRepository.shutdown()
-
     fun resetForModeSwitch() {
-        ++inputGeneration
         panel?.cancelInteractions()
-        candidateEntries = emptyList()
-        wordSegments.clear()
-        lastStrokeCandidates = emptyList()
-        strokeNumberMode = false
-        numberSymbolMode = false
-        symbolPageIndex = 0
-        punctuationGroupIndex = 0
-        strokeCode = ""
-        strokeQueryEpoch++
-        confirmedText = ""
+        panel = null
+        resetForNewInputSession()
     }
-
     fun resetForNewInputSession() {
-        ++inputGeneration
         panel?.cancelInteractions()
         strokeNumberMode = false
         numberSymbolMode = false
         symbolPageIndex = 0
         confirmedText = ""
-        strokeCode = ""
-        strokeQueryEpoch++
-        wordSegments.clear()
-        lastStrokeCandidates = emptyList()
-        candidateEntries = emptyList()
-        refreshPanel()
+        input.reset()
     }
-
     fun clearAfterFieldEmptied() {
         confirmedText = ""
-        if (service.inputMode == OpenLessImeService.InputMode.STROKE) abandonComposition()
+        input.reset()
     }
-
     fun buildStrokeView(): View = buildPanel()
     fun buildStrokeNumberView(): View = buildPanel()
-
     private fun buildPanel(): View {
         panel?.cancelInteractions()
         return ImeStrokePanel(
             service, service.keyboardPalette(), service.buildKeyboardHeader(), service.isEnglishKeyboardUi(),
             onCommand = ::handleCommand,
-            onText = { text -> if (isCurrentPanel()) commitDirect(text) },
-            onPunctuationPage = { step ->
-                if (isCurrentPanel()) {
-                    punctuationGroupIndex = (punctuationGroupIndex + step).mod(punctuationGroups.size)
-                    refreshPanel()
-                }
-            },
+            onText = { text -> input.dispatch(true) {
+                if (isCurrentPanel() && (!input.composing || input.confirm())) commitDirect(text)
+            } },
+            onPunctuationPage = {},
             onFeedback = service::emitKeyFeedback,
             interactionPolicy = service.interactionPolicy(),
             onKeyboardChoice = service::selectKeyboardChoice,
-        ).also {
-            panel = it
-            refreshPanel()
-            if (strokeCode.isNotEmpty()) refreshStrokeCandidates(strokeCode)
-        }
+        ).also { panel = it; refreshPanel() }
     }
-
-    private fun isCurrentPanel(): Boolean =
-        service.inputMode == OpenLessImeService.InputMode.STROKE && service.isInputViewShown && !service.isKeyboardEditingBlocked()
-
+    private fun isCurrentPanel() = service.inputMode == OpenLessImeService.InputMode.STROKE &&
+        service.isInputViewShown && !service.isKeyboardEditingBlocked()
     fun cancelInteractions() { panel?.cancelInteractions() }
     fun applyInteractionPolicy(policy: ImeInteractionPolicy) { panel?.applyInteractionPolicy(policy) }
     fun setInteractionBlocked(blocked: Boolean) { panel?.setBlocked(blocked) }
-
     fun refreshPanel(): Boolean {
         val current = panel ?: return false
-        val preview = android.text.TextUtils.concat(wordSegments.joinToString(""), service.displayStrokeCode(strokeCode))
-        current.render(
-            preview, service.traditionalOutput, strokeNumberMode, numberSymbolMode,
-            symbolPageIndex, numberPanelSymbolPages.size,
-            numberPanelSymbolPages[symbolPageIndex.coerceIn(numberPanelSymbolPages.indices)],
-            punctuationGroups[punctuationGroupIndex],
-        )
-        val generation = inputGeneration
-        current.submitCandidates(candidateEntries.map { entry ->
-            ImeStrokePanel.Candidate(entry.label) {
-                if (generation == inputGeneration && isCurrentPanel()) entry.action()
+        current.render(input.prefix + service.displayStrokeCode(input.code), service.traditionalOutput,
+            strokeNumberMode, numberSymbolMode, symbolPageIndex, numberPanelSymbolPages.size,
+            numberPanelSymbolPages[symbolPageIndex], emptyList())
+        val ticket = input.revision
+        val words = if (input.code.isEmpty() && input.prefix.isNotEmpty()) listOf("") else input.matches
+        current.submitCandidates(words.map { word ->
+            ImeStrokePanel.Candidate(service.outputScript(input.prefix + word)) {
+                if (current === panel && isCurrentPanel()) input.select(ticket, word)
             }
         })
         current.setBlocked(service.isKeyboardEditingBlocked())
         return true
     }
-
     private fun handleCommand(command: String) {
         if (!isCurrentPanel()) return
-        when (command) {
-            "h", "s", "p", "n", "z", "*" -> appendStroke(command)
-            "segment" -> segmentStroke()
-            "script" -> {
-                service.toggleScriptPreference()
-                renderCandidateRow(lastStrokeCandidates)
-            }
-            "space" -> commitDirect(" ")
-            "backspace" -> if (strokeNumberMode) service.deleteBackward() else deleteStroke()
-            "enter" -> { abandonComposition(); service.sendEnterKey() }
-            "clear" -> clearStrokes()
-            "symbols" -> { strokeNumberMode = true; numberSymbolMode = true; symbolPageIndex = 0; refreshPanel() }
-            "numbers" -> { strokeNumberMode = true; numberSymbolMode = false; symbolPageIndex = 0; refreshPanel() }
-            "toggle_symbols" -> { numberSymbolMode = !numberSymbolMode; symbolPageIndex = 0; refreshPanel() }
-            "prev" -> { symbolPageIndex = (symbolPageIndex - 1).mod(numberPanelSymbolPages.size); refreshPanel() }
-            "next" -> { symbolPageIndex = (symbolPageIndex + 1).mod(numberPanelSymbolPages.size); refreshPanel() }
-            "back" -> { strokeNumberMode = false; numberSymbolMode = false; symbolPageIndex = 0; refreshPanel() }
-            "voice", "voice_hold" -> service.startPanelVoice(hold = command == "voice_hold")
-        }
-    }
-
-    private fun appendStroke(stroke: String) {
-        if (strokeCode.length >= 32) return
-        if (strokeCode.isEmpty()) {
-            lastStrokeCandidates = emptyList()
-            renderCandidateRow(emptyList())
-        }
-        strokeCode += stroke
-        updateStrokePreview()
-        refreshStrokeCandidates(strokeCode)
-    }
-
-    private fun segmentStroke() {
-        if (strokeCode.isEmpty()) return
-        val candidate = lastStrokeCandidates.firstOrNull() ?: return
-        wordSegments.add(candidate)
-        strokeCode = ""
-        strokeQueryEpoch++
-        lastStrokeCandidates = emptyList()
-        updateStrokePreview()
-        renderCandidateRow(emptyList())
-    }
-
-    private fun updateStrokePreview() { refreshPanel() }
-
-    private fun refreshStrokeCandidates(code: String) {
-        val query = ++strokeQueryEpoch
-        if (service.isSensitiveField(service.currentInputEditorInfo)) {
-            renderCandidateRow(emptyList())
+        if (command == "clear") { input.reset(); return }
+        // A voice hold must never be replayed after the pointer has gone up.
+        if (command == "voice" || command == "voice_hold") {
+            service.startPanelVoice(hold = command == "voice_hold")
             return
         }
-        val context = if (service.personalizedLearningAllowed() &&
-            OpenLessAndroidPreferences.strokeAssociationEnabled(service)) {
-            RimePrediction.append(confirmedText, wordSegments.joinToString(""))
-        } else ""
-        strokeRepository.searchAsync(code, context) { result ->
-            if (query != strokeQueryEpoch || service.inputMode != OpenLessImeService.InputMode.STROKE) return@searchAsync
-            lastStrokeCandidates = result
-            renderCandidateRow(result)
+        input.dispatch(command == "segment" || command == "space" || command == "enter") {
+            if (!isCurrentPanel()) return@dispatch
+            when (command) {
+                "h", "s", "p", "n", "z", "*" -> input.append(command)
+                "segment" -> input.segment()
+                "script" -> { service.toggleScriptPreference(); refreshPanel() }
+                "space" -> if (input.composing) input.confirm() else commitDirect(" ")
+                "backspace" -> if (!input.backspace()) { service.deleteBackward(); confirmedText = "" }
+                "enter" -> if (input.composing) input.confirm() else service.sendEnterKey()
+                "symbols", "numbers", "back", "toggle_symbols" -> {
+                    strokeNumberMode = command != "back"
+                    numberSymbolMode = command == "symbols" || command == "toggle_symbols" && !numberSymbolMode
+                    symbolPageIndex = 0
+                    refreshPanel()
+                }
+                "prev", "next" -> {
+                    symbolPageIndex = (symbolPageIndex + if (command == "prev") -1 else 1).mod(numberPanelSymbolPages.size)
+                    refreshPanel()
+                }
+            }
         }
     }
-
-    /** Renders the word-segment commit button followed by single-character candidates. */
-    private fun renderCandidateRow(strokeMatches: List<String>) {
-        val entries = mutableListOf<CandidateSpec>()
-        if (wordSegments.isNotEmpty()) {
-            val word = wordSegments.joinToString("")
-            entries += CandidateSpec(service.outputScript(word)) { commitWord(word) }
-        }
-        strokeMatches.forEach { word ->
-            entries += CandidateSpec(service.outputScript(word)) { commitStrokeCandidate(word) }
-        }
-        populateCandidateRow(entries)
+    private fun lookup(code: String, prefix: String, deliver: (List<String>) -> Unit) {
+        if (service.isSensitiveField(service.currentInputEditorInfo)) { deliver(emptyList()); return }
+        val context = if (service.personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeAssociationEnabled(service))
+            RimePrediction.append(confirmedText, prefix) else ""
+        strokeRepository.searchAsync(code, context, deliver)
     }
-
-    private data class CandidateSpec(val label: String, val action: () -> Unit)
-
-    private fun populateCandidateRow(specs: List<CandidateSpec>) {
-        candidateEntries = specs
-        refreshPanel()
-    }
-
-    private fun commitStrokeCandidate(candidate: String) {
-        val code = strokeCode
-        val wasTop = candidate == lastStrokeCandidates.firstOrNull()
-        if (commitWord((wordSegments + candidate).joinToString("")) &&
-            service.personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(service) && code.isNotEmpty()) {
-            strokeRepository.recordPick(code, candidate, wasTop)
-        }
-    }
-
     private fun commitWord(word: String): Boolean {
-        if (word.isEmpty() || service.isSensitiveField(service.currentInputEditorInfo)) return false
-        val connection = service.currentInputConnection ?: return false
-        if (!connection.commitText(service.outputScript(word), 1)) return false
+        if (service.isSensitiveField(service.currentInputEditorInfo)) return false
+        if (service.currentInputConnection?.commitText(service.outputScript(word), 1) != true) return false
         confirmedText = if (service.personalizedLearningAllowed()) RimePrediction.append(confirmedText, word) else ""
-        clearStrokes()
         return true
     }
-
-    private fun deleteStroke() {
-        if (strokeCode.isNotEmpty()) {
-            strokeCode = strokeCode.dropLast(1)
-            strokeQueryEpoch++
-            updateStrokePreview()
-            if (strokeCode.isNotEmpty()) {
-                appendStroke("")
-            } else {
-                lastStrokeCandidates = emptyList()
-                renderCandidateRow(emptyList())
-            }
-        } else if (wordSegments.isNotEmpty()) {
-            wordSegments.removeAt(wordSegments.lastIndex)
-            updateStrokePreview()
-            renderCandidateRow(emptyList())
-        } else {
-            service.deleteBackward()
-            confirmedText = ""
-            populateCandidateRow(emptyList())
-        }
-    }
-
-    private fun clearStrokes() {
-        strokeCode = ""
-        strokeQueryEpoch++
-        wordSegments.clear()
-        lastStrokeCandidates = emptyList()
-        candidateEntries = emptyList()
-        refreshPanel()
-    }
-
-    /** Clears pending stroke code, segments, and association context before direct field input. */
-    private fun abandonComposition() {
-        clearStrokes()
-        confirmedText = ""
-    }
-
     private fun commitDirect(text: String) {
-        abandonComposition()
+        confirmedText = ""
         service.currentInputConnection?.commitText(text, 1)
     }
 }
