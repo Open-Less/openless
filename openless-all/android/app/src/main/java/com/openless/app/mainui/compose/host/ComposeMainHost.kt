@@ -145,16 +145,15 @@ class ComposeMainHost(
         context = context.applicationContext,
         port = GatewayIssue14NativePort(gateway),
         stateSink = { next ->
-            val historySurfaceWasVisible = stateHolder.value.historySecondary != null ||
-                stateHolder.value.bridge.route.equals("history", ignoreCase = true)
             stateHolder.value = stateHolder.value.copy(
                 bridge = next,
                 primaryNavigation = primaryNavigationStateForBridge(next, stateHolder.value.primaryNavigation),
             )
             if (started) {
-                val historySurfaceIsVisible = historySurfaceWasVisible ||
+                val historyStateShouldBeActive = stateHolder.value.historySecondary != null ||
+                    next.route.equals("overview", ignoreCase = true) ||
                     next.route.equals("history", ignoreCase = true)
-                if (historySurfaceIsVisible) historyHolder.dispatch(HistoryIntent.Start)
+                if (historyStateShouldBeActive) historyHolder.dispatch(HistoryIntent.Start)
                 else historyHolder.dispatch(HistoryIntent.Stop)
             }
         },
