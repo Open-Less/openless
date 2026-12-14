@@ -204,6 +204,7 @@ class ComposeMainHost(
             is ComposeHostIntent.Vocabulary -> {
                 onVocabularyIntent(intent.value)
                 bridgeIntentForVocabularyIntent(intent.value)?.let(adapter::dispatch)
+            }
             is ComposeHostIntent.PrimaryNavigation -> {
                 val previous = state.primaryNavigation
                 val reduction = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(

@@ -163,6 +163,9 @@ class ComposeHostRouteContractTest {
         assertEquals(640, reportedOffset)
         assertEquals(0, pendingOffset)
         assertEquals(640, accumulateRestoredScrollPosition(0, 640))
+    }
+
+    @Test
     fun registryRegistersStyleAndSettingsRootsWithoutReplacingSiblingRoutes() {
         assertEquals(
             listOf(PrimaryRouteId.STYLES, PrimaryRouteId.SETTINGS),

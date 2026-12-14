@@ -110,6 +110,7 @@ private fun issue14ErrorMessage(error: Issue14UiError?): String = when (error) {
     is Issue14UiError.OperationFailed -> error.detail
     Issue14UiError.MutationUncertain -> "Refresh before retrying an uncertain mutation."
     null -> "Native data service unavailable."
+}
 /** Maps the complete bridge route surface to the typed primary-navigation identity. */
 internal fun primaryNavigationRouteForBridge(state: Issue14UiState): PrimaryNavigationRoute = when {
     state.route.equals("settings", ignoreCase = true) -> PrimaryNavigationRoute.Settings
