@@ -1,4 +1,6 @@
 {
+  "mixed_tech": ["domain", "GPL-3.0", "iDvel/rime-ice/88bf44d41b4f33ed2578b896e9d9606b572f7592/en_dicts/cn_en.txt", "e52ffc88598eb3d4db476a10064df3e8bbb6c23bc4c3969723f3dfab45ad4089"],
+  "ext": ["pinyin", "GPL-3.0", "iDvel/rime-ice/88bf44d41b4f33ed2578b896e9d9606b572f7592/cn_dicts/ext.dict.yaml", "f713d82f5a3c38bf955fef631353c6bd08c3e1ae6674d7db0c4f286480d760a1"],
   "cjk": ["readings", "MIT", "mozillazg/pinyin-data/5294a278fbb187bd8fe966b7e83151e0416f22b3/pinyin.txt", "5242bb4fb1efe352a9eeda8276c00cb6a503560f2c4a579382e9e2691e9846dc"],
   "characters": ["pinyin", "GPL-3.0", "iDvel/rime-ice/88bf44d41b4f33ed2578b896e9d9606b572f7592/cn_dicts/8105.dict.yaml", "1f9a42b91dea6982baee2551981780271aeffd78876662b9c9f324e56b37b120"],
   "base": ["pinyin", "GPL-3.0", "iDvel/rime-ice/88bf44d41b4f33ed2578b896e9d9606b572f7592/cn_dicts/base.dict.yaml", "c1f07daa4680a437a04169211e4a80b19923fd61cff322753d3ee98a7e1bffc8"],

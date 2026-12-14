@@ -6,6 +6,7 @@ Extra rows: character TAB toneless pinyin (comma-separated, ü as v). The pinned
 source lacks 68 basic ideographs, including non-Mandarin units. Never invent readings.
 
 python3 scripts/ime-native.py /tmp/ime base characters english it wubi86 hot
+Optional GPL-3.0 rime-ice overlays: mixed_tech (technology), ext (modern phrases).
 To refresh hot, pass --hot-pin YYYY-MM-DD COMMIT SHA256 after reviewing
 that daily JSON snapshot. Replace the hot slot, never append to base.
 """
@@ -49,6 +50,28 @@ def readings():
     for char, code, freq in table(fetch('characters')):
         best[char] = max(best.get(char, (0, '')), (freq, code))
     return {char: pair[1] for char, pair in best.items()}
+
+
+def mixed_tech_entries(data):
+    # Rime's full-pinyin table has no YAML header. Keep its explicit codes,
+    # including readings for digits, and preserve product casing in candidates.
+    tech = re.compile(
+        r'[A-Z]盘|[A-Za-z]+键|(?:SIM|UIM|USIM|TF|SD|N|A)卡|[2-5]G网络|'
+        r'(?:Go|C|R)语言|(?:iOS|Android)(?:版本?|端)|USB(?:线|口|接口)|'
+        r'Web开发|Steam云|公网IP|随身Wi-Fi|Wi-Fi密码|(?:改|卡|修)bug')
+    for line in data.splitlines():
+        word, _, code = line.partition('\t')
+        if tech.fullmatch(word):
+            yield word, code.strip().lower(), 1
+
+    # Project-authored additions missing from the pinned table.
+    for word, code in (
+        ('AI助手', 'aizhushou'), ('AI大模型', 'aidamoxing'), ('AI绘画', 'aihuihua'),
+        ('ChatGPT插件', 'chatgptchajian'), ('DeepSeek模型', 'deepseekmoxing'),
+        ('API接口', 'apijiekou'), ('Python脚本', 'pythonjiaoben'),
+        ('CPU散热器', 'cpusanreqi'), ('GPU加速', 'gpujiasu'), ('SSD硬盘', 'ssdyingpan'),
+    ):
+        yield word, code, 1
 
 
 def entries(kind, data, pronunciation):
@@ -152,13 +175,16 @@ def main():
     pronunciation = {}
     for name in args.packs:
         kind = SOURCES[name][0]
-        if kind in ('domain', 'hot') and not pronunciation:
-            pronunciation = readings()
-        if kind == 'readings':
+        if name == 'mixed_tech':
+            pack = compile_pack(kind, mixed_tech_entries(fetch(name)))
+            dest = out / 'mixed_tech.olx'
+        elif kind == 'readings':
             extra = args.cjk_extra.read_text(encoding='utf-8-sig') if args.cjk_extra else ''
             pack = compile_cjk(fetch(name), table(fetch('characters')), extra)
             dest = out / 'pinyin_lookup.tsv'
         else:
+            if kind in ('domain', 'hot') and not pronunciation:
+                pronunciation = readings()
             pack = compile_pack(kind, entries(kind, fetch(name), pronunciation))
             dest = out / (name + '.olx')
         with tempfile.NamedTemporaryFile(dir=out, delete=False) as tmp:
