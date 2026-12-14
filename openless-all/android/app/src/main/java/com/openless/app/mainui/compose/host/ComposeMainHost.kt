@@ -171,7 +171,7 @@ class ComposeMainHost(
             dispatch(ComposeHostIntent.Settings(
                 SettingsRouteIntent.SaveFailed(
                     generation = settings.pendingSave.generation,
-                    failure = com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Error(
+                    failure = com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Uncertain(
                         "Settings save was interrupted before its outcome was delivered.",
                     ),
                 ),

@@ -272,6 +272,8 @@ class ComposeHostRouteContractTest {
         assertTrue(host.contains("onSettingsIntent(intent.value)"))
         assertTrue(host.contains("onStyleEffect"))
         assertTrue(host.contains("onSettingsEffect"))
+        assertTrue(host.contains("SettingsRouteSaveFailure.Uncertain("))
+        assertTrue(host.contains("Settings save was interrupted before its outcome was delivered."))
         assertTrue(shell.contains("StyleRoute("))
         assertTrue(shell.contains("SettingsRoute("))
         assertTrue(shell.contains("ComposeHostIntent.Style(value)"))
