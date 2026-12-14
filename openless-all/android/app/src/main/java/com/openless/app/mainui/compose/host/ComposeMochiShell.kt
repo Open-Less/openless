@@ -137,78 +137,78 @@ private fun ComposeMochiShellContent(
                 ComposeHostChrome(state = state, onIntent = onIntent)
             }
         } else {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(
-                    start = tokens.spacing.page,
-                    top = tokens.spacing.section,
-                    end = tokens.spacing.page,
-                    bottom = tokens.spacing.dockClearance,
-                ),
-            verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-        ) {
-        when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id) {
-            PrimaryRouteId.HOME -> key(state.bridge.route, state.bridge.section) {
-                HomeRoute(
-                    state = state.overview,
-                    onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
-                    initialScrollPosition = scrollPositionForRoute(state.bridge),
-                    onScrollPositionChanged = { position ->
-                        onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
-                    },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            }
-            PrimaryRouteId.VOCABULARY -> key(state.bridge.route, state.bridge.section) {
-                VocabularyRoute(
-                    state = state.bridge,
-                    onIntent = { value -> onIntent(ComposeHostIntent.Vocabulary(value)) },
-                    onBridgeIntent = { value -> onIntent(ComposeHostIntent.Bridge(value)) },
-                    initialScrollPosition = scrollPositionForRoute(state.bridge),
-                    onScrollPositionChanged = { position ->
-                        onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
-                    },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            }
-            else -> {
-                BasicText(
-                    text = "OpenLess",
-                    modifier = Modifier.semantics { heading() },
-                    style = tokens.typography.largeTitle,
-                )
-                BasicText(
-                    text = "Compose host candidate",
-                    style = tokens.typography.title,
-                )
-                OpenLessGlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentDescription = "Compose host status",
-                ) {
-                    Column(
-                        modifier = Modifier.padding(tokens.spacing.card),
-                        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-                    ) {
-                        BasicText(
-                            text = "${state.bridge.route} · ${state.bridge.section}",
-                            style = tokens.typography.headline,
-                        )
-                        BasicText(
-                            text = connectionCopy,
-                            style = tokens.typography.body,
-                        )
-                        BasicText(
-                            text = state.nativeControlsUnavailableNotice,
-                            style = tokens.typography.footnote,
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        start = tokens.spacing.page,
+                        top = tokens.spacing.section,
+                        end = tokens.spacing.page,
+                        bottom = tokens.spacing.dockClearance,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+            ) {
+                when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id) {
+                    PrimaryRouteId.HOME -> key(state.bridge.route, state.bridge.section) {
+                        HomeRoute(
+                            state = state.overview,
+                            onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
+                            initialScrollPosition = scrollPositionForRoute(state.bridge),
+                            onScrollPositionChanged = { position ->
+                                onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
+                            },
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
                     }
+                    PrimaryRouteId.VOCABULARY -> key(state.bridge.route, state.bridge.section) {
+                        VocabularyRoute(
+                            state = state.bridge,
+                            onIntent = { value -> onIntent(ComposeHostIntent.Vocabulary(value)) },
+                            onBridgeIntent = { value -> onIntent(ComposeHostIntent.Bridge(value)) },
+                            initialScrollPosition = scrollPositionForRoute(state.bridge),
+                            onScrollPositionChanged = { position ->
+                                onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
+                            },
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    }
+                    else -> {
+                        BasicText(
+                            text = "OpenLess",
+                            modifier = Modifier.semantics { heading() },
+                            style = tokens.typography.largeTitle,
+                        )
+                        BasicText(
+                            text = "Compose host candidate",
+                            style = tokens.typography.title,
+                        )
+                        OpenLessGlassSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentDescription = "Compose host status",
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(tokens.spacing.card),
+                                verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+                            ) {
+                                BasicText(
+                                    text = "${state.bridge.route} · ${state.bridge.section}",
+                                    style = tokens.typography.headline,
+                                )
+                                BasicText(
+                                    text = connectionCopy,
+                                    style = tokens.typography.body,
+                                )
+                                BasicText(
+                                    text = state.nativeControlsUnavailableNotice,
+                                    style = tokens.typography.footnote,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
                 }
-                Spacer(modifier = Modifier.weight(1f))
+                ComposeHostChrome(state = state, onIntent = onIntent)
             }
-
-            ComposeHostChrome(state = state, onIntent = onIntent)
-        }
         }
 
         GlobalDockAndFab(
