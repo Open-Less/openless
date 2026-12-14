@@ -93,6 +93,27 @@ uint32_t openless_panel_display(int foreground) {
     return screen_id(NSScreen.mainScreen);
 }
 
+// Returns the display-local top-left work area (visibleFrame excluding Dock & menu bar),
+// matching GPUI's display-local top-left coordinate space for WindowOptions::window_bounds.
+int openless_panel_work_area(uint32_t display_id, float *x, float *y, float *w, float *h) {
+    NSScreen *target = nil;
+    for (NSScreen *screen in NSScreen.screens) {
+        if (screen_id(screen) == display_id) {
+            target = screen;
+            break;
+        }
+    }
+    if (!target) target = NSScreen.mainScreen;
+    if (!target) return 0;
+    NSRect frame = target.frame;
+    NSRect visible = target.visibleFrame;
+    *x = (float)(visible.origin.x - frame.origin.x);
+    *y = (float)((frame.origin.y + frame.size.height) - (visible.origin.y + visible.size.height));
+    *w = (float)visible.size.width;
+    *h = (float)visible.size.height;
+    return 1;
+}
+
 void openless_drag_titlebar(void *rawView) {
     NSWindow *window = [(__bridge NSView *)rawView window];
     NSEvent *event = NSApp.currentEvent;

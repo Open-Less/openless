@@ -1309,7 +1309,8 @@ impl Editor {
         let can_validate = !self.new
             && self.provider.auth_requirement != AuthRequirement::None
             && self.provider.auth_requirement != AuthRequirement::Siwc;
-        if can_fetch_models || can_validate {
+        let can_delete = !self.new && self.kind != ProviderKind::Omni;
+        if can_fetch_models || can_validate || can_delete {
             let busy = matches!(self.tool_status, InlineStatus::Loading(_));
             let mut tools = view
                 .row()
@@ -1338,6 +1339,59 @@ impl Editor {
                     ButtonSize::Sm,
                     cx,
                     |view, window, cx| view.validate_editor_channel(window, cx),
+                ));
+            }
+            if can_delete {
+                let del_kind = match self.kind {
+                    ProviderKind::Llm => ChannelKind::Llm,
+                    ProviderKind::Asr | ProviderKind::Omni => ChannelKind::Asr,
+                };
+                let del_id = self.channel_id.clone();
+                let del_name = {
+                    let raw = self.name.read(cx).value().trim().to_owned();
+                    if raw.is_empty() {
+                        current_label.clone()
+                    } else {
+                        raw
+                    }
+                };
+                tools = tools.child(view.ol_button_icon(
+                    "channel-editor-delete",
+                    "trash",
+                    view.t("settings.channels.delete"),
+                    ButtonVariant::DangerGhost,
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, window, cx| {
+                        let answer = window.prompt(
+                            gpui::PromptLevel::Warning,
+                            &view.t("settings.channels.delete"),
+                            Some(
+                                &view
+                                    .t("settings.channels.deleteScope")
+                                    .replace("{{name}}", &del_name),
+                            ),
+                            &[
+                                gpui::PromptButton::ok(view.t("common.delete")),
+                                gpui::PromptButton::cancel(view.t("common.cancel")),
+                            ],
+                            cx,
+                        );
+                        let backend = view.backend.clone();
+                        let id = del_id.clone();
+                        cx.spawn_in(window, async move |view, cx| {
+                            if !matches!(answer.await, Ok(0)) {
+                                return;
+                            }
+                            let _ = view.update_in(cx, |view, _, cx| {
+                                view.perform(cx, async move {
+                                    backend.delete_channel(del_kind, id).await?;
+                                    Ok(())
+                                });
+                            });
+                        })
+                        .detach();
+                    },
                 ));
             }
             if !busy {

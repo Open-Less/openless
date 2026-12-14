@@ -3,6 +3,8 @@ mod actions;
 mod ask;
 #[cfg(not(target_os = "linux"))]
 mod capsule;
+#[cfg(not(target_os = "linux"))]
+mod floating_cards;
 mod channel;
 mod components;
 mod controls;
@@ -35,8 +37,8 @@ use capsule::Capsule;
 use chrono::{Local, NaiveDate};
 use controls::Dialog;
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render,
-    Subscription, Window, WindowAppearance, div, prelude::*, px,
+    AnimationExt, AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement,
+    KeyDownEvent, Render, Subscription, Window, WindowAppearance, div, prelude::*, px,
 };
 #[cfg(target_os = "macos")]
 use gpui_component::InteractiveElementExt;
@@ -172,13 +174,19 @@ pub struct Desktop {
     model_ops: HashSet<ModelKey>,
     downloads: HashMap<ModelKey, openless_core::LocalAsrDownloadProgress>,
     tested_model: Option<Box<openless_core::LocalAsrTestResult>>,
-    switch_gen: HashMap<gpui::SharedString, u64>,
+    switch_gen: HashMap<gpui::SharedString, (u64, bool)>,
     page_scroll: gpui::ScrollHandle,
     nav_scroll: gpui::ScrollHandle,
     settings_nav_scroll: gpui::ScrollHandle,
     dialog_scroll: gpui::ScrollHandle,
     #[cfg(not(target_os = "linux"))]
     capsules: Vec<gpui::WindowHandle<Capsule>>,
+    #[cfg(not(target_os = "linux"))]
+    fallback_card: Option<gpui::WindowHandle<floating_cards::InsertFallbackPanel>>,
+    #[cfg(not(target_os = "linux"))]
+    vocab_card: Option<gpui::WindowHandle<floating_cards::VocabSuggestionPanel>>,
+    #[cfg(not(target_os = "linux"))]
+    selection_notice: Option<gpui::WindowHandle<floating_cards::SelectionNoticePanel>>,
     #[cfg(not(target_os = "linux"))]
     transcript: openless_core::TranscriptAccumulator,
     selection_request: u64,
@@ -392,6 +400,12 @@ impl Desktop {
             dialog_scroll: gpui::ScrollHandle::new(),
             #[cfg(not(target_os = "linux"))]
             capsules: Vec::new(),
+            #[cfg(not(target_os = "linux"))]
+            fallback_card: None,
+            #[cfg(not(target_os = "linux"))]
+            vocab_card: None,
+            #[cfg(not(target_os = "linux"))]
+            selection_notice: None,
             #[cfg(not(target_os = "linux"))]
             transcript: Default::default(),
             selection_request: 0,
@@ -878,6 +892,7 @@ impl Desktop {
                         self.reload(cx);
                     }
                     Err(error) => {
+                        self.switch_gen.clear();
                         self.clear_on_success = None;
                         self.pending_toast = None;
                         self.show_toast(error.to_string(), true, cx);
@@ -934,6 +949,11 @@ impl Desktop {
                     }
                 }
                 #[cfg(not(target_os = "linux"))]
+                BackendEventKind::DictationJobsChanged(_) => {
+                    self.sync_background_jobs(cx);
+                    return;
+                }
+                #[cfg(not(target_os = "linux"))]
                 BackendEventKind::TranscriptDelta(delta) if self.session == event.session_id => {
                     if self.transcript.apply(&delta).is_ok() {
                         self.update_transcript(cx);
@@ -958,10 +978,14 @@ impl Desktop {
                         self.reload(cx);
                     }
                 }
-                BackendEventKind::VocabularySuggestionsChanged(_)
-                    if matches!(self.page, Page::Vocabulary | Page::Corrections) =>
-                {
-                    self.reload(cx)
+                BackendEventKind::VocabularySuggestionsChanged(suggestions) => {
+                    #[cfg(not(target_os = "linux"))]
+                    self.show_vocab_suggestions(suggestions, window, cx);
+                    #[cfg(target_os = "linux")]
+                    let _ = suggestions;
+                    if matches!(self.page, Page::Vocabulary | Page::Corrections) {
+                        self.reload(cx);
+                    }
                 }
                 BackendEventKind::StylePacksChanged(_) => {
                     self.overview_cache = None;
@@ -1058,6 +1082,8 @@ impl Desktop {
                     }
                 }
                 BackendEventKind::SelectionStateChanged(selection) => {
+                    #[cfg(not(target_os = "linux"))]
+                    self.sync_selection_notice(&selection, window, cx);
                     // Direct replacement passes through Preview too. Only the host request below
                     // is allowed to take focus for a user-confirmed replacement.
                     if selection.phase != openless_core::SelectionPhase::Preview {
@@ -1115,18 +1141,23 @@ impl Desktop {
                     return;
                 }
                 BackendEventKind::InsertFallback(payload) => {
-                    let msg = if payload.copied_text.is_some() {
-                        let shortcut = if cfg!(target_os = "macos") {
-                            "⌘V"
-                        } else {
-                            "Ctrl+V"
-                        };
-                        self.t("history.copiedFallback")
-                            .replace("{{shortcut}}", shortcut)
-                    } else {
-                        payload.reason
-                    };
-                    self.show_toast(msg, false, cx);
+                    #[cfg(not(target_os = "linux"))]
+                    if let Some(text) = payload.copied_text.filter(|t| !t.trim().is_empty()) {
+                        self.show_insert_fallback_card(text, window, cx);
+                        return;
+                    }
+                    #[cfg(target_os = "linux")]
+                    if payload.copied_text.is_some() {
+                        let shortcut = "Ctrl+V";
+                        self.show_toast(
+                            self.t("history.copiedFallback")
+                                .replace("{{shortcut}}", shortcut),
+                            false,
+                            cx,
+                        );
+                        return;
+                    }
+                    self.show_toast(payload.reason, true, cx);
                 }
                 BackendEventKind::Notification(n) => {
                     let is_err = matches!(
@@ -1437,12 +1468,26 @@ impl Render for Desktop {
                 });
             }
             let body = self.body(window, cx);
+            let page_anim_id = gpui::ElementId::Name(gpui::SharedString::from(format!(
+                "page-in:{:?}:{}:{:?}",
+                self.page, self.section, self.detail
+            )));
             let page_body = div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(body);
+                .child(body)
+                .with_animation(
+                    page_anim_id,
+                    gpui::Animation::new(std::time::Duration::from_millis(95))
+                        .with_easing(gpui::ease_out_quint()),
+                    move |el, t| {
+                        el.opacity(0.65 + 0.35 * t)
+                            .relative()
+                            .top(px((1.0 - t) * 4.0 * scale))
+                    },
+                );
             let page = div()
                 .flex_1()
                 .min_w_0()

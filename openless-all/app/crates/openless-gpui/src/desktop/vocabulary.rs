@@ -528,6 +528,24 @@ impl Desktop {
                 }
                 Some(btns.into_any_element())
             };
+            if self.loading {
+                let mut skel = div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10. * s))
+                    .pt(px(6. * s));
+                for idx in 0..7 {
+                    skel = skel.child(
+                        div()
+                            .w_full()
+                            .h(px(if idx == 0 { 36. } else { 42. } * s))
+                            .rounded(px(10. * s))
+                            .bg(self.colors.surface_2),
+                    );
+                }
+                return page.child(skel);
+            }
             return page.child(self.empty_state_page(
                 "vocab",
                 EmptyStateKind::Normal,
@@ -1176,9 +1194,21 @@ impl Desktop {
                     let count = self
                         .t("vocab.newWordTemplateCount")
                         .replace("{{count}}", &template.phrases.len().to_string());
+                    let display_name = if self.language() == "zh" {
+                        template.name.clone()
+                    } else {
+                        match template.id.as_str() {
+                            "ai-dev" | "programming" | "dev" => "Software & AI".into(),
+                            "product" | "design" => "Product & Design".into(),
+                            "medical" => "Medical".into(),
+                            "finance" => "Finance".into(),
+                            "legal" => "Legal".into(),
+                            _ => template.name.clone(),
+                        }
+                    };
                     items = items.child(self.ol_button(
                         ("template", index),
-                        format!("{} · {count}", template.name),
+                        format!("{display_name} · {count}"),
                         if active {
                             ButtonVariant::Blue
                         } else {

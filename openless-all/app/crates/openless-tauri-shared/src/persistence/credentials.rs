@@ -3090,6 +3090,38 @@ impl CredentialsVault {
         last_vault_read_error_slot().lock().clone()
     }
 
+    /// Replaces local provider/suite credentials from a validated `credentials.v2` JSON payload
+    /// (used by isolated development profiles importing a read-only copy of production providers).
+    /// Preserves device/account-private auth tokens and refreshes the in-memory vault cache.
+    #[allow(dead_code)]
+    pub fn import_sanitized_providers_json(raw: &str) -> Result<usize> {
+        let mut imported: CredsRoot =
+            serde_json::from_str(raw).context("decode imported credential payload")?;
+        let count = imported.providers.asr.len()
+            + imported.providers.llm.len()
+            + imported.omni.providers.len()
+            + usize::from(
+                imported
+                    .deepseek_suite
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()),
+            )
+            + usize::from(
+                imported
+                    .web_search
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()),
+            );
+        mutate_credentials(openless_core::credentials::ChangeOrigin::Local, |root| {
+            imported.metadata_revision = root.metadata_revision.max(imported.metadata_revision) + 1;
+            imported.marketplace = root.marketplace.clone();
+            imported.cloud_sync = root.cloud_sync.clone();
+            *root = imported;
+            Ok(true)
+        })?;
+        Ok(count)
+    }
+
     pub fn retire_macos_local_asr() -> Result<()> {
         mutate_credentials(
             openless_core::credentials::ChangeOrigin::LocalOnly,

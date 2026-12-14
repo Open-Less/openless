@@ -2,7 +2,7 @@ use super::{Desktop, Message};
 use crate::{
     locale::Catalog,
     native,
-    platform_capsule::{HEIGHT, Model, WIDTH, capsule_state, terminal},
+    platform_capsule::{HEIGHT, Model, WIDTH, bottom_gap, capsule_state, terminal},
 };
 use async_channel::Sender;
 use gpui::{
@@ -63,7 +63,17 @@ impl Render for Capsule {
                 .top(px(r.y))
                 .w(px(r.w))
                 .h(px(r.h));
-            root = root.child(if let Some((text, size)) = layer.text {
+            root = root.child(if let Some((icon_name, icon_sz)) = layer.icon {
+                element
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        crate::assets::icon(icon_name)
+                            .size(px(icon_sz))
+                            .text_color(rgba(layer.color)),
+                    )
+            } else if let Some((text, size)) = layer.text {
                 element
                     .flex()
                     .items_center()
@@ -113,6 +123,19 @@ impl Desktop {
         for panel in &self.capsules {
             let _ = panel.update(cx, |view, _, cx| {
                 view.model.borrow_mut().dark = self.colors.is_dark;
+                cx.notify();
+            });
+        }
+        self.set_floating_cards_theme(cx);
+    }
+
+    pub(super) fn sync_background_jobs(&self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.capsules.first() {
+            let _ = panel.update(cx, |view, _, cx| {
+                let state = view.model.borrow().state.clone();
+                view.model
+                    .borrow_mut()
+                    .update(state, &view.backend.get_preferences(), &view.backend);
                 cx.notify();
             });
         }
@@ -210,6 +233,9 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(state.phase, Phase::Starting | Phase::Recording) {
+            self.dismiss_floating_cards(cx);
+        }
         if state.session_id != self.session {
             self.transcript = Default::default();
             self.session = state.session_id;
@@ -285,17 +311,24 @@ impl Desktop {
             let display_id = display.id();
             let area = display.bounds();
             let dimensions = size(px(WIDTH as f32), px(HEIGHT as f32));
-            // GPUI's macOS backend adds screen_frame.origin internally when
-            // display_id is supplied, so bounds.origin must be display-local.
-            #[cfg(target_os = "macos")]
+            let gap = bottom_gap(prefs.capsule_style);
+            // Position centered horizontally at the bottom of the display's work area
+            // (excluding Dock on macOS / taskbar on Windows), matching official `capsule_placement`.
+            let (work_x, work_y, work_w, work_h) = native::panel_work_area(display_id).unwrap_or((
+                #[cfg(target_os = "macos")]
+                0.0,
+                #[cfg(not(target_os = "macos"))]
+                f32::from(area.origin.x),
+                #[cfg(target_os = "macos")]
+                0.0,
+                #[cfg(not(target_os = "macos"))]
+                f32::from(area.origin.y),
+                f32::from(area.size.width),
+                f32::from(area.size.height),
+            ));
             let origin = point(
-                (area.size.width - dimensions.width) / 2.,
-                area.size.height - dimensions.height - px(54.),
-            );
-            #[cfg(not(target_os = "macos"))]
-            let origin = point(
-                area.origin.x + (area.size.width - dimensions.width) / 2.,
-                area.origin.y + area.size.height - dimensions.height - px(54.),
+                px(work_x + (work_w - WIDTH as f32) * 0.5),
+                px(work_y + work_h - HEIGHT as f32 - gap),
             );
             let panel_bounds = Bounds {
                 origin,

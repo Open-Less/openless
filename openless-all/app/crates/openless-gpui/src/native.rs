@@ -1,4 +1,4 @@
-pub use openless_gpui_native::open;
+pub use openless_gpui_native::{import_official_credentials, open};
 
 pub fn data_dir() -> anyhow::Result<std::path::PathBuf> {
     anyhow::ensure!(
@@ -235,6 +235,13 @@ unsafe extern "C" {
     #[cfg(target_os = "macos")]
     fn openless_order_out(raw: *mut c_void);
     fn openless_panel_display(foreground: i32) -> u32;
+    fn openless_panel_work_area(
+        display_id: u32,
+        x: *mut f32,
+        y: *mut f32,
+        w: *mut f32,
+        h: *mut f32,
+    ) -> i32;
 }
 
 fn native_handle(window: &gpui::Window) -> Option<*mut c_void> {
@@ -303,6 +310,12 @@ pub fn panel_input(window: &gpui::Window, enabled: bool) {
 
 pub fn panel_display(foreground: bool) -> u32 {
     unsafe { openless_panel_display(foreground.into()) }
+}
+
+pub fn panel_work_area(display: gpui::DisplayId) -> Option<(f32, f32, f32, f32)> {
+    let (mut x, mut y, mut w, mut h) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let ok = unsafe { openless_panel_work_area(u32::from(display), &mut x, &mut y, &mut w, &mut h) };
+    (ok != 0 && w > 0.0 && h > 0.0).then_some((x, y, w, h))
 }
 
 struct Menus {

@@ -905,11 +905,12 @@ impl Desktop {
                     .child(list)
                     .with_animation(
                         "select-pop-in",
-                        Animation::new(std::time::Duration::from_millis(150))
+                        Animation::new(std::time::Duration::from_millis(180))
                             .with_easing(gpui::ease_out_quint()),
                         move |el, t| {
                             el.opacity(0.25 + 0.75 * t)
-                                .mt(px((1.0 - t) * -4.0 * s))
+                                .relative()
+                                .top(px((1.0 - t) * -4.0 * s))
                         },
                     )
             })
@@ -1038,11 +1039,12 @@ impl Desktop {
                 }
                 col.with_animation(
                     "menu-pop-in",
-                    Animation::new(std::time::Duration::from_millis(150))
+                    Animation::new(std::time::Duration::from_millis(180))
                         .with_easing(gpui::ease_out_quint()),
                     move |el, t| {
                         el.opacity(0.25 + 0.75 * t)
-                            .mt(px((1.0 - t) * -4.0 * s))
+                            .relative()
+                            .top(px((1.0 - t) * -4.0 * s))
                     },
                 )
             })
@@ -1063,7 +1065,8 @@ impl Desktop {
         let c = self.colors;
         let id: ElementId = id.into();
         let sw_key: SharedString = format!("{id:?}").into();
-        let anim_gen = self.switch_gen.get(&sw_key).copied();
+        let anim_state = self.switch_gen.get(&sw_key).copied();
+        let display_checked = anim_state.map(|(_, target)| target).unwrap_or(checked);
         let (w, h, knob) = if small {
             (24.0, 14.0, 10.0)
         } else {
@@ -1077,15 +1080,15 @@ impl Desktop {
             .rounded_full()
             .bg(c.toggle_knob)
             .when(!small, |k| k.shadow(c.shadow_knob()));
-        let knob_el: AnyElement = if let Some(gen_id) = anim_gen {
+        let knob_el: AnyElement = if let Some((gen_id, target)) = anim_state {
             let anim_id = ElementId::Name(SharedString::from(format!("sw:{sw_key}:{gen_id}")));
             knob_base
                 .with_animation(
                     anim_id,
-                    Animation::new(std::time::Duration::from_millis(160))
+                    Animation::new(std::time::Duration::from_millis(180))
                         .with_easing(gpui::ease_out_quint()),
                     move |el, t| {
-                        let offset = if checked {
+                        let offset = if target {
                             2. * s + travel * t
                         } else {
                             2. * s + travel * (1.0 - t)
@@ -1096,7 +1099,11 @@ impl Desktop {
                 .into_any_element()
         } else {
             knob_base
-                .left(px(if checked { 2. * s + travel } else { 2. * s }))
+                .left(px(if display_checked {
+                    2. * s + travel
+                } else {
+                    2. * s
+                }))
                 .into_any_element()
         };
         let mut sw = div()
@@ -1107,7 +1114,11 @@ impl Desktop {
             .w(px(w * s))
             .h(px(h * s))
             .rounded_full()
-            .bg(if checked { c.blue } else { c.toggle_off_bg })
+            .bg(if display_checked {
+                c.blue
+            } else {
+                c.toggle_off_bg
+            })
             .when(disabled, |d| d.opacity(0.45))
             .child(knob_el);
         if !disabled {
@@ -1116,9 +1127,16 @@ impl Desktop {
                 .hover(|d| d.opacity(0.9))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     cx.stop_propagation();
-                    let next_gen = view.switch_gen.get(&sw_key).copied().unwrap_or(0) + 1;
-                    view.switch_gen.insert(sw_key.clone(), next_gen);
-                    on_toggle(view, !checked, window, cx);
+                    let next_checked = !display_checked;
+                    let next_gen = view
+                        .switch_gen
+                        .get(&sw_key)
+                        .map(|(g, _)| *g)
+                        .unwrap_or(0)
+                        + 1;
+                    view.switch_gen
+                        .insert(sw_key.clone(), (next_gen, next_checked));
+                    on_toggle(view, next_checked, window, cx);
                 }));
         }
         sw
@@ -1505,12 +1523,17 @@ impl Desktop {
         let is_success = !is_error
             && (text == self.t("common.copied")
                 || text == self.t("common.saved")
+                || text == self.t("common.apiKeySaved")
                 || text == self.t("style.pack.saveSuccess")
                 || text.contains("Saved")
                 || text.contains("已保存")
                 || text.contains("已复制"));
         let badge_bg: Hsla = if is_error {
-            c.err
+            if c.is_dark {
+                gpui::rgb(0xff453a).into()
+            } else {
+                gpui::rgb(0xff3b30).into()
+            }
         } else if is_success {
             if c.is_dark {
                 gpui::rgb(0x30d158).into()
@@ -1530,10 +1553,20 @@ impl Desktop {
             "info"
         };
 
+        let formatted = if is_error {
+            crate::app_service::format_error_notice(&text, &self.catalog)
+        } else {
+            crate::app_service::FormattedNotice {
+                title: text.clone(),
+                description: None,
+            }
+        };
+
         let toast_anim_id = ElementId::Name(SharedString::from(format!("toast:{text}")));
+        let top_base = if cfg!(target_os = "macos") { 36. } else { 14. };
         div()
             .absolute()
-            .top(px(if cfg!(target_os = "macos") { 36. } else { 14. } * s))
+            .top(px(top_base * s))
             .left_0()
             .right_0()
             .flex()
@@ -1541,16 +1574,12 @@ impl Desktop {
             .child(
                 div()
                     .w(px(356. * s))
-                    .max_w(gpui::relative(0.85))
+                    .max_w(gpui::relative(0.88))
                     .p(px(12. * s))
                     .rounded(px(24. * s))
                     .bg(c.toast_bg)
                     .border_1()
-                    .border_color(if is_error {
-                        c.err.opacity(0.32)
-                    } else {
-                        c.toast_line
-                    })
+                    .border_color(c.toast_line)
                     .shadow(c.shadow_toast())
                     .flex()
                     .items_center()
@@ -1574,10 +1603,29 @@ impl Desktop {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(14.5 * s))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.ink)
-                            .child(text),
+                            .flex()
+                            .flex_col()
+                            .gap(px(3. * s))
+                            .child(
+                                div()
+                                    .text_size(px(14. * s))
+                                    .line_height(px(20. * s))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c.ink)
+                                    .line_clamp(2)
+                                    .child(formatted.title),
+                            )
+                            .when_some(formatted.description, |col, desc| {
+                                col.child(
+                                    div()
+                                        .text_size(px(13. * s))
+                                        .line_height(px(18. * s))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c.ink_3)
+                                        .line_clamp(3)
+                                        .child(desc),
+                                )
+                            }),
                     )
                     .child(self.ol_icon_button(
                         "dismiss-notice",
@@ -1595,9 +1643,13 @@ impl Desktop {
                     ))
                     .with_animation(
                         toast_anim_id,
-                        Animation::new(std::time::Duration::from_millis(200))
+                        Animation::new(std::time::Duration::from_millis(240))
                             .with_easing(gpui::ease_out_quint()),
-                        move |el, t| el.opacity(t).mt(px((1.0 - t) * -10.0 * s)),
+                        move |el, t| {
+                            el.opacity(t)
+                                .relative()
+                                .top(px((1.0 - t) * -12.0 * s))
+                        },
                     ),
             )
     }

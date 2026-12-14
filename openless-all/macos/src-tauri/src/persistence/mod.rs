@@ -210,6 +210,25 @@ pub(crate) fn init_platform_hooks() {
     );
 }
 
+/// One-way read-only import of provider channels, API keys, DeepSeek suite, and Web Search
+/// credentials from production `com.openless.app` into `com.openless.app.gpui.dev`.
+#[allow(dead_code)]
+pub fn import_production_credentials() -> Result<usize> {
+    anyhow::ensure!(
+        crate::build_identity::BUNDLE_ID == "com.openless.app.gpui.dev",
+        "Production credential import is only available in the isolated development profile"
+    );
+    let Some(raw) = macos_keychain::read_production_primary()? else {
+        return Ok(0);
+    };
+    let raw = zeroize::Zeroizing::new(raw);
+    let normalized = zeroize::Zeroizing::new(
+        validate_single_credentials_json(&raw)
+            .map_err(|_| anyhow!("could not decode production credential envelope"))?,
+    );
+    CredentialsVault::import_sanitized_providers_json(&normalized)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

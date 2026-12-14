@@ -988,7 +988,17 @@ impl Desktop {
             .child(data)
             .when(
                 crate::profile_copy::available(self.backend.data_dir()),
-                |body| body.child(self.settings_section().child(self.import_button(cx))),
+                |body| {
+                    body.child(
+                        self.settings_section().child(
+                            self.row()
+                                .flex_wrap()
+                                .gap(px(8. * s))
+                                .child(self.import_button(cx))
+                                .child(self.import_providers_button(cx)),
+                        ),
+                    )
+                },
             )
     }
 

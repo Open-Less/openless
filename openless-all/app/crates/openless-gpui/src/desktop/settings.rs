@@ -3,7 +3,6 @@ use super::theme::{RADIUS_CARD, RADIUS_CONTROL};
 use super::{Desktop, Page};
 use crate::locale::LANGUAGES;
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px};
-use gpui_component::scroll::ScrollableElement;
 use openless_core::UserPreferences;
 
 mod advanced;
@@ -664,8 +663,7 @@ impl Desktop {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(nav)
-                    .vertical_scrollbar(&self.settings_nav_scroll),
+                    .child(nav),
             )
             .child(footer)
     }

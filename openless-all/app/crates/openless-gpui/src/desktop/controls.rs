@@ -3,7 +3,6 @@ use gpui::{
     SharedString, Stateful, Window, div, prelude::*, px,
 };
 use gpui_component::input::InputState;
-use gpui_component::scroll::ScrollableElement;
 use openless_core::{DictationPhase, ProviderKind};
 
 use super::components::{ButtonSize, ButtonVariant, PageHeaderSpec};
@@ -360,9 +359,13 @@ impl Desktop {
                 }
                 nav = nav.child(sub.with_animation(
                     ElementId::Name(SharedString::from(format!("nav-sub:{key}"))),
-                    Animation::new(std::time::Duration::from_millis(160))
+                    Animation::new(std::time::Duration::from_millis(180))
                         .with_easing(gpui::ease_out_quint()),
-                    move |el, t| el.opacity(0.35 + 0.65 * t).mt(px((1.0 - t) * -4.0 * s)),
+                    move |el, t| {
+                        el.opacity(0.35 + 0.65 * t)
+                            .relative()
+                            .top(px((1.0 - t) * -4.0 * s))
+                    },
                 ));
             }
         }
@@ -421,8 +424,7 @@ impl Desktop {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(nav)
-                    .vertical_scrollbar(&self.nav_scroll),
+                    .child(nav),
             )
             .child(footer)
     }
@@ -948,8 +950,7 @@ impl Desktop {
                             .overflow_y_scroll()
                             .track_scroll(&self.dialog_scroll)
                             .child(body),
-                    )
-                    .vertical_scrollbar(&self.dialog_scroll),
+                    ),
             )
             .when_some(error_line, |panel, err| panel.child(err))
             .child(footer);
@@ -981,7 +982,8 @@ impl Desktop {
                     .with_easing(gpui::ease_out_quint()),
                 move |el, progress| {
                     el.opacity(progress)
-                        .mt(px((1.0 - progress) * 10.0 * s))
+                        .relative()
+                        .top(px((1.0 - progress) * 8.0 * s))
                 },
             ))
     }

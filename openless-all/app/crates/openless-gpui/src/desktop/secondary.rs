@@ -7,7 +7,6 @@ use super::theme::RADIUS_PANEL;
 use super::Desktop;
 pub(super) use editor::StyleEditor;
 use gpui::{AnyElement, Context, Corner, Div, ElementId, FontWeight, Window, div, prelude::*, px};
-use gpui_component::scroll::ScrollableElement;
 use openless_core::style_packs::{BUILTIN_STYLE_PACK_RAW_ID, StylePack, StylePackKind};
 
 const NEW_PROMPT: &str = r##"# 角色
@@ -521,9 +520,6 @@ impl Desktop {
                                         }),
                                         false,
                                     ))
-                                    .when_some(derived_badge, |row, label| {
-                                        row.child(self.pill(label, PillTone::Ok, PillSize::Sm))
-                                    })
                                     .when(current, |row| {
                                         row.child(self.pack_chip(
                                             format!("✓ {}", self.t("style.pack.current")),
@@ -531,6 +527,15 @@ impl Desktop {
                                         ))
                                     }),
                             )
+                            .when_some(derived_badge, |col, label| {
+                                col.child(
+                                    div()
+                                        .mt(px(4. * s))
+                                        .flex()
+                                        .items_center()
+                                        .child(self.pill(label, PillTone::Ok, PillSize::Sm)),
+                                )
+                            })
                             .child(
                                 div()
                                     .mt(px(6. * s))
@@ -551,9 +556,9 @@ impl Desktop {
         let s = self.scale();
         let c = self.colors;
         let width = self.content_width(window);
-        let columns = if width >= 900. {
+        let columns = if width >= 820. {
             3
-        } else if width >= 588. {
+        } else if width >= 540. {
             2
         } else {
             1
@@ -759,8 +764,7 @@ impl Desktop {
                     .track_scroll(&self.page_scroll)
                     .pb(px(28. * s))
                     .child(unified_card),
-            )
-            .vertical_scrollbar(&self.page_scroll);
+            );
         if let Some(editor) = &self.style_editor {
             body = body.child(self.pack_editor(editor, window, cx));
         }

@@ -76,6 +76,17 @@ pub fn accessibility_granted() -> bool {
     permissions::check_accessibility() == openless_core::PermissionState::Granted
 }
 
+pub fn import_official_credentials() -> anyhow::Result<usize> {
+    #[cfg(target_os = "macos")]
+    {
+        persistence::import_production_credentials()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(0)
+    }
+}
+
 pub fn data_dir() -> anyhow::Result<PathBuf> {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(persistence::init_platform_hooks);

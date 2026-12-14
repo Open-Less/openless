@@ -789,3 +789,142 @@ fn write_entry_settings(root: &Path, value: &serde_json::Value) -> Result<()> {
     }
     Ok(())
 }
+
+#[derive(Clone, Debug)]
+pub struct FormattedNotice {
+    pub title: String,
+    pub description: Option<String>,
+}
+
+/// Converts raw backend/HTTP/JSON error strings into concise, user-facing title + description
+/// matching React's `toUserFacingError` + `ToastPanel` typography so raw JSON never blows up a toast.
+pub fn format_error_notice(raw: &str, catalog: &crate::locale::Catalog) -> FormattedNotice {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return FormattedNotice {
+            title: catalog.text("common.operationFailed"),
+            description: None,
+        };
+    }
+
+    // Direct provider / sync code mappings first.
+    if let Some(key) = provider_error_key(trimmed) {
+        return FormattedNotice {
+            title: catalog.text(key),
+            description: None,
+        };
+    }
+    if let Some(key) = sync_error_key(trimmed) {
+        return FormattedNotice {
+            title: catalog.text(key),
+            description: None,
+        };
+    }
+
+    // Extract embedded JSON `error.message` or `message` when providers return raw HTTP JSON bodies.
+    let extracted_json_msg = trimmed.find('{').and_then(|idx| {
+        let parsed: serde_json::Value = serde_json::from_str(&trimmed[idx..]).ok()?;
+        parsed
+            .get("error")
+            .and_then(|e| e.get("message").and_then(|m| m.as_str()).or_else(|| e.as_str()))
+            .or_else(|| parsed.get("message").and_then(|m| m.as_str()))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    });
+
+    let lower = trimmed.to_lowercase();
+    let is_auth = lower.contains("401")
+        || lower.contains("unauthorized")
+        || lower.contains("authentication_error")
+        || lower.contains("authentication fails")
+        || lower.contains("invalid api key")
+        || lower.contains("invalid_api_key");
+    let is_forbidden = lower.contains("403") || lower.contains("forbidden");
+    let is_rate_limit = lower.contains("429") || lower.contains("rate limit");
+    let is_timeout = lower.contains("timed out") || lower.contains("timeout");
+    let is_network = lower.contains("dns")
+        || lower.contains("econnrefused")
+        || lower.contains("connection refused")
+        || lower.contains("failed to connect")
+        || lower.contains("network")
+        || lower.contains("offline");
+
+    let compact = |text: &str, max_chars: usize| -> String {
+        let single_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if single_line.chars().count() <= max_chars {
+            single_line
+        } else {
+            let cut: String = single_line.chars().take(max_chars.saturating_sub(1)).collect();
+            format!("{cut}…")
+        }
+    };
+
+    if is_auth {
+        let detail = extracted_json_msg.map(|m| compact(&m, 120));
+        return FormattedNotice {
+            title: catalog
+                .text("settings.providers.providerHttpStatus")
+                .replace("{{status}}", "401"),
+            description: detail,
+        };
+    }
+    if is_forbidden {
+        return FormattedNotice {
+            title: catalog
+                .text("settings.providers.providerHttpStatus")
+                .replace("{{status}}", "403"),
+            description: extracted_json_msg.map(|m| compact(&m, 120)),
+        };
+    }
+    if is_rate_limit {
+        return FormattedNotice {
+            title: catalog.text("cloudSyncE2ee.errors.rateLimited"),
+            description: extracted_json_msg.map(|m| compact(&m, 120)),
+        };
+    }
+    if is_timeout {
+        return FormattedNotice {
+            title: catalog.text("settings.providers.requestTimeout"),
+            description: None,
+        };
+    }
+    if is_network {
+        return FormattedNotice {
+            title: catalog.text("common.networkError"),
+            description: None,
+        };
+    }
+
+    if let Some(json_msg) = extracted_json_msg {
+        let prefix = trimmed
+            .split('{')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches(':')
+            .trim();
+        let title = if !prefix.is_empty() && prefix.chars().count() <= 48 {
+            prefix.to_owned()
+        } else {
+            catalog.text("common.operationFailed")
+        };
+        return FormattedNotice {
+            title,
+            description: Some(compact(&json_msg, 120)),
+        };
+    }
+
+    // Short localized messages render cleanly as a single title line; long errors split or cap cleanly.
+    let clean = compact(trimmed, 160);
+    if clean.chars().count() <= 64 {
+        FormattedNotice {
+            title: clean,
+            description: None,
+        }
+    } else {
+        FormattedNotice {
+            title: catalog.text("common.operationFailed"),
+            description: Some(clean),
+        }
+    }
+}

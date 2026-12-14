@@ -1,5 +1,4 @@
 use gpui::{AnyElement, Context, Div, Window, div, prelude::*, px};
-use gpui_component::scroll::ScrollableElement;
 
 use super::components::{ButtonSize, ButtonVariant};
 use super::{Desktop, Page};
@@ -64,7 +63,6 @@ impl Desktop {
                         |column| column.child(self.label(self.t("common.loading"))),
                     ),
             )
-            .vertical_scrollbar(&self.page_scroll)
             .into_any_element()
     }
 

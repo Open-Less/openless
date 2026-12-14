@@ -3,7 +3,7 @@ use super::theme::{RADIUS_CARD, RADIUS_CONTROL, RADIUS_PANEL};
 use super::{Desktop, Dialog, Page};
 use gpui::{Context, Div, FontWeight, PromptButton, PromptLevel, div, prelude::*, px};
 use openless_core::{
-    ChannelKind, LocalAsrTarget, ProviderKind, ProviderSlot, provider_rules::provider_descriptors,
+    ChannelKind, LocalAsrTarget, ProviderKind, provider_rules::provider_descriptors,
     shared_types::PipelineMode,
 };
 
@@ -348,22 +348,27 @@ impl Desktop {
                             "settings.channels.llmTitle"
                         })),
                 )
-                .child(self.ol_button_icon(
-                    "new-provider",
-                    "plus",
-                    self.t("settings.channels.add"),
-                    ButtonVariant::Primary,
-                    ButtonSize::Sm,
-                    cx,
-                    move |view, window, cx| {
-                        let pkind = if kind == ChannelKind::Llm {
-                            ProviderKind::Llm
-                        } else {
-                            ProviderKind::Asr
-                        };
-                        view.present(Dialog::Channel(pkind, String::new()), window, cx);
-                    },
-                )),
+                .child(
+                    self.row()
+                        .gap(px(8. * s))
+                        .child(self.import_providers_button(cx))
+                        .child(self.ol_button_icon(
+                            "new-provider",
+                            "plus",
+                            self.t("settings.channels.add"),
+                            ButtonVariant::Blue,
+                            ButtonSize::Sm,
+                            cx,
+                            move |view, window, cx| {
+                                let pkind = if kind == ChannelKind::Llm {
+                                    ProviderKind::Llm
+                                } else {
+                                    ProviderKind::Asr
+                                };
+                                view.present(Dialog::Channel(pkind, String::new()), window, cx);
+                            },
+                        )),
+                ),
         );
         if channels.is_empty() {
             list = list.child(self.empty_state_row(
@@ -372,32 +377,15 @@ impl Desktop {
                 None,
             ));
         }
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         for (i, channel) in channels.iter().enumerate() {
             let id = channel.id.clone();
             let edit = id.clone();
             let toggle = id.clone();
-            let promote = id.clone();
-            let remove = id.clone();
             let is_primary = first_enabled_id == Some(channel.id.as_str());
-            let (status_text, status_tone) = match &channel.last_test {
-                Some(test) if test.ok => (
-                    format!(
-                        "{} · {} ms",
-                        self.t("settings.channels.passed"),
-                        test.latency_ms.unwrap_or_default()
-                    ),
-                    PillTone::Ok,
-                ),
-                Some(test) => (
-                    test.error
-                        .as_deref()
-                        .filter(|error| !error.is_empty())
-                        .map(|err| self.localize_provider_error(err))
-                        .unwrap_or_else(|| self.t("settings.channels.failedPlain")),
-                    PillTone::Warn,
-                ),
-                None => (self.t("settings.channels.notVerified"), PillTone::Default),
-            };
             let enabled = channel.enabled;
             let provider = providers
                 .iter()
@@ -417,28 +405,232 @@ impl Desktop {
             } else {
                 ProviderKind::Asr
             };
-            let mut row = div()
+            // Exact `ChannelList.tsx:500-511` subtitle: avoid duplicating provider name when unnamed.
+            let show_provider_prefix = !channel.name.trim().is_empty() && name != provider;
+            let model_text = if channel.provider_type == "apple-speech" {
+                self.t("settings.providers.appleSpeechLocalNote")
+            } else if let Some(model) = configured_model.filter(|m| !m.trim().is_empty()) {
+                model
+            } else if is_local_asr {
+                self.t("settings.channels.localModelManaged")
+            } else {
+                self.t("settings.channels.modelNotSet")
+            };
+            let test_unavailable = channel.provider_type == "apple-speech";
+
+            // Exact `ChannelTestResult` (`ChannelList.tsx:628-702` & official video 00:29).
+            let mut status_line = self
+                .row()
+                .flex_wrap()
+                .gap(px(6. * s))
+                .pt(px(2. * s))
+                .text_size(px(12. * s))
+                .text_color(c.ink_3)
+                .child(self.t(if test_unavailable {
+                    "settings.channels.verificationUnavailable"
+                } else {
+                    "settings.channels.lastCheck"
+                }));
+            if !test_unavailable {
+                if let Some(test) = &channel.last_test {
+                    let stale = now_secs - test.at > 86_400 * 7;
+                    let result_color = if stale {
+                        c.ink_2
+                    } else if test.ok {
+                        c.ok
+                    } else {
+                        c.err
+                    };
+                    let result_label = if test.ok {
+                        self.t("settings.channels.passed")
+                    } else {
+                        let reason = test
+                            .error
+                            .as_deref()
+                            .filter(|e| !e.trim().is_empty())
+                            .map(|e| self.localize_provider_error(e));
+                        match reason {
+                            Some(r) => self
+                                .t("settings.channels.failed")
+                                .replace("{{reason}}", &r),
+                            None => self.t("settings.channels.failedPlain"),
+                        }
+                    };
+                    status_line = status_line.child(
+                        div()
+                            .text_color(result_color)
+                            .child(result_label),
+                    );
+                    if test.ok
+                        && let Some(ms) = test.latency_ms
+                    {
+                        status_line = status_line.child(
+                            self.t("settings.channels.elapsed")
+                                .replace("{{ms}}", &ms.to_string()),
+                        );
+                    }
+                    let age = (now_secs - test.at).max(0);
+                    let ago = if age < 60 {
+                        self.t("settings.channels.justNow")
+                    } else if age < 3600 {
+                        self.t("settings.channels.minutesAgo")
+                            .replace("{{count}}", &(age / 60).to_string())
+                    } else if age < 86_400 {
+                        self.t("settings.channels.hoursAgo")
+                            .replace("{{count}}", &(age / 3600).to_string())
+                    } else {
+                        self.t("settings.channels.daysAgo")
+                            .replace("{{count}}", &(age / 86_400).to_string())
+                    };
+                    status_line = status_line.child(ago);
+                } else {
+                    status_line = status_line.child(self.t("settings.channels.notVerified"));
+                }
+            }
+
+            let mut grip = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .w(px(20. * s))
+                .flex_shrink_0()
+                .text_size(px(14. * s))
+                .text_color(c.ink_4)
+                .child("⠿");
+            if channels.len() > 1 {
+                let mut reorder_col = div().flex().flex_col().items_center().gap(px(1. * s));
+                if i > 0 {
+                    let mut ids: Vec<_> = channels.iter().map(|ch| ch.id.clone()).collect();
+                    ids.swap(i, i - 1);
+                    reorder_col = reorder_col.child(
+                        div()
+                            .id(("raise", i))
+                            .px(px(3. * s))
+                            .rounded(px(4. * s))
+                            .cursor_pointer()
+                            .text_size(px(10. * s))
+                            .text_color(c.ink_4)
+                            .hover(move |st| st.bg(c.choice_hover_bg).text_color(c.ink))
+                            .child("▲")
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let ids = ids.clone();
+                                let backend = view.backend.clone();
+                                view.perform(cx, async move {
+                                    backend.reorder_channels(kind, ids).await?;
+                                    Ok(())
+                                });
+                            })),
+                    );
+                }
+                if i + 1 < channels.len() {
+                    let mut ids: Vec<_> = channels.iter().map(|ch| ch.id.clone()).collect();
+                    ids.swap(i, i + 1);
+                    reorder_col = reorder_col.child(
+                        div()
+                            .id(("lower", i))
+                            .px(px(3. * s))
+                            .rounded(px(4. * s))
+                            .cursor_pointer()
+                            .text_size(px(10. * s))
+                            .text_color(c.ink_4)
+                            .hover(move |st| st.bg(c.choice_hover_bg).text_color(c.ink))
+                            .child("▼")
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let ids = ids.clone();
+                                let backend = view.backend.clone();
+                                view.perform(cx, async move {
+                                    backend.reorder_channels(kind, ids).await?;
+                                    Ok(())
+                                });
+                            })),
+                    );
+                }
+                grip = reorder_col;
+            }
+
+            let enable_pill = div()
+                .id(("enabled-pill", i))
+                .h(px(32. * s))
+                .px(px(12. * s))
+                .rounded(px(RADIUS_CONTROL * s))
+                .bg(c.surface)
+                .border_1()
+                .border_color(c.line_strong)
+                .flex()
+                .items_center()
+                .gap(px(7. * s))
+                .text_size(px(12.5 * s))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c.ink_2)
+                .child(self.ol_switch(
+                    ("enabled", i),
+                    enabled,
+                    true,
+                    self.pending,
+                    cx,
+                    move |view, next, _, cx| {
+                        let id = toggle.clone();
+                        let backend = view.backend.clone();
+                        view.pending_toast = Some(view.t("common.saved"));
+                        view.perform(cx, async move {
+                            backend.set_channel_enabled(kind, id, next).await?;
+                            Ok(())
+                        });
+                    },
+                ))
+                .child(self.t("settings.channels.enabled"));
+
+            let edit_btn = div()
+                .id(("edit", i))
+                .tab_index(0)
+                .h(px(32. * s))
+                .px(px(12. * s))
+                .rounded(px(RADIUS_CONTROL * s))
+                .bg(c.surface)
+                .border_1()
+                .border_color(c.line_strong)
+                .flex()
+                .items_center()
+                .gap(px(6. * s))
+                .cursor_pointer()
+                .text_size(px(12.5 * s))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c.ink_2)
+                .hover(move |st| st.bg(c.choice_hover_bg).text_color(c.ink))
+                .child(crate::assets::icon("pencil").size(px(13. * s)))
+                .child(self.t("settings.channels.edit"))
+                .child(crate::assets::icon("chevRight").size(px(13. * s)))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.present(Dialog::Channel(pkind, edit.clone()), window, cx)
+                }));
+
+            let row = div()
                 .w_full()
                 .px(px(14. * s))
-                .py(px(12. * s))
+                .py(px(13. * s))
                 .rounded(px(RADIUS_PANEL * s))
                 .bg(c.surface_raised)
+                .border_1()
+                .border_color(c.line_soft)
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(8. * s))
+                .gap(px(10. * s))
+                .child(grip)
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(140. * s))
+                        .min_w(px(180. * s))
                         .flex()
                         .flex_col()
                         .gap(px(3. * s))
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
-                                .gap(px(6. * s))
+                                .gap(px(8. * s))
                                 .child(
                                     div()
                                         .overflow_hidden()
@@ -455,163 +647,56 @@ impl Desktop {
                                         PillTone::Blue,
                                         PillSize::Sm,
                                     ))
+                                })
+                                .when(!enabled, |r| {
+                                    r.child(self.pill(
+                                        self.t("settings.channels.disabled"),
+                                        PillTone::Outline,
+                                        PillSize::Sm,
+                                    ))
                                 }),
                         )
                         .child(
                             self.row()
                                 .flex_wrap()
-                                .gap(px(6. * s))
+                                .gap(px(4. * s))
+                                .text_size(px(12.5 * s))
+                                .text_color(c.ink_3)
+                                .when(show_provider_prefix, |r| {
+                                    r.child(format!("{provider} · "))
+                                })
                                 .child(
                                     div()
-                                        .text_size(px(12.5 * s))
-                                        .text_color(c.ink_3)
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_ellipsis()
-                                        .child(provider),
-                                )
-                                .when_some(configured_model, |r, model| {
-                                    r.child(
-                                        self.pill(model, PillTone::Outline, PillSize::Sm)
-                                            .font_family("monospace"),
-                                    )
-                                }),
-                        ),
+                                        .child(model_text),
+                                ),
+                        )
+                        .child(status_line),
                 )
                 .child(
-                    div()
-                        .max_w(px(200. * s))
-                        .child(self.pill(status_text, status_tone, PillSize::Sm)),
-                )
-                .when(!is_local_asr, |r| {
-                    r.child(self.ol_button(
-                        ("verify", i),
-                        self.t("settings.channels.verify"),
-                        ButtonVariant::Secondary,
-                        ButtonSize::Sm,
-                        cx,
-                        move |view, _, cx| view.validate_channel(kind, id.clone(), cx),
-                    ))
-                })
-                .when(enabled && !is_primary, |r| {
-                    let slot = if kind == ChannelKind::Asr {
-                        ProviderSlot::Asr
-                    } else {
-                        ProviderSlot::Llm
-                    };
-                    r.child(self.ol_button(
-                        ("use-now", i),
-                        self.t("style.pack.activate"),
-                        ButtonVariant::Blue,
-                        ButtonSize::Sm,
-                        cx,
-                        move |view, _, cx| {
-                            let backend = view.backend.clone();
-                            let id = promote.clone();
-                            view.pending_toast = Some(view.t("common.saved"));
-                            view.perform(cx, async move {
-                                backend.set_active_provider(slot, id).await?;
-                                Ok(())
-                            });
-                        },
-                    ))
-                })
-                .child(self.ol_switch(
-                    ("enabled", i),
-                    enabled,
-                    false,
-                    self.pending,
-                    cx,
-                    move |view, next, _, cx| {
-                        let id = toggle.clone();
-                        let backend = view.backend.clone();
-                        view.perform(cx, async move {
-                            backend.set_channel_enabled(kind, id, next).await?;
-                            Ok(())
-                        });
-                    },
-                ))
-                .child(self.ol_icon_button(
-                    ("edit", i),
-                    "pencil",
-                    self.t("settings.channels.edit"),
-                    ButtonVariant::Ghost,
-                    ButtonSize::Sm,
-                    cx,
-                    move |view, window, cx| {
-                        view.present(Dialog::Channel(pkind, edit.clone()), window, cx)
-                    },
-                ));
-            if i > 0 {
-                let mut ids: Vec<_> = channels.iter().map(|channel| channel.id.clone()).collect();
-                ids.swap(i, i - 1);
-                row = row.child(self.ol_button(
-                    ("raise", i),
-                    "↑",
-                    ButtonVariant::Ghost,
-                    ButtonSize::Sm,
-                    cx,
-                    move |view, _, cx| {
-                        let ids = ids.clone();
-                        let backend = view.backend.clone();
-                        view.perform(cx, async move {
-                            backend.reorder_channels(kind, ids).await?;
-                            Ok(())
-                        });
-                    },
-                ));
-            }
-            if i + 1 < channels.len() {
-                let mut ids: Vec<_> = channels.iter().map(|channel| channel.id.clone()).collect();
-                ids.swap(i, i + 1);
-                row = row.child(self.ol_button(
-                    ("lower", i),
-                    "↓",
-                    ButtonVariant::Ghost,
-                    ButtonSize::Sm,
-                    cx,
-                    move |view, _, cx| {
-                        let ids = ids.clone();
-                        let backend = view.backend.clone();
-                        view.perform(cx, async move {
-                            backend.reorder_channels(kind, ids).await?;
-                            Ok(())
-                        });
-                    },
-                ));
-            }
-            let row = row.child(self.ol_icon_button(
-                ("remove", i),
-                "trash",
-                self.t("settings.channels.delete"),
-                ButtonVariant::DangerGhost,
-                ButtonSize::Sm,
-                cx,
-                move |view, window, cx| {
-                    let answer = window.prompt(
-                        PromptLevel::Warning,
-                        &view.t("settings.channels.delete"),
-                        Some(
-                            &view
-                                .t("settings.channels.deleteScope")
-                                .replace("{{name}}", &name),
-                        ),
-                        &[
-                            PromptButton::ok(view.t("common.delete")),
-                            PromptButton::cancel(view.t("common.cancel")),
-                        ],
-                        cx,
-                    );
-                    let backend = view.backend.clone();
-                    let id = remove.clone();
-                    view.perform(cx, async move {
-                        if answer.await? == 0 {
-                            backend.delete_channel(kind, id).await?;
-                        }
-                        Ok(())
-                    });
-                },
-            ));
+                    self.row()
+                        .flex_wrap()
+                        .flex_shrink_0()
+                        .gap(px(8. * s))
+                        .when(!test_unavailable, |r| {
+                            r.child(self.ol_button(
+                                ("verify", i),
+                                self.t(if channel.last_test.as_ref().is_some_and(|t| !t.ok) {
+                                    "settings.channels.reverify"
+                                } else {
+                                    "settings.channels.verify"
+                                }),
+                                ButtonVariant::Secondary,
+                                ButtonSize::Sm,
+                                cx,
+                                move |view, _, cx| view.validate_channel(kind, id.clone(), cx),
+                            ))
+                        })
+                        .child(enable_pill)
+                        .child(edit_btn),
+                );
             let mut item_box = div().w_full().flex().flex_col().gap(px(8. * s)).child(row);
             if let Some(status) = self.data.account_status.get(&channel.id) {
                 item_box = item_box.child(

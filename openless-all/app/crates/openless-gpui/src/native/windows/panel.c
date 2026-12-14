@@ -49,6 +49,25 @@ float openless_panel_scale(uint32_t id) {
     return (float)x / USER_DEFAULT_SCREEN_DPI;
 }
 
+int openless_panel_work_area(uint32_t id, float *x, float *y, float *w, float *h) {
+    PanelMonitor query = { NULL, id, 0 };
+    EnumDisplayMonitors(NULL, NULL, find_panel_monitor, (LPARAM)&query);
+    if (!query.handle) return 0;
+    MONITORINFO info;
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(query.handle, &info)) return 0;
+    UINT dpi_x = 96, dpi_y = 96;
+    float scale = 1.0f;
+    if (SUCCEEDED(GetDpiForMonitor(query.handle, MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y)) && dpi_x > 0) {
+        scale = (float)dpi_x / 96.0f;
+    }
+    *x = (float)info.rcWork.left / scale;
+    *y = (float)info.rcWork.top / scale;
+    *w = (float)(info.rcWork.right - info.rcWork.left) / scale;
+    *h = (float)(info.rcWork.bottom - info.rcWork.top) / scale;
+    return 1;
+}
+
 void openless_panel_show_at(HWND window, int x, int y, int width, int height) {
     LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
     SetWindowLongPtrW(window, GWL_EXSTYLE,

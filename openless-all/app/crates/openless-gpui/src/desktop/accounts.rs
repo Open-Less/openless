@@ -1,4 +1,4 @@
-use super::components::{ButtonSize, ButtonVariant, PillSize, PillTone};
+use super::components::{ButtonSize, ButtonVariant, SelectOption};
 use super::{Desktop, Page};
 use crate::app_service;
 use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*, px};
@@ -106,34 +106,24 @@ impl Desktop {
             .unwrap_or("stella");
         let current_key = self.accounts.secret.read(cx).value().to_string();
 
-        let mut voices = self.segmented_track().flex_nowrap();
-        for voice in ["stella", "tide"] {
-            voices = voices.child(self.segmented_option(
-                voice,
-                self.t(&format!("deepseek.{voice}")),
-                None,
-                voice == selected,
-                true,
-                cx,
-                move |view, _, cx| {
-                    view.accounts.voice = Some(voice);
-                    cx.notify();
-                },
-            ));
-        }
-
-        let status_pill = self.pill(
-            self.t(if suite_configured {
-                "common.apiKeySaved"
-            } else {
-                "settings.providers.apiKeyMissing"
-            }),
-            if suite_configured {
-                PillTone::Ok
-            } else {
-                PillTone::Warn
+        let voice_options = vec![
+            SelectOption::new("stella", self.t("deepseek.stella")),
+            SelectOption::new("tide", self.t("deepseek.tide")),
+        ];
+        let voice_label = self.t(&format!("deepseek.{selected}"));
+        let voice_select = self.ol_select(
+            "deepseek-voice-select",
+            voice_label,
+            selected.to_owned(),
+            voice_options,
+            gpui::Corner::TopLeft,
+            Some(c.field_bg),
+            200.0,
+            cx,
+            |view, value, _, cx| {
+                view.accounts.voice = Some(if value == "tide" { "tide" } else { "stella" });
+                cx.notify();
             },
-            PillSize::Sm,
         );
 
         let key_row = self
@@ -180,7 +170,11 @@ impl Desktop {
                             .text_color(c.ink_2)
                             .child(self.t("modal.serviceViews.deepseek")),
                     )
-                    .child(status_pill),
+                    .child(
+                        self.row()
+                            .gap(px(8. * s))
+                            .when(!suite_configured, |r| r.child(self.import_providers_button(cx))),
+                    ),
             )
             .child(
                 div()
@@ -190,7 +184,7 @@ impl Desktop {
                     .child(self.t("deepseek.notice")),
             )
             .child(self.setting_row_2col("DeepSeek API Key", None, true, key_row))
-            .child(self.setting_row_2col(self.t("deepseek.voice"), None, false, voices))
+            .child(self.setting_row_2col(self.t("deepseek.voice"), None, false, voice_select))
             .child(
                 div().pt(px(12. * s)).child(self.ol_button(
                     "save-deepseek",

@@ -97,3 +97,28 @@ pub(super) fn write_primary(raw: &str) -> Result<()> {
     }
     result.context("write macOS credential vault")
 }
+
+/// Read-only lookup of the production `com.openless.app` credential vault for one-way
+/// import into an isolated development profile (`com.openless.app.gpui.dev`).
+#[allow(dead_code)]
+pub(super) fn read_production_primary() -> Result<Option<String>> {
+    if crate::build_identity::BUNDLE_ID == "com.openless.app" {
+        return Ok(None);
+    }
+    let keychain = user_keychain()?;
+    match find_generic_password(
+        Some(&[keychain]),
+        "com.openless.app",
+        KEYRING_SINGLE_CREDENTIALS_ACCOUNT,
+    ) {
+        Ok((bytes, _item)) => {
+            let bytes = zeroize::Zeroizing::new(bytes.to_owned());
+            let raw = std::str::from_utf8(&bytes)
+                .map_err(|_| anyhow::anyhow!("invalid macOS credential encoding"))?
+                .to_owned();
+            Ok(Some(raw))
+        }
+        Err(error) if error.code() == -25300 => Ok(None),
+        Err(error) => Err(platform_error(error)).context("read production macOS credential vault"),
+    }
+}

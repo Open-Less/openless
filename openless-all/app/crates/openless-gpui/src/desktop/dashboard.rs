@@ -5,7 +5,6 @@ use gpui::{
     Animation, AnimationExt, ClipboardItem, Context, Div, FontWeight, Stateful, Window, div,
     prelude::*, px, relative, rgb, uniform_list,
 };
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::tooltip::Tooltip;
 use openless_core::{DictationSession, PolishMode};
 
@@ -159,7 +158,7 @@ impl Desktop {
         let mut lower = div()
             .flex()
             .flex_1()
-            .min_h(px(if compact { 165. } else { 248. } * s))
+            .min_h(px(if compact { 178. } else { 248. } * s))
             .gap(px(16. * s));
         if narrow {
             lower = lower.flex_col().min_h(px(520. * s));
@@ -200,7 +199,6 @@ impl Desktop {
                         |column| column.child(self.heatmap(today, content, side_stats, compact, cx)),
                     ),
             )
-            .vertical_scrollbar(&self.page_scroll)
     }
 
     fn today_metrics(&self, narrow: bool, compact: bool) -> Div {
@@ -346,7 +344,7 @@ impl Desktop {
         let mut plot = div()
             .flex()
             .flex_1()
-            .min_h_0()
+            .min_h(px(36. * s))
             .gap(px(if dense { 2. } else { 8. } * s));
         let mut dates = self
             .row()
@@ -413,7 +411,7 @@ impl Desktop {
                     .when(!dense, |col| {
                         col.child(
                             div()
-                                .overflow_hidden()
+                                .flex_shrink_0()
                                 .whitespace_nowrap()
                                 .text_center()
                                 .text_color(if day == today {
