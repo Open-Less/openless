@@ -208,7 +208,11 @@ class SettingsSecondaryStaticContractTest {
         val beforeRow = accepted.substringBefore("val provider = ProviderUi(", "")
         val guard = beforeRow.substringAfter("admitProviderId(stableProviderId(draft))", "")
             .substringAfter("pending.credential.isEchoedIn(id)", "")
+        assertTrue(guard.contains("pending.credential.isEchoedIn(draft.name)"))
         assertTrue(guard.contains("return rejectProviderIdentity("))
+        val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
+        assertTrue(screen.substringAfter("state.providers.forEach { provider ->", "").contains("ProviderRow(provider,"))
+        assertTrue(screen.contains("testTag(SettingsSecondarySemantics.provider(provider.id))"))
         assertFalse(beforeRow.contains("SettingsSecondaryEffect.AutoSave("))
     }
 
@@ -248,6 +252,9 @@ class SettingsSecondaryStaticContractTest {
         val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
         val keyboard = screen.substringAfter("val keyboardMatches = settingsSecondarySectionMatches(", "")
             .substringBefore("val developerMatches")
+        assertTrue(screen.contains("BasicText(VOICE_BUTTON_POSITION_LABEL,"))
+        assertTrue(keyboard.contains("settingsSecondaryNormalizedQuery(VOICE_BUTTON_POSITION_LABEL)"))
+        assertEquals("Voice button position", VOICE_BUTTON_POSITION_LABEL)
         assertTrue(keyboard.contains("DictusSnapLevel.entries.map { settingsSecondaryNormalizedQuery(it.label) }"))
         assertTrue(keyboard.contains("DictusVoiceButtonPosition.entries.map { settingsSecondaryNormalizedQuery(it.label) }"))
         val positions = DictusVoiceButtonPosition.entries.map { settingsSecondaryNormalizedQuery(it.label) }
@@ -290,6 +297,18 @@ class SettingsSecondaryStaticContractTest {
         assertTrue(selection.contains("state.copy(toast = null)"))
         assertTrue(models.contains("if (preserveNewerProviderRemoval) next else next.withModelToast(feedback)"))
         assertTrue(models.contains("if (preserveNewerProviderRemoval) next else next.withModelToast(message)"))
+    }
+
+    @Test
+    fun echoAndRejectionChecksShareFullCaseMappingsAndClosedRetryGrammar() {
+        val models = locateSettingsRoot().resolve("SettingsSecondaryModels.kt").readText()
+        val variants = models.substringAfter("private fun caseVariants()", "").substringBefore("internal fun isEchoedIn")
+        assertTrue(variants.contains("value.lowercase()"))
+        assertTrue(variants.contains("value.uppercase()"))
+        assertTrue(models.contains("caseVariants().any { variant -> text.contains(variant, ignoreCase = true) }"))
+        assertTrue(models.contains("caseVariants().fold(message)"))
+        assertTrue(models.contains("hints.none() && SAFE_NETWORK_RETRY.matches(withoutSecrets)"))
+        assertTrue(models.contains("!safeNetworkRetry && !SAFE_LABELED_FEEDBACK.matches(withoutSecrets)"))
     }
 
     private fun locateSettingsRoot(): Path {

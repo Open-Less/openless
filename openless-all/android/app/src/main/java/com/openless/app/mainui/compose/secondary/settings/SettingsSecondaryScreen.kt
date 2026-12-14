@@ -91,6 +91,7 @@ fun SettingsSecondaryScreen(
     val keyboardMatches = settingsSecondarySectionMatches(
         normalizedQuery,
         listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset") +
+            settingsSecondaryNormalizedQuery(VOICE_BUTTON_POSITION_LABEL) +
             DictusSnapLevel.entries.map { settingsSecondaryNormalizedQuery(it.label) } +
             DictusVoiceButtonPosition.entries.map { settingsSecondaryNormalizedQuery(it.label) },
     )
@@ -297,7 +298,7 @@ private fun VoiceButtonPositionControl(
         Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.VOICE_BUTTON_POSITION),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        BasicText("Voice button position", style = tokens.typography.body)
+        BasicText(VOICE_BUTTON_POSITION_LABEL, style = tokens.typography.body)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             DictusVoiceButtonPosition.entries.forEach { position ->
                 OpenLessSemanticButton(
@@ -305,7 +306,7 @@ private fun VoiceButtonPositionControl(
                     state = OpenLessComponentState(
                         enabled = enabled,
                         selected = value == position,
-                        contentDescription = "Voice button position: ${position.label}",
+                        contentDescription = "$VOICE_BUTTON_POSITION_LABEL: ${position.label}",
                     ),
                     modifier = Modifier.weight(1f),
                     onClick = { onSelected(position) },

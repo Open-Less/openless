@@ -9,6 +9,99 @@ import org.junit.Test
 
 class SettingsSecondaryModelsTest {
     @Test
+    fun expandedUnicodeEchoNeverPublishesAProviderOrValidationFeedback() {
+        listOf(0x00DF, 0x0130).forEach { code ->
+            val generated = buildString {
+                repeat(4) { append(('a'.code + it).toChar()) }
+                append(code.toChar())
+                append('-')
+                repeat(4) { append(('k'.code + it).toChar()) }
+            }
+            val expanded = if (code == 0x00DF) generated.uppercase() else generated.lowercase()
+            assertTrue(expanded.length > generated.length)
+            val input = ProviderApiKey.fromInput(generated)
+            assertTrue(input.isEchoedIn(expanded))
+
+            fun finish(
+                outcome: SettingsSecondaryCredentialOutcome,
+                name: String = "Cloud",
+                retained: String? = null,
+            ): SettingsSecondaryReduction {
+                val draft = ProviderDraft(retained, name, ProviderKind.ASR, input)
+                val opened = SettingsSecondaryUiState(overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft))
+                val pending = reduceSettingsSecondary(opened, SettingsSecondaryIntent.ValidateProvider).state
+                val request = requireNotNull(pending.pendingCredentialValidation)
+                return reduceSettingsSecondary(
+                    pending,
+                    SettingsSecondaryIntent.CredentialValidationCompleted(request.requestId, request.draft, outcome),
+                )
+            }
+
+            val fallback = SettingsSecondaryCredentialOutcome.Accepted(null)
+            listOf(
+                finish(SettingsSecondaryCredentialOutcome.Accepted(expanded)),
+                finish(SettingsSecondaryCredentialOutcome.Accepted("asr:$expanded:row")),
+                finish(fallback, retained = expanded),
+                finish(fallback, name = expanded.replace('-', ' ')), // Only the generated slug contains the echo.
+                finish(SettingsSecondaryCredentialOutcome.Accepted("asr:cloud"), name = expanded),
+            ).forEach { rejected ->
+                assertTrue(rejected.effect == null)
+                assertTrue(rejected.state.providers.isEmpty())
+                assertTrue(rejected.state.persisted().providers.isEmpty())
+                assertFalse(rejected.state.saving)
+                assertNull(rejected.state.pendingCredentialValidation)
+                val draft = (rejected.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+                assertTrue(draft.validationMessage == "Provider identity was rejected.")
+                assertTrue(rejected.state.toast == draft.validationMessage)
+            }
+            val feedback = finish(SettingsSecondaryCredentialOutcome.Rejected("Try again after $expanded")).state
+            val draft = (feedback.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+            listOf(feedback.toast, draft.validationMessage).forEach { message ->
+                assertTrue(message == "Try again after <redacted-credential>")
+            }
+            val safe = finish(SettingsSecondaryCredentialOutcome.Accepted("asr:cloud"))
+            assertTrue(safe.effect is SettingsSecondaryEffect.AutoSave)
+            assertTrue(safe.state.providers.single().id == "asr:cloud")
+        }
+    }
+
+    @Test
+    fun networkRetryPunctuationSurvivesButUntrustedAssignmentsDoNot() {
+        val (pending, request) = pendingCredentialValidation()
+        fun feedback(message: String): List<String?> {
+            val result = reduceSettingsSecondary(
+                pending,
+                SettingsSecondaryIntent.CredentialValidationCompleted(
+                    request.requestId, request.draft, SettingsSecondaryCredentialOutcome.Rejected(message),
+                ),
+            ).state
+            val draft = (result.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+            return listOf(result.toast, draft.validationMessage)
+        }
+        listOf(
+            "Network error: retry in 30 seconds.",
+            "Network error: retry at 12:30",
+            "Network timeout: Try again at 09:05:30 UTC.",
+            "Network unavailable: please retry later",
+        ).forEach { diagnostic ->
+            assertTrue(feedback(diagnostic).all { it == diagnostic })
+        }
+        val marker = (1..4).joinToString("") { ('a'.code + it).toChar().toString() }
+        listOf(
+            "Network error: $marker",
+            "Network error: retry at 23:60",
+            "Network error: retry in 30s; access_tokens=$marker",
+            "Network error: retry at 12:30 field=$marker",
+            "Network error: retry in " + "1".repeat(32) + " seconds",
+        ).forEach { diagnostic ->
+            feedback(diagnostic).forEach { message ->
+                assertTrue(requireNotNull(message).contains("Check credentials and retry"))
+                assertFalse(requireNotNull(message).contains(marker))
+            }
+        }
+    }
+
+    @Test
     fun pluralQuotedAndUnknownAssignmentsFailClosedOnBothSurfaces() {
         val (pending, request) = pendingCredentialValidation()
         val marker = listOf('q', '7', 'z').joinToString("")
@@ -1173,7 +1266,8 @@ class SettingsSecondaryModelsTest {
             "dictusengine",
             "whisper",
         )
-        val keyboard = listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset")
+        val keyboard = listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset") +
+            settingsSecondaryNormalizedQuery(VOICE_BUTTON_POSITION_LABEL)
         val developer = listOf("developer", "pipeline", "traditional", "multimodal", "provider", "add")
 
         assertTrue(settingsSecondarySectionMatches("voi", voice))
@@ -1189,7 +1283,13 @@ class SettingsSecondaryModelsTest {
         assertTrue(settingsSecondarySectionMatches("toggle", voice))
         assertTrue(settingsSecondarySectionMatches("automatic", voice))
         assertTrue(settingsSecondarySectionMatches("auto", voice))
-        assertFalse(settingsSecondarySectionMatches("voi", keyboard))
+        listOf("voi", "voice but", "voice button", "button", "button pos", "Voice button position", "voi pos").forEach {
+            val query = settingsSecondaryNormalizedQuery(it)
+            assertTrue(settingsSecondarySectionMatches(query, keyboard))
+            assertFalse(settingsSecondaryProviderMatches("Cloud", query))
+        }
+        assertFalse(settingsSecondarySectionMatches("voice engine", keyboard))
+        assertTrue(settingsSecondaryProviderMatches("Button Cloud", "button"))
         assertTrue(settingsSecondarySectionMatches("key", keyboard))
         assertTrue(settingsSecondarySectionMatches("dev", developer))
         assertTrue(settingsSecondarySectionMatches("voice engine", voice))

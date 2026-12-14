@@ -51,6 +51,8 @@ data class VoiceSettingsState(
     val captureMethod: CaptureMethod = CaptureMethod.HOLD_TO_SPEAK,
 )
 
+internal const val VOICE_BUTTON_POSITION_LABEL = "Voice button position"
+
 enum class DictusVoiceButtonPosition(val stableId: String, val label: String) {
     LEFT("left", "Left"),
     RIGHT("right", "Right"),
@@ -118,15 +120,23 @@ class ProviderApiKey private constructor(private val value: String) {
 
     internal fun revealForCredentialAdapter(): String = value
 
-    internal fun isEchoedIn(text: String): Boolean = text.contains(value, ignoreCase = true)
+    // The input is capped by fromInput. Full-string mappings can expand characters that
+    // ignoreCase alone cannot match. Use the same longest-first variants on both paths.
+    private fun caseVariants(): List<String> {
+        val lower = value.lowercase()
+        val upper = value.uppercase()
+        return listOf(value, lower, upper, lower.uppercase(), upper.lowercase())
+            .distinct().sortedByDescending { it.length }
+    }
+
+    internal fun isEchoedIn(text: String): Boolean =
+        caseVariants().any { variant -> text.contains(variant, ignoreCase = true) }
 
     internal fun redactFrom(message: String): String {
         if (value.isEmpty()) return message
-        // Full case conversion can expand a Unicode character; match longer forms first.
-        return listOf(value, value.lowercase(), value.uppercase()).distinct().sortedByDescending { it.length }
-            .fold(message) { text, variant ->
-                text.replace(variant, SETTINGS_SECONDARY_REDACTED_CREDENTIAL, ignoreCase = true)
-            }
+        return caseVariants().fold(message) { text, variant ->
+            text.replace(variant, SETTINGS_SECONDARY_REDACTED_CREDENTIAL, ignoreCase = true)
+        }
     }
 
     override fun toString(): String = SETTINGS_SECONDARY_REDACTED_CREDENTIAL
@@ -1080,6 +1090,14 @@ private val SAFE_LABELED_FEEDBACK = Regex(
         """<redacted-credential>(?: |$))+(?:\([45][0-9]{2}\): retry later)?""",
 )
 
+// A colon is also ordinary punctuation in retry instructions and clock times. Admit only
+// a complete network diagnostic with a closed vocabulary and bounded delay or clock.
+private val SAFE_NETWORK_RETRY = Regex(
+    """(?i)network (?:error|timeout|unavailable|failure): (?:please )?(?:retry|try again) """ +
+        """(?:later|(?:in|after) [0-9]{1,3} ?(?:s|sec|seconds?|min|minutes?|hours?)|""" +
+        """at (?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?(?: UTC)?)\.?""",
+)
+
 private fun boundedValidationMessage(
     value: String,
     credential: ProviderApiKey? = null,
@@ -1119,7 +1137,8 @@ private fun boundedValidationMessage(
     // may retain separators; never let an empty hint scan admit an arbitrary assignment.
     val assignment = context.any { it in ":=：＝" }
     val safeRetry = withoutSecrets == "Adapter rejected key $SETTINGS_SECONDARY_REDACTED_CREDENTIAL (401): retry later"
-    if ((assignment || hints.any()) && !safeRetry && !SAFE_LABELED_FEEDBACK.matches(withoutSecrets)) {
+    val safeNetworkRetry = hints.none() && SAFE_NETWORK_RETRY.matches(withoutSecrets)
+    if ((assignment || hints.any()) && !safeRetry && !safeNetworkRetry && !SAFE_LABELED_FEEDBACK.matches(withoutSecrets)) {
         return VALIDATION_FALLBACK
     }
     if (credential?.isEchoedIn(withoutSecrets) == true) return VALIDATION_FALLBACK
