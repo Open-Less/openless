@@ -1002,9 +1002,12 @@ fn production_mixed_and_long_recall_replay() {
         )
         .unwrap());
     }
-    let mut stats = [(0, 0, 0); 3];
-    let mut timings = [Vec::new(), Vec::new(), Vec::new()];
+    let mut stats = [(0, 0, 0, 0); 5];
+    let mut timings = [const { Vec::new() }; 5];
     let trace = std::env::var_os("OPENLESS_IME_RECALL_TRACE").is_some();
+    let diagnose = trace || std::env::var_os("OPENLESS_IME_RECALL_DIAG").is_some();
+    let mut losses = std::collections::BTreeMap::new();
+    let mut rescued_without_lm = 0;
     let mut total = 0;
     let lexicon = lexicon::Lexicon::load(&assets).unwrap();
     for line in std::fs::read_to_string(fixture).unwrap().lines() {
@@ -1058,15 +1061,26 @@ fn production_mixed_and_long_recall_replay() {
             .take(20)
             .any(|c| c.text() == row.text);
         let baseline = row.candidates.iter().take(20).any(|c| c == &row.text);
-        if trace {
-            // Run the offline observer after the timer; never send a reference to PublishPro.
-            let diagnostic = (mixed || long).then(|| {
-                lexicon.replay_diagnostic(
-                    &row.input,
-                    &row.candidates[..16.min(row.candidates.len())],
-                    &row.text,
-                )
-            });
+        let basic = !long
+            && row
+                .text
+                .chars()
+                .all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+        let english = row.text.bytes().all(|b| b.is_ascii_alphabetic());
+        // Run the offline observer after the timer; never send a reference to PublishPro.
+        let diagnostic = (diagnose && (mixed || long)).then(|| {
+            lexicon.replay_diagnostic(
+                &row.input,
+                &row.candidates[..16.min(row.candidates.len())],
+                &row.text,
+            )
+        });
+        if let Some(diag) = diagnostic.as_ref().filter(|_| !hit && long) {
+            let stage = diag["stage"].as_str().unwrap();
+            *losses.entry(stage.to_owned()).or_insert(0usize) += 1;
+            rescued_without_lm += usize::from(diag["graph_hit_without_lm"] == true);
+        }
+        if trace && (mixed || long) {
             let rank = snapshot
                 .candidates()
                 .iter()
@@ -1080,7 +1094,7 @@ fn production_mixed_and_long_recall_replay() {
                     .map(|c| c.text()).collect::<Vec<_>>() })
             );
         }
-        for ((selected, stat), timing) in [mixed, long, true]
+        for ((selected, stat), timing) in [mixed, long, basic, english, true]
             .into_iter()
             .zip(&mut stats)
             .zip(&mut timings)
@@ -1089,17 +1103,22 @@ fn production_mixed_and_long_recall_replay() {
                 stat.0 += 1;
                 stat.1 += usize::from(baseline);
                 stat.2 += usize::from(hit);
+                stat.3 += usize::from(snapshot.preferred().text() == row.text);
                 timing.push(publish_micros);
             }
         }
     }
     println!("Scanned {total} records");
-    for ((name, (count, baseline, current)), mut timing) in ["mixed", "long", "overall"]
-        .into_iter()
-        .zip(stats)
-        .zip(timings)
+    if diagnose {
+        println!("Long misses: {losses:?}; graph hits with LM disabled: {rescued_without_lm}");
+    }
+    for ((name, (count, baseline, current, preferred)), mut timing) in
+        ["mixed", "long", "basic_han", "english", "overall"]
+            .into_iter()
+            .zip(stats)
+            .zip(timings)
     {
-        println!("{name} Recall@20: {baseline}/{count} -> {current}/{count}");
+        println!("{name} Recall@20: {baseline}/{count} -> {current}/{count}; preferred {preferred}/{count}");
         timing.sort_unstable();
         if count > 0 {
             println!(
@@ -1109,7 +1128,7 @@ fn production_mixed_and_long_recall_replay() {
                 timing[(count - 1) * 99 / 100]
             );
         }
-        if name != "overall" {
+        if matches!(name, "mixed" | "long") {
             assert!(
                 count > 0 && current > baseline,
                 "{name} recall did not improve"

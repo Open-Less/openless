@@ -8,7 +8,39 @@ const FORMS: &[&str] = &[
     "App",
     "ASCII",
     "AWS",
+    // Broadcast networks and common scientific/technical initialisms. Keep
+    // a single conventional display form rather than spending three beam slots.
     "BBC",
+    "CBC",
+    "CBS",
+    "CCTV",
+    "CNN",
+    "KBS",
+    "MBC",
+    "NBC",
+    "NHK",
+    "SBS",
+    "TBS",
+    "TVB",
+    "DNA",
+    "RNA",
+    "PCR",
+    "MRI",
+    "GPS",
+    "HDMI",
+    "NFC",
+    "OLED",
+    "SSD",
+    "WebSocket",
+    "PostgreSQL",
+    "MySQL",
+    "SQLite",
+    "Kotlin",
+    "NodeJS",
+    "Redis",
+    "Excel",
+    "Outlook",
+    "PowerPoint",
     "BIOS",
     "CDN",
     "CLI",
@@ -87,6 +119,20 @@ fn forms() -> &'static BTreeMap<String, &'static str> {
 }
 
 pub(crate) fn canonical(key: &str) -> Option<&'static str> {
+    const MAX_LEN: usize = {
+        let mut n = 0;
+        let mut i = 0;
+        while i < FORMS.len() {
+            if FORMS[i].len() > n {
+                n = FORMS[i].len();
+            }
+            i += 1;
+        }
+        n
+    };
+    if key.len() > MAX_LEN {
+        return None;
+    }
     forms().get(key).copied()
 }
 

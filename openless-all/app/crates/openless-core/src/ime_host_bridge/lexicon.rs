@@ -2,6 +2,7 @@
 use super::*;
 use crate::ime_joint::{english, intent};
 mod address;
+mod mixed;
 #[cfg(test)]
 mod probe;
 use std::{path::Path, sync::OnceLock};
@@ -29,6 +30,9 @@ pub(super) struct Lexicon {
     zh: Vec<Term>,
     zh_long: Vec<Term>,
     addresses: address::AddressIndex,
+    phonetic: mixed::Phonetic,
+    // Rare single readings are available only after an exact English word.
+    name_chars: BTreeMap<String, Vec<String>>,
     singles: BTreeMap<String, Vec<String>>,
     en: Vec<Term>,
     emoji: std::collections::BTreeMap<String, Vec<String>>,
@@ -38,7 +42,8 @@ pub(super) struct Lexicon {
     t9: OnceLock<crate::ime_fourteen::T9Vocabulary>,
     words: OnceLock<std::collections::BTreeSet<String>>,
     english: OnceLock<BTreeMap<String, u8>>,
-    composition: OnceLock<BTreeMap<String, Vec<usize>>>,
+    span_limits: OnceLock<(usize, usize)>,
+    composition: OnceLock<std::collections::HashMap<String, Vec<usize>>>,
     // Retain actual installed mappings for the actor lifetime. Registry pressure can evict its
     // own refs but never invalidates a live actor's dictionary views.
     owners: Vec<std::sync::Arc<crate::ime_resources::ResourceOwner>>,
@@ -133,6 +138,8 @@ impl Lexicon {
             let mut singles = BTreeMap::<String, Vec<String>>::new();
             let mut zh = Self::parse(source(0)?, false)?;
             let mut addresses = address::AddressIndex::default();
+            let mut phonetic = mixed::Phonetic::default();
+            let mut name_chars = BTreeMap::<String, Vec<String>>::new();
             // Generator orders rows by frequency. Keep a small per-syllable fallback;
             // single characters must not change the phrase/glide/prediction vocabularies.
             zh.retain(|term| {
@@ -140,15 +147,25 @@ impl Lexicon {
                     return true;
                 }
                 addresses.add(term);
+                phonetic.add(&term.key, term.text.chars().next().unwrap());
                 let rows = singles.entry(term.key.clone()).or_default();
-                if rows.len() < 8 && !rows.contains(&term.text) {
-                    rows.push(term.text.clone());
+                if !rows.contains(&term.text) {
+                    if rows.len() < 8 {
+                        rows.push(term.text.clone());
+                    } else {
+                        let extra = name_chars.entry(term.key.clone()).or_default();
+                        if extra.len() < 8 && !extra.contains(&term.text) {
+                            extra.push(term.text.clone());
+                        }
+                    }
                 }
                 false
             });
             let mut data = Self {
                 zh,
                 addresses,
+                phonetic,
+                name_chars,
                 singles,
                 en: Self::parse(source(1)?, true)?,
                 ..Self::default()
@@ -242,9 +259,10 @@ impl Lexicon {
             .extend(Self::parse("python\t100\nemail\t100\n", true).unwrap());
         data
     }
-    fn composition_index(&self) -> &BTreeMap<String, Vec<usize>> {
+    fn composition_index(&self) -> &std::collections::HashMap<String, Vec<usize>> {
         self.composition.get_or_init(|| {
-            let mut index = BTreeMap::<String, Vec<usize>>::new();
+            // Only exact lookups; candidate order comes from the per-key vectors.
+            let mut index = std::collections::HashMap::<String, Vec<usize>>::new();
             for (i, term) in self.zh.iter().chain(&self.zh_long).enumerate() {
                 let rows = index.entry(term.key.clone()).or_default();
                 rows.push(i);
@@ -314,6 +332,14 @@ impl Lexicon {
         let input = normalized.as_str();
         let zh = self.composition_index();
         let en = self.english_index();
+        // The shared 32-byte loop covers long phrases too. Avoid two mostly
+        // negative tree searches beyond the installed dictionaries' maxima.
+        let &(max_single, max_english) = self.span_limits.get_or_init(|| {
+            (
+                self.singles.keys().map(String::len).max().unwrap_or(0),
+                en.keys().map(String::len).max().unwrap_or(0),
+            )
+        });
         let base_has = |key: &str| zh.get(key).is_some_and(|rows| rows[0] < self.zh.len());
         let long = input.len() >= 16 && !base_has(input);
         let sentence = input.len() >= 48 && long;
@@ -365,12 +391,25 @@ impl Lexicon {
         for row in &mut addresses {
             row.pinyin_competitor = !generic_english;
         }
-        let extended = sentence || (generic_english && input.len() <= 32 && !base_has(input));
+        let extended = sentence || (generic_english && !base_has(input));
+        let phonetic = generic_english
+            .then(|| {
+                self.phonetic
+                    .prefix(input)
+                    .or_else(|| self.phonetic.locative(input, en))
+            })
+            .flatten();
+        let identifier = !generic_english
+            && (input.len().saturating_sub(6)..input.len()).any(|i| {
+                (i.saturating_sub(12)..i)
+                    .any(|j| mixed::term(&input[j..i]).is_some_and(mixed::identifier_after))
+            });
         let name_tail = |start: usize| {
             (3..=12).contains(&(input.len() - start)) && english::predicts_name(&input[start..])
         };
         if !long
             && !emotion
+            && !identifier
             && !(1..input.len()).any(name_tail)
             && !generic_english
             && !(0..input.len().saturating_sub(1)).any(|i| {
@@ -421,14 +460,37 @@ impl Lexicon {
                     && generic_english)
                     .then(|| connector(&key[1..key.len() - 1]))
                     .flatten();
-                let mut extend =
-                    |kind: usize, text: &str, weight: i64, technical: bool, completion: usize| {
+                let transliteration =
+                    start == 0 && phonetic.as_ref().is_some_and(|(i, _)| *i == end);
+                let identifier_tail = identifier
+                    && end == input.len()
+                    && (3..=6).contains(&key.len())
+                    && source[1].iter().any(|p| mixed::identifier_after(&p.text));
+                let only_identifier =
+                    identifier_tail && technical(key).is_none() && !en.contains_key(key);
+                let rare = end == input.len()
+                    && start >= 4
+                    && !source[2].is_empty()
+                    && en.contains_key(&input[..start]);
+                let mut scoped_extend =
+                    |kind: usize,
+                     text: &str,
+                     weight: i64,
+                     technical: bool,
+                     completion: usize,
+                     scope: mixed::Scope| {
                         let chinese = kind == 1;
                         #[cfg(test)]
                         if let Some(probe) = observer.as_deref_mut() {
-                            probe.edge(start, end, text, !chinese, technical);
+                            probe.edge(start, end, text, !chinese, technical, scope);
                         }
-                        let ids = if chinese {
+                        // Treat a phonetic proper noun as a unit instead of adding
+                        // unrelated unigram/backoff penalties for each character.
+                        let proper = transliteration
+                            && phonetic
+                                .as_ref()
+                                .is_some_and(|(_, names)| names.iter().any(|s| s == text));
+                        let ids = if chinese && !proper {
                             lm.as_ref().map(|lm| lm.tokens(text))
                         } else {
                             None
@@ -454,6 +516,10 @@ impl Lexicon {
                                 width
                             };
                             for path in paths {
+                                if !scope.allows(&path.text, path.english_edges, path.last_english)
+                                {
+                                    continue;
+                                }
                                 if !chinese
                                     && (path.english_edges >= 3
                                         || (path.english_edges != 0
@@ -466,16 +532,37 @@ impl Lexicon {
                                 #[cfg(test)]
                                 if end == input.len() {
                                     if let Some(probe) = observer.as_deref_mut() {
-                                        let gap = if !chinese && path.last_english { " " } else { "" };
+                                        let gap = if !chinese && path.last_english {
+                                            " "
+                                        } else {
+                                            ""
+                                        };
                                         probe.terminal.insert(format!("{}{gap}{text}", path.text));
                                     }
                                 }
                                 let mut score = path.score + weight;
-                                // Predecessors are sorted. Without an LM the remaining paths can gain
-                                // at most the verb bonus; skip this entire tail once it cannot enter.
+                                if !chinese
+                                    && text.len() == 1
+                                    && completion == 0
+                                    && !path.last_english
+                                    && (mixed::identifier_after(&path.text)
+                                        || path.text.ends_with(['语', '州', '族', '性']))
+                                {
+                                    score += 18;
+                                }
+                                // Bound both the one-letter boundary bonus and the verb bonus
+                                // before skipping the remaining sorted predecessors.
                                 if (!chinese || lm.is_none() && native_pairs.is_empty())
                                     && dest.len() >= width
-                                    && score + if chinese { 0 } else { 5 } <= dest[width - 1].score
+                                    && score
+                                        + if chinese {
+                                            0
+                                        } else if text.len() == 1 {
+                                            23
+                                        } else {
+                                            5
+                                        }
+                                        <= dest[width - 1].score
                                 {
                                     #[cfg(test)]
                                     if end == input.len() && observer.is_some() {
@@ -563,6 +650,54 @@ impl Lexicon {
                             }
                         }
                     };
+                // A definition can introduce a longer acronym even if its first
+                // letters spell pinyin. Require a complete phrase on the right,
+                // and a definition verb on the actual left-hand path.
+                if generic_english
+                    && pinyin[start]
+                    && !pinyin[end]
+                    && start > 0
+                    && (5..=7).contains(&key.len())
+                    && source[1]
+                        .iter()
+                        .any(|p| mixed::Scope::Initialism.allows(&p.text, 0, false))
+                    && (end + 4..=input.len().min(end + 12))
+                        .any(|i| zh.contains_key(&input[end..i]))
+                    && technical(key).is_none()
+                    && !en.contains_key(key)
+                {
+                    scoped_extend(
+                        2,
+                        &key.to_ascii_uppercase(),
+                        -32,
+                        false,
+                        0,
+                        mixed::Scope::Initialism,
+                    );
+                }
+                if rare {
+                    if let Some(extra) = self.name_chars.get(key) {
+                        for (i, ch) in extra.iter().enumerate() {
+                            scoped_extend(
+                                1,
+                                ch,
+                                -29 - (i / 4) as i64,
+                                true,
+                                0,
+                                mixed::Scope::NameChar,
+                            );
+                        }
+                    }
+                }
+                if only_identifier {
+                    scoped_extend(2, key, -22, false, 0, mixed::Scope::Identifier);
+                    let mut title = key.to_owned();
+                    title[..1].make_ascii_uppercase();
+                    scoped_extend(2, &title, -23, false, 0, mixed::Scope::Identifier);
+                }
+                let mut extend = |kind, text: &str, weight, technical, completion| {
+                    scoped_extend(kind, text, weight, technical, completion, mixed::Scope::Any)
+                };
                 if let Some(rows) = zh.get(key) {
                     for &i in rows {
                         if !extended && i >= self.zh.len() {
@@ -580,9 +715,31 @@ impl Lexicon {
                         );
                     }
                 }
-                if let Some(rows) = self.singles.get(key) {
-                    for (rank, text) in rows.iter().take(if sentence { 8 } else { 6 }).enumerate() {
-                        extend(1, text, -21 - rank as i64, true, 0);
+                if transliteration {
+                    if let Some((_, names)) = &phonetic {
+                        for (rank, name) in names.iter().enumerate() {
+                            extend(
+                                1,
+                                name,
+                                -13 * name.chars().count() as i64 - rank as i64,
+                                true,
+                                0,
+                            );
+                        }
+                    }
+                }
+                if identifier || generic_english {
+                    if let Some(word) = mixed::term(key) {
+                        extend(1, word, -12, true, 0);
+                    }
+                }
+                if key.len() <= max_single {
+                    if let Some(rows) = self.singles.get(key) {
+                        for (rank, text) in
+                            rows.iter().take(if sentence { 8 } else { 6 }).enumerate()
+                        {
+                            extend(1, text, -21 - rank as i64, true, 0);
+                        }
                     }
                 }
                 if let Some(word) = pair {
@@ -632,9 +789,9 @@ impl Lexicon {
                     }
                 } else {
                     let known = english::ambiguous(key)
-                        || (key.len() >= 2
-                            && en.contains_key(key)
-                            && (generic_english || key.len() >= 4));
+                        || ((2..=max_english).contains(&key.len())
+                            && (generic_english || key.len() >= 4)
+                            && en.contains_key(key));
                     // On a non-pinyin input, allow a short uncovered Latin island (e.g.
                     // a building letter or initialism), but do not eat valid syllables.
                     let explicit =
@@ -645,7 +802,23 @@ impl Lexicon {
                         && !syllables.contains(key)
                         && !has_zh(key)
                         && !self.singles.contains_key(key);
-                    if known || island {
+                    // Longer unknown names need a real boundary: a Han syllable
+                    // following an unsegmentable initial span, or Han on both sides.
+                    let name = generic_english
+                        && !known
+                        && (5..=8).contains(&key.len())
+                        && !pinyin[end]
+                        && pinyin[start]
+                        && end < input.len()
+                        && ((start == 0 && syllables.contains(&input[end..]))
+                            || (start > 0
+                                && input.len() - end >= 6
+                                && key.ends_with(['a', 'e', 'i', 'o', 'u'])
+                                && !(2..key.len()).any(|n| {
+                                    syllables.contains(&key[..n]) || syllables.contains(&key[n..])
+                                })))
+                        && key.bytes().any(|c| b"aeiou".contains(&c));
+                    if known || island || name {
                         let literal = &raw[start..end];
                         let cost = if known {
                             let bucket = i64::from(en.get(key).copied().unwrap_or(12));
@@ -655,10 +828,18 @@ impl Lexicon {
                                 } else {
                                     0
                                 }
+                        } else if name {
+                            -28 - key.len() as i64
                         } else if explicit {
                             -16
                         } else if key.len() == 1 {
-                            -24
+                            if (end + 1..=input.len().min(end + 12))
+                                .any(|i| mixed::term(&input[end..i]).is_some())
+                            {
+                                -10
+                            } else {
+                                -24
+                            }
                         } else {
                             -28 - key.len() as i64 * 2
                         };
@@ -667,11 +848,14 @@ impl Lexicon {
                                 && key.len() >= 4
                                 && !syllables.contains(key)
                                 && !has_zh(key)
-                                && !sentence);
+                                && (!sentence || generic_english && !pinyin[end]));
                         extend(2, literal, cost, trusted, 0);
                         // A two-letter prediction seed must not lose three slots to
                         // speculative case variants of the same fragment.
-                        if !generic_english || name_prediction {
+                        if !generic_english
+                            || name_prediction
+                            || (sentence && known && !source[3].is_empty() && source[1].is_empty())
+                        {
                             continue;
                         }
                         let upper = literal.to_ascii_uppercase();
@@ -682,7 +866,7 @@ impl Lexicon {
                                 extend(2, &title, cost - 1, trusted, 0);
                             }
                         }
-                        if upper != literal {
+                        if upper != literal && !(known && key.len() > 5 && !explicit) {
                             extend(2, &upper, cost - 2, trusted, 0);
                         }
                     }
@@ -692,7 +876,13 @@ impl Lexicon {
         let [_, chinese, _, mixed] = beams.pop().unwrap();
         #[cfg(test)]
         if let Some(probe) = observer {
-            probe.finalists.extend(mixed.iter().chain(&chinese).map(|p| p.text.clone()));
+            for lane in [&mixed, &chinese] {
+                probe.finalists.extend(
+                    lane.iter()
+                        .enumerate()
+                        .map(|(i, p)| (p.text.clone(), i + 1)),
+                );
+            }
         }
         let mixed_limit = if generic_english {
             // Return unused Chinese reservations to the mixed beam.
@@ -701,6 +891,10 @@ impl Lexicon {
             } else {
                 20
             }
+        } else if sentence && !mixed.iter().any(|p| p.technical_only) {
+            // Full pinyin with no trusted Latin path: protect one more complete
+            // Chinese segmentation rather than two guesses at an English island.
+            1
         } else if long {
             2
         } else {
@@ -1011,6 +1205,37 @@ fn center(c: u8) -> spatial::Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_mixed_edges_require_a_real_boundary() {
+        let lex = Lexicon::composition_fixture();
+        for (input, want) in [
+            ("dakaiexcel", "打开Excel"),
+            ("bianliangmali", "变量mali"),
+            ("nhkgongzuo", "NHK工作"),
+        ] {
+            let rows = lex.composed(input, &[], false);
+            assert!(
+                rows.iter().any(|r| r.text == want && r.completion == 0),
+                "{input}: {rows:?}"
+            );
+        }
+        assert!(!lex
+            .composed("nihaomali", &[], false)
+            .iter()
+            .any(|r| r.text == "你好mali"));
+        let mut dict = mixed::Phonetic::default();
+        for (key, ch) in [("luo", '罗'), ("ma", '马')] {
+            dict.add(key, ch);
+        }
+        assert_eq!(dict.prefix("luomazhoux"), Some((9, vec!["罗马州".into()])));
+        assert!(dict.prefix("luomazhou").is_none());
+        assert!(dict.prefix("luobozhoux").is_none());
+        dict.add("ma", '玛');
+        let (_, alternatives) = dict.prefix("mamamamamazhoux").unwrap();
+        assert_eq!(alternatives.len(), 6);
+        assert!(alternatives.iter().any(|s| s == "马马马马玛州"));
+    }
 
     #[test]
     fn chinese_lm_restarts_after_english_then_carries_trigram() {

@@ -3,10 +3,18 @@
 use super::*;
 use std::collections::BTreeSet;
 
+struct Arc {
+    end: usize,
+    text: String,
+    english: bool,
+    strong: bool,
+    scope: mixed::Scope,
+}
+
 #[derive(Default)]
 pub(super) struct Probe {
-    arcs: BTreeMap<usize, Vec<(usize, String, bool, bool)>>,
-    pub(super) finalists: Vec<String>,
+    arcs: BTreeMap<usize, Vec<Arc>>,
+    pub(super) finalists: Vec<(String, usize)>,
     pub(super) terminal: BTreeSet<String>,
 }
 
@@ -18,11 +26,15 @@ impl Probe {
         text: &str,
         latin: bool,
         trusted: bool,
+        scope: mixed::Scope,
     ) {
-        self.arcs
-            .entry(start)
-            .or_default()
-            .push((end, text.to_owned(), latin, trusted));
+        self.arcs.entry(start).or_default().push(Arc {
+            end,
+            text: text.to_owned(),
+            english: latin,
+            strong: trusted,
+            scope,
+        });
     }
 
     // At each byte offset retain every matching target boundary and future-equivalent
@@ -48,7 +60,17 @@ impl Probe {
                 {
                     states[i + 1].insert((pos + 1, 0, true, false));
                 }
-                for (end, text, english, strong) in self.arcs.get(&i).into_iter().flatten() {
+                for Arc {
+                    end,
+                    text,
+                    english,
+                    strong,
+                    scope,
+                } in self.arcs.get(&i).into_iter().flatten()
+                {
+                    if !scope.allows(&target[..pos], count, latin) {
+                        continue;
+                    }
                     if *english && (count >= 3 || (count > 0 && (!trusted || !strong))) {
                         continue;
                     }
@@ -85,8 +107,7 @@ impl Lexicon {
         let beam = probe
             .finalists
             .iter()
-            .position(|s| s == target)
-            .map(|i| i + 1);
+            .find_map(|(s, rank)| (s == target).then_some(*rank));
         let reachable = if graph.is_some() {
             Some(true)
         } else {
@@ -108,9 +129,12 @@ impl Lexicon {
         };
         // Counterfactual, not a second mutually exclusive cause: LM scores also
         // affect pruning at intermediate offsets.
-        let without_lm = (model.is_some() && reachable == Some(true) && graph.is_none()).then(|| {
-            self.decode(raw, native, false, None, None).iter().any(|r| r.text == target)
-        });
+        let without_lm =
+            (model.is_some() && reachable == Some(true) && graph.is_none()).then(|| {
+                self.decode(raw, native, false, None, None)
+                    .iter()
+                    .any(|r| r.text == target)
+            });
         serde_json::json!({"stage":stage,"graph_hit_without_lm":without_lm,"reachable":reachable,"relaxed":relaxed,"rank_beam":beam,"rank_graph":graph})
     }
 }
