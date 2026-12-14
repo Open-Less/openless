@@ -3,6 +3,7 @@ use std::process::Command;
 fn main() {
     for path in [
         "src",
+        "../openless-desktop-bridge/src",
         "../../src/i18n",
         "../../src/features/settings/shell/navigation.ts",
         "../../src/lib/appVersion.ts",

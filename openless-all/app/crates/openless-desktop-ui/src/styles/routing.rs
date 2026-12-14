@@ -207,9 +207,15 @@ impl Styles {
                             .truncate();
                         let hint = view.t("appStyles.appsFor").replace("{{name}}", &label);
                         if ui
-                            .add_enabled_ui(!assignment_pending(view), |ui| {
-                                ui.add_sized([title_width, 36.0], button)
-                            })
+                            .allocate_ui_with_layout(
+                                egui::vec2(title_width, 36.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_min_width(title_width);
+                                    ui.set_max_width(title_width);
+                                    ui.add_enabled(!assignment_pending(view), button)
+                                },
+                            )
                             .inner
                             .on_hover_text(hint)
                             .clicked()
@@ -333,13 +339,16 @@ impl Styles {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 12.0;
                             crate::ui::icon_tile(ui, "layout", true);
-                            ui.label(
-                                RichText::new(view.t(if search.is_empty() {
-                                    "appStyles.empty"
-                                } else {
-                                    "appStyles.noApps"
-                                }))
-                                .font(crate::ui::medium(13.0)),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(view.t(if search.is_empty() {
+                                        "emptyStates.firstUse.appRoutingTitle"
+                                    } else {
+                                        "appStyles.noApps"
+                                    }))
+                                    .font(crate::ui::medium(13.0)),
+                                )
+                                .wrap(),
                             );
                         });
                     });

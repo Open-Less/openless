@@ -35,7 +35,10 @@ const pages = [
   title: page.titleKey,
   keywords: navigation.SETTINGS_SUBPAGE_KEYWORDS[`${page.section}:${page.id}`] ?? '',
 }));
-const root = join(import.meta.dirname, 'src');
+const roots = [
+  join(import.meta.dirname, 'src'),
+  join(import.meta.dirname, '../openless-desktop-bridge/src'),
+];
 const literals = new Set(['macDictationKey.Busy']);
 const direct = new Set();
 for (const item of [...sections, ...pages]) {
@@ -43,13 +46,15 @@ for (const item of [...sections, ...pages]) {
   if (item.description) literals.add(item.description);
 }
 for (const item of sections) literals.add(`modal.searchKeywords.${item.id}`);
-for (const file of readdirSync(root, { recursive: true })) {
-  if (!file.endsWith('.rs')) continue;
-  const source = readFileSync(join(root, file), 'utf8');
-  for (const match of source.matchAll(/"([a-zA-Z][\w-]*(?:\.[\w-]+)+)"/g)) literals.add(match[1]);
-  for (const match of source.matchAll(/\.t\(\s*"([^"]+)"/g)) {
-    direct.add(match[1]);
-    literals.add(match[1]);
+for (const root of roots) {
+  for (const file of readdirSync(root, { recursive: true })) {
+    if (!file.endsWith('.rs')) continue;
+    const source = readFileSync(join(root, file), 'utf8');
+    for (const match of source.matchAll(/"([a-zA-Z][\w-]*(?:\.[\w-]+)+)"/g)) literals.add(match[1]);
+    for (const match of source.matchAll(/\.t\(\s*"([^"]+)"/g)) {
+      direct.add(match[1]);
+      literals.add(match[1]);
+    }
   }
 }
 

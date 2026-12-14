@@ -905,11 +905,13 @@ pub(super) fn form_row(
             vec2(label_w, 38.0),
             Layout::left_to_right(Align::Center),
             |ui| {
+                ui.set_min_width(label_w);
                 ui.set_max_width(label_w);
                 render_form_label(ui, label, tooltip, dotted);
             },
         );
         ui.vertical(|ui| {
+            ui.set_min_width(control_w);
             ui.set_width(control_w);
             content(ui);
         });
@@ -1076,9 +1078,21 @@ fn format_choice(account: &str, value: &str, view: &crate::View<'_>) -> String {
         ("volcengine.auth_mode", "api_key") => {
             view.t("settings.providers.volcengineAuthModeApiKey").to_owned()
         }
-        ("asr.protocol", "auto") => view
-            .localized("settings.providers.bailianProtocolAuto")
-            .unwrap_or("Auto")
+        ("asr.protocol", "auto") => view.t("settings.providers.bailianProtocolOptions.auto").to_owned(),
+        ("asr.protocol", "dashscope-realtime") => view
+            .t("settings.providers.bailianProtocolOptions.dashscope-realtime")
+            .to_owned(),
+        ("asr.protocol", "qwen-realtime") => view
+            .t("settings.providers.bailianProtocolOptions.qwen-realtime")
+            .to_owned(),
+        ("asr.protocol", "multimodal") => view
+            .t("settings.providers.bailianProtocolOptions.multimodal")
+            .to_owned(),
+        ("asr.protocol", "qwen-multimodal") => view
+            .t("settings.providers.bailianProtocolOptions.qwen-multimodal")
+            .to_owned(),
+        ("asr.protocol", "async-transcription") => view
+            .t("settings.providers.bailianProtocolOptions.async-transcription")
             .to_owned(),
         _ => value.to_owned(),
     }

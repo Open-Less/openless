@@ -62,7 +62,7 @@ impl Settings {
     }
 
     fn cursor_probe(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
-        const KEY: &str = "settings.debug.cursor_probe";
+        const KEY: &str = "settings_debug_cursor_probe";
         let now = ui.ctx().input(|i| i.time);
         let loading = view.loading(KEY);
         if !loading {

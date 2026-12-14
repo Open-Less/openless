@@ -560,7 +560,7 @@ impl Services {
                     credentials::hairline(ui);
 
                     // Scrollable Body
-                    let max_body_h = (screen.height() - 250.0).clamp(180.0, 540.0);
+                    let max_body_h = (screen.height() - 200.0).clamp(180.0, 580.0);
                     egui::ScrollArea::vertical()
                         .id_salt(("channel-modal-body", &channel_id))
                         .max_height(max_body_h)

@@ -211,9 +211,11 @@ pub fn fields(kind: &str, descriptor: &Value) -> Vec<CredentialField> {
             "auto",
             vec![
                 "auto".into(),
-                "websocket".into(),
-                "http".into(),
-                "realtime".into(),
+                "dashscope-realtime".into(),
+                "qwen-realtime".into(),
+                "multimodal".into(),
+                "qwen-multimodal".into(),
+                "async-transcription".into(),
             ],
             Vec::new(),
         );

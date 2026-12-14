@@ -54,12 +54,13 @@ fn links(ui: &mut Ui, label: &str, items: &[(&str, &str)]) {
         ui.add_space(6.0);
         buttons(ui);
     } else {
-        let label_w = (width * 0.30).min(200.0);
+        let label_w = (width * 0.30).clamp(140.0, 195.0);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
                 vec2(label_w, 29.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    ui.set_min_width(label_w);
                     ui.set_max_width(label_w);
                     ui.add(
                         egui::Label::new(RichText::new(label).font(design::medium(13.0))).wrap(),
