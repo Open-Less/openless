@@ -603,8 +603,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             if (!active) return@invoke
             settingsReconciliationInFlight = false
             result.fold(
-                onSuccess = {
+                onSuccess = { _ ->
                     settingsSaveReconciliationPending = false
+                    uncertainMutation = false
                     // A route change while the read was running owns its own screen.
                     if (screen == null) showRoute(resetScroll)
                 },

@@ -290,6 +290,7 @@ sealed interface SettingsRouteIntent {
         val draft: SettingsRouteDraft?,
         val snapshot: SettingsRouteSnapshot? = null,
         val pendingSave: SettingsRoutePendingSave? = null,
+        val uncertain: Boolean = false,
     ) : SettingsRouteIntent
 }
 
@@ -385,7 +386,13 @@ fun reduceSettingsRoute(
             load = intent.snapshot?.let(SettingsRouteLoad::Ready) ?: state.load,
             query = intent.query.take(SETTINGS_ROUTE_MAX_QUERY_LENGTH),
             draft = intent.draft,
-            feedback = if (intent.pendingSave != null) SettingsRouteFeedback.Saving else SettingsRouteFeedback.Idle,
+            feedback = when {
+                intent.pendingSave != null -> SettingsRouteFeedback.Saving
+                intent.uncertain -> SettingsRouteFeedback.Uncertain(
+                    "The last settings save is unconfirmed. Reload before editing.",
+                )
+                else -> SettingsRouteFeedback.Idle
+            },
             saveGeneration = intent.pendingSave?.generation ?: state.saveGeneration,
             pendingSave = intent.pendingSave,
         ),

@@ -335,11 +335,24 @@ private fun SettingsFeedback(state: SettingsRouteState, onIntent: (SettingsRoute
                 color = if (feedback is SettingsRouteFeedback.Saved) tokens.colors.contentSecondary else tokens.colors.error,
             ),
         )
-        if (feedback is SettingsRouteFeedback.Validation || feedback is SettingsRouteFeedback.Error) {
+        if (feedback is SettingsRouteFeedback.Validation ||
+            feedback is SettingsRouteFeedback.Error ||
+            feedback is SettingsRouteFeedback.Uncertain
+        ) {
             OpenLessSemanticButton(
-                label = "Dismiss",
-                state = OpenLessComponentState(contentDescription = "Dismiss settings feedback"),
-                onClick = { onIntent(SettingsRouteIntent.Restore(state.query, state.draft)) },
+                label = if (feedback is SettingsRouteFeedback.Uncertain) "Reload settings" else "Dismiss",
+                state = OpenLessComponentState(
+                    contentDescription = if (feedback is SettingsRouteFeedback.Uncertain) {
+                        "Reload settings before editing"
+                    } else "Dismiss settings feedback",
+                ),
+                onClick = {
+                    if (feedback is SettingsRouteFeedback.Uncertain) {
+                        onIntent(SettingsRouteIntent.RetryLoad)
+                    } else {
+                        onIntent(SettingsRouteIntent.Restore(state.query, state.draft))
+                    }
+                },
             )
         }
     }

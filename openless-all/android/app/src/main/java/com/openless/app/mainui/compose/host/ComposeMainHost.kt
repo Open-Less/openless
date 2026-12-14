@@ -64,8 +64,10 @@ class ComposeMainHost(
     private val onStyleEffect: (StyleRouteEffect) -> Unit = {},
     private val onSettingsEffect: (SettingsRouteEffect) -> Unit = {},
 ) : AutoCloseable {
-    private val normalizedInitialRestoration = initialStyleRestoration
-        ?: ComposeActivityRestoration.from(initialRestoration)
+    private val normalizedInitialRestoration = composeRestorationForInitialFrame(
+        initialRestoration,
+        initialStyleRestoration,
+    )
     private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(
         composeHostStateForInitialFrame(initialRestoration, initialMigrationNotice, normalizedInitialRestoration),
     )
@@ -273,13 +275,16 @@ class ComposeMainHost(
 
     fun handleBack(): Boolean {
         if (state.bridge.mutation == MutationState.IN_FLIGHT) return true
+        val currentNavigation = state.primaryNavigation
+        val preservedSection = (currentNavigation.route as?
+            com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles)?.section
         val reduction = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
-            state.primaryNavigation,
+            currentNavigation,
             PrimaryNavigationIntent.Back,
         )
         if (!reduction.consumed) return false
-        val next = if (state.primaryNavigation.backStack.isEmpty() &&
-            state.primaryNavigation.route is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles
+        val next = if (currentNavigation.backStack.isEmpty() &&
+            currentNavigation.route is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles
         ) {
             reduction.state.copy(
                 route = com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Home,
@@ -288,8 +293,6 @@ class ComposeMainHost(
             reduction.state
         }
         stateHolder.value = stateHolder.value.copy(primaryNavigation = next)
-        val preservedSection = (state.primaryNavigation.route as?
-            com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles)?.section
         dispatchPrimaryRoute(next, preservedSection?.let { styleSectionBridgeValue(it) })
         return true
     }
@@ -302,6 +305,8 @@ class ComposeMainHost(
     fun savePresentationRestoration(): ComposeActivityRestoration {
         val bridgeRestoration = saveRestoration()
         return ComposeActivityRestoration.from(bridgeRestoration).copy(
+            uncertainMutation = bridgeRestoration.uncertainMutation ||
+                hasUnresolvedSettingsSave(),
             styleQuery = state.style.query,
             styleEditMode = state.style.editMode,
             activeStyleId = state.style.activeStyleId,
@@ -496,7 +501,7 @@ internal fun composeHostStateForInitialFrame(
     migrationNotice: String?,
     restored: ComposeActivityRestoration? = null,
 ): ComposeHostState {
-    val normalized = restored ?: ComposeActivityRestoration.from(restoration)
+    val normalized = restored ?: composeRestorationForInitialFrame(restoration)
     val styleRestored = reduceStyleRoute(
         StyleRouteState.initial(),
         StyleRouteIntent.Restore(normalized.styleQuery, normalized.styleEditMode, normalized.activeStyleId),
@@ -508,6 +513,7 @@ internal fun composeHostStateForInitialFrame(
             draft = normalized.settingsDraft,
             snapshot = normalized.settingsSnapshot,
             pendingSave = normalized.settingsPendingSave,
+            uncertain = normalized.uncertainMutation,
         ),
     ).state
     return ComposeHostState(
@@ -537,6 +543,36 @@ internal fun composeHostStateForInitialFrame(
         style = styleRestored,
         settings = settingsRestored,
         migrationNotice = migrationNotice,
+    )
+}
+
+private fun composeRestorationForInitialFrame(
+    restoration: Issue14Restoration,
+    restored: ComposeActivityRestoration? = null,
+): ComposeActivityRestoration {
+    val source = restored ?: ComposeActivityRestoration.from(restoration)
+    val normalized = ComposeActivityRestoration.toCompose(
+        Issue14Restoration(
+            route = source.route,
+            section = source.section,
+            scrollPositions = source.scrollPositions,
+            backStack = source.backStack,
+            uncertainMutation = source.uncertainMutation,
+        ),
+    )
+    return ComposeActivityRestoration(
+        route = normalized.route,
+        section = normalized.section,
+        scrollPositions = normalized.scrollPositions,
+        backStack = normalized.backStack,
+        uncertainMutation = normalized.uncertainMutation,
+        styleQuery = source.styleQuery,
+        styleEditMode = source.styleEditMode,
+        activeStyleId = source.activeStyleId,
+        settingsQuery = source.settingsQuery,
+        settingsSnapshot = source.settingsSnapshot,
+        settingsDraft = source.settingsDraft,
+        settingsPendingSave = source.settingsPendingSave,
     )
 }
 

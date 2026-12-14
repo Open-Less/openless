@@ -170,18 +170,18 @@ class ComposeHostRouteContractTest {
     @Test
     fun registryRegistersStyleAndSettingsRootsWithoutReplacingSiblingRoutes() {
         assertEquals(
-            listOf(PrimaryRouteId.STYLES, PrimaryRouteId.SETTINGS),
+            listOf(PrimaryRouteId.HOME, PrimaryRouteId.VOCABULARY, PrimaryRouteId.STYLES, PrimaryRouteId.SETTINGS),
             ComposeHostRouteRegistry.registrations.map { it.id },
         )
         assertEquals(
-            listOf("style", "settings"),
+            listOf("overview", "vocabulary", "style", "settings"),
             ComposeHostRouteRegistry.registrations.map { it.bridgeRoute },
         )
+        assertEquals(PrimaryRouteId.HOME, ComposeHostRouteRegistry.registrationFor("overview")?.id)
+        assertEquals(PrimaryRouteId.VOCABULARY, ComposeHostRouteRegistry.registrationFor("vocabulary")?.id)
         assertEquals(PrimaryRouteId.STYLES, ComposeHostRouteRegistry.registrationFor(" STYLE ")?.id)
         assertEquals(PrimaryRouteId.SETTINGS, ComposeHostRouteRegistry.registrationFor("SETTINGS")?.id)
-        assertNull(ComposeHostRouteRegistry.registrationFor("overview"))
         assertNull(ComposeHostRouteRegistry.registrationFor("history"))
-        assertNull(ComposeHostRouteRegistry.registrationFor("vocabulary"))
     }
 
     @Test
