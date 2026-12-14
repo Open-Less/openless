@@ -36,6 +36,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -55,6 +57,13 @@ fun SettingsSecondaryScreen(
     modifier: Modifier = Modifier,
 ) {
     val tokens = OpenLessTheme.tokens
+    val normalizedQuery = query.trim().lowercase()
+    val voiceMatches = normalizedQuery.isBlank() || listOf("voice", "engine", "model", "microphone", "capture").any { it in normalizedQuery }
+    val keyboardMatches = normalizedQuery.isBlank() || listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset").any { it in normalizedQuery }
+    val developerMatches = normalizedQuery.isBlank() || listOf("developer", "pipeline", "traditional", "multimodal", "provider", "add").any { it in normalizedQuery }
+    val visibleProviders = if (normalizedQuery.isBlank() || developerMatches) state.providers else state.providers.filter {
+        it.name.lowercase().contains(normalizedQuery)
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -84,9 +93,11 @@ fun SettingsSecondaryScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
             ) {
-                VoiceSettingsSection(state, onIntent)
-                KeyboardSettingsSection(state, onIntent)
-                DeveloperSettingsSection(state, onIntent)
+                if (voiceMatches) VoiceSettingsSection(state, onIntent)
+                if (keyboardMatches) KeyboardSettingsSection(state, onIntent)
+                if (developerMatches || visibleProviders.isNotEmpty()) {
+                    DeveloperSettingsSection(state.copy(providers = visibleProviders), onIntent)
+                }
             }
             Spacer(Modifier.height(tokens.spacing.dockClearance))
         }
@@ -174,9 +185,8 @@ private fun KeyboardSettingsSection(
         SnapControl("Keyboard height", state.keyboard.height, SettingsSecondarySemantics.KEYBOARD_HEIGHT) {
             onIntent(SettingsSecondaryIntent.SetKeyboardHeight(it))
         }
-        SnapControl("Voice button position", state.keyboard.voiceButtonPosition, SettingsSecondarySemantics.VOICE_BUTTON_POSITION) {
-            val next = if (it.percent <= DictusSnapLevel.MEDIUM_LOW.percent) DictusVoiceButtonPosition.LEFT else DictusVoiceButtonPosition.RIGHT
-            onIntent(SettingsSecondaryIntent.SetVoiceButtonPosition(next))
+        VoiceButtonPositionControl(state.keyboard.voiceButtonPosition) {
+            onIntent(SettingsSecondaryIntent.SetVoiceButtonPosition(it))
         }
         SnapControl("Vibration", state.keyboard.vibration, SettingsSecondarySemantics.VIBRATION) {
             onIntent(SettingsSecondaryIntent.SetVibration(it))
@@ -203,11 +213,13 @@ private fun DictusKeyboardPreview(state: KeyboardSettingsState, modifier: Modifi
     ) {
         Column(Modifier.fillMaxSize().padding(tokens.spacing.control), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                BasicText("DictusEngine", style = tokens.typography.subhead)
-                Box(
-                    Modifier.size(30.dp).background(ColorBlue, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) { BasicText("麦", style = tokens.typography.caption.copy(color = tokens.colors.onAccent)) }
+                if (state.voiceButtonPosition == DictusVoiceButtonPosition.LEFT) {
+                    DictusMicrophoneIcon()
+                    BasicText("DictusEngine", style = tokens.typography.subhead)
+                } else {
+                    BasicText("DictusEngine", style = tokens.typography.subhead)
+                    DictusMicrophoneIcon()
+                }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 repeat(8) { Box(Modifier.weight(1f).height(24.dp).background(tokens.colors.surfaceMuted, tokens.shapes.control)) }
@@ -217,6 +229,42 @@ private fun DictusKeyboardPreview(state: KeyboardSettingsState, modifier: Modifi
 }
 
 private val ColorBlue = androidx.compose.ui.graphics.Color(0xFF3D7EFF)
+
+@Composable
+private fun DictusMicrophoneIcon() {
+    val tokens = OpenLessTheme.tokens
+    Box(
+        Modifier.size(30.dp).background(ColorBlue, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) { BasicText("麦", style = tokens.typography.caption.copy(color = tokens.colors.onAccent)) }
+}
+
+@Composable
+private fun VoiceButtonPositionControl(
+    value: DictusVoiceButtonPosition,
+    onSelected: (DictusVoiceButtonPosition) -> Unit,
+) {
+    val tokens = OpenLessTheme.tokens
+    Column(
+        Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.VOICE_BUTTON_POSITION),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        BasicText("Voice button position", style = tokens.typography.body)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            DictusVoiceButtonPosition.entries.forEach { position ->
+                OpenLessSemanticButton(
+                    label = position.label,
+                    state = OpenLessComponentState(
+                        selected = value == position,
+                        contentDescription = "Voice button position: ${position.label}",
+                    ),
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelected(position) },
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun <T> SnapControl(
@@ -416,7 +464,12 @@ private fun BoxScope.SettingsPortalSurface(tag: String, high: Boolean = false, c
         contentAlignment = Alignment.BottomCenter,
     ) {
         Box(
-            Modifier.fillMaxSize().background(tokens.colors.canvas.copy(alpha = 0.72f)).testTag("$tag.mask").semantics(mergeDescendants = true) { contentDescription = "Underlying settings hidden" },
+            Modifier
+                .fillMaxSize()
+                .background(tokens.colors.canvas.copy(alpha = 0.72f))
+                .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                .testTag("$tag.mask")
+                .semantics(mergeDescendants = true) { contentDescription = "Underlying settings hidden" },
         )
         OpenLessGlassSurface(
             modifier = Modifier

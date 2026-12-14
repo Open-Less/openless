@@ -109,9 +109,14 @@ class SettingsSecondaryModelsTest {
         val effect = pending.effect as SettingsSecondaryEffect.Platform
         val credential = (effect.intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential).credential
         assertEquals("<redacted-credential>", credential.toString())
+        val request = (effect.intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential)
         val accepted = reduceSettingsSecondary(
             pending.state,
-            SettingsSecondaryIntent.CredentialValidationCompleted(SettingsSecondaryCredentialOutcome.Accepted(null)),
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = request.requestId,
+                draft = request.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Accepted(null),
+            ),
         )
         assertEquals(SettingsSecondaryOverlay.None, accepted.state.overlay)
         assertEquals("Cloud", accepted.state.providers.single().name)
@@ -130,12 +135,80 @@ class SettingsSecondaryModelsTest {
         val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
         val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
         val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
         val accepted = reduceSettingsSecondary(
             pending.state,
-            SettingsSecondaryIntent.CredentialValidationCompleted(SettingsSecondaryCredentialOutcome.Accepted(existing.id)),
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = request.requestId,
+                draft = request.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Accepted(existing.id),
+            ),
         )
         assertEquals(listOf(first.id, existing.id), accepted.state.providers.map { it.id })
         assertFalse(accepted.state.providers[1].enabled)
         assertTrue(accepted.state.providers[1].configured)
+    }
+
+    @Test
+    fun lateCredentialCompletionCannotMutateAReopenedOrChangedDraft() {
+        val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        val reopened = reduceSettingsSecondary(pending.state, SettingsSecondaryIntent.CloseOverlay)
+        val successor = reduceSettingsSecondary(reopened.state, SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val late = reduceSettingsSecondary(
+            successor.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = request.requestId,
+                draft = request.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Accepted(null),
+            ),
+        )
+        assertEquals(successor.state, late.state)
+        assertNull(late.effect)
+    }
+
+    @Test
+    fun rejectionAndProviderNameBoundsAreSafeForUnicodeAndUntrustedText() {
+        val name = "😀".repeat(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS + 1)
+        val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName(name))
+        val draft = (named.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+        assertEquals(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS, draft.name.codePointCount(0, draft.name.length))
+        assertTrue(draft.name.toCharArray().lastOrNull()?.isHighSurrogate != true)
+
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        val rejected = reduceSettingsSecondary(
+            pending.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = request.requestId,
+                draft = request.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Rejected("x".repeat(1000)),
+            ),
+        )
+        val rejectedDraft = (rejected.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+        assertEquals(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS, rejected.state.toast!!.codePointCount(0, rejected.state.toast.length))
+        assertEquals(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS, rejectedDraft.validationMessage!!.codePointCount(0, rejectedDraft.validationMessage.length))
+    }
+
+    @Test
+    fun undoRestoresOriginalIndexAndDismissInvalidatesUndoTarget() {
+        val first = ProviderUi("asr:first", "First", ProviderKind.ASR)
+        val middle = ProviderUi("llm:middle", "Middle", ProviderKind.LLM, enabled = false)
+        val last = ProviderUi("omni:last", "Last", ProviderKind.OMNI)
+        val deleted = reduceSettingsSecondary(
+            SettingsSecondaryUiState(providers = listOf(first, middle, last)),
+            SettingsSecondaryIntent.DeleteProvider(middle.id),
+        )
+        val restored = reduceSettingsSecondary(deleted.state, SettingsSecondaryIntent.UndoDeleteProvider)
+        assertEquals(listOf(first.id, middle.id, last.id), restored.state.providers.map { it.id })
+        assertFalse(restored.state.providers[1].enabled)
+        val dismissed = reduceSettingsSecondary(deleted.state, SettingsSecondaryIntent.DismissToast)
+        assertNull(dismissed.state.lastDeletedProvider)
+        assertEquals(dismissed.state, reduceSettingsSecondary(dismissed.state, SettingsSecondaryIntent.UndoDeleteProvider).state)
     }
 }

@@ -135,6 +135,19 @@ data class ProviderDraft(
     }
 }
 
+@Immutable
+data class SettingsSecondaryProviderDraftIdentity(
+    val existingProviderId: String?,
+    val name: String,
+    val kind: ProviderKind,
+)
+
+@Immutable
+data class SettingsSecondaryCredentialValidationRequest(
+    val requestId: Long,
+    val draft: SettingsSecondaryProviderDraftIdentity,
+)
+
 sealed interface SettingsSecondaryOverlay {
     data object None : SettingsSecondaryOverlay
     data object CaptureMethodPortal : SettingsSecondaryOverlay
@@ -166,6 +179,9 @@ data class SettingsSecondaryUiState(
     val toast: String? = null,
     val saving: Boolean = false,
     val lastDeletedProvider: ProviderUi? = null,
+    val lastDeletedProviderIndex: Int? = null,
+    val pendingCredentialValidation: SettingsSecondaryCredentialValidationRequest? = null,
+    val nextCredentialValidationRequestId: Long = 0,
 ) {
     init {
         require(providers.map { it.id }.distinct().size == providers.size) {
@@ -192,9 +208,8 @@ sealed interface SettingsSecondaryPlatformIntent {
     data object RequestMicrophonePermission : SettingsSecondaryPlatformIntent
 
     data class ValidateProviderCredential(
-        val providerId: String?,
-        val providerName: String,
-        val kind: ProviderKind,
+        val requestId: Long,
+        val draft: SettingsSecondaryProviderDraftIdentity,
         val credential: ProviderApiKey,
     ) : SettingsSecondaryPlatformIntent
 }
@@ -243,7 +258,11 @@ sealed interface SettingsSecondaryIntent {
     data object ValidateProvider : SettingsSecondaryIntent
 
     data class ModelCheckCompleted(val outcome: SettingsSecondaryModelCheckOutcome) : SettingsSecondaryIntent
-    data class CredentialValidationCompleted(val outcome: SettingsSecondaryCredentialOutcome) : SettingsSecondaryIntent
+    data class CredentialValidationCompleted(
+        val requestId: Long,
+        val draft: SettingsSecondaryProviderDraftIdentity,
+        val outcome: SettingsSecondaryCredentialOutcome,
+    ) : SettingsSecondaryIntent
     data object DismissToast : SettingsSecondaryIntent
 }
 
@@ -313,6 +332,7 @@ fun reduceSettingsSecondary(
                 state = state.copy(
                     providers = state.providers.filterNot { it.id == intent.providerId },
                     lastDeletedProvider = deleted,
+                    lastDeletedProviderIndex = state.providers.indexOfFirst { it.id == intent.providerId },
                     toast = "Provider removed",
                     saving = true,
                 ),
@@ -323,10 +343,16 @@ fun reduceSettingsSecondary(
         }
     }
     SettingsSecondaryIntent.UndoDeleteProvider -> state.lastDeletedProvider?.let { deleted ->
+        val restoreIndex = (state.lastDeletedProviderIndex ?: state.providers.size)
+            .coerceIn(0, state.providers.size)
+        val restoredProviders = state.providers.toMutableList().apply {
+            if (none { it.id == deleted.id }) add(restoreIndex, deleted)
+        }
         state.changeAndSave(
             state.copy(
-                providers = (state.providers + deleted).distinctBy { it.id },
+                providers = restoredProviders,
                 lastDeletedProvider = null,
+                lastDeletedProviderIndex = null,
                 toast = "Provider restored",
             ),
             effect = SettingsSecondaryEffect.RestoreProvider,
@@ -339,12 +365,24 @@ fun reduceSettingsSecondary(
             name = provider?.name.orEmpty(),
             kind = provider?.kind ?: ProviderKind.ASR,
         )
-        SettingsSecondaryReduction(state.copy(overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft)))
+        SettingsSecondaryReduction(
+            state.copy(
+                overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft),
+                pendingCredentialValidation = null,
+                saving = false,
+            ),
+        )
     }
     SettingsSecondaryIntent.OpenProviderPicker -> {
         val draft = (state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration)?.draft
         if (draft == null) SettingsSecondaryReduction(state)
-        else SettingsSecondaryReduction(state.copy(overlay = SettingsSecondaryOverlay.ProviderPickerPortal(draft)))
+        else SettingsSecondaryReduction(
+            state.copy(
+                overlay = SettingsSecondaryOverlay.ProviderPickerPortal(draft),
+                pendingCredentialValidation = null,
+                saving = false,
+            ),
+        )
     }
     is SettingsSecondaryIntent.SelectProviderKind -> {
         val picker = state.overlay as? SettingsSecondaryOverlay.ProviderPickerPortal
@@ -354,11 +392,13 @@ fun reduceSettingsSecondary(
                 overlay = SettingsSecondaryOverlay.ProviderConfiguration(
                     picker.draft.copy(kind = intent.kind),
                 ),
+                pendingCredentialValidation = null,
+                saving = false,
             ),
         )
     }
     SettingsSecondaryIntent.CloseOverlay -> SettingsSecondaryReduction(
-        state.copy(overlay = SettingsSecondaryOverlay.None),
+        state.copy(overlay = SettingsSecondaryOverlay.None, pendingCredentialValidation = null, saving = false),
     )
     is SettingsSecondaryIntent.SetProviderName -> state.updateProviderDraft { copy(name = boundedProviderName(intent.name), validationMessage = null) }
     is SettingsSecondaryIntent.SetProviderApiKey -> state.updateProviderDraft {
@@ -387,8 +427,15 @@ fun reduceSettingsSecondary(
             ),
         )
     }
-    is SettingsSecondaryIntent.CredentialValidationCompleted -> applyCredentialOutcome(state, intent.outcome)
-    SettingsSecondaryIntent.DismissToast -> SettingsSecondaryReduction(state.copy(toast = null))
+    is SettingsSecondaryIntent.CredentialValidationCompleted -> applyCredentialOutcome(
+        state,
+        intent.requestId,
+        intent.draft,
+        intent.outcome,
+    )
+    SettingsSecondaryIntent.DismissToast -> SettingsSecondaryReduction(
+        state.copy(toast = null, lastDeletedProvider = null, lastDeletedProviderIndex = null),
+    )
 }
 
 private fun validateProvider(state: SettingsSecondaryUiState): SettingsSecondaryReduction {
@@ -406,13 +453,24 @@ private fun validateProvider(state: SettingsSecondaryUiState): SettingsSecondary
         )
     }
     val credential = checkNotNull(draft.apiKey)
+    val request = SettingsSecondaryCredentialValidationRequest(
+        requestId = state.nextCredentialValidationRequestId + 1,
+        draft = SettingsSecondaryProviderDraftIdentity(
+            existingProviderId = draft.existingProviderId,
+            name = draft.name,
+            kind = draft.kind,
+        ),
+    )
     return SettingsSecondaryReduction(
-        state.copy(saving = true),
+        state.copy(
+            saving = true,
+            pendingCredentialValidation = request,
+            nextCredentialValidationRequestId = request.requestId,
+        ),
         SettingsSecondaryEffect.Platform(
             SettingsSecondaryPlatformIntent.ValidateProviderCredential(
-                providerId = draft.existingProviderId,
-                providerName = draft.name,
-                kind = draft.kind,
+                requestId = request.requestId,
+                draft = request.draft,
                 credential = credential,
             ),
         ),
@@ -421,25 +479,33 @@ private fun validateProvider(state: SettingsSecondaryUiState): SettingsSecondary
 
 private fun applyCredentialOutcome(
     state: SettingsSecondaryUiState,
+    requestId: Long,
+    draftIdentity: SettingsSecondaryProviderDraftIdentity,
     outcome: SettingsSecondaryCredentialOutcome,
-): SettingsSecondaryReduction = when (outcome) {
+): SettingsSecondaryReduction {
+    val pending = state.pendingCredentialValidation
+    if (pending == null || pending.requestId != requestId || pending.draft != draftIdentity) {
+        return SettingsSecondaryReduction(state)
+    }
+    val settledState = state.copy(pendingCredentialValidation = null)
+    return when (outcome) {
     is SettingsSecondaryCredentialOutcome.Rejected -> SettingsSecondaryReduction(
-        state.copy(
+        settledState.copy(
             saving = false,
             overlay = (state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration)?.let {
                 SettingsSecondaryOverlay.ProviderConfiguration(
-                    it.draft.copy(validationMessage = outcome.message),
+                    it.draft.copy(validationMessage = boundedValidationMessage(outcome.message)),
                 )
             } ?: state.overlay,
-            toast = outcome.message,
+            toast = boundedValidationMessage(outcome.message),
         ),
     )
     is SettingsSecondaryCredentialOutcome.Accepted -> {
         val overlay = state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration
-            ?: return SettingsSecondaryReduction(state.copy(saving = false))
+            ?: return SettingsSecondaryReduction(settledState.copy(saving = false))
         val draft = overlay.draft
         val id = outcome.providerId ?: draft.existingProviderId ?: stableProviderId(draft)
-        val existing = state.providers.firstOrNull { it.id == id }
+        val existing = settledState.providers.firstOrNull { it.id == id }
         val provider = ProviderUi(
             id = id,
             name = draft.name.trim(),
@@ -448,18 +514,20 @@ private fun applyCredentialOutcome(
             configured = true,
         )
         val providers = if (existing == null) {
-            state.providers + provider
+            settledState.providers + provider
         } else {
-            state.providers.map { if (it.id == id) provider else it }
+            settledState.providers.map { if (it.id == id) provider else it }
         }
-        val next = state.copy(
+        val next = settledState.copy(
             providers = providers,
             overlay = SettingsSecondaryOverlay.None,
             saving = false,
             toast = "Provider saved",
             lastDeletedProvider = null,
+            lastDeletedProviderIndex = null,
         )
         SettingsSecondaryReduction(next, SettingsSecondaryEffect.AutoSave(next.persisted()))
+    }
     }
 }
 
@@ -471,7 +539,11 @@ private fun SettingsSecondaryUiState.updateProviderDraft(
 ): SettingsSecondaryReduction {
     val overlay = overlay as? SettingsSecondaryOverlay.ProviderConfiguration ?: return SettingsSecondaryReduction(this)
     return SettingsSecondaryReduction(
-        copy(overlay = SettingsSecondaryOverlay.ProviderConfiguration(update(overlay.draft))),
+        copy(
+            overlay = SettingsSecondaryOverlay.ProviderConfiguration(update(overlay.draft)),
+            pendingCredentialValidation = null,
+            saving = false,
+        ),
     )
 }
 
@@ -484,4 +556,13 @@ private fun SettingsSecondaryUiState.changeAndSave(
 )
 
 private fun boundedProviderName(value: String): String =
-    value.take(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS)
+    value.takeCodePoints(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS)
+
+private fun boundedValidationMessage(value: String): String =
+    value.ifBlank { "Provider validation failed." }
+        .takeCodePoints(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)
+
+private fun String.takeCodePoints(maxCodePoints: Int): String {
+    if (codePointCount(0, length) <= maxCodePoints) return this
+    return substring(0, offsetByCodePoints(0, maxCodePoints))
+}
