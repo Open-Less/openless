@@ -520,19 +520,9 @@ class ComposeMainHost(
             PrimaryNavigationIntent.Back,
         )
         if (reduction.consumed) {
-            val next = if (currentNavigation.backStack.isEmpty() &&
-                currentNavigation.route is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles
-            ) {
-                reduction.state.copy(
-                    route = com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Home,
-                )
-            } else {
-                reduction.state
-            }
+            val next = reduction.state
             stateHolder.value = stateHolder.value.copy(primaryNavigation = next)
-            val destinationStyleSection = (next.route as?
-                com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles)?.section
-            dispatchPrimaryRoute(next, destinationStyleSection?.let { styleSectionBridgeValue(it) })
+            dispatchPrimaryRoute(next)
             return true
         }
         val previous = current.backStack.lastOrNull()
@@ -656,7 +646,7 @@ class ComposeMainHost(
     }
 
     /** Keep the typed navigation reducer's bounded stack authoritative at the bridge boundary. */
-    private fun dispatchPrimaryRoute(navigation: PrimaryNavigationState, sectionOverride: String? = null) {
+    private fun dispatchPrimaryRoute(navigation: PrimaryNavigationState) {
         val navigate = bridgeIntentForPrimaryRoute(navigation.route) as Issue14UiIntent.Navigate
         val backStack = navigation.backStack.map { route ->
             val previous = bridgeIntentForPrimaryRoute(route) as Issue14UiIntent.Navigate
@@ -665,7 +655,7 @@ class ComposeMainHost(
         val current = state.bridge
         adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
             route = navigate.route,
-            section = sectionOverride ?: navigate.section,
+            section = primaryRouteBackSection(navigation.route, current.section),
             scrollPositions = current.scrollPositions,
             backStack = backStack,
             uncertainMutation = current.uncertainMutation,
@@ -686,12 +676,6 @@ class ComposeMainHost(
         if (state.settings.load is SettingsRouteLoad.Loading) {
             dispatch(ComposeHostIntent.Settings(SettingsRouteIntent.RetryLoad))
         }
-    }
-
-    private fun styleSectionBridgeValue(section: com.openless.app.mainui.components.StyleSection): String = when (section) {
-        com.openless.app.mainui.components.StyleSection.MY_STYLES -> "my-styles"
-        com.openless.app.mainui.components.StyleSection.MARKETPLACE -> "marketplace"
-        com.openless.app.mainui.components.StyleSection.TRANSLATION -> "translation"
     }
 
     private fun hostSnapshot(): ComposeHostRestoration = composeHostRestorationForStop(
@@ -799,6 +783,28 @@ internal fun restorationForOverviewBack(current: Issue14UiState): Issue14Restora
         backStack = current.backStack,
         uncertainMutation = current.uncertainMutation,
     )
+
+/**
+ * Back to overview keeps the active bridge section, matching [restorationForOverviewBack],
+ * while a Style destination still dispatches its own subsection.
+ */
+internal fun primaryRouteBackSection(
+    destination: com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute,
+    currentSection: String,
+): String = when (destination) {
+    com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Home -> currentSection
+    is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles ->
+        styleSectionBridgeValue(destination.section)
+    else -> (bridgeIntentForPrimaryRoute(destination) as Issue14UiIntent.Navigate).section
+}
+
+private fun styleSectionBridgeValue(
+    section: com.openless.app.mainui.components.StyleSection,
+): String = when (section) {
+    com.openless.app.mainui.components.StyleSection.MY_STYLES -> "my-styles"
+    com.openless.app.mainui.components.StyleSection.MARKETPLACE -> "marketplace"
+    com.openless.app.mainui.components.StyleSection.TRANSLATION -> "translation"
+}
 
 internal fun allowsClosedHostIntent(intent: ComposeHostIntent): Boolean =
     intent == ComposeHostIntent.ReturnToViews

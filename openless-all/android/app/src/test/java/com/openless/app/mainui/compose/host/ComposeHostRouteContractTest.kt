@@ -125,6 +125,34 @@ class ComposeHostRouteContractTest {
     }
 
     @Test
+    fun styleAndSettingsBranchesReserveDockClearanceForHostChrome() {
+        val source = locateComposeRoot().resolve("host/ComposeMochiShell.kt").readText()
+        val stylesBranch = source.substringAfter(
+            "if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES)",
+        ).substringBefore(
+            "} else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS)",
+        )
+        val settingsBranch = source.substringAfter(
+            "} else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS)",
+        ).substringBefore("} else {")
+        listOf(
+            "StyleRoute(" to stylesBranch,
+            "SettingsRoute(" to settingsBranch,
+        ).forEach { (routeCall, branch) ->
+            assertTrue(branch.contains(routeCall))
+            assertTrue(branch.contains("ComposeHostChrome(state = state, onIntent = onIntent)"))
+            assertTrue(branch.contains(".padding(bottom = tokens.spacing.dockClearance)"))
+            assertTrue(
+                branch.indexOf("tokens.spacing.dockClearance") < branch.indexOf(routeCall),
+            )
+            assertTrue(
+                branch.indexOf("tokens.spacing.dockClearance") <
+                    branch.indexOf("ComposeHostChrome(state = state, onIntent = onIntent)"),
+            )
+        }
+    }
+
+    @Test
     fun hostStopAndHistoryDispatchWiringPreservesTransientHistoryState() {
         val source = locateComposeRoot().resolve("host/ComposeMainHost.kt").readText()
         assertTrue(source.contains("composeHostRestorationForStop("))

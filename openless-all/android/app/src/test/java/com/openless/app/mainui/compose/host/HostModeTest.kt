@@ -297,6 +297,63 @@ class HostModeTest {
         assertEquals(true, restored.uncertainMutation)
     }
 
+    @Test fun styleFabMenuDismissalDoesNotExitToHome() {
+        val dismissed = reducePrimaryNavigation(
+            PrimaryNavigationState(
+                route = PrimaryNavigationRoute.Styles(StyleSection.MARKETPLACE),
+                fabMenuOpen = true,
+            ),
+            PrimaryNavigationIntent.Back,
+        )
+        assertTrue(dismissed.consumed)
+        assertFalse(dismissed.state.fabMenuOpen)
+        assertEquals(PrimaryNavigationRoute.Styles(StyleSection.MARKETPLACE), dismissed.state.route)
+
+        val exited = reducePrimaryNavigation(
+            PrimaryNavigationState(route = PrimaryNavigationRoute.Styles(StyleSection.TRANSLATION)),
+            PrimaryNavigationIntent.Back,
+        )
+        assertTrue(exited.consumed)
+        assertEquals(PrimaryNavigationRoute.Home, exited.state.route)
+
+        val host = locateAppSource().resolve("mainui/compose/host/ComposeMainHost.kt").readText()
+        val back = host.substringAfter("fun handleBack(): Boolean")
+            .substringBefore("fun saveRestoration(): Issue14Restoration")
+        assertTrue(back.contains("val next = reduction.state"))
+        assertFalse(back.contains("backStack.isEmpty()"))
+        assertFalse(back.contains("reduction.state.copy("))
+    }
+
+    @Test fun overviewBackSectionPreservesCurrentSectionAndStyleSubsection() {
+        assertEquals("translation", primaryRouteBackSection(PrimaryNavigationRoute.Home, "translation"))
+        assertEquals(
+            "marketplace",
+            primaryRouteBackSection(
+                PrimaryNavigationRoute.Styles(StyleSection.MARKETPLACE),
+                "translation",
+            ),
+        )
+        assertEquals(
+            "translation",
+            primaryRouteBackSection(
+                PrimaryNavigationRoute.Styles(StyleSection.TRANSLATION),
+                "marketplace",
+            ),
+        )
+        val exited = reducePrimaryNavigation(
+            PrimaryNavigationState(route = PrimaryNavigationRoute.Styles(StyleSection.MARKETPLACE)),
+            PrimaryNavigationIntent.Back,
+        )
+        assertEquals(PrimaryNavigationRoute.Home, exited.state.route)
+        assertEquals("marketplace", primaryRouteBackSection(exited.state.route, "marketplace"))
+
+        val host = locateAppSource().resolve("mainui/compose/host/ComposeMainHost.kt").readText()
+        assertTrue(host.contains("section = primaryRouteBackSection(navigation.route, current.section)"))
+        val back = host.substringAfter("fun handleBack(): Boolean")
+            .substringBefore("fun saveRestoration(): Issue14Restoration")
+        assertTrue(back.contains("dispatchPrimaryRoute(next)"))
+    }
+
     @Test fun releaseGateRejectsComposeCandidate() {
         val intent = Intent().putExtra(HostModeResolver.EXTRA_COMPOSE_CANDIDATE, true)
         assertEquals(HostMode.VIEWS, HostModeResolver.resolve(intent, debuggable = false))

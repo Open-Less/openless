@@ -179,7 +179,11 @@ private fun ComposeMochiShellContent(
         }
         val registeredRoute = state.primaryNavigation.route.id
         if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = tokens.spacing.dockClearance),
+            ) {
                 val styleSection = (state.primaryNavigation.route as?
                     com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles)?.section
                 StyleRoute(
@@ -196,7 +200,11 @@ private fun ComposeMochiShellContent(
                 ComposeHostChrome(state = state, onIntent = onIntent)
             }
         } else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = tokens.spacing.dockClearance),
+            ) {
                 SettingsRoute(
                     state = state.settings,
                     onIntent = { value -> onIntent(ComposeHostIntent.Settings(value)) },
