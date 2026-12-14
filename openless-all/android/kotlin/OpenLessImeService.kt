@@ -250,6 +250,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             exited = { android.os.Handler(Looper.getMainLooper()).post { if (liveIme === model) { temporaryFeature=null;liveIme = null; liveImePort = null; typingPanel?.clearExperiment(); decoder.close(); liveImeDecoder = null; renderEnglishCandidates(emptyList()) } } },
             learning = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed() && ImeContactNames.names(this).isEmpty(),
             calibration = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_actor_calibration", false), english = latinInputMode == LatinInputMode.ENGLISH,
+            hostScene = currentInputEditorInfo?.let { ImeHostScene.classify(it.packageName, it.inputType, it.imeOptions) },
             rank32Enabled = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_rank32_enabled", false),
             proConfig = proConfig.toString(),
             preserveDraft = { text, reason -> android.os.Handler(Looper.getMainLooper()).post {

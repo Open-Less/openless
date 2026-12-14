@@ -85,6 +85,7 @@ class ImeLiveSession(
     private val writerOwner: ImeWriterOwner = ImeWriterOwner(),
     private val preserveDraft: (String,String) -> Unit = { _,_ -> },
     private val recognizeHandwriting: ((List<List<Pair<Float,Float>>>) -> List<Pair<String,Float>>)? = null,
+    private val hostScene: String? = null,
 ) {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "OpenLessImeLive").apply { isDaemon = true } }
     private val closed = AtomicBoolean(false)
@@ -497,14 +498,17 @@ class ImeLiveSession(
     fun start(config: String, prepareAssets: () -> Unit = {}) = enqueue {
         prepareAssets()
         handle = call("create", config).getString("handle")
-        androidFullProtocol = runCatching {
-            val capabilities = JSONObject(native("capabilities", "", ""))
-            capabilities.optBoolean("ok") && capabilities.optBoolean("android_full_pinyin_v1")
-        }.getOrDefault(false)
+        val capabilities = runCatching { JSONObject(native("capabilities", "", "")) }
+            .getOrNull()?.takeIf { it.optBoolean("ok") }
+        androidFullProtocol = capabilities?.optBoolean("android_full_pinyin_v1") == true
         val snapshot = capture()
         call("state", snapshot.state.toString())
         command(JSONObject().put("command", "enter_editor").put("editor", snapshot.state.getString("editor"))
             .put("field", "normal").put("allow_learning", learning).put("target", "verified"))
+        if (learning && !toolEditor && capabilities?.optInt("scene_policy_version") == 1 &&
+            hostScene in listOf("chat", "search", "address")) {
+            command(JSONObject().put("command", "configure_scene").put("scene", hostScene), paint = false)
+        }
         refresh(snapshot)
         val pro=JSONObject(proConfig);semicolonMode=!english&&pro.optString("scheme") in listOf("microsoft","sogou","ziguang")
         pro.remove("tool_editor") // Kotlin renderer ownership flag, not part of native ProConfig.
@@ -630,13 +634,17 @@ class ImeLiveSession(
             render(raw, lastRows, "", event)
             query(event)
         } else {
-            // The final converted draft goes through the normal actor claim/ACK.
-            val result = command(JSONObject().put("command", "lock_and_commit").put("revision", revision)
-                .put("candidate", "0").put("learning", JSONObject.NULL), tolerate = true)
-            if (events(result).none { it.optString("event") == "rejected" }) drain(focused)
-            else refresh(current)
+            commitConverted(current, focused)
         }
         return true
+    }
+
+    private fun commitConverted(current: ImeLiveSnapshot, focused: Long) {
+        // Converted drafts still go through the native claim/ACK, never direct InputConnection writes.
+        val result = command(JSONObject().put("command", "lock_and_commit").put("revision", revision)
+            .put("candidate", "0").put("learning", JSONObject.NULL), tolerate = true)
+        if (events(result).none { it.optString("event") == "rejected" }) drain(focused)
+        else refresh(current)
     }
 
     fun choose(row: ImeLiveRow) {
@@ -717,19 +725,55 @@ class ImeLiveSession(
         if (translationEnabled) { input(" "); return }
         if (blocked) return
         val now = System.nanoTime()/1_000_000
+        val owner = focus.get()
+        val edit = epoch.get()
         enqueue {
+            if (blocked || owner != focus.get()) return@enqueue
             val snapshotBefore = capture()
             if(doubleSpaceEnabled && raw.isEmpty() && lastSpaceAt>0 && now-lastSpaceAt in 0..400 && knownDocumentRevision==snapshotBefore.state.getString("document_revision")) {
                 lastSpaceAt=0; refresh(snapshotBefore)
                 val result=command(JSONObject().put("command","double_space").put("language",if(english)"english" else "chinese"),tolerate=true)
                 if(events(result).none{it.optString("event")=="rejected"}) { drain(focus.get());return@enqueue }
             }
-            val displayed = lastRows.firstOrNull()?.let {
+            val needsConversion = supportsBoundaries && !literalDraft && ImePinyinSpace.spelling(raw)
+            val preferred = if (needsConversion) lastRows.firstOrNull {
+                it.id != "0" && it.revision == revision && !it.text.equals(raw, ignoreCase = true)
+            } else lastRows.firstOrNull()
+            if (needsConversion && (preferred == null || preferred.id.startsWith("segment:"))) {
+                if (knownDocumentRevision != snapshotBefore.state.getString("document_revision")) return@enqueue
+                // Retire this edit's speculative queries, never the next queued keystroke.
+                epoch.compareAndSet(edit, edit + 1)
+                val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(900)
+                val converted = runCatching {
+                    ImePinyinSpace.convert(raw) { part ->
+                        val remaining = deadline - System.nanoTime()
+                        check(remaining > 0 && !closed.get() && owner == focus.get())
+                        decoder.decodeCorrection(part).get(remaining, TimeUnit.NANOSECONDS).firstOrNull()
+                    }
+                }.getOrNull()
+                if (closed.get() || owner != focus.get()) return@enqueue
+                if (converted != null) {
+                    val current = capture()
+                    if (knownDocumentRevision != current.state.getString("document_revision")) return@enqueue
+                    if (owner != focus.get() || closed.get()) return@enqueue
+                    segments = emptyMap(); candidatePage = null; samples.clear(); draftCursor = -1
+                    raw = converted; lastRows = emptyList()
+                    refresh(current, paint = false)
+                    commitConverted(current, owner)
+                    return@enqueue
+                }
+                if (preferred == null) {
+                    render(raw, lastRows, "未找到整句候选，可继续编辑或按回车提交原文")
+                    query(epoch.get(), false)
+                    return@enqueue
+                }
+            }
+            val displayed = preferred?.let {
                 if (it.id.startsWith("math:")) ImeLiveRow("0", raw, revision) else it
             }
             val row = if (english) { val snapshot=capture();if(knownDocumentRevision!=snapshot.state.getString("document_revision")){raw="";samples.clear()};raw += " "; refresh(snapshot); lastRows.firstOrNull { it.id == "0" } }
                 else if (raw.isEmpty()) { raw = " "; refresh(capture()); lastRows.firstOrNull() }
-                else displayed ?: if (fullPinyinStrip(raw)) ImeLiveRow("0", raw, revision) else null
+                else displayed
             if (row == null) return@enqueue
             if (adoptSegment(row, snapshotBefore, epoch.get(), focus.get())) return@enqueue
             call("state", capture().state.toString())
@@ -970,7 +1014,14 @@ class ImeLiveSession(
         invalidate(true)
         enqueue { previousWord = ""; raw = ""; ink=emptyList();literalDraft=false; samples.clear(); refresh(capture());paintStudio() }
     }
+    // Built once on the actor worker; the native layout computes key-relative offsets.
+    private val spatialPriors by lazy(LazyThreadSafetyMode.NONE) {
+        JSONArray().apply {
+            for (letter in 'a'..'z') put(JSONObject().put("key", letter.toString()).put("probability", 1.0 / 26))
+        }
+    }
     fun touch(key: String, x: Float, y: Float) {
+        if (x !in 0f..1f || y !in 0f..1f) return
         if (blocked || !learning || !calibration || toolEditor || key.length != 1 || key[0] !in 'a'..'z') return
         val edit = epoch.get(); val layout = layoutEpoch.get(); val owner = focus.get()
         enqueue {
@@ -979,8 +1030,7 @@ class ImeLiveSession(
                 if (sampleFocus != owner || sampleLayout != layout || sampleEpoch + 1 != edit || samples.size + 1 != raw.length) samples.clear()
                 sampleFocus = owner; sampleEpoch = edit; sampleLayout = layout
                 if (samples.size < 256) samples.add(Triple(key, x, y))
-                val priors = JSONArray()
-                for (letter in 'a'..'z') priors.put(JSONObject().put("key", letter.toString()).put("probability", 1.0 / 26))
+                val priors = spatialPriors
                 command(JSONObject().put("command", "spatial_decode").put("scope", scope)
                     .put("point", JSONObject().put("x", x).put("y", y)).put("priors", priors).put("limit", 6),
                     tolerate = true, paint = false)

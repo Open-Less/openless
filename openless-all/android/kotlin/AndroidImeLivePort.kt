@@ -14,6 +14,19 @@ import java.util.concurrent.CompletableFuture
  */
 class AndroidImeLivePort(private val connection: InputConnection, private val editor: String,
     private val alive: () -> Boolean, private val normalField: () -> Boolean) : ImeLivePort {
+    internal companion object {
+        fun cursorWindow(text: String, edge: Int, backwards: Boolean): String {
+            var other = edge
+            var remaining = 128
+            if (backwards) {
+                while (other > 0 && remaining-- > 0) other -= Character.charCount(text.codePointBefore(other))
+                return text.substring(other, edge)
+            }
+            while (other < text.length && remaining-- > 0) other += Character.charCount(text.codePointAt(other))
+            return text.substring(edge, other)
+        }
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private var version = 1L
     private val monitorToken = (editor.toLongOrNull() ?: 0L).and(Int.MAX_VALUE.toLong()).toInt()
@@ -62,8 +75,10 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
         val state = JSONObject().put("editor", editor).put("document_revision", version.toString())
             .put("selection", JSONObject().put("start", text.codePointCount(0, a)).put("end", text.codePointCount(0, b)))
             .put("field", "normal").put("verified", true).put("composing_region", false).put("document", text)
-        val before = text.substring(0, a).codePoints().toArray().takeLast(128).joinToString("") { String(Character.toChars(it)) }
-        val after = text.substring(b).codePoints().toArray().take(128).joinToString("") { String(Character.toChars(it)) }
+        // Reuse this verified snapshot for refresh_context. No extra editor IPC,
+        // full-document code-point arrays or per-character strings on the UI thread.
+        val before = cursorWindow(text, a, backwards = true)
+        val after = cursorWindow(text, b, backwards = false)
         selectionStart = a; selectionEnd = b
         snapshotDirty = false
         return ImeLiveSnapshot(state, before, after).also { last = it }

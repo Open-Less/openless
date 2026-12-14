@@ -34,8 +34,8 @@ internal object ImePinyinPrior {
     }
     /** Display-only fallback when the bridge returns an unsegmented spelling.
      * Prefer the fewest complete syllables, then the longest left match. */
-    fun segmented(raw: String): String {
-        if (raw.length !in 2..128 || raw.any { it !in 'a'..'z' }) return raw
+    fun segmented(raw: String, limit: Int = 128): String {
+        if (raw.length !in 2..limit || raw.any { it !in 'a'..'z' }) return raw
         val cost = IntArray(raw.length + 1) { raw.length + 1 }
         val ends = IntArray(raw.length)
         cost[raw.length] = 0

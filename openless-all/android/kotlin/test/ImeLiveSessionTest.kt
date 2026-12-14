@@ -547,7 +547,8 @@ class ImeLiveSessionTest {
     }
     internal class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()},personalization:Boolean=true, owner:ImeWriterOwner=ImeWriterOwner(), fault:String="", decodeGate:CompletableFuture<List<String>>?=null,onExit:()->Unit={},preserve:(String,String)->Unit={_,_->},predictions:Boolean=true,
         partial: (String) -> Map<String, String> = { emptyMap() },
-        pinyinRecall: ((String) -> List<String>)? = null) {
+        hostScene: String? = null, pinyinRecall: ((String) -> List<String>)? = null) {
+        val scenes = java.util.Collections.synchronizedList(mutableListOf<String>())
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{var last:ImeStudioState?=null;val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;last=state;if(predicate(state))return state};error("studio timeout; last=$last")}
         val views=LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
@@ -584,6 +585,7 @@ class ImeLiveSessionTest {
                 if(body.optString("command")=="predict_next") assertTrue((body.optJSONArray("dictionary")?.length()?:0)<=16)
                 if(body.optString("command")=="calibrate_touch") calibrated.add(body.getString("intended_key"))
                 if(body.optString("command")=="spatial_decode") spatialSamples.add(body.getJSONObject("point").toString())
+                if(body.optString("command")=="configure_scene") scenes.add(body.getString("scene"))
             }
             OpenLessNative.nativeImeActorLiveCall(op,handle,payload).also { reply ->
                 if (op == "dispatch" && payload.contains("calibrate_touch") && reply.contains("touch_calibrated")) acceptedCalibration.incrementAndGet()
@@ -596,7 +598,7 @@ class ImeLiveSessionTest {
             // Deterministic native predictor fixture, NOT a production dictionary.
             override fun predict(before:String)=CompletableFuture.completedFuture(if (!predictions) emptyList() else when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
             override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);pinyinRecall?.let { return CompletableFuture.completedFuture(it(raw)) };return decodeGate?:CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(raw=="zhang")listOf("张","张三")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
-        },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve)
+        },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,hostScene=hostScene,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve)
         private val lexicon = java.nio.file.Files.createTempDirectory("ime-live-lexicon").toFile().apply {
             resolve("zh.tsv").writeText("nihao\t你好\t100\nzhongguo\t中国\t90\njisuanji\t计算机\t80\nshurufa\t输入法\t70\ngongzuo\t工作\t60\n")
             resolve("en.tsv").writeText("hello\t100\ncomputer\t90\nkeyboard\t80\ntomorrow\t70\nmeeting\t60\n" +
@@ -653,6 +655,47 @@ class ImeLiveSessionTest {
             h.await { h.editor.writes == 1 && it.first.isEmpty() }
             assertEquals("a你好", h.editor.text)
         } finally { h.model.close() }
+    }
+
+    @Test fun queuedSpaceConvertsLongSpellingWithoutWaitingForStrip() {
+        val source = "mingtianzaoshangchumenqianqingjidebayangtaishangdeyifushouqilai"
+        val sentence = "明天早上出门前请记得把阳台上的衣服收起来"
+        val h = Harness(pinyinRecall = { if (it == source) listOf(sentence) else emptyList() })
+        try {
+            source.forEach { h.model.input(it.toString()) }
+            h.model.space()
+            h.await { h.editor.writes == 1 && it.first.isEmpty() }
+            assertEquals(sentence, h.editor.text)
+            assertEquals(1, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
+    @Test fun mixedSpacePreservesLatinIslandAndCommitsOnce() {
+        val h = Harness(pinyinRecall = { when(it) {
+            "woxuyaoyige" -> listOf("我需要一个")
+            "mima" -> listOf("密码")
+            else -> emptyList()
+        } })
+        try {
+            h.model.input("woxuyaoyigeWiFimima"); h.model.space()
+            h.await { h.editor.writes == 1 && it.first.isEmpty() }
+            assertEquals("我需要一个WiFi密码", h.editor.text)
+        } finally { h.model.close() }
+    }
+
+    @Test fun sceneIsNegotiatedAndTouchesAreBounded() {
+        val h = Harness(calibration = true, hostScene = "chat")
+        try {
+            h.model.input("q"); h.model.touch("q", Float.NaN, .2f); h.model.touch("q", -.1f, .2f)
+            h.model.touch("q", .05f, .17f); h.model.input("w")
+            h.await { it.first == "qw" }
+            // The pinned full-pinyin host predates scene v1 and rejects unknown commands.
+            val caps = JSONObject(OpenLessNative.nativeImeActorLiveCall("capabilities", "", ""))
+            assertEquals(if (caps.optInt("scene_policy_version") == 1) listOf("chat") else emptyList(), h.scenes)
+            assertEquals(1, h.spatialSamples.size)
+        } finally { h.model.close() }
+        val off = Harness(personalization = false, hostScene = "chat")
+        try { assertTrue(off.scenes.isEmpty()) } finally { off.model.close() }
     }
 
     @Test fun fullPinyinInitialPhraseIsPublishedAndCommitted() {
