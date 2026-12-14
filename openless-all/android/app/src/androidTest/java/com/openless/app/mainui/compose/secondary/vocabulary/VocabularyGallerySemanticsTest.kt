@@ -7,8 +7,14 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.openless.app.mainui.compose.designsystem.OpenLessAccessibilityPreferences
+import com.openless.app.mainui.compose.designsystem.OpenLessAppearance
+import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
 
@@ -23,6 +29,71 @@ class VocabularyGallerySemanticsTest {
             OpenLessTheme {
                 VocabularySecondary(state.value) { state.value = state.value.reduce(it).state }
             }
+        }
+    }
+
+    @Test fun onlyFreshUndoGetsAnotherDeadlineAcrossMotionChangesAndExit() {
+        fun send(action: VocabularyAction) {
+            state.value = state.value.reduce(state.value.input(action)).state
+        }
+        fun reply(result: VocabularyResult) {
+            state.value = state.value.reduce(VocabularyEvent.Reply(requireNotNull(state.value.pending), result)).state
+        }
+        send(VocabularyAction.Menu)
+        send(VocabularyAction.Clear)
+        send(VocabularyAction.Confirm)
+        reply(VocabularyResult.Applied)
+        state.value = state.value.reduce(VocabularyEvent.Settled(requireNotNull(state.value.removal))).state
+        val original = requireNotNull(state.value.toast)
+        val reduced = mutableStateOf(false)
+        val callback = mutableStateOf(0)
+        val expiries = mutableListOf<Pair<Int, VocabularyToast>>()
+        val clock = compose.mainClock
+        clock.autoAdvance = false
+        try {
+            compose.setContent {
+                val generation = callback.value
+                val preferences = OpenLessAccessibilityPreferences(reduceMotion = reduced.value)
+                OpenLessTheme(OpenLessMochiAdapter.tokens(OpenLessAppearance(accessibility = preferences))) {
+                    VocabularySecondary(state.value) { event ->
+                        if (event is VocabularyEvent.Expire) expiries.add(generation to event.toast)
+                        state.value = state.value.reduce(event).state
+                    }
+                }
+            }
+            clock.advanceTimeBy(4000L)
+            compose.runOnIdle {
+                assertSame(original, state.value.toast)
+                send(VocabularyAction.Undo)
+                reply(VocabularyResult.RejectedBeforeDispatch)
+            }
+            clock.advanceTimeByFrame()
+            val retry = compose.runOnIdle { requireNotNull(state.value.toast) }
+            assertNotSame(original, retry)
+            clock.advanceTimeBy(2000L)
+            compose.runOnIdle {
+                state.value = state.value.reduce(VocabularyEvent.Expire(original)).state
+                assertSame(retry, state.value.toast)
+                reduced.value = true
+            }
+            clock.advanceTimeBy(1000L)
+            compose.runOnIdle { reduced.value = false }
+            clock.advanceTimeBy(1360L)
+            compose.runOnIdle {
+                assertSame(retry, state.value.toast)
+                callback.value = 1
+            }
+            // Cross 4500 ms, then snap during the normal 150 ms exit.
+            clock.advanceTimeBy(192L)
+            compose.runOnIdle { reduced.value = true }
+            clock.advanceTimeBy(256L)
+            compose.runOnIdle {
+                assertEquals(listOf(1 to retry), expiries)
+                assertNull(state.value.toast)
+                assertNull(state.value.reduce(state.value.input(VocabularyAction.Undo)).effect)
+            }
+        } finally {
+            clock.autoAdvance = true
         }
     }
 

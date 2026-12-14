@@ -147,18 +147,28 @@ internal fun BoxScope.VocabularyOverlays(
     state.toast?.let { toast ->
         key(toast) {
             val undo = toast.notice == VocabularyNotice.Deleted
-            val progress = remember(motion) { Animatable(if (motion.reduced) 1f else 0f) }
-            LaunchedEffect(toast, motion) {
-                launch { progress.animateTo(1f, tween(motion.toastIn, easing = WordGeometry.settle)) }
+            val currentMotion by rememberUpdatedState(motion)
+            val progress = remember { Animatable(if (motion.reduced) 1f else 0f) }
+            var exiting by remember { mutableStateOf(false) }
+            LaunchedEffect(motion.reduced) {
+                if (motion.reduced) progress.snapTo(if (exiting) 0f else 1f)
+                else if (!exiting) progress.animateTo(1f, tween(motion.toastIn, easing = WordGeometry.settle))
+            }
+            LaunchedEffect(toast) {
                 delay(if (undo) 4500L else 2200L)
-                progress.animateTo(0f, tween(motion.sheetOut))
+                exiting = true
+                // A reduced-motion snap can cancel the animation child, never the expiry owner.
+                if (!currentMotion.reduced) {
+                    launch { progress.animateTo(0f, tween(currentMotion.sheetOut)) }.join()
+                }
                 dispatch(VocabularyEvent.Expire(toast))
             }
             Row(Modifier.align(Alignment.TopCenter).padding(horizontal = t.spacing.page)
                 .padding(top = t.spacing.statusBar + WordGeometry.toastTop).heightIn(min = WordGeometry.toastHeight)
                 .graphicsLayer {
-                    alpha = progress.value
-                    translationY = (progress.value - 1f) * WordGeometry.toastDrop.toPx()
+                    val pose = motion.overlayProgress(!exiting, progress.value)
+                    alpha = pose
+                    translationY = (pose - 1f) * WordGeometry.toastDrop.toPx()
                 }.background(t.colors.contentPrimary, t.shapes.pill).padding(horizontal = t.spacing.card)
                 .testTag("vocabulary.toast").semantics { liveRegion = LiveRegionMode.Polite },
                 verticalAlignment = Alignment.CenterVertically) {
