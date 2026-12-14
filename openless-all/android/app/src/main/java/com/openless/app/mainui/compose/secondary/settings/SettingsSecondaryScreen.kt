@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
@@ -39,7 +38,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -106,6 +107,7 @@ fun SettingsSecondaryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(tokens.spacing.page)
+                .onPreviewKeyEvent { state.isOverlayOpen }
                 .semantics(mergeDescendants = true) {
                     if (state.isOverlayOpen) invisibleToUser()
                 },
@@ -113,7 +115,9 @@ fun SettingsSecondaryScreen(
             BasicText("Settings", style = tokens.typography.largeTitle)
             OpenLessSearchField(
                 query = boundedQuery,
-                onQueryChange = { onQueryChange(it.takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)) },
+                onQueryChange = {
+                    if (!state.isOverlayOpen) onQueryChange(it.takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS))
+                },
                 placeholder = "Search settings",
                 contentDescription = "Search settings",
                 modifier = Modifier.padding(vertical = tokens.spacing.card),
@@ -122,7 +126,7 @@ fun SettingsSecondaryScreen(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState(), enabled = !state.isOverlayOpen),
                 verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
             ) {
                 if (voiceMatches) VoiceSettingsSection(state, onIntent)
@@ -167,6 +171,7 @@ private fun VoiceSettingsSection(
                 OpenLessSemanticButton(
                     label = engine.label,
                     state = OpenLessComponentState(
+                        enabled = !state.isOverlayOpen,
                         selected = state.voice.engine == engine,
                         contentDescription = "Voice engine: ${engine.label}",
                     ),
@@ -187,6 +192,7 @@ private fun VoiceSettingsSection(
                     else -> "Check model"
                 },
                 state = OpenLessComponentState(
+                    enabled = !state.isOverlayOpen,
                     busy = state.voice.model.checking,
                     contentDescription = "Check voice model",
                     stateDescription = state.voice.model.message,
@@ -196,14 +202,14 @@ private fun VoiceSettingsSection(
             )
             OpenLessSemanticButton(
                 label = "Microphone permission",
-                state = OpenLessComponentState(contentDescription = "Request microphone permission"),
+                state = OpenLessComponentState(enabled = !state.isOverlayOpen, contentDescription = "Request microphone permission"),
                 modifier = Modifier.testTag(SettingsSecondarySemantics.MICROPHONE_PERMISSION),
                 onClick = { onIntent(SettingsSecondaryIntent.RequestMicrophonePermission) },
             )
         }
         OpenLessSemanticButton(
             label = "Capture: ${state.voice.captureMethod.label}",
-            state = OpenLessComponentState(contentDescription = "Capture method"),
+            state = OpenLessComponentState(enabled = !state.isOverlayOpen, contentDescription = "Capture method"),
             modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.CAPTURE_METHOD),
             onClick = { onIntent(SettingsSecondaryIntent.OpenCaptureMethodPortal) },
         )
@@ -218,21 +224,21 @@ private fun KeyboardSettingsSection(
     val tokens = OpenLessTheme.tokens
     SettingsSecondarySection("Keyboard", SettingsSecondarySemantics.KEYBOARD_SECTION) {
         DictusKeyboardPreview(state.keyboard, Modifier.testTag(SettingsSecondarySemantics.DICTUS_PREVIEW))
-        SnapControl("Keyboard height", state.keyboard.height, SettingsSecondarySemantics.KEYBOARD_HEIGHT) {
+        SnapControl("Keyboard height", state.keyboard.height, SettingsSecondarySemantics.KEYBOARD_HEIGHT, enabled = !state.isOverlayOpen) {
             onIntent(SettingsSecondaryIntent.SetKeyboardHeight(it))
         }
-        VoiceButtonPositionControl(state.keyboard.voiceButtonPosition) {
+        VoiceButtonPositionControl(state.keyboard.voiceButtonPosition, enabled = !state.isOverlayOpen) {
             onIntent(SettingsSecondaryIntent.SetVoiceButtonPosition(it))
         }
-        SnapControl("Vibration", state.keyboard.vibration, SettingsSecondarySemantics.VIBRATION) {
+        SnapControl("Vibration", state.keyboard.vibration, SettingsSecondarySemantics.VIBRATION, enabled = !state.isOverlayOpen) {
             onIntent(SettingsSecondaryIntent.SetVibration(it))
         }
-        SnapControl("Volume", state.keyboard.volume, SettingsSecondarySemantics.VOLUME) {
+        SnapControl("Volume", state.keyboard.volume, SettingsSecondarySemantics.VOLUME, enabled = !state.isOverlayOpen) {
             onIntent(SettingsSecondaryIntent.SetVolume(it))
         }
         OpenLessSemanticButton(
             label = "Reset keyboard",
-            state = OpenLessComponentState(contentDescription = "Reset keyboard settings"),
+            state = OpenLessComponentState(enabled = !state.isOverlayOpen, contentDescription = "Reset keyboard settings"),
             modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.KEYBOARD_RESET),
             onClick = { onIntent(SettingsSecondaryIntent.ResetKeyboard) },
         )
@@ -242,9 +248,9 @@ private fun KeyboardSettingsSection(
 @Composable
 private fun DictusKeyboardPreview(state: KeyboardSettingsState, modifier: Modifier = Modifier) {
     val tokens = OpenLessTheme.tokens
-    val height = (state.height.percent * 1.7f).dp
+    val height = state.height.previewHeightDp.dp
     OpenLessGlassSurface(
-        modifier = modifier.fillMaxWidth().height(height.coerceAtLeast(92.dp)),
+        modifier = modifier.fillMaxWidth().height(height),
         contentDescription = "DictusEngine keyboard preview",
     ) {
         Column(Modifier.fillMaxSize().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -278,6 +284,7 @@ private fun DictusMicrophoneIcon() {
 @Composable
 private fun VoiceButtonPositionControl(
     value: DictusVoiceButtonPosition,
+    enabled: Boolean,
     onSelected: (DictusVoiceButtonPosition) -> Unit,
 ) {
     val tokens = OpenLessTheme.tokens
@@ -291,6 +298,7 @@ private fun VoiceButtonPositionControl(
                 OpenLessSemanticButton(
                     label = position.label,
                     state = OpenLessComponentState(
+                        enabled = enabled,
                         selected = value == position,
                         contentDescription = "Voice button position: ${position.label}",
                     ),
@@ -307,6 +315,7 @@ private fun <T> SnapControl(
     label: String,
     value: T,
     tag: String,
+    enabled: Boolean,
     onSelected: (DictusSnapLevel) -> Unit,
 ) {
     val tokens = OpenLessTheme.tokens
@@ -324,7 +333,7 @@ private fun <T> SnapControl(
             DictusSnapLevel.entries.forEach { level ->
                 OpenLessSemanticButton(
                     label = level.label,
-                    state = OpenLessComponentState(selected = selected == level, contentDescription = "$label: ${level.label}"),
+                    state = OpenLessComponentState(enabled = enabled, selected = selected == level, contentDescription = "$label: ${level.label}"),
                     modifier = Modifier.weight(1f),
                     onClick = { onSelected(level) },
                 )
@@ -344,7 +353,7 @@ private fun DeveloperSettingsSection(
             PipelineMode.entries.forEach { mode ->
                 OpenLessSemanticButton(
                     label = mode.label,
-                    state = OpenLessComponentState(selected = state.pipeline == mode, contentDescription = "Pipeline: ${mode.label}"),
+                    state = OpenLessComponentState(enabled = !state.isOverlayOpen, selected = state.pipeline == mode, contentDescription = "Pipeline: ${mode.label}"),
                     modifier = Modifier.weight(1f).testTag("${SettingsSecondarySemantics.PIPELINE}.${mode.stableId}"),
                     onClick = { onIntent(SettingsSecondaryIntent.SelectPipeline(mode)) },
                 )
@@ -361,12 +370,12 @@ private fun DeveloperSettingsSection(
             verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         ) {
             state.providers.forEach { provider ->
-                ProviderRow(provider, onIntent)
+                ProviderRow(provider, !state.isOverlayOpen, onIntent)
             }
         }
         OpenLessSemanticButton(
             label = "+ Add provider",
-            state = OpenLessComponentState(contentDescription = "Add provider"),
+            state = OpenLessComponentState(enabled = !state.isOverlayOpen, contentDescription = "Add provider"),
             modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.PROVIDER_CONFIG),
             onClick = { onIntent(SettingsSecondaryIntent.OpenProviderConfiguration(null)) },
         )
@@ -374,7 +383,7 @@ private fun DeveloperSettingsSection(
 }
 
 @Composable
-private fun ProviderRow(provider: ProviderUi, onIntent: (SettingsSecondaryIntent) -> Unit) {
+private fun ProviderRow(provider: ProviderUi, enabled: Boolean, onIntent: (SettingsSecondaryIntent) -> Unit) {
     val tokens = OpenLessTheme.tokens
     OpenLessGlassSurface(modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.provider(provider.id))) {
         Row(
@@ -388,19 +397,19 @@ private fun ProviderRow(provider: ProviderUi, onIntent: (SettingsSecondaryIntent
             }
             OpenLessSemanticButton(
                 label = if (provider.enabled) "On" else "Off",
-                state = OpenLessComponentState(selected = provider.enabled, contentDescription = "Toggle ${provider.name}"),
+                state = OpenLessComponentState(enabled = enabled, selected = provider.enabled, contentDescription = "Toggle ${provider.name}"),
                 modifier = Modifier.testTag(SettingsSecondarySemantics.providerToggle(provider.id)),
                 onClick = { onIntent(SettingsSecondaryIntent.ToggleProvider(provider.id)) },
             )
             OpenLessSemanticButton(
                 label = "Configure",
-                state = OpenLessComponentState(contentDescription = "Configure ${provider.name}"),
+                state = OpenLessComponentState(enabled = enabled, contentDescription = "Configure ${provider.name}"),
                 modifier = Modifier.testTag("${SettingsSecondarySemantics.provider(provider.id)}.configure"),
                 onClick = { onIntent(SettingsSecondaryIntent.OpenProviderConfiguration(provider.id)) },
             )
             OpenLessSemanticButton(
                 label = "Delete",
-                state = OpenLessComponentState(contentDescription = "Delete ${provider.name}"),
+                state = OpenLessComponentState(enabled = enabled, contentDescription = "Delete ${provider.name}"),
                 modifier = Modifier.testTag(SettingsSecondarySemantics.providerDelete(provider.id)),
                 onClick = { onIntent(SettingsSecondaryIntent.DeleteProvider(provider.id)) },
             )
@@ -568,12 +577,28 @@ private fun BoxScope.SettingsToast(
         OpenLessGlassSurface(
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Saved notification" }.testTag(SettingsSecondarySemantics.TOAST),
         ) {
-            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                BasicText(message, style = tokens.typography.footnote)
-                if (canUndo) {
-                    OpenLessSemanticButton("Undo", modifier = Modifier.width(100.dp).testTag(SettingsSecondarySemantics.UNDO_DELETE), onClick = onUndo)
+            Column(Modifier.fillMaxWidth().padding(tokens.spacing.card)) {
+                BasicText(
+                    message,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = tokens.typography.footnote,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
+                    if (canUndo) {
+                        OpenLessSemanticButton(
+                            "Undo",
+                            modifier = Modifier.weight(1f).testTag(SettingsSecondarySemantics.UNDO_DELETE),
+                            onClick = onUndo,
+                        )
+                    }
+                    OpenLessSemanticButton(
+                        "Dismiss",
+                        modifier = Modifier.weight(1f).testTag(SettingsSecondarySemantics.DISMISS_TOAST),
+                        onClick = onDismiss,
+                    )
                 }
-                OpenLessSemanticButton("Dismiss", modifier = Modifier.width(100.dp).testTag(SettingsSecondarySemantics.DISMISS_TOAST), onClick = onDismiss)
             }
         }
     }

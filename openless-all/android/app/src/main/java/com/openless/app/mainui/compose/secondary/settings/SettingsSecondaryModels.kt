@@ -56,7 +56,9 @@ enum class DictusSnapLevel(val stableId: String, val label: String, val percent:
     LOW("low", "Low", 25),
     MEDIUM_LOW("medium-low", "Medium", 40),
     MEDIUM_HIGH("medium-high", "High", 55),
-    HIGH("high", "Maximum", 70),
+    HIGH("high", "Maximum", 70);
+
+    internal val previewHeightDp: Int get() = 92 + (percent - LOW.percent)
 }
 
 @Immutable
@@ -172,32 +174,69 @@ sealed interface SettingsSecondaryOverlay {
     data class ProviderConfiguration(val draft: ProviderDraft) : SettingsSecondaryOverlay
 }
 
+private fun snapshotProviders(source: List<ProviderUi>): List<ProviderUi> {
+    val snapshot = ArrayList(source)
+    require(snapshot.map { it.id }.distinct().size == snapshot.size) {
+        "Provider identities must be unique"
+    }
+    return java.util.Collections.unmodifiableList(snapshot)
+}
+
 /**
  * Persisted settings snapshot. Restore it through [restoreSettingsSecondary] so the monotonic
  * request counters survive and a pre-restore asynchronous completion cannot match a new request.
  */
 @Immutable
-data class SettingsSecondaryPersistedState(
+class SettingsSecondaryPersistedState(
     val voice: VoiceSettingsState,
     val keyboard: KeyboardSettingsState,
     val pipeline: PipelineMode,
-    val providers: List<ProviderUi>,
+    providers: List<ProviderUi>,
     val nextModelCheckRequestId: Long = 0,
     val nextCredentialValidationRequestId: Long = 0,
 ) {
-    init {
-        require(providers.map { it.id }.distinct().size == providers.size) {
-            "Provider identities must be unique"
-        }
-    }
+    val providers: List<ProviderUi> = snapshotProviders(providers)
+
+    fun copy(
+        voice: VoiceSettingsState = this.voice,
+        keyboard: KeyboardSettingsState = this.keyboard,
+        pipeline: PipelineMode = this.pipeline,
+        providers: List<ProviderUi> = this.providers,
+        nextModelCheckRequestId: Long = this.nextModelCheckRequestId,
+        nextCredentialValidationRequestId: Long = this.nextCredentialValidationRequestId,
+    ): SettingsSecondaryPersistedState = SettingsSecondaryPersistedState(
+        voice = voice,
+        keyboard = keyboard,
+        pipeline = pipeline,
+        providers = providers,
+        nextModelCheckRequestId = nextModelCheckRequestId,
+        nextCredentialValidationRequestId = nextCredentialValidationRequestId,
+    )
+
+    override fun equals(other: Any?): Boolean = other is SettingsSecondaryPersistedState &&
+        voice == other.voice &&
+        keyboard == other.keyboard &&
+        pipeline == other.pipeline &&
+        providers == other.providers &&
+        nextModelCheckRequestId == other.nextModelCheckRequestId &&
+        nextCredentialValidationRequestId == other.nextCredentialValidationRequestId
+
+    override fun hashCode(): Int = java.util.Objects.hash(
+        voice,
+        keyboard,
+        pipeline,
+        providers,
+        nextModelCheckRequestId,
+        nextCredentialValidationRequestId,
+    )
 }
 
 @Immutable
-data class SettingsSecondaryUiState(
+class SettingsSecondaryUiState(
     val voice: VoiceSettingsState = VoiceSettingsState(),
     val keyboard: KeyboardSettingsState = KeyboardSettingsState.DEFAULT,
     val pipeline: PipelineMode = PipelineMode.TRADITIONAL,
-    val providers: List<ProviderUi> = emptyList(),
+    providers: List<ProviderUi> = emptyList(),
     val overlay: SettingsSecondaryOverlay = SettingsSecondaryOverlay.None,
     val toast: String? = null,
     val saving: Boolean = false,
@@ -211,10 +250,82 @@ data class SettingsSecondaryUiState(
     val pendingModelCheckEngine: VoiceEngine? = null,
     val pendingModelCheckDeleteGeneration: Long? = null,
 ) {
+    val providers: List<ProviderUi> = snapshotProviders(providers)
+
+    fun copy(
+        voice: VoiceSettingsState = this.voice,
+        keyboard: KeyboardSettingsState = this.keyboard,
+        pipeline: PipelineMode = this.pipeline,
+        providers: List<ProviderUi> = this.providers,
+        overlay: SettingsSecondaryOverlay = this.overlay,
+        toast: String? = this.toast,
+        saving: Boolean = this.saving,
+        lastDeletedProvider: ProviderUi? = this.lastDeletedProvider,
+        lastDeletedProviderIndex: Int? = this.lastDeletedProviderIndex,
+        deleteGeneration: Long = this.deleteGeneration,
+        pendingCredentialValidation: SettingsSecondaryCredentialValidationRequest? = this.pendingCredentialValidation,
+        nextCredentialValidationRequestId: Long = this.nextCredentialValidationRequestId,
+        pendingModelCheckRequestId: Long? = this.pendingModelCheckRequestId,
+        nextModelCheckRequestId: Long = this.nextModelCheckRequestId,
+        pendingModelCheckEngine: VoiceEngine? = this.pendingModelCheckEngine,
+        pendingModelCheckDeleteGeneration: Long? = this.pendingModelCheckDeleteGeneration,
+    ): SettingsSecondaryUiState = SettingsSecondaryUiState(
+        voice = voice,
+        keyboard = keyboard,
+        pipeline = pipeline,
+        providers = providers,
+        overlay = overlay,
+        toast = toast,
+        saving = saving,
+        lastDeletedProvider = lastDeletedProvider,
+        lastDeletedProviderIndex = lastDeletedProviderIndex,
+        deleteGeneration = deleteGeneration,
+        pendingCredentialValidation = pendingCredentialValidation,
+        nextCredentialValidationRequestId = nextCredentialValidationRequestId,
+        pendingModelCheckRequestId = pendingModelCheckRequestId,
+        nextModelCheckRequestId = nextModelCheckRequestId,
+        pendingModelCheckEngine = pendingModelCheckEngine,
+        pendingModelCheckDeleteGeneration = pendingModelCheckDeleteGeneration,
+    )
+
+    override fun equals(other: Any?): Boolean = other is SettingsSecondaryUiState &&
+        voice == other.voice &&
+        keyboard == other.keyboard &&
+        pipeline == other.pipeline &&
+        providers == other.providers &&
+        overlay == other.overlay &&
+        toast == other.toast &&
+        saving == other.saving &&
+        lastDeletedProvider == other.lastDeletedProvider &&
+        lastDeletedProviderIndex == other.lastDeletedProviderIndex &&
+        deleteGeneration == other.deleteGeneration &&
+        pendingCredentialValidation == other.pendingCredentialValidation &&
+        nextCredentialValidationRequestId == other.nextCredentialValidationRequestId &&
+        pendingModelCheckRequestId == other.pendingModelCheckRequestId &&
+        nextModelCheckRequestId == other.nextModelCheckRequestId &&
+        pendingModelCheckEngine == other.pendingModelCheckEngine &&
+        pendingModelCheckDeleteGeneration == other.pendingModelCheckDeleteGeneration
+
+    override fun hashCode(): Int = java.util.Objects.hash(
+        voice,
+        keyboard,
+        pipeline,
+        providers,
+        overlay,
+        toast,
+        saving,
+        lastDeletedProvider,
+        lastDeletedProviderIndex,
+        deleteGeneration,
+        pendingCredentialValidation,
+        nextCredentialValidationRequestId,
+        pendingModelCheckRequestId,
+        nextModelCheckRequestId,
+        pendingModelCheckEngine,
+        pendingModelCheckDeleteGeneration,
+    )
+
     init {
-        require(providers.map { it.id }.distinct().size == providers.size) {
-            "Provider identities must be unique"
-        }
         toast?.let {
             require(it.codePointCount(0, it.length) <= SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS) {
                 "Settings toast exceeds the presentation bound"
@@ -233,7 +344,7 @@ data class SettingsSecondaryUiState(
         voice = voice.copy(model = voice.model.copy(checking = false)),
         keyboard = keyboard,
         pipeline = pipeline,
-        providers = providers.toList(),
+        providers = providers,
         nextModelCheckRequestId = nextModelCheckRequestId,
         nextCredentialValidationRequestId = nextCredentialValidationRequestId,
     )
@@ -251,7 +362,7 @@ fun restoreSettingsSecondary(persisted: SettingsSecondaryPersistedState): Settin
         voice = persisted.voice.copy(model = persisted.voice.model.copy(checking = false)),
         keyboard = persisted.keyboard,
         pipeline = persisted.pipeline,
-        providers = persisted.providers.toList(),
+        providers = persisted.providers,
         nextModelCheckRequestId = persisted.nextModelCheckRequestId,
         nextCredentialValidationRequestId = persisted.nextCredentialValidationRequestId,
     )
@@ -342,7 +453,34 @@ data class SettingsSecondaryReduction(
     val effect: SettingsSecondaryEffect? = null,
 )
 
+// Only the foreground portal, the toast above it and asynchronous replies can act while masked.
+private fun SettingsSecondaryOverlay.admits(intent: SettingsSecondaryIntent): Boolean = when (intent) {
+    is SettingsSecondaryIntent.ModelCheckCompleted,
+    is SettingsSecondaryIntent.CredentialValidationCompleted,
+    SettingsSecondaryIntent.CloseOverlay,
+    SettingsSecondaryIntent.DismissToast,
+    SettingsSecondaryIntent.UndoDeleteProvider -> true
+    else -> when (this) {
+        SettingsSecondaryOverlay.None -> true
+        SettingsSecondaryOverlay.CaptureMethodPortal -> intent is SettingsSecondaryIntent.SelectCaptureMethod
+        is SettingsSecondaryOverlay.ProviderPickerPortal ->
+            intent is SettingsSecondaryIntent.SelectProviderKind || intent == SettingsSecondaryIntent.CancelProviderPicker
+        is SettingsSecondaryOverlay.ProviderConfiguration ->
+            intent is SettingsSecondaryIntent.SetProviderName || intent is SettingsSecondaryIntent.SetProviderApiKey ||
+                intent == SettingsSecondaryIntent.OpenProviderPicker || intent == SettingsSecondaryIntent.ValidateProvider
+    }
+}
+
 fun reduceSettingsSecondary(
+    state: SettingsSecondaryUiState,
+    intent: SettingsSecondaryIntent,
+): SettingsSecondaryReduction = if (state.overlay.admits(intent)) {
+    reduceAdmittedIntent(state, intent)
+} else {
+    SettingsSecondaryReduction(state)
+}
+
+private fun reduceAdmittedIntent(
     state: SettingsSecondaryUiState,
     intent: SettingsSecondaryIntent,
 ): SettingsSecondaryReduction = when (intent) {
@@ -853,11 +991,31 @@ private val SETTINGS_SECONDARY_CREDENTIAL_TOKEN_PATTERN = Regex(
 )
 private val SETTINGS_SECONDARY_LONG_OPAQUE_TOKEN_PATTERN = Regex("(?<![A-Za-z0-9])[A-Za-z0-9._~+/-]{16,}(?![A-Za-z0-9])")
 
+// A descriptor can consume the next label as its value. Never display arbitrary leftover
+// text for labeled errors: only known labels, redaction markers and safe retry copy survive.
+private const val VALIDATION_FALLBACK = "Provider error: <redacted-credential>. Check credentials and retry."
+private val CREDENTIAL_HINT = Regex(
+    """(?i)\b[a-z0-9_]*(?:api[ _-]?key|credential|password|passwd|secret|token|authorization|bearer|basic)\b""",
+)
+private val SAFE_LABELED_FEEDBACK = Regex(
+    """(?:Provider error )?(?:(?:access_token|refresh_token|client_secret|api_key|token|authorization): """ +
+        """<redacted-credential>(?: |$))+(?:\([45][0-9]{2}\): retry later)?""",
+)
+
 private fun boundedValidationMessage(
     value: String,
     credential: ProviderApiKey? = null,
 ): String {
+    // Do not truncate through a credential before redaction, or scan an unbounded response.
+    if (value.length > 2048) return VALIDATION_FALLBACK
     val redacted = credential?.redactFrom(value) ?: value
+    val context = redacted.replace(SETTINGS_SECONDARY_REDACTED_CREDENTIAL, " ")
+    val hints = CREDENTIAL_HINT.findAll(context)
+    // A whitespace-only descriptor can swallow a following assignment as its value.
+    for (hint in hints) {
+        val separator = context.getOrNull(hint.range.last + 1)
+        if (separator != ':' && separator != '=') return VALIDATION_FALLBACK
+    }
     val withoutSecrets = redacted
         .replace(SETTINGS_SECONDARY_AUTHORIZATION_PATTERN, "authorization: $SETTINGS_SECONDARY_REDACTED_CREDENTIAL")
         .replace(SETTINGS_SECONDARY_BEARER_PATTERN) { match ->
@@ -879,6 +1037,7 @@ private fun boundedValidationMessage(
                 SETTINGS_SECONDARY_REDACTED_CREDENTIAL
             }
         }
+    if (hints.any() && !SAFE_LABELED_FEEDBACK.matches(withoutSecrets)) return VALIDATION_FALLBACK
     return withoutSecrets.ifBlank { "Provider validation failed." }
         .takeCodePoints(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)
 }

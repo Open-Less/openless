@@ -9,6 +9,122 @@ import org.junit.Test
 
 class SettingsSecondaryModelsTest {
     @Test
+    fun snapshotsAndNamedCopiesOwnTheirProviderLists() {
+        val provider = ProviderUi("asr:one", "One", ProviderKind.ASR)
+        val input = mutableListOf(provider)
+        val ui = SettingsSecondaryUiState(providers = input)
+        val persisted = SettingsSecondaryPersistedState(
+            voice = ui.voice,
+            keyboard = ui.keyboard,
+            pipeline = ui.pipeline,
+            providers = input,
+        )
+        val uiCopy = ui.copy(providers = input)
+        val persistedCopy = persisted.copy(providers = input)
+        val uiHash = ui.hashCode()
+        val persistedHash = persisted.hashCode()
+        input.add(provider)
+
+        assertEquals(uiHash, ui.hashCode())
+        assertEquals(persistedHash, persisted.hashCode())
+        assertEquals(ui, uiCopy)
+        assertEquals(persisted, persistedCopy)
+        assertEquals(ui, restoreSettingsSecondary(persistedCopy))
+        listOf(ui.providers, uiCopy.providers, persisted.providers, persistedCopy.providers).forEach { snapshot ->
+            assertEquals(listOf(provider), snapshot)
+            assertThrows(UnsupportedOperationException::class.java) {
+                (snapshot as MutableList<ProviderUi>).clear()
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) { ui.copy(providers = input) }
+        assertThrows(IllegalArgumentException::class.java) { persisted.copy(providers = input) }
+        val toggled = reduceSettingsSecondary(ui, SettingsSecondaryIntent.ToggleProvider(provider.id))
+        assertEquals(listOf(provider.copy(enabled = false)), toggled.state.providers)
+        assertEquals(listOf(provider), ui.providers)
+        assertTrue(toggled.effect is SettingsSecondaryEffect.AutoSave)
+    }
+
+    @Test
+    fun descriptorBeforeShortCredentialNeverReachesDraftOrToast() {
+        val (pending, request) = pendingCredentialValidation()
+        listOf(
+            "token access_token: q7z",
+            "credential token refresh_token: q7z",
+            "SECRET\tclient_secret: q7z",
+            "password api_key: 'q7z'",
+            "token=access_token: q7z",
+            "token access_token: q7z" + "x".repeat(4096),
+        ).forEach { detail ->
+            val rejected = reduceSettingsSecondary(
+                pending,
+                SettingsSecondaryIntent.CredentialValidationCompleted(
+                    request.requestId,
+                    request.draft,
+                    SettingsSecondaryCredentialOutcome.Rejected("Provider error $detail"),
+                ),
+            ).state
+            val draft = (rejected.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+            val feedback = requireNotNull(rejected.toast)
+            assertEquals(feedback, draft.validationMessage)
+            assertFalse(feedback.contains("q7z"))
+            assertTrue(feedback.contains("Check credentials and retry"))
+            assertTrue(feedback.length <= SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)
+        }
+    }
+
+    @Test
+    fun portalsRejectBackgroundActionsButAdmitActiveControlsAndCompletions() {
+        val checking = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.CheckVoiceModel)
+        val request = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        val opened = reduceSettingsSecondary(checking.state, SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Draft")).state
+        val picker = reduceSettingsSecondary(named, SettingsSecondaryIntent.OpenProviderPicker).state
+        val capture = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenCaptureMethodPortal).state
+        val (pending, validation) = pendingCredentialValidation()
+        listOf(named, picker, capture, pending).forEach { modal ->
+            listOf(
+                SettingsSecondaryIntent.OpenCaptureMethodPortal,
+                SettingsSecondaryIntent.OpenProviderConfiguration(null),
+                SettingsSecondaryIntent.RequestMicrophonePermission,
+                SettingsSecondaryIntent.CheckVoiceModel,
+                SettingsSecondaryIntent.SetKeyboardHeight(DictusSnapLevel.HIGH),
+                SettingsSecondaryIntent.SelectPipeline(PipelineMode.MULTIMODAL),
+            ).forEach { action ->
+                assertEquals(SettingsSecondaryReduction(modal), reduceSettingsSecondary(modal, action))
+            }
+        }
+        val completed = reduceSettingsSecondary(
+            picker,
+            SettingsSecondaryIntent.ModelCheckCompleted(
+                request.requestId, request.engine, SettingsSecondaryModelCheckOutcome.Completed(true),
+            ),
+        )
+        assertTrue(completed.state.voice.model.available)
+        assertTrue(completed.effect is SettingsSecondaryEffect.AutoSave)
+        val returned = reduceSettingsSecondary(completed.state, SettingsSecondaryIntent.CancelProviderPicker)
+        assertEquals(named.overlay, returned.state.overlay)
+        val accepted = reduceSettingsSecondary(
+            pending,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                validation.requestId, validation.draft, SettingsSecondaryCredentialOutcome.Accepted("asr:one"),
+            ),
+        )
+        assertFalse(accepted.state.isOverlayOpen)
+        assertTrue(accepted.effect is SettingsSecondaryEffect.AutoSave)
+    }
+
+    @Test
+    fun eachSavedHeightHasADistinctIncreasingPreview() {
+        val heights = DictusSnapLevel.entries.map { level ->
+            val changed = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.SetKeyboardHeight(level))
+            val saved = (changed.effect as SettingsSecondaryEffect.AutoSave).snapshot.keyboard.height
+            assertEquals(level, saved)
+            saved.previewHeightDp
+        }
+        assertEquals(listOf(92, 107, 122, 137), heights)
+    }
+
+    @Test
     fun voiceChangesAutoSaveAndCapturePortalSelectionClosesPortal() {
         val voice = reduceSettingsSecondary(
             SettingsSecondaryUiState(),

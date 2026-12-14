@@ -136,6 +136,69 @@ class SettingsSecondaryStaticContractTest {
         assertTrue(screen.contains("if (developerMatches || visibleProviders.isNotEmpty())"))
     }
 
+    @Test
+    fun validationGuardsDescriptorsBeforeReplacingValuesAndBothStatesSnapshotProviders() {
+        val models = locateSettingsRoot().resolve("SettingsSecondaryModels.kt").readText()
+        val validation = models.substringAfter("private fun boundedValidationMessage(")
+        assertTrue(validation.substringBefore("val withoutSecrets").contains("for (hint in hints)"))
+        assertTrue(validation.contains("!SAFE_LABELED_FEEDBACK.matches(withoutSecrets)"))
+        assertTrue(models.contains("val snapshot = ArrayList(source)"))
+        assertTrue(models.contains("return java.util.Collections.unmodifiableList(snapshot)"))
+        listOf("SettingsSecondaryPersistedState", "SettingsSecondaryUiState").forEach { name ->
+            val state = models.substringAfter("class $name(", "").substringBefore("\n}")
+            assertTrue(state.contains("val providers: List<ProviderUi> = snapshotProviders(providers)"))
+            assertTrue(state.contains("providers: List<ProviderUi> = this.providers"))
+        }
+    }
+
+    @Test
+    fun allBackgroundControlsRespectThePortalBoundary() {
+        val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
+        val page = screen.substringBefore("state.toast?.let")
+        assertTrue(page.contains("if (state.isOverlayOpen) invisibleToUser()"))
+        assertTrue(page.contains(".onPreviewKeyEvent { state.isOverlayOpen }"))
+        assertTrue(page.contains(".verticalScroll(rememberScrollState(), enabled = !state.isOverlayOpen)"))
+        assertTrue(page.substringAfter("OpenLessSearchField(").contains("enabled = !state.isOverlayOpen"))
+        val sections = screen.substringAfter("private fun VoiceSettingsSection(")
+            .substringBefore("private fun SettingsSecondarySection(")
+        val buttons = sections.split("OpenLessSemanticButton(").drop(1)
+        assertTrue(buttons.isNotEmpty())
+        buttons.forEach { button ->
+            val component = button.substringBefore("onClick =").substringAfter("OpenLessComponentState(", "").trimStart()
+            assertTrue(component.startsWith("enabled = !state.isOverlayOpen,") || component.startsWith("enabled = enabled,"))
+        }
+        assertTrue(sections.contains("ProviderRow(provider, !state.isOverlayOpen, onIntent)"))
+        sections.lineSequence().filter { it.trimStart().startsWith("SnapControl(") ||
+            it.trimStart().startsWith("VoiceButtonPositionControl(")
+        }.forEach { assertTrue(it.contains("enabled = !state.isOverlayOpen")) }
+        assertFalse(screen.substringAfter("private fun BoxScope.CaptureMethodPortal").contains("!state.isOverlayOpen"))
+    }
+
+    @Test
+    fun previewUsesTheSavedLevelWithoutClamping() {
+        val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
+        val preview = screen.substringAfter("private fun DictusKeyboardPreview(").substringBefore("private val ColorBlue")
+        assertTrue(preview.contains("val height = state.height.previewHeightDp.dp"))
+        assertTrue(preview.contains("modifier.fillMaxWidth().height(height)"))
+    }
+
+    @Test
+    fun longToastReservesAnIndependentActionRowBeforeMeasuringText() {
+        val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
+        val toast = screen.substringAfter("private fun BoxScope.SettingsToast(").substringBefore("private fun CloseOverlayButton")
+        val message = toast.substringAfter("Column(", "").substringBefore("Row(")
+        assertTrue(message.contains("BasicText("))
+        assertTrue(message.contains("Modifier.weight(1f, fill = false)"))
+        assertTrue(message.contains("maxLines = 2"))
+        assertTrue(message.contains("overflow = TextOverflow.Ellipsis"))
+        val actions = toast.substringAfter("Row(", "")
+        assertTrue(actions.contains("Modifier.weight(1f).testTag(SettingsSecondarySemantics.UNDO_DELETE)"))
+        assertTrue(actions.contains("Modifier.weight(1f).testTag(SettingsSecondarySemantics.DISMISS_TOAST)"))
+        assertTrue(actions.contains("onClick = onUndo"))
+        assertTrue(actions.contains("onClick = onDismiss"))
+        assertFalse(actions.contains("BasicText("))
+    }
+
     private fun locateSettingsRoot(): Path {
         val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
         return generateSequence(cwd) { it.parent }
