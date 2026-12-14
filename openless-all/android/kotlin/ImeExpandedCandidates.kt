@@ -57,6 +57,7 @@ internal class ImeExpandedCandidates(
     }
 
     fun showMode(single: Boolean) {
+        if (mode.isSelected == single) return
         mode.text = if (english) { if (single) "Single" else "All" } else if (single) "单字" else "全字"
         mode.isSelected = single
     }
@@ -65,17 +66,36 @@ internal class ImeExpandedCandidates(
         if (source == draft) return
         source = draft
         selected = null
+        rebuildRail()
+    }
+
+    private fun rebuildRail() {
+        val draft = source
+        val path = selected
+        val remaining = if (path == null) draft else ImePinyinRecall.remainder(draft, path).orEmpty()
+        val prefixes = ImePinyinRecall.boundaries(remaining)
         choices.removeAllViews()
         left.scrollTo(0, 0)
-        val prefixes = ImePinyinRecall.boundaries(draft)
-        left.visibility = if (prefixes.isEmpty()) GONE else VISIBLE
+        left.visibility = if (path == null && prefixes.isEmpty()) GONE else VISIBLE
+        fun choose(next: String?) {
+            if (source != draft || selected != path) return
+            selected = next
+            rebuildRail()
+            filter(draft, next)
+        }
+        // Advance the spelling cursor independently of choosing a Han conversion.
+        // The checked syllable undoes one step; no implicit editor write.
+        if (path != null) {
+            val last = path.substringAfterLast('\'')
+            val undo = button("undo-prefix", last, last) {
+                choose(path.substringBeforeLast('\'', "").ifEmpty { null })
+            }
+            undo.isSelected = true
+            choices.addView(undo, LayoutParams(-1, dp(46)))
+        }
         for (prefix in prefixes) {
             val item = button("prefix-$prefix", prefix, prefix) {
-                if (source == draft) {
-                    selected = if (selected == prefix) null else prefix
-                    for (i in 0 until choices.childCount) choices.getChildAt(i).isSelected = prefixes[i] == selected
-                    filter(draft, selected)
-                }
+                choose(if (path == null) prefix else "$path'$prefix")
             }
             choices.addView(item, LayoutParams(-1, dp(46)))
         }
@@ -84,7 +104,7 @@ internal class ImeExpandedCandidates(
     fun resetFilter() {
         if (selected != null) {
             selected = null
-            for (i in 0 until choices.childCount) choices.getChildAt(i).isSelected = false
+            rebuildRail()
             filter(source, null)
         }
     }

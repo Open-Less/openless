@@ -123,6 +123,41 @@ class ImeHotPathGlideTest {
         }
     }
 
+    @Test fun privateMenuContinuesByAbsoluteOffsetBeyondFirst128AndSixteenSingles() {
+        var revision = 0
+        val labels = List(213) { ('一' + it).toString() }
+        val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), initialize = {}, generation = { 1L },
+            request = { op, _, arg -> when (op) {
+                "create_exact" -> JSONObject().put("session", "s")
+                "set_spelling" -> JSONObject().put("revision", ++revision)
+                "candidates" -> {
+                    val offset = if (arg.isEmpty()) 0 else arg.substringBefore('@').toInt()
+                    if (offset > 0) assertEquals("$offset@$revision", arg)
+                    val rows = labels.drop(offset).take(if (offset == 0) 64 else 32)
+                    JSONObject().put("revision", revision).put("candidateOffset", offset)
+                        .put("candidateHasNext", offset + rows.size < labels.size).put("candidates", JSONArray(rows))
+                }
+                "select_absolute" -> {
+                    assertEquals(revision.toString(), arg.substringAfter('@'))
+                    JSONObject().put("commit", labels[arg.substringBefore('@').toInt()]).put("input", "")
+                }
+                "destroy" -> JSONObject()
+                else -> error(op)
+            } })
+        try {
+            val all = decoder.decode("wo").get(3, TimeUnit.SECONDS).toMutableList()
+            var next = decoder.nextOffset("wo")
+            assertEquals(64, next)
+            while (next != null) {
+                val page = decoder.decodePage("wo", next, single = true).get(3, TimeUnit.SECONDS)
+                all.addAll(page.whole)
+                next = page.next
+            }
+            assertEquals(labels, all)
+            assertEquals(64, decoder.decodePage("wo", 0, true).get(3, TimeUnit.SECONDS).whole.size)
+        } finally { decoder.close() }
+    }
+
     @Test fun segmentedProbePreservesNativeTailBeforePrivateConfirmation() {
         val raw = "woxiangqubeijing"
         val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), initialize = {}, generation = { 1L },

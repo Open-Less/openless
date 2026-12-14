@@ -729,6 +729,56 @@ class ImeLiveSessionTest {
         } finally { h.model.close() }
     }
 
+    @Test fun deepPhrasePagesAppendFirstSyllableAndSelectionKeepsTail() {
+        // Use script-stable labels: the actor normalizes traditional characters.
+        val digits = "零一二三四五六七八九"
+        val words = List(167) { "我${digits[it / 100]}${digits[it / 10 % 10]}${digits[it % 10]}" }
+        val chars = List(180) { ('一' + it).toString() } + "卧"
+        val h = Harness(pinyinRecall = { when (it) {
+            "woxiangquwan" -> words
+            "wo" -> chars
+            "xiangquwan" -> listOf("想去玩")
+            else -> emptyList()
+        } })
+        try {
+            h.model.input("woxiangquwan")
+            var rows = h.settledView { it.second.any { r -> r.text == words.first() } }.second
+            while (rows.none { it.text == "卧" }) {
+                val old = rows
+                checkNotNull(h.model.nextPageLoader())()
+                rows = h.await { it.second.size > old.size }.second
+                assertEquals(old, rows.take(old.size))
+            }
+            assertEquals(words.toSet(), rows.dropLast(chars.size).map { it.text }.toSet())
+            assertEquals(chars, rows.takeLast(chars.size).map { it.text })
+            assertNull(h.model.nextPageLoader())
+            h.model.choose(rows.last())
+            val rest = h.await { it.first == "卧xiangquwan" && it.second.any { r -> r.text == "想去玩" } }
+            assertEquals(0, h.editor.writes)
+            h.model.choose(rest.second.first { it.text == "想去玩" })
+            h.await { h.editor.text == "卧想去玩" && it.first.isEmpty() }
+            assertEquals(1, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
+    @Test fun cumulativeRailSelectionConvertsOnlyConfirmedSyllables() {
+        val h = Harness(pinyinRecall = { when (it) {
+            "woxiangqu" -> listOf("我想去")
+            "wo'xiang" -> listOf("我想")
+            "qu" -> listOf("去")
+            else -> emptyList()
+        } })
+        try {
+            h.model.input("woxiangqu")
+            h.settledView { it.second.any { r -> r.text == "我想去" } }
+            h.model.filterBoundary("woxiangqu", "wo'xiang")
+            val row = h.await { it.second.any { r -> r.text == "我想" } }.second.single()
+            h.model.choose(row)
+            h.await { it.first == "我想qu" && it.second.any { r -> r.text == "去" } }
+            assertEquals(0, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
     @Test fun singleCharacterFallbackConsumesOnlyItsPrefixAndDecodesRemainder() {
         val h = Harness(pinyinRecall = { when (it) {
             "ni" -> listOf("你", "泥", "你好")

@@ -25,7 +25,12 @@ interface ImeLivePort {
     fun legacyBackspace(valid: () -> Boolean): CompletableFuture<Unit> =
         if (valid()) legacyBackspace() else CompletableFuture.completedFuture(Unit)
 }
+data class ImeDecodedPage(val whole: List<String>, val partial: Map<String, String>, val next: Int?)
+
 interface ImeLiveDecoder {
+    fun nextOffset(raw: String): Int? = null
+    fun decodePage(raw: String, offset: Int, single: Boolean): CompletableFuture<ImeDecodedPage> =
+        (if (single) decodePrefix(raw) else decodeVariant(raw)).thenApply { ImeDecodedPage(it, emptyMap(), null) }
     val fullPinyinRecall: Boolean get() = false
     fun partialChoices(raw: String): Map<String, String> = emptyMap()
     fun decode(raw: String): CompletableFuture<List<String>>
@@ -579,7 +584,7 @@ class ImeLiveSession(
 
     internal fun filterBoundary(source: String, prefix: String?) {
         if (blocked || !supportsBoundaries || source != raw) return
-        if (prefix != null && prefix !in ImePinyinRecall.boundaries(source)) return
+        if (prefix != null && ImePinyinRecall.remainder(source, prefix) == null) return
         val event = invalidate()
         enqueue {
             if (event != epoch.get() || source != raw || !fullPinyinStrip(raw.dropWhile(::isPinyinHan))) return@enqueue
@@ -592,16 +597,10 @@ class ImeLiveSession(
             lastRows = emptyList()
             render(source, lastRows, "", event)
             if (prefix == null) { query(event); return@enqueue }
-            val tail = source.dropWhile(::isPinyinHan).drop(prefix.length).removePrefix("'")
-            decodeCurrent(event) { decoder.decodePrefix(prefix) }.whenComplete { values, error ->
-                enqueue publish@{
-                    if (event != epoch.get() || source != raw) return@publish
-                    val chars = if (error == null) values.filter { it.length == 1 && isPinyinHan(it[0]) }.distinct() else emptyList()
-                    lastRows = if (tail.isEmpty()) segmentRows(source, emptyMap(), chars)
-                        else segmentRows(source, chars.associateWith { tail }, emptyList())
-                    render(source, lastRows, "", event)
-                }
-            }
+            val tail = ImePinyinRecall.remainder(source, prefix) ?: return@enqueue
+            candidatePage = CandidatePage(revision, event, focus.get(), 0,
+                listOf(DecodeRange(prefix, 0, tail, single = '\'' !in prefix)))
+            nextPageLoader()?.invoke()
         }
     }
 
@@ -612,7 +611,7 @@ class ImeLiveSession(
             val row = ImeLiveRow("segment:${entries.size}", label, revision)
             entries[row] = Segment(source, tail)
         }
-        whole.distinct().take(128).forEach { add(it, "") }
+        whole.distinct().forEach { add(it, "") }
         choices.forEach { (label, tail) -> if (tail.isNotEmpty() && label !in whole) add(label, tail) }
         segments = entries
         return entries.keys.toList()
@@ -740,10 +739,65 @@ class ImeLiveSession(
             if(!blocked && raw.isEmpty())lastSpaceAt=now
         }
     }
-    private class CandidatePage(val revision: String, val epoch: Long, val focus: Long, val next: Int) {
+    private data class DecodeRange(val spelling: String, val offset: Int, val tail: String = "",
+                                   val single: Boolean = false, val cached: List<String>? = null)
+
+    // The actor's bounded publish protocol is not the end of the private Rime menu.
+    // Drain absolute native ranges, then a separate first-syllable menu even when
+    // the whole input produced good phrases (unlike the no-hit fallback).
+    private fun remainingRanges(spelling: String, overflow: List<String> = emptyList()): List<DecodeRange> = buildList {
+        if (!fullPinyinStrip(spelling) || spelling.any { it !in 'a'..'z' && it != '\'' }) return@buildList
+        // Older actors accept only 16 results. Never send an oversized frame,
+        // but retain the verified primary rows that did not fit that frame.
+        overflow.chunked(32).forEach { add(DecodeRange(spelling, 0, cached = it)) }
+        decoder.nextOffset(spelling)?.let { add(DecodeRange(spelling, it)) }
+        val first = ImePinyinRecall.leading(spelling) ?: return@buildList
+        val tail = ImePinyinRecall.remainder(spelling, first) ?: return@buildList
+        if (tail.isNotEmpty()) add(DecodeRange(first, 0, tail, single = true))
+    }
+
+    private class CandidatePage(val revision: String, val epoch: Long, val focus: Long, val next: Int,
+                                val ranges: List<DecodeRange> = emptyList()) {
         val requested = java.util.concurrent.atomic.AtomicBoolean(false)
     }
     @Volatile private var candidatePage: CandidatePage? = null
+    internal val expandedPageOnly get() = candidatePage?.next == 0
+
+    private fun extendMenu(ticket: CandidatePage, current: () -> Boolean, retry: () -> Unit) {
+        val range = ticket.ranges.first()
+        val source = raw
+        val future = synchronized(decodeAdmission) {
+            if (!current()) return retry()
+            range.cached?.let { CompletableFuture.completedFuture(ImeDecodedPage(it, emptyMap(), null)) }
+                ?: decoder.decodePage(range.spelling, range.offset, range.single)
+        }
+        future.whenComplete { page, error -> enqueue(skipped = retry) {
+            if (!current() || source != raw || error != null) { retry(); return@enqueue }
+            val known = lastRows.mapTo(hashSetOf()) { it.text }
+            val entries = segments.filter { (row, segment) ->
+                row.revision == ticket.revision && segment.source == source
+            }.toMutableMap()
+            val append = mutableListOf<ImeLiveRow>()
+            fun add(label: String, tail: String) {
+                if (label.isEmpty() || !label.all(::isPinyinHan) || (range.single && label.length != 1) ||
+                    !source.endsWith(tail) || tail.length >= source.length || !known.add(label)) return
+                val row = ImeLiveRow("segment:${lastRows.size + append.size}", label, revision)
+                entries[row] = Segment(source, tail)
+                append.add(row)
+            }
+            page.whole.forEach { add(it, range.tail) }
+            if (!range.single && range.tail.isEmpty() && range.spelling == source.dropWhile(::isPinyinHan))
+                page.partial.forEach { (label, tail) -> add(label, tail) }
+            segments = entries
+            lastRows = lastRows + append
+            val rest = ticket.ranges.drop(1)
+            val ranges = page.next?.takeIf { it > range.offset }?.let { listOf(range.copy(offset = it)) + rest } ?: rest
+            candidatePage = if (ranges.isEmpty()) null else CandidatePage(revision, ticket.epoch, ticket.focus, 0, ranges)
+            // Empty/duplicate-only native pages must not strand the viewport.
+            if (append.isEmpty() && ranges.isNotEmpty()) nextPageLoader()?.invoke()
+            else render(raw, lastRows, "", ticket.epoch)
+        } }
+    }
 
     fun nextPageLoader(expectedRevision: String? = null): (() -> Unit)? =
         retryablePageLoader(expectedRevision)?.let { load -> { load {} } }
@@ -768,10 +822,16 @@ class ImeLiveSession(
                 retry()
             }
             enqueue(skipped = ::retryPage) {
+                var delegated = false
                 try {
                     fun current() = candidatePage === ticket && revision == ticket.revision &&
                         epoch.get() == ticket.epoch && focus.get() == ticket.focus && !blocked && !closed.get()
                     if (!current()) return@enqueue
+                    if (ticket.next == 0) {
+                        extendMenu(ticket, ::current, ::retryPage)
+                        delegated = true
+                        return@enqueue
+                    }
                     val result = command(JSONObject().put("command", "candidate_page")
                         .put("revision", ticket.revision).put("page", ticket.next), paint = false, tolerate = true)
                     val event = events(result).firstOrNull { it.optString("event") == "candidate_page" }
@@ -790,13 +850,14 @@ class ImeLiveSession(
                     val localLabels = lastRows.filter { it.id.startsWith("segment:") }.mapTo(hashSetOf()) { it.text }
                     lastRows = (lastRows + rows.filter { visibleTypingRow(it) && it.text !in localLabels }).distinctBy { it.id }
                     candidatePage = if (ticket.next + 1 < pages)
-                        CandidatePage(ticket.revision, ticket.epoch, ticket.focus, ticket.next + 1) else null
+                        CandidatePage(ticket.revision, ticket.epoch, ticket.focus, ticket.next + 1, ticket.ranges)
+                    else if (ticket.ranges.isNotEmpty()) CandidatePage(ticket.revision, ticket.epoch, ticket.focus, 0, ticket.ranges) else null
                     render(raw, lastRows, "事务候选", ticket.epoch)
                 } catch (error: Exception) {
                     // A page read does not change the visible candidates or require an editor reset.
                     android.util.Log.w("OpenLessIme", "candidate page failed: ${error.javaClass.simpleName}")
                 } finally {
-                    if (candidatePage === ticket) retryPage()
+                    if (!delegated && candidatePage === ticket) retryPage()
                 }
             }
         }
@@ -1090,7 +1151,8 @@ class ImeLiveSession(
                 if (event != epoch.get() || source != raw || expected != revision) return@enqueue
                 val choices = if (error == null) decoder.partialChoices(suffix) else emptyMap()
                 val rows = segmentRows(source, choices, values.orEmpty())
-                candidatePage = null
+                val ranges = remainingRanges(suffix)
+                candidatePage = if (ranges.isEmpty()) null else CandidatePage(revision, event, focus.get(), 0, ranges)
                 lastRows = rows.ifEmpty { listOf(ImeLiveRow("0", source, revision)) }
                 render(source, lastRows, "", event)
             } }
@@ -1120,7 +1182,11 @@ class ImeLiveSession(
                     // their preedit and consumed offsets belong to another string.
                     if (fullPinyinStrip(source) && !query.equals(source, ignoreCase = true)) decoder.decodeVariant(query)
                     else decoder.decode(query)
-                }.handle { rows,error -> accumulated+listOf(if(error==null)rows.take(128)else emptyList()) }
+                }.handle { rows, error -> accumulated + listOf(when {
+                    error != null -> emptyList()
+                    query == source && fullPinyinStrip(source) -> rows
+                    else -> rows.take(128)
+                }) }
             }
         }
         val androidFull = androidFullProtocol && fullPinyinStrip(source)
@@ -1147,7 +1213,8 @@ class ImeLiveSession(
                 // PR #1544 consumes the ticket before rejecting any query over
                 // 16 rows. One common spelling must not lose its entire menu.
                 val result = JSONArray()
-                rows.forEach { result.put(JSONArray(it.take(if (androidFullProtocol) 128 else 16))) }
+                val wireLimit = if (androidFullProtocol) 128 else 16
+                rows.forEach { result.put(JSONArray(it.take(wireLimit))) }
                 val publish = JSONObject().put("command","publish_pro").put("ticket",ticket).put("results",result).put("clock",date)
                 if (androidFull) publish.put("android_full", true)
                 if (prefix != null) publish.put("prefix", JSONObject().put("consume_end", prefix.consumeEnd)
@@ -1167,7 +1234,8 @@ class ImeLiveSession(
                     }
                     readings = source to byWord
                 }
-                command(publish, tolerate = true, candidateEvent = event, partial = partial)
+                val overflow = if (primary != null && fullPinyinStrip(source)) rows[primary].drop(wireLimit) else emptyList()
+                command(publish, tolerate = true, candidateEvent = event, partial = partial, overflow = overflow)
                 if(event==epoch.get() && t9Rows.isNotEmpty() && raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选",event)}
             }
         }
@@ -1322,7 +1390,8 @@ class ImeLiveSession(
     private fun visibleTypingRow(row: ImeLiveRow) = !fullPinyinStrip(raw) || ImePinyinRecall.showCandidate(raw, row.text)
 
     private fun command(command: JSONObject, tolerate: Boolean = false, paint: Boolean = true, revoked: Boolean = false,
-                        candidateEvent: Long? = null, partial: Map<String, String> = emptyMap()): JSONObject {
+                        candidateEvent: Long? = null, partial: Map<String, String> = emptyMap(),
+                        overflow: List<String> = emptyList()): JSONObject {
         if (closed.get() && !revoked) error("closed")
         check(request < Long.MAX_VALUE)
         val frame = JSONObject().put("version", 1).put("request", (++request).toString()).put("command", command)
@@ -1344,7 +1413,13 @@ class ImeLiveSession(
                     val original = ImeLiveRow("0", raw, revision)
                     if (snapshot.getString("preferred") == "0") rows.add(0, original) else rows.add(original)
                     if (paint) {
-                        candidatePage = if (candidates.length() > 6) CandidatePage(revision, candidateEvent ?: epoch.get(), focus.get(), 1) else null
+                        val ranges = if (candidateEvent != null && command.optString("command") == "publish_pro" &&
+                            responseEvents.none { it.optString("event") == "rejected" }) remainingRanges(raw, overflow) else emptyList()
+                        candidatePage = when {
+                            candidates.length() > 6 -> CandidatePage(revision, candidateEvent ?: epoch.get(), focus.get(), 1, ranges)
+                            candidateEvent != null && ranges.isNotEmpty() -> CandidatePage(revision, candidateEvent, focus.get(), 0, ranges)
+                            else -> null
+                        }
                         lastRows = if (raw.isEmpty() && candidates.length() == 0) emptyList()
                             else if (candidates.length() > 6) {
                                 val first = rows.filter { it.id != "0" }.take(6)

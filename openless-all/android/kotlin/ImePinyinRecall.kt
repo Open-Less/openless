@@ -17,6 +17,22 @@ internal object ImePinyinRecall {
             .filter { it.length == 1 || ImePinyinPrior.complete(it) || it in listOf("zh", "ch", "sh") }
     }
 
+    /** Explicit rail choices retain ambiguous splits (xi'an versus xian). */
+    fun remainder(draft: String, path: String): String? {
+        var rest = draft.dropWhile(::isPinyinHan)
+        for (part in path.split('\'')) {
+            if (part !in boundaries(rest)) return null
+            rest = rest.drop(part.length).removePrefix("'")
+        }
+        return rest
+    }
+
+    fun leading(raw: String): String? {
+        val options = boundaries(raw)
+        val first = ImePinyinPrior.segmented(raw.substringBefore('\'')).substringBefore(' ')
+        return first.takeIf { it in options && ImePinyinPrior.complete(it) } ?: options.firstOrNull()
+    }
+
     private val neighbors = buildMap<Char, List<Char>> {
         val keys = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").flatMapIndexed { y, row ->
             row.mapIndexed { x, c -> Triple(c, x + listOf(0.0, .25, .75)[y], y) }
@@ -57,7 +73,7 @@ internal object ImePinyinRecall {
             if (!current() || index == variants.size || found.size >= 3) {
                 if (!current() || found.isEmpty()) return CompletableFuture.completedFuture(rows)
                 val keep = if (rows.firstOrNull()?.let { phrase(it, count) } == true) 1 else 0
-                return CompletableFuture.completedFuture((rows.take(keep) + found + rows.drop(keep)).distinct().take(128))
+                return CompletableFuture.completedFuture((rows.take(keep) + found + rows.drop(keep)).distinct())
             }
             val (variant, size) = variants[index]
             return decode(variant).handle { values, error ->

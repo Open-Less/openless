@@ -1167,7 +1167,7 @@ internal class ImeTypingPanel(
 
     fun setCandidatePagination(loadMore: (() -> Unit)?, source: Any? = null) { candidateStrip.setPagination(loadMore, source) }
     fun setRetryableCandidatePagination(loadMore: ((() -> Unit) -> Unit)?, source: Any) {
-        candidateStrip.setRetryablePagination(loadMore, source)
+        candidateStrip.setRetryablePagination(loadMore, source, expandedOnly = studioOwner?.expandedPageOnly == true)
     }
 
     fun handleHardwareCandidateKey(keyCode: Int): Boolean =

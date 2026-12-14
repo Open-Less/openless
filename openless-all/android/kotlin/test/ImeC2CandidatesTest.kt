@@ -61,6 +61,60 @@ class ImeC2CandidatesTest {
         show(null); assertEquals(View.GONE, body.visibility)
     }
 
+    @Test fun scrollReusesOverlappingCellsAndAppendKeepsAbsoluteAnchor() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        val items = List(601) { ImeCandidateStrip.Item("候选$it", {},
+            identity = ImeCandidateIdentity("候选$it", "test", it.toString(), it)) }
+        strip.submit(items.take(240), "woxiangqu")
+        val root = strip.expandedView
+        strip.findViewWithTag<View>("ime-cand-expand").performClick()
+        layout(root); layout(root)
+        val scroll = root.findViewWithTag<android.widget.ScrollView>("ime-candidate-expanded-scroll")
+        fun cell(i: Int) = root.findViewWithTag<View>("ime-cand-expanded-$i")
+        val row = cell(0).height
+        scroll.scrollTo(0, 36 * row + 7)
+        val anchor = cell(156)
+        assertEquals(39 * row, anchor.top)
+        scroll.scrollBy(0, row)
+        assertSame(anchor, cell(156))
+        assertFalse(scroll.isLayoutRequested)
+        val y = scroll.scrollY
+        fun touch(action: Int) {
+            val event = android.view.MotionEvent.obtain(0, 0, action, 25f, 25f, 0)
+            try { scroll.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+        touch(android.view.MotionEvent.ACTION_DOWN)
+        strip.submit(items, "woxiangqu")
+        assertFalse(scroll.isLayoutRequested)
+        layout(root)
+        assertEquals(151 * row, scroll.getChildAt(0).height)
+        assertEquals(y, scroll.scrollY)
+        assertEquals(39 * row - y, cell(156).top - scroll.scrollY)
+        scroll.scrollTo(0, Int.MAX_VALUE / 2)
+        assertEquals(150 * row, cell(600).top)
+        assertEquals(151 * row, scroll.scrollY + scroll.height)
+        touch(android.view.MotionEvent.ACTION_CANCEL)
+    }
+
+    @Test fun railAdvancesBeforeHanSelectionAndKeepsExplicitSplits() {
+        for (draft in listOf("woxiangqu", "wo'xiang'qu", "我woxiangqu")) {
+            val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+            strip.submit(listOf(ImeCandidateStrip.Item("我想去", {})))
+            val root = strip.expandedView
+            root.bind(draft)
+            strip.findViewWithTag<View>("ime-cand-expand").performClick(); layout(root)
+            val paths = mutableListOf<String?>()
+            root.filter = { source, part -> assertEquals(draft, source); paths.add(part) }
+            for (part in listOf("wo", "xiang", "qu")) {
+                root.findViewWithTag<View>("ime-expanded-prefix-$part").performClick()
+                root.bind(draft)
+            }
+            assertEquals(listOf("wo", "wo'xiang", "wo'xiang'qu"), paths)
+            assertEquals("qu", ImePinyinRecall.remainder(draft, "wo'xiang"))
+            assertNull(ImePinyinRecall.remainder(draft, "wo'qu"))
+        }
+    }
+
     @Test fun pagingButtonsMoveTheGridButNotTheRails() {
         val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
         strip.submit((0..150).map { ImeCandidateStrip.Item("候选$it", {}) })
@@ -90,8 +144,11 @@ class ImeC2CandidatesTest {
         val choices = mutableListOf<String?>()
         root.filter = { draft, part -> assertEquals("xian", draft); choices.add(part) }
         val xi = root.findViewWithTag<View>("ime-expanded-prefix-xi")
-        xi.performClick(); assertTrue(xi.isSelected)
-        xi.performClick(); assertFalse(xi.isSelected)
+        xi.performClick()
+        val undo = root.findViewWithTag<View>("ime-expanded-undo-prefix")
+        assertTrue(undo.isSelected)
+        assertNotNull(root.findViewWithTag<View>("ime-expanded-prefix-an"))
+        undo.performClick(); assertNull(root.findViewWithTag<View>("ime-expanded-undo-prefix"))
         root.findViewWithTag<View>("ime-expanded-prefix-xian").performClick()
         assertEquals(listOf("xi", null, "xian"), choices)
         root.bind("西an"); assertNull(root.findViewWithTag<View>("ime-expanded-prefix-xian"))

@@ -138,8 +138,7 @@ internal class ImeCandidateStrip(
     private var expandedCreated = false
     private val expandedContent by lazy { LinearLayout(context) }
     private val grid by lazy { CandidateGrid(context) }
-    private var windowStart = 0
-    private var windowEnd = 0
+    private var window = ImeExpandedWindow(0, 0, 0)
     private var boundIndices: IntArray? = null
     private val expandedScroll = object : ScrollView(context) {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -166,20 +165,21 @@ internal class ImeCandidateStrip(
     private var hadItems = false
     private var loadMore: ((() -> Unit) -> Unit)? = null
     private var pageRequest: Any? = null
+    private var expandedPageOnly = false
     private var paginationSource: Any? = null
 
     fun setPagination(loader: (() -> Unit)?, source: Any? = null) =
         setRetryablePagination(loader?.let { { _: () -> Unit -> it() } }, source)
 
-    fun setRetryablePagination(loader: ((() -> Unit) -> Unit)?, source: Any?) {
+    fun setRetryablePagination(loader: ((() -> Unit) -> Unit)?, source: Any?, expandedOnly: Boolean = false) {
         loadMore = null
+        expandedPageOnly = expandedOnly
         if (paginationSource != source) {
             paginationSource = source
             if (displayLease.active) interactionDisabled = true else {
                 scroll.scrollTo(0, 0)
                 expandedScroll.scrollTo(0, 0)
             }
-            windowStart = 0
         }
         loadMore = loader
         pageRequest = null
@@ -188,9 +188,10 @@ internal class ImeCandidateStrip(
     private fun loadNearEnd() {
         // A new composition may already be in the mailbox while geometry still
         // belongs to the old (possibly empty) row. Never paginate that geometry.
-        if (renderPending || displayLease.active || !activeSurfaceShown || isBlocked || interactionDisabled || pageRequest != null || items.isEmpty()) return
+        if (!isExpanded && (displayLease.active || expandedPageOnly)) return
+        if (renderPending || !activeSurfaceShown || isBlocked || interactionDisabled || pageRequest != null || items.isEmpty()) return
         val nearEnd = if (isExpanded) {
-            expandedScroll.height > 0 && expandedContent.height - expandedScroll.scrollY - expandedScroll.height <= dp(120)
+            expandedScroll.height > 0 && window.height - expandedScroll.scrollY - expandedScroll.height <= maxOf(dp(120), expandedScroll.height)
         } else {
             rowOffsets.size > items.size && scroll.width > 0 && row.width - scroll.scrollX - scroll.width <= dp(120)
         }
@@ -288,7 +289,22 @@ internal class ImeCandidateStrip(
     fun submit(items: List<Item>, preedit: CharSequence? = null, emptyHint: String? = null, composition: Any? = preedit?.toString(), displayFrame: Boolean = false) {
         uiTrace.record(ImeUiTrace.Event.SNAPSHOT_OFFER)
         val next = displayLease.offer(Display(items, preedit, emptyHint, composition))
-        if (next == null) { uiTrace.record(ImeUiTrace.Event.LEASE_DEFER); return }
+        if (next == null) {
+            // Grow only the tail during a drag. Keep the actual pressed items and
+            // callbacks until release; reranks and changed grants still wait.
+            if (isExpanded && !interactionDisabled && composition != null && composition == exposureKey &&
+                items.size > this.items.size && this.items.indices.all { i ->
+                    val old = this.items[i]
+                    old.identity == items[i].identity && old.label == items[i].label &&
+                        old.authorized == items[i].authorized && old.singleChar == items[i].singleChar
+                }) {
+                this.items = this.items + items.drop(this.items.size)
+                reconcileExpanded()
+                post { loadNearEnd() }
+            }
+            uiTrace.record(ImeUiTrace.Event.LEASE_DEFER)
+            return
+        }
         applyDisplay(next,displayFrame)
     }
     private var queuedDisplay: Display? = null
@@ -315,7 +331,6 @@ internal class ImeCandidateStrip(
                 // old viewport. Reset only after release, never on page append.
                 scroll.scrollTo(0, 0)
                 if (expandedCreated) expandedScroll.scrollTo(0, 0)
-                windowStart = 0
             }
             exposureKey = next.composition
             items = exposure.offer(next.composition,next.items) { it.copy(select={},forget=null,authorized=false) }
@@ -714,45 +729,52 @@ internal class ImeCandidateStrip(
         return expandedIndices
     }
 
-    private fun windowCapacity(): Int {
-        val height = expandedScroll.height.takeIf { it > 0 } ?: dp(240)
-        val rowHeight = dp(46).coerceAtLeast(1)
-        // Ceil the partially visible last row, plus two overscan rows on EACH
-        // side (windowStart already subtracts two). Never omit the final page.
-        return (((height + rowHeight - 1) / rowHeight + 4) * 4).coerceIn(8, 128)
-    }
-
     private fun reconcileExpanded() {
         ensureExpanded()
         expandedView.showMode(singleCharOnly)
         val all = filteredExpandedItems()
-        val oldStart = windowStart; val oldEnd = windowEnd
-        // Fixed four-column rows allow random access without shaping the invisible prefix.
-        // Long labels ellipsize in their cell; their full label remains accessible.
-        windowStart = ((expandedScroll.scrollY.coerceAtLeast(0) / dp(46).coerceAtLeast(1) - 2).coerceAtLeast(0) * 4).coerceAtMost((all.size - 1).coerceAtLeast(0) / 4 * 4)
-        windowEnd = minOf(all.size, windowStart + windowCapacity())
-        if (boundIndices === all && oldStart == windowStart && oldEnd == windowEnd) return
+        val next = ImeExpandedWindow.at(all.size, expandedScroll.scrollY,
+            expandedScroll.height.takeIf { it > 0 } ?: dp(240), dp(46).coerceAtLeast(1))
+        if (boundIndices === all && window == next) return
+        val recycle = grid.width > 0 && expandedSlots.size == next.size
+        // ScrollView derives its range from its child's bottom. During a pure
+        // extension we can grow the already measured track in place: neither
+        // the viewport nor any ancestor needs to remeasure or restore focus.
+        val grow = recycle && next.height > window.height && window.height >= expandedScroll.height &&
+            expandedContent.height == window.height && !expandedScroll.isLayoutRequested && !expandedScroll.isInLayout
         boundIndices = all
+        window = next
         grid.totalItems = all.size
-        // The scroll extent is the whole logical grid, not the recycled cells.
-        // Change the parent's child measure spec when pages append, even if the
-        // current viewport still binds exactly the same row interval.
-        val logicalHeight = ((all.size + 3) / 4) * dp(46)
-        if (grid.layoutParams.height != logicalHeight) {
-            grid.layoutParams = grid.layoutParams.apply { height = logicalHeight }
-            // A scroll callback may have requested the grid during its parent's
-            // previous layout. Invalidate the scroll containers themselves too;
-            // otherwise a same-spec measure can retain the old page extent.
+        if (grow) {
+            grid.layoutParams.height = next.height
+            grid.forceLayout()
+            expandedContent.forceLayout()
+        } else if (grid.layoutParams.height != next.height) {
+            grid.layoutParams = grid.layoutParams.apply { height = next.height }
+            // A child may already be marked dirty from the preceding layout.
+            // Invalidate the cached viewport measure only when its extent changes.
             expandedContent.requestLayout()
             expandedScroll.requestLayout()
+            uiTrace.record(ImeUiTrace.Event.REQUEST_LAYOUT)
         }
-        val visibleCount = windowEnd - windowStart
+        grid.recycling = recycle
+        try { bindExpanded(all, next.size) } finally { grid.recycling = false }
+        if (grow) {
+            expandedContent.apply {
+                measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(next.height, MeasureSpec.EXACTLY))
+                layout(left, top, right, top + next.height)
+            }
+        } else if (recycle) grid.placeCells()
+    }
+
+    private fun bindExpanded(all: IntArray, visibleCount: Int) {
 
         while (expandedSlots.size > visibleCount) {
             expandedSlots.removeAt(expandedSlots.lastIndex).apply { item = null; view?.let { grid.removeView(it); uiTrace.record(ImeUiTrace.Event.VIEW_REMOVE) } }
         }
         for (pos in 0 until visibleCount) {
-            val originalIndex = all[windowStart + pos]
+            val originalIndex = all[window.position(pos)]
             val item = items[originalIndex]
             val slot = expandedSlots.getOrNull(pos)
             if (slot == null) {
@@ -762,15 +784,14 @@ internal class ImeCandidateStrip(
                 grid.addView(created.view)
                 expandedSlots.add(created)
             } else {
+                if (slot.index == originalIndex && slot.item === item) continue
                 slot.index = originalIndex
                 slot.item = item
                 slot.view?.visibility = VISIBLE
                 updateCandidateView(slot, expanded = true)
             }
         }
-        uiTrace.record(ImeUiTrace.Event.REQUEST_LAYOUT)
-        grid.requestLayout()
-        applyInteractiveStates()
+        grid.invalidate()
     }
 
     private fun applyInteractiveStates() {
@@ -876,9 +897,10 @@ internal class ImeCandidateStrip(
         expand.contentDescription = expandDescription(wanted)
         if (wanted) {
             ensureExpanded()
-            windowStart = 0
+            boundIndices = null
             reconcileExpanded()
             expandedScroll.scrollTo(0, 0)
+            expandedScroll.post { if (isExpanded) loadNearEnd() }
         } else {
             singleCharOnly = false
             expandedView.resetFilter()
@@ -966,6 +988,8 @@ internal class ImeCandidateStrip(
     private inner class CandidateGrid(context: Context) : ViewGroup(context) {
         private val columns = 4
         var totalItems = 0
+        var recycling = false
+        override fun requestLayout() { if (!recycling) super.requestLayout() }
 
         private fun rowHeightPx(): Int = dp(46)
 
@@ -986,12 +1010,19 @@ internal class ImeCandidateStrip(
         }
 
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            placeCells()
+        }
+
+        fun placeCells() {
             val colWidth = width / columns
             val rowH = rowHeightPx()
             for (index in 0 until childCount) {
                 val child = getChildAt(index)
                 if (child.visibility == GONE) continue
-                val position = windowStart + index
+                if (child.isLayoutRequested) child.measure(
+                    MeasureSpec.makeMeasureSpec(colWidth, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(rowH, MeasureSpec.EXACTLY))
+                val position = window.position(index)
                 val col = position % columns
                 val rowIdx = position / columns
                 val x = col * colWidth + (colWidth - child.measuredWidth) / 2

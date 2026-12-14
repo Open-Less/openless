@@ -118,8 +118,23 @@ internal class RimePinyinController(
     }
     fun filterBoundary(source: String, prefix: String?, update: (List<String>) -> Unit) {
         if (source != encoding || requestId != publishedRequestId || recovery != null) return
-        if (prefix != null && prefix !in ImePinyinRecall.boundaries(source)) return
+        if (prefix != null && ImePinyinRecall.remainder(source, prefix) == null) return
         submit("boundary", prefix.orEmpty(), update, selectionSession = candidateSession, selectionGeneration = candidateEngineGeneration)
+    }
+
+    // Intersect complete menus on the worker: a boundary may match only late
+    // candidates. Selection still uses the composing session's absolute index.
+    private fun boundaryRows(id: String, first: org.json.JSONObject, current: () -> Boolean): List<String> = buildList {
+        var page = first
+        val revision = first.optLong("revision")
+        while (current()) {
+            val rows = page.optJSONArray("candidates") ?: break
+            if (rows.length() == 0) break
+            repeat(rows.length()) { add(rows.getString(it)) }
+            if (!page.optBoolean("candidateHasNext")) break
+            page = request("candidates", id, "$size@$revision")
+            check(page.getInt("candidateOffset") == size && page.getLong("revision") == revision)
+        }
     }
 
     /** Worker-only scratch session. Never replace the composing session or use scratch indices for selection. */
@@ -128,8 +143,9 @@ internal class RimePinyinController(
         fun probe(spelling: String): List<String> {
             val id = scratch ?: request("create_exact", "", "android_full").getString("session").also { scratch = it }
             val revision = request("set_spelling", id, spelling).getLong("revision")
-            val values = request("candidates", id, "").getJSONArray("candidates")
-            if (prefix != null) return List(values.length()) { values.getString(it) }
+            val page = request("candidates", id, "")
+            if (prefix != null) return boundaryRows(id, page, current)
+            val values = page.getJSONArray("candidates")
             if (values.length() == 0) return emptyList()
             // A segment label alone cannot authorize consumption of the whole spelling.
             val selected = request("select_absolute", id, "0@$revision")
@@ -138,7 +154,7 @@ internal class RimePinyinController(
         return try {
             if (prefix != null) {
                 val matching = probe(prefix).toSet()
-                rows.filter { it.length == 1 && isPinyinHan(it[0]) && it in matching }
+                rows.filter { (it.length == 1 || '\'' in prefix) && it.all(::isPinyinHan) && it in matching }
             } else ImePinyinRecall.improve(raw, rows, current) {
                 java.util.concurrent.CompletableFuture.completedFuture(probe(it))
             }.join()
@@ -262,7 +278,9 @@ internal class RimePinyinController(
                 val deliveredGeneration = sessionGeneration
                 val preedit = state.optString("preedit").ifEmpty { input }
                 val rows = state.optJSONArray("candidates")
-                val result = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
+                val prefix = argument.takeIf { operation == "boundary" && it.isNotEmpty() }
+                val result = if (prefix != null) boundaryRows(session, state) { epoch == generation && revision == requestId }
+                    else if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
                 val contextForPrediction = predictionContext
                 val ranked = if (input.isNotEmpty() && learning &&
                     OpenLessAndroidPreferences.strokeAssociationEnabled(context)) {
@@ -277,7 +295,6 @@ internal class RimePinyinController(
                         RimePrediction.history(contextForPrediction) { associations.picksFor(it) } else emptyList()
                     RimePrediction.next(contextForPrediction, emptyList(), native, personal)
                 } else result
-                val prefix = argument.takeIf { operation == "boundary" && it.isNotEmpty() }
                 val menu = if (input.isNotEmpty() && preedit.firstOrNull()?.let(::isPinyinHan) != true)
                     probeMenu(input, ranked, prefix) { epoch == generation && revision == requestId }.let {
                         if (learning && prefix == null) savedPhrases.rank(input, it) else it
