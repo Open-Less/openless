@@ -647,11 +647,33 @@ impl LiveActors {
 }
 impl LiveActors {
     pub fn ai_work(&self, h: &str, frame: &str) -> Result<crate::ime_twenty::AiRequest, String> {
+        self.claim_generation(h, frame, false)
+    }
+
+    /// Only the on-device SLM worker may consume this request. Never retry via ai_work.
+    pub fn local_slm_work(
+        &self,
+        h: &str,
+        frame: &str,
+    ) -> Result<crate::ime_twenty::AiRequest, String> {
+        self.claim_generation(h, frame, true)
+    }
+
+    fn claim_generation(
+        &self,
+        h: &str,
+        frame: &str,
+        local_slm: bool,
+    ) -> Result<crate::ime_twenty::AiRequest, String> {
         if frame.len() > 4096 {
             return Err("ai_frame".into());
         }
         let parsed: bridge::Envelope = serde_json::from_str(frame).map_err(|_| "ai_frame")?;
-        if !matches!(parsed.command, bridge::Command::ClaimAi { .. }) {
+        if !matches!(
+            (local_slm, parsed.command),
+            (false, bridge::Command::ClaimAi { .. })
+                | (true, bridge::Command::ClaimLocalSlm { .. })
+        ) {
             return Err("ai_command".into());
         }
         let outer: serde_json::Value =

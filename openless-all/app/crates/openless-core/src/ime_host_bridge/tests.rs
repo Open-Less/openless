@@ -1607,6 +1607,47 @@ fn publish_correction_wire(d: &mut Driver, text: &str) {
 }
 
 #[test]
+fn disabling_nnlm_revokes_old_scores_and_preserves_baseline() {
+    let mut d = Driver::new(Platform::Android);
+    d.refresh("nihso");
+    let candidates = || {
+        vec![
+            wire_candidate(0, "nihso", rerank::Origin::Raw),
+            wire_candidate(1, "你好", rerank::Origin::Local),
+        ]
+    };
+    let ticket = reserve_rerank(&mut d, candidates());
+    ok(&d.send(Command::ConfigureModelLayers {
+        layers: crate::config::ImeModelLayers {
+            l2_nnlm: false,
+            ..Default::default()
+        },
+    }));
+    rejected(
+        &d.send(Command::RerankScores {
+            ticket,
+            scores: Some(vec![100, 0]),
+        }),
+        Error::StaleHandle,
+    );
+    let (ticket, queued) = reserve_rerank_with_response(&mut d, candidates());
+    assert!(queued.events.iter().any(|e| matches!(
+        e,
+        Event::RerankQueued {
+            external_allowed: false,
+            ..
+        }
+    )));
+    let response = d.send(Command::RerankScores {
+        ticket,
+        scores: Some(vec![100, 0]),
+    });
+    let (ranked, status, raw) = rerank_ready(&response);
+    assert_eq!(status, rerank::ExternalStatus::NotConfigured);
+    assert!(raw);
+    assert_eq!(ranked[0].text, "你好");
+}
+#[test]
 fn rerank_ticket_roundtrips_json_external_scores_and_is_one_shot() {
     for platform in [Platform::Android, Platform::Harmony] {
         let mut d = Driver::new(platform);

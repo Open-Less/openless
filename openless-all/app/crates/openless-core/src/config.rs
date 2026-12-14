@@ -10,6 +10,27 @@ use crate::platform_profile::PlatformProfile;
 use crate::ports::{DictationEngine, HostActions, TextInserter, TextPolisher};
 use crate::shared_types::PlatformCapabilities;
 
+/// Per keyboard actor, not a voice or global provider setting. These switches
+/// admit optional workers only: dictionary/correction, online weights, personal
+/// bigrams and style routing keep their own policy and storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImeModelLayers {
+    /// Async candidate scoring; absent scores keep the local baseline.
+    pub l2_nnlm: bool,
+    /// Explicit local generation claims only, never a cloud fallback.
+    pub l3_slm: bool,
+}
+
+impl Default for ImeModelLayers {
+    fn default() -> Self {
+        Self {
+            l2_nnlm: true,
+            l3_slm: false,
+        }
+    }
+}
+
 pub trait Clock: Send + Sync {
     fn now_utc(&self) -> chrono::DateTime<chrono::Utc>;
     fn today_local(&self) -> chrono::NaiveDate;

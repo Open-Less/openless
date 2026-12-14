@@ -242,6 +242,13 @@ pub enum Command {
     ClaimAi {
         ticket: Id,
     },
+    /// Same one-shot AI panel authority, but for an on-device worker only.
+    ClaimLocalSlm {
+        ticket: Id,
+    },
+    ConfigureModelLayers {
+        layers: crate::config::ImeModelLayers,
+    },
     PublishAi {
         ticket: Id,
         text: Option<String>,
@@ -1014,6 +1021,7 @@ struct Controller {
     fifteen: fifteen::FifteenState,
     twenty: twenty::TwentyState,
     rerank_tickets: BTreeMap<Id, RerankTicket>,
+    model_layers: crate::config::ImeModelLayers,
     rerank_weights: rerank::Weights,
     rank32_enabled: bool,
     scene_policy: Option<crate::ime_scene::ScenePolicy>,
@@ -1163,6 +1171,7 @@ impl Controller {
             fifteen: fifteen::FifteenState::default(),
             twenty: twenty::TwentyState::default(),
             rerank_tickets: BTreeMap::new(),
+            model_layers: crate::config::ImeModelLayers::default(),
             rerank_weights: rerank::Weights::default(),
             rank32_enabled: false,
             scene_policy: None,
@@ -1413,6 +1422,7 @@ impl Controller {
                         ..
                     } | Command::PlanAi { .. }
                         | Command::ClaimAi { .. }
+                        | Command::ClaimLocalSlm { .. }
                         | Command::PlanTranslation { .. }
                         | Command::ClaimTranslation { .. }
                         | Command::StartAsr { .. }
@@ -1932,7 +1942,8 @@ impl Controller {
                 rerank::WeightedReranker::new(self.rerank_weights)?
                     .rerank_with_scores(&request, None)?;
                 let ticket = self.handle_id()?;
-                let external_allowed = self.transaction.policy().field == tx::FieldKind::Normal;
+                let external_allowed = self.model_layers.l2_nnlm
+                    && self.transaction.policy().field == tx::FieldKind::Normal;
                 self.rerank_tickets.insert(
                     ticket,
                     RerankTicket {
@@ -1963,6 +1974,7 @@ impl Controller {
                     .rerank_tickets
                     .remove(&ticket)
                     .ok_or(Error::StaleHandle)?;
+                let scores = scores.filter(|_| self.model_layers.l2_nnlm);
                 if let Some(scores) = &scores {
                     if scores.is_empty() || scores.len() > 32 {
                         return Err(Error::Limit);
@@ -2621,7 +2633,27 @@ impl Controller {
                 }
             }
             Command::PlanAi { scope, operation } => self.plan_ai(scope, operation, host, events)?,
-            Command::ClaimAi { ticket } => self.claim_ai(ticket, host, events)?,
+            Command::ConfigureModelLayers { layers } => {
+                if self.model_layers.l2_nnlm != layers.l2_nnlm {
+                    self.rerank_tickets.clear();
+                }
+                if !layers.l3_slm
+                    && self.twenty.ai.as_ref().and_then(|ai| ai.worker)
+                        == Some(twenty::AiWorker::LocalSlm)
+                {
+                    self.twenty.ai = None;
+                }
+                self.model_layers = layers;
+            }
+            Command::ClaimLocalSlm { ticket } => {
+                if !self.model_layers.l3_slm {
+                    return Err(Error::PrivacyDenied);
+                }
+                self.claim_ai(ticket, twenty::AiWorker::LocalSlm, host, events)?;
+            }
+            Command::ClaimAi { ticket } => {
+                self.claim_ai(ticket, twenty::AiWorker::Provider, host, events)?;
+            }
             Command::PublishAi { ticket, text } => self.publish_ai(ticket, text, host, events)?,
             Command::ApplyAi { ticket, action } => self.apply_ai(ticket, action, host, events)?,
             Command::CancelAi => self.twenty.ai = None,

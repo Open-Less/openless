@@ -581,6 +581,45 @@ fn ai_plan(f: &mut Fixture, raw: &str, operation: &str) -> Value {
     event(&r, "ai_queued")["ticket"].clone()
 }
 #[test]
+fn local_slm_requires_opt_in_and_a_distinct_one_shot_claim() {
+    let mut f = Fixture::new(json!({"ai_panel":true}));
+    let ticket = ai_plan(&mut f, "draft", "polish");
+    assert!(rejected(
+        &f.send(json!({"command":"claim_local_slm","ticket":ticket}))
+    ));
+    assert!(!rejected(&f.send(
+        json!({"command":"configure_model_layers","layers":{"l3_slm":true}})
+    )));
+    let ticket = ai_plan(&mut f, "draft", "polish");
+    f.r += 1;
+    let frame = json!({"version":1,"request":f.r.to_string(),"command":{"command":"claim_local_slm","ticket":ticket}}).to_string();
+    assert!(f.live.ai_work(&f.h, &frame).is_err());
+    assert_eq!(f.live.local_slm_work(&f.h, &frame).unwrap().text, "draft");
+    assert!(f.live.local_slm_work(&f.h, &frame).is_err());
+    assert!(f.grant().is_null());
+    assert!(!rejected(
+        &f.send(json!({"command":"configure_model_layers","layers":{}}))
+    ));
+    assert!(rejected(&f.send(
+        json!({"command":"publish_ai","ticket":ticket,"text":"late"})
+    )));
+}
+#[test]
+fn toggling_local_slm_preserves_an_existing_provider_claim() {
+    let mut f = Fixture::new(json!({"ai_panel":true}));
+    let ticket = ai_plan(&mut f, "draft", "polish");
+    assert!(!rejected(&f.send(json!({"command":"claim_ai","ticket":ticket}))));
+    for enabled in [true, false] {
+        assert!(!rejected(&f.send(
+            json!({"command":"configure_model_layers","layers":{"l3_slm":enabled}})
+        )));
+    }
+    assert!(!rejected(&f.send(
+        json!({"command":"publish_ai","ticket":ticket,"text":"preview"})
+    )));
+    assert!(f.grant().is_null());
+}
+#[test]
 fn ai_generation_is_not_write_authority_and_draft_replace_is_denied() {
     for operation in ["ask", "polish", "expand", "outline"] {
         let mut f = Fixture::new(json!({"ai_panel":true}));

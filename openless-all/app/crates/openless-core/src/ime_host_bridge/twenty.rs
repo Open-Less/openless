@@ -8,6 +8,11 @@ pub(super) struct TwentyState {
     pub ai: Option<Ai>,
     offered: std::collections::BTreeSet<[u8; 32]>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AiWorker {
+    Provider,
+    LocalSlm,
+}
 pub(super) struct Ai {
     id: Id,
     scope: tx::Scope,
@@ -16,7 +21,7 @@ pub(super) struct Ai {
     draft: String,
     request: AiRequest,
     created: Instant,
-    claimed: bool,
+    pub(super) worker: Option<AiWorker>,
     preview: Option<String>,
     selection: bool,
 }
@@ -73,7 +78,7 @@ impl Controller {
             draft: self.composition.clone(),
             request,
             created: Instant::now(),
-            claimed: false,
+            worker: None,
             preview: None,
             selection,
         });
@@ -99,16 +104,17 @@ impl Controller {
     pub(super) fn claim_ai(
         &mut self,
         id: Id,
+        worker: AiWorker,
         host: &mut impl HostExecutor,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         let (current, doc) = self.ai_gate(host)?;
         let p = self.ai_current(id, current, &doc)?;
-        if p.claimed {
+        if p.worker.is_some() {
             return Err(Error::StaleHandle);
         }
         let request = p.request.clone();
-        self.twenty.ai.as_mut().unwrap().claimed = true;
+        self.twenty.ai.as_mut().unwrap().worker = Some(worker);
         events.push(Event::AiWork {
             ticket: id,
             request,
@@ -124,7 +130,7 @@ impl Controller {
     ) -> Result<(), Error> {
         let (current, doc) = self.ai_gate(host)?;
         let p = self.ai_current(id, current, &doc)?;
-        if !p.claimed || p.preview.is_some() {
+        if p.worker.is_none() || p.preview.is_some() {
             return Err(Error::StaleHandle);
         }
         if text.as_ref().is_some_and(|s| !f::valid_text(s, 2048)) {
