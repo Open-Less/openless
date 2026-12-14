@@ -17,6 +17,8 @@ object HistorySecondarySemantics {
     const val PEEL_ACTIONS = "$ROOT.peel.actions"
     const val DISMISS_PEEL = "$ROOT.peel.dismiss"
     const val REORDER_LAYER = "$ROOT.reflow"
+    const val STATUS = "$ROOT.status"
+    const val RETRY = "$ROOT.retry"
 
     fun record(recordId: String): String = "$ROOT.record.$recordId"
     fun selection(recordId: String): String = "${record(recordId)}.selection"

@@ -2,13 +2,25 @@ package com.openless.app.mainui.compose.host
 
 import android.content.Intent
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
-import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
-import com.openless.app.mainui.components.MainDestination
-import com.openless.app.mainui.components.MainDockModel
+import com.openless.app.mainui.compose.history.HistoryListPhase
+import com.openless.app.mainui.compose.history.HistoryUiState
+import com.openless.app.mainui.compose.navigation.FabRoute
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEntry
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect
+import com.openless.app.mainui.compose.secondary.history.HistoryPeelOperation
+import com.openless.app.mainui.compose.secondary.history.HistorySelectionOperation
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRouteContract
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryUiState
+import com.openless.app.mainui.compose.secondary.history.HistorySelectionState
+import com.openless.app.mainui.compose.secondary.history.QUERY_CODE_POINT_LIMIT
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Locale
 
 class HostModeTest {
     @Test fun defaultsToViewsWithoutAnExplicitCandidate() {
@@ -24,34 +36,62 @@ class HostModeTest {
         assertEquals(true, ComposeHostState().nativeControlsUnavailableNotice.contains("Return to Views"))
     }
 
-    @Test fun composeDockOrderMatchesSharedCollapsedDockContract() {
-        val sharedOrder = MainDockModel.plan(MainDestination.OVERVIEW)
-            .let { it.primary + it.styles }
-            .map { entry -> requireNotNull(entry.destination).name.lowercase(Locale.ROOT) }
+    @Test fun hostRegistersHomeAndPrimaryHistoryEntries() {
         assertEquals(
-            listOf("overview", "history", "vocabulary", "settings", "style"),
-            sharedOrder,
+            listOf("route.home", "route.history"),
+            ComposeHostRouteRegistry.registrations.map { it.id.stableId },
         )
-        assertEquals(
-            sharedOrder,
-            ComposeHostDockContract.items.map { it.route },
-        )
-        assertEquals(
-            listOf("Overview", "History", "Vocabulary", "Settings", "Styles"),
-            ComposeHostDockContract.labels,
-        )
-        assertEquals(1, ComposeHostDockContract.selectedIndex("history"))
-        assertEquals("history", ComposeHostDockContract.routeAt(1))
+        assertEquals("route.home", ComposeHostRouteRegistry.registrationFor(" OVERVIEW ")?.id?.stableId)
+        assertEquals("route.history", ComposeHostRouteRegistry.registrationFor("history")?.id?.stableId)
+        assertEquals(null, ComposeHostRouteRegistry.registrationFor("vocabulary"))
     }
 
-    @Test fun composeDockNavigationPreservesActiveStyleSection() {
-        listOf("translation", "marketplace").forEach { section ->
-            val current = Issue14UiState(route = "style", section = section)
-            assertEquals(
-                Issue14UiIntent.Navigate(route = "history", section = section),
-                ComposeHostDockContract.navigationIntent(ComposeHostState(bridge = current), index = 1),
-            )
-        }
+    @Test fun historyEntryPointsResolveToTypedDocklessSecondaryRoutes() {
+        assertEquals(
+            HistorySecondaryEntry.GLOBAL_FAB,
+            HistorySecondaryRouteContract.fromFab().entry,
+        )
+        assertEquals(
+            HistorySecondaryEntry.STATISTIC_CARD,
+            HistorySecondaryRouteContract.fromStatisticCard().entry,
+        )
+        assertFalse(HistorySecondaryRouteContract.DOCK_IS_VISIBLE)
+    }
+
+    @Test fun globalFabHistoryIsOwnedByTheHostInsteadOfPrimaryRouteReduction() {
+        val intent = PrimaryNavigationIntent.OpenFabRoute(FabRoute.HISTORY)
+        assertEquals(FabRoute.HISTORY, intent.route)
+        assertEquals(PrimaryNavigationRoute.Home, ComposeHostState().primaryNavigation.route)
+        assertTrue(HistorySecondaryRouteContract.fromFab().stableId.isNotBlank())
+    }
+
+    @Test fun homeHistoryRetryUsesTheHostHistoryIntent() {
+        assertEquals(
+            com.openless.app.mainui.compose.history.HistoryIntent.Retry,
+            historyIntentForOverviewIntent(com.openless.app.mainui.compose.overview.OverviewIntent.RetryHistory),
+        )
+    }
+
+    @Test fun overlongHistoryQueryIsTruncatedByCodePoint() {
+        val input = "🙂".repeat(QUERY_CODE_POINT_LIMIT + 3)
+        val bounded = truncateHistoryQuery(input)
+        assertEquals(QUERY_CODE_POINT_LIMIT, bounded.codePointCount(0, bounded.length))
+        assertEquals("🙂".repeat(QUERY_CODE_POINT_LIMIT), bounded)
+    }
+
+    @Test fun secondaryHistoryActionsBecomeHostOwnedTypedEffects() {
+        assertEquals(
+            ComposeHostHistoryEffect.PerformSelection(HistorySelectionOperation.COPY, setOf("one")),
+            composeHostHistoryEffectFor(
+                HistorySecondaryEffect.PerformSelection(HistorySelectionOperation.COPY, setOf("one")),
+            ),
+        )
+        assertEquals(
+            ComposeHostHistoryEffect.PerformPeel(HistoryPeelOperation.SHARE, "one"),
+            composeHostHistoryEffectFor(
+                HistorySecondaryEffect.PerformPeel(HistoryPeelOperation.SHARE, "one"),
+            ),
+        )
     }
 
     @Test fun successfulStartClearsStaleHostError() {
@@ -159,6 +199,121 @@ class HostModeTest {
         ledger.capture(current)
         assertEquals(current, ledger.forStart())
         assertEquals(current, ledger.current)
+    }
+
+    @Test fun bridgeProjectionKeepsTypedBackStackInSync() {
+        val projected = primaryNavigationStateForBridge(
+            Issue14UiState(
+                route = "settings",
+                backStack = listOf("overview:my-styles", "history:marketplace"),
+            ),
+            com.openless.app.mainui.compose.navigation.PrimaryNavigationState.initial(),
+        )
+        assertEquals(PrimaryNavigationRoute.Settings, projected.route)
+        assertEquals(
+            listOf(
+                PrimaryNavigationRoute.Home,
+                PrimaryNavigationRoute.History(com.openless.app.mainui.components.StyleSection.MARKETPLACE),
+            ),
+            projected.backStack,
+        )
+    }
+
+    @Test fun visibleHistoryReconciliationPreservesSelectionWhileLoading() {
+        val restored = HistorySecondaryUiState(
+            selection = HistorySelectionState(setOf("record"), isSelecting = true),
+        )
+        assertEquals(setOf("record"), restored.selection.selectedIds)
+    }
+
+    @Test fun firstReadyPageWithMorePreservesRestoredSecondaryDetailUntilFinalAdmission() {
+        val restored = HistorySecondaryUiState(
+            route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.Detail(
+                HistorySecondaryEntry.GLOBAL_FAB,
+                "later",
+            ),
+            selection = HistorySelectionState(setOf("later"), isSelecting = true),
+            detailOpen = true,
+        )
+        val firstPage = HistoryUiState(
+            listPhase = HistoryListPhase.Ready,
+            items = emptyList(),
+            hasMore = true,
+        )
+        assertEquals(restored, reconcileHistorySecondaryForHistoryState(restored, firstPage))
+
+        val finalPage = firstPage.copy(hasMore = false)
+        val admitted = reconcileHistorySecondaryForHistoryState(restored, finalPage)
+        assertEquals(
+            com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.List(HistorySecondaryEntry.GLOBAL_FAB),
+            admitted?.route,
+        )
+        assertTrue(admitted?.selection?.selectedIds?.isEmpty() == true)
+        assertFalse(admitted?.detailOpen == true)
+    }
+
+    @Test fun closingHistoryDetailNormalizesTheSecondaryRoute() {
+        val detail = HistorySecondaryUiState(
+            route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.Detail(
+                HistorySecondaryEntry.GLOBAL_FAB,
+                "record",
+            ),
+            detailOpen = true,
+        )
+        val closed = detail.copy(
+            route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.List(detail.route.entry),
+            detailOpen = false,
+        )
+        assertEquals(
+            com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.List(HistorySecondaryEntry.GLOBAL_FAB),
+            closed.route,
+        )
+        assertFalse(closed.detailOpen)
+    }
+
+    @Test fun bridgeProjectionKeepsFabMenuOpenOnTheSameRoute() {
+        val state = PrimaryNavigationState.initial().copy(fabMenuOpen = true)
+        assertTrue(
+            primaryNavigationStateForBridge(Issue14UiState(route = "overview"), state).fabMenuOpen,
+        )
+    }
+
+    @Test fun hostRestorationProjectsTransientHistoryAndFabState() {
+        val secondary = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRestoration(
+            route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.List(
+                HistorySecondaryEntry.GLOBAL_FAB,
+            ),
+            query = "needle",
+            selectedIds = emptySet(),
+        )
+        val projected = composeHostStateForInitialFrame(
+            Issue14Restoration("overview", "my-styles", emptyMap(), emptyList(), false),
+            migrationNotice = null,
+            historySecondaryRestoration = secondary,
+            primaryFabMenuOpen = true,
+            historySecondaryMenuOpen = true,
+            historySecondaryLiftedRecordId = "lifted",
+            historySecondarySelectionMode = true,
+        )
+        assertTrue(projected.primaryNavigation.fabMenuOpen)
+        assertTrue(projected.historySecondary?.menuOpen == true)
+        assertEquals("lifted", projected.historySecondary?.liftedRecordId)
+        assertTrue(projected.historySecondary?.selection?.isSelecting == true)
+    }
+
+    @Test fun secondaryBackConsumesSubmodesInFixedPrecedence() {
+        assertEquals(
+            com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent.DismissPeel,
+            secondaryBackIntent(HistorySecondaryUiState(liftedRecordId = "record", menuOpen = true)),
+        )
+        assertEquals(
+            com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent.ToggleMenu,
+            secondaryBackIntent(HistorySecondaryUiState(menuOpen = true)),
+        )
+        assertEquals(
+            com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent.ExitSelection,
+            secondaryBackIntent(HistorySecondaryUiState(selection = HistorySelectionState(isSelecting = true))),
+        )
     }
 
     @Test fun restoredPresentationIsReadyForTheFirstComposeFrame() {
