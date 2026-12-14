@@ -148,14 +148,39 @@ class ProviderApiKey private constructor(private val value: String) {
         else -> false
     }
 
-    // A locale can remove a dot for each soft-dotted base, regardless of script.
-    // Use the same projection on both sides, but retain literal dots for keys that
-    // would collapse below half the minimum input length (including all-dot keys).
-    private fun withoutDots(mapped: String): String = mapped.filterNot { it == '\u0307' }
+    // Ask the platform case mapping which bases can lose a dot. Only one dot
+    // per such base is optional, even when other marks reorder ahead of it.
+    private fun optionalDots(mapped: String): Set<Int> {
+        if ('\u0307' !in mapped) return emptySet()
+        val offsets = mutableSetOf<Int>()
+        var base = -1
+        var index = 0
+        while (index < mapped.length) {
+            val point = mapped.codePointAt(index)
+            if (!isMark(point)) {
+                base = point
+            } else if (point == DOT && base >= 0) {
+                val lower = String(Character.toChars(base)).lowercase()
+                if ((lower + '\u0307').uppercase(DOT_LOCALE) == lower.uppercase(DOT_LOCALE)) {
+                    offsets.add(index)
+                }
+                base = -1
+            }
+            index += Character.charCount(point)
+        }
+        return offsets
+    }
+
+    private fun withoutDots(mapped: String): String {
+        val optional = optionalDots(mapped)
+        return if (optional.isEmpty()) mapped else mapped.filterIndexed { index, _ -> index !in optional }
+    }
 
     private fun dotlessTarget(target: String): String? {
-        val projected = withoutDots(target)
-        return projected.takeIf { it.codePointCount(0, it.length) >= MIN_LENGTH / 2 }
+        // Short projections are veto-only: do not infer original mask offsets.
+        val evidence = target.filterNot { it.code == DOT }
+        if (evidence.codePointCount(0, evidence.length) < MIN_LENGTH / 2) return null
+        return withoutDots(target)
     }
 
     // Reordering preserves this additive filter. Only an isolated fold proves a match.
@@ -245,30 +270,73 @@ class ProviderApiKey private constructor(private val value: String) {
         val projectedFields = fields.map(::withoutDots)
         val projectedTargets = targets.mapNotNull(::dotlessTarget)
         if (projectedTargets.any { key -> projectedFields.any { it.contains(key) } }) return true
-        // Compare the original folds, not the dot-stripped forms: expansion can
-        // compensate for a lost mark without changing the operand length.
         for (target in targets) {
             val needle = bases(target)
-            if (needle.isEmpty() || needle == target) continue
             for (field in fields) {
-                val haystack = bases(field)
-                if (haystack == field || !haystack.contains(needle)) continue
-                if (needle.codePointCount(0, needle.length) > 1) return true
-                if (bases(text) != text && hasMarkedBase(field, needle)) return true
+                if (needle == target && '\u0307' !in field) continue
+                if (hasMarkedSpan(field, target, needle)) return true
             }
         }
         return false
     }
 
-    // A lone base anywhere in ordinary prose is not evidence. Require marks
-    // beside that base and exclude accents introduced solely by decomposition.
-    private fun hasMarkedBase(field: String, needle: String): Boolean {
-        var start = field.indexOf(needle)
-        while (start >= 0) {
-            val end = start + needle.length
-            if (start > 0 && isMark(field.codePointBefore(start))) return true
-            if (end < field.length && isMark(field.codePointAt(end))) return true
-            start = field.indexOf(needle, end)
+    // Scan bounded folds at code-point boundaries, including inside mark runs.
+    // Independent expansions can shift marks between bases, but cannot change
+    // the ordered bases or the multiplicity of each non-locale mark in the span.
+    private fun hasMarkedSpan(field: String, target: String, needle: String): Boolean {
+        val required = mutableMapOf<Int, Int>()
+        var markCount = 0
+        var dots = 0
+        var index = 0
+        while (index < target.length) {
+            val point = target.codePointAt(index)
+            if (point == DOT) {
+                dots++
+            } else if (isMark(point)) {
+                required[point] = (required[point] ?: 0) + 1
+                markCount++
+            }
+            index += Character.charCount(point)
+        }
+        val minimumDots = dots - optionalDots(target).size
+        val optional = optionalDots(field)
+        val leadingMarks = isMark(target.codePointAt(0))
+        val seen = mutableMapOf<Int, Int>()
+        var start = 0
+        while (start < field.length) {
+            var cursor = start
+            val first = field.codePointAt(start)
+            start += Character.charCount(first)
+            if (isMark(first) != leadingMarks) continue
+            seen.clear()
+            var matched = 0
+            var remaining = markCount
+            var foundDots = 0
+            var optionalCount = 0
+            while (cursor < field.length) {
+                val point = field.codePointAt(cursor)
+                // NFD can move a neighbouring mark into an outer run. It may
+                // be surplus there, never between the candidate's bases.
+                val outerRun = matched == needle.length || (matched == 0 && leadingMarks)
+                if (point == DOT) {
+                    foundDots++
+                    if (matched > 0 && cursor in optional) optionalCount++
+                    if (foundDots - optionalCount > dots && !outerRun) break
+                } else if (isMark(point)) {
+                    val count = (seen[point] ?: 0) + 1
+                    if (count <= (required[point] ?: 0)) {
+                        seen[point] = count
+                        remaining--
+                    } else if (!outerRun) {
+                        break
+                    }
+                } else {
+                    if (matched == needle.length || needle.codePointAt(matched) != point) break
+                    matched += Character.charCount(point)
+                }
+                if (matched == needle.length && remaining == 0 && foundDots >= minimumDots) return true
+                cursor += Character.charCount(point)
+            }
         }
         return false
     }
@@ -296,6 +364,8 @@ class ProviderApiKey private constructor(private val value: String) {
     override fun toString(): String = SETTINGS_SECONDARY_REDACTED_CREDENTIAL
 
     companion object {
+        private const val DOT = 0x0307
+        private val DOT_LOCALE = java.util.Locale.forLanguageTag("lt")
         private const val MIN_LENGTH = 8
         fun fromInput(value: String): ProviderApiKey = ProviderApiKey(value.takeCodePoints(MAX_LENGTH))
         const val MAX_LENGTH: Int = 512

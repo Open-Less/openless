@@ -242,6 +242,67 @@ class SettingsSecondaryModelsTest {
         }
     }
 
+    @Test
+    fun unrelatedAccentsPreserveProviderSaveAndBothFeedbackSurfaces() {
+        val label = "Network"
+        val acute = 0x0301.toChar()
+        for (width in 0..3) {
+            val letters = label.take(width)
+            for (mark in listOf(acute, 0x0307.toChar())) {
+                val run = mark.toString().repeat(8 - width)
+                val raw = letters + run
+                val input = ProviderApiKey.fromInput(raw)
+                assertTrue(input.isAcceptable())
+                assertReducerMasksEchoes(listOf(raw to raw))
+                val accented = label.take(2) + acute + label.drop(2)
+                val names = listOf(
+                    "$label Café", accented, label.first().toString() + acute + label.drop(1),
+                    letters + run.dropLast(1) + 0x0300.toChar() + label.drop(width),
+                    "$label via " + run + " hub",
+                )
+                for (name in names) {
+                    if (width == 0 && name.contains(raw)) continue
+                    val draft = ProviderDraft(null, name, ProviderKind.ASR, input)
+                    val opened = SettingsSecondaryUiState(overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft))
+                    val validation = reduceSettingsSecondary(opened, SettingsSecondaryIntent.ValidateProvider)
+                    val platform = validation.effect as SettingsSecondaryEffect.Platform
+                    val request = platform.intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+                    assertTrue(request.credential.revealForCredentialAdapter() == raw)
+                    fun finish(outcome: SettingsSecondaryCredentialOutcome) = reduceSettingsSecondary(
+                        validation.state,
+                        SettingsSecondaryIntent.CredentialValidationCompleted(request.requestId, request.draft, outcome),
+                    )
+
+                    val admitted = finish(SettingsSecondaryCredentialOutcome.Accepted(name))
+                    val saved = (admitted.effect as SettingsSecondaryEffect.AutoSave).snapshot.providers.single()
+                    assertTrue(saved.id == name && saved.name == name)
+                    assertTrue(admitted.state.providers.single() == saved)
+                    val message = "$name unavailable"
+                    val rejected = finish(SettingsSecondaryCredentialOutcome.Rejected(message))
+                    val editor = (rejected.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+                    assertTrue(rejected.effect == null && rejected.state.toast == message)
+                    assertTrue(editor.validationMessage == message)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun independentlyExpandedEchoCanStartAndEndInsideLongerMarkRuns() {
+        val acute = 0x0301.toChar().toString()
+        val extra = 0x0300.toChar().toString()
+        val cluster = 0x1FB3.toChar().toString() + acute
+        val edge = acute.repeat(2)
+        val tail = 0x006B.toChar() + edge
+        val raw = edge + cluster + cluster + tail
+        val partial = java.text.Normalizer.normalize(
+            edge + cluster.uppercase() + cluster + tail, java.text.Normalizer.Form.NFD,
+        )
+        assertReducerMasksEchoes(listOf(raw to (extra + partial), partial to (extra + raw)), extra, ambiguous = true)
+        val reordered = java.text.Normalizer.normalize(partial + 0x0323.toChar(), java.text.Normalizer.Form.NFD)
+        assertReducerMasksEchoes(listOf(raw to reordered), ambiguous = true)
+    }
+
     private fun assertReducerMasksEchoes(
         pairs: List<Pair<String, String>>,
         suffix: String = "",
