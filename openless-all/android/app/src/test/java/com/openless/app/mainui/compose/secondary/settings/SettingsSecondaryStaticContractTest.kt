@@ -199,6 +199,64 @@ class SettingsSecondaryStaticContractTest {
         assertFalse(actions.contains("BasicText("))
     }
 
+    @Test
+    fun finalIdentityCheckPrecedesProviderPublication() {
+        val models = locateSettingsRoot().resolve("SettingsSecondaryModels.kt").readText()
+        val accepted = models.substringAfter("is SettingsSecondaryCredentialOutcome.Accepted ->", "")
+        val beforeRow = accepted.substringBefore("val provider = ProviderUi(", "")
+        val guard = beforeRow.substringAfter("admitProviderId(stableProviderId(draft))", "")
+            .substringAfter("pending.credential.isEchoedIn(id)", "")
+        assertTrue(guard.contains("return rejectProviderIdentity("))
+        assertFalse(beforeRow.contains("SettingsSecondaryEffect.AutoSave("))
+    }
+
+    @Test
+    fun configurationActionsShareTheScrollableImeSafeViewport() {
+        val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
+        val sheet = screen.substringAfter("private fun BoxScope.ProviderConfigurationSheet(", "")
+            .substringBefore("private fun BoxScope.SettingsPortalSurface(")
+        assertTrue(sheet.contains("SettingsPortalSurface(SettingsSecondarySemantics.PROVIDER_CONFIG, high = true)"))
+        val feedback = sheet.substringAfter("SettingsSecondarySemantics.PROVIDER_VALIDATION", "").substringBefore("Row(")
+        assertTrue(feedback.contains("maxLines = 3"))
+        assertTrue(feedback.contains("overflow = TextOverflow.Ellipsis"))
+        val actions = sheet.substringAfter("Row(", "")
+        assertTrue(actions.contains("SettingsSecondaryIntent.CloseOverlay"))
+        assertTrue(actions.contains("SettingsSecondaryIntent.ValidateProvider"))
+        assertTrue(actions.contains("enabled = !validationPending"))
+        val portal = screen.substringAfter("private fun BoxScope.SettingsPortalSurface(", "")
+            .substringBefore("private fun BoxScope.SettingsToast(")
+        assertTrue(portal.contains("if (high) Modifier.imePadding() else Modifier"))
+        assertTrue(portal.contains("val viewport = if (high) Modifier.verticalScroll(rememberScrollState())"))
+        assertTrue(portal.substringAfter(".then(viewport)", "").contains("content()"))
+    }
+
+    @Test
+    fun retryAndCompletedNegativeHaveDifferentModelLabels() {
+        val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
+        val model = screen.substringBefore("SettingsSecondarySemantics.MODEL_CHECK")
+        assertTrue(model.contains("state.voice.model.retryableFailure -> \"Retry model check\""))
+        assertTrue(model.contains("state.voice.model.checked -> \"Model unavailable\""))
+        assertTrue(model.contains("state.voice.model.available -> \"Model ready\""))
+        assertTrue(model.contains("busy = state.voice.model.checking"))
+    }
+
+    @Test
+    fun snapLabelsOnlyExtendKeyboardSearch() {
+        val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
+        val keyboard = screen.substringAfter("val keyboardMatches = settingsSecondarySectionMatches(", "")
+            .substringBefore("val developerMatches")
+        assertTrue(keyboard.contains("DictusSnapLevel.entries.map { settingsSecondaryNormalizedQuery(it.label) }"))
+        val labels = DictusSnapLevel.entries.map { settingsSecondaryNormalizedQuery(it.label) }
+        assertTrue(settingsSecondarySectionMatches("maxim", labels))
+        labels.forEach { label ->
+            assertTrue(settingsSecondarySectionMatches(label, labels))
+            assertFalse(settingsSecondaryProviderMatches("Cloud", label))
+            assertTrue(settingsSecondaryProviderMatches("Cloud $label", label))
+        }
+        assertFalse(settingsSecondarySectionMatches("cloud", labels))
+        assertTrue(screen.contains("settingsSecondaryProviderMatches(it.name, normalizedQuery)"))
+    }
+
     private fun locateSettingsRoot(): Path {
         val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
         return generateSequence(cwd) { it.parent }

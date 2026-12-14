@@ -9,6 +9,92 @@ import org.junit.Test
 
 class SettingsSecondaryModelsTest {
     @Test
+    fun acceptedIdentityCannotPublishAnEchoOfThePendingCredential() {
+        val sample = listOf("sample", "value").joinToString("-")
+        fun complete(name: String, returnedId: String?): SettingsSecondaryReduction {
+            val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
+            val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName(name))
+            val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput(sample)))
+            val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+            val request = requireNotNull(pending.state.pendingCredentialValidation)
+            return reduceSettingsSecondary(
+                pending.state,
+                SettingsSecondaryIntent.CredentialValidationCompleted(
+                    request.requestId, request.draft, SettingsSecondaryCredentialOutcome.Accepted(returnedId),
+                ),
+            )
+        }
+        listOf(
+            complete("Cloud", sample),
+            complete("Cloud", "asr:$sample:echo"),
+            complete("Sample Value", null), // Generated slug, not a literal match in the draft name.
+            complete(sample, "asr:cloud"),
+        ).forEach { rejected ->
+            assertNull(rejected.effect)
+            assertTrue(rejected.state.persisted().providers.isEmpty())
+            assertFalse(rejected.state.saving)
+            assertNull(rejected.state.pendingCredentialValidation)
+            val draft = (rejected.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+            assertEquals("Provider identity was rejected.", draft.validationMessage)
+            assertEquals(draft.validationMessage, rejected.state.toast)
+            val retry = reduceSettingsSecondary(rejected.state, SettingsSecondaryIntent.ValidateProvider)
+            assertTrue(retry.effect is SettingsSecondaryEffect.Platform)
+        }
+        listOf(complete("Cloud", null), complete("Cloud", "asr:cloud")).forEach { accepted ->
+            val save = accepted.effect as SettingsSecondaryEffect.AutoSave
+            assertEquals("asr:cloud", save.snapshot.providers.single().id)
+            assertFalse(accepted.state.isOverlayOpen)
+        }
+    }
+
+    @Test
+    fun multilineRejectionLeavesCancelAndRetryAvailable() {
+        val (pending, request) = pendingCredentialValidation()
+        val rejected = reduceSettingsSecondary(
+            pending,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                request.requestId, request.draft, SettingsSecondaryCredentialOutcome.Rejected("Retry\n".repeat(40)),
+            ),
+        ).state
+        val draft = (rejected.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+        assertTrue(requireNotNull(draft.validationMessage).contains('\n'))
+        assertNull(rejected.pendingCredentialValidation)
+        assertFalse(reduceSettingsSecondary(rejected, SettingsSecondaryIntent.CloseOverlay).state.isOverlayOpen)
+        assertTrue(reduceSettingsSecondary(rejected, SettingsSecondaryIntent.ValidateProvider).state.saving)
+    }
+
+    @Test
+    fun restoredModelFailureIsRetryableAndNotACompletedNegative() {
+        fun roundTrip(outcome: SettingsSecondaryModelCheckOutcome): SettingsSecondaryUiState {
+            val issued = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.CheckVoiceModel)
+            val request = (issued.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+            val result = reduceSettingsSecondary(
+                issued.state,
+                SettingsSecondaryIntent.ModelCheckCompleted(request.requestId, request.engine, outcome),
+            )
+            val restored = restoreSettingsSecondary((result.effect as SettingsSecondaryEffect.AutoSave).snapshot)
+            assertEquals(result.state.voice.model, restored.voice.model)
+            return restored
+        }
+        assertFalse(VoiceModelStatus().retryableFailure)
+        val failed = roundTrip(SettingsSecondaryModelCheckOutcome.Failed(""))
+        assertTrue(failed.voice.model.retryableFailure)
+        assertFalse(failed.voice.model.checked)
+        assertFalse(failed.voice.model.available)
+        assertFalse(failed.voice.model.message.isNullOrBlank())
+        val retry = reduceSettingsSecondary(failed, SettingsSecondaryIntent.CheckVoiceModel)
+        assertTrue(retry.state.voice.model.checking)
+        assertFalse(retry.state.voice.model.retryableFailure)
+        assertTrue(retry.effect is SettingsSecondaryEffect.CheckVoiceModel)
+        listOf(false, true).forEach { available ->
+            val completed = roundTrip(SettingsSecondaryModelCheckOutcome.Completed(available, "Result"))
+            assertTrue(completed.voice.model.checked)
+            assertEquals(available, completed.voice.model.available)
+            assertFalse(completed.voice.model.retryableFailure)
+        }
+    }
+
+    @Test
     fun snapshotsAndNamedCopiesOwnTheirProviderLists() {
         val provider = ProviderUi("asr:one", "One", ProviderKind.ASR)
         val input = mutableListOf(provider)
@@ -203,7 +289,8 @@ class SettingsSecondaryModelsTest {
                 SettingsSecondaryModelCheckOutcome.Failed("native unavailable"),
             ),
         )
-        assertTrue(completed.state.voice.model.checked)
+        assertFalse(completed.state.voice.model.checked)
+        assertTrue(completed.state.voice.model.retryableFailure)
         assertFalse(completed.state.voice.model.checking)
         assertNull(completed.state.pendingModelCheckRequestId)
         assertNull(completed.state.pendingModelCheckDeleteGeneration)

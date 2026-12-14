@@ -40,6 +40,10 @@ data class VoiceModelStatus(
     }
 }
 
+// A settled error has feedback but no authoritative availability result. Both fields persist.
+internal val VoiceModelStatus.retryableFailure: Boolean
+    get() = !checking && !checked && !available && message != null
+
 @Immutable
 data class VoiceSettingsState(
     val engine: VoiceEngine = VoiceEngine.SYSTEM,
@@ -113,6 +117,8 @@ class ProviderApiKey private constructor(private val value: String) {
     fun maskedInput(): String = "•".repeat(length())
 
     internal fun revealForCredentialAdapter(): String = value
+
+    internal fun isEchoedIn(text: String): Boolean = text.contains(value, ignoreCase = true)
 
     internal fun redactFrom(message: String): String =
         if (value.isEmpty()) message else message.replace(value, SETTINGS_SECONDARY_REDACTED_CREDENTIAL)
@@ -718,7 +724,7 @@ private fun reduceAdmittedIntent(
                     val message = boundedModelCheckMessage(outcome.message, state.voice.engine)
                     val next = state.copy(
                         voice = state.voice.copy(
-                            model = VoiceModelStatus(checked = true, checking = false, message = message),
+                            model = VoiceModelStatus(checked = false, checking = false, message = message),
                         ),
                         pendingModelCheckRequestId = null,
                         pendingModelCheckEngine = null,
@@ -839,7 +845,8 @@ private fun applyCredentialOutcome(
                 "Provider identity does not match the provider being edited.",
             )
         }
-        if (id == null) {
+        // Check the final identity, including generated and retained IDs, before any publication.
+        if (id == null || pending.credential.isEchoedIn(id) || pending.credential.isEchoedIn(draft.name)) {
             return rejectProviderIdentity(settledState, draft, "Provider identity was rejected.")
         }
         val existing = settledState.providers.firstOrNull { it.id == id }

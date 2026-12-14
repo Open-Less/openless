@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -70,6 +71,7 @@ fun SettingsSecondaryScreen(
             "model",
             "check model",
             "checking model",
+            "retry model check",
             "model ready",
             "model unavailable",
             "microphone",
@@ -88,7 +90,8 @@ fun SettingsSecondaryScreen(
     )
     val keyboardMatches = settingsSecondarySectionMatches(
         normalizedQuery,
-        listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset"),
+        listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset") +
+            DictusSnapLevel.entries.map { settingsSecondaryNormalizedQuery(it.label) },
     )
     val developerMatches = settingsSecondarySectionMatches(
         normalizedQuery,
@@ -187,6 +190,7 @@ private fun VoiceSettingsSection(
             OpenLessSemanticButton(
                 label = when {
                     state.voice.model.checking -> "Checking model…"
+                    state.voice.model.retryableFailure -> "Retry model check"
                     state.voice.model.available -> "Model ready"
                     state.voice.model.checked -> "Model unavailable"
                     else -> "Check model"
@@ -194,7 +198,7 @@ private fun VoiceSettingsSection(
                 state = OpenLessComponentState(
                     enabled = !state.isOverlayOpen,
                     busy = state.voice.model.checking,
-                    contentDescription = "Check voice model",
+                    contentDescription = if (state.voice.model.retryableFailure) "Retry model check" else "Check voice model",
                     stateDescription = state.voice.model.message,
                 ),
                 modifier = Modifier.testTag(SettingsSecondarySemantics.MODEL_CHECK),
@@ -506,7 +510,13 @@ private fun BoxScope.ProviderConfigurationSheet(
             onClick = { onIntent(SettingsSecondaryIntent.OpenProviderPicker) },
         )
         draft.validationMessage?.let { message ->
-            BasicText(message, Modifier.testTag(SettingsSecondarySemantics.PROVIDER_VALIDATION), style = OpenLessTheme.tokens.typography.footnote.copy(color = OpenLessTheme.tokens.colors.error))
+            BasicText(
+                message,
+                modifier = Modifier.testTag(SettingsSecondarySemantics.PROVIDER_VALIDATION),
+                style = tokens.typography.footnote.copy(color = tokens.colors.error),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OpenLessSemanticButton("Cancel", modifier = Modifier.weight(1f), onClick = { onIntent(SettingsSecondaryIntent.CloseOverlay) })
@@ -542,6 +552,7 @@ private fun BoxScope.SettingsPortalSurface(tag: String, high: Boolean = false, c
         OpenLessGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (high) Modifier.imePadding() else Modifier)
                 .padding(tokens.spacing.page)
                 .testTag(tag)
                 .clip(tokens.shapes.sheet)
@@ -555,7 +566,12 @@ private fun BoxScope.SettingsPortalSurface(tag: String, high: Boolean = false, c
                 .animateContentSize(animationSpec = tween(tokens.motion.panelMillis)),
             contentDescription = if (high) "Provider configuration sheet" else "Settings portal menu",
         ) {
-            Column(Modifier.fillMaxWidth().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
+            // Scroll the complete configuration, including Cancel and Validate, inside the IME-safe area.
+            val viewport = if (high) Modifier.verticalScroll(rememberScrollState()) else Modifier
+            Column(
+                Modifier.fillMaxWidth().then(viewport).padding(tokens.spacing.card),
+                verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+            ) {
                 content()
             }
         }
