@@ -851,10 +851,11 @@ internal class ImeTypingPanel(
         updatePreeditEditing()
     }
     private fun updatePreeditEditing() {
-        // Editing owns the entire row: no trailing tools, including clear.
-        preeditClear.visibility = if (preeditExpanded) GONE else VISIBLE
-        preeditLabel.textSize = if (preeditExpanded) ImeKeyGeometry.EXPANDED_SP else ImeKeyGeometry.PREEDIT_SP
+        // Hide trailing close button in both collapsed and expanded states.
+        preeditClear.visibility = GONE
+        preeditLabel.textSize = if (preeditExpanded) ImeKeyGeometry.EXPANDED_SP else (ImeKeyGeometry.PREEDIT_SP - 2f).coerceAtLeast(11f)
         compactHeader?.visibility = if (preeditExpanded) INVISIBLE else VISIBLE
+        paintDraft()
         preeditBar.requestLayout()
     }
     private var draftCursor = -1
@@ -865,8 +866,10 @@ internal class ImeTypingPanel(
     private fun paintDraft() {
         val raw=candidatePreedit.orEmpty()
         val pos=if(draftCursor<0)raw.codePointCount(0,raw.length)else draftCursor.coerceIn(0,raw.codePointCount(0,raw.length))
-        val rendered = spelling.render(pos)
+        // Hide cursor completely when collapsed; when expanded, strip any full-width '|' so caret occupies zero width.
+        val rendered = spelling.render(pos).replace("|", "")
         if (preeditLabel.text.toString() != rendered) preeditLabel.text = rendered
+        preeditLabel.invalidate()
         preeditLabel.contentDescription = if (english) "Edit pinyin, cursor $pos: $raw" else "编辑拼音，光标 $pos：$raw"
     }
     private var english = interfaceEnglish
@@ -896,8 +899,9 @@ internal class ImeTypingPanel(
         topSlot.addView(header, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         preeditLabel.apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            setTextColor(palette.accent)
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(palette.text)
+            setTypeface(Typeface.DEFAULT, Typeface.NORMAL)
+            textSize = (ImeKeyGeometry.PREEDIT_SP - 2f).coerceAtLeast(11f)
             includeFontPadding = false
             minimumHeight = 0
             setLineSpacing(0f, 1f)
@@ -975,6 +979,7 @@ internal class ImeTypingPanel(
             addView(preeditLabel, ViewGroup.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
         preeditClear.apply {
+            visibility = GONE
             setTextColor(palette.secondaryText)
             tag = "ime-preedit-clear"
             contentDescription = if (english) "Clear pinyin" else "清除编码"

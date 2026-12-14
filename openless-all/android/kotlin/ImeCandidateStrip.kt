@@ -252,6 +252,7 @@ internal class ImeCandidateStrip(
             visibility = GONE
             isClickable = true
             isFillViewport = true
+            isVerticalScrollBarEnabled = false
             setBackgroundColor(palette.surface)
             tag = "ime-candidate-expanded-scroll"
             setOnScrollChangeListener { _, _, _, _, _ ->
