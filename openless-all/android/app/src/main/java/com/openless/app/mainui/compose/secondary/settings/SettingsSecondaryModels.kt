@@ -196,6 +196,9 @@ data class SettingsSecondaryUiState(
                 "Settings toast exceeds the presentation bound"
             }
         }
+        require(!saving || pendingCredentialValidation != null) {
+            "Saving requires a pending credential validation completion"
+        }
     }
 
     val isOverlayOpen: Boolean get() = overlay !is SettingsSecondaryOverlay.None
@@ -222,7 +225,14 @@ sealed interface SettingsSecondaryEffect {
     data class AutoSave(val snapshot: SettingsSecondaryPersistedState) : SettingsSecondaryEffect
     data object CheckVoiceModel : SettingsSecondaryEffect
     data class DeleteProvider(val snapshot: SettingsSecondaryPersistedState) : SettingsSecondaryEffect
-    data object RestoreProvider : SettingsSecondaryEffect
+    /**
+     * Undo carries the exact restored provider plus the resulting authoritative snapshot so the
+     * persistence consumer can re-apply the restoration; a payload-less effect only redraws the row.
+     */
+    data class RestoreProvider(
+        val provider: ProviderUi,
+        val snapshot: SettingsSecondaryPersistedState,
+    ) : SettingsSecondaryEffect
     data class Platform(val intent: SettingsSecondaryPlatformIntent) : SettingsSecondaryEffect
 }
 
@@ -338,7 +348,7 @@ fun reduceSettingsSecondary(
                     lastDeletedProvider = deleted,
                     lastDeletedProviderIndex = state.providers.indexOfFirst { it.id == intent.providerId },
                     toast = "Provider removed",
-                    saving = true,
+                    saving = state.pendingCredentialValidation != null,
                 ),
                 effect = SettingsSecondaryEffect.DeleteProvider(state.copy(
                     providers = state.providers.filterNot { it.id == intent.providerId },
@@ -352,14 +362,18 @@ fun reduceSettingsSecondary(
         val restoredProviders = state.providers.toMutableList().apply {
             if (none { it.id == deleted.id }) add(restoreIndex, deleted)
         }
+        val restoredState = state.copy(
+            providers = restoredProviders,
+            lastDeletedProvider = null,
+            lastDeletedProviderIndex = null,
+            toast = "Provider restored",
+        )
         state.changeAndSave(
-            state.copy(
-                providers = restoredProviders,
-                lastDeletedProvider = null,
-                lastDeletedProviderIndex = null,
-                toast = "Provider restored",
+            restoredState,
+            effect = SettingsSecondaryEffect.RestoreProvider(
+                provider = deleted,
+                snapshot = restoredState.persisted(),
             ),
-            effect = SettingsSecondaryEffect.RestoreProvider,
         )
     } ?: SettingsSecondaryReduction(state)
     is SettingsSecondaryIntent.OpenProviderConfiguration -> {
@@ -446,6 +460,7 @@ fun reduceSettingsSecondary(
 }
 
 private fun validateProvider(state: SettingsSecondaryUiState): SettingsSecondaryReduction {
+    if (state.pendingCredentialValidation != null) return SettingsSecondaryReduction(state)
     val overlay = state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration
         ?: return SettingsSecondaryReduction(state)
     val draft = overlay.draft
@@ -494,7 +509,7 @@ private fun applyCredentialOutcome(
     if (pending == null || pending.requestId != requestId || pending.draft != draftIdentity) {
         return SettingsSecondaryReduction(state)
     }
-    val settledState = state.copy(pendingCredentialValidation = null)
+    val settledState = state.copy(pendingCredentialValidation = null, saving = false)
     return when (outcome) {
     is SettingsSecondaryCredentialOutcome.Rejected -> SettingsSecondaryReduction(
         settledState.copy(
@@ -511,20 +526,36 @@ private fun applyCredentialOutcome(
         val overlay = state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration
             ?: return SettingsSecondaryReduction(settledState.copy(saving = false))
         val draft = overlay.draft
+        val editTarget = draft.existingProviderId
         // A native identity is untrusted: blank, padded, control-bearing, or oversized results
         // fail closed instead of reaching ProviderUi or its provider semantics tags.
-        val id = admitProviderId(outcome.providerId ?: draft.existingProviderId ?: stableProviderId(draft))
-        if (id == null) {
-            val message = "Provider identity was rejected."
-            return SettingsSecondaryReduction(
-                settledState.copy(
-                    saving = false,
-                    overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft.copy(validationMessage = message)),
-                    toast = message,
-                ),
+        val returned = admitProviderId(outcome.providerId)
+        if (outcome.providerId != null && returned == null) {
+            return rejectProviderIdentity(settledState, draft, "Provider identity was rejected.")
+        }
+        val id: String? = when {
+            editTarget == null -> returned ?: admitProviderId(stableProviderId(draft))
+            returned == null -> admitProviderId(editTarget)
+            returned == editTarget -> returned
+            // Editing must never re-target a different provider row.
+            else -> return rejectProviderIdentity(
+                settledState,
+                draft,
+                "Provider identity does not match the provider being edited.",
             )
         }
+        if (id == null) {
+            return rejectProviderIdentity(settledState, draft, "Provider identity was rejected.")
+        }
         val existing = settledState.providers.firstOrNull { it.id == id }
+        if (editTarget == null && existing != null) {
+            // Adding must never overwrite or merge an unrelated existing provider.
+            return rejectProviderIdentity(
+                settledState,
+                draft,
+                "A provider with this identity already exists.",
+            )
+        }
         val provider = ProviderUi(
             id = id,
             name = draft.name.trim(),
@@ -549,6 +580,19 @@ private fun applyCredentialOutcome(
     }
     }
 }
+
+/** Fail-closed provider identity rejection: keep the sheet open and clear the busy state. */
+private fun rejectProviderIdentity(
+    state: SettingsSecondaryUiState,
+    draft: ProviderDraft,
+    message: String,
+): SettingsSecondaryReduction = SettingsSecondaryReduction(
+    state.copy(
+        saving = false,
+        overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft.copy(validationMessage = message)),
+        toast = message,
+    ),
+)
 
 private fun stableProviderId(draft: ProviderDraft): String =
     "${draft.kind.stableId}:${draft.name.trim().lowercase().replace(Regex("\\s+"), "-")}"
@@ -580,7 +624,10 @@ private fun SettingsSecondaryUiState.changeAndSave(
     next: SettingsSecondaryUiState,
     effect: SettingsSecondaryEffect = SettingsSecondaryEffect.AutoSave(next.persisted()),
 ): SettingsSecondaryReduction = SettingsSecondaryReduction(
-    next.copy(saving = true),
+    // `saving` is reserved for the credential validation, the only operation with a typed
+    // completion intent; latching it for fire-and-forget effects leaves a loading state that no
+    // intent can clear.
+    next.copy(saving = next.pendingCredentialValidation != null),
     effect,
 )
 

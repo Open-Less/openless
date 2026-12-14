@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.invisibleToUser
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
@@ -115,7 +116,11 @@ fun SettingsSecondaryScreen(
             SettingsSecondaryOverlay.None -> Unit
             SettingsSecondaryOverlay.CaptureMethodPortal -> CaptureMethodPortal(state.voice.captureMethod, onIntent)
             is SettingsSecondaryOverlay.ProviderPickerPortal -> ProviderPickerPortal(overlay.draft, onIntent)
-            is SettingsSecondaryOverlay.ProviderConfiguration -> ProviderConfigurationSheet(overlay.draft, onIntent)
+            is SettingsSecondaryOverlay.ProviderConfiguration -> ProviderConfigurationSheet(
+                draft = overlay.draft,
+                validationPending = state.pendingCredentialValidation != null,
+                onIntent = onIntent,
+            )
         }
     }
 }
@@ -419,18 +424,22 @@ private fun BoxScope.ProviderPickerPortal(
 @Composable
 private fun BoxScope.ProviderConfigurationSheet(
     draft: ProviderDraft,
+    validationPending: Boolean,
     onIntent: (SettingsSecondaryIntent) -> Unit,
 ) {
+    val tokens = OpenLessTheme.tokens
     var secretInput by remember(draft.existingProviderId) { mutableStateOf("") }
     SettingsPortalSurface(SettingsSecondarySemantics.PROVIDER_CONFIG, high = true) {
         BasicText("Configure provider", style = OpenLessTheme.tokens.typography.title)
+        BasicText("Provider name", style = tokens.typography.footnote)
         BasicTextField(
             value = draft.name,
             onValueChange = { onIntent(SettingsSecondaryIntent.SetProviderName(it)) },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.PROVIDER_NAME).border(1.dp, OpenLessTheme.tokens.colors.outline, OpenLessTheme.tokens.shapes.control).padding(12.dp),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Provider name" }.testTag(SettingsSecondarySemantics.PROVIDER_NAME).border(1.dp, OpenLessTheme.tokens.colors.outline, OpenLessTheme.tokens.shapes.control).padding(12.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
         )
+        BasicText("API key", style = tokens.typography.footnote)
         BasicTextField(
             value = secretInput,
             onValueChange = { input ->
@@ -438,7 +447,10 @@ private fun BoxScope.ProviderConfigurationSheet(
                 onIntent(SettingsSecondaryIntent.SetProviderApiKey(input))
             },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.PROVIDER_API_KEY).border(1.dp, OpenLessTheme.tokens.colors.outline, OpenLessTheme.tokens.shapes.control).padding(12.dp),
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = "Provider API key"
+                password()
+            }.testTag(SettingsSecondarySemantics.PROVIDER_API_KEY).border(1.dp, OpenLessTheme.tokens.colors.outline, OpenLessTheme.tokens.shapes.control).padding(12.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             visualTransformation = PasswordVisualTransformation(),
         )
@@ -453,7 +465,16 @@ private fun BoxScope.ProviderConfigurationSheet(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OpenLessSemanticButton("Cancel", modifier = Modifier.weight(1f), onClick = { onIntent(SettingsSecondaryIntent.CloseOverlay) })
-            OpenLessSemanticButton("Validate", modifier = Modifier.weight(1f).testTag(SettingsSecondarySemantics.PROVIDER_VALIDATE), onClick = { onIntent(SettingsSecondaryIntent.ValidateProvider) })
+            OpenLessSemanticButton(
+                label = if (validationPending) "Validating…" else "Validate",
+                state = OpenLessComponentState(
+                    enabled = !validationPending,
+                    busy = validationPending,
+                    contentDescription = "Validate provider credentials",
+                ),
+                modifier = Modifier.weight(1f).testTag(SettingsSecondarySemantics.PROVIDER_VALIDATE),
+                onClick = { onIntent(SettingsSecondaryIntent.ValidateProvider) },
+            )
         }
     }
 }

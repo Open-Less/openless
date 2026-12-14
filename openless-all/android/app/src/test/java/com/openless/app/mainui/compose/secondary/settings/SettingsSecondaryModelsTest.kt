@@ -98,7 +98,109 @@ class SettingsSecondaryModelsTest {
         assertTrue(deleted.effect is SettingsSecondaryEffect.DeleteProvider)
         val restored = reduceSettingsSecondary(deleted.state, SettingsSecondaryIntent.UndoDeleteProvider)
         assertEquals(listOf(provider), restored.state.providers)
-        assertEquals(SettingsSecondaryEffect.RestoreProvider, restored.effect)
+        val restoreEffect = restored.effect as SettingsSecondaryEffect.RestoreProvider
+        assertEquals(provider, restoreEffect.provider)
+        assertEquals(restored.state.persisted(), restoreEffect.snapshot)
+    }
+
+    @Test
+    fun undoDeleteEffectCarriesRestoredProviderAndResultingSnapshot() {
+        val first = ProviderUi("asr:first", "First", ProviderKind.ASR)
+        val middle = ProviderUi("llm:middle", "Middle", ProviderKind.LLM, enabled = false, configured = true)
+        val last = ProviderUi("omni:last", "Last", ProviderKind.OMNI)
+        val initial = SettingsSecondaryUiState(providers = listOf(first, middle, last))
+        val deleted = reduceSettingsSecondary(initial, SettingsSecondaryIntent.DeleteProvider(middle.id))
+        val deleteEffect = deleted.effect as SettingsSecondaryEffect.DeleteProvider
+        assertEquals(listOf(first.id, last.id), deleteEffect.snapshot.providers.map { it.id })
+
+        val restored = reduceSettingsSecondary(deleted.state, SettingsSecondaryIntent.UndoDeleteProvider)
+        val restoreEffect = restored.effect as SettingsSecondaryEffect.RestoreProvider
+        assertEquals(middle, restoreEffect.provider)
+        assertEquals(listOf(first.id, middle.id, last.id), restoreEffect.snapshot.providers.map { it.id })
+        assertEquals(restored.state.persisted(), restoreEffect.snapshot)
+        assertFalse(restored.state.saving)
+    }
+
+    @Test
+    fun duplicateValidateIsIgnoredWhileCredentialValidationIsPending() {
+        val (pendingState, request) = pendingCredentialValidation()
+        val repeated = reduceSettingsSecondary(pendingState, SettingsSecondaryIntent.ValidateProvider)
+        assertEquals(pendingState, repeated.state)
+        assertNull(repeated.effect)
+        assertEquals(request.requestId, pendingState.pendingCredentialValidation?.requestId)
+    }
+
+    @Test
+    fun editingRejectsAReturnedIdentityThatDoesNotMatchTheDraftTarget() {
+        val existing = ProviderUi("llm:cloud", "Cloud", ProviderKind.LLM, enabled = false, configured = true)
+        val opened = reduceSettingsSecondary(
+            SettingsSecondaryUiState(providers = listOf(existing)),
+            SettingsSecondaryIntent.OpenProviderConfiguration(existing.id),
+        )
+        val keyed = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        val message = "Provider identity does not match the provider being edited."
+        val rejected = reduceSettingsSecondary(
+            pending.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = request.requestId,
+                draft = request.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Accepted("asr:other"),
+            ),
+        )
+        assertEquals(listOf(existing), rejected.state.providers)
+        assertFalse(rejected.state.saving)
+        assertNull(rejected.effect)
+        assertEquals(message, rejected.state.toast)
+        val overlay = rejected.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration
+        assertEquals(message, overlay.draft.validationMessage)
+    }
+
+    @Test
+    fun addingRejectsAnIdentityThatCollidesWithAnExistingProvider() {
+        val existing = ProviderUi("asr:cloud", "Cloud", ProviderKind.ASR, enabled = false, configured = true)
+        val opened = reduceSettingsSecondary(
+            SettingsSecondaryUiState(providers = listOf(existing)),
+            SettingsSecondaryIntent.OpenProviderConfiguration(null),
+        )
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        val rejected = reduceSettingsSecondary(
+            pending.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = request.requestId,
+                draft = request.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Accepted(null),
+            ),
+        )
+        assertEquals(listOf(existing), rejected.state.providers)
+        assertFalse(rejected.state.saving)
+        assertNull(rejected.effect)
+        assertEquals("A provider with this identity already exists.", rejected.state.toast)
+    }
+
+    @Test
+    fun fireAndForgetMutationsDoNotLatchSavingWithoutACompletionIntent() {
+        val changed = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.SelectVoiceEngine(VoiceEngine.DICTUS))
+        assertFalse(changed.state.saving)
+        val effect = changed.effect as SettingsSecondaryEffect.AutoSave
+        assertEquals(changed.state.persisted(), effect.snapshot)
+
+        val provider = ProviderUi("asr:one", "One", ProviderKind.ASR)
+        val deleted = reduceSettingsSecondary(
+            SettingsSecondaryUiState(providers = listOf(provider)),
+            SettingsSecondaryIntent.DeleteProvider(provider.id),
+        )
+        assertFalse(deleted.state.saving)
+        val restored = reduceSettingsSecondary(deleted.state, SettingsSecondaryIntent.UndoDeleteProvider)
+        assertFalse(restored.state.saving)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            SettingsSecondaryUiState(saving = true)
+        }
     }
 
     @Test
