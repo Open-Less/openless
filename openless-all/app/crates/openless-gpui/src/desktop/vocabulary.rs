@@ -226,7 +226,7 @@ impl Desktop {
         ))
     }
 
-    fn group_strip(&self, cx: &Context<Self>) -> Div {
+    fn group_strip(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let s = self.scale();
         let mut strip = self.segmented_track().flex_nowrap();
         strip = strip.child(self.ol_icon_button(
@@ -1078,13 +1078,20 @@ impl Desktop {
         }
 
         div()
-            .id("corrections-scroll")
-            .size_full()
+            .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .child(card)
+            .child(
+                div()
+                    .id("corrections-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .child(card),
+            )
     }
 
     pub(super) fn prepare_dictionary(

@@ -38,7 +38,7 @@ const SELECTION_PROMPT: &str = r##"# 角色
 - 只输出可直接替换原文的最终文本，不加解释。"##;
 
 impl Desktop {
-    fn import_pack(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn import_pack(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,

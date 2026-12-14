@@ -1,7 +1,7 @@
 use super::Desktop;
 use super::components::{ButtonSize, ButtonVariant};
 use crate::{Message, profile_copy};
-use gpui::{Context, Div, PromptButton, PromptLevel, div};
+use gpui::{Context, Div, ParentElement, PromptButton, PromptLevel, div};
 
 impl Desktop {
     pub(super) fn import_button(&self, cx: &Context<Self>) -> Div {

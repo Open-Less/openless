@@ -762,7 +762,7 @@ impl Desktop {
             .flex_shrink_0()
             .child(meta)
             .child(self.ol_action_menu(
-                ("detail-menu", id.clone()),
+                gpui::SharedString::from(format!("detail-menu-{id}")),
                 "more",
                 32.0,
                 Corner::TopRight,

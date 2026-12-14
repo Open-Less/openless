@@ -38,8 +38,10 @@ use gpui::{
     AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render,
     Subscription, Window, WindowAppearance, div, prelude::*, px,
 };
+#[cfg(target_os = "macos")]
+use gpui_component::InteractiveElementExt;
 use gpui_component::{
-    InteractiveElementExt, Theme, ThemeMode,
+    Theme, ThemeMode,
     input::{InputEvent, InputState},
 };
 use openless_core::{

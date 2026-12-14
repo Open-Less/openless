@@ -1,5 +1,5 @@
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, ElementId, FontWeight,
+    Animation, AnimationExt, AnyElement, Context, Div, ElementId, FontWeight,
     SharedString, Stateful, Window, div, prelude::*, px,
 };
 use gpui_component::input::InputState;
