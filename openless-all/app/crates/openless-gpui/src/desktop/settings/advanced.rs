@@ -144,12 +144,27 @@ impl Desktop {
                                 })),
                         ),
                 ),
-            Some("liveInput") => self.settings_section().child(self.switch(
-                "settings.advanced.windowsCompositionInputLabel",
-                p.windows_composition_input,
-                cx,
-                |p, v| p.windows_composition_input = v,
-            )),
+            Some("liveInput") => {
+                let tsf_ready = p.windows_insertion_mode
+                    == openless_core::shared_types::WindowsInsertionMode::Tsf;
+                self.settings_section().child(
+                    self.setting_row("settings.advanced.windowsCompositionInputLabel")
+                        .child(self.ol_switch(
+                            "settings.advanced.windowsCompositionInputLabel",
+                            p.windows_composition_input,
+                            false,
+                            self.pending || !tsf_ready,
+                            cx,
+                            |view, next, _, cx| {
+                                view.update_control(
+                                    "settings.advanced.windowsCompositionInputLabel",
+                                    cx,
+                                    move |p| p.windows_composition_input = next,
+                                );
+                            },
+                        )),
+                )
+            }
             Some("polishStrategy") => self
                 .settings_section()
                 .gap(px(10. * s))
@@ -602,7 +617,7 @@ impl Desktop {
             .child(self.number_control(
                 "settings.recording.polishSkipMaxCharsLabel",
                 p.polish_skip_max_chars as i32,
-                0..=500,
+                0..=50,
                 1,
                 cx,
                 |p, v| p.polish_skip_max_chars = v as u32,

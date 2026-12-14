@@ -196,6 +196,7 @@ pub struct Layer {
     pub border: Option<(f32, u32)>,
     pub text: Option<(String, f32)>,
     pub icon: Option<(&'static str, f32)>,
+    pub clip: Option<Rect>,
 }
 
 #[derive(Default)]
@@ -213,6 +214,7 @@ impl Scene {
             border: None,
             text: None,
             icon: None,
+            clip: None,
         });
     }
 
@@ -233,6 +235,7 @@ impl Scene {
             border,
             text: None,
             icon: None,
+            clip: None,
         });
     }
 
@@ -244,6 +247,19 @@ impl Scene {
             border: None,
             text: Some((text, size)),
             icon: None,
+            clip: None,
+        });
+    }
+
+    fn label_clipped(&mut self, rect: Rect, clip: Rect, text: String, size: f32, color: u32) {
+        self.layers.push(Layer {
+            rect,
+            color,
+            radius: 0.,
+            border: None,
+            text: Some((text, size)),
+            icon: None,
+            clip: Some(clip),
         });
     }
 
@@ -263,6 +279,7 @@ impl Scene {
             border: None,
             text: Some((fallback.into(), fallback_size)),
             icon: Some((icon_name, icon_size)),
+            clip: None,
         });
     }
 
@@ -701,6 +718,7 @@ impl Model {
                 border: Some((1., palette.satellite_border)),
                 text: None,
                 icon: None,
+                clip: None,
             });
             scene.label(sat_rect, full_sat, 10., palette.satellite_ink);
             scene.hits.push((sat_rect, Action::CancelJob(job_id)));
@@ -944,13 +962,26 @@ impl Model {
         }
 
         // 2. LiveTranscriptPill (`LiveTranscriptPill.tsx` + `CapsuleStyles.css:627-741`):
-        // Frosted full pill (`height: 40`, `border-radius: 999px`) with spring width + per-glyph birth!
+        // Frosted full pill (`border-radius: 999px`) with spring width, clipped per-glyph birth,
+        // and clean vertical clearance above background processing satellites.
         let clean_transcript = self.transcript.trim().replace(['\r', '\n'], " ");
         let show_live_transcript =
             self.page.is_none() && self.show_transcript && !terminal(phase) && !clean_transcript.is_empty();
         let pill_top = pill_cy - height * 0.5;
-        let rail_gap = if siri { SIRI_RAIL_GAP } else { CLASSIC_RAIL_GAP };
-        let transcript_cy = pill_top - rail_gap - TRANSCRIPT_HEIGHT * 0.5;
+        let has_satellite = self.background_job.is_some() && (recording || processing(phase));
+        let rail_floor = if has_satellite {
+            // Satellite top edge is `pill_top - 20.0`; clear it cleanly before starting transcript rail.
+            (pill_top - 20.0).min(pill_top - if siri { SIRI_RAIL_GAP } else { CLASSIC_RAIL_GAP })
+                - 6.0
+        } else {
+            pill_top - if siri { SIRI_RAIL_GAP } else { CLASSIC_RAIL_GAP }
+        };
+        let transcript_h = if self.style == CapsuleStyle::Classic {
+            44.0
+        } else {
+            TRANSCRIPT_HEIGHT
+        };
+        let transcript_cy = rail_floor - transcript_h * 0.5;
 
         if show_live_transcript {
             self.sync_transcript_glyphs(&clean_transcript, now);
@@ -961,7 +992,7 @@ impl Model {
             let mut acc_w = 0.0f32;
             let mut start_idx = self.glyphs.len();
             for (idx, g) in self.glyphs.iter().enumerate().rev() {
-                let w = char_width(g.ch, font_sz) + 1.4;
+                let w = char_width(g.ch, font_sz) + 0.8;
                 if acc_w + w > inner_max && start_idx < self.glyphs.len() {
                     break;
                 }
@@ -986,20 +1017,27 @@ impl Model {
                 self.transcript_width_vel = 0.0;
             }
 
-            let pill_rect = Rect::centered(CENTER, transcript_cy, self.transcript_width, TRANSCRIPT_HEIGHT);
+            let pill_rect = Rect::centered(CENTER, transcript_cy, self.transcript_width, transcript_h);
             scene.panel(
                 pill_rect,
-                TRANSCRIPT_HEIGHT * 0.5,
+                transcript_h * 0.5,
                 frost_palette.transcript_fill,
                 Some((0.5, frost_palette.transcript_border)),
             );
 
-            // Render right-anchored glyphs with smooth rise + fade birth & left-edge fade when overflowing.
+            // Render right-anchored glyphs clipped strictly inside `pill_inner` so rising birth
+            // and width-spring transitions never bleed outside the rounded pill border.
+            let pill_clip = Rect {
+                x: pill_rect.x + TRANSCRIPT_PAD_X * 0.5,
+                y: pill_rect.y + 2.0,
+                w: (pill_rect.w - TRANSCRIPT_PAD_X).max(0.0),
+                h: (pill_rect.h - 4.0).max(0.0),
+            };
             let right_anchor = pill_rect.x + pill_rect.w - TRANSCRIPT_PAD_X;
             let left_clip = pill_rect.x + TRANSCRIPT_PAD_X;
             let mut cursor_x = right_anchor - acc_w;
             for g in visible_glyphs {
-                let gw = char_width(g.ch, font_sz) + 1.4;
+                let gw = char_width(g.ch, font_sz) + 0.8;
                 let gx_center = cursor_x + gw * 0.5;
                 let born_elapsed = if now >= g.born_at {
                     now.saturating_duration_since(g.born_at).as_secs_f32()
@@ -1016,9 +1054,10 @@ impl Model {
                     1.0
                 };
                 let alpha = ease * edge_fade;
-                if alpha > 0.02 && cursor_x + gw >= left_clip - 2.0 && cursor_x <= right_anchor + 2.0 {
-                    scene.label(
-                        Rect::centered(gx_center, transcript_cy + y_off, gw + 4.0, TRANSCRIPT_HEIGHT),
+                if alpha > 0.02 && cursor_x + gw >= pill_clip.x && cursor_x <= pill_clip.x + pill_clip.w {
+                    scene.label_clipped(
+                        Rect::centered(gx_center, transcript_cy + y_off, gw + 4.0, transcript_h),
+                        pill_clip,
                         g.ch.to_string(),
                         font_sz,
                         opacity(frost_palette.transcript_ink, alpha),
@@ -1036,9 +1075,9 @@ impl Model {
         // 3. Status Lane (`CapsuleTranslationBadge` / `CapsuleStyleBadge` / `CapsuleReferenceBadge`)
         // Positioned above transcript rail when visible (`capsuleLayout.ts:71-76`), else above pill.
         let badge_cy = if show_live_transcript {
-            transcript_cy - TRANSCRIPT_HEIGHT * 0.5 - 8.0 - 14.0
+            transcript_cy - transcript_h * 0.5 - 8.0 - 14.0
         } else {
-            pill_top - rail_gap - 14.0
+            rail_floor - 14.0
         };
         let has_badge = recording && !self.badge.is_empty();
         let has_ref = recording && self.reference_count > 0;
@@ -1145,14 +1184,15 @@ impl Model {
 }
 
 fn char_width(ch: char, size: f32) -> f32 {
-    if ch == ' ' {
-        size * 0.34
-    } else if ch.is_ascii_punctuation() || ch == '·' {
-        size * 0.42
-    } else if ch.is_ascii() {
-        size * 0.60
-    } else {
-        size
+    match ch {
+        ' ' => size * 0.30,
+        'i' | 'l' | 'I' | '!' | '|' | '\'' | '.' | ',' | ':' | ';' => size * 0.32,
+        'f' | 'j' | 'r' | 't' | '(' | ')' | '[' | ']' | '-' => size * 0.42,
+        'm' | 'w' | 'M' | 'W' => size * 0.84,
+        c if c.is_ascii_uppercase() => size * 0.66,
+        c if c.is_ascii_punctuation() || c == '·' => size * 0.44,
+        c if c.is_ascii() => size * 0.56,
+        _ => size,
     }
 }
 

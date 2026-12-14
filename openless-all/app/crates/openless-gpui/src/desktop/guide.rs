@@ -537,7 +537,6 @@ impl Desktop {
                     })));
             }
             "mode" => {
-                disabled |= prefs.pipeline_mode == PipelineMode::Deepseek;
                 let mut modes = self.row().flex_wrap().gap(px(12. * s));
                 for (mode, id, icon) in [
                     (PipelineMode::Traditional, "traditional", "mic"),

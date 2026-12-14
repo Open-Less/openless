@@ -31,7 +31,7 @@ fn windows() {
     cc::Build::new()
         .file("../../../../../windows/src-tauri/src/activity_app_icon_windows.c")
         .compile("openless_activity_app_icon");
-    for library in ["windowscodecs", "ole32", "shell32", "user32", "uuid"] {
+    for library in ["windowscodecs", "ole32", "shell32", "shcore", "user32", "uuid"] {
         println!("cargo:rustc-link-lib={library}");
     }
     println!("cargo::rustc-check-cfg=cfg(local_asr_sherpa)");

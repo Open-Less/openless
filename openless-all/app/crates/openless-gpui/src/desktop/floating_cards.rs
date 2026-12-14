@@ -311,7 +311,13 @@ impl Render for VocabSuggestionPanel {
             "vocabCard.title"
         });
 
-        let mut rows = div().flex().flex_col().gap(px(8.));
+        let mut rows = div()
+            .id("vocab-rows-scroll")
+            .max_h(px(196.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(8.));
         for (idx, item) in self.suggestions.iter().enumerate() {
             let accept_id = item.id.clone();
             let reject_id = item.id.clone();
@@ -333,14 +339,18 @@ impl Render for VocabSuggestionPanel {
                             .text_size(px(12.5))
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .flex_shrink()
                                     .text_color(rgba(muted))
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .child(item.pattern.clone()),
                             )
-                            .child(div().text_color(rgba(muted)).child("→"))
+                            .child(div().flex_shrink_0().text_color(rgba(muted)).child("→"))
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .flex_shrink()
                                     .text_color(rgba(ink))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .overflow_hidden()
@@ -552,6 +562,9 @@ impl Desktop {
         if let Some(panel) = self.vocab_card.take() {
             let _ = panel.update(cx, |_, window, _| window.remove_window());
         }
+        if let Some(panel) = self.selection_notice.take() {
+            let _ = panel.update(cx, |_, window, _| window.remove_window());
+        }
     }
 
     pub(super) fn show_insert_fallback_card(
@@ -569,8 +582,10 @@ impl Desktop {
         let Some((display_id, (wx, wy, ww, wh))) = target_display_and_work_area(window, cx) else {
             return;
         };
+        // Size tightly to text content so transparent margins never block clicks in other apps.
+        let est_lines = ((text.chars().count() as f32 / 24.0).ceil() as f32).clamp(1.0, 8.0);
         let card_w = 340.0f32;
-        let card_h = 232.0f32;
+        let card_h = (88.0 + est_lines * 18.0).clamp(112.0, 232.0);
         let bounds = Bounds {
             origin: point(px(wx + ww - card_w - 12.0), px(wy + wh - card_h - 12.0)),
             size: size(px(card_w), px(card_h)),
@@ -604,26 +619,27 @@ impl Desktop {
             }
             return;
         }
-        if let Some(existing) = &self.vocab_card {
-            let updated = existing.update(cx, |view, window, cx| {
-                view.suggestions = suggestions.clone();
-                view.dark = self.colors.is_dark;
-                view.schedule_expiry(window, cx);
-                cx.notify();
-            });
-            if updated.is_ok() {
-                return;
-            }
-            self.vocab_card = None;
+        // Always recreate when item count changes (or when stacking above fallback_card)
+        // so the floating window fits tightly without clipping or transparent click-blocking.
+        if let Some(prev) = self.vocab_card.take() {
+            let _ = prev.update(cx, |_, window, _| window.remove_window());
         }
         let Some((display_id, (wx, wy, ww, wh))) = target_display_and_work_area(window, cx) else {
             return;
         };
         let rows = suggestions.len().clamp(1, 5) as f32;
         let card_w = 340.0f32;
-        let card_h = (74.0 + rows * 38.0).min(280.0);
+        let card_h = (64.0 + rows * 36.0).min(272.0);
+        let bottom_offset = if self.fallback_card.is_some() {
+            248.0
+        } else {
+            12.0
+        };
         let bounds = Bounds {
-            origin: point(px(wx + ww - card_w - 12.0), px(wy + wh - card_h - 12.0)),
+            origin: point(
+                px(wx + ww - card_w - 12.0),
+                px((wy + wh - card_h - bottom_offset).max(wy + 12.0)),
+            ),
             size: size(px(card_w), px(card_h)),
         };
         let backend = self.backend.clone();

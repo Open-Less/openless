@@ -66,11 +66,15 @@ impl Desktop {
                 },
             );
 
-        let section = self.detail.unwrap_or(match current {
-            PipelineMode::Traditional => "asr",
-            PipelineMode::Deepseek => "deepseek",
-            PipelineMode::Multimodal => "omni",
-        });
+        let section = if current == PipelineMode::Deepseek {
+            "deepseek"
+        } else {
+            self.detail.unwrap_or(match current {
+                PipelineMode::Traditional => "asr",
+                PipelineMode::Deepseek => "deepseek",
+                PipelineMode::Multimodal => "omni",
+            })
+        };
 
         let asr_configured = self
             .data
@@ -91,12 +95,17 @@ impl Desktop {
             .gap(px(4. * s))
             .border_b_1()
             .border_color(c.line_soft);
-        for key in ["deepseek", "asr", "llm", "omni", "models"] {
+        let service_tabs: &[&str] = if cfg!(target_os = "macos") {
+            &["asr", "llm", "omni", "connections"]
+        } else {
+            &["asr", "llm", "omni", "models", "connections"]
+        };
+        for &key in service_tabs {
             let active = section == key;
             let inactive_for_mode = match current {
-                PipelineMode::Traditional => key == "omni" || key == "deepseek",
-                PipelineMode::Multimodal => matches!(key, "asr" | "llm" | "deepseek"),
-                PipelineMode::Deepseek => key != "deepseek",
+                PipelineMode::Traditional => key == "omni",
+                PipelineMode::Multimodal => matches!(key, "asr" | "llm"),
+                PipelineMode::Deepseek => true,
             };
             let missing_dot = match key {
                 "asr" if current == PipelineMode::Traditional => !asr_configured,
@@ -160,9 +169,30 @@ impl Desktop {
             .flex_col()
             .gap(px(16. * s))
             .child(pipeline_section)
-            .child(toolbar);
+            .when(current != PipelineMode::Deepseek, |col| col.child(toolbar));
         if section == "deepseek" {
             return body.child(self.deepseek_settings(cx));
+        }
+        if section == "connections" {
+            return body.child(
+                self.settings_section()
+                    .child(self.section_title(self.t("settings.network.title")))
+                    .child(self.setting_row_2col(
+                        self.t("settings.network.useSystemProxyLabel"),
+                        self.t_opt("settings.network.useSystemProxyDesc").map(Into::into),
+                        true,
+                        self.ol_switch(
+                            "services-use-system-proxy",
+                            prefs.use_system_proxy,
+                            false,
+                            self.pending,
+                            cx,
+                            |view, next, _, cx| {
+                                view.update_setting(cx, move |p| p.use_system_proxy = next);
+                            },
+                        ),
+                    )),
+            );
         }
         if section == "omni" {
             let active_omni = if self.data.active_omni.is_empty() {
@@ -238,29 +268,7 @@ impl Desktop {
                             ButtonSize::Sm,
                             cx,
                             move |view, _, cx| {
-                                let backend = view.backend.clone();
-                                let target = test.clone();
-                                let sender = view.sender.clone();
-                                let text = view.t("settings.channels.passed");
-                                let fail = view.t("settings.channels.failedPlain");
-                                view.perform(cx, async move {
-                                    let check = backend
-                                        .services()
-                                        .provider
-                                        .validate(openless_core::ProviderRequest {
-                                            kind: ProviderKind::Omni,
-                                            thinking_enabled: false,
-                                            channel_id: Some(target),
-                                        })
-                                        .await?;
-                                    anyhow::ensure!(check.ok, "{fail}");
-                                    let _ = sender
-                                        .send(crate::Message::Host(
-                                            openless_core::HostAction::Notify(text),
-                                        ))
-                                        .await;
-                                    Ok(())
-                                });
+                                view.validate_provider_card(ProviderKind::Omni, test.clone(), cx);
                             },
                         ))
                         .child(self.ol_icon_button(
@@ -549,8 +557,9 @@ impl Desktop {
                 grip = reorder_col;
             }
 
+            let switch_id = gpui::SharedString::from(format!("enabled:{}", channel.id));
             let enable_pill = div()
-                .id(("enabled-pill", i))
+                .id(gpui::SharedString::from(format!("enabled-pill:{}", channel.id)))
                 .h(px(32. * s))
                 .px(px(12. * s))
                 .rounded(px(RADIUS_CONTROL * s))
@@ -564,7 +573,7 @@ impl Desktop {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c.ink_2)
                 .child(self.ol_switch(
-                    ("enabled", i),
+                    switch_id,
                     enabled,
                     true,
                     self.pending,
@@ -712,6 +721,12 @@ impl Desktop {
         }
         body = body.child(list);
         body.child(self.label(self.t("settings.channels.orderHint")))
+            .child(
+                div()
+                    .text_size(px(12. * s))
+                    .text_color(c.ink_4)
+                    .child(self.t("settings.providers.credentialStorageNotice")),
+            )
     }
 
     fn perform_model(

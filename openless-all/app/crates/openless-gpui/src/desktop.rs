@@ -136,6 +136,8 @@ pub struct Desktop {
     notice: Option<String>,
     notice_error: bool,
     notice_timer: Option<gpui::Task<()>>,
+    toast_seq: u64,
+    dialog_seq: u64,
     pending_toast: Option<String>,
     input: Entity<InputState>,
     secondary: Entity<InputState>,
@@ -174,7 +176,7 @@ pub struct Desktop {
     model_ops: HashSet<ModelKey>,
     downloads: HashMap<ModelKey, openless_core::LocalAsrDownloadProgress>,
     tested_model: Option<Box<openless_core::LocalAsrTestResult>>,
-    switch_gen: HashMap<gpui::SharedString, (u64, bool)>,
+    switch_gen: HashMap<gpui::SharedString, (u64, bool, std::time::Instant)>,
     page_scroll: gpui::ScrollHandle,
     nav_scroll: gpui::ScrollHandle,
     settings_nav_scroll: gpui::ScrollHandle,
@@ -359,6 +361,8 @@ impl Desktop {
             notice: None,
             notice_error: false,
             notice_timer: None,
+            toast_seq: 0,
+            dialog_seq: 0,
             pending_toast: None,
             dialog: None,
             dialog_field: None,
@@ -1280,6 +1284,7 @@ impl Desktop {
     }
 
     pub(super) fn show_toast(&mut self, text: String, is_error: bool, cx: &mut Context<Self>) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
         self.notice = Some(text);
         self.notice_error = is_error;
         let ttl = if is_error {

@@ -57,13 +57,18 @@ impl Render for Capsule {
         );
         for layer in scene.layers {
             let r = layer.rect;
+            let (left, top) = if let Some(clip) = layer.clip {
+                (r.x - clip.x, r.y - clip.y)
+            } else {
+                (r.x, r.y)
+            };
             let element = div()
                 .absolute()
-                .left(px(r.x))
-                .top(px(r.y))
+                .left(px(left))
+                .top(px(top))
                 .w(px(r.w))
                 .h(px(r.h));
-            root = root.child(if let Some((icon_name, icon_sz)) = layer.icon {
+            let painted = if let Some((icon_name, icon_sz)) = layer.icon {
                 element
                     .flex()
                     .items_center()
@@ -91,6 +96,18 @@ impl Render for Capsule {
                     .when_some(layer.border, |element, (width, color)| {
                         element.border(px(width)).border_color(rgba(color))
                     })
+            };
+            root = root.child(if let Some(clip) = layer.clip {
+                div()
+                    .absolute()
+                    .left(px(clip.x))
+                    .top(px(clip.y))
+                    .w(px(clip.w))
+                    .h(px(clip.h))
+                    .overflow_hidden()
+                    .child(painted)
+            } else {
+                painted
             });
         }
         for (index, (r, action)) in scene.hits.into_iter().enumerate() {
@@ -138,6 +155,9 @@ impl Desktop {
                     .update(state, &view.backend.get_preferences(), &view.backend);
                 cx.notify();
             });
+            for other in self.capsules.iter().skip(1) {
+                let _ = other.update(cx, |_, _, cx| cx.notify());
+            }
         }
     }
 
@@ -151,6 +171,9 @@ impl Desktop {
                 model.transcript = self.transcript.text().to_owned();
                 cx.notify();
             });
+            for other in self.capsules.iter().skip(1) {
+                let _ = other.update(cx, |_, _, cx| cx.notify());
+            }
         }
     }
 

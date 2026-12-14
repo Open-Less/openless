@@ -558,6 +558,67 @@ impl Desktop {
                             },
                         )
                     })
+                    .child({
+                        // Miniature live preview matching `<CapsuleStylePreview />` in RecordingInputSection.tsx.
+                        let s = self.scale();
+                        let c = self.colors;
+                        let is_siri = p.capsule_style == CapsuleStyle::Siri;
+                        let bars = [6.0f32, 10.0, 14.0, 18.0, 12.0, 16.0, 9.0, 13.0, 7.0];
+                        let mut wave = div().flex().items_center().gap(px(2.5 * s));
+                        for (idx, h) in bars.into_iter().enumerate() {
+                            let color: gpui::Hsla = if is_siri {
+                                match idx % 3 {
+                                    0 => gpui::rgb(0x52e7ff).into(),
+                                    1 => gpui::rgb(0xbe67ff).into(),
+                                    _ => gpui::rgb(0xff6eb9).into(),
+                                }
+                            } else if c.is_dark {
+                                gpui::rgb(0xa7c7ff).into()
+                            } else {
+                                gpui::rgb(0x1d4ed8).into()
+                            };
+                            wave = wave.child(
+                                div()
+                                    .w(px(2. * s))
+                                    .h(px(h * s))
+                                    .rounded_full()
+                                    .bg(color),
+                            );
+                        }
+                        div()
+                            .w_full()
+                            .py(px(12. * s))
+                            .px(px(16. * s))
+                            .my(px(4. * s))
+                            .rounded(px(RADIUS_CONTROL * s))
+                            .bg(c.surface_2)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .h(px(if is_siri { 40. } else { 32. } * s))
+                                    .px(px(18. * s))
+                                    .rounded_full()
+                                    .bg(if is_siri {
+                                        gpui::rgb(0x101221).into()
+                                    } else if c.is_dark {
+                                        gpui::rgb(0x202734).into()
+                                    } else {
+                                        gpui::white()
+                                    })
+                                    .border_1()
+                                    .border_color(if is_siri {
+                                        gpui::transparent_black()
+                                    } else {
+                                        c.line_strong
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(wave),
+                            )
+                    })
                     .child(self.switch(
                         "settings.recording.capsuleTranscriptLabel",
                         p.capsule_transcript_enabled,
@@ -568,7 +629,7 @@ impl Desktop {
                         card.child(self.number_control(
                             "settings.recording.capsuleTranscriptFontSize",
                             p.capsule_transcript_font_size.into(),
-                            10..=28,
+                            12..=20,
                             1,
                             cx,
                             |p, v| p.capsule_transcript_font_size = v as u8,
@@ -769,6 +830,36 @@ impl Desktop {
         let s = self.scale();
         let selection = self
             .settings_section()
+            .child(self.setting_row_2col(
+                self.t("voiceEdit.title"),
+                self.t_opt("voiceEdit.description").map(Into::into),
+                true,
+                self.row()
+                    .gap(px(8. * s))
+                    .child(self.ol_switch(
+                        "voice-edit-enabled",
+                        p.voice_edit_enabled,
+                        false,
+                        self.pending,
+                        cx,
+                        |view, next, _, cx| {
+                            view.update_setting(cx, move |p| p.voice_edit_enabled = next);
+                        },
+                    ))
+                    .child(
+                        self.ol_button(
+                            "open-voice-edit-panel",
+                            self.t("voiceEdit.openPanel"),
+                            ButtonVariant::Secondary,
+                            ButtonSize::Sm,
+                            cx,
+                            |_, _, _| {
+                                crate::platform_voice_edit::start();
+                            },
+                        )
+                        .when(!p.voice_edit_enabled, |b| b.opacity(0.45)),
+                    ),
+            ))
             .child(self.shortcut_row(
                 "selection",
                 self.t("settings.selectionWorkspace.polishHotkey"),
@@ -793,6 +884,22 @@ impl Desktop {
                             openless_core::SelectionVoiceIntentMode::Heuristic
                         }
                     },
+                ))
+                .child(self.choices(
+                    "settings.selectionWorkspace.editPlanFormat",
+                    p.selection_voice_edit_plan_format,
+                    &[
+                        (
+                            openless_core::edit_plan::EditPlanFormat::Xml,
+                            "settings.selectionWorkspace.editPlanFormatXml",
+                        ),
+                        (
+                            openless_core::edit_plan::EditPlanFormat::Json,
+                            "settings.selectionWorkspace.editPlanFormatJson",
+                        ),
+                    ],
+                    cx,
+                    |p, v| p.selection_voice_edit_plan_format = v,
                 ))
                 .child(self.edit_setting(Field::Keywords, cx))
                 .child(self.edit_setting(Field::Prompt, cx))
@@ -1142,6 +1249,26 @@ impl Desktop {
                 .into_any_element(),
             ))
             .child(compact_row(
+                self.t("modal.about.qq"),
+                false,
+                self.ol_button(
+                    "modal.about.qq",
+                    format!("{} ↗", self.t("modal.about.qq")),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    |view, _, cx| {
+                        let url = if view.catalog.language().starts_with("zh") {
+                            "https://openless.top/zh/community/"
+                        } else {
+                            "https://openless.top/en/community/"
+                        };
+                        cx.open_url(url);
+                    },
+                )
+                .into_any_element(),
+            ))
+            .child(compact_row(
                 self.t("modal.sections.releaseNotes"),
                 false,
                 self.ol_button(
@@ -1153,6 +1280,56 @@ impl Desktop {
                     |_, _, cx| cx.open_url("https://github.com/Open-Less/openless/releases"),
                 )
                 .into_any_element(),
+            ))
+            .child(compact_row(
+                self.t("shell.footer.helpPopover.credits"),
+                false,
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(6. * s))
+                    .child(self.ol_button(
+                        "credit-gh-activity",
+                        "Rare UI · GitHub Activity",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |_, _, cx| cx.open_url("https://rareui.com/components/githubactivity"),
+                    ))
+                    .child(self.ol_button(
+                        "credit-pw-input",
+                        "Rare UI · Password Input",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |_, _, cx| cx.open_url("https://www.rareui.com/components/passwordinput"),
+                    ))
+                    .child(self.ol_button(
+                        "credit-toast",
+                        "Rare UI · Toast",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |_, _, cx| cx.open_url("https://www.rareui.com/components/toast"),
+                    ))
+                    .child(self.ol_button(
+                        "credit-promptbox",
+                        "Rare UI · Prompt Box",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |_, _, cx| cx.open_url("https://rareui.com/components/promptbox"),
+                    ))
+                    .child(self.ol_button(
+                        "credit-kubai",
+                        "Kubai Icons",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        |_, _, cx| cx.open_url("https://icons.kubai.design/"),
+                    ))
+                    .into_any_element(),
             ));
 
         let auto_on = p.auto_update_check;

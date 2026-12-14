@@ -814,9 +814,10 @@ pub fn format_error_notice(raw: &str, catalog: &crate::locale::Catalog) -> Forma
             description: None,
         };
     }
-    if let Some(key) = sync_error_key(trimmed) {
+    let sync_key = sync_error_key(trimmed);
+    if sync_key != "unknown" {
         return FormattedNotice {
-            title: catalog.text(key),
+            title: catalog.text(&format!("cloudSyncE2ee.errors.{sync_key}")),
             description: None,
         };
     }

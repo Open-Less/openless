@@ -250,13 +250,48 @@ impl Editor {
                 match result {
                     Ok(snap) => {
                         editor.failed_accounts = snap.failed_accounts;
-                        editor.volcengine_service = snap.volcengine_service;
-                        editor.volcengine_auth_mode = snap.volcengine_auth_mode;
+                        editor.volcengine_service = snap.volcengine_service.clone();
+                        editor.volcengine_auth_mode = snap.volcengine_auth_mode.clone();
                         editor.llm_protocol = snap.llm_protocol.clone();
                         editor.bailian_protocol = snap.bailian_protocol;
                         editor.asr_advanced = snap.asr_advanced;
                         editor.raw_asr_advanced = snap.raw_asr_advanced;
-                        editor.realtime_options = snap.realtime_options;
+                        editor.realtime_options = snap.realtime_options.clone();
+                        editor
+                            .original
+                            .insert("volcengine.service".into(), snap.volcengine_service);
+                        editor
+                            .original
+                            .insert("volcengine.auth_mode".into(), snap.volcengine_auth_mode);
+                        editor.original.insert(
+                            llm_protocol::REQUEST_FORMAT_ACCOUNT.into(),
+                            app_service::format_request_format(snap.llm_protocol.format).into(),
+                        );
+                        editor.original.insert(
+                            llm_protocol::SERVICE_TIER_ACCOUNT.into(),
+                            app_service::format_service_tier(snap.llm_protocol.service_tier).into(),
+                        );
+                        editor.original.insert(
+                            llm_protocol::MESSAGES_THINKING_ACCOUNT.into(),
+                            app_service::format_messages_thinking(
+                                snap.llm_protocol.messages_thinking,
+                            )
+                            .into(),
+                        );
+                        editor.original.insert(
+                            llm_protocol::MAX_TOKENS_ACCOUNT.into(),
+                            snap.llm_protocol.max_tokens.to_string(),
+                        );
+                        editor.original.insert(
+                            llm_protocol::THINKING_BUDGET_ACCOUNT.into(),
+                            snap.llm_protocol.thinking_budget.to_string(),
+                        );
+                        if let Ok(rt_json) = serde_json::to_string(&snap.realtime_options) {
+                            editor.original.insert(
+                                openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT.into(),
+                                rt_json,
+                            );
+                        }
                         editor.max_tokens_input.update(cx, |state, cx| {
                             state.set_value(snap.llm_protocol.max_tokens.to_string(), window, cx);
                         });
@@ -325,6 +360,8 @@ impl Editor {
         let is_new = self.new;
         let existing_values = self.original.clone();
 
+        let use_defaults =
+            is_new || self.provider.provider_type.as_str() != self.original_provider_type;
         let mut add_field =
             |editor: &mut Self,
              account: &'static str,
@@ -337,7 +374,7 @@ impl Editor {
                     .or_else(|| default.clone())
                     .unwrap_or_default();
                 let prefill = existing_values.get(account).cloned().or_else(|| {
-                    if is_new {
+                    if use_defaults {
                         default.clone()
                     } else {
                         None
@@ -658,7 +695,7 @@ impl Editor {
                 .child(view.label(view.t("settings.channels.providerLabel")))
                 .child(view.ol_select(
                     "channel-provider-select",
-                    current_label,
+                    current_label.clone(),
                     ptype.to_owned(),
                     preset_options,
                     Corner::TopLeft,
@@ -679,6 +716,18 @@ impl Editor {
                             .cloned()
                         {
                             editor.provider = next;
+                            // Reset stale provider-specific endpoint/model values so the newly
+                            // chosen provider's defaults populate cleanly (`ChannelEditor.tsx`).
+                            for key in [
+                                "ark.endpoint",
+                                "ark.model_id",
+                                "asr.endpoint",
+                                "asr.model",
+                                "omni.endpoint",
+                                "omni.model",
+                            ] {
+                                editor.original.remove(key);
+                            }
                             editor.llm_protocol = LlmProtocolConfig {
                                 format: LlmRequestFormat::default_for(
                                     editor.provider.provider_type.as_str(),
@@ -699,7 +748,7 @@ impl Editor {
                     .text_size(px(14.5 * s))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.ink)
-                    .child(current_label),
+                    .child(current_label.clone()),
             );
         }
 
@@ -1460,28 +1509,50 @@ impl Editor {
             edits.push((field.account, (!value.is_empty()).then_some(value)));
         }
 
+        let provider_changed = provider_type != self.original_provider_type;
+        let is_new = self.new;
+        let original = &self.original;
+        let push_if_changed =
+            |edits: &mut Vec<(&'static str, Option<String>)>,
+             account: &'static str,
+             next: String| {
+                if is_new
+                    || provider_changed
+                    || original.get(account).map(String::as_str) != Some(next.as_str())
+                {
+                    edits.push((account, Some(next)));
+                }
+            };
+
         if self.provider.auth_requirement == AuthRequirement::Volcengine {
-            edits.push(("volcengine.service", Some(self.volcengine_service.clone())));
-            edits.push((
+            push_if_changed(
+                &mut edits,
+                "volcengine.service",
+                self.volcengine_service.clone(),
+            );
+            push_if_changed(
+                &mut edits,
                 "volcengine.auth_mode",
-                Some(if self.volcengine_service == "agent_plan" {
+                if self.volcengine_service == "agent_plan" {
                     "api_key".into()
                 } else {
                     self.volcengine_auth_mode.clone()
-                }),
-            ));
+                },
+            );
         }
 
         if self.kind == ProviderKind::Llm && !self.provider.supported_request_formats.is_empty() {
-            edits.push((
+            push_if_changed(
+                &mut edits,
                 llm_protocol::REQUEST_FORMAT_ACCOUNT,
-                Some(app_service::format_request_format(self.llm_protocol.format).into()),
-            ));
+                app_service::format_request_format(self.llm_protocol.format).into(),
+            );
             if matches!(provider_type.as_str(), "ark" | "openai") {
-                edits.push((
+                push_if_changed(
+                    &mut edits,
                     llm_protocol::SERVICE_TIER_ACCOUNT,
-                    Some(app_service::format_service_tier(self.llm_protocol.service_tier).into()),
-                ));
+                    app_service::format_service_tier(self.llm_protocol.service_tier).into(),
+                );
             }
             if self.llm_protocol.format == LlmRequestFormat::Messages {
                 let max_tokens = self
@@ -1493,14 +1564,17 @@ impl Editor {
                     .ok()
                     .filter(|&n| n > 0)
                     .ok_or_else(|| view.t("settings.providers.llmTokenLimitInvalid"))?;
-                edits.push((
+                push_if_changed(
+                    &mut edits,
                     llm_protocol::MESSAGES_THINKING_ACCOUNT,
-                    Some(
-                        app_service::format_messages_thinking(self.llm_protocol.messages_thinking)
-                            .into(),
-                    ),
-                ));
-                edits.push((llm_protocol::MAX_TOKENS_ACCOUNT, Some(max_tokens.to_string())));
+                    app_service::format_messages_thinking(self.llm_protocol.messages_thinking)
+                        .into(),
+                );
+                push_if_changed(
+                    &mut edits,
+                    llm_protocol::MAX_TOKENS_ACCOUNT,
+                    max_tokens.to_string(),
+                );
                 if self.llm_protocol.messages_thinking == MessagesThinking::Budget {
                     let budget = self
                         .thinking_budget_input
@@ -1511,7 +1585,11 @@ impl Editor {
                         .ok()
                         .filter(|&n| n >= 1024 && n < max_tokens)
                         .ok_or_else(|| view.t("settings.providers.llmThinkingBudgetInvalid"))?;
-                    edits.push((llm_protocol::THINKING_BUDGET_ACCOUNT, Some(budget.to_string())));
+                    push_if_changed(
+                        &mut edits,
+                        llm_protocol::THINKING_BUDGET_ACCOUNT,
+                        budget.to_string(),
+                    );
                 }
             }
         }
@@ -1544,10 +1622,11 @@ impl Editor {
             && provider_rules::is_realtime_omni_provider(&provider_type)
         {
             if let Ok(json) = serde_json::to_string(&self.realtime_options) {
-                edits.push((
+                push_if_changed(
+                    &mut edits,
                     openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT,
-                    Some(json),
-                ));
+                    json,
+                );
             }
         }
 
@@ -1768,12 +1847,58 @@ impl Desktop {
             ChannelKind::Asr => ProviderKind::Asr,
             ChannelKind::Llm => ProviderKind::Llm,
         };
+        self.validate_provider_card(pkind, id, cx);
+    }
+
+    pub(super) fn validate_provider_card(
+        &mut self,
+        pkind: ProviderKind,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending {
+            return;
+        }
         let thinking = self.backend.get_preferences().llm_thinking_enabled;
         let backend = self.backend.clone();
-        self.perform(cx, async move {
-            app_service::validate_provider(&backend, pkind, id, thinking).await?;
-            Ok(())
+        self.pending = true;
+        cx.notify();
+        let worker = tokio::spawn(async move {
+            app_service::validate_provider(&backend, pkind, id, thinking).await
         });
+        cx.spawn(async move |view, cx| {
+            let result = worker.await;
+            let _ = view.update(cx, |view, cx| {
+                view.pending = false;
+                match result {
+                    Ok(Ok(ValidationOutcome::Passed { latency_ms })) => {
+                        let msg = format!(
+                            "{} · {} ms",
+                            view.t("settings.channels.passed"),
+                            latency_ms
+                        );
+                        view.show_toast(msg, false, cx);
+                        view.invalidate_credentials();
+                        view.reload(cx);
+                    }
+                    Ok(Ok(ValidationOutcome::Failed { error })) => {
+                        let msg = view.localize_provider_error(&error);
+                        view.show_toast(msg, true, cx);
+                        view.invalidate_credentials();
+                        view.reload(cx);
+                    }
+                    Ok(Err(error)) => {
+                        let msg = view.localize_provider_error(&error.to_string());
+                        view.show_toast(msg, true, cx);
+                    }
+                    Err(_) => {
+                        let msg = view.t("common.operationFailed");
+                        view.show_toast(msg, true, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn localize_provider_error(&self, message: &str) -> String {

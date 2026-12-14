@@ -1066,7 +1066,15 @@ impl Desktop {
         let id: ElementId = id.into();
         let sw_key: SharedString = format!("{id:?}").into();
         let anim_state = self.switch_gen.get(&sw_key).copied();
-        let display_checked = anim_state.map(|(_, target)| target).unwrap_or(checked);
+        let display_checked = match anim_state {
+            Some((_, target, started))
+                if target == checked
+                    || started.elapsed() < std::time::Duration::from_millis(800) =>
+            {
+                target
+            }
+            _ => checked,
+        };
         let (w, h, knob) = if small {
             (24.0, 14.0, 10.0)
         } else {
@@ -1080,7 +1088,9 @@ impl Desktop {
             .rounded_full()
             .bg(c.toggle_knob)
             .when(!small, |k| k.shadow(c.shadow_knob()));
-        let knob_el: AnyElement = if let Some((gen_id, target)) = anim_state {
+        let knob_el: AnyElement = if let Some((gen_id, target, started)) = anim_state
+            && (target == checked || started.elapsed() < std::time::Duration::from_millis(800))
+        {
             let anim_id = ElementId::Name(SharedString::from(format!("sw:{sw_key}:{gen_id}")));
             knob_base
                 .with_animation(
@@ -1131,11 +1141,13 @@ impl Desktop {
                     let next_gen = view
                         .switch_gen
                         .get(&sw_key)
-                        .map(|(g, _)| *g)
+                        .map(|(g, _, _)| *g)
                         .unwrap_or(0)
                         + 1;
-                    view.switch_gen
-                        .insert(sw_key.clone(), (next_gen, next_checked));
+                    view.switch_gen.insert(
+                        sw_key.clone(),
+                        (next_gen, next_checked, std::time::Instant::now()),
+                    );
                     on_toggle(view, next_checked, window, cx);
                 }));
         }
@@ -1562,7 +1574,7 @@ impl Desktop {
             }
         };
 
-        let toast_anim_id = ElementId::Name(SharedString::from(format!("toast:{text}")));
+        let toast_anim_id = ElementId::Name(SharedString::from(format!("toast:{}", self.toast_seq)));
         let top_base = if cfg!(target_os = "macos") { 36. } else { 14. };
         div()
             .absolute()

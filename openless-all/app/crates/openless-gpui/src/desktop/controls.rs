@@ -505,31 +505,43 @@ impl Desktop {
 
         let right: Option<AnyElement> = match self.page {
             Page::Overview => {
-                let omni = self.data.credentials.as_ref().is_some_and(|status| {
-                    status.pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal
-                });
-                let mut providers = vec![
-                    (
-                        "asr",
-                        "mic",
-                        "overview.serviceHint.asr",
-                        self.data.credentials.as_ref().map(|st| st.asr_configured),
-                    ),
-                    (
-                        "llm",
-                        "text",
-                        "overview.serviceHint.llm",
-                        self.data.credentials.as_ref().map(|st| st.llm_configured),
-                    ),
-                ];
-                if omni {
-                    providers = vec![(
+                let mode = self
+                    .data
+                    .credentials
+                    .as_ref()
+                    .map(|status| status.pipeline_mode)
+                    .unwrap_or(openless_core::shared_types::PipelineMode::Traditional);
+                let providers = match mode {
+                    openless_core::shared_types::PipelineMode::Multimodal => vec![(
                         "omni",
                         "mic",
                         "overview.serviceHint.omni",
                         self.data.credentials.as_ref().map(|st| st.omni_configured),
-                    )];
-                }
+                    )],
+                    openless_core::shared_types::PipelineMode::Deepseek => vec![(
+                        "deepseek",
+                        "sparkle",
+                        "modal.serviceViews.deepseek",
+                        self.data
+                            .credentials
+                            .as_ref()
+                            .map(|st| st.asr_configured && st.llm_configured),
+                    )],
+                    openless_core::shared_types::PipelineMode::Traditional => vec![
+                        (
+                            "asr",
+                            "mic",
+                            "overview.serviceHint.asr",
+                            self.data.credentials.as_ref().map(|st| st.asr_configured),
+                        ),
+                        (
+                            "llm",
+                            "text",
+                            "overview.serviceHint.llm",
+                            self.data.credentials.as_ref().map(|st| st.llm_configured),
+                        ),
+                    ],
+                };
                 let mut strip = self.row().gap(px(6. * s));
                 for (id, icon, key, configured) in providers {
                     let color = match configured {
@@ -660,6 +672,8 @@ impl Desktop {
             return receiver;
         }
         self.notice = None;
+        self.switch_gen.clear();
+        self.dialog_seq = self.dialog_seq.wrapping_add(1);
         self.dialog_focus = window.focused(cx);
         self.dialog_result = Some(sender);
         if let Dialog::Channel(kind, id) = &dialog {
@@ -747,6 +761,7 @@ impl Desktop {
             self.backend.cancel_history_learning(&state.token);
         }
         self.vocab.finish_editor();
+        self.switch_gen.clear();
         self.dialog_events = None;
         self.channel = None;
         self.dialog = None;
@@ -923,6 +938,7 @@ impl Desktop {
             .id("dialog-card")
             .w_full()
             .min_w_0()
+            .max_h_full()
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -938,13 +954,16 @@ impl Desktop {
                     .relative()
                     .w_full()
                     .min_w_0()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .max_h(px(520. * s))
                     .child(
                         div()
                             .id("modal-scroll")
-                            .size_full()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
                             .flex()
                             .flex_col()
                             .overflow_y_scroll()
@@ -964,8 +983,12 @@ impl Desktop {
             .w(px(dialog_width * s))
             .max_w(gpui::relative(0.94))
             .max_h(gpui::relative(0.9))
+            .flex()
+            .flex_col()
             .child(card);
 
+        let dialog_anim_id =
+            ElementId::Name(SharedString::from(format!("dialog-enter:{}", self.dialog_seq)));
         div()
             .id("dialog")
             .absolute()
@@ -977,7 +1000,7 @@ impl Desktop {
             .bg(c.overlay_bg)
             .on_click(cx.listener(|view, _, window, cx| view.dismiss(window, cx)))
             .child(container.with_animation(
-                "dialog-enter",
+                dialog_anim_id,
                 Animation::new(std::time::Duration::from_millis(240))
                     .with_easing(gpui::ease_out_quint()),
                 move |el, progress| {

@@ -36,7 +36,9 @@ impl Desktop {
                     if reply.await? == 0 {
                         #[cfg(target_os = "macos")]
                         {
-                            let _ = tokio::task::spawn_blocking(crate::native::import_official_credentials).await;
+                            // Propagate Keychain access denials instead of silently restarting with 0 keys.
+                            tokio::task::spawn_blocking(crate::native::import_official_credentials)
+                                .await??;
                         }
                         tokio::task::spawn_blocking(move || profile_copy::stage(&dir)).await??;
                         let _ = sender.send(Message::RestartWithCopy).await;

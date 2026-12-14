@@ -1198,10 +1198,12 @@ impl Desktop {
                         template.name.clone()
                     } else {
                         match template.id.as_str() {
-                            "ai-dev" | "programming" | "dev" => "Software & AI".into(),
-                            "product" | "design" => "Product & Design".into(),
+                            "programmer" | "ai-dev" | "programming" | "dev" => {
+                                "Software & AI".into()
+                            }
+                            "product-design" | "product" | "design" => "Product & Design".into(),
+                            "finance-ops" | "finance" => "Business & Finance".into(),
                             "medical" => "Medical".into(),
-                            "finance" => "Finance".into(),
                             "legal" => "Legal".into(),
                             _ => template.name.clone(),
                         }

@@ -3090,13 +3090,41 @@ impl CredentialsVault {
         last_vault_read_error_slot().lock().clone()
     }
 
-    /// Replaces local provider/suite credentials from a validated `credentials.v2` JSON payload
-    /// (used by isolated development profiles importing a read-only copy of production providers).
-    /// Preserves device/account-private auth tokens and refreshes the in-memory vault cache.
+    /// Imports provider channels, API keys, Omni configs, DeepSeek suite, and Web Search
+    /// credentials from an external read-only credential source (e.g., official `com.openless.app`
+    /// Keychain / legacy `credentials.v1` / `~/.openless/credentials.json`).
+    /// Runs channel migration and platform ASR retirement, preserves device/account-private
+    /// `marketplace` and `cloud_sync` state, and refreshes the in-memory vault cache.
     #[allow(dead_code)]
-    pub fn import_sanitized_providers_json(raw: &str) -> Result<usize> {
-        let mut imported: CredsRoot =
-            serde_json::from_str(raw).context("decode imported credential payload")?;
+    pub fn import_from_external_reader(
+        mut read_account: impl FnMut(&str) -> Result<Option<String>>,
+        legacy_file_path: Option<PathBuf>,
+    ) -> Result<usize> {
+        let mut imported = load_desktop_credentials_readonly_with(
+            &mut read_account,
+            || {
+                let Some(path) = legacy_file_path else {
+                    return Ok(None);
+                };
+                match std::fs::read(path) {
+                    Ok(bytes) => {
+                        let bytes = zeroize::Zeroizing::new(bytes);
+                        let json = std::str::from_utf8(&bytes)
+                            .context("invalid legacy credential encoding")?;
+                        decode_single_credentials(json).map(Some)
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(_) => anyhow::bail!("could not read legacy credential source"),
+                }
+            },
+            true,
+        )?;
+        migrate_channels(&mut imported);
+        let mut metadata = credential_metadata(&imported);
+        let retired = super::credential_vault_backend().retired_asr_providers();
+        if metadata.retire_asr_providers(retired) {
+            apply_credential_metadata(&mut imported, metadata)?;
+        }
         let count = imported.providers.asr.len()
             + imported.providers.llm.len()
             + imported.omni.providers.len()
@@ -3112,7 +3140,10 @@ impl CredentialsVault {
                     .as_deref()
                     .is_some_and(|s| !s.trim().is_empty()),
             );
-        mutate_credentials(openless_core::credentials::ChangeOrigin::Local, |root| {
+        if count == 0 {
+            return Ok(0);
+        }
+        mutate_credentials(openless_core::credentials::ChangeOrigin::LocalOnly, |root| {
             imported.metadata_revision = root.metadata_revision.max(imported.metadata_revision) + 1;
             imported.marketplace = root.marketplace.clone();
             imported.cloud_sync = root.cloud_sync.clone();

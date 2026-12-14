@@ -7,7 +7,7 @@ use openless_core::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Guide,
     Sync,

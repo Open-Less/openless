@@ -115,6 +115,7 @@ struct Destination {
     title: &'static str,
     description: &'static str,
     keywords: &'static str,
+    beta: bool,
 }
 
 fn destinations() -> Vec<Destination> {
@@ -129,8 +130,9 @@ fn destinations() -> Vec<Destination> {
             title: "",
             description: "",
             keywords: "",
+            beta: false,
         });
-        let pages: &[(&str, &str, &str, &str, &str)] = match section {
+        let pages: &[(&str, &str, &str, &str, &str, bool)] = match section {
             "general" => &[
                 (
                     "recording",
@@ -138,6 +140,7 @@ fn destinations() -> Vec<Destination> {
                     "settings.generalPages.recordingTitle",
                     "settings.generalPages.recordingDesc",
                     "settings.recording.microphoneLabel settings.recording.voiceActivationLabel settings.recording.silenceAutoStopLabel settings.recording.audioCueLabel settings.recording.modeLabel",
+                    false,
                 ),
                 (
                     "translation",
@@ -145,6 +148,7 @@ fn destinations() -> Vec<Destination> {
                     "shiftTranslation.title",
                     "shiftTranslation.description",
                     "translation.title",
+                    false,
                 ),
                 (
                     "capsule",
@@ -152,6 +156,7 @@ fn destinations() -> Vec<Destination> {
                     "settings.generalPages.capsuleTitle",
                     "settings.generalPages.capsuleDesc",
                     "settings.recording.capsuleTranscriptLabel settings.recording.capsuleDisplayModeLabel",
+                    false,
                 ),
                 (
                     "textInput",
@@ -159,6 +164,7 @@ fn destinations() -> Vec<Destination> {
                     "settings.generalPages.textInputTitle",
                     "settings.generalPages.textInputDesc",
                     "settings.recording.restoreClipboardLabel settings.recording.pasteShortcutLabel settings.recording.macosNewlineModeLabel settings.selectionWorkspace.polishHotkey",
+                    false,
                 ),
                 (
                     "phone",
@@ -166,6 +172,7 @@ fn destinations() -> Vec<Destination> {
                     "settings.generalPages.phoneTitle",
                     "settings.generalPages.phoneDesc",
                     "settings.remoteInput.enableDesc",
+                    false,
                 ),
             ],
             "advanced" => &[
@@ -176,6 +183,7 @@ fn destinations() -> Vec<Destination> {
                     "experimentalAsr.title",
                     "modal.advancedPages.localModels",
                     "modal.serviceViews.models",
+                    true,
                 ),
                 #[cfg(not(target_os = "linux"))]
                 (
@@ -184,6 +192,7 @@ fn destinations() -> Vec<Destination> {
                     "askEntrySettings.routing",
                     "askEntrySettings.routingHint",
                     "settings.selectionWorkspace.polishHotkey",
+                    true,
                 ),
                 (
                     "cursorContext",
@@ -191,13 +200,15 @@ fn destinations() -> Vec<Destination> {
                     "settings.advancedPages.cursorContextTitle",
                     "modal.advancedPages.cursorContext",
                     "settings.expressionLearning.title settings.vocabularyLearning.title settings.dataStorage.cursorContextLabel settings.recording.polishSkipMaxCharsLabel",
+                    true,
                 ),
                 (
                     "dictationReferences",
                     "paperclip",
                     "settings.advancedPages.dictationReferencesTitle",
-                    "settings.dictationReferences.enabledDesc",
+                    "",
                     "settings.dictationReferences.enabledLabel",
+                    true,
                 ),
                 (
                     "voiceEnhancement",
@@ -205,6 +216,7 @@ fn destinations() -> Vec<Destination> {
                     "settings.advancedPages.voiceEnhancementTitle",
                     "modal.advancedPages.voiceEnhancement",
                     "settings.recording.dsp.title settings.recording.dsp.noise settings.recording.echoCancellationLabel settings.recording.dsp.equalizer",
+                    true,
                 ),
                 #[cfg(windows)]
                 (
@@ -213,6 +225,7 @@ fn destinations() -> Vec<Destination> {
                     "settings.advancedPages.liveInputTitle",
                     "modal.advancedPages.liveInput",
                     "settings.advanced.windowsCompositionInputLabel",
+                    true,
                 ),
                 (
                     "polishStrategy",
@@ -220,6 +233,7 @@ fn destinations() -> Vec<Destination> {
                     "settings.advancedPages.polishStrategyTitle",
                     "modal.advancedPages.polishStrategy",
                     "settings.recording.polishStrategyScriptLabel",
+                    true,
                 ),
                 (
                     "webSearch",
@@ -227,6 +241,7 @@ fn destinations() -> Vec<Destination> {
                     "settings.advancedPages.webSearchTitle",
                     "modal.advancedPages.webSearch",
                     "",
+                    false,
                 ),
                 (
                     "startupDiagnostics",
@@ -234,6 +249,7 @@ fn destinations() -> Vec<Destination> {
                     "settings.advancedPages.startupDiagnosticsTitle",
                     "modal.advancedPages.startupDiagnostics",
                     "",
+                    false,
                 ),
                 (
                     "customSyncServer",
@@ -241,6 +257,7 @@ fn destinations() -> Vec<Destination> {
                     "cloudSyncE2ee.customServerTitle",
                     "modal.advancedPages.customSyncServer",
                     "",
+                    false,
                 ),
                 (
                     "debug",
@@ -248,11 +265,12 @@ fn destinations() -> Vec<Destination> {
                     "settings.debug.title",
                     "modal.advancedPages.debug",
                     "settings.recording.recordAudioForDebugLabel settings.recording.debugArchiveRawLabel",
+                    false,
                 ),
             ],
             _ => &[],
         };
-        for &(id, icon, title, description, keywords) in pages {
+        for &(id, icon, title, description, keywords, beta) in pages {
             entries.push(Destination {
                 section,
                 id: Some(id),
@@ -260,6 +278,7 @@ fn destinations() -> Vec<Destination> {
                 title,
                 description,
                 keywords,
+                beta,
             });
         }
     }
@@ -728,10 +747,29 @@ impl Desktop {
                             .gap(px(3. * s))
                             .child(
                                 div()
-                                    .text_size(px(15.5 * s))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors.ink)
-                                    .child(title),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8. * s))
+                                    .child(
+                                        div()
+                                            .text_size(px(15.5 * s))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(colors.ink)
+                                            .child(title),
+                                    )
+                                    .when(item.beta, |r| {
+                                        r.child(
+                                            div()
+                                                .px(px(6. * s))
+                                                .py(px(1.5 * s))
+                                                .rounded(px(6. * s))
+                                                .bg(colors.blue_soft)
+                                                .text_size(px(10.5 * s))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(colors.blue)
+                                                .child("Beta"),
+                                        )
+                                    }),
                             )
                             .when(!description.is_empty(), |row| {
                                 row.child(

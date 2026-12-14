@@ -98,19 +98,15 @@ pub(super) fn write_primary(raw: &str) -> Result<()> {
     result.context("write macOS credential vault")
 }
 
-/// Read-only lookup of the production `com.openless.app` credential vault for one-way
-/// import into an isolated development profile (`com.openless.app.gpui.dev`).
+/// Read-only lookup of any account under the production `com.openless.app` Keychain
+/// service for one-way import into an isolated development profile (`com.openless.app.gpui.dev`).
 #[allow(dead_code)]
-pub(super) fn read_production_primary() -> Result<Option<String>> {
+pub(super) fn read_production_account(account: &str) -> Result<Option<String>> {
     if crate::build_identity::BUNDLE_ID == "com.openless.app" {
         return Ok(None);
     }
     let keychain = user_keychain()?;
-    match find_generic_password(
-        Some(&[keychain]),
-        "com.openless.app",
-        KEYRING_SINGLE_CREDENTIALS_ACCOUNT,
-    ) {
+    match find_generic_password(Some(&[keychain]), "com.openless.app", account) {
         Ok((bytes, _item)) => {
             let bytes = zeroize::Zeroizing::new(bytes.to_owned());
             let raw = std::str::from_utf8(&bytes)
