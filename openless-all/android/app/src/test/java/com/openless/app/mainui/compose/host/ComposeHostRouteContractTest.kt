@@ -3,6 +3,7 @@ package com.openless.app.mainui.compose.host
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.bridge.LifecycleState
 import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
@@ -29,6 +30,7 @@ import com.openless.app.mainui.compose.routes.settings.SettingsRouteTheme
 import com.openless.app.mainui.compose.routes.styles.StyleRouteEffect
 import com.openless.app.mainui.compose.routes.styles.StyleRouteIntent
 import com.openless.app.mainui.compose.routes.styles.StyleRouteState
+import com.openless.app.mainui.screens.NativeMainCapabilities
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.readText
@@ -293,6 +295,40 @@ class ComposeHostRouteContractTest {
             host.indexOf("fun reconcileStoppedSettingsSave()") <
                 host.indexOf("fun hasUnresolvedSettingsSave(): Boolean"),
         )
+    }
+
+    @Test
+    fun restoredFeatureRoutesWaitForBridgeReadinessBeforeActivation() {
+        val connecting = Issue14UiState(
+            lifecycle = LifecycleState.STARTED,
+            connection = ConnectionState.CONNECTING,
+            route = "settings",
+        )
+        assertTrue(!shouldActivateRegisteredRoute(connecting, connecting))
+        assertTrue(!shouldActivateRegisteredRoute(connecting, connecting.copy(connection = ConnectionState.READY)))
+
+        val ready = connecting.copy(
+            connection = ConnectionState.READY,
+            capabilities = NativeMainCapabilities(
+                commands = setOf("list_vocab", "set_vocab_enabled"),
+                voice = false,
+                overlay = false,
+                readyForDistribution = false,
+            ),
+        )
+        assertTrue(shouldActivateRegisteredRoute(connecting, ready))
+        assertTrue(!shouldActivateRegisteredRoute(ready, ready))
+        assertTrue(shouldActivateRegisteredRoute(ready, ready.copy(route = "style")))
+    }
+
+    @Test
+    fun productionStartDoesNotActivateRestoredRouteBeforeTheReadyStateSink() {
+        val host = locateComposeRoot().resolve("host/ComposeMainHost.kt").readText()
+        val start = host.substringAfter("fun onStart()").substringBefore("fun onStop()")
+        assertTrue(start.contains("adapter.onStart()"))
+        assertTrue(start.contains("adapter.dispatch(Issue14UiIntent.Restore"))
+        assertTrue(!start.contains("activateRegisteredRoute("))
+        assertTrue(host.contains("shouldActivateRegisteredRoute(previousBridge, next)"))
     }
 
     private fun locateComposeRoot(): Path {

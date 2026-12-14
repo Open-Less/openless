@@ -8,6 +8,7 @@ import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.bridge.LifecycleState
 import com.openless.app.mainui.compose.bridge.MutationState
+import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
@@ -72,8 +73,9 @@ class ComposeMainHost(
         context = context.applicationContext,
         port = GatewayIssue14NativePort(gateway),
         stateSink = { next ->
-            val previousRoute = stateHolder.value.bridge.route
-            val previousSection = stateHolder.value.bridge.section
+            val previousBridge = stateHolder.value.bridge
+            val previousRoute = previousBridge.route
+            val previousSection = previousBridge.section
             val routeChanged = !previousRoute.equals(next.route, ignoreCase = true) ||
                 !previousSection.equals(next.section, ignoreCase = true)
             stateHolder.value = stateHolder.value.copy(
@@ -94,14 +96,8 @@ class ComposeMainHost(
                 ),
 
             )
-            if (!previousRoute.equals(next.route, ignoreCase = true)) {
-                when (ComposeHostRouteRegistry.registrationFor(next.route)?.id) {
-                    com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES ->
-                        dispatch(ComposeHostIntent.Style(StyleRouteIntent.Refresh))
-                    com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS ->
-                        dispatchSettingsRouteIfLoading()
-                    else -> Unit
-                }
+            if (shouldActivateRegisteredRoute(previousBridge, next)) {
+                activateRegisteredRoute(next.route)
             }
         },
     )
@@ -130,7 +126,6 @@ class ComposeMainHost(
             reconcileStoppedSettingsSave()
             adapter.onStart()
             adapter.dispatch(Issue14UiIntent.Restore(restorationLedger.forStart()))
-            activateRegisteredRoute(state.bridge.route)
             stateHolder.value = stateHolder.value.afterSuccessfulStart()
         } catch (error: Throwable) {
             val stopFailure = runCatching { adapter.onStop() }.exceptionOrNull()
@@ -434,6 +429,26 @@ class ComposeMainHost(
         com.openless.app.mainui.components.StyleSection.MARKETPLACE -> "marketplace"
         com.openless.app.mainui.components.StyleSection.TRANSLATION -> "translation"
     }
+}
+
+/**
+ * Route feature effects may use the native gateway only after the bridge has completed
+ * initialization and capability loading. A restored route can arrive while the bridge is
+ * still connecting, so activation is retried by the first READY state publication.
+ */
+internal fun shouldActivateRegisteredRoute(
+    previous: Issue14UiState,
+    next: Issue14UiState,
+): Boolean {
+    if (
+        next.lifecycle != LifecycleState.STARTED ||
+        next.connection != ConnectionState.READY ||
+        next.capabilities == null
+    ) return false
+
+    return previous.connection != ConnectionState.READY ||
+        previous.capabilities == null ||
+        !previous.route.equals(next.route, ignoreCase = true)
 }
 
 internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null
