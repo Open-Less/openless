@@ -95,7 +95,8 @@ fun StyleRoute(
             modifier = Modifier.testTag(StyleRouteSemantics.SEARCH),
         )
         state.selectionNotice?.let { notice ->
-            // Fail-closed feedback for a selection the native slice cannot perform.
+            // Fail-closed feedback for a control this native slice cannot perform.
+            // The loaded content stays mounted underneath this bounded notice.
             BasicText(
                 text = notice,
                 modifier = Modifier

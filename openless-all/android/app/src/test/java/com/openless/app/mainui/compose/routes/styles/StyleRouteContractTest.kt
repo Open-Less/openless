@@ -145,6 +145,23 @@ class StyleRouteContractTest {
         assertTrue(source.contains("StyleRouteSemantics.NOTICE"))
     }
 
+    @Test
+    fun unavailableRemovalPreservesTheLoadedPageAndUsesNoticeFeedback() {
+        val page = StyleRoutePage(2, listOf(item("builtin.raw"), item("clean")))
+        val loaded = reduceStyleRoute(
+            StyleRouteState.initial(),
+            StyleRouteIntent.LoadSucceeded(0L, page),
+        ).state
+        assertEquals(StyleRouteContent.Ready(page), loaded.content)
+
+        val rejected = reduceStyleRoute(loaded, StyleRouteIntent.RemovalUnavailable("clean"))
+        assertEquals(loaded.content, rejected.state.content)
+        assertEquals(loaded.activeStyleId, rejected.state.activeStyleId)
+        assertEquals(STYLE_ROUTE_REMOVAL_UNAVAILABLE, rejected.state.selectionNotice)
+        assertNull(rejected.effect)
+        assertTrue(rejected.state.content !is StyleRouteContent.Error)
+    }
+
     private fun item(id: String, removable: Boolean = true) = StyleRouteItem(
         id = id,
         name = id,

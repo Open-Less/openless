@@ -18,6 +18,10 @@ const val STYLE_ROUTE_MAX_ERROR_LENGTH = 240
 const val STYLE_ROUTE_SELECTION_UNAVAILABLE =
     "Changing the active style is not available in this native slice; nothing was changed."
 
+/** Removal has no verified native command in this slice; the loaded page must stay visible. */
+const val STYLE_ROUTE_REMOVAL_UNAVAILABLE =
+    "Removing styles is unavailable in this native slice; nothing was changed."
+
 private val BUILT_IN_STYLE_IDS = setOf(
     "builtin.raw",
     "builtin.light",
@@ -144,6 +148,8 @@ sealed interface StyleRouteIntent {
     data object Refresh : StyleRouteIntent
     data class LoadSucceeded(val generation: Long, val page: StyleRoutePage) : StyleRouteIntent
     data class LoadFailed(val generation: Long, val message: String) : StyleRouteIntent
+    /** Host-local rejection for a removal request with no verified native command. */
+    data class RemovalUnavailable(val id: String) : StyleRouteIntent
     data class Restore(val query: String, val editMode: Boolean, val activeStyleId: String?) : StyleRouteIntent
 }
 
@@ -192,6 +198,11 @@ fun reduceStyleRoute(
             StyleRouteReduction(state)
         }
     }
+    is StyleRouteIntent.RemovalUnavailable -> StyleRouteReduction(
+        state.copy(
+            selectionNotice = STYLE_ROUTE_REMOVAL_UNAVAILABLE.take(STYLE_ROUTE_MAX_ERROR_LENGTH),
+        ),
+    )
     StyleRouteIntent.Retry,
     StyleRouteIntent.Refresh -> {
         val generation = state.requestGeneration + 1L

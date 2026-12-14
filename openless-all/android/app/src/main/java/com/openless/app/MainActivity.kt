@@ -50,25 +50,35 @@ import java.util.ArrayDeque
  */
 private const val KEY_SETTINGS_SAVE_RECONCILIATION = "main.settingsSaveReconciliation"
 
+/**
+ * Maps a failure reported after `update_setting_fields` was dispatched. A decode error,
+ * timeout, or any unrecognized outcome may arrive after Core committed; only an explicit
+ * pre-commit rejection (for example, an unavailable transport or invalid request) remains
+ * an ordinary Error.
+ */
 internal fun settingsSaveFailureFor(message: String, expectedRevision: Long): SettingsRouteSaveFailure {
     val actual = Regex("actual(?:Preferences)?Revision\\D+(\\d+)", RegexOption.IGNORE_CASE)
         .find(message)?.groupValues?.getOrNull(1)?.toLongOrNull()
     val normalized = message.lowercase()
+    val rejectedBeforeCommit = listOf(
+        "native transport unavailable",
+        "transport unavailable",
+        "edits must be an object",
+        "expectedrevision is required",
+        "expected revision is required",
+        "preferences command gate poisoned",
+        "preferences command lock poisoned",
+        "command arguments must be a json object",
+        "operation not performed",
+    ).any(normalized::contains)
     return when {
+        rejectedBeforeCommit -> SettingsRouteSaveFailure.Error(message.ifBlank { "Settings save failed." })
         normalized.contains("settings changed since") ||
-            (normalized.contains("revision") && normalized.contains("expected")) ->
+            (normalized.contains("revision") && normalized.contains("expected") &&
+                (normalized.contains("actual") || normalized.contains("conflict") ||
+                    normalized.contains("mismatch") || normalized.contains("stale"))) ->
             SettingsRouteSaveFailure.Conflict(expectedRevision, actual)
-        listOf("timed out", "timeout", "unknown outcome", "connection lost", "connection reset")
-            .any(normalized::contains) ->
-            SettingsRouteSaveFailure.Uncertain(message.ifBlank { "Settings save outcome is unknown." })
-        listOf(
-            "json replacement outcome needs verification",
-            "stored data durability needs verification",
-            "replacement outcome needs verification",
-            "durability needs verification",
-        ).any(normalized::contains) ->
-            SettingsRouteSaveFailure.Uncertain(message.ifBlank { "Settings save outcome is unknown." })
-        else -> SettingsRouteSaveFailure.Error(message.ifBlank { "Settings save failed." })
+        else -> SettingsRouteSaveFailure.Uncertain(message.ifBlank { "Settings save outcome is unknown." })
     }
 }
 
@@ -117,6 +127,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var composeHost: ComposeMainHost? = null
     private var settingsSaveReconciliationPending = false
     private var settingsReconciliationInFlight = false
+    private var settingsReconciliationRequestId = 0L
+    private var settingsReconciliationOwnerId: Long? = null
     private var noticeDialog: android.app.AlertDialog? = null
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
@@ -242,7 +254,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         subscription?.close(); subscription = null
         startupScope?.close(); startupScope = null
         // The reconciliation read dies with that scope; a later route re-issues it.
-        settingsReconciliationInFlight = false
+        invalidateSettingsReconciliation()
         saveScroll()
         if (screen?.isBusy == true) uncertainMutation = true
         screen?.dispose(); screen = null
@@ -366,13 +378,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 )
                 composeHost?.dispatch(ComposeHostIntent.Style(intent))
             }
+            // Removal has no verified native command in this slice. Report the
+            // unsupported action without replacing the loaded page with a load error.
             is StyleRouteEffect.RequestRemoval -> composeHost?.dispatch(
-                ComposeHostIntent.Style(
-                    StyleRouteIntent.LoadFailed(
-                        composeHost?.state?.style?.requestGeneration ?: 0L,
-                        "Removing styles is unavailable in this native slice.",
-                    ),
-                ),
+                ComposeHostIntent.Style(StyleRouteIntent.RemovalUnavailable(effect.id)),
             )
         }
     }
@@ -407,7 +416,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                         onSuccess = { snapshot ->
                             val typed = SettingsRouteSnapshot.fromNative(snapshot)
                             if (typed == null) SettingsRouteIntent.SaveFailed(
-                                effect.generation, SettingsRouteSaveFailure.Error("Invalid settings response"),
+                                effect.generation,
+                                SettingsRouteSaveFailure.Uncertain("Invalid settings response"),
                             ) else SettingsRouteIntent.SaveSucceeded(effect.generation, typed)
                         },
                         onFailure = {
@@ -491,7 +501,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     private fun beginStartup() {
         val current = ++epoch
-        settingsReconciliationInFlight = false
+        invalidateSettingsReconciliation()
         startupScope?.close()
         val scope = gateway.openScope().also { startupScope = it }
         capabilities = null
@@ -514,6 +524,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         showStatus(t("原生数据服务尚未准备完成。未启用录音或悬浮窗。", "Native data service is not ready. Recording and overlay have not been enabled."), true)
     }
     private fun showStatus(message: String, retry: Boolean = false) {
+        invalidateSettingsReconciliation()
         screen?.dispose(); screen = null
         body.removeAllViews()
         val column = MainUiViews.column(this, 24)
@@ -538,8 +549,17 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         destination = MainDestination.values().firstOrNull { it.name == parts.firstOrNull() } ?: MainDestination.OVERVIEW
         section = StyleSection.values().firstOrNull { it.name == parts.getOrNull(1) } ?: StyleSection.MY_STYLES
     }
+    private fun invalidateSettingsReconciliation() {
+        settingsReconciliationRequestId += 1L
+        settingsReconciliationInFlight = false
+        settingsReconciliationOwnerId = null
+    }
+
     private fun showRoute(resetScroll: Boolean) {
         val caps = capabilities ?: return
+        if (destination != MainDestination.SETTINGS || !settingsSaveReconciliationPending) {
+            invalidateSettingsReconciliation()
+        }
         if (destination == MainDestination.SETTINGS && settingsSaveReconciliationPending) {
             showSettingsReconciliation(resetScroll)
             return
@@ -575,12 +595,20 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     /**
      * The Views settings route is editable, so it may not be rendered while a save dispatched
      * from the Compose host has no confirmed outcome. Read the authoritative snapshot first and
-     * only then hand over an editable view of it.
+     * only then hand over an editable view of it. The read is fenced by request identity, the
+     * current Settings destination, and body ownership so an abandoned completion cannot
+     * replace another route or leave Settings missing its screen.
      */
     private fun showSettingsReconciliation(resetScroll: Boolean) {
-        if (settingsReconciliationInFlight) return
+        if (destination != MainDestination.SETTINGS) return
+        val ownedRequest = settingsReconciliationRequestId
+        if (settingsReconciliationInFlight &&
+            settingsReconciliationOwnerId == ownedRequest &&
+            screen == null
+        ) return
         saveScroll()
         screen?.dispose(); screen = null
+        screenRouteKey = null
         body.removeAllViews()
         val column = MainUiViews.column(this, 24)
         column.addView(MainUiViews.text(
@@ -593,28 +621,47 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         ))
         body.addView(column)
         updateDock()
+        if (settingsReconciliationInFlight) {
+            // The Settings route was reselected while its read is still active: re-attach
+            // the visible placeholder to that read instead of keeping another route's screen.
+            settingsReconciliationOwnerId = ownedRequest
+            return
+        }
+        val request = ++settingsReconciliationRequestId
+        settingsReconciliationOwnerId = request
         val scope = startupScope
         if (scope == null) {
-            showSettingsReconciliationFailure()
+            showSettingsReconciliationFailure(request)
             return
         }
         settingsReconciliationInFlight = true
         gateway.invoke(scope, "get_settings_snapshot", decode = NativeScreenData::settingsSnapshot) { result ->
-            if (!active) return@invoke
+            if (!active ||
+                request != settingsReconciliationRequestId ||
+                !settingsReconciliationInFlight ||
+                settingsReconciliationOwnerId != request ||
+                destination != MainDestination.SETTINGS ||
+                screen != null
+            ) return@invoke
             settingsReconciliationInFlight = false
             result.fold(
                 onSuccess = { _ ->
+                    settingsReconciliationOwnerId = null
                     settingsSaveReconciliationPending = false
                     uncertainMutation = false
-                    // A route change while the read was running owns its own screen.
-                    if (screen == null) showRoute(resetScroll)
+                    showRoute(resetScroll)
                 },
-                onFailure = { showSettingsReconciliationFailure() },
+                onFailure = { showSettingsReconciliationFailure(request) },
             )
         }
     }
 
-    private fun showSettingsReconciliationFailure() {
+    private fun showSettingsReconciliationFailure(request: Long) {
+        if (destination != MainDestination.SETTINGS ||
+            request != settingsReconciliationRequestId ||
+            settingsReconciliationOwnerId != request ||
+            screen != null
+        ) return
         body.removeAllViews()
         val column = MainUiViews.column(this, 24)
         column.addView(MainUiViews.text(
@@ -625,7 +672,13 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             ),
             16f,
         ))
-        column.addView(MainUiViews.action(this, t("重新读取", "Re-read"), onClick = { showRoute(false) }))
+        column.addView(MainUiViews.action(this, t("重新读取", "Re-read"), onClick = {
+            if (destination == MainDestination.SETTINGS &&
+                request == settingsReconciliationRequestId &&
+                settingsReconciliationOwnerId == request &&
+                screen == null
+            ) showRoute(false)
+        }))
         body.addView(column)
         updateDock()
     }

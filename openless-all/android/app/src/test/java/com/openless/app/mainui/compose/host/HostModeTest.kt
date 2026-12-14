@@ -1,6 +1,7 @@
 package com.openless.app.mainui.compose.host
 
 import android.content.Intent
+import com.openless.app.settingsSaveFailureFor
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.navigation.GlobalDockContract
@@ -31,6 +32,56 @@ class HostModeTest {
             is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Uncertain)
         assertTrue(settingsSaveFailureFor("stored data durability needs verification", 3L)
             is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Uncertain)
+        assertTrue(settingsSaveFailureFor("native operation failed unexpectedly", 3L)
+            is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Uncertain)
+        assertTrue(settingsSaveFailureFor("Invalid settings response", 3L)
+            is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Uncertain)
+        assertTrue(settingsSaveFailureFor("expectedRevision is required", 3L)
+            is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Error)
+        assertFalse(settingsSaveFailureFor("expectedRevision is required", 3L)
+            is com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Conflict)
+    }
+
+    @Test fun settingsSaveDecodeFailureIsUncertain() {
+        val source = locateAppSource().resolve("MainActivity.kt").readText()
+        val save = source.substringAfter("is SettingsRouteEffect.Save ->")
+            .substringBefore("private fun installComposeBackHandler")
+        assertTrue(save.contains("SettingsRouteSaveFailure.Uncertain(\"Invalid settings response\")"))
+        assertFalse(save.contains("SettingsRouteSaveFailure.Error(\"Invalid settings response\")"))
+    }
+
+    @Test fun settingsReconciliationIsFencedToSettingsRouteRequestAndScreenOwnership() {
+        val source = locateAppSource().resolve("MainActivity.kt").readText()
+        val route = source.substringAfter("private fun showRoute(resetScroll: Boolean)")
+            .substringBefore("private fun showSettingsReconciliation(")
+        assertTrue(route.contains("if (destination != MainDestination.SETTINGS || !settingsSaveReconciliationPending)"))
+        assertTrue(route.contains("invalidateSettingsReconciliation()"))
+        val reconcile = source.substringAfter("private fun showSettingsReconciliation(")
+            .substringBefore("private fun showSettingsReconciliationFailure")
+        assertTrue(reconcile.contains("if (destination != MainDestination.SETTINGS) return"))
+        assertTrue(reconcile.contains("settingsReconciliationOwnerId == ownedRequest"))
+        assertTrue(reconcile.contains("settingsReconciliationOwnerId = ownedRequest"))
+        assertTrue(reconcile.contains("request != settingsReconciliationRequestId"))
+        assertTrue(reconcile.contains("settingsReconciliationOwnerId != request"))
+        assertTrue(reconcile.contains("destination != MainDestination.SETTINGS"))
+        assertTrue(reconcile.contains("screen != null"))
+        val failure = source.substringAfter("private fun showSettingsReconciliationFailure(")
+            .substringBefore("private fun microphoneGranted()")
+        assertTrue(failure.contains("request != settingsReconciliationRequestId"))
+        assertTrue(failure.contains("settingsReconciliationOwnerId != request"))
+        assertTrue(failure.contains("request == settingsReconciliationRequestId"))
+        val stop = source.substringAfter("override fun onStop()")
+            .substringBefore("override fun onDestroy()")
+        assertTrue(stop.contains("invalidateSettingsReconciliation()"))
+    }
+
+    @Test fun removalEffectReportsUnsupportedWithoutReplacingLoadedStyles() {
+        val source = locateAppSource().resolve("MainActivity.kt").readText()
+        val removal = source.substringAfter("is StyleRouteEffect.RequestRemoval ->")
+            .substringBefore("private fun dispatchComposeSettingsEffect")
+        assertTrue(removal.contains("StyleRouteIntent.RemovalUnavailable(effect.id)"))
+        assertFalse(removal.contains("LoadFailed"))
+        assertFalse(removal.contains("StyleRouteContent.Error"))
     }
 
     @Test fun restoredSettingsSurviveHostActivation() {
