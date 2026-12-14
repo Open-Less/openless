@@ -203,6 +203,48 @@ class HostModeTest {
         assertEquals(current, ledger.current)
     }
 
+    @Test fun hostRestorationLedgerPreservesCompletePresentationFields() {
+        val initial = Issue14Restoration("overview", "my-styles", emptyMap(), emptyList(), false)
+        val secondary = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRestoration(
+            route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.Detail(
+                HistorySecondaryEntry.GLOBAL_FAB,
+                "lifted",
+            ),
+            query = "needle",
+            selectedIds = setOf("lifted"),
+        )
+        val saved = ComposeHostRestoration(
+            bridge = initial,
+            history = com.openless.app.mainui.compose.history.HistoryRestoration("history", 7L, "lifted"),
+            historySecondary = secondary,
+            primaryFabMenuOpen = true,
+            historySecondaryMenuOpen = true,
+            historySecondaryLiftedRecordId = "lifted",
+            historySecondarySelectionMode = true,
+        )
+        val ledger = ComposeHostRestorationLedger(initial)
+        ledger.captureHost(saved)
+        assertEquals(saved, ledger.hostCurrent())
+    }
+
+    @Test fun stopRestorationPreservesTransientPresentationState() {
+        val restoration = composeHostRestorationForStop(
+            bridge = Issue14Restoration("history", "my-styles", emptyMap(), emptyList(), false),
+            history = com.openless.app.mainui.compose.history.HistoryRestoration("history", 7L, "lifted"),
+            historySecondary = null,
+            primaryNavigation = PrimaryNavigationState.initial().copy(fabMenuOpen = true),
+            historySecondaryState = HistorySecondaryUiState(
+                menuOpen = true,
+                selection = HistorySelectionState(setOf("lifted"), isSelecting = true),
+                liftedRecordId = "lifted",
+            ),
+        )
+        assertTrue(restoration.primaryFabMenuOpen)
+        assertTrue(restoration.historySecondaryMenuOpen)
+        assertEquals("lifted", restoration.historySecondaryLiftedRecordId)
+        assertTrue(restoration.historySecondarySelectionMode)
+    }
+
     @Test fun bridgeProjectionKeepsTypedBackStackInSync() {
         val projected = primaryNavigationStateForBridge(
             Issue14UiState(
@@ -278,6 +320,39 @@ class HostModeTest {
         assertTrue(
             primaryNavigationStateForBridge(Issue14UiState(route = "overview"), state).fabMenuOpen,
         )
+    }
+
+    @Test fun sameRouteFabReductionDoesNotRestartHistoryRoute() {
+        val history = PrimaryNavigationRoute.History()
+        val current = PrimaryNavigationState(route = history, backStack = emptyList())
+        val reduced = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
+            current,
+            PrimaryNavigationIntent.ToggleFab,
+        )
+        assertTrue(reduced.state.route == history)
+        assertFalse(com.openless.app.mainui.compose.host.shouldRestartHistoryRoute(current.route, reduced.state.route))
+    }
+
+    @Test fun historyRouteEntryAndExitTransitionsRemainDetected() {
+        assertTrue(
+            com.openless.app.mainui.compose.host.shouldRestartHistoryRoute(
+                PrimaryNavigationRoute.Home,
+                PrimaryNavigationRoute.History(),
+            ),
+        )
+        assertFalse(
+            com.openless.app.mainui.compose.host.shouldRestartHistoryRoute(
+                PrimaryNavigationRoute.History(),
+                PrimaryNavigationRoute.Home,
+            ),
+        )
+    }
+
+    @Test fun historyStateActivationStopsWhenSecondaryDismissesOnInactiveRoute() {
+        assertTrue(historyStateShouldBeActive(HistorySecondaryUiState(), "settings"))
+        assertFalse(historyStateShouldBeActive(null, "settings"))
+        assertTrue(historyStateShouldBeActive(null, "overview"))
+        assertTrue(historyStateShouldBeActive(null, "history"))
     }
 
     @Test fun hostRestorationProjectsTransientHistoryAndFabState() {

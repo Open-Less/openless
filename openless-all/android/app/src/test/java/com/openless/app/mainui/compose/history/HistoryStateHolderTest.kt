@@ -428,4 +428,20 @@ class HistoryStateHolderTest {
         assertEquals(HistoryDetailPhase.Loading("known"), holder.state.detail)
         assertEquals(1, port.details.size)
     }
+
+    @Test
+    fun backClosingRestoredPendingDetailCancelsLaterResurrection() {
+        val port = ControlledPort()
+        val holder = HistoryStateHolder(port)
+        holder.dispatch(HistoryIntent.Start)
+        holder.dispatch(HistoryIntent.Restore(HistoryRestoration("history", 6L, "later")))
+        assertEquals(HistoryListPhase.InitialLoading, holder.state.listPhase)
+
+        holder.dispatch(HistoryIntent.Back)
+        port.replyPage(1, page(2, record("later"), record("other")))
+
+        assertNull(holder.state.selectedDetailId)
+        assertEquals(HistoryDetailPhase.Closed, holder.state.detail)
+        assertTrue(port.details.isEmpty())
+    }
 }

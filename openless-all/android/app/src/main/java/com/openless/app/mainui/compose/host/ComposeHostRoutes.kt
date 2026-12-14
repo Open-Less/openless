@@ -15,7 +15,9 @@ import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
 import com.openless.app.mainui.compose.overview.OverviewBackendState
 import com.openless.app.mainui.compose.overview.OverviewCapabilityState
 import com.openless.app.mainui.compose.overview.OverviewDistributionState
+import com.openless.app.mainui.compose.overview.MAX_HISTORY_COUNT
 import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.overview.OverviewHistoryState
 import com.openless.app.mainui.compose.overview.OverviewUiState
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import com.openless.app.mainui.components.StyleSection
@@ -112,13 +114,22 @@ internal fun overviewUiStateForHost(
         is HistoryListPhase.PageLoading,
         is HistoryListPhase.Retrying -> com.openless.app.mainui.compose.overview.OverviewHistoryState.Loading
         HistoryListPhase.Empty,
-        HistoryListPhase.Ready -> com.openless.app.mainui.compose.overview.OverviewHistoryState.Loaded(history.total.toLong())
+        HistoryListPhase.Ready -> overviewHistoryStateForHostTotal(history.total)
         is HistoryListPhase.Error -> com.openless.app.mainui.compose.overview.OverviewHistoryState.Error(
             message = phase.message,
             canRetry = phase.retryable,
         )
     },
 )
+
+internal fun overviewHistoryStateForHostTotal(total: Int): OverviewHistoryState {
+    val count = total.toLong()
+    return if (count in 0..MAX_HISTORY_COUNT) {
+        OverviewHistoryState.Loaded(count)
+    } else {
+        OverviewHistoryState.Error("Retained record count is unavailable.", canRetry = false)
+    }
+}
 
 internal fun primaryNavigationRouteForBridge(state: Issue14UiState): PrimaryNavigationRoute = when {
     state.route.equals("overview", ignoreCase = true) -> PrimaryNavigationRoute.Home

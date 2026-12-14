@@ -186,6 +186,7 @@ class HistoryStateHolder(
     }
 
     private fun closeDetail() {
+        pendingRestoredDetailId = null
         if (state.selectedDetailId == null && state.detail is HistoryDetailPhase.Closed) return
         cancelDetailRequest()
         publish(state.copy(
@@ -196,7 +197,9 @@ class HistoryStateHolder(
     }
 
     private fun back() {
-        if (state.selectedDetailId != null || state.detail !is HistoryDetailPhase.Closed) {
+        if (state.selectedDetailId != null || state.detail !is HistoryDetailPhase.Closed ||
+            pendingRestoredDetailId != null
+        ) {
             closeDetail()
         } else {
             effectSink.onEffect(HistoryEffect.NavigateBack)

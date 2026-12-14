@@ -149,13 +149,7 @@ class ComposeMainHost(
                 bridge = next,
                 primaryNavigation = primaryNavigationStateForBridge(next, stateHolder.value.primaryNavigation),
             )
-            if (started) {
-                val historyStateShouldBeActive = stateHolder.value.historySecondary != null ||
-                    next.route.equals("overview", ignoreCase = true) ||
-                    next.route.equals("history", ignoreCase = true)
-                if (historyStateShouldBeActive) historyHolder.dispatch(HistoryIntent.Start)
-                else historyHolder.dispatch(HistoryIntent.Stop)
-            }
+            if (started) syncHistoryStateActivation()
         },
     )
     private val historyHolder = HistoryStateHolder(
@@ -216,13 +210,17 @@ class ComposeMainHost(
         try {
             val savedHistory = historyHolder.saveRestoration()
             val savedSecondary = state.historySecondary?.toHistorySecondaryRestoration()
+            val savedPrimaryNavigation = state.primaryNavigation
+            val savedHistorySecondaryState = state.historySecondary
             historyHolder.dispatch(HistoryIntent.Stop)
             adapter.onStop()
             restorationLedger.captureHost(
-                ComposeHostRestoration(
+                composeHostRestorationForStop(
                     bridge = snapshot(),
                     history = savedHistory,
                     historySecondary = savedSecondary,
+                    primaryNavigation = savedPrimaryNavigation,
+                    historySecondaryState = savedHistorySecondaryState,
                 ),
             )
         } catch (error: Throwable) {
@@ -262,19 +260,23 @@ class ComposeMainHost(
                     )
                     openHistorySecondary(HistorySecondaryEntry.GLOBAL_FAB)
                 } else {
+                    val previousPrimaryRoute = state.primaryNavigation.route
                     val reduction = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
                         state.primaryNavigation,
                         intent.value,
                     )
                     stateHolder.value = stateHolder.value.copy(primaryNavigation = reduction.state)
-                    if (reduction.state.route is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.History) {
-                        historyRouteInstance++
-                        historyHolder.dispatch(
-                            HistoryIntent.RouteActivated("history", historyRouteInstance),
-                        )
-                        historyHolder.dispatch(HistoryIntent.Start)
-                    } else {
-                        historyHolder.dispatch(HistoryIntent.Stop)
+                    when {
+                        shouldRestartHistoryRoute(previousPrimaryRoute, reduction.state.route) -> {
+                            historyRouteInstance++
+                            historyHolder.dispatch(
+                                HistoryIntent.RouteActivated("history", historyRouteInstance),
+                            )
+                            historyHolder.dispatch(HistoryIntent.Start)
+                        }
+                        reduction.state.route !is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.History -> {
+                            historyHolder.dispatch(HistoryIntent.Stop)
+                        }
                     }
                     bridgeIntentForPrimaryRoute(reduction.state.route)?.let(adapter::dispatch)
                 }
@@ -436,6 +438,7 @@ class ComposeMainHost(
                 return true
             }
             stateHolder.value = stateHolder.value.copy(historySecondary = null)
+            syncHistoryStateActivation()
             return true
         }
         val current = state.bridge
@@ -551,15 +554,24 @@ class ComposeMainHost(
         }
     }
 
-    private fun hostSnapshot(): ComposeHostRestoration = ComposeHostRestoration(
+    private fun hostSnapshot(): ComposeHostRestoration = composeHostRestorationForStop(
         bridge = snapshot(),
         history = historyHolder.saveRestoration(),
         historySecondary = state.historySecondary?.toHistorySecondaryRestoration(),
-        primaryFabMenuOpen = state.primaryNavigation.fabMenuOpen,
-        historySecondaryMenuOpen = state.historySecondary?.menuOpen == true,
-        historySecondaryLiftedRecordId = state.historySecondary?.liftedRecordId,
-        historySecondarySelectionMode = state.historySecondary?.selection?.isSelecting == true,
+        primaryNavigation = state.primaryNavigation,
+        historySecondaryState = state.historySecondary,
     )
+
+    private fun syncHistoryStateActivation() {
+        if (!started) return
+        val current = stateHolder.value
+        val historyStateShouldBeActive = historyStateShouldBeActive(
+            current.historySecondary,
+            current.bridge.route,
+        )
+        if (historyStateShouldBeActive) historyHolder.dispatch(HistoryIntent.Start)
+        else historyHolder.dispatch(HistoryIntent.Stop)
+    }
 
     private fun openHistorySecondary(entry: HistorySecondaryEntry) {
         val route = when (entry) {
@@ -578,6 +590,35 @@ internal fun truncateHistoryQuery(value: String): String {
     val end = value.offsetByCodePoints(0, QUERY_CODE_POINT_LIMIT)
     return value.substring(0, end)
 }
+
+internal fun composeHostRestorationForStop(
+    bridge: Issue14Restoration,
+    history: HistoryRestoration,
+    historySecondary: HistorySecondaryRestoration?,
+    primaryNavigation: com.openless.app.mainui.compose.navigation.PrimaryNavigationState,
+    historySecondaryState: HistorySecondaryUiState?,
+): ComposeHostRestoration = ComposeHostRestoration(
+    bridge = bridge,
+    history = history,
+    historySecondary = historySecondary,
+    primaryFabMenuOpen = primaryNavigation.fabMenuOpen,
+    historySecondaryMenuOpen = historySecondaryState?.menuOpen == true,
+    historySecondaryLiftedRecordId = historySecondaryState?.liftedRecordId,
+    historySecondarySelectionMode = historySecondaryState?.selection?.isSelecting == true,
+)
+
+internal fun shouldRestartHistoryRoute(
+    previous: com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute,
+    next: com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute,
+): Boolean = next is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.History &&
+    previous != next
+
+internal fun historyStateShouldBeActive(
+    historySecondary: HistorySecondaryUiState?,
+    route: String,
+): Boolean = historySecondary != null ||
+    route.equals("overview", ignoreCase = true) ||
+    route.equals("history", ignoreCase = true)
 
 internal fun canRetryAfterStartFailure(stopFailure: Throwable?): Boolean = stopFailure == null
 

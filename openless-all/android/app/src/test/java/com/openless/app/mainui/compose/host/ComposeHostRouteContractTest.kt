@@ -3,8 +3,11 @@ package com.openless.app.mainui.compose.host
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.history.HistoryListPhase
+import com.openless.app.mainui.compose.history.HistoryUiState
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
+import com.openless.app.mainui.compose.overview.OverviewHistoryState
 import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.routes.vocab.accumulateRestoredScrollPosition
 import java.nio.file.Files
@@ -46,6 +49,24 @@ class ComposeHostRouteContractTest {
     }
 
     @Test
+    fun hostOverviewHistoryStateRejectsHugeTotalsWithoutBreakingStateInvariants() {
+        assertEquals(
+            OverviewHistoryState.Error("Retained record count is unavailable.", canRetry = false),
+            overviewUiStateForHost(
+                Issue14UiState(connection = ConnectionState.CONNECTING),
+                HistoryUiState(listPhase = HistoryListPhase.Ready, total = Int.MAX_VALUE),
+            ).history,
+        )
+        assertEquals(
+            OverviewHistoryState.Loaded(7),
+            overviewUiStateForHost(
+                Issue14UiState(connection = ConnectionState.CONNECTING),
+                HistoryUiState(listPhase = HistoryListPhase.Ready, total = 7),
+            ).history,
+        )
+    }
+
+    @Test
     fun routeScrollSnapshotsUseTheExistingIssue14RestorationMap() {
         val state = Issue14UiState(
             route = "overview",
@@ -77,6 +98,18 @@ class ComposeHostRouteContractTest {
         assertTrue(source.contains("scrollPositionRestoreIntent(state.bridge, position)"))
         assertTrue(source.contains("PrimaryRouteId.HOME"))
         assertTrue(source.contains("PrimaryRouteId.VOCABULARY"))
+    }
+
+    @Test
+    fun hostStopAndHistoryDispatchWiringPreservesTransientHistoryState() {
+        val source = locateComposeRoot().resolve("host/ComposeMainHost.kt").readText()
+        assertTrue(source.contains("composeHostRestorationForStop("))
+        assertTrue(source.contains("previousPrimaryRoute = state.primaryNavigation.route"))
+        assertTrue(source.contains("shouldRestartHistoryRoute(previousPrimaryRoute, reduction.state.route)"))
+        assertTrue(
+            Regex("""historySecondary\s*=\s*null[\s\S]{0,120}syncHistoryStateActivation\(\)""")
+                .containsMatchIn(source),
+        )
     }
 
     @Test
