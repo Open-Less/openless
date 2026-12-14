@@ -73,8 +73,8 @@ fun SettingsSecondaryScreen(
         normalizedQuery,
         listOf("developer", "pipeline", "traditional", "multimodal", "provider", "add"),
     )
-    val visibleProviders = if (normalizedQuery.isBlank() || developerMatches) state.providers else state.providers.filter {
-        it.name.lowercase().contains(normalizedQuery)
+    val visibleProviders = if (normalizedQuery.isBlank()) state.providers else state.providers.filter {
+        settingsSecondaryProviderMatches(it.name, normalizedQuery)
     }
     Box(
         modifier = modifier
@@ -460,7 +460,7 @@ private fun BoxScope.ProviderConfigurationSheet(
             onValueChange = { input ->
                 val boundedInput = input.takeCodePoints(ProviderApiKey.MAX_LENGTH)
                 secretInput = boundedInput
-                onIntent(SettingsSecondaryIntent.SetProviderApiKey(boundedInput))
+                onIntent(SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput(boundedInput)))
             },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().semantics {

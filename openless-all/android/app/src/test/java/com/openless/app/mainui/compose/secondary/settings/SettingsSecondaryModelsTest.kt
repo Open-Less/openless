@@ -205,7 +205,7 @@ class SettingsSecondaryModelsTest {
             SettingsSecondaryUiState(providers = listOf(existing)),
             SettingsSecondaryIntent.OpenProviderConfiguration(existing.id),
         )
-        val keyed = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val keyed = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
         val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
         val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
         val message = "Provider identity does not match the provider being edited."
@@ -233,7 +233,7 @@ class SettingsSecondaryModelsTest {
             SettingsSecondaryIntent.OpenProviderConfiguration(null),
         )
         val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
-        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
         val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
         val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
         val rejected = reduceSettingsSecondary(
@@ -292,7 +292,7 @@ class SettingsSecondaryModelsTest {
         assertNull(invalid.effect)
 
         val named = reduceSettingsSecondary(invalid.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
-        val shortKey = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret"))
+        val shortKey = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret")))
         val rejected = reduceSettingsSecondary(shortKey.state, SettingsSecondaryIntent.ValidateProvider)
         assertEquals("Enter a valid API key.", (rejected.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft.validationMessage)
         assertNull(rejected.effect)
@@ -305,7 +305,7 @@ class SettingsSecondaryModelsTest {
     fun acceptedCredentialClosesSheetAutosavesAndNeverExposesSecret() {
         val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
         val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
-        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
         val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
         val effect = pending.effect as SettingsSecondaryEffect.Platform
         val credential = (effect.intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential).credential
@@ -337,7 +337,7 @@ class SettingsSecondaryModelsTest {
             SettingsSecondaryIntent.OpenProviderConfiguration(null),
         )
         val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
-        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
         val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
         val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
         val accepted = reduceSettingsSecondary(
@@ -363,7 +363,7 @@ class SettingsSecondaryModelsTest {
             SettingsSecondaryIntent.OpenProviderConfiguration(existing.id),
         )
         val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
-        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
         val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
         val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
         val accepted = reduceSettingsSecondary(
@@ -383,7 +383,7 @@ class SettingsSecondaryModelsTest {
     fun lateCredentialCompletionCannotMutateAReopenedOrChangedDraft() {
         val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
         val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
-        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
         val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
         val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
         val reopened = reduceSettingsSecondary(pending.state, SettingsSecondaryIntent.CloseOverlay)
@@ -409,7 +409,7 @@ class SettingsSecondaryModelsTest {
         assertEquals(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS, draft.name.codePointCount(0, draft.name.length))
         assertTrue(draft.name.toCharArray().lastOrNull()?.isHighSurrogate() != true)
 
-        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
         val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
         val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
         val rejected = reduceSettingsSecondary(
@@ -445,7 +445,7 @@ class SettingsSecondaryModelsTest {
     private fun pendingCredentialValidation(): Pair<SettingsSecondaryUiState, SettingsSecondaryPlatformIntent.ValidateProviderCredential> {
         val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
         val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
-        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
         val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
         val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
         return pending.state to request
@@ -517,6 +517,25 @@ class SettingsSecondaryModelsTest {
         assertTrue(settingsSecondarySectionMatches("voice model check", voice))
         assertTrue(settingsSecondarySectionMatches("", voice))
         assertFalse(settingsSecondarySectionMatches("zzz", voice))
+    }
+
+    @Test
+    fun setProviderApiKeyIntentDoesNotStringifyRawCredential() {
+        val intent = SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value"))
+        val rendered = intent.toString()
+        assertFalse(rendered.contains("secret-value"))
+        assertEquals("<redacted-credential>", intent.value.toString())
+    }
+
+    @Test
+    fun providerFilteringRemainsActiveWhenADeveloperKeywordAlsoMatches() {
+        val normalizedQuery = settingsSecondaryNormalizedQuery("provider")
+        val providers = listOf("Cloud", "Local")
+
+        assertTrue(settingsSecondarySectionMatches(normalizedQuery, listOf("provider", "developer")))
+        assertFalse(settingsSecondaryProviderMatches(providers[0], normalizedQuery))
+        assertFalse(settingsSecondaryProviderMatches(providers[1], normalizedQuery))
+        assertTrue(settingsSecondaryProviderMatches("Provider Cloud", normalizedQuery))
     }
 
     @Test

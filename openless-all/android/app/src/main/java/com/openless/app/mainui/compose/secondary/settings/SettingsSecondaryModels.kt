@@ -282,7 +282,7 @@ sealed interface SettingsSecondaryIntent {
     data class SelectProviderKind(val kind: ProviderKind) : SettingsSecondaryIntent
     data object CloseOverlay : SettingsSecondaryIntent
     data class SetProviderName(val name: String) : SettingsSecondaryIntent
-    data class SetProviderApiKey(val value: String) : SettingsSecondaryIntent
+    data class SetProviderApiKey(val value: ProviderApiKey) : SettingsSecondaryIntent
     data object ValidateProvider : SettingsSecondaryIntent
 
     data class ModelCheckCompleted(
@@ -475,7 +475,7 @@ fun reduceSettingsSecondary(
     )
     is SettingsSecondaryIntent.SetProviderName -> state.updateProviderDraft { copy(name = boundedProviderName(intent.name), validationMessage = null) }
     is SettingsSecondaryIntent.SetProviderApiKey -> state.updateProviderDraft {
-        copy(apiKey = ProviderApiKey.fromInput(intent.value), validationMessage = null)
+        copy(apiKey = intent.value, validationMessage = null)
     }
     SettingsSecondaryIntent.ValidateProvider -> validateProvider(state)
 
@@ -735,6 +735,12 @@ internal fun settingsSecondaryNormalizedQuery(rawQuery: String): String =
         .trim()
         .lowercase()
         .takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)
+
+/** Provider matching always uses the same bounded, normalized value as the search query. */
+internal fun settingsSecondaryProviderMatches(
+    providerName: String,
+    normalizedQuery: String,
+): Boolean = normalizedQuery.isBlank() || settingsSecondaryNormalizedQuery(providerName).contains(normalizedQuery)
 
 /**
  * Section visibility for the incremental search field: a partial query matches a keyword

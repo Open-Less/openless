@@ -29,6 +29,13 @@ class SettingsSecondaryStaticContractTest {
         val screen = root.resolve("SettingsSecondaryScreen.kt").readText()
 
         assertTrue(models.contains("val apiKey: ProviderApiKey? = null"))
+        assertTrue(models.contains("data class SetProviderApiKey(val value: ProviderApiKey)"))
+        assertFalse(models.contains("data class SetProviderApiKey(val value: String)"))
+        assertTrue(models.contains("copy(apiKey = intent.value, validationMessage = null)"))
+        assertTrue(models.contains("override fun toString(): String = \"<redacted-credential>\""))
+        assertTrue(models.contains("internal fun revealForCredentialAdapter(): String"))
+        assertTrue(screen.contains("SetProviderApiKey(ProviderApiKey.fromInput(boundedInput))"))
+        assertFalse(screen.contains("SetProviderApiKey(boundedInput)"))
         assertTrue(models.contains("internal fun String.takeCodePoints"))
         assertTrue(models.contains("admitProviderId(outcome.providerId"))
         assertTrue(models.contains("data class RestoreProvider("))
@@ -47,6 +54,12 @@ class SettingsSecondaryStaticContractTest {
         assertTrue(screen.contains("query = boundedQuery"))
         assertFalse(screen.contains("val normalizedQuery = query.trim()"))
         assertTrue(screen.contains("settingsSecondarySectionMatches("))
+        assertTrue(screen.contains("val visibleProviders = if (normalizedQuery.isBlank())"))
+        assertTrue(models.contains("internal fun settingsSecondaryProviderMatches("))
+        assertTrue(screen.contains("settingsSecondaryProviderMatches(it.name, normalizedQuery)"))
+        assertFalse(screen.contains("settingsSecondaryNormalizedQuery(it.name).contains(normalizedQuery)"))
+        assertFalse(screen.contains("normalizedQuery.isBlank() || developerMatches"))
+        assertTrue(screen.contains("if (developerMatches || visibleProviders.isNotEmpty())"))
         assertFalse(screen.contains("any { it in normalizedQuery }"))
     }
 
