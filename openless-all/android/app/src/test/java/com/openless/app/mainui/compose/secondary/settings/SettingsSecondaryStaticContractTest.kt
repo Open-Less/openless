@@ -61,6 +61,8 @@ class SettingsSecondaryStaticContractTest {
         assertFalse(screen.contains("normalizedQuery.isBlank() || developerMatches"))
         assertTrue(screen.contains("if (developerMatches || visibleProviders.isNotEmpty())"))
         assertFalse(screen.contains("any { it in normalizedQuery }"))
+        assertTrue(screen.contains("tokens.spacing.card"))
+        assertFalse(screen.contains("tokens.spacing.control"))
     }
 
     private fun locateSettingsRoot(): Path {

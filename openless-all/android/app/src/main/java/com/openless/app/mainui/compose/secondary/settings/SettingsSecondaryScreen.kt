@@ -96,7 +96,7 @@ fun SettingsSecondaryScreen(
                 onQueryChange = { onQueryChange(it.takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)) },
                 placeholder = "Search settings",
                 contentDescription = "Search settings",
-                modifier = Modifier.padding(vertical = tokens.spacing.control),
+                modifier = Modifier.padding(vertical = tokens.spacing.card),
                 enabled = !state.isOverlayOpen,
             )
             Column(
@@ -142,7 +142,7 @@ private fun VoiceSettingsSection(
     val tokens = OpenLessTheme.tokens
     SettingsSecondarySection("Voice", SettingsSecondarySemantics.VOICE_SECTION) {
         BasicText("Voice engine", style = tokens.typography.subhead)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
             VoiceEngine.entries.forEach { engine ->
                 OpenLessSemanticButton(
                     label = engine.label,
@@ -157,7 +157,7 @@ private fun VoiceSettingsSection(
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         ) {
             OpenLessSemanticButton(
                 label = when {
@@ -227,7 +227,7 @@ private fun DictusKeyboardPreview(state: KeyboardSettingsState, modifier: Modifi
         modifier = modifier.fillMaxWidth().height(height.coerceAtLeast(92.dp)),
         contentDescription = "DictusEngine keyboard preview",
     ) {
-        Column(Modifier.fillMaxSize().padding(tokens.spacing.control), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxSize().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 if (state.voiceButtonPosition == DictusVoiceButtonPosition.LEFT) {
                     DictusMicrophoneIcon()
@@ -320,7 +320,7 @@ private fun DeveloperSettingsSection(
 ) {
     val tokens = OpenLessTheme.tokens
     SettingsSecondarySection("Developer", SettingsSecondarySemantics.DEVELOPER_SECTION) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
             PipelineMode.entries.forEach { mode ->
                 OpenLessSemanticButton(
                     label = mode.label,
@@ -338,7 +338,7 @@ private fun DeveloperSettingsSection(
                 .fillMaxWidth()
                 .animateContentSize(animationSpec = tween(OpenLessTheme.tokens.motion.controlMillis))
                 .testTag(SettingsSecondarySemantics.PROVIDERS),
-            verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+            verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         ) {
             state.providers.forEach { provider ->
                 ProviderRow(provider, onIntent)
@@ -358,9 +358,9 @@ private fun ProviderRow(provider: ProviderUi, onIntent: (SettingsSecondaryIntent
     val tokens = OpenLessTheme.tokens
     OpenLessGlassSurface(modifier = Modifier.fillMaxWidth().testTag(SettingsSecondarySemantics.provider(provider.id))) {
         Row(
-            Modifier.fillMaxWidth().padding(tokens.spacing.control),
+            Modifier.fillMaxWidth().padding(tokens.spacing.card),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         ) {
             Column(Modifier.weight(1f)) {
                 BasicText(provider.name, style = tokens.typography.body)
@@ -391,10 +391,10 @@ private fun ProviderRow(provider: ProviderUi, onIntent: (SettingsSecondaryIntent
 @Composable
 private fun SettingsSecondarySection(title: String, tag: String, content: @Composable () -> Unit) {
     val tokens = OpenLessTheme.tokens
-    Column(Modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+    Column(Modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
         BasicText(title, style = tokens.typography.title)
         OpenLessGlassSurface(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+            Column(Modifier.fillMaxWidth().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
                 content()
             }
         }
@@ -526,7 +526,7 @@ private fun BoxScope.SettingsPortalSurface(tag: String, high: Boolean = false, c
                 .animateContentSize(animationSpec = tween(tokens.motion.panelMillis)),
             contentDescription = if (high) "Provider configuration sheet" else "Settings portal menu",
         ) {
-            Column(Modifier.fillMaxWidth().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+            Column(Modifier.fillMaxWidth().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
                 content()
             }
         }
