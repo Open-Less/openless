@@ -342,11 +342,12 @@ class SettingsSecondaryModelsTest {
         val staleRequest = effect.intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
         val issuedSnapshot = requireNotNull(effect.autoSave).snapshot
         assertEquals(staleRequest.requestId, issuedSnapshot.nextCredentialValidationRequestId)
-        assertFalse(issuedSnapshot.saving)
+        assertEquals(pending.state.persisted(), issuedSnapshot)
 
         val restored = restoreSettingsSecondary(issuedSnapshot)
         assertEquals(staleRequest.requestId, restored.nextCredentialValidationRequestId)
         assertNull(restored.pendingCredentialValidation)
+        assertFalse(restored.saving)
         val reopened = reduceSettingsSecondary(restored, SettingsSecondaryIntent.OpenProviderConfiguration(null))
         val restoredNamed = reduceSettingsSecondary(reopened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
         val restoredKeyed = reduceSettingsSecondary(restoredNamed.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
@@ -725,6 +726,48 @@ class SettingsSecondaryModelsTest {
         assertTrue(bearerMessage.contains("Provider error"))
         assertTrue(bearerMessage.contains("<redacted-credential>"))
         assertTrue(submittedSecret.isNotEmpty())
+    }
+
+    @Test
+    fun credentialRejectionRedactsCompoundTokenAssignmentsWithShortValues() {
+        val (pending, request) = pendingCredentialValidation()
+        val rejected = reduceSettingsSecondary(
+            pending,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = request.requestId,
+                draft = request.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Rejected(
+                    "Provider error access_token=abc123xyz refresh_token=abc123xyz client_secret: \"short value\" (401): retry later",
+                ),
+            ),
+        )
+        val expected = "Provider error access_token: <redacted-credential> refresh_token: <redacted-credential> " +
+            "client_secret: <redacted-credential> (401): retry later"
+        assertEquals(expected, rejected.state.toast)
+        val configuration = rejected.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration
+        assertEquals(expected, configuration.draft.validationMessage)
+    }
+
+    @Test
+    fun providerDeletionIsFencedWhileProviderPickerPortalIsOpen() {
+        val provider = ProviderUi("asr:cloud", "Cloud", ProviderKind.ASR, configured = true)
+        val opened = reduceSettingsSecondary(
+            SettingsSecondaryUiState(providers = listOf(provider)),
+            SettingsSecondaryIntent.OpenProviderConfiguration(provider.id),
+        )
+        val picked = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.OpenProviderPicker)
+        val picker = picked.state.overlay as SettingsSecondaryOverlay.ProviderPickerPortal
+        assertEquals(provider.id, picker.draft.existingProviderId)
+        val deletion = reduceSettingsSecondary(picked.state, SettingsSecondaryIntent.DeleteProvider(provider.id))
+
+        assertEquals(picked.state, deletion.state)
+        assertNull(deletion.effect)
+        val cancelled = reduceSettingsSecondary(deletion.state, SettingsSecondaryIntent.CancelProviderPicker)
+        assertEquals(opened.state, cancelled.state)
+        val closed = reduceSettingsSecondary(cancelled.state, SettingsSecondaryIntent.CloseOverlay)
+        val deleted = reduceSettingsSecondary(closed.state, SettingsSecondaryIntent.DeleteProvider(provider.id))
+        assertTrue(deleted.state.providers.isEmpty())
+        assertTrue(deleted.effect is SettingsSecondaryEffect.DeleteProvider)
     }
 
     @Test

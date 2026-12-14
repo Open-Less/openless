@@ -424,7 +424,11 @@ fun reduceSettingsSecondary(
         else state.changeAndSave(state.copy(providers = updated))
     }
     is SettingsSecondaryIntent.DeleteProvider -> {
-        if (state.pendingCredentialValidation != null || state.overlay is SettingsSecondaryOverlay.ProviderConfiguration) {
+        if (
+            state.pendingCredentialValidation != null ||
+            state.overlay is SettingsSecondaryOverlay.ProviderConfiguration ||
+            state.overlay is SettingsSecondaryOverlay.ProviderPickerPortal
+        ) {
             SettingsSecondaryReduction(state)
         } else {
         val deleted = state.providers.firstOrNull { it.id == intent.providerId }
@@ -838,8 +842,10 @@ private fun boundedProviderName(value: String): String =
 private val SETTINGS_SECONDARY_AUTHORIZATION_PATTERN = Regex(
     "(?i)\\bauthorization\\b[\"']?\\s*[:=]\\s*[^\\r\\n]+",
 )
+// Match the whole label: underscores in access_token and client_secret are word characters.
 private val SETTINGS_SECONDARY_CREDENTIAL_LABEL_PATTERN = Regex(
-    "(?i)\\b(api[ _-]?key|credential|password|passwd|secret|token)\\b[\"']?\\s*(?:[:=]\\s*|\\s+)\\S+",
+    """(?i)\b([a-z0-9_]*(?:api[ _-]?key|credential|password|passwd|secret|token))\b["']?(?:\s*[:=]\s*|\s+)""" +
+        """(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)""",
 )
 private val SETTINGS_SECONDARY_BEARER_PATTERN = Regex("(?i)\\b(bearer|basic)\\s+[A-Za-z0-9._~+/-]+=*")
 private val SETTINGS_SECONDARY_CREDENTIAL_TOKEN_PATTERN = Regex(
