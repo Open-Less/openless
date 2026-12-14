@@ -185,7 +185,7 @@ impl Desktop {
                 .into_iter()
                 .enumerate()
             {
-                let id = item.provider_type.into_inner();
+                let id = item.provider_type.as_str().to_owned();
                 let selected = active_omni == id;
                 let edit = id.clone();
                 let test = id.clone();

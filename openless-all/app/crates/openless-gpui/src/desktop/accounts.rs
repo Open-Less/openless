@@ -32,7 +32,6 @@ impl Accounts {
                     view.save_deepseek(window, cx);
                 }
             }
-            _ => {}
         });
         Self {
             secret,

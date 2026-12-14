@@ -218,7 +218,6 @@ impl Editor {
                     view.confirm(window, cx);
                 }
             }
-            _ => {}
         });
         self._subs.push(sub);
     }
@@ -238,6 +237,8 @@ impl Editor {
         cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
             let _ = view.update_in(cx, |view, window, cx| {
+                let read_failed_msg = view.t("settings.providers.readFailed");
+                let mut had_read_error = false;
                 let Some(editor) = view
                     .channel
                     .as_mut()
@@ -286,13 +287,17 @@ impl Editor {
                             editor.original.insert(account, value);
                         }
                         if !editor.failed_accounts.is_empty() {
-                            view.notice = Some(view.t("settings.providers.readFailed"));
+                            had_read_error = true;
                         }
                         editor.focus_primary(window, cx);
                     }
                     Err(_) => {
-                        view.notice = Some(view.t("settings.providers.readFailed"));
+                        had_read_error = true;
                     }
+                }
+                if had_read_error {
+                    view.notice = Some(read_failed_msg);
+                    view.notice_error = true;
                 }
                 cx.notify();
             });
@@ -701,14 +706,14 @@ impl Editor {
         // LLM Protocol fields (Request Format + Service Tier + Messages Thinking)
         if self.kind == ProviderKind::Llm && !self.provider.supported_request_formats.is_empty() {
             let mut format_track = view.segmented_track().flex_nowrap();
-            for &fmt in &self.provider.supported_request_formats {
+            for (idx, &fmt) in self.provider.supported_request_formats.iter().enumerate() {
                 let label = match fmt {
                     LlmRequestFormat::ChatCompletions => "Chat Completions",
                     LlmRequestFormat::Responses => "Responses",
                     LlmRequestFormat::Messages => "Messages",
                 };
                 format_track = format_track.child(view.segmented_option(
-                    ("llm-fmt", app_service::format_request_format(fmt)),
+                    ("llm-fmt", idx),
                     label,
                     None,
                     self.llm_protocol.format == fmt,
@@ -760,12 +765,15 @@ impl Editor {
 
             if self.llm_protocol.format == LlmRequestFormat::Messages {
                 let mut think_track = view.segmented_track().flex_nowrap();
-                for (mode, key) in [
+                for (idx, (mode, key)) in [
                     (MessagesThinking::Adaptive, "settings.providers.thinkingAdaptive"),
                     (MessagesThinking::Budget, "settings.providers.thinkingBudget"),
-                ] {
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     think_track = think_track.child(view.segmented_option(
-                        ("msg-think", key),
+                        ("msg-think", idx),
                         view.t(key),
                         None,
                         self.llm_protocol.messages_thinking == mode,
@@ -821,12 +829,15 @@ impl Editor {
         // Volcengine ASR service + auth mode selectors
         if self.provider.auth_requirement == AuthRequirement::Volcengine {
             let mut svc_track = view.segmented_track().flex_nowrap();
-            for (val, label) in [
+            for (idx, (val, label)) in [
                 ("standard", view.t("settings.providers.volcengineServiceStandard")),
                 ("agent_plan", "Agent Plan".into()),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 svc_track = svc_track.child(view.segmented_option(
-                    ("volc-svc", val),
+                    ("volc-svc", idx),
                     label,
                     None,
                     self.volcengine_service == val,
@@ -874,13 +885,16 @@ impl Editor {
         // Realtime Omni options
         if self.kind == ProviderKind::Omni && provider_rules::is_realtime_omni_provider(ptype) {
             let mut auth_track = view.segmented_track().flex_nowrap();
-            for (mode, key) in [
+            for (idx, (mode, key)) in [
                 (RealtimeAuthMode::Bearer, "settings.providers.realtimeOptions.bearer"),
                 (RealtimeAuthMode::ApiKey, "settings.providers.realtimeOptions.apiKey"),
                 (RealtimeAuthMode::Headers, "settings.providers.realtimeOptions.headers"),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 auth_track = auth_track.child(view.segmented_option(
-                    ("rt-auth", key),
+                    ("rt-auth", idx),
                     view.t(key),
                     None,
                     self.realtime_options.auth_mode == mode,
@@ -1532,25 +1546,34 @@ impl Desktop {
     }
 
     pub(super) fn fetch_editor_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.channel.as_mut() else {
-            return;
-        };
-        if editor.new || matches!(editor.tool_status, InlineStatus::Loading(_)) {
-            return;
-        }
-        let req = match editor.build_save_request(self, cx) {
-            Ok(req) => req,
-            Err(err) => {
-                editor.tool_status = InlineStatus::Error(err);
-                cx.notify();
+        let (req, identity, kind, id, ptype) = {
+            let Some(editor) = self.channel.as_ref() else {
+                return;
+            };
+            if editor.new || matches!(editor.tool_status, InlineStatus::Loading(_)) {
                 return;
             }
+            match editor.build_save_request(self, cx) {
+                Ok(req) => (
+                    req,
+                    editor.name.entity_id(),
+                    editor.kind,
+                    editor.channel_id.clone(),
+                    editor.provider.provider_type.as_str().to_owned(),
+                ),
+                Err(err) => {
+                    if let Some(editor) = self.channel.as_mut() {
+                        editor.tool_status = InlineStatus::Error(err);
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
         };
-        let identity = editor.name.entity_id();
-        let kind = editor.kind;
-        let id = editor.channel_id.clone();
-        let ptype = editor.provider.provider_type.as_str().to_owned();
-        editor.tool_status = InlineStatus::Loading(self.t("settings.providers.loadingModels"));
+        let loading_msg = self.t("settings.providers.loadingModels");
+        if let Some(editor) = self.channel.as_mut() {
+            editor.tool_status = InlineStatus::Loading(loading_msg);
+        }
         cx.notify();
 
         let backend = self.backend.clone();
@@ -1563,6 +1586,27 @@ impl Desktop {
         cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
             let _ = view.update_in(cx, |view, _, cx| {
+                let (next_models, next_status) = match result {
+                    Ok(Ok(models)) if models.is_empty() => (
+                        Some(Vec::new()),
+                        InlineStatus::Error(view.t("settings.providers.modelsEmpty")),
+                    ),
+                    Ok(Ok(models)) => {
+                        let count = models.len();
+                        (
+                            Some(models),
+                            InlineStatus::Ok(
+                                view.t("settings.providers.modelsLoaded")
+                                    .replace("{{count}}", &count.to_string()),
+                            ),
+                        )
+                    }
+                    Ok(Err(error)) => {
+                        let raw = error.to_string();
+                        (None, InlineStatus::Error(view.localize_provider_error(&raw)))
+                    }
+                    Err(_) => (None, InlineStatus::Error(view.t("common.operationFailed"))),
+                };
                 let Some(editor) = view
                     .channel
                     .as_mut()
@@ -1570,30 +1614,10 @@ impl Desktop {
                 else {
                     return;
                 };
-                match result {
-                    Ok(Ok(models)) if models.is_empty() => {
-                        editor.fetched_models.clear();
-                        editor.tool_status =
-                            InlineStatus::Error(view.t("settings.providers.modelsEmpty"));
-                    }
-                    Ok(Ok(models)) => {
-                        let count = models.len();
-                        editor.fetched_models = models;
-                        editor.tool_status = InlineStatus::Ok(
-                            view.t("settings.providers.modelsLoaded")
-                                .replace("{{count}}", &count.to_string()),
-                        );
-                    }
-                    Ok(Err(error)) => {
-                        let raw = error.to_string();
-                        editor.tool_status = InlineStatus::Error(
-                            view.localize_provider_error(&raw),
-                        );
-                    }
-                    Err(_) => {
-                        editor.tool_status = InlineStatus::Error(view.t("common.operationFailed"));
-                    }
+                if let Some(models) = next_models {
+                    editor.fetched_models = models;
                 }
+                editor.tool_status = next_status;
                 cx.notify();
             });
         })
@@ -1601,25 +1625,34 @@ impl Desktop {
     }
 
     pub(super) fn validate_editor_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.channel.as_mut() else {
-            return;
-        };
-        if editor.new || matches!(editor.tool_status, InlineStatus::Loading(_)) {
-            return;
-        }
-        let req = match editor.build_save_request(self, cx) {
-            Ok(req) => req,
-            Err(err) => {
-                editor.tool_status = InlineStatus::Error(err);
-                cx.notify();
+        let (req, identity, kind, id) = {
+            let Some(editor) = self.channel.as_ref() else {
+                return;
+            };
+            if editor.new || matches!(editor.tool_status, InlineStatus::Loading(_)) {
                 return;
             }
+            match editor.build_save_request(self, cx) {
+                Ok(req) => (
+                    req,
+                    editor.name.entity_id(),
+                    editor.kind,
+                    editor.channel_id.clone(),
+                ),
+                Err(err) => {
+                    if let Some(editor) = self.channel.as_mut() {
+                        editor.tool_status = InlineStatus::Error(err);
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
         };
-        let identity = editor.name.entity_id();
-        let kind = editor.kind;
-        let id = editor.channel_id.clone();
         let thinking = self.backend.get_preferences().llm_thinking_enabled;
-        editor.tool_status = InlineStatus::Loading(self.t("settings.providers.validating"));
+        let validating_msg = self.t("settings.providers.validating");
+        if let Some(editor) = self.channel.as_mut() {
+            editor.tool_status = InlineStatus::Loading(validating_msg);
+        }
         cx.notify();
 
         let backend = self.backend.clone();
@@ -1632,6 +1665,28 @@ impl Desktop {
         cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
             let _ = view.update_in(cx, |view, _, cx| {
+                let (next_status, should_reload) = match result {
+                    Ok(Ok(ValidationOutcome::Passed { latency_ms })) => (
+                        InlineStatus::Ok(format!(
+                            "{} · {} ms",
+                            view.t("settings.channels.passed"),
+                            latency_ms
+                        )),
+                        true,
+                    ),
+                    Ok(Ok(ValidationOutcome::Failed { error })) => (
+                        InlineStatus::Error(view.localize_provider_error(&error)),
+                        true,
+                    ),
+                    Ok(Err(error)) => {
+                        let raw = error.to_string();
+                        (
+                            InlineStatus::Error(view.localize_provider_error(&raw)),
+                            false,
+                        )
+                    }
+                    Err(_) => (InlineStatus::Error(view.t("common.operationFailed")), false),
+                };
                 let Some(editor) = view
                     .channel
                     .as_mut()
@@ -1639,28 +1694,9 @@ impl Desktop {
                 else {
                     return;
                 };
-                match result {
-                    Ok(Ok(ValidationOutcome::Passed { latency_ms })) => {
-                        editor.tool_status = InlineStatus::Ok(format!(
-                            "{} · {} ms",
-                            view.t("settings.channels.passed"),
-                            latency_ms
-                        ));
-                        view.reload(cx);
-                    }
-                    Ok(Ok(ValidationOutcome::Failed { error })) => {
-                        editor.tool_status =
-                            InlineStatus::Error(view.localize_provider_error(&error));
-                        view.reload(cx);
-                    }
-                    Ok(Err(error)) => {
-                        let raw = error.to_string();
-                        editor.tool_status =
-                            InlineStatus::Error(view.localize_provider_error(&raw));
-                    }
-                    Err(_) => {
-                        editor.tool_status = InlineStatus::Error(view.t("common.operationFailed"));
-                    }
+                editor.tool_status = next_status;
+                if should_reload {
+                    view.reload(cx);
                 }
                 cx.notify();
             });

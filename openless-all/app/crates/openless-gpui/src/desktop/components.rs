@@ -1509,18 +1509,18 @@ impl Desktop {
                 || text.contains("Saved")
                 || text.contains("已保存")
                 || text.contains("已复制"));
-        let badge_bg = if is_error {
+        let badge_bg: Hsla = if is_error {
             c.err
         } else if is_success {
             if c.is_dark {
-                gpui::rgb(0x30d158)
+                gpui::rgb(0x30d158).into()
             } else {
-                gpui::rgb(0x34c759)
+                gpui::rgb(0x34c759).into()
             }
         } else if c.is_dark {
-            gpui::rgb(0x0a84ff)
+            gpui::rgb(0x0a84ff).into()
         } else {
-            gpui::rgb(0x007aff)
+            gpui::rgb(0x007aff).into()
         };
         let badge_icon = if is_error {
             "close"

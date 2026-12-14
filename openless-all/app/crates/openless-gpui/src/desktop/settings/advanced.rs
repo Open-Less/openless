@@ -294,7 +294,8 @@ impl Desktop {
                 } else {
                     "askEntrySettings.loadFailed"
                 }),
-                (!self.loading).then(|| self.t("askEntrySettings.restoreDefaultsHint")),
+                (!self.loading)
+                    .then(|| gpui::SharedString::from(self.t("askEntrySettings.restoreDefaultsHint"))),
                 (!self.loading).then(|| {
                     self.ol_button(
                         "restore-ask-defaults",
@@ -550,19 +551,19 @@ impl Desktop {
         let mut panel = self.settings_section().child(self.permission_controls(cx));
         if let Some(status) = &self.data.hotkey_status {
             let adapter = match status.adapter {
-                openless_core::HotkeyAdapterKind::MacEventTap => "macOS Event Tap",
-                openless_core::HotkeyAdapterKind::WindowsLowLevel => "Windows Hook",
-                openless_core::HotkeyAdapterKind::Fcitx5 => "fcitx5",
-                openless_core::HotkeyAdapterKind::Unavailable => "Unavailable",
+                openless_core::shared_types::HotkeyAdapterKind::MacEventTap => "macOS Event Tap",
+                openless_core::shared_types::HotkeyAdapterKind::WindowsLowLevel => "Windows Hook",
+                openless_core::shared_types::HotkeyAdapterKind::Fcitx5 => "fcitx5",
+                openless_core::shared_types::HotkeyAdapterKind::Unavailable => "Unavailable",
             };
             let (state_text, tone) = match status.state {
-                openless_core::HotkeyStatusState::Installed => {
+                openless_core::shared_types::HotkeyStatusState::Installed => {
                     (self.t("settings.permissions.hotkeyInstalled"), PillTone::Ok)
                 }
-                openless_core::HotkeyStatusState::Starting => {
+                openless_core::shared_types::HotkeyStatusState::Starting => {
                     (self.t("settings.permissions.hotkeyStarting"), PillTone::Blue)
                 }
-                openless_core::HotkeyStatusState::Failed => {
+                openless_core::shared_types::HotkeyStatusState::Failed => {
                     (self.t("settings.permissions.hotkeyFailed"), PillTone::Warn)
                 }
             };

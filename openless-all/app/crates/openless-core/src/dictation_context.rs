@@ -991,7 +991,7 @@ pub fn eligible_polish_context_turns(
 
 /// Providers that recognize on this device: no network is involved, so a
 /// session on one of them treats polish as optional (see dictation_engine).
-pub(crate) fn is_local_asr_provider(provider: &str) -> bool {
+pub fn is_local_asr_provider(provider: &str) -> bool {
     matches!(
         provider,
         "apple-speech"
