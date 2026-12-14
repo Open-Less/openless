@@ -1,6 +1,9 @@
 package com.openless.app.mainui.compose.assembly
 
 import androidx.compose.runtime.saveable.SaverScope
+import androidx.compose.ui.focus.FocusProperties
+import androidx.compose.ui.focus.FocusRequester
+import com.openless.app.mainui.compose.navigation.FabRoute
 import com.openless.app.mainui.compose.secondary.market.*
 import com.openless.app.mainui.compose.secondary.settings.*
 import com.openless.app.mainui.compose.secondary.vocabulary.*
@@ -12,6 +15,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AssemblyContractTest {
+    @Test fun fabTraversalCyclesThroughEveryRouteAndCloseInBothDirections() {
+        val targets = List(FabRoute.entries.size + 1) { FocusRequester() }
+        targets.indices.forEach { index ->
+            val order = object : FocusProperties {
+                override var canFocus = false
+                override var previous = FocusRequester.Default
+                override var next = FocusRequester.Default
+                override var up = FocusRequester.Default
+                override var down = FocusRequester.Default
+                override var left = FocusRequester.Default
+                override var right = FocusRequester.Default
+            }
+            order.fabTraversal(targets, index)
+            assertTrue(order.canFocus)
+            val backward = targets[(index + targets.size - 1) % targets.size]
+            val forward = targets[(index + 1) % targets.size]
+            listOf(order.previous, order.up, order.left).forEach { assertSame(backward, it) }
+            listOf(order.next, order.down, order.right).forEach { assertSame(forward, it) }
+        }
+    }
+
     @Test fun marketDenialsSettleTheMatchingRequest() {
         val first = marketStep(StyleMarketState(query = "q"), StyleMarketIntent.Refresh)
         val retry = marketStep(first, StyleMarketIntent.Retry)
@@ -165,6 +189,18 @@ class AssemblyContractTest {
             .first { Files.isDirectory(it) }
         fun source(path: String) = Files.readString(root.resolve("$path.kt"))
         val shell = source("host/ComposeMochiShell")
+        val primary = source("assembly/PrimaryAssembly")
+        val portal = primary.substringAfter("internal fun FabPortal(")
+        assertTrue(shell.substringAfter("if (state.primaryNavigation.fabMenuOpen)").contains("FabPortal("))
+        assertTrue(shell.contains("Box(primaryLayer(state.primaryNavigation.fabMenuOpen))"))
+        assertTrue(primary.substringBefore("fun FabPortal(").contains("onPreviewKeyEvent { true }"))
+        assertTrue(primary.contains("modifier.focusRequester(targets[index])"))
+        assertTrue(primary.contains(".focusProperties { fabTraversal(targets, index) }"))
+        assertTrue(portal.contains("FabAction(label, targets, index,"))
+        assertTrue(portal.contains("FabAction(\"Close\", targets, targets.lastIndex)"))
+        assertTrue(portal.contains("Lifecycle.Event.ON_RESUME) targets.first().requestFocus()"))
+        assertTrue(portal.contains("lifecycle.addObserver(observer)"))
+        assertTrue(portal.contains("onDispose { lifecycle?.removeObserver(observer) }"))
         listOf("OverviewShortcuts(openSettings)", "HistoryFrame(", "HistorySecondaryScreen(",
             "VocabularyRouteIntent.Add -> openWords", "VocabularyRouteIntent.Menu -> openWords",
             "VocabularyPage(state", "SettingsLinks(openSettings)", "SecondarySettings(section)",

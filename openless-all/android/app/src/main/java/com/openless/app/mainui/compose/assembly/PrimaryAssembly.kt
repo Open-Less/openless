@@ -1,6 +1,7 @@
 package com.openless.app.mainui.compose.assembly
 
 import android.animation.ValueAnimator
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -12,10 +13,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusProperties
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.openless.app.mainui.components.DockLabels
 import com.openless.app.mainui.compose.components.fab.GlobalFabSemantics
 import com.openless.app.mainui.compose.designsystem.*
@@ -55,12 +65,40 @@ internal fun PrimaryBack(state: ComposeHostState, send: (ComposeHostIntent) -> U
 }
 
 internal fun primaryLayer(masked: Boolean): Modifier = if (!masked) Modifier.fillMaxSize() else
-    Modifier.fillMaxSize().onPreviewKeyEvent { true }.clearAndSetSemantics { invisibleToUser() }
+    Modifier.fillMaxSize().focusProperties { canFocus = false }
+        .onPreviewKeyEvent { true }.clearAndSetSemantics { invisibleToUser() }
+
+internal fun FocusProperties.fabTraversal(targets: List<FocusRequester>, index: Int) {
+    canFocus = true
+    previous = targets[if (index == 0) targets.lastIndex else index - 1]
+    next = targets[if (index == targets.lastIndex) 0 else index + 1]
+    up = previous
+    down = next
+    left = previous
+    right = next
+}
+
+@Composable
+private fun FabAction(
+    label: String,
+    targets: List<FocusRequester>,
+    index: Int,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    OpenLessSemanticButton(
+        label, state = OpenLessComponentState(focused = focused), onClick = onClick,
+        modifier = modifier.focusRequester(targets[index]).onFocusChanged { focused = it.isFocused }
+            .focusProperties { fabTraversal(targets, index) },
+    )
+}
 
 /** The fixed FAB slot cannot measure or hit-test a full flyout. Mount it at viewport scope. */
 @Composable
 internal fun FabPortal(labels: DockLabels, send: (PrimaryNavigationIntent) -> Unit) {
     val tokens = OpenLessTheme.tokens
+    val targets = remember { List(FabRoute.entries.size + 1) { FocusRequester() } }
     val progress = remember { Animatable(0f) }
     LaunchedEffect(tokens.motion.reduced) {
         if (tokens.motion.reduced) progress.snapTo(1f)
@@ -69,7 +107,8 @@ internal fun FabPortal(labels: DockLabels, send: (PrimaryNavigationIntent) -> Un
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().background(tokens.colors.canvas.copy(alpha =
             if (tokens.motion.reducedTransparency) 1f else 0.72f,
-        )).clickable(onClickLabel = "Close navigation actions") { send(PrimaryNavigationIntent.CloseFab) })
+        )).focusProperties { canFocus = false }
+            .clickable(onClickLabel = "Close navigation actions") { send(PrimaryNavigationIntent.CloseFab) })
         OpenLessGlassSurface(
             modifier = Modifier.align(Alignment.BottomEnd).padding(tokens.spacing.page).graphicsLayer {
                 alpha = progress.value
@@ -79,17 +118,29 @@ internal fun FabPortal(labels: DockLabels, send: (PrimaryNavigationIntent) -> Un
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(tokens.spacing.card),
                 verticalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
-                FabRoute.entries.forEach { route ->
+                FabRoute.entries.forEachIndexed { index, route ->
                     val label = when (route) {
                         FabRoute.MARKET -> labels.marketplace
                         FabRoute.TRANSLATION -> labels.translation
                         FabRoute.HISTORY -> labels.history
                     }
-                    OpenLessSemanticButton(label, modifier = Modifier.testTag(GlobalFabSemantics.route(route)),
-                        onClick = { send(PrimaryNavigationIntent.OpenFabRoute(route)) })
+                    FabAction(label, targets, index, Modifier.testTag(GlobalFabSemantics.route(route))) {
+                        send(PrimaryNavigationIntent.OpenFabRoute(route))
+                    }
                 }
-                OpenLessSemanticButton("Close", onClick = { send(PrimaryNavigationIntent.CloseFab) })
+                FabAction("Close", targets, targets.lastIndex) { send(PrimaryNavigationIntent.CloseFab) }
             }
+        }
+    }
+    // A newly mounted portal also receives ON_RESUME when the Activity is already resumed.
+    val lifecycle = LocalView.current.findViewTreeOnBackPressedDispatcherOwner()?.lifecycle
+    if (LocalWindowInfo.current.isWindowFocused) {
+        DisposableEffect(lifecycle, targets) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) targets.first().requestFocus()
+            }
+            if (lifecycle == null) targets.first().requestFocus() else lifecycle.addObserver(observer)
+            onDispose { lifecycle?.removeObserver(observer) }
         }
     }
 }
