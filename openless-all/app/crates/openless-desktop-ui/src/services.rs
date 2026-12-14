@@ -287,85 +287,93 @@ impl Services {
 
                     ui.horizontal_top(|ui| {
                         // Left: reorder affordance + channel title/badges/status
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 7.0;
-                                // Subtle reorder grip arrows
-                                if channels.len() > 1 {
-                                    for (glyph, offset) in [("↑", -1_isize), ("↓", 1_isize)] {
-                                        let dest = index
-                                            .checked_add_signed(offset)
-                                            .filter(|d| *d < channels.len());
-                                        if ui
-                                            .add_enabled(
-                                                dest.is_some() && !view.busy("reorder_channels"),
-                                                egui::Button::new(
-                                                    RichText::new(glyph)
-                                                        .size(11.0)
-                                                        .color(ui.visuals().weak_text_color()),
+                        let left_h = ui
+                            .vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    // Subtle reorder grip arrows
+                                    if channels.len() > 1 {
+                                        for (glyph, offset) in [("↑", -1_isize), ("↓", 1_isize)] {
+                                            let dest = index
+                                                .checked_add_signed(offset)
+                                                .filter(|d| *d < channels.len());
+                                            if ui
+                                                .add_enabled(
+                                                    dest.is_some()
+                                                        && !view.busy("reorder_channels"),
+                                                    egui::Button::new(
+                                                        RichText::new(glyph)
+                                                            .size(11.0)
+                                                            .color(ui.visuals().weak_text_color()),
+                                                    )
+                                                    .frame(false)
+                                                    .min_size(vec2(16.0, 18.0)),
                                                 )
-                                                .frame(false)
-                                                .min_size(vec2(16.0, 18.0)),
-                                            )
-                                            .on_hover_text(view.t("settings.channels.orderHint"))
-                                            .clicked()
-                                        {
-                                            let mut ids: Vec<&str> = channels
-                                                .iter()
-                                                .map(|c| string(c, "id"))
-                                                .collect();
-                                            if let Some(dest) = dest {
-                                                ids.swap(index, dest);
+                                                .on_hover_text(view.t("settings.channels.orderHint"))
+                                                .clicked()
+                                            {
+                                                let mut ids: Vec<&str> = channels
+                                                    .iter()
+                                                    .map(|c| string(c, "id"))
+                                                    .collect();
+                                                if let Some(dest) = dest {
+                                                    ids.swap(index, dest);
+                                                }
+                                                view.run(
+                                                    "reorder_channels",
+                                                    json!({"kind":kind,"ids":ids}),
+                                                    INVALIDATE,
+                                                );
                                             }
-                                            view.run(
-                                                "reorder_channels",
-                                                json!({"kind":kind,"ids":ids}),
-                                                INVALIDATE,
-                                            );
                                         }
                                     }
-                                }
-                                ui.label(
-                                    RichText::new(display).font(design::semibold(14.0)),
-                                );
-                                if is_active {
-                                    design::pill_badge(
-                                        ui,
-                                        view.t("settings.channels.current"),
-                                        design::BadgeTone::Blue,
+                                    ui.label(
+                                        RichText::new(display).font(design::semibold(14.0)),
                                     );
-                                } else if !enabled {
-                                    design::pill_badge(
-                                        ui,
-                                        view.t("settings.channels.disabled"),
-                                        design::BadgeTone::Neutral,
-                                    );
-                                }
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                if !name.is_empty() {
-                                    ui.label(RichText::new(&label).size(12.0).weak());
-                                    ui.label(RichText::new("·").size(12.0).weak());
-                                }
-                                let subtitle = if string(desc, "authRequirement") == "none" {
-                                    view.t("settings.channels.localModelManaged")
-                                } else if !string(desc, "defaultModel").is_empty() {
-                                    string(desc, "defaultModel")
-                                } else {
-                                    view.t("settings.channels.modelNotSet")
-                                };
-                                ui.label(RichText::new(subtitle).size(12.0).weak());
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                test_status(ui, view, &channel["lastTest"]);
-                            });
-                        });
+                                    if is_active {
+                                        design::pill_badge(
+                                            ui,
+                                            view.t("settings.channels.current"),
+                                            design::BadgeTone::Blue,
+                                        );
+                                    } else if !enabled {
+                                        design::pill_badge(
+                                            ui,
+                                            view.t("settings.channels.disabled"),
+                                            design::BadgeTone::Neutral,
+                                        );
+                                    }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if !name.is_empty() {
+                                        ui.label(RichText::new(&label).size(12.0).weak());
+                                        ui.label(RichText::new("·").size(12.0).weak());
+                                    }
+                                    let subtitle = if string(desc, "authRequirement") == "none" {
+                                        view.t("settings.channels.localModelManaged")
+                                    } else if !string(desc, "defaultModel").is_empty() {
+                                        string(desc, "defaultModel")
+                                    } else {
+                                        view.t("settings.channels.modelNotSet")
+                                    };
+                                    ui.label(RichText::new(subtitle).size(12.0).weak());
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    test_status(ui, view, &channel["lastTest"]);
+                                });
+                            })
+                            .response
+                            .rect
+                            .height();
 
-                        // Right: Verify + Enabled switch + Edit button (matching Image #1 background & ChannelList.tsx)
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // Right: Verify + Enabled switch + Edit button (bounded to left column height so card never stretches).
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width().max(120.0), left_h.max(36.0)),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
                             let edit_label = view.t("settings.channels.edit");
                             let fg = design::secondary(ui);

@@ -55,13 +55,13 @@ pub(super) fn paint_modal_enter(ui: &mut Ui, id: Id, draw: impl FnOnce(&mut Ui))
         state.frame = frame;
         (now - state.started) as f32
     });
-    if elapsed >= 0.26 {
+    if elapsed >= 0.22 {
         draw(ui);
         return;
     }
     ui.ctx().request_repaint();
-    let t = bezier((elapsed / 0.26).clamp(0.0, 1.0), EASE_SPRING);
-    let opacity = bezier((elapsed / 0.11).clamp(0.0, 1.0), EASE_OUT);
+    let t = bezier((elapsed / 0.22).clamp(0.0, 1.0), EASE_SPRING);
+    let opacity = 0.28 + 0.72 * bezier((elapsed / 0.11).clamp(0.0, 1.0), EASE_OUT);
     let layer = ui.layer_id();
     let start = ui
         .ctx()
