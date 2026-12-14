@@ -102,6 +102,8 @@ class SettingsSecondaryModelsTest {
             val below = 0x0323.toChar()
             val reordered = java.text.Normalizer.normalize(expanded + below, java.text.Normalizer.Form.NFD)
             assertTrue(reordered != expanded + below)
+            // Only the returned text carries the adjoining mark.
+            assertReducerMasksEchoes(listOf(original to expanded), suffix = below.toString())
             assertReducerMasksEchoes(
                 listOf(
                     original to expanded, expanded to original,
@@ -111,8 +113,9 @@ class SettingsSecondaryModelsTest {
         }
     }
 
-    private fun assertReducerMasksEchoes(pairs: List<Pair<String, String>>) {
-        pairs.forEach { (raw, echo) ->
+    private fun assertReducerMasksEchoes(pairs: List<Pair<String, String>>, suffix: String = "") {
+        pairs.forEach { (raw, transformed) ->
+            val echo = transformed + suffix
             val input = ProviderApiKey.fromInput(raw)
             assertTrue(input.revealForCredentialAdapter() == raw)
             fun finish(name: String, outcome: SettingsSecondaryCredentialOutcome): SettingsSecondaryReduction {
@@ -140,7 +143,7 @@ class SettingsSecondaryModelsTest {
             val state = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(detail)).state
             val editor = (state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
             listOf(state.toast, editor.validationMessage).forEach {
-                assertTrue(it == "Try <redacted-credential> or <redacted-credential> again.")
+                assertTrue(it == "Try <redacted-credential>$suffix or <redacted-credential>$suffix again.")
             }
             val ordinary = "Please try again later."
             val safe = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(ordinary)).state
@@ -662,6 +665,45 @@ class SettingsSecondaryModelsTest {
             SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS,
             completed.state.toast!!.codePointCount(0, completed.state.toast.length),
         )
+    }
+
+    @Test
+    fun modelFeedbackUsesOnlyTheVisibleCodePointPrefixForBothOutcomes() {
+        val checking = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.CheckVoiceModel)
+        val request = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        fun finish(outcome: SettingsSecondaryModelCheckOutcome): SettingsSecondaryUiState {
+            val result = reduceSettingsSecondary(
+                checking.state,
+                SettingsSecondaryIntent.ModelCheckCompleted(request.requestId, request.engine, outcome),
+            )
+            val save = result.effect as SettingsSecondaryEffect.AutoSave
+            assertEquals(result.state.voice.model, save.snapshot.voice.model)
+            assertNull(result.state.pendingModelCheckRequestId)
+            return result.state
+        }
+
+        val limit = SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS
+        val hidden = " ".repeat(limit) + "unseen".repeat(4096)
+        for (available in listOf(true, false)) {
+            val done = finish(SettingsSecondaryModelCheckOutcome.Completed(available, hidden))
+            assertNull(done.voice.model.message)
+            assertEquals(if (available) "Model is ready" else "Model is unavailable", done.toast)
+        }
+        val failed = finish(SettingsSecondaryModelCheckOutcome.Failed(hidden))
+        assertTrue(failed.voice.model.retryableFailure)
+        assertEquals("System voice model check failed.", failed.toast)
+        assertEquals(failed.toast, failed.voice.model.message)
+
+        val prefix = String(Character.toChars(0x1F399)).repeat(limit)
+        for ((input, expected) in listOf("Check again later" to "Check again later", (prefix + "!") to prefix)) {
+            listOf(
+                finish(SettingsSecondaryModelCheckOutcome.Completed(false, input)),
+                finish(SettingsSecondaryModelCheckOutcome.Failed(input)),
+            ).forEach {
+                assertEquals(expected, it.toast)
+                assertEquals(expected, it.voice.model.message)
+            }
+        }
     }
 
     @Test
@@ -1328,6 +1370,8 @@ class SettingsSecondaryModelsTest {
             " padded-identity",
             "line\nbreak",
             "x".repeat(SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS + 1),
+            " ".repeat(65536) + "row",
+            String(Character.toChars(0x1F399)).repeat(SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS + 1),
         ).forEach { rejectedId ->
             val rejected = reduceSettingsSecondary(
                 pendingState,
@@ -1344,6 +1388,20 @@ class SettingsSecondaryModelsTest {
             val overlay = rejected.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration
             assertEquals("Provider identity was rejected.", overlay.draft.validationMessage)
         }
+    }
+
+    @Test
+    fun providerIdentityPreservesEverySupplementaryPointAtTheLimit() {
+        val (pending, request) = pendingCredentialValidation()
+        val id = String(Character.toChars(0x1F399)).repeat(SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS)
+        val result = reduceSettingsSecondary(
+            pending,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                request.requestId, request.draft, SettingsSecondaryCredentialOutcome.Accepted(id),
+            ),
+        )
+        assertEquals(id, result.state.providers.single().id)
+        assertEquals(id, (result.effect as SettingsSecondaryEffect.AutoSave).snapshot.providers.single().id)
     }
 
     @Test

@@ -318,11 +318,13 @@ class SettingsSecondaryStaticContractTest {
         assertTrue(models.contains("Normalizer.normalize(decomposed.lowercase().uppercase(), Normalizer.Form.NFD)"))
         assertTrue(models.contains("val end = nextBoundary(mapped, start)"))
         assertTrue(models.contains("Character.getType(text.codePointAt(end))"))
-        assertTrue(models.contains("folded(text).contains(folded(value))"))
+        assertTrue(models.contains("folded(text).contains(target) || echoSpans(text, target)?.isEmpty() != true"))
         assertTrue(models.contains("val target = folded(value)"))
-        assertTrue(models.contains("val next = nextBoundary(message, end)"))
-        assertTrue(models.contains("val after = nextBoundary(message, start)"))
-        assertTrue(models.contains("folded(message.substring(start, end)) == target"))
+        assertTrue(models.contains("val spans = echoSpans(message, target) ?: return VALIDATION_FALLBACK"))
+        assertTrue(models.contains("start = text.offsetByCodePoints(start, 1)"))
+        assertTrue(models.contains("budget -= candidate - start"))
+        assertTrue(models.contains("if (budget < 0) return null"))
+        assertTrue(models.contains("folded(text.substring(start, candidate)) == target"))
         assertTrue(models.contains("if (folded(result).contains(target)) return VALIDATION_FALLBACK"))
         assertTrue(models.contains("if (isEchoedIn(redacted)) VALIDATION_FALLBACK"))
         assertTrue(models.contains("[0-9]{1,8} ?(?:ms|milliseconds?)"))
@@ -330,6 +332,21 @@ class SettingsSecondaryStaticContractTest {
         assertTrue(models.contains("hints.none() && SAFE_NETWORK_RETRY.matches(redacted)"))
         assertTrue(models.contains("val safeNetworkRetry = closedRetry && withoutSecrets == redacted"))
         assertTrue(models.contains("!safeNetworkRetry && !SAFE_LABELED_FEEDBACK.matches(withoutSecrets)"))
+    }
+
+    @Test
+    fun admissionBoundsPrecedeScanningAndFallbackSelection() {
+        val models = locateSettingsRoot().resolve("SettingsSecondaryModels.kt").readText()
+        val admission = models.substringAfter("internal fun admitProviderId(", "").substringBefore("\n}")
+        val ceiling = admission.indexOf("id.length > 2 * SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS")
+        val count = admission.indexOf("id.codePointCount(0, id.length)")
+        assertTrue(ceiling >= 0 && count > ceiling)
+        assertTrue(admission.indexOf("id.isBlank()") > count && admission.indexOf("id.trim()") > count)
+        val prefix = models.substringAfter("internal fun String.takeCodePoints(", "").substringBefore("\n}")
+        assertFalse(prefix.contains("codePointCount"))
+        assertTrue(prefix.contains("repeat(maxCodePoints)"))
+        assertTrue(models.contains("value?.takeCodePoints(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)?.takeUnless { it.isBlank() }"))
+        assertTrue(models.contains("return boundedCompletedModelCheckMessage(value) ?: fallback"))
     }
 
     private fun locateSettingsRoot(): Path {

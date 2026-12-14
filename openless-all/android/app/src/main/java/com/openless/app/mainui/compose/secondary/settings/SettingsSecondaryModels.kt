@@ -144,7 +144,7 @@ class ProviderApiKey private constructor(private val value: String) {
         }
     }
 
-    // Never split a base from marks that normalization may reorder or case mapping may drop.
+    // Group marks only for dot removal, not for selecting possible echo boundaries.
     private fun nextBoundary(text: String, start: Int): Int {
         var end = text.offsetByCodePoints(start, 1)
         while (end < text.length) {
@@ -158,35 +158,73 @@ class ProviderApiKey private constructor(private val value: String) {
         return end
     }
 
-    internal fun isEchoedIn(text: String): Boolean =
-        text.contains(value, ignoreCase = true) || folded(text).contains(folded(value))
+    // Reordering preserves this additive filter. Ignore dots because their removal
+    // depends on the base inside the span. Only an exact isolated fold proves a match.
+    private fun weight(mapped: String): Long = mapped.sumOf { if (it == '\u0307') 0L else it.code + 1L }
 
-    internal fun redactFrom(message: String): String {
-        if (value.isEmpty() || !isEchoedIn(message)) return message
-        val target = folded(value)
-        // Slide over original code point boundaries only. Folded widths select candidates,
-        // never source offsets. If a mapping has no exact source span, discard the feedback.
+    private fun echoSpans(text: String, target: String): List<IntRange>? {
+        val wanted = weight(target)
+        val weights = LongArray(text.length)
+        var index = 0
+        while (index < text.length) {
+            val next = text.offsetByCodePoints(index, 1)
+            weights[index] = if (text[index] < '\u0080') {
+                text[index].uppercaseChar().code + 1L
+            } else {
+                weight(folded(text.substring(index, next)))
+            }
+            index = next
+        }
+
+        val matches = mutableListOf<IntRange>()
         var start = 0
         var end = 0
-        var width = 0
+        var sum = 0L
+        // Cap total refolded UTF-16 units, including collisions and long dot runs.
+        // An exhausted budget means ambiguous feedback, never a clean response.
+        var budget = 8 * text.length
+        scan@ while (start < text.length) {
+            while (end < text.length && sum + weights[end] <= wanted) {
+                sum += weights[end]
+                end = text.offsetByCodePoints(end, 1)
+            }
+            var candidate = end
+            while (sum == wanted && candidate > start) {
+                budget -= candidate - start
+                if (budget < 0) return null
+                if (folded(text.substring(start, candidate)) == target) {
+                    matches.add(start until candidate)
+                    start = candidate
+                    // Only zero-weight dots can follow a shorter matching candidate.
+                    sum = 0L
+                    continue@scan
+                }
+                candidate = text.offsetByCodePoints(candidate, -1)
+                if (weights[candidate] != 0L) break
+            }
+            if (start < end) sum -= weights[start]
+            start = text.offsetByCodePoints(start, 1)
+            if (end < start) end = start
+        }
+        return matches
+    }
+
+    internal fun isEchoedIn(text: String): Boolean {
+        if (text.contains(value, ignoreCase = true)) return true
+        val target = folded(value)
+        return folded(text).contains(target) || echoSpans(text, target)?.isEmpty() != true
+    }
+
+    internal fun redactFrom(message: String): String {
+        if (value.isEmpty()) return message
+        val target = folded(value)
+        val spans = echoSpans(message, target) ?: return VALIDATION_FALLBACK
         var copied = 0
         val result = buildString {
-            while (end < message.length) {
-                val next = nextBoundary(message, end)
-                width += folded(message.substring(end, next)).length
-                end = next
-                while (width > target.length) {
-                    val after = nextBoundary(message, start)
-                    width -= folded(message.substring(start, after)).length
-                    start = after
-                }
-                if (width == target.length && folded(message.substring(start, end)) == target) {
-                    append(message, copied, start)
-                    append(SETTINGS_SECONDARY_REDACTED_CREDENTIAL)
-                    copied = end
-                    start = end
-                    width = 0
-                }
+            for (span in spans) {
+                append(message, copied, span.first)
+                append(SETTINGS_SECONDARY_REDACTED_CREDENTIAL)
+                copied = span.last + 1
             }
             append(message, copied, message.length)
         }
@@ -1045,8 +1083,9 @@ private fun stableProviderId(draft: ProviderDraft): String =
 /** Admits a provider identity from the native seam only when it is bounded and printable. */
 internal fun admitProviderId(value: String?): String? {
     val id = value ?: return null
-    if (id.isBlank() || id != id.trim()) return null
+    if (id.length > 2 * SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS) return null
     if (id.codePointCount(0, id.length) > SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS) return null
+    if (id.isBlank() || id != id.trim()) return null
     if (id.any { it.isISOControl() }) return null
     return id
 }
@@ -1055,7 +1094,7 @@ private fun SettingsSecondaryUiState.clearUndoTarget(): SettingsSecondaryUiState
     copy(lastDeletedProvider = null, lastDeletedProviderIndex = null)
 
 private fun boundedCompletedModelCheckMessage(value: String?): String? =
-    value?.takeUnless { it.isBlank() }?.takeCodePoints(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)
+    value?.takeCodePoints(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)?.takeUnless { it.isBlank() }
 
 private fun boundedModelCheckMessage(value: String, engine: VoiceEngine): String {
     val fallback = when (engine) {
@@ -1063,7 +1102,7 @@ private fun boundedModelCheckMessage(value: String, engine: VoiceEngine): String
         VoiceEngine.DICTUS -> "DictusEngine model check failed."
         VoiceEngine.WHISPER -> "Whisper model check failed."
     }
-    return value.ifBlank { fallback }.takeCodePoints(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)
+    return boundedCompletedModelCheckMessage(value) ?: fallback
 }
 
 private fun SettingsSecondaryUiState.updateProviderDraft(
@@ -1211,6 +1250,11 @@ private fun boundedValidationMessage(
 }
 
 internal fun String.takeCodePoints(maxCodePoints: Int): String {
-    if (codePointCount(0, length) <= maxCodePoints) return this
-    return substring(0, offsetByCodePoints(0, maxCodePoints))
+    if (length <= maxCodePoints) return this
+    var end = 0
+    repeat(maxCodePoints) {
+        if (end == length) return this
+        end += Character.charCount(codePointAt(end))
+    }
+    return substring(0, end)
 }
