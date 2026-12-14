@@ -463,16 +463,17 @@ impl Desktop {
         let dense = count > 7;
         let mut bars = div()
             .flex()
-            .h(px(124. * s))
+            .items_end()
+            .h(px(88. * s))
             .gap(px(if dense { 4. } else { 10. } * s));
         let mut labels = self.row().justify_between();
         for (i, &value) in report.daily.iter().enumerate() {
             let day = report.first + Days::new(i as u64);
             let tooltip = format!("{} · {value}", self.day_label(day));
             let height = if value == 0 {
-                3.
+                4.
             } else {
-                (value as f32 / peak.max(1) as f32 * 138.).max(8.)
+                (value as f32 / peak.max(1) as f32 * 64.).max(8.)
             };
             bars = bars.child(
                 div()
@@ -494,9 +495,9 @@ impl Desktop {
                                 .mb_1(),
                         )
                     })
-                    .child(div().rounded(px(6. * s)).w_full().h(px(height * s)).bg(
+                    .child(div().rounded(px(4. * s)).w_full().h(px(height * s)).bg(
                         if value == 0 {
-                            self.colors.line
+                            self.colors.line_strong
                         } else {
                             self.colors.blue
                         },

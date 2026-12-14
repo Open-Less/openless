@@ -636,10 +636,12 @@ class Journeys(WindowControls):
         except RuntimeError:
             pass
         crop = image.crop(region)
+        blue = ImageOps.autocontrast(crop.convert('RGB').split()[2])
         gray = ImageOps.autocontrast(crop.convert('L'))
-        enlarged = gray.resize((gray.width * 2, gray.height * 2))
+        enlarged_blue = blue.resize((blue.width * 2, blue.height * 2))
+        enlarged_gray = gray.resize((gray.width * 2, gray.height * 2))
         expected = normalized(self.word)
-        for candidate in (gray, enlarged, ImageOps.invert(enlarged)):
+        for candidate in (blue, gray, enlarged_blue, enlarged_gray, ImageOps.invert(enlarged_gray)):
             rgb = candidate.convert('RGB')
             for psm in (6, 11, 7):
                 words = ocr(rgb, self.run.lang, psm)
@@ -661,13 +663,21 @@ class Journeys(WindowControls):
         self.desktop.type_word(self.word)
         time.sleep(0.35)
         typed = self.snapshot('-typed')
+        for retry in range(2):
+            try:
+                self.assert_fixture_word(typed, dialog)
+                break
+            except RuntimeError:
+                if retry == 1:
+                    raise
+                time.sleep(0.32)
+                typed = self.snapshot('-typed-retry')
+        footer = (dialog[0] + 180, dialog[3] - 120, dialog[2], dialog[3])
         try:
-            self.assert_fixture_word(typed, dialog)
+            save_btn = self.filled_button(typed, ('save', '保存'), footer)
         except RuntimeError:
-            time.sleep(0.55)
-            typed = self.snapshot('-typed-retry')
-            self.assert_fixture_word(typed, dialog)
-        self.click(self.filled_button(typed, ('save', '保存'), dialog))
+            save_btn = self.filled_button(typed, ('save', '保存'), dialog)
+        self.click(save_btn)
         self.snapshot('-submitted')
         self.page(('history', '历史'))
         saved = self.page(('dictionary', '词典'))
