@@ -3,53 +3,19 @@ use openless_capsule::{
     pill::DefaultCapsule, renderer::CapsuleAction, CapsuleLabels, CapsulePopupState,
 };
 
+use openless_desktop_bridge::capsule_state::{self, CapsuleMessage, FrameWatermark};
+
 fn capsule_phase(data: &Value) -> &str {
-    match data["state"].as_str().unwrap_or("idle") {
-        "error" => "failed",
-        "done" => "completed",
-        state => state,
-    }
+    capsule_state::phase(data)
 }
 
 fn capsule_message(data: &Value, labels: &Labels) -> String {
-    let message = data["message"].as_str().unwrap_or_default().trim();
-    match capsule_phase(data) {
-        "failed" if data["selectionPolish"] != true => match message {
-            "empty_transcript"
-            | "emptyTranscript"
-            | "未识别到语音，录音已保留，可在历史中重新转录" => {
-                labels.t("capsule.emptyTranscript")
-            }
-            "input_target_changed" => labels.text(
-                "输入位置已变化，未自动输入",
-                "Input target changed. Text was not inserted.",
-            ),
-            "PermissionDenied" => labels.t("overview.androidMicBanner.title"),
-            "Busy" => labels.t("history.retranscribeErrors.Busy"),
-            "Provider" | "Network" | "Timeout" => labels.t("history.failedStatus.transcribeFailed"),
-            "Platform" => labels.t("history.failedStatus.recordingFailed"),
-            "InvalidArgument" | "InvalidState" | "Unsupported" => {
-                labels.t("history.retranscribeErrors.Configuration")
-            }
-            "Persistence" => labels.t("history.retranscribeErrors.Storage"),
-            "OutcomeUnknown" => labels.text(
-                "请检查目标应用，确认是否已输入",
-                "Check the target app before pasting",
-            ),
-            "Cancelled" => labels.t("capsule.cancelled"),
-            "Internal" | "" => labels.t("capsule.error"),
-            other => other,
+    match capsule_state::resolve_message(data) {
+        CapsuleMessage::Key(key) => labels.t(key).to_owned(),
+        CapsuleMessage::Inserted { count } => {
+            labels.t("capsule.inserted").replace("{{count}}", &count)
         }
-        .to_owned(),
-        "completed" if data["insertStatus"].is_string() => match data["insertStatus"].as_str() {
-            Some("inserted") => labels
-                .t("capsule.inserted")
-                .replace("{{count}}", &data["insertedChars"].to_string()),
-            Some("pasteSent") => labels.t("history.pasteSent").to_owned(),
-            Some("copiedFallback") => labels.t("common.copied").to_owned(),
-            _ => labels.t("history.notRequested").to_owned(),
-        },
-        _ => message.to_owned(),
+        CapsuleMessage::Literal(text) => text.to_owned(),
     }
 }
 
@@ -74,8 +40,7 @@ pub(super) struct Card {
     positioned: Option<egui::Rect>,
     layout: Value,
     monitor_origin: Option<egui::Pos2>,
-    sequence: Option<u64>,
-    retired: std::collections::HashSet<String>,
+    watermark: FrameWatermark,
     created: Instant,
     copied: Option<Instant>,
     copy_failed: bool,
@@ -109,8 +74,10 @@ impl Card {
             positioned: None,
             layout,
             monitor_origin: None,
-            sequence,
-            retired: Default::default(),
+            watermark: FrameWatermark {
+                sequence,
+                retired: Default::default(),
+            },
             created: Instant::now(),
             copied: None,
             copy_failed: false,
@@ -131,34 +98,8 @@ impl Card {
     }
 
     fn accept_frame(&mut self, payload: &Value) -> bool {
-        let different = self.data["sessionId"] != payload["sessionId"];
-        let incoming = payload["sequence"].as_u64();
-        if let (Some(previous), Some(next)) = (self.sequence, incoming) {
-            if next < previous || (next == previous && different) {
-                return false;
-            }
-        }
-        if different {
-            if let Some(id) = payload["sessionId"].as_str() {
-                if self.retired.contains(id) {
-                    // A submitted turn may become foreground again after a newer
-                    // capture ends. Only the host's current queue can promote it.
-                    if payload["projected"] != true || incoming <= self.sequence {
-                        return false;
-                    }
-                    self.retired.remove(id);
-                }
-            }
-            if let Some(id) = self.data["sessionId"].as_str() {
-                self.retired.insert(id.to_owned());
-            }
-        }
-        // Ask and selection frames may omit sequence. They must not reset the
-        // global dictation watermark or resurrect an earlier recording.
-        if incoming.is_some() {
-            self.sequence = incoming;
-        }
-        true
+        self.watermark
+            .accept(self.data["sessionId"].as_str(), payload)
     }
 
     pub(super) fn event(&mut self, connection: &mut Connection, name: &str, payload: Value) {

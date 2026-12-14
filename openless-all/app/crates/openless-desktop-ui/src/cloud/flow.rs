@@ -33,122 +33,13 @@ pub(super) fn busy(view: &View<'_>) -> bool {
     .any(|name| view.busy(name))
 }
 
-fn present(value: &Value) -> bool {
-    value.as_str().is_some_and(|value| !value.trim().is_empty())
-}
-
-pub(super) fn valid_status(status: &Value) -> bool {
-    present(&status["serviceOrigin"])
-        && present(&status["localGeneration"])
-        && status["sequence"].as_str().is_some_and(|value| {
-            value
-                .parse::<u64>()
-                .is_ok_and(|number| number.to_string() == value)
-        })
-        && status["enabled"].is_boolean()
-        && status["recoveryRequired"].is_boolean()
-        && matches!(
-            status["authState"].as_str(),
-            Some("signed_in" | "signed_out" | "expired")
-        )
-        && matches!(status["keyState"].as_str(), Some("unlocked" | "locked"))
-        && matches!(
-            status["syncState"].as_str(),
-            Some(
-                "disabled"
-                    | "sign_in_required"
-                    | "unlock_required"
-                    | "ready"
-                    | "pending"
-                    | "syncing"
-                    | "conflict"
-                    | "failed"
-                    | "outcome_unknown"
-                    | "recovery_required"
-            )
-        )
-        && (status["account"].is_null() || present(&status["account"]["githubId"]))
-        && (status["authState"] != "signed_in" || present(&status["account"]["githubId"]))
-        && ["vaultId", "keyId", "remoteRevision", "consentVersion"]
-            .iter()
-            .all(|key| status[*key].is_null() || present(&status[*key]))
-}
+pub(super) use openless_desktop_bridge::cloud_state::{
+    authenticated, checked, identity, present, preview_matches, restorable, snapshot, stable,
+    valid_status,
+};
 
 pub(super) fn server_matches(view: &View<'_>, status: &Value) -> bool {
-    let configured = view.prefs()["syncCustomServerOrigin"]
-        .as_str()
-        .unwrap_or_default()
-        .trim();
-    view.prefs().is_object()
-        && status["serviceOrigin"].as_str().is_some_and(|origin| {
-            !origin.is_empty()
-                && (configured.is_empty()
-                    || configured.trim_end_matches('/') == origin.trim_end_matches('/'))
-        })
-}
-
-pub(super) fn identity(status: &Value) -> Value {
-    json!({"serviceOrigin":status["serviceOrigin"],"accountId":status["account"]["githubId"],"vaultId":status["vaultId"]})
-}
-
-pub(super) fn snapshot(status: &Value) -> Value {
-    let mut expected = identity(status);
-    for key in [
-        "keyId",
-        "remoteRevision",
-        "localGeneration",
-        "sequence",
-        "consentVersion",
-        "enabled",
-    ] {
-        expected[key] = status[key].clone();
-    }
-    expected
-}
-
-pub(super) fn checked(status: &Value, mut args: Value) -> Value {
-    args["expectedStatus"] = snapshot(status);
-    args["confirmed"] = Value::Bool(true);
-    args
-}
-
-pub(super) fn stable(status: &Value) -> bool {
-    valid_status(status)
-        && status["recoveryRequired"] == false
-        && status["taskId"].is_null()
-        && status["pendingOperationId"].is_null()
-        && !matches!(
-            status["syncState"].as_str(),
-            Some("syncing" | "outcome_unknown" | "recovery_required")
-        )
-}
-
-pub(super) fn authenticated(status: &Value) -> bool {
-    stable(status)
-        && status["authState"] == "signed_in"
-        && status["syncState"] != "sign_in_required"
-        && status["consentVersion"] == CONSENT_VERSION
-        && present(&status["remoteRevision"])
-}
-
-pub(super) fn restorable(status: &Value) -> bool {
-    authenticated(status)
-        && status["keyState"] == "unlocked"
-        && status["hasCloudSnapshot"] == true
-        && present(&status["vaultId"])
-        && present(&status["keyId"])
-}
-
-pub(super) fn preview_matches(preview: &Value, status: &Value) -> bool {
-    restorable(status)
-        && present(&preview["previewId"])
-        && preview["observedRevision"] == status["remoteRevision"]
-        && preview["localGeneration"] == status["localGeneration"]
-        && preview["counts"]
-            .as_object()
-            .is_some_and(|counts| counts.values().all(Value::is_u64))
-        && preview["conflicts"].is_array()
-        && preview["unconfirmedOperationId"].is_null()
+    openless_desktop_bridge::cloud_state::server_matches(view.prefs(), status)
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]

@@ -1,15 +1,7 @@
+use openless_desktop_bridge::history_format;
 use serde_json::Value;
 
-pub(super) fn field<'a>(item: &'a Value, key: &str) -> &'a str {
-    item[key].as_str().unwrap_or_default()
-}
-
-pub(super) fn original(item: &Value) -> bool {
-    matches!(
-        field(item, "source"),
-        "selection_polish" | "selection_voice_edit"
-    ) && !field(item, "rawTranscript").is_empty()
-}
+pub(super) use history_format::{field, has_original as original, ordinal, record_matches};
 
 pub(crate) fn style_label(item: &Value, view: &crate::View<'_>) -> String {
     let pack = view
@@ -32,22 +24,7 @@ pub(crate) fn style_label(item: &Value, view: &crate::View<'_>) -> String {
 }
 
 pub(crate) fn time_of_day(item: &Value, view: &crate::View<'_>) -> String {
-    let stamp = field(item, "createdAt");
-    let Some((_, time)) = stamp.split_once('T') else {
-        return stamp.to_owned();
-    };
-    let mut clock = time.get(..5).unwrap_or(time).to_owned();
-    if view.locale == "en" {
-        if let Some(hour) = clock.get(..2).and_then(|digits| digits.parse::<u32>().ok()) {
-            clock = format!(
-                "{}{} {}",
-                (hour + 11) % 12 + 1,
-                &clock[2..],
-                if hour < 12 { "AM" } else { "PM" }
-            );
-        }
-    }
-    clock
+    history_format::time_of_day(field(item, "createdAt"), view.locale)
 }
 
 pub(crate) fn clock(item: &Value, view: &crate::View<'_>) -> String {
@@ -65,72 +42,17 @@ pub(crate) fn clock(item: &Value, view: &crate::View<'_>) -> String {
     }
 }
 
-pub(super) fn ordinal(index: u64, locale: &str) -> String {
-    if !locale.starts_with("zh") || !(1..100).contains(&index) {
-        return index.to_string();
-    }
-    let digits = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
-    let ones = digits[(index % 10) as usize];
-    match index / 10 {
-        0 => ones.to_owned(),
-        1 => format!("十{ones}"),
-        tens => format!("{}十{ones}", digits[tens as usize]),
-    }
-}
-
-pub(super) fn record_matches(item: &Value, query: &str) -> bool {
-    if ["finalText", "rawTranscript"]
-        .iter()
-        .filter_map(|key| item.get(key).and_then(Value::as_str))
-        .any(|value| value.to_lowercase().contains(query))
-    {
-        return true;
-    }
-    item.get("references")
-        .and_then(Value::as_array)
-        .is_some_and(|references| {
-            references.iter().any(|reference| {
-                ["text", "url", "name"]
-                    .iter()
-                    .filter_map(|key| reference.get(key).and_then(Value::as_str))
-                    .any(|value| value.to_lowercase().contains(query))
-            })
-        })
-}
-
 pub(super) fn format_referenced_text(
     text: &str,
     references: Option<&Value>,
     view: &crate::View<'_>,
 ) -> String {
-    let Some(references) = references.and_then(Value::as_array) else {
-        return text.to_owned();
-    };
-    let mut formatted = text.to_owned();
-    let mut image_number = 0_u64;
-    for reference in references {
-        if reference.get("kind").and_then(Value::as_str) != Some("image") {
-            continue;
-        }
-        image_number += 1;
-        let Some(token) = reference
-            .get("renderedToken")
-            .and_then(Value::as_str)
-            .filter(|token| !token.is_empty())
-        else {
-            continue;
-        };
-        let index = reference
-            .get("imageIndex")
-            .and_then(Value::as_u64)
-            .filter(|index| *index > 0)
-            .unwrap_or(image_number);
-        let label = view
-            .t("history.copiedImageLabel")
-            .replace("{{index}}", &ordinal(index, view.locale));
-        formatted = formatted.replace(token, &format!("[{label}]"));
-    }
-    formatted
+    history_format::format_referenced_text(
+        text,
+        references,
+        view.locale,
+        view.t("history.copiedImageLabel"),
+    )
 }
 
 pub(super) fn record_title(item: &Value, view: &crate::View<'_>) -> String {

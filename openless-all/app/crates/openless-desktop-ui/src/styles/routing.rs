@@ -334,59 +334,11 @@ fn category_name(category: &Value, _view: &crate::View<'_>) -> String {
     text(category, "name").to_owned()
 }
 
-fn identifiable(client: &Value) -> bool {
-    let identifiers = &client["identifiers"];
-    if cfg!(target_os = "macos") {
-        !array(&identifiers["macosBundleIds"]).is_empty()
-            || (!array(&identifiers["macosBundlePrefixes"]).is_empty()
-                && !array(&identifiers["installedWebAppNames"]).is_empty())
-    } else if cfg!(target_os = "windows") {
-        !array(&identifiers["windowsExecutableStems"]).is_empty()
-    } else {
-        !array(&identifiers["linuxProgramNames"]).is_empty()
-            || !array(&identifiers["linuxDesktopIds"]).is_empty()
-    }
-}
-
 fn assignment_pending(view: &crate::View<'_>) -> bool {
     view.busy("set_app_style_assignment") || view.loading(ROUTING)
 }
 
-struct Member<'a> {
-    name: &'a str,
-    category: &'a str,
-}
-
-fn memberships(routing: &Value) -> std::collections::BTreeMap<String, Member<'_>> {
-    let mut options = std::collections::BTreeMap::new();
-    for client in array(&routing["catalog"]["clients"]) {
-        if !text(client, "canonicalClientId").is_empty() || !identifiable(client) {
-            continue;
-        }
-        let id = format!("catalog:{}", text(client, "id"));
-        let category = routing["memberships"]
-            .get(&id)
-            .unwrap_or(&client["category"]);
-        options.insert(
-            id,
-            Member {
-                name: text(client, "name"),
-                category: category.as_str().unwrap_or_default(),
-            },
-        );
-    }
-    // The observed app may have a localized name or an explicit membership override.
-    for entry in array(&routing["apps"]) {
-        options.insert(
-            text(entry, "memberId").to_owned(),
-            Member {
-                name: text(&entry["app"], "name"),
-                category: text(entry, "category"),
-            },
-        );
-    }
-    options
-}
+use openless_desktop_bridge::routing::{memberships, Member};
 
 fn membership_grid(
     ui: &mut egui::Ui,

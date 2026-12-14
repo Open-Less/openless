@@ -344,8 +344,6 @@ fn available(entry: &Entry, view: &View<'_>) -> bool {
 }
 
 fn search(view: &View<'_>, query: &str) -> Vec<&'static Entry> {
-    let query = query.trim().to_lowercase();
-    let terms = query.split_whitespace().collect::<Vec<_>>();
     let mut results = Vec::new();
     for entry in SECTIONS
         .iter()
@@ -353,28 +351,18 @@ fn search(view: &View<'_>, query: &str) -> Vec<&'static Entry> {
         .chain(std::iter::once(&MODEL_ENTRY))
         .filter(|entry| available(entry, view))
     {
-        let title = view.t(entry.title).to_lowercase();
         let parent = SECTIONS
             .iter()
             .find(|parent| parent.id == entry.section)
             .map_or("", |parent| view.t(parent.title));
-        let text = format!(
-            "{title} {parent} {} {}",
+        if let Some(score) = openless_desktop_bridge::settings_search::score_match(
+            view.t(entry.title),
+            parent,
             view.t(entry.description),
-            entry.keywords
-        )
-        .to_lowercase();
-        if terms.iter().all(|term| text.contains(term)) {
-            let score = if title == query {
-                100
-            } else if title.starts_with(&query) {
-                60
-            } else if terms.iter().all(|term| title.contains(term)) {
-                40
-            } else {
-                0
-            };
-            results.push((score + if parent.is_empty() { 0 } else { 5 }, entry));
+            entry.keywords,
+            query,
+        ) {
+            results.push((score, entry));
         }
     }
     results.sort_by_key(|(score, _)| std::cmp::Reverse(*score));

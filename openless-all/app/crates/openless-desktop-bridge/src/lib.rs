@@ -3,7 +3,14 @@ use serde_json::Value;
 use std::io::{self, Read, Write};
 
 pub mod calendar;
+pub mod capsule_state;
+pub mod cloud_state;
+pub mod credentials;
 pub mod failover;
+pub mod history_format;
+pub mod languages;
+pub mod routing;
+pub mod settings_search;
 pub mod usage;
 pub mod vocab_import;
 
