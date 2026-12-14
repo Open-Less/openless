@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 pub(super) struct Probe {
     arcs: BTreeMap<usize, Vec<(usize, String, bool, bool)>>,
     pub(super) finalists: Vec<String>,
+    pub(super) terminal: BTreeSet<String>,
 }
 
 impl Probe {
@@ -59,7 +60,7 @@ impl Probe {
                         states[*end].insert((
                             pos + gap + text.len(),
                             count + u8::from(*english),
-                            trusted && *strong,
+                            trusted && (!english || *strong),
                             *english,
                         ));
                     }
@@ -99,11 +100,17 @@ impl Lexicon {
         let stage = match (graph, beam, reachable, relaxed) {
             (Some(_), _, _, _) => "graph",
             (_, Some(_), _, _) => "exit",
-            (_, _, Some(true), _) => "search",
+            (_, _, Some(true), _) if probe.terminal.contains(target) => "terminal_score",
+            (_, _, Some(true), _) => "prefix_beam",
             (_, _, Some(false), Some(true)) => "latin_or_case",
             (_, _, Some(false), Some(false)) => "missing_reading_or_span",
             _ => "unknown",
         };
-        serde_json::json!({"stage":stage,"reachable":reachable,"relaxed":relaxed,"rank_beam":beam,"rank_graph":graph})
+        // Counterfactual, not a second mutually exclusive cause: LM scores also
+        // affect pruning at intermediate offsets.
+        let without_lm = (model.is_some() && reachable == Some(true) && graph.is_none()).then(|| {
+            self.decode(raw, native, false, None, None).iter().any(|r| r.text == target)
+        });
+        serde_json::json!({"stage":stage,"graph_hit_without_lm":without_lm,"reachable":reachable,"relaxed":relaxed,"rank_beam":beam,"rank_graph":graph})
     }
 }

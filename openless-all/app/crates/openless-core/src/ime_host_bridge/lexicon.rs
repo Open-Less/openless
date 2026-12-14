@@ -461,6 +461,15 @@ impl Lexicon {
                                 {
                                     continue;
                                 }
+                                // A terminal edge from a surviving prefix distinguishes final
+                                // score cutoff from earlier beam loss (offline replay only).
+                                #[cfg(test)]
+                                if end == input.len() {
+                                    if let Some(probe) = observer.as_deref_mut() {
+                                        let gap = if !chinese && path.last_english { " " } else { "" };
+                                        probe.terminal.insert(format!("{}{gap}{text}", path.text));
+                                    }
+                                }
                                 let mut score = path.score + weight;
                                 // Predecessors are sorted. Without an LM the remaining paths can gain
                                 // at most the verb bonus; skip this entire tail once it cannot enter.
@@ -468,6 +477,10 @@ impl Lexicon {
                                     && dest.len() >= width
                                     && score + if chinese { 0 } else { 5 } <= dest[width - 1].score
                                 {
+                                    #[cfg(test)]
+                                    if end == input.len() && observer.is_some() {
+                                        continue;
+                                    }
                                     break;
                                 }
                                 let mut ctx = EMPTY;
@@ -679,7 +692,7 @@ impl Lexicon {
         let [_, chinese, _, mixed] = beams.pop().unwrap();
         #[cfg(test)]
         if let Some(probe) = observer {
-            probe.finalists.extend(mixed.iter().map(|p| p.text.clone()));
+            probe.finalists.extend(mixed.iter().chain(&chinese).map(|p| p.text.clone()));
         }
         let mixed_limit = if generic_english {
             // Return unused Chinese reservations to the mixed beam.

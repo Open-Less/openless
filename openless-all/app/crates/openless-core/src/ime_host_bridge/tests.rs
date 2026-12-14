@@ -1058,9 +1058,9 @@ fn production_mixed_and_long_recall_replay() {
             .take(20)
             .any(|c| c.text() == row.text);
         let baseline = row.candidates.iter().take(20).any(|c| c == &row.text);
-        if trace && (mixed || long) {
+        if trace {
             // Run the offline observer after the timer; never send a reference to PublishPro.
-            let diagnostic = mixed.then(|| {
+            let diagnostic = (mixed || long).then(|| {
                 lexicon.replay_diagnostic(
                     &row.input,
                     &row.candidates[..16.min(row.candidates.len())],
