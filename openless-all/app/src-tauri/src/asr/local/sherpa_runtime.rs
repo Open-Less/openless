@@ -553,7 +553,8 @@ fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognize
             config.model_config.whisper = OfflineWhisperModelConfig {
                 encoder: Some(path_to_string(&dir.join("encoder.int8.onnx"))?),
                 decoder: Some(path_to_string(&dir.join("decoder.int8.onnx"))?),
-                language: Some("auto".into()),
+                // Sherpa Whisper expects an empty language for detection. "auto" is not a language token.
+                language: Some(String::new()),
                 task: Some("transcribe".into()),
                 tail_paddings: 0,
                 enable_token_timestamps: false,

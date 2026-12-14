@@ -132,7 +132,8 @@ impl OfflineRecognizer {
             SherpaModelFamily::Whisper => {
                 model.whisper.encoder = paths.file("encoder.int8.onnx")?;
                 model.whisper.decoder = paths.file("decoder.int8.onnx")?;
-                model.whisper.language = c"auto".as_ptr();
+                // Sherpa Whisper expects an empty language for detection. "auto" is not a language token.
+                model.whisper.language = c"".as_ptr();
                 model.whisper.task = c"transcribe".as_ptr();
             }
             SherpaModelFamily::Qwen3Asr => {
