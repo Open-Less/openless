@@ -282,6 +282,7 @@ jobs:
 
       - uses: ./.github/actions/setup-android-gradle
         with:
+          profile: check
           read-only: ${{ github.event_name == 'pull_request' }}
 
       - uses: ./.github/actions/cache-android-rime
