@@ -226,9 +226,9 @@ class ImeLiveSession(
     }}
     fun applyAi(replace:Boolean){if(blocked||!aiEnabled)return;enqueue{
         if(aiTicket.isEmpty()||aiPreview.isEmpty()||replace&&!aiSelection)return@enqueue
-        call("state",capture().state.toString());val ticket=aiTicket;aiExpiry?.cancel(false);aiExpiry=null;aiTicket="";aiPreview=""
+        call("state",capture().state.toString());val ticket=aiTicket;val approvedText=aiPreview;aiExpiry?.cancel(false);aiExpiry=null;aiTicket="";aiPreview=""
         val response=command(JSONObject().put("command","apply_ai").put("ticket",ticket).put("action",if(replace)"replace" else "insert"),paint=false,tolerate=true)
-        aiStatus=if(events(response).any{it.optString("event")=="rejected"})"结果已过期，未写入" else "已请求一次事务写入";drain(focus.get());paintStudio()
+        aiStatus=if(events(response).any{it.optString("event")=="rejected"})"结果已过期，未写入" else "已请求一次事务写入";drain(focus.get(), toolResult = approvedText);paintStudio()
     }}
     @Volatile private var translationMode=initialPro.optBoolean("translation",false)
     val translationEnabled:Boolean get()=translationMode
@@ -1172,13 +1172,14 @@ class ImeLiveSession(
             }
         }
     }
-    private fun drain(event: Long, valid: () -> Boolean = { true }, afterCommit: (() -> Unit)? = null) {
+    private fun drain(event: Long, valid: () -> Boolean = { true }, toolResult: String? = null, afterCommit: (() -> Unit)? = null) {
         val grant = call("take", "").optJSONObject("write") ?: return
         var receipt: ImeLiveReceipt? = null
         try {
             writerOwner.beginWrite()
             val execution = try { port.execute(grant) { snapshot ->
-                !closed.get() && event == focus.get() && valid() && JSONObject(native("claim", handle, JSONObject().put("token", grant.getJSONObject("token")).put("state", snapshot.state).put("grant",grant).toString())).optBoolean("ok", false)
+                (!toolEditor || toolResult == grant.getString("text")) &&
+                    !closed.get() && event == focus.get() && valid() && JSONObject(native("claim", handle, JSONObject().put("token", grant.getJSONObject("token")).put("state", snapshot.state).put("grant",grant).toString())).optBoolean("ok", false)
             } } catch (error: Throwable) { writerOwner.endWrite(); throw error }
             receipt = execution.whenComplete { value, error ->
                 // Also observes receipts arriving after timeout/close; no renderer is involved.

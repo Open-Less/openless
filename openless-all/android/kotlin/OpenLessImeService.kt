@@ -172,8 +172,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         { it() }, displayTrace)
     private fun startLiveImeIfAllowed() {
         // Phrase drafts use the local draft connection, never an actor bound to the host.
+        val tool = temporaryFeature == "polish" || temporaryFeature == "translation"
         if (draftPurpose == DraftPurpose.PHRASE || (localChineseMode() != null &&
-            (temporaryFeature != "polish" || localChinese.composing))) return
+            (!tool || localChinese.composing))) return
         if (liveIme != null || liveQuarantined || inputMode != InputMode.ENGLISH || recording || processing) return
         val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
         // Ordinary keyboard decoding is first-class. The experiment flag controls extras,
@@ -191,7 +192,18 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val port = AndroidImeLivePort(connection, serial.toString(),
             alive = { liveImeSerial == serial && currentInputConnection === connection && contactsLease.valid() },
             normalField = { currentInputEditorInfo != null && ((currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT && ImeLearningPolicy.allowsLearning(currentInputEditorInfo?.inputType ?: 0,currentInputEditorInfo?.imeOptions ?: 0) })
-        if (runCatching { port.readNow() }.getOrNull() == null) return // unsupported editor: legacy is still sole owner
+        // Only ordinary transactional input needs a verifiable host document. Extension
+        // requests operate on the panel's own document, never the host selection.
+        val sessionPort = if (tool) ImeToolPort(serial.toString(), {
+            liveImeSerial == serial && liveIme?.editingToolDraft == true && currentInputConnection === connection &&
+                contactsLease.valid() && currentInputEditorInfo?.let {
+                    it.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
+                        ImeLearningPolicy.allowsLearning(it.inputType, it.imeOptions) && !ImeLearningPolicy.isPassword(it.inputType)
+                } == true
+        }) { connection.commitText(it, 1) } else {
+            if (runCatching { port.readNow() }.getOrNull() == null) return
+            port
+        }
         rimePinyinController.clear(); englishComposingWord.clear(); invalidateEnglishCandidates()
         val proConfig = ImeKeyboardModeConfig.sessionConfig(prefs, temporaryFeature).apply {
             put("traditional", ImeScriptPreference.read(this@OpenLessImeService))
@@ -202,7 +214,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             fullPinyinRecall = pinyin && scheme == "full" && !proConfig.optBoolean("t9"),
             allowSavedPhrases = personalizedLearningAllowed())
         lateinit var model: ImeLiveSession
-        model = ImeLiveSession(OpenLessNative::nativeImeActorLiveCall, port, decoder,
+        model = ImeLiveSession(OpenLessNative::nativeImeActorLiveCall, sessionPort, decoder,
             render = { draft, rows, hint ->
                 ImeFrameTrace.mark("OL.ime.engine")
                 val presentation = model.presentationSequence
@@ -256,7 +268,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         model.doubleSpaceEnabled=prefs.getBoolean("ime_double_space",false)
         model.autoSpaceLetters=prefs.getBoolean("ime_auto_space_letters",false)
         model.autoSpaceDigits=prefs.getBoolean("ime_auto_space_digits",false)
-        liveIme = model; liveImePort = port; liveImeDecoder = decoder
+        liveIme = model; liveImePort = port.takeUnless { tool }; liveImeDecoder = decoder
         typingPanel?.onPresentationChanged={window?.window?.decorView?.requestLayout()}
         typingPanel?.onLocalCard={owner->if(liveIme===owner&&!owner.blocked)owner.localCardSource{text,snapshot->android.os.Handler(Looper.getMainLooper()).post {
             val anchor=typingPanel?:return@post
@@ -1237,6 +1249,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             shell.controls.dictate = { target ->
                 if (recording) releasePanelVoice(target) else startToolbarDictation(holdCapture = true)
             }
+            shell.controls.hide = ::hideKeyboardPanel
             shell.controls.delete = { if (!dictationEditingLocked()) deleteBackward() }
             shell.controls.enter = { if (!dictationEditingLocked()) sendEnterKey() }
             typingPanel?.let { shell.attachOverlay(it.preeditHeadroom) }
