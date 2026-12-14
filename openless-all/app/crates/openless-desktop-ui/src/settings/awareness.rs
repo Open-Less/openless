@@ -18,6 +18,15 @@ impl Settings {
                     "settings.dataStorage.cursorContextLabel",
                     Some("settings.dataStorage.cursorContextDesc"),
                 );
+                self.number(
+                    ui,
+                    view,
+                    "/polishSkipMaxChars",
+                    "settings.recording.polishSkipMaxCharsLabel",
+                    0.0,
+                    50.0,
+                    true,
+                );
                 self.toggle(
                     ui,
                     view,
@@ -85,6 +94,33 @@ impl Settings {
                     "settings.expressionLearning.enabled",
                     Some("settings.expressionLearning.description"),
                 );
+                if view.prefs()["expressionLearningEnabled"] == true {
+                    view.query(
+                        "settings_expression_profile",
+                        "get_expression_profile",
+                        json!({}),
+                    );
+                    let profile = view.data("settings_expression_profile");
+                    let directions = profile["directions"]
+                        .as_array()
+                        .map(|arr| arr.len())
+                        .unwrap_or(0);
+                    if directions > 0 {
+                        if ui
+                            .add_enabled(
+                                !view.busy("clear_expression_profile"),
+                                egui::Button::new(view.t("settings.expressionLearning.clear")),
+                            )
+                            .clicked()
+                        {
+                            view.run(
+                                "clear_expression_profile",
+                                json!({}),
+                                &["settings_expression_profile"],
+                            );
+                        }
+                    }
+                }
             },
         );
     }
@@ -94,15 +130,6 @@ impl Settings {
             ui,
             view.t("settings.advancedPages.polishStrategyTitle"),
             |ui| {
-                self.number(
-                    ui,
-                    view,
-                    "/polishSkipMaxChars",
-                    "settings.recording.polishSkipMaxCharsLabel",
-                    0.0,
-                    10000.0,
-                    true,
-                );
                 self.toggle(
                     ui,
                     view,
@@ -112,6 +139,13 @@ impl Settings {
                 );
                 if view.prefs()["polishStrategyEnabled"] == true {
                     ui.small(view.t("settings.recording.polishStrategyScriptDesc"));
+                    let script_len = view.prefs()["polishStrategyScript"]
+                        .as_str()
+                        .map(|s| s.chars().count())
+                        .unwrap_or(0);
+                    if script_len > 0 {
+                        ui.small(format!("{script_len} / 32768"));
+                    }
                     self.text(
                         ui,
                         view,

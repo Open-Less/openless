@@ -37,6 +37,9 @@ pub(crate) struct Settings {
     capture: Option<egui::Id>,
     reopen_guide: bool,
     shortcuts: shortcuts::Shortcuts,
+    hotword_capture_id: Option<String>,
+    hotword_started: Option<f64>,
+    hotword_last_poll: f64,
     #[cfg(target_os = "linux")]
     linux_permissions: linux_permissions::Permissions,
     #[cfg(target_os = "linux")]

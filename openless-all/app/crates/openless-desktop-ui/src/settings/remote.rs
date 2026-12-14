@@ -20,7 +20,7 @@ impl Settings {
                 view,
                 "/remoteInputPort",
                 "settings.remoteInput.portLabel",
-                1.0,
+                1024.0,
                 65535.0,
                 true,
             );
@@ -97,12 +97,22 @@ impl Settings {
                 if let Some(fingerprint) = status["caFingerprintSha256"].as_str().filter(|value| {
                     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
                 }) {
-                    ui.label(fingerprint);
+                    let formatted = fingerprint
+                        .as_bytes()
+                        .chunks(2)
+                        .map(|pair| {
+                            std::str::from_utf8(pair)
+                                .unwrap_or_default()
+                                .to_ascii_uppercase()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    ui.monospace(&formatted);
                     if ui
                         .button(view.t("settings.remoteInput.certFingerprintCopy"))
                         .clicked()
                     {
-                        ui.ctx().copy_text(fingerprint.to_owned());
+                        ui.ctx().copy_text(formatted);
                     }
                     ui.small(view.t("settings.remoteInput.certVerifyHint"));
                 } else {

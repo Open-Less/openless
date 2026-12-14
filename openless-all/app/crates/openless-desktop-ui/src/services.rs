@@ -409,6 +409,7 @@ impl Services {
                 });
             });
         }
+        self.channel_failover(ui, view, kind, &channels, active);
         ui.add_space(38.0);
         ui.label(
             RichText::new(view.t("settings.providers.credentialStorageNotice"))
@@ -416,6 +417,84 @@ impl Services {
                 .line_height(Some(19.2))
                 .weak(),
         );
+    }
+
+    fn channel_failover(
+        &self,
+        ui: &mut egui::Ui,
+        view: &mut crate::View<'_>,
+        kind: &str,
+        channels: &[Value],
+        active: &str,
+    ) {
+        let mode = pipeline(view.prefs());
+        if mode == "deepseek" || mode == "multimodal" {
+            return;
+        }
+        let field = if kind == "asr" {
+            "asrFailoverChannels"
+        } else {
+            "llmFailoverChannels"
+        };
+        let pointer = if kind == "asr" {
+            "/asrFailoverChannels"
+        } else {
+            "/llmFailoverChannels"
+        };
+        let approvals = view.prefs()[field]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let descriptors = items(view.data(DESCRIPTORS));
+        let choices = openless_desktop_bridge::failover::backup_choices(
+            kind,
+            channels,
+            (!active.is_empty()).then_some(active),
+            &descriptors,
+            &approvals,
+        );
+        if choices.is_empty() {
+            return;
+        }
+        let approved_count = choices.iter().filter(|c| c.approved).count();
+        let title = view
+            .t("settings.channels.failoverTitle")
+            .replace("{{n}}", &approved_count.to_string());
+        let desc = view.t(if kind == "asr" {
+            "settings.channels.failoverAsr"
+        } else {
+            "settings.channels.failoverLlm"
+        });
+        ui.add_space(12.0);
+        egui::CollapsingHeader::new(RichText::new(title).size(13.0))
+            .id_salt(("channel-failover", kind))
+            .show(ui, |ui| {
+                ui.label(RichText::new(desc).size(12.0).weak());
+                ui.add_space(6.0);
+                let busy = view.busy("update_setting_fields");
+                for choice in &choices {
+                    let descriptor = descriptor(view.data(DESCRIPTORS), &choice.provider_type);
+                    let display = if choice.name.is_empty() {
+                        provider_label(descriptor, &choice.provider_type, view)
+                    } else {
+                        choice.name.clone()
+                    };
+                    let mut checked = choice.approved;
+                    let label = format!("{}. {display}", choice.rank);
+                    if ui
+                        .add_enabled(!busy, egui::Checkbox::new(&mut checked, label))
+                        .changed()
+                    {
+                        let updated = openless_desktop_bridge::failover::approve_backup(
+                            &approvals,
+                            &choice.id,
+                            &choice.provider_type,
+                            checked,
+                        );
+                        view.edit(pointer, Value::Array(updated));
+                    }
+                }
+            });
     }
 
     fn retry_editor(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>, key: &'static str) {
