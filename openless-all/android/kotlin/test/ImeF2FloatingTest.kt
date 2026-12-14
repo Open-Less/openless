@@ -45,12 +45,12 @@ class ImeF2FloatingTest {
             assertFalse(shell.floating); assertEquals(View.GONE, rail.visibility); assertEquals(1f, body.alpha, .001f)
         }
     }
-    @Test fun voiceUsesSolidThemeSurface() {
+    @Test fun voiceUsesTransparentSurface() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         for (dark in listOf(false, true)) {
             val controls = ImeFloatingControls(context, ImePalette.resolve(dark), {}, {})
             val color = (controls.voice.background as android.graphics.drawable.ColorDrawable).color
-            assertEquals(if (dark) 0xFF121416.toInt() else android.graphics.Color.WHITE, color)
+            assertEquals(android.graphics.Color.TRANSPARENT, color)
         }
     }
 
@@ -68,6 +68,8 @@ class ImeF2FloatingTest {
             )) }
             ui.rail.click("语音键盘"); layout(shell)
             assertEquals(View.INVISIBLE, body.visibility); assertTrue(shell.touchBounds().height() < old.height())
+            assertEquals(View.GONE, ui.rail.visibility)
+            assertEquals(0, ui.rail.height)
             val bar = ui.voice.getChildAt(2) as ViewGroup
             val mic = bar.getChildAt(1) as ImeVoiceButton
             assertTrue(mic.width > 0)
@@ -86,7 +88,7 @@ class ImeF2FloatingTest {
             assertEquals(listOf("常用语", "打字键盘"), side(0)); assertEquals(listOf("退格", "回车"), side(2))
             mic.performClick()
             ui.render("实时预览",true,false,false,true,.4f)
-            assertEquals("实时预览", (ui.voice.getChildAt(0) as TextView).text)
+            assertEquals("实时预览", ui.voice.contentDescription)
             assertFalse(ui.rail.getChildAt(0).isEnabled)
             assertEquals(listOf("风格包"), side(0)); assertEquals(listOf("翻译"), side(2))
             pick("风格包", "商务"); pick("翻译", "日语")

@@ -1238,6 +1238,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             mounted.extensionHeight = 0
             mounted.addView(content, 0, LinearLayout.LayoutParams(-1, panelPx))
             mounted.removeViewAt(1)
+            mounted.bindHardware(typingPanel?.hardwareBar)
             current.attachOverlay(typingPanel?.preeditHeadroom)
             return current
         }
@@ -1259,6 +1260,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, raisePx),
             )
+            bindHardware(typingPanel?.hardwareBar)
         }
         return ImeFlexShell(this, raised).also { shell ->
             flexShell = shell
@@ -4555,15 +4557,33 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         context: android.content.Context,
     ) : LinearLayout(context) {
         var extensionHeight = 0
+        private var hardware: HardwareCandidateBar? = null
+        fun bindHardware(bar: HardwareCandidateBar?) {
+            if (hardware === bar) return
+            hardware?.let { removeView(it) }
+            hardware = bar
+            if (bar != null) {
+                (bar.parent as? ViewGroup)?.removeView(bar)
+                addView(bar, LayoutParams(-1, (context as OpenLessImeService).dp(64)))
+            }
+        }
         private var navigationColor: Int? = null
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val ime = context as? OpenLessImeService
-            val compact = ime?.compactHardwarePanel() == true
-            val preferredPanel = if (compact) ime!!.dp(54) else panelHeightPx(context) + extensionHeight +
+            val compact = hardware != null && ime?.compactHardwarePanel() == true
+            hardware?.show(compact)
+            if (childCount > 0) getChildAt(0).visibility = if (compact) View.GONE else View.VISIBLE
+            if (compact) {
+                getChildAt(1).visibility = View.GONE
+                val height = resolveSize(ime!!.dp(64), heightMeasureSpec)
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+                return
+            }
+            val preferredPanel = panelHeightPx(context) + extensionHeight +
                 ((context as? OpenLessImeService)?.typingPanel?.preeditHeadroomPx ?: 0)
             val floating = context.getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
                 .getString("ime_keyboard_form", "Normal") == "Floating"
-            val preferredRaise = if (floating || compact) 0 else raiseHeightPx(context)
+            val preferredRaise = if (floating) 0 else raiseHeightPx(context)
             val bound = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) {
                 preferredPanel + preferredRaise
             } else View.MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(0)

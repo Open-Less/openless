@@ -353,14 +353,14 @@ class ImeCandidateRaceTest {
         assertEquals("我想qu'bei'jing", ImePinyinDisplay.from(raw, "我想qubeijing").text)
         assertEquals("我想去bei'jing", ImePinyinDisplay.from("我想去beijing", "我想去bei jing").text)
         val spelling = ImePinyinDisplay.from(raw, "我想qu bei jing")
-        assertEquals("我想qu│'bei'jing", spelling.render(9))
+        assertEquals("我想qu'bei'jing", spelling.text)
         assertEquals("ni'hao", ImePinyinDisplay.from("ni'hao", "ni hao").text)
         assertEquals("ni'hao", ImePinyinDisplay.from("nihao", "ni’hao").text)
-        assertEquals(7, spelling.hit(9, 2))
-        assertEquals(9, spelling.hit(9, 6))
-        assertEquals(10, spelling.hit(null, 6))
+        assertEquals(7, spelling.hit(2))
+        assertEquals(9, spelling.hit(5))
+        assertEquals(10, spelling.hit(6))
         assertEquals(raw, ImePinyinDisplay.from(raw, "我想other").text)
-        assertEquals(3, ImePinyinDisplay.from("ni'hao", "ni hao").hit(6, 3))
+        assertEquals(3, ImePinyinDisplay.from("ni'hao", "ni hao").hit(3))
         var cursor = -1
         val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {}, {}, { false }, {},
             onPreeditCursor = { cursor = it; true })
@@ -387,7 +387,7 @@ class ImeCandidateRaceTest {
         assertTrue(pill.height >= label.textSize + label.paddingTop + label.paddingBottom)
         assertEquals(panel.preeditHeadroom.height, pill.bottom)
         label.performClick(); measure()
-        assertEquals("我想qu│'bei'jing", label.text.toString())
+        assertEquals("我想qu'bei'jing", label.text.toString())
         assertTrue(label.width >= pill.width - 2)
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             MotionEvent.obtain(0, 10, action, pill.width - 8f, pill.height / 2f, 0).let {

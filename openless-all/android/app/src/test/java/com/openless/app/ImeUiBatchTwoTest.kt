@@ -241,10 +241,12 @@ class ImeUiBatchTwoTest {
             a.get().setContentView(shell);layout(shell)
             val b=shell.touchBounds();val bitmap=Bitmap.createBitmap(shell.width,shell.height,Bitmap.Config.ARGB_8888)
             shell.draw(Canvas(bitmap))
-            assertEquals(0,Color.alpha(bitmap.getPixel(b.left,b.top)))
-            assertEquals(0,Color.alpha(bitmap.getPixel(b.right-1,b.top)))
-            assertEquals(0,Color.alpha(bitmap.getPixel(b.left,b.bottom-1)))
-            assertEquals(0,Color.alpha(bitmap.getPixel(b.right-1,b.bottom-1)))
+            for (x in listOf(b.left, b.right - 1)) {
+                assertEquals(0, Color.alpha(bitmap.getPixel(x, shell.controls.rail.top)))
+                assertEquals(255, Color.alpha(bitmap.getPixel(x, b.top - 1)))
+                assertEquals(Color.RED, bitmap.getPixel(x, b.top))
+                assertEquals(0, Color.alpha(bitmap.getPixel(x, b.bottom - 1)))
+            }
             assertEquals(Color.RED,bitmap.getPixel(b.centerX(),b.centerY()))
         } finally { a.pause().stop().destroy() }
     }

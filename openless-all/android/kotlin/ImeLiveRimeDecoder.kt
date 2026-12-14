@@ -202,7 +202,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                                 if ((job.primary || job.onPage != null) && suffix.isEmpty() && label.isNotEmpty() && label.all(::isPinyinHan)) {
                                     val display = ImePinyinDisplay.from(input, chosen.optString("preedit"))
                                     if (display.text.takeWhile(::isPinyinHan) == label) {
-                                        val tail = input.drop(display.hit(input.length, label.length))
+                                        val tail = input.drop(display.hit(label.length))
                                         if (tail.isNotEmpty()) partial.putIfAbsent(label, tail)
                                     }
                                 }

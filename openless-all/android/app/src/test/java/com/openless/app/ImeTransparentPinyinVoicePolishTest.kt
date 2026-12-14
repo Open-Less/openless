@@ -25,6 +25,44 @@ class ImeTransparentPinyinVoicePolishTest {
         OpenLessImeService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value)
     }
 
+    @Test fun physicalInputReplacesSoftPanelAndPagesWithTheDisplayedNumbers() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val service = Robolectric.buildService(OpenLessImeService::class.java).get()
+            val panel = ImeTypingPanel(service, ImePalette.resolve(false), View(service), {}, {}, { false }, {})
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+            field(service, "typingPanel", panel)
+            field(service, "physicalInput", true)
+            val selected = mutableListOf<Int>()
+            val items = (1..12).map { n -> ImeTypingPanel.Candidate("词$n", { selected += n }) }
+            panel.submitCandidates(items, "nihao", displayFrame = true, formatted = "ni hao")
+            val shell = OpenLessImeService::class.java.getDeclaredMethod("applyKeyboardRaise", View::class.java)
+                .apply { isAccessible = true }.invoke(service, panel) as ImeFlexShell
+            owner.get().setContentView(shell)
+            layout(shell)
+            val bar = panel.hardwareBar
+            assertTrue(bar.isShown)
+            assertFalse(panel.isShown)
+            assertFalse(panel.preeditHeadroom.isShown)
+            assertEquals(2, bar.childCount)
+            assertEquals("ni'hao", (bar.getChildAt(0) as TextView).text.toString())
+            val row = bar.getChildAt(1) as android.view.ViewGroup
+            val words = (row.getChildAt(0) as FrameLayout).getChildAt(0) as android.view.ViewGroup
+            assertEquals(9, words.childCount)
+            assertEquals("9 词9", (words.getChildAt(8) as TextView).text.toString())
+            row.getChildAt(2).performClick()
+            assertEquals("1 词10", (words.getChildAt(0) as TextView).text.toString())
+            assertTrue(panel.handleHardwareCandidateKey(android.view.KeyEvent.KEYCODE_2))
+            row.getChildAt(1).performClick()
+            words.getChildAt(0).performClick()
+            assertEquals(listOf(11, 1), selected)
+            field(service, "physicalInput", false)
+            shell.requestLayout()
+            layout(shell)
+            assertFalse(bar.isShown)
+            assertTrue(panel.isShown)
+        }
+    }
+
     @Test fun actualServiceInsetsAdmit120pxCapsuleButNever500pxTransparentSpace() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val service = Robolectric.buildService(OpenLessImeService::class.java).get()

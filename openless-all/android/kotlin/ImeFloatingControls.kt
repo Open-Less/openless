@@ -71,25 +71,18 @@ internal class ImeFloatingControls(private val context: Context, private val col
     private val mode = icon("voice", "语音键盘", switch)
     private val dockButton = icon("dock", "恢复到底部停靠", dock)
     val rail = row().apply {
-        tag = "ime-floating-rail"; background = surface(colors.surface)
+        tag = "ime-floating-rail"; setBackgroundColor(colors.surface)
         isClickable = true; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         addView(mode, dp(48), -1); cell(View(context)); addView(dockButton, dp(48), -1)
     }
-    private val preview = TextView(context).apply {
-        textSize = 15f; gravity = Gravity.CENTER; setTextColor(colors.secondaryText)
-        setPadding(dp(12), 0, dp(12), 0); isClickable = true
-        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> followTail() }
-    }
-    private fun followTail() {
-        val layout = preview.layout ?: return
-        preview.scrollTo(0, (layout.height - preview.height).coerceAtLeast(0))
-    }
-    val voiceDragHeight get() = preview.bottom
+    private val dragSpace = View(context).apply { isClickable = true }
+    val voiceDragHeight get() = dragSpace.bottom
     private val voiceSurface = if (colors.dark) 0xFF121416.toInt() else android.graphics.Color.WHITE
     private val controlSurface = if (colors.dark) 0xFF24282B.toInt() else 0xFFF3F6F7.toInt()
     private val mic = ImeVoiceButton(context, colors.copy(key = voiceSurface, separator = colors.accent)) {
         if (it == ImeVoiceGesture.TAP) dictate(release)
     }.apply {
+        elevation = dp(3).toFloat()
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(controlSurface)
@@ -153,28 +146,32 @@ internal class ImeFloatingControls(private val context: Context, private val col
     }
     private fun side(first: View, second: View, selector: View) = row().apply {
         orientation = LinearLayout.VERTICAL
+        clipChildren = false
         for (button in listOf(first, second, selector)) {
+            button.elevation = dp(2).toFloat()
             button.background = surface(controlSurface)
             addView(button, LinearLayout.LayoutParams(if (button === selector) -1 else dp(44), dp(44)).apply {
-                topMargin = dp(3); bottomMargin = dp(3)
+                setMargins(dp(2), dp(3), dp(2), dp(3))
             })
         }
         selector.visibility = View.GONE
     }
     private val actions = row().apply {
+        clipChildren = false
         cell(side(common, typing, polish)); addView(mic, dp(100), dp(100)); cell(side(erase, newline, translate))
     }
     val voice = row().apply {
         tag = "ime-floating-voice"; orientation = LinearLayout.VERTICAL
         setPadding(dp(14), dp(8), dp(14), dp(12))
-        setBackgroundColor(voiceSurface)
-        addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        clipToPadding = false
+        addView(dragSpace, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(picker, -1, dp(44)); addView(actions, -1, dp(104))
     }
     fun showVoice(active: Boolean) {
         mode.tag = if (active) "modes" else "voice"
         mode.contentDescription = if (active) "打字键盘" else "语音键盘"
-        rail.background = surface(if (active) voiceSurface else colors.surface)
+        rail.visibility = if (active) View.GONE else View.VISIBLE
         mode.invalidate()
         if (!active) closeMenu()
     }
@@ -199,7 +196,6 @@ internal class ImeFloatingControls(private val context: Context, private val col
         mic.isRecording = capture; mic.isProcessing = busy; mic.isEnabled = if (capture) owned else idle && canStart
         mic.contentDescription = if (capture) "结束听写" else "开始听写"
         if (level != null) mic.audioLevel = level
-        val caption = message.ifBlank { mic.contentDescription.toString() }
-        if (preview.text != caption) { preview.text = caption; preview.post { followTail() } }
+        voice.contentDescription = message.ifBlank { mic.contentDescription.toString() }
     }
 }

@@ -750,7 +750,21 @@ internal class ImeTypingPanel(
     private val liveSuggestionStrip = HorizontalScrollView(context).apply { visibility=GONE; isHorizontalScrollBarEnabled=false; setBackgroundColor(palette.surface) }
     private val preeditBar = LinearLayout(context)
     private val preeditScroll = HorizontalScrollView(context)
-    private val preeditLabel = label("", ImeKeyGeometry.PREEDIT_SP)
+    private var caretOffset = 0
+    private val preeditLabel = object : TextView(context) {
+        private val caretPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.accent
+            strokeWidth = dpf(1.5f)
+        }
+        init { maxLines = 1 }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (!preeditExpanded || text.isEmpty()) return
+            val line = layout ?: return
+            val x = totalPaddingLeft + line.getPrimaryHorizontal(caretOffset.coerceIn(0, line.text.length))
+            canvas.drawLine(x, baseline + paint.ascent(), x, baseline + paint.descent(), caretPaint)
+        }
+    }
     private val preeditClear = label("✕", 18f)
     private var spelling = ImePinyinDisplay.from("", null)
     private val preview = PreviewBubble(context)
@@ -872,7 +886,8 @@ internal class ImeTypingPanel(
     private fun paintDraft() {
         val raw=candidatePreedit.orEmpty()
         val pos=if(draftCursor<0)raw.codePointCount(0,raw.length)else draftCursor.coerceIn(0,raw.codePointCount(0,raw.length))
-        val rendered = if (preeditExpanded) spelling.render(pos) else spelling.text
+        caretOffset = spelling.caret(pos)
+        val rendered = spelling.text
         if (preeditLabel.text.toString() != rendered) preeditLabel.text = rendered
         preeditLabel.invalidate()
         preeditLabel.contentDescription = if (english) "Edit pinyin, cursor $pos: $raw" else "编辑拼音，光标 $pos：$raw"
@@ -968,7 +983,7 @@ internal class ImeTypingPanel(
                     // Resolve against the displayed compact geometry before changing font/width.
                     val index=getOffsetForPosition(event.x,event.y).coerceIn(0,text.length)
                     val right = layout?.getLineRight(0)?.plus(totalPaddingLeft)
-                    val selectedCursor = if (right != null && event.x >= right) length else spelling.hit(if (preeditExpanded) target else null, index)
+                    val selectedCursor = if (right != null && event.x >= right) length else spelling.hit(index)
                     expandPreedit()
                     onPreeditCursor(selectedCursor)
                 }
@@ -1175,8 +1190,13 @@ internal class ImeTypingPanel(
         }
     }
 
-    fun setCandidatePagination(loadMore: (() -> Unit)?, source: Any? = null) { candidateStrip.setPagination(loadMore, source) }
+    internal val hardwareBar by lazy { HardwareCandidateBar(context, palette) }
+    fun setCandidatePagination(loadMore: (() -> Unit)?, source: Any? = null) {
+        hardwareBar.loadMore = loadMore?.let { load -> { _ -> load() } }
+        candidateStrip.setPagination(loadMore, source)
+    }
     fun setRetryableCandidatePagination(loadMore: ((() -> Unit) -> Unit)?, source: Any) {
+        hardwareBar.loadMore = loadMore
         candidateStrip.setRetryablePagination(loadMore, source, expandedOnly = studioOwner?.expandedPageOnly == true)
     }
 
@@ -1184,7 +1204,7 @@ internal class ImeTypingPanel(
         currentLayer == ImeKeyboardLayer.LETTERS && !listening && !processing
 
     fun handleHardwareCandidateKey(keyCode: Int): Boolean =
-        !listening && !processing && !coversCandidates() && candidateStrip.handleHardwareKey(keyCode)
+        !listening && !processing && !coversCandidates() && if (hardwareBar.isShown) hardwareBar.handleKey(keyCode) else candidateStrip.handleHardwareKey(keyCode)
 
     fun moveHardwarePreedit(delta: Int): Boolean {
         val text = candidatePreedit ?: return false
@@ -1232,6 +1252,7 @@ internal class ImeTypingPanel(
         candidates = items
         candidatePreedit = preedit
         spelling = ImePinyinDisplay.from(preedit.orEmpty(), formatted)
+        hardwareBar.submit(spelling.text, items, composition)
         if (allowPinyinShadow() && !preedit.isNullOrEmpty()) grid.publishPinyin(preedit)
         val hasPreedit = !preedit.isNullOrEmpty()
         if (!hasPreedit) { preeditExpanded = false; updatePreeditEditing() }

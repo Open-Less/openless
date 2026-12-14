@@ -30,8 +30,8 @@ class ImeF1FocusedTest {
             assertEquals("你好", result.words.first())
             assertEquals("ni'hao", result.spelling)
             val display = ImePinyinDisplay.from(raw, result.spelling)
-            assertEquals("ni'hao│", display.render(raw.length))
-            assertEquals(raw.length, display.hit(raw.length, 6))
+            assertEquals(display.text.length, display.caret(raw.length))
+            assertEquals(raw.length, display.hit(6))
         }
         assertEquals("xi'an", index.decode("9426").spelling)
         assertEquals("ni'ni", index.decode("64'64").spelling)

@@ -35,9 +35,9 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     }
     override fun drawChild(canvas: android.graphics.Canvas, child: View, drawingTime: Long): Boolean {
         val save = canvas.save()
-        if (floating && child === content) {
+        if (floating && !voiceMode && (child === content || child === controls.rail)) {
             val path = android.graphics.Path().apply {
-                addRoundRect(android.graphics.RectF(visualBounds), dp(12).toFloat(), dp(12).toFloat(), android.graphics.Path.Direction.CW)
+                addRoundRect(android.graphics.RectF(visualBounds).apply { top -= controls.rail.height }, dp(12).toFloat(), dp(12).toFloat(), android.graphics.Path.Direction.CW)
             }
             canvas.clipPath(path)
         }
@@ -130,7 +130,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     }
     private var voiceMode = false
     // Keep the body and its drag limits stable when the preedit replaces the rail.
-    private val railReserve get() = if (floating) minOf(dp(40), safeFrame.height / 4) else 0
+    private val railReserve get() = if (floating && !voiceMode) minOf(dp(40), safeFrame.height / 4) else 0
     var refreshVoice: () -> Unit = {}
     val controls = ImeFloatingControls(context, palette,
         switch = { if (floating) setVoice(!voiceMode) },
@@ -180,9 +180,11 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         // The transparent slot is part of the docked footprint, not of the body.
         // Visibility changes inside the overlay must never change either measurement.
         // Reserve the same transparent slot even when this mode has no preedit pill.
-        overhang = minOf(dp(52), (safeFrame.height - 1).coerceAtLeast(0))
+        val hardware = !voiceMode && (context as? OpenLessImeService)?.compactHardwarePanel() == true
+        layer?.visibility = if (hardware || voiceMode) INVISIBLE else VISIBLE
+        overhang = if (hardware) 0 else minOf(dp(52), (safeFrame.height - 1).coerceAtLeast(0))
         gutterPaint.color = palette.surface
-        val showRail = floating && (voiceMode || !choosingText(content))
+        val showRail = floating && !voiceMode && !choosingText(content)
         val railHeight = if (showRail) railReserve else 0
         controls.rail.visibility = if (showRail) VISIBLE else GONE
         controls.voice.visibility = if (voiceMode) VISIBLE else GONE
@@ -216,7 +218,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         // consumes transparent headroom without changing the window bounds.
         // The service reuses this shell across typing and stroke renderers.
         val reserveEditor = context is OpenLessImeService || typingPanel != null
-        val editorRoom = if (!floating && reserveEditor)
+        val editorRoom = if (!hardware && !floating && reserveEditor)
             (dp(ImeToolEditor.HEIGHT_DP) - extension).coerceIn(0, (maxHeight - visualHeight).coerceAtLeast(0)) else 0
         val h = resolveSize(if (floating) available else content.measuredHeight + maxOf(overhang + editorRoom, previewRoom) + safeFrame.top + (available-safeFrame.bottom), heightMeasureSpec)
         corners.forEach {

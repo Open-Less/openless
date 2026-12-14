@@ -13,8 +13,7 @@ internal class ImePinyinDisplay private constructor(spelling: String, private va
         }
     }
 
-    fun render(cursor: Int): String = caret(cursor).let { text.take(it) + "│" + text.drop(it) }
-    fun hit(cursor: Int?, index: Int): Int = offsets[(if (cursor != null && index > caret(cursor)) index - 1 else index).coerceIn(offsets.indices)]
+    fun hit(index: Int): Int = offsets[index.coerceIn(offsets.indices)]
 
     companion object {
         private val separators = Regex("[ '’]+")

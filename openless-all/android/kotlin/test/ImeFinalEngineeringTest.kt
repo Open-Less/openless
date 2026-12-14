@@ -190,7 +190,7 @@ class ImeFinalEngineeringTest {
         assertEquals(PhysicalKeyboard.Shortcut.LANGUAGE, PhysicalKeyboard.shortcut(KeyEvent.KEYCODE_SPACE, true, false, false, false))
     }
 
-    @Test fun physicalInputShrinksMeasuredKeyboardAndRestoresTouchHeight() {
+    @Test fun physicalInputShowsIndependentBarAndRestoresTouchHeight() {
         val ime = service(TestEditor(context))
         ime.inputMode = OpenLessImeService.InputMode.ENGLISH
         val root = ime.onCreateInputView()
@@ -204,11 +204,15 @@ class ImeFinalEngineeringTest {
         val full = height()
         setField(ime, "physicalInput", true)
         shell.requestLayout()
-        assertEquals(ime.dp(54), height())
-        assertTrue(full > ime.dp(54))
+        assertEquals(ime.dp(64), height())
+        val bar = shell.findViewWithTag<HardwareCandidateBar>("ime-hardware-candidates")
+        assertEquals(View.VISIBLE, bar.visibility)
+        assertEquals(ime.dp(64), bar.measuredHeight)
+        assertTrue(full > bar.measuredHeight)
         setField(ime, "physicalInput", false)
         shell.requestLayout()
         assertEquals(full, height())
+        assertEquals(View.GONE, bar.visibility)
     }
 
     @Test fun voiceKeyDownRepeatAndReleaseBelongToOneShortcut() {
