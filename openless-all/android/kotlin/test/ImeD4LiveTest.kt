@@ -11,7 +11,9 @@ import java.util.concurrent.TimeUnit
 /** Exercise the actual session worker without requiring a desktop JNI library.
  * The fake transport stops at the write request; it cannot grant a host write. */
 class ImeD4LiveTest {
-    private class Transport(tool: Boolean = false) : ImeLivePort, ImeLiveDecoder {
+    internal class Transport(tool: Boolean = false, private val panel: ImeLivePort? = null, translation: Boolean = false) : ImeLivePort, ImeLiveDecoder {
+        private var grant: JSONObject? = null
+        val sources = LinkedBlockingQueue<String>()
         val writes = LinkedBlockingQueue<String>()
         val rows = LinkedBlockingQueue<List<ImeLiveRow>>()
         val statuses = LinkedBlockingQueue<String>()
@@ -23,6 +25,7 @@ class ImeD4LiveTest {
         private var preview = ""
         private fun native(op:String, handle:String, payload:String):String {
             if (op == "create") return """{"ok":true,"handle":"actor"}"""
+            if (op == "take" && grant != null) return JSONObject().put("ok", true).put("write", grant).toString().also { grant = null }
             if (op != "dispatch") return """{"ok":true}"""
             check(handle == "actor")
             val command = JSONObject(payload).getJSONObject("command")
@@ -41,6 +44,7 @@ class ImeD4LiveTest {
                 "plan_pro" -> events.put(JSONObject().put("event", "pro_planned").put("ticket", "local").put("queries", JSONArray()))
                 "plan_ai" -> {
                     check(command.getString("operation") == "polish")
+                    sources.add(draft)
                     if (draft.isNotBlank()) events.put(JSONObject().put("event","ai_queued").put("ticket","once")
                         .put("selection",false).put("source",draft))
                 }
@@ -51,13 +55,28 @@ class ImeD4LiveTest {
                 "apply_ai" -> {
                     check(command.getString("ticket") == "once" && command.getString("action") == "insert")
                     writes.add(preview)
+                    if (panel != null) grant = JSONObject().put("text", preview).put("token", JSONObject().put("id", "1"))
+                        .put("replace", JSONObject().put("start", 0).put("end", 0))
+                }
+                "ack_host_write" -> events.put(JSONObject().put("event", "acked").put("token", command.getJSONObject("token"))
+                    .put("outcome", command.getString("outcome")))
+                "plan_translation" -> {
+                    sources.add(draft)
+                    events.put(JSONObject().put("event", "translation_queued").put("delay_ms", 0).put("ticket", "translate"))
+                }
+                "publish_translation" -> {
+                    events.put(JSONObject().put("event", "translation_preview"))
                 }
             }
             return JSONObject().put("ok",true).put("response",JSONObject().put("events",events).toString()).toString()
         }
-        val model = ImeLiveSession(::native, this, this, { _, choices, _ ->
+        val model = ImeLiveSession(::native, panel ?: this, this, { _, choices, _ ->
             if (choices.any { it.id == "math:result" }) rows.add(choices)
-        }, {}, proConfig = """{"ai_panel":true,"tool_editor":$tool}""", studio = { statuses.add(it.aiStatus) }, cloudAi = { handle, frame ->
+        }, {}, proConfig = """{"ai_panel":true,"tool_editor":$tool,"translation":$translation,"translation_cloud":$translation}""",
+            studio = { statuses.add(if (translation) it.status else it.aiStatus) },
+            cloudTranslate = { _, frame ->
+                claims.add(JSONObject(frame).getJSONObject("command")); """{"ok":true,"value":"Translated"}"""
+            }, cloudAi = { handle, frame ->
             check(handle == "actor")
             claims.add(JSONObject(frame).getJSONObject("command")); response
         })

@@ -122,14 +122,12 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         addView(button("↔\n退出单手") { prefs.edit().putString("ime_keyboard_form", "Normal").apply() }, LinearLayout.LayoutParams(-1, 0, 1f))
     }
     private var voiceMode = false
-    private var opacity = prefs.getInt(ImeFloatingPolicy.OPACITY, 100)
     var refreshVoice: () -> Unit = {}
-    val controls = ImeFloatingControls(context, palette, opacity,
+    val controls = ImeFloatingControls(context, palette,
         switch = { if (floating) setVoice(!voiceMode) },
-        dock = { prefs.edit().putString("ime_keyboard_form", ImeKeyboardForm.Normal.name).apply() },
-        opacity = { opacity = it; applyOpacity() })
+        dock = { prefs.edit().putString("ime_keyboard_form", ImeKeyboardForm.Normal.name).apply() })
     private fun applyOpacity() {
-        val value = ImeFloatingPolicy.alpha(floating, opacity)
+        val value = ImeFloatingPolicy.alpha(floating, prefs.getInt(ImeFloatingPolicy.OPACITY, 100))
         content.alpha = value; controls.voice.alpha = value; controls.rail.alpha = value
     }
     private fun setVoice(active: Boolean) {
@@ -144,7 +142,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     override fun onAttachedToWindow() { super.onAttachedToWindow(); prefs.registerOnSharedPreferenceChangeListener(this) }
     override fun onDetachedFromWindow() { prefs.unregisterOnSharedPreferenceChangeListener(this); finishGesture(false); super.onDetachedFromWindow() }
     override fun onSharedPreferenceChanged(p: SharedPreferences?, key: String?) {
-        if (key == ImeFloatingPolicy.OPACITY) return
+        if (key == ImeFloatingPolicy.OPACITY) return applyOpacity()
         if (key == "ime_keyboard_form" && !floating) setVoice(false)
         if (key == "ime_keyboard_form" || key?.startsWith("ime_floating_") == true) {
             offsetX = prefs.getInt("ime_floating_x", 50) / 100f
@@ -284,7 +282,8 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 resizing = !voiceMode && corners.any { e.x >= it.left && e.x < it.right && e.y >= it.top && e.y < it.bottom }
-                eligible = resizing || (!voiceMode && toolbarHit(e.x, e.y)) ||
+                eligible = resizing || (e.y >= controls.rail.top && e.y < controls.rail.bottom) ||
+                    (!voiceMode && toolbarHit(e.x, e.y)) ||
                     (voiceMode && e.y >= visualBounds.top && e.y < visualBounds.top + visualHeight / 4); dragging = false
                 resizeLeft = e.x < visualBounds.exactCenterX()
                 resizeTop = e.y < visualBounds.exactCenterY()

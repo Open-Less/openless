@@ -21,8 +21,8 @@ class ImeF2FloatingTest {
     }
     private fun ViewGroup.click(title: String) {
         val views = ArrayList<View>()
-        findViewsWithText(views, title, View.FIND_VIEWS_WITH_TEXT)
-        views.filterIsInstance<TextView>().single { it.text.toString() == title }.performClick()
+        findViewsWithText(views, title, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+        views.single { it.contentDescription == title }.performClick()
     }
     @Test fun railExtendsTouchableBodyAndDockRestoresOpaqueContent() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
@@ -34,12 +34,14 @@ class ImeF2FloatingTest {
             assertEquals(rail.bottom, shell.touchBounds().top); assertEquals(rail.bottom, body.top)
             assertTrue(rail.height > 0); assertNotNull(ImeVisibleGeometry.inWindow(rail))
             assertEquals(.45f, body.alpha, .001f)
-            val seek = rail.getChildAt(2) as SeekBar
-            seek.progress = 30; assertEquals(.75f, body.alpha, .001f)
-            val key = android.view.KeyEvent.KEYCODE_DPAD_RIGHT
-            seek.onKeyDown(key, android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, key))
-            assertEquals(seek.progress + 45, prefs.getInt(ImeFloatingPolicy.OPACITY, 0))
-            rail.click("停靠 ↓"); layout(shell)
+            val children = (0 until rail.childCount).map(rail::getChildAt)
+            assertTrue(children.none { it is SeekBar || it is TextView })
+            assertEquals(listOf("voice", "dock", "hide"), children.filter { it.isClickable }.map { it.tag })
+            var hidden = false
+            shell.controls.hide = { hidden = true }; rail.click("收起键盘"); assertTrue(hidden)
+            prefs.edit().putInt(ImeFloatingPolicy.OPACITY, 75).apply()
+            for (view in listOf(body, rail, shell.controls.voice)) assertEquals(.75f, view.alpha, .001f)
+            rail.click("恢复到底部停靠"); layout(shell)
             assertFalse(shell.floating); assertEquals(View.GONE, rail.visibility); assertEquals(1f, body.alpha, .001f)
         }
     }
@@ -50,17 +52,19 @@ class ImeF2FloatingTest {
             val old = shell.touchBounds(); val ui = shell.controls
             val events = mutableListOf<String>()
             ui.dictate = { events.add(it.name) }; ui.delete = { events.add("delete") }; ui.enter = { events.add("enter") }
-            ui.rail.click("语音"); layout(shell)
+            ui.rail.click("语音键盘"); layout(shell)
             assertEquals(View.INVISIBLE, body.visibility); assertTrue(shell.touchBounds().height() < old.height())
-            val mic = (ui.voice.getChildAt(1) as ViewGroup).getChildAt(1) as ImeVoiceButton
+            val mic = ui.voice.getChildAt(1) as ImeVoiceButton
+            val bar = ui.voice.getChildAt(2) as ViewGroup
+            assertEquals(listOf("modes", "polish", "translation", "erase", "enter"), (0 until bar.childCount).map { bar.getChildAt(it).tag })
             ui.render("开始",false,false,true,false,null); ui.voice.click("润色"); mic.performClick()
             ui.render("实时预览",true,false,false,true,.4f)
             assertEquals("实时预览", (ui.voice.getChildAt(0) as TextView).text)
             assertFalse(ui.rail.getChildAt(0).isEnabled); ui.voice.click("翻译"); mic.performClick()
             ui.render("完成",false,false,true,false,null); ui.voice.click("翻译"); mic.performClick()
-            ui.voice.click("⌫"); ui.voice.click("↵")
+            ui.voice.click("退格"); ui.voice.click("回车")
             assertEquals(listOf("POLISH", "TRANSLATE", "NORMAL", "delete", "enter"), events)
-            ui.rail.click("打字"); layout(shell); assertEquals(View.VISIBLE, body.visibility); assertEquals(old, shell.touchBounds())
+            ui.voice.click("打字键盘"); layout(shell); assertEquals(View.VISIBLE, body.visibility); assertEquals(old, shell.touchBounds())
         }
     }
 }

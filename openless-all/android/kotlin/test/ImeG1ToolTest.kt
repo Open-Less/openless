@@ -1,0 +1,100 @@
+package com.openless.app
+
+import android.app.Activity
+import android.os.Looper
+import android.view.inputmethod.BaseInputConnection
+import android.widget.Button
+import android.widget.EditText
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.util.concurrent.CompletableFuture
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [29], manifest = Config.NONE)
+class ImeG1ToolTest {
+    private fun <T> CompletableFuture<T>.flush(): T {
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(isDone)
+        return get()
+    }
+    private fun grant(text: String) = JSONObject().put("text", text)
+        .put("replace", JSONObject().put("start", 0).put("end", 0))
+
+    @Test fun bothPanelsEditAndSendWithoutExtractedTextOrSelectionContext() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val activity = owner.get()
+            for (polish in listOf(true, false)) for ((start, end) in listOf(0 to 0, 2 to 2, 0 to 4, 3 to 1, -1 to -1)) {
+                val host = EditText(activity).apply {
+                    setText(if (start == 0 && end == 0) "" else "abcd")
+                    if (start >= 0) setSelection(start, end) else android.text.Selection.removeSelection(text)
+                }
+                val connection = object : BaseInputConnection(host, true) {
+                    override fun getEditable() = host.text
+                }
+                var writes = 0
+                val port = ImeToolPort("1", { true }) { writes++; connection.commitText(it, 1) }
+                val snapshot = checkNotNull(port.capture().flush())
+                assertEquals("", snapshot.state.getString("document"))
+                assertEquals(0, snapshot.state.getJSONObject("selection").getInt("end"))
+                var draft = ""
+                var requested = ""
+                val panel = ImeToolEditor(activity, ImePalette.resolve(false), polish, { draft = it },
+                    { requested = "polish:$draft" }, { requested = "translate:$draft" }, {}, {}, {})
+                activity.setContentView(panel)
+                panel.source.setText("我的草稿")
+                panel.render(ImeStudioState(draft, "zh", "en", null, "", emptyList()), false)
+                val send = panel.findViewWithTag<Button>("ime-tool-send")
+                assertTrue(send.isEnabled); assertTrue(send.performClick())
+                assertEquals(if (polish) "polish:我的草稿" else "translate:我的草稿", requested)
+                assertEquals(0, writes)
+                if (polish) {
+                    assertEquals("applied", port.execute(grant("结果")) { true }.flush().outcome)
+                } else {
+                    assertTrue(port.previewTranslation("结果").flush()); assertEquals(0, writes)
+                    assertTrue(port.finishTranslation().flush()); assertFalse(port.finishTranslation().flush())
+                }
+                assertEquals(1, writes); assertTrue(host.text.contains("结果"))
+            }
+        }
+    }
+
+    @Test fun sessionSendsOnlyPanelSourceAndAcknowledgesEachProviderResultOnce() {
+        for (translate in listOf(false, true)) {
+            val writes = mutableListOf<String>()
+            val port = ImeToolPort("1", { true }) { writes.add(it) }
+            val transport = ImeD4LiveTest.Transport(tool = true, panel = port, translation = translate)
+            try {
+                transport.model.editToolSource("独立草稿")
+                if (translate) transport.model.sendToolTranslation() else transport.model.sendToolPolish()
+                val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+                while ("已发送" !in transport.statuses && System.nanoTime() < deadline) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    java.util.concurrent.locks.LockSupport.parkNanos(1_000_000)
+                }
+                assertTrue(transport.statuses.toString(), "已发送" in transport.statuses)
+                assertFalse(transport.model.blocked)
+                assertEquals(setOf("独立草稿"), transport.sources.toSet())
+                assertEquals(1, transport.claims.size)
+                assertEquals(listOf(if (translate) "Translated" else "润色结果。"), writes)
+            } finally { transport.model.close() }
+        }
+    }
+
+    @Test fun revokedOwnerRejectedClaimAndCancelledPreviewNeverWrite() {
+        var active = true
+        val port = ImeToolPort("1", { active }) { error("unexpected insertion") }
+        assertEquals("not_applied", port.execute(grant("结果")) { false }.flush().outcome)
+        assertTrue(port.previewTranslation("译文").flush()); port.clearTranslation().flush()
+        assertFalse(port.finishTranslation().flush())
+        assertTrue(port.previewTranslation("译文").flush())
+        active = false
+        assertNull(port.capture().flush()); assertFalse(port.finishTranslation().flush())
+        assertEquals("not_applied", port.execute(grant("结果")) { true }.flush().outcome)
+    }
+}

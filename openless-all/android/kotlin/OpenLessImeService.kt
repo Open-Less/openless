@@ -172,7 +172,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         { it() }, displayTrace)
     private fun startLiveImeIfAllowed() {
         // Phrase drafts use the local draft connection, never an actor bound to the host.
-        val tool = temporaryFeature == "polish" || temporaryFeature == "translation"
+        val feature = temporaryFeature
+        val tool = feature == "polish" || feature == "translation"
         if (draftPurpose == DraftPurpose.PHRASE || (localChineseMode() != null &&
             (!tool || localChinese.composing))) return
         if (liveIme != null || liveQuarantined || inputMode != InputMode.ENGLISH || recording || processing) return
@@ -195,7 +196,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // Only ordinary transactional input needs a verifiable host document. Extension
         // requests operate on the panel's own document, never the host selection.
         val sessionPort = if (tool) ImeToolPort(serial.toString(), {
-            liveImeSerial == serial && liveIme?.editingToolDraft == true && currentInputConnection === connection &&
+            liveImeSerial == serial && temporaryFeature == feature && liveIme?.editingToolDraft == true &&
+                currentInputConnection === connection &&
                 contactsLease.valid() && currentInputEditorInfo?.let {
                     it.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
                         ImeLearningPolicy.allowsLearning(it.inputType, it.imeOptions) && !ImeLearningPolicy.isPassword(it.inputType)
@@ -3194,6 +3196,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        // Host cursor notifications do not describe the extension's independent draft.
+        if (liveIme?.editingToolDraft == true) { dangerousEditorRevision++; return }
         val next = if (typingPanel != null && newSelStart > 0 && newSelStart == newSelEnd && candidatesStart < 0) currentCalculation() else null
         if (next != calculation || clipOffer != null) {
             calculation = next

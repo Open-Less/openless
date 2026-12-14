@@ -41,6 +41,18 @@ class NativeImeSettingsViewTest {
         row(v, title).performClick(); val picker = sheet()
         picker.listView.performItemClick(picker.listView.adapter.getView(index, null, picker.listView), index, index.toLong())
     }
+    @Test fun floatingOpacityIsAnIndependentPersistentAppearanceControl() = fixture { a ->
+        val key = "ime_floating_opacity"
+        prefs(a).edit().putInt(key, 74).apply()
+        fun slider() = mount(a, Page.IME_APPEARANCE).findViewWithTag<android.widget.SeekBar>(key)
+        val control = slider()
+        assertEquals(45, control.min); assertEquals(100, control.max); assertEquals(74, control.progress)
+        val right = android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+        assertTrue(control.onKeyDown(right, android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, right)))
+        assertTrue(control.progress > 74)
+        assertEquals(control.progress, prefs(a).getInt(key, -1))
+        assertEquals(control.progress, slider().progress)
+    }
     @Test fun everyKeyboardSwitchRespondsToTouchPersistsAndSurvivesRecreation() = fixture { a ->
         for (page in listOf(Page.IME_SCHEMES, Page.IME_APPEARANCE, Page.IME_FEEDBACK, Page.IME_SMART, Page.IME_EXPERIMENTS, Page.IME_FUZZY)) {
             val view = mount(a, page)

@@ -113,6 +113,22 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         intChoice(feedback,"keyboard_raise_dp","底部抬高","Bottom offset",listOf(0,20,40,60,80,100,120),0)
         val form = group("键盘形态与字体", "Keyboard form and font")
         presentation(form)
+        val key = ImeFloatingPolicy.OPACITY
+        val title = t("悬浮键盘不透明度", "Floating keyboard opacity")
+        fun readOpacity() = ImeFloatingPolicy.opacity(prefs.getInt(key, 100))
+        val label = row(form, title, "${readOpacity()}%")
+        form.addControl(android.widget.SeekBar(activity).apply {
+            tag = key; contentDescription = title; min = 45; max = 100; progress = readOpacity()
+            minimumHeight = activity.dp(48)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, user: Boolean) {
+                    if (user && !save { prefs.edit().putInt(key, value).apply() }) bar.progress = readOpacity()
+                    label.bindValue("${bar.progress}%")
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar) = Unit
+            })
+        })
     }
     private fun feedback() {
         val feedback = group("按键反馈", "Key feedback")

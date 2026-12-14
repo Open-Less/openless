@@ -1206,6 +1206,14 @@ class ImeLiveSession(
         if (outcome == "outcome_unknown") { blocked = true; render(raw, emptyList(), "无法确认是否已写入，请检查文本并重新聚焦；不会自动重试"); return }
         if (outcome != "applied" || event != focus.get()) { if(deleteGestureWriting)deleteGestureActive=false; render(raw, emptyList(), "输入目标已变化，请重新聚焦"); return }
         val snapshot = receipt?.snapshot ?: run { if(deleteGestureWriting)deleteGestureActive=false; return }
+        if (toolEditor && toolResult != null) {
+            // The panel owns no host range to undo. Retire its source only after ACK.
+            raw = ""; draftCursor = -1; samples.clear(); lastRows = emptyList()
+            refresh(snapshot, paint = false)
+            aiStatus = "已发送"
+            render(raw, lastRows, ""); paintStudio()
+            return
+        }
         if (clearFieldWriting) {
             if(clearFieldRestoring){refresh(snapshot);render(raw,emptyList(),"已精确恢复文本与选区");return}
             val armed=command(JSONObject().put("command","arm_clear_field"),tolerate=true,paint=false)

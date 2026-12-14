@@ -42,6 +42,13 @@ internal object ImeIcons {
         fun line(x:Float,y:Float,a:Float,b:Float)=canvas.drawLine(x,y,a,b,paint)
         fun box(l:Float,t:Float,r:Float,b:Float)=canvas.drawRoundRect(RectF(l,t,r,b),2f,2f,paint)
         when(id) {
+            "dock" -> { box(2f,15f,22f,21f); line(12f,2f,12f,11f); line(8f,7f,12f,11f); line(16f,7f,12f,11f) }
+            "hide" -> { line(4f,8f,12f,16f); line(12f,16f,20f,8f) }
+            "erase" -> {
+                canvas.drawPath(Path().apply { moveTo(2f,12f); lineTo(8f,5f); lineTo(22f,5f); lineTo(22f,19f); lineTo(8f,19f); close() }, paint)
+                line(11f,9f,17f,15f); line(17f,9f,11f,15f)
+            }
+            "enter" -> { line(20f,5f,20f,14f); line(20f,14f,4f,14f); line(9f,9f,4f,14f); line(9f,19f,4f,14f) }
             "clipboard" -> { box(5f,5f,19f,22f); box(9f,2f,15f,7f); line(9f,12f,15f,12f); line(9f,16f,15f,16f) }
             "polish" -> { canvas.drawPath(Path().apply{moveTo(12f,2f);lineTo(15f,9f);lineTo(22f,12f);lineTo(15f,15f);lineTo(12f,22f);lineTo(9f,15f);lineTo(2f,12f);lineTo(9f,9f);close()},paint) }
             "modes" -> { box(2f,5f,22f,20f); for(y in listOf(9f,13f))for(x in listOf(6f,10f,14f,18f))line(x,y,x+.3f,y); line(8f,17f,16f,17f) }
