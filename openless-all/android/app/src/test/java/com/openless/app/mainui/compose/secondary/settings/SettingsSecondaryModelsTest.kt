@@ -10,14 +10,19 @@ import org.junit.Test
 class SettingsSecondaryModelsTest {
     @Test
     fun expandedUnicodeEchoNeverPublishesAProviderOrValidationFeedback() {
-        listOf(0x00DF, 0x0130).forEach { code ->
+        listOf(0x00DF to false, 0x0130 to false, 0x00DF to true).forEach { (code, partial) ->
             val generated = buildString {
+                if (partial) append(code.toChar())
                 repeat(4) { append(('a'.code + it).toChar()) }
                 append(code.toChar())
                 append('-')
                 repeat(4) { append(('k'.code + it).toChar()) }
             }
-            val expanded = if (code == 0x00DF) generated.uppercase() else generated.lowercase()
+            val expanded = when {
+                partial -> generated.replaceFirstChar { it.titlecase() }
+                code == 0x00DF -> generated.uppercase()
+                else -> generated.lowercase()
+            }
             assertTrue(expanded.length > generated.length)
             val input = ProviderApiKey.fromInput(generated)
             assertTrue(input.isEchoedIn(expanded))
@@ -59,10 +64,43 @@ class SettingsSecondaryModelsTest {
             listOf(feedback.toast, draft.validationMessage).forEach { message ->
                 assertTrue(message == "Try again after <redacted-credential>")
             }
+            if (partial) {
+                val surrounded = "Try ${code.toChar()} $expanded again."
+                val result = finish(SettingsSecondaryCredentialOutcome.Rejected(surrounded)).state
+                val editor = (result.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+                listOf(result.toast, editor.validationMessage).forEach {
+                    assertTrue(it == "Try ${code.toChar()} <redacted-credential> again.")
+                }
+            }
             val safe = finish(SettingsSecondaryCredentialOutcome.Accepted("asr:cloud"))
             assertTrue(safe.effect is SettingsSecondaryEffect.AutoSave)
             assertTrue(safe.state.providers.single().id == "asr:cloud")
         }
+    }
+
+    @Test
+    fun mountedEditorRequiresItsOwnAcknowledgedNonemptyEdit() {
+        val generated = (1..10).joinToString("") { ('a'.code + it).toChar().toString() }
+        val retained = ProviderDraft(null, "Cloud", ProviderKind.ASR, ProviderApiKey.fromInput(generated))
+        val opened = SettingsSecondaryUiState(overlay = SettingsSecondaryOverlay.ProviderConfiguration(retained))
+        assertFalse(retained.hasCurrentEdit(null)) // remounted, no visible edit
+        val empty = ProviderApiKey.fromInput("")
+        assertFalse(retained.hasCurrentEdit(empty))
+        val cleared = reduceSettingsSecondary(opened, SettingsSecondaryIntent.SetProviderApiKey(empty)).state
+        assertFalse((cleared.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft.hasCurrentEdit(empty))
+        assertNull(reduceSettingsSecondary(cleared, SettingsSecondaryIntent.ValidateProvider).effect)
+
+        val edit = ProviderApiKey.fromInput(generated)
+        assertFalse(retained.hasCurrentEdit(edit)) // same text, different binding
+        val updated = reduceSettingsSecondary(cleared, SettingsSecondaryIntent.SetProviderApiKey(edit)).state
+        val draft = (updated.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+        assertTrue(draft.hasCurrentEdit(edit))
+        val pending = reduceSettingsSecondary(updated, SettingsSecondaryIntent.ValidateProvider).state
+        assertTrue(pending.pendingCredentialValidation?.credential === edit)
+        assertNull(reduceSettingsSecondary(pending, SettingsSecondaryIntent.ValidateProvider).effect)
+        val picker = reduceSettingsSecondary(updated, SettingsSecondaryIntent.OpenProviderPicker).state
+        val back = reduceSettingsSecondary(picker, SettingsSecondaryIntent.CancelProviderPicker).state
+        assertFalse((back.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft.hasCurrentEdit(edit))
     }
 
     @Test
@@ -80,6 +118,10 @@ class SettingsSecondaryModelsTest {
         }
         listOf(
             "Network error: retry in 30 seconds.",
+            "Network error: retry in 500 ms.",
+            "Network timeout: try again after 1 millisecond.",
+            "Network unavailable: please retry in 50ms",
+            "Network failure: retry after 250 milliseconds",
             "Network error: retry at 12:30",
             "Network timeout: Try again at 09:05:30 UTC.",
             "Network unavailable: please retry later",
@@ -90,6 +132,10 @@ class SettingsSecondaryModelsTest {
         listOf(
             "Network error: $marker",
             "Network error: retry at 23:60",
+            "Network error: retry in 500 ms=$marker",
+            "Network error: retry in 500 ms. field=$marker",
+            "Network error: retry in 500 msx",
+            "Network error: retry in some milliseconds",
             "Network error: retry in 30s; access_tokens=$marker",
             "Network error: retry at 12:30 field=$marker",
             "Network error: retry in " + "1".repeat(32) + " seconds",

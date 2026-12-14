@@ -120,23 +120,44 @@ class ProviderApiKey private constructor(private val value: String) {
 
     internal fun revealForCredentialAdapter(): String = value
 
-    // The input is capped by fromInput. Full-string mappings can expand characters that
-    // ignoreCase alone cannot match. Use the same longest-first variants on both paths.
-    private fun caseVariants(): List<String> {
-        val lower = value.lowercase()
-        val upper = value.uppercase()
-        return listOf(value, lower, upper, lower.uppercase(), upper.lowercase())
-            .distinct().sortedByDescending { it.length }
-    }
+    // Both operands are bounded before folding (input, admitted identity or diagnostic).
+    // Lower first for dotted I and capital sharp S, then expand even partial title mappings.
+    private fun folded(text: String): String = text.lowercase().uppercase()
 
     internal fun isEchoedIn(text: String): Boolean =
-        caseVariants().any { variant -> text.contains(variant, ignoreCase = true) }
+        text.contains(value, ignoreCase = true) || folded(text).contains(folded(value))
 
     internal fun redactFrom(message: String): String {
-        if (value.isEmpty()) return message
-        return caseVariants().fold(message) { text, variant ->
-            text.replace(variant, SETTINGS_SECONDARY_REDACTED_CREDENTIAL, ignoreCase = true)
+        if (value.isEmpty() || !isEchoedIn(message)) return message
+        val target = folded(value)
+        // Slide over original code point boundaries only. Folded widths select candidates,
+        // never source offsets. If a mapping has no exact source span, discard the feedback.
+        var start = 0
+        var end = 0
+        var width = 0
+        var copied = 0
+        val result = buildString {
+            while (end < message.length) {
+                val next = message.offsetByCodePoints(end, 1)
+                width += folded(message.substring(end, next)).length
+                end = next
+                while (width > target.length) {
+                    val after = message.offsetByCodePoints(start, 1)
+                    width -= folded(message.substring(start, after)).length
+                    start = after
+                }
+                if (width == target.length && folded(message.substring(start, end)) == target) {
+                    append(message, copied, start)
+                    append(SETTINGS_SECONDARY_REDACTED_CREDENTIAL)
+                    copied = end
+                    start = end
+                    width = 0
+                }
+            }
+            append(message, copied, message.length)
         }
+        val redacted = result.replace(value, SETTINGS_SECONDARY_REDACTED_CREDENTIAL, ignoreCase = true)
+        return if (isEchoedIn(redacted)) VALIDATION_FALLBACK else redacted
     }
 
     override fun toString(): String = SETTINGS_SECONDARY_REDACTED_CREDENTIAL
@@ -147,6 +168,10 @@ class ProviderApiKey private constructor(private val value: String) {
         const val MAX_LENGTH: Int = 512
     }
 }
+
+// Only the exact edit acknowledged by this draft may enable the mounted editor.
+internal fun ProviderDraft.hasCurrentEdit(edit: ProviderApiKey?): Boolean =
+    edit != null && edit === apiKey && edit.length() > 0
 
 @Immutable
 data class ProviderDraft(
@@ -1094,7 +1119,7 @@ private val SAFE_LABELED_FEEDBACK = Regex(
 // a complete network diagnostic with a closed vocabulary and bounded delay or clock.
 private val SAFE_NETWORK_RETRY = Regex(
     """(?i)network (?:error|timeout|unavailable|failure): (?:please )?(?:retry|try again) """ +
-        """(?:later|(?:in|after) [0-9]{1,3} ?(?:s|sec|seconds?|min|minutes?|hours?)|""" +
+        """(?:later|(?:in|after) [0-9]{1,3} ?(?:ms|milliseconds?|s|sec|seconds?|min|minutes?|hours?)|""" +
         """at (?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?(?: UTC)?)\.?""",
 )
 

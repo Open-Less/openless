@@ -471,6 +471,14 @@ private fun BoxScope.ProviderPickerPortal(
     }
 }
 
+// Keep text and its opaque edit identity together, only for this composition.
+private class ProviderInput(input: String) {
+    val text = input.takeCodePoints(ProviderApiKey.MAX_LENGTH)
+    val edit = ProviderApiKey.fromInput(text)
+
+    override fun toString(): String = edit.toString()
+}
+
 @Composable
 private fun BoxScope.ProviderConfigurationSheet(
     draft: ProviderDraft,
@@ -478,7 +486,7 @@ private fun BoxScope.ProviderConfigurationSheet(
     onIntent: (SettingsSecondaryIntent) -> Unit,
 ) {
     val tokens = OpenLessTheme.tokens
-    var secretInput by remember(draft.existingProviderId, draft.kind) { mutableStateOf("") }
+    var field by remember(draft.existingProviderId, draft.kind) { mutableStateOf<ProviderInput?>(null) }
     SettingsPortalSurface(SettingsSecondarySemantics.PROVIDER_CONFIG, high = true) {
         BasicText("Configure provider", style = OpenLessTheme.tokens.typography.title)
         BasicText("Provider name", style = tokens.typography.footnote)
@@ -491,11 +499,11 @@ private fun BoxScope.ProviderConfigurationSheet(
         )
         BasicText("API key", style = tokens.typography.footnote)
         BasicTextField(
-            value = secretInput,
+            value = field?.text.orEmpty(),
             onValueChange = { input ->
-                val boundedInput = input.takeCodePoints(ProviderApiKey.MAX_LENGTH)
-                secretInput = boundedInput
-                onIntent(SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput(boundedInput)))
+                val current = ProviderInput(input)
+                field = current
+                onIntent(SettingsSecondaryIntent.SetProviderApiKey(current.edit))
             },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().semantics {
@@ -525,12 +533,16 @@ private fun BoxScope.ProviderConfigurationSheet(
             OpenLessSemanticButton(
                 label = if (validationPending) "Validating…" else "Validate",
                 state = OpenLessComponentState(
-                    enabled = !validationPending,
+                    enabled = !validationPending && draft.hasCurrentEdit(field?.edit),
                     busy = validationPending,
                     contentDescription = "Validate provider credentials",
                 ),
                 modifier = Modifier.weight(1f).testTag(SettingsSecondarySemantics.PROVIDER_VALIDATE),
-                onClick = { onIntent(SettingsSecondaryIntent.ValidateProvider) },
+                onClick = {
+                    if (!validationPending && draft.hasCurrentEdit(field?.edit)) {
+                        onIntent(SettingsSecondaryIntent.ValidateProvider)
+                    }
+                },
             )
         }
     }
