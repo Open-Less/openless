@@ -114,6 +114,7 @@ private fun ComposeMochiShellContent(
     Box(modifier = modifier) {
         if (state.historySecondary != null) {
             Box(Modifier.fillMaxSize()) {
+                val secondaryDetailOpen = state.historySecondary.detailOpen
                 HistorySecondaryScreen(
                     state = state.historySecondary,
                     history = state.history,
@@ -122,7 +123,7 @@ private fun ComposeMochiShellContent(
                     onRetry = { onIntent(ComposeHostIntent.History(HistoryIntent.Retry)) },
                     onIntent = { value -> onIntent(ComposeHostIntent.HistorySecondary(value)) },
                     onOpenRecord = { value -> onIntent(ComposeHostIntent.HistoryRecordOpened(value)) },
-                    modifier = if (state.history.detail != HistoryDetailPhase.Closed) {
+                    modifier = if (secondaryDetailOpen || state.history.detail != HistoryDetailPhase.Closed) {
                         Modifier
                             .fillMaxSize()
                             .semantics(mergeDescendants = true) { invisibleToUser() }

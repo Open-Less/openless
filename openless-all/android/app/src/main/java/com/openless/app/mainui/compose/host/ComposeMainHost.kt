@@ -258,10 +258,10 @@ class ComposeMainHost(
                     ?: bridgeIntentForOverviewIntent(intent.value, state.bridge.section)?.let(adapter::dispatch)
             }
             is ComposeHostIntent.HistoryQueryChanged -> state.historySecondary?.let { current ->
-                val next = constrainHistorySecondaryToVisibleRecords(
+                val next = reconcileHistorySecondaryForHistoryState(
                     current.copy(query = truncateHistoryQuery(intent.value)),
-                    state.history.items,
-                )
+                    state.history,
+                ) ?: return@let
                 stateHolder.value = stateHolder.value.copy(historySecondary = next)
                 if (current.route is HistorySecondaryRoute.Detail && next.route is HistorySecondaryRoute.List) {
                     historyHolder.dispatch(HistoryIntent.CloseDetail)
@@ -347,16 +347,16 @@ class ComposeMainHost(
     fun handleBack(): Boolean {
         val secondary = state.historySecondary
         if (secondary != null) {
-            secondaryBackIntent(secondary)?.let {
-                dispatch(ComposeHostIntent.HistorySecondary(it))
-                return true
-            }
             if (secondary.detailOpen) {
                 stateHolder.value = stateHolder.value.copy(historySecondary = secondary.copy(
                     route = com.openless.app.mainui.compose.secondary.history.HistorySecondaryRoute.List(secondary.route.entry),
                     detailOpen = false,
                 ))
                 historyHolder.dispatch(HistoryIntent.CloseDetail)
+                return true
+            }
+            secondaryBackIntent(secondary)?.let {
+                dispatch(ComposeHostIntent.HistorySecondary(it))
                 return true
             }
             stateHolder.value = stateHolder.value.copy(historySecondary = null)
@@ -605,7 +605,8 @@ internal fun reconcileHistorySecondaryForHistoryState(
 ): HistorySecondaryUiState? = if (
     secondary != null && (
         history.listPhase == HistoryListPhase.Empty ||
-            (history.listPhase == HistoryListPhase.Ready && !history.hasMore)
+            (history.listPhase == HistoryListPhase.Ready && !history.hasMore) ||
+            (history.listPhase is HistoryListPhase.Error && !history.listPhase.retryable)
         )
 ) {
     constrainHistorySecondaryToVisibleRecords(secondary, history.items)
