@@ -276,8 +276,6 @@ class ComposeMainHost(
     fun handleBack(): Boolean {
         if (state.bridge.mutation == MutationState.IN_FLIGHT) return true
         val currentNavigation = state.primaryNavigation
-        val preservedSection = (currentNavigation.route as?
-            com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles)?.section
         val reduction = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
             currentNavigation,
             PrimaryNavigationIntent.Back,
@@ -293,7 +291,9 @@ class ComposeMainHost(
             reduction.state
         }
         stateHolder.value = stateHolder.value.copy(primaryNavigation = next)
-        dispatchPrimaryRoute(next, preservedSection?.let { styleSectionBridgeValue(it) })
+        val destinationStyleSection = (next.route as?
+            com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles)?.section
+        dispatchPrimaryRoute(next, destinationStyleSection?.let { styleSectionBridgeValue(it) })
         return true
     }
 
