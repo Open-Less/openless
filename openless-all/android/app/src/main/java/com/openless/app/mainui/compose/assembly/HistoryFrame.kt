@@ -5,6 +5,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import com.openless.app.mainui.compose.designsystem.*
 import com.openless.app.mainui.compose.history.HistoryRecordUi
@@ -30,6 +31,13 @@ internal fun HistoryFrame(
     var start by rememberSaveable { mutableStateOf("") }
     var end by rememberSaveable { mutableStateOf("") }
     val filtered = start.isNotEmpty()
+    val historyList = rememberSaveableStateHolder()
+    fun finishDates(first: String, last: String) {
+        if (first != start || last != end) historyList.removeState("history")
+        start = first
+        end = last
+        editing = false
+    }
     val records = remember(items, start, end) {
         if (!filtered) items else items.filter { row ->
             day(row.createdAt)?.toString()?.let { it in start..end } == true
@@ -60,14 +68,14 @@ internal fun HistoryFrame(
                 OpenLessSearchField(from, { from = it.take(10) }, "Start date")
                 OpenLessSearchField(to, { to = it.take(10) }, "End date")
                 OpenLessSemanticButton("Apply", state = OpenLessComponentState(enabled = valid), onClick = {
-                    if (valid) { start = from; end = to; editing = false }
+                    if (valid) finishDates(from, to)
                 })
-                OpenLessSemanticButton("Clear dates", onClick = { start = ""; end = ""; editing = false })
+                OpenLessSemanticButton("Clear dates", onClick = { finishDates("", "") })
             }
         } else {
             if (filtered) Feedback("$start – $end · ${records.size} loaded records")
             Box(Modifier.weight(1f)) {
-                content(records) { intent ->
+                val send: (HistorySecondaryIntent) -> Unit = { intent ->
                     if (filtered && intent == HistorySecondaryIntent.SelectAll) {
                         // The host owns selection. Never send its unfiltered SelectAll for a date subset.
                         val wanted = reduceHistorySecondary(state, intent, records).state.selection.selectedIds
@@ -77,6 +85,7 @@ internal fun HistoryFrame(
                         }
                     } else dispatch(intent)
                 }
+                historyList.SaveableStateProvider("history") { content(records, send) }
             }
         }
     }

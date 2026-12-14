@@ -273,6 +273,42 @@ class AssemblyContractTest {
         }
     }
 
+    @Test fun cancelledEditorsRestoreOnlyTheirOriginListsWithoutReplayingBridgePixels() {
+        val root = generateSequence(Path.of(System.getProperty("user.dir")).toAbsolutePath()) { it.parent }
+            .map { it.resolve("app/src/main/java/com/openless/app/mainui/compose") }
+            .first { Files.isDirectory(it) }
+        fun source(path: String) = Files.readString(root.resolve("$path.kt"))
+        val shell = source("host/ComposeMochiShell")
+        val switch = shell.substringAfter("private fun ComposeMochiShellContent(").substringBefore("private fun PrimaryContent(")
+        assertTrue(switch.substringBefore("when {").contains("val wordList = rememberSaveableStateHolder()"))
+        assertTrue(switch.contains("VocabularyPage(state, entry, refresh) { words = null; refresh() }"))
+        assertTrue(switch.substringAfter("PrimaryBack(state, onIntent)").contains("{ preferences = it }, wordList)"))
+        val words = shell.substringAfter("PrimaryRouteId.VOCABULARY -> key(").substringBefore("GlobalDockAndFab(")
+        assertTrue(words.contains("val placeholder = state.bridge.vocabularyLoading"))
+        assertTrue(words.contains("initialScrollPosition = initial"))
+        assertTrue(words.contains("scrollPositionRestoreIntent(state.bridge, position)"))
+        val provider = "else wordList.SaveableStateProvider(\"words\")"
+        assertTrue(words.contains(provider))
+        assertTrue(words.substringAfter("if (placeholder) {").substringBefore(provider).contains("render(ScrollPositionPx(0))"))
+        val loaded = words.substringAfter(provider)
+        assertTrue(loaded.contains("rememberSaveable(saver = InitialWordScroll)"))
+        assertTrue(loaded.contains("scrollPositionForRoute(state.bridge)"))
+        assertTrue(loaded.contains("render(initial)"))
+        assertTrue(shell.contains("Saver<ScrollPositionPx, Int>(save = { 0 }, restore = { ScrollPositionPx(it) })"))
+        val route = source("routes/vocab/VocabularyRoute")
+        assertTrue(route.contains("val listState = rememberLazyListState()"))
+        assertTrue(route.substringAfter("LazyColumn(").contains("state = listState"))
+
+        val frame = source("assembly/HistoryFrame")
+        assertTrue(frame.substringBefore("ChildPage(").contains("val historyList = rememberSaveableStateHolder()"))
+        assertTrue(frame.contains("editing -> ({ editing = false })"))
+        assertTrue(frame.contains("if (first != start || last != end) historyList.removeState(\"history\")"))
+        assertTrue(frame.substringAfter("if (editing && idle)").substringAfter("} else {")
+            .contains("historyList.SaveableStateProvider(\"history\") { content(records, send) }"))
+        assertTrue(switch.substringAfter("HistoryFrame(").substringBefore("return@Box").contains("HistorySecondaryScreen("))
+        assertTrue(source("secondary/history/HistorySecondaryScreen").substringAfter("LazyColumn(").contains("items(visibleRecords"))
+    }
+
     @Test fun productionEdgesAndCredentialRejectionStayConnected() {
         val root = generateSequence(Path.of(System.getProperty("user.dir")).toAbsolutePath()) { it.parent }
             .map { it.resolve("app/src/main/java/com/openless/app/mainui/compose") }

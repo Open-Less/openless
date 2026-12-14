@@ -16,7 +16,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import com.openless.app.mainui.compose.assembly.*
 import com.openless.app.mainui.compose.navigation.FabRoute
@@ -43,6 +46,7 @@ import com.openless.app.mainui.compose.history.HistoryListPhase
 import com.openless.app.mainui.compose.history.HistoryScreen
 import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
+import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.compose.routes.home.HomeRoute
 import com.openless.app.mainui.compose.routes.settings.SettingsRoute
 import com.openless.app.mainui.compose.routes.styles.StyleRoute
@@ -186,6 +190,7 @@ private fun ComposeMochiShellContent(
         val section = preferences
         val entry = words
         val route = state.primaryNavigation.route
+        val wordList = rememberSaveableStateHolder()
         when {
             route.id == PrimaryRouteId.VOCABULARY && entry != null -> {
                 val refresh = { onIntent(ComposeHostIntent.Vocabulary(VocabularyRouteIntent.Refresh)) }
@@ -197,7 +202,7 @@ private fun ComposeMochiShellContent(
             route.toFabRouteOrNull() == FabRoute.TRANSLATION -> TranslationPage()
             else -> {
                 PrimaryBack(state, onIntent)
-                PrimaryContent(state, onIntent, { words = it }, { preferences = it })
+                PrimaryContent(state, onIntent, { words = it }, { preferences = it }, wordList)
                 if (state.primaryNavigation.fabMenuOpen) {
                     FabPortal(ComposeHostGlobalNavigationContract.labels) { value ->
                         onIntent(ComposeHostIntent.PrimaryNavigation(value))
@@ -214,6 +219,7 @@ private fun PrimaryContent(
     onIntent: (ComposeHostIntent) -> Unit,
     openWords: (WordEntry) -> Unit,
     openSettings: (SettingsEntry) -> Unit,
+    wordList: SaveableStateHolder,
 ) {
     val tokens = OpenLessTheme.tokens
     val connectionCopy = when (state.bridge.connection) {
@@ -284,23 +290,42 @@ private fun PrimaryContent(
                         )
                     }
                     PrimaryRouteId.VOCABULARY -> key(state.bridge.route, state.bridge.section) {
-                        VocabularyRoute(
-                            state = state.bridge,
-                            filter = state.vocabularyFilter,
-                            onIntent = { value ->
-                                when (value) {
-                                    VocabularyRouteIntent.Add -> openWords(WordEntry.Add)
-                                    VocabularyRouteIntent.Menu -> openWords(WordEntry.Menu)
-                                    else -> onIntent(ComposeHostIntent.Vocabulary(value))
-                                }
-                            },
-                            onBridgeIntent = { value -> onIntent(ComposeHostIntent.Bridge(value)) },
-                            initialScrollPosition = scrollPositionForRoute(state.bridge),
-                            onScrollPositionChanged = { position ->
-                                onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
-                            },
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        )
+                        // Close refreshes the dictionary. Never let the short loading layout
+                        // consume and clamp the saved LazyColumn index and row offset.
+                        val placeholder = state.bridge.vocabularyLoading ||
+                            state.bridge.connection == ConnectionState.CONNECTING || state.bridge.vocabulary.isEmpty()
+                        val render: @Composable (ScrollPositionPx) -> Unit = { initial ->
+                            VocabularyRoute(
+                                state = state.bridge,
+                                filter = state.vocabularyFilter,
+                                onIntent = { value ->
+                                    when (value) {
+                                        VocabularyRouteIntent.Add -> openWords(WordEntry.Add)
+                                        VocabularyRouteIntent.Menu -> openWords(WordEntry.Menu)
+                                        else -> {
+                                            if (placeholder && value is VocabularyRouteIntent.SetFilter &&
+                                                value.filter != state.vocabularyFilter
+                                            ) wordList.removeState("words")
+                                            onIntent(ComposeHostIntent.Vocabulary(value))
+                                        }
+                                    }
+                                },
+                                onBridgeIntent = { value -> onIntent(ComposeHostIntent.Bridge(value)) },
+                                initialScrollPosition = initial,
+                                onScrollPositionChanged = { position ->
+                                    onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
+                                },
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
+                        }
+                        if (placeholder) {
+                            render(ScrollPositionPx(0))
+                        } else wordList.SaveableStateProvider("words") {
+                            val initial = rememberSaveable(saver = InitialWordScroll) {
+                                scrollPositionForRoute(state.bridge)
+                            }
+                            render(initial)
+                        }
                     }
                     else -> {
                         BasicText(
@@ -356,6 +381,9 @@ private fun PrimaryContent(
         )
     }
 }
+
+// A restored LazyListState already owns the position. Never scrollBy bridge pixels again.
+private val InitialWordScroll = Saver<ScrollPositionPx, Int>(save = { 0 }, restore = { ScrollPositionPx(it) })
 
 @Composable
 private fun ComposeHostChrome(
