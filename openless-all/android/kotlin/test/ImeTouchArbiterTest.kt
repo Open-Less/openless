@@ -32,6 +32,18 @@ class ImeTouchArbiterTest {
         assertFalse(owner.active)
     }
     @Test fun tapAndStaleTimerAreIdempotent(){down();arbiter.up(7);arbiter.up(7);arbiter.tick(2000);assertEquals(1,actions(ImeTouchArbiter.Action.TAP).size)}
+    @Test fun diagonalFastReleaseKeepsTheOriginalLetter() {
+        down(); arbiter.move(7,124f,70f,15); arbiter.up(7)
+        assertEquals(1,actions(ImeTouchArbiter.Action.TAP).size)
+        assertTrue(actions(ImeTouchArbiter.Action.SECONDARY).isEmpty())
+    }
+    @Test fun edgeJitterCannotAccumulateIntoGlide() {
+        val trace = ImeGlideBuffer()
+        repeat(100) { trace.add(.10f,.3f,'q'); trace.add(.14f,.31f,'w') }
+        assertFalse(trace.isGlide)
+        trace.add(.23f,.3f,'e'); assertTrue(trace.isGlide)
+        trace.add(.10f,.3f,'q'); assertTrue(trace.isGlide)
+    }
     @Test fun keyLockDoesNotCommitDuringMove(){down();arbiter.move(7,112f,100f,10);assertTrue(actions(ImeTouchArbiter.Action.TAP).isEmpty());arbiter.up(7);assertEquals(1,actions(ImeTouchArbiter.Action.TAP).size)}
     @Test fun swipeRetreatNeverFallsBackToTap(){down();arbiter.move(7,100f,60f,10);arbiter.move(7,100f,98f,20);arbiter.up(7);assertTrue(actions(ImeTouchArbiter.Action.TAP).isEmpty());assertTrue(actions(ImeTouchArbiter.Action.SECONDARY).isEmpty())}
     @Test fun swipeCannotBeStolenByCursor(){down();arbiter.move(7,100f,60f,10);arbiter.move(7,250f,60f,20);arbiter.up(7);assertEquals(1,actions(ImeTouchArbiter.Action.SECONDARY).size);assertTrue(actions(ImeTouchArbiter.Action.CURSOR).isEmpty())}

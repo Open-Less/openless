@@ -25,6 +25,7 @@ internal class ImeDynamicHitField(
     }
     data class Cell(val id: String, val visual: Box, val base: Box, val letter: Boolean, val cluster: Int = 0)
     data class Hit(val raw: String?, val resolved: String?, val proposed: String?)
+    private companion object { const val MAX_SHIFT = .05f }
     private val cells = cells.toList()
     private val weights: Map<String, Float>
     val priorValid: Boolean
@@ -39,7 +40,7 @@ internal class ImeDynamicHitField(
         var scale = 1f
         for (a in letters) for (b in letters) if (a.id < b.id && neighbours(a,b)) {
             val d = distance(a,b)
-            val delta = min(a.visual.width,b.visual.width)*.08f
+            val delta = min(a.visual.width,b.visual.width)*MAX_SHIFT
             val diff = abs(proposed[a.id]!!-proposed[b.id]!!)
             if (diff > 0f) scale = min(scale, 2f*d*delta/diff)
         }
@@ -68,7 +69,7 @@ internal class ImeDynamicHitField(
         var best = raw; var bestScore = score(raw,x,y)
         for (cell in cells) {
             if (!cell.letter || !neighbours(raw,cell)) continue
-            val envelope = min(cell.visual.width,raw.visual.width)*.08f
+            val envelope = min(cell.visual.width,raw.visual.width)*MAX_SHIFT
             val b = cell.base
             if (x < b.left-envelope || x >= b.right+envelope || y < b.top-envelope || y >= b.bottom+envelope) continue
             val next = score(cell,x,y)

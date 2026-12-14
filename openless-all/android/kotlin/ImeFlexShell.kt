@@ -26,6 +26,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         if (layer != null) {
             (layer.parent as? ViewGroup)?.removeView(layer)
             addView(layer)
+            if (voiceMode) layer.visibility = INVISIBLE
         }
     }
     override fun dispatchDraw(canvas: android.graphics.Canvas) {
@@ -120,10 +121,31 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         addView(button("⇄\n切换手位") { prefs.edit().putString("ime_keyboard_form", if (form == ImeKeyboardForm.Right) "Left" else "Right").apply() }, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(button("↔\n退出单手") { prefs.edit().putString("ime_keyboard_form", "Normal").apply() }, LinearLayout.LayoutParams(-1, 0, 1f))
     }
-    init { tag = "ime-flex-shell"; addView(content); addView(handControls); corners.forEach { addView(it) }; clipChildren = true }
+    private var voiceMode = false
+    private var opacity = prefs.getInt(ImeFloatingPolicy.OPACITY, 100)
+    var refreshVoice: () -> Unit = {}
+    val controls = ImeFloatingControls(context, palette, opacity,
+        switch = { if (floating) setVoice(!voiceMode) },
+        dock = { prefs.edit().putString("ime_keyboard_form", ImeKeyboardForm.Normal.name).apply() },
+        opacity = { opacity = it; applyOpacity() })
+    private fun applyOpacity() {
+        val value = ImeFloatingPolicy.alpha(floating, opacity)
+        content.alpha = value; controls.voice.alpha = value; controls.rail.alpha = value
+    }
+    private fun setVoice(active: Boolean) {
+        if (active == voiceMode) return
+        cancelContentTouches(); finishGesture(false)
+        voiceMode = active; controls.showVoice(active)
+        content.visibility = if (active) INVISIBLE else VISIBLE
+        overlay?.visibility = content.visibility
+        refreshVoice(); requestLayout()
+    }
+    init { tag = "ime-flex-shell"; addView(content); addView(controls.rail); addView(controls.voice); addView(handControls); corners.forEach { addView(it) }; clipChildren = true }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); prefs.registerOnSharedPreferenceChangeListener(this) }
     override fun onDetachedFromWindow() { prefs.unregisterOnSharedPreferenceChangeListener(this); finishGesture(false); super.onDetachedFromWindow() }
     override fun onSharedPreferenceChanged(p: SharedPreferences?, key: String?) {
+        if (key == ImeFloatingPolicy.OPACITY) return
+        if (key == "ime_keyboard_form" && !floating) setVoice(false)
         if (key == "ime_keyboard_form" || key?.startsWith("ime_floating_") == true) {
             offsetX = prefs.getInt("ime_floating_x", 50) / 100f
             lift = prefs.getInt("ime_floating_y", 0) * density
@@ -153,11 +175,19 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         // Reserve the same transparent slot even when this mode has no preedit pill.
         overhang = minOf(dp(52), (safeFrame.height - 1).coerceAtLeast(0))
         gutterPaint.color = palette.surface
-        val maxHeight = (safeFrame.height - if (floating) 0 else overhang).coerceAtLeast(1)
+        val railHeight = if (floating) minOf(dp(40), safeFrame.height / 4) else 0
+        controls.rail.visibility = if (floating) VISIBLE else GONE
+        controls.voice.visibility = if (voiceMode) VISIBLE else GONE
+        controls.rail.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(railHeight, MeasureSpec.EXACTLY))
+        applyOpacity()
+        val maxHeight = (safeFrame.height - if (floating) railHeight else overhang).coerceAtLeast(1)
         val extension = extensionHeight()
         val chosenHeight = resizeBounds?.height() ?: if (floatingHeight > 0) dp(floatingHeight) + extension else 0
         val heightSpec = if (floating && chosenHeight > 0) MeasureSpec.makeMeasureSpec(chosenHeight.coerceIn(minOf(dp(260)+extension, maxHeight), minOf(dp(520)+extension, maxHeight)), MeasureSpec.EXACTLY) else MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-        if (floating) {
+        if (voiceMode) {
+            visualWidth = cw; visualHeight = minOf(dp(196), maxHeight)
+            controls.voice.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(visualHeight, MeasureSpec.EXACTLY))
+        } else if (floating) {
             // Reflow in the actual surface width. Text, hit cells and popup anchors
             // share local coordinates; shrinking the entire tree destroys font minima.
             content.scaleX = 1f; content.scaleY = 1f
@@ -175,7 +205,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         val previewRoom = if (!floating && content.findViewWithTag<View>("ime-position-editor") != null) dp(320) else 0
         val h = resolveSize(if (floating) available else content.measuredHeight + maxOf(overhang, previewRoom) + safeFrame.top + (available-safeFrame.bottom), heightMeasureSpec)
         corners.forEach {
-            it.visibility = if (floating) VISIBLE else GONE
+            it.visibility = if (floating && !voiceMode) VISIBLE else GONE
             it.setTextColor(palette.text)
             it.measure(MeasureSpec.makeMeasureSpec(dp(24), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(24), MeasureSpec.EXACTLY))
         }
@@ -185,11 +215,12 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val gap = (safeFrame.width - visualWidth).coerceAtLeast(0)
-        val room = (minOf(height,safeFrame.bottom) - safeFrame.top - visualHeight).coerceAtLeast(0)
+        val railHeight = if (floating) controls.rail.measuredHeight else 0
+        val room = (minOf(height,safeFrame.bottom) - safeFrame.top - railHeight - visualHeight).coerceAtLeast(0)
         lift = lift.coerceIn(0f, room.toFloat())
         val x = safeFrame.left + when (form) { ImeKeyboardForm.Right -> gap; ImeKeyboardForm.Floating -> resizeBounds?.left?.minus(safeFrame.left)?.coerceIn(0, gap) ?: (gap * offsetX.coerceIn(0f, 1f)).toInt(); else -> 0 }
         val y = if (floating) {
-            safeFrame.top + (resizeBounds?.top?.minus(safeFrame.top)?.coerceIn(0, room) ?: (room - lift.toInt()))
+            safeFrame.top + railHeight + (resizeBounds?.top?.minus(safeFrame.top + railHeight)?.coerceIn(0, room) ?: (room - lift.toInt()))
         } else {
             // Bottom-anchor the body within the dock; the slot lies above it.
             (height - visualHeight - bottomInset).coerceAtLeast(safeFrame.top)
@@ -198,12 +229,14 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         if (lastForm != form || nextBounds.width() != visualBounds.width() || nextBounds.height() != visualBounds.height() ||
             (floating && nextBounds != visualBounds)) cancelContentTouches()
         lastForm = form
-        content.layout(x, y, x + content.measuredWidth, y + content.measuredHeight)
+        if (floating) controls.rail.layout(x, y - railHeight, x + visualWidth, y)
+        if (voiceMode) controls.voice.layout(x, y, x + visualWidth, y + visualHeight)
+        else content.layout(x, y, x + content.measuredWidth, y + content.measuredHeight)
         visualBounds.set(x, y, x + visualWidth, y + visualHeight)
         // The preedit overhang is transparent, not a resize rail. Keep top
         // grips on the keyboard body so empty space beside the pill passes through.
         val keyboardTop = visualBounds.top
-        val layerTop = if (floating && y - overhang < safeFrame.top) y else y - overhang
+        val layerTop = if (floating && y - railHeight - overhang < safeFrame.top) y else y - railHeight - overhang
         overlay?.layout(x, layerTop, x + visualWidth, layerTop + overhang)
         gutter.setEmpty()
         if (floating) corners.forEachIndexed { index, grip ->
@@ -219,6 +252,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         }
         onBoundsChanged?.invoke()
     }
+    // Resize and saved height refer only to the body. The rail has its own inset union.
     fun touchBounds() = Rect(visualBounds)
     /** Complete window safe domain, not the keyboard surface; draft/pills may extend above it. */
     fun safeWindowBounds(): Rect {
@@ -249,8 +283,9 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         if (!floating) return false
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                resizing = corners.any { e.x >= it.left && e.x < it.right && e.y >= it.top && e.y < it.bottom }
-                eligible = resizing || toolbarHit(e.x, e.y); dragging = false
+                resizing = !voiceMode && corners.any { e.x >= it.left && e.x < it.right && e.y >= it.top && e.y < it.bottom }
+                eligible = resizing || (!voiceMode && toolbarHit(e.x, e.y)) ||
+                    (voiceMode && e.y >= visualBounds.top && e.y < visualBounds.top + visualHeight / 4); dragging = false
                 resizeLeft = e.x < visualBounds.exactCenterX()
                 resizeTop = e.y < visualBounds.exactCenterY()
                 downX = e.x; downY = e.y; originX = offsetX; originLift = lift
@@ -270,7 +305,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
                     val dx = (e.x - downX).toInt(); val dy = (e.y - downY).toInt()
                     val maxW = if (resizeLeft) originBounds.right-safeFrame.left else safeFrame.right-originBounds.left
                     val newW = (originBounds.width() + if (resizeLeft) -dx else dx).coerceIn(minOf(dp(316), maxW), maxW)
-                    val maxH = (if (resizeTop) originBounds.bottom-safeFrame.top else minOf(height,safeFrame.bottom)-originBounds.top).coerceAtLeast(1)
+                    val maxH = (if (resizeTop) originBounds.bottom-safeFrame.top-controls.rail.height else minOf(height,safeFrame.bottom)-originBounds.top).coerceAtLeast(1)
                     val extension = extensionHeight()
                     val newH = (originBounds.height() + if (resizeTop) -dy else dy).coerceIn(minOf(dp(260)+extension, maxH), minOf(dp(520)+extension, maxH))
                     val x = if (resizeLeft) originBounds.right - newW else originBounds.left
@@ -278,7 +313,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
                     resizeBounds = Rect(x, y, x + newW, y + newH)
                 } else {
                     offsetX = (originX + (e.x - downX) / (safeFrame.width - visualWidth).coerceAtLeast(1)).coerceIn(0f, 1f)
-                    lift = (originLift - (e.y - downY)).coerceIn(0f, (minOf(height,safeFrame.bottom)-safeFrame.top-visualHeight).coerceAtLeast(0).toFloat())
+                    lift = (originLift - (e.y - downY)).coerceIn(0f, (minOf(height,safeFrame.bottom)-safeFrame.top-controls.rail.height-visualHeight).coerceAtLeast(0).toFloat())
                 }
                 requestLayout()
             }

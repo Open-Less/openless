@@ -93,6 +93,13 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
         } else schedule()
         return result
     }
+    private val associations by lazy { StrokeUserFrequency.associations(app) }
+    override fun recordPair(previous: String, word: String) {
+        if (OpenLessAndroidPreferences.strokeAssociationEnabled(app)) associations.record(previous, word)
+    }
+    override fun personalNext(before: String) = if (OpenLessAndroidPreferences.strokeAssociationEnabled(app))
+        RimePrediction.history(before) { associations.picksFor(it) } else emptyList()
+
     override fun predict(before: String): CompletableFuture<List<String>> {
         val result = trackedResult()
         if(closed.get()||before.isEmpty()){result.complete(emptyList());return result}
@@ -100,7 +107,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
             if(closed.get()){result.complete(emptyList());return@execute}
             try {
                 OpenLessRime.initialize(app)
-                val values=OpenLessRime.request("predict","",before.takeLast(8)).optJSONArray("candidates")
+                val values=OpenLessRime.request("predict","",RimePrediction.append("", before)).optJSONArray("candidates")
                 result.complete(if(values==null)emptyList() else (0 until minOf(values.length(),16)).map{values.getString(it)}.filter{it.isNotEmpty()}.distinct())
             } catch(_:Exception){result.complete(emptyList())}
         } } catch (_: RejectedExecutionException) { result.complete(emptyList()) }

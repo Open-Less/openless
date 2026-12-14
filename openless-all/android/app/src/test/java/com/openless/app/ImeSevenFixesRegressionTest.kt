@@ -70,7 +70,9 @@ class ImeSevenFixesRegressionTest {
                     val body = shell.touchBounds().apply { offset(origin[0], origin[1]) }
                     val slot = requireNotNull(ImeVisibleGeometry.inWindow(head))
                     assertFalse("fixed nonempty slot $form/$state", slot.isEmpty)
-                    assertEquals("slot ends at the body $form/$state", body.top, slot.bottom)
+                    val rail = if (shell.floating) requireNotNull(ImeVisibleGeometry.inWindow(shell.controls.rail)) else null
+                    assertEquals("slot ends at first control $form/$state", rail?.top ?: body.top, slot.bottom)
+                    if (rail != null) assertEquals(body.top, rail.bottom)
                     assertEquals(if (shell.floating) origin[1] + shell.height else body.top, insets.contentTopInsets)
                     assertEquals(insets.contentTopInsets, insets.visibleTopInsets)
                     val geometry = listOf(body.top, body.bottom, insets.contentTopInsets, slot.top, host.height, shell.height)
@@ -84,6 +86,7 @@ class ImeSevenFixesRegressionTest {
                     }
                     val expected = android.graphics.Region()
                     if (spelling != null) expected.set(requireNotNull(ImeVisibleGeometry.inWindow(pill)))
+                    if (rail != null) expected.op(rail, android.graphics.Region.Op.UNION)
                     assertEquals("every transparent pixel passes through in $form/$state", expected, admitted)
                     assertTrue(insets.touchableRegion.contains(body.centerX(), body.centerY()))
                 }

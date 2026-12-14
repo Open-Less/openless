@@ -120,7 +120,9 @@ class ImeAudit63Test {
             val slotHeight = panel.preeditHeadroom.height
             assertTrue(slotHeight > 0)
             panel.submitCandidates(emptyList(),"ni",displayFrame=true); layout()
-            assertEquals(bounds,shell.touchBounds()); assertEquals(bounds.top,panel.preeditHeadroom.bottom)
+            assertEquals(bounds,shell.touchBounds())
+            assertEquals(bounds.top, shell.controls.rail.bottom)
+            assertEquals(shell.controls.rail.top, panel.preeditHeadroom.bottom)
             assertEquals(slotHeight,panel.preeditHeadroom.height)
             panel.submitCandidates(emptyList(),null,displayFrame=true); layout()
             assertEquals(bounds,shell.touchBounds()); assertEquals(slotHeight,panel.preeditHeadroom.height)

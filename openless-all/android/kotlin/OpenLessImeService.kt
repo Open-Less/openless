@@ -1233,6 +1233,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         return ImeFlexShell(this, raised).also { shell ->
             flexShell = shell
+            shell.refreshVoice = { renderVoiceUi() }
+            shell.controls.dictate = { target ->
+                if (recording) releasePanelVoice(target) else startToolbarDictation(holdCapture = true)
+            }
+            shell.controls.delete = { if (!dictationEditingLocked()) deleteBackward() }
+            shell.controls.enter = { if (!dictationEditingLocked()) sendEnterKey() }
             typingPanel?.let { shell.attachOverlay(it.preeditHeadroom) }
             shell.onBoundsChanged = { window?.window?.decorView?.requestApplyInsets() }
         }
@@ -1257,8 +1263,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // Translate from the root to this IME window exactly once, preserving clipping.
         fun visibleWindowRect(view: View?) = ImeVisibleGeometry.inWindow(view)
         // Never union status rows or invisible resize grips over the transparent band.
-        // Idle admission is exactly the keyboard body plus the visible pinyin capsule.
-        for (tag in listOf("ime-preedit-pill", "ime-voice-slide-targets")) {
+        // Admit only visible controls, not the gap around the preedit pill.
+        for (tag in listOf("ime-floating-rail", "ime-preedit-pill", "ime-voice-slide-targets")) {
             visibleWindowRect(surfaceHost?.findViewWithTag<View>(tag))?.let {
                 outInsets.touchableRegion.op(it, android.graphics.Region.Op.UNION)
             }
@@ -1430,13 +1436,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    private fun startToolbarDictation() {
+    private fun startToolbarDictation() = startToolbarDictation(false)
+    private fun startToolbarDictation(holdCapture: Boolean) {
         if (recording && typingVoiceOwner?.matches(sessionEpoch, imeRequestId) == true) {
             toggleDictation()
             return
         }
         if (dictationEditingLocked() || recording || processing) return
-        toggleDictation()
+        toggleDictation(holdCapture = holdCapture)
         if (recording) {
             typingVoiceOwner = ImeRequestOwner(sessionEpoch, imeRequestId)
             renderVoiceUi()
@@ -3654,6 +3661,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             capture && !isSensitiveField(currentInputEditorInfo) -> transcript.caption.ifBlank { snapshot.message }
             else -> snapshot.message
         }
+        flexShell?.controls?.render(caption, capture, busy, snapshot.canStart,
+            typingVoiceOwner?.matches(sessionEpoch, imeRequestId) == true, if (pushAudio) snapshot.audioLevel else null)
         status?.text = caption
         status?.visibility = if (busy || capture) View.VISIBLE else View.GONE
         status?.setTextColor(recordingAccentColor())

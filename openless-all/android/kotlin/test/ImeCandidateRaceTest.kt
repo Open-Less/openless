@@ -121,7 +121,7 @@ class ImeCandidateRaceTest {
             controller.appendLetter('n') { rows = it }; drain()
             controller.recordCommittedText("你好")
             controller.selectCandidate(rows.first()) { rows = it }; drain()
-            assertEquals(listOf("世界", "朋友"), rows)
+            assertEquals(listOf("世界", "请问", "很高兴认识你", "朋友", "有什么事"), rows)
             assertEquals("rime-prediction", controller.candidateIdentity("世界").source)
             var deletes = 0
             controller.backspace({ rows = it }, { deletes++ }); drain()

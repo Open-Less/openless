@@ -35,6 +35,9 @@ interface ImeLiveDecoder {
     fun decodeVariant(raw: String): CompletableFuture<List<String>> = decode(raw)
     fun decodePrefix(raw: String): CompletableFuture<List<String>> = decode(raw)
     fun decodeGlide(raw: String): CompletableFuture<List<String>> = decode(raw)
+    val predictionsEnabled: Boolean get() = true
+    fun recordPair(previous: String, word: String) {}
+    fun personalNext(before: String): List<Pair<String, Double>> = emptyList()
     fun predict(before: String): CompletableFuture<List<String>> = CompletableFuture.completedFuture(emptyList())
 }
 /** Session barrier, independent of renderer lifetime. Never wait for the UI thread. */
@@ -169,6 +172,8 @@ class ImeLiveSession(
     private var androidFullProtocol = false
     private var request = 0L
     private var scope = JSONObject()
+    private var previousWord = ""
+    private var predictionRequest = 0L
     private var revision = "0"
     private var t9Rows: List<ImeLiveRow> = emptyList()
     private var t9Source = ""
@@ -836,14 +841,16 @@ class ImeLiveSession(
         val response=command(body,paint=false,tolerate=true)
         if(parts[0]=="clip")drain(focus.get())else paintClipboard(response)
     } }
-    private fun recommendClipboard(){
-        if(blocked||raw.isNotEmpty())return
+    private fun recommendClipboard(): Boolean {
+        if(blocked||raw.isNotEmpty())return false
         call("state",capture().state.toString())
         val response=command(JSONObject().put("command","recommend_clipboard").put("persistent",clipboardHistory()),paint=false,tolerate=true)
-        val event=events(response).firstOrNull{it.optString("event")=="suggestions"}?:return
+        val event=events(response).firstOrNull{it.optString("event")=="suggestions"}?:return false
         val values=event.getJSONArray("suggestions");val offer=event.getString("offer")
+        if (values.length() == 0) return false
         lastRows=(0 until values.length()).map{ImeLiveRow("suggestion:$offer:$it",values.getJSONObject(it).getString("label"),revision)}
         render(raw,lastRows,"本机历史建议（自动推荐已开启；本会话不重复推荐同一内容）")
+        return true
     }
     fun offerSuggestions(text:String) { if(blocked||text.length>4096)return;enqueue {
         if(raw.isNotEmpty())return@enqueue
@@ -900,7 +907,7 @@ class ImeLiveSession(
     fun observeExternalChange() {
         if (blocked) return
         invalidate(true)
-        enqueue { raw = ""; ink=emptyList();literalDraft=false; samples.clear(); refresh(capture());paintStudio() }
+        enqueue { previousWord = ""; raw = ""; ink=emptyList();literalDraft=false; samples.clear(); refresh(capture());paintStudio() }
     }
     fun touch(key: String, x: Float, y: Float) {
         if (blocked || !learning || !calibration || toolEditor || key.length != 1 || key[0] !in 'a'..'z') return
@@ -988,6 +995,7 @@ class ImeLiveSession(
     }
     fun clearDraft() { invalidate(); enqueue { raw = ""; ink=emptyList();literalDraft=false; samples.clear(); command(JSONObject().put("command", "cancel")); refresh(capture());paintStudio() } }
     fun clearPersonal(done: () -> Unit = {}) = enqueue {
+        previousWord = ""; predictionRequest++
         command(JSONObject().put("command", "clear_touch_calibration"))
         command(JSONObject().put("command", "clear_rejections"))
         command(JSONObject().put("command", "delete_all_learning"))
@@ -1209,6 +1217,15 @@ class ImeLiveSession(
             if(events(armed).any { it.optString("event")=="rejected" }) { deleteGestureActive=false;render(raw,emptyList(),"恢复凭据校验失败") }
             return
         }
+        if (learning && !english && !toolEditor) {
+            val text = grant.optString("text")
+            val word = if (grant.getString("kind") == "commit" && receipt.replaced.isEmpty() &&
+                RimePrediction.word(text) && snapshot.before.endsWith(text)) text else ""
+            if (word.isNotEmpty() && previousWord.isNotEmpty() && snapshot.before.endsWith(previousWord + word)) {
+                runCatching { decoder.recordPair(previousWord, word) }
+            }
+            previousWord = word
+        }
         if(grant.getString("kind")=="commit"){committedInk=ink;ink=emptyList(); if (consumed) afterCommit?.invoke()}
         if(grant.getString("kind")=="undo")ink=committedInk
         translationPreview=null;translationTicket="";paintStudio()
@@ -1236,7 +1253,8 @@ class ImeLiveSession(
                 .put("document_revision", snapshot.state.getString("document_revision")).put("selection", snapshot.state.getJSONObject("selection")).put("replaced_text", receipt.replaced), tolerate = true)
             undoArmed = events(armed).any { it.optString("event") == "undo_armed" }
             lastRows = emptyList(); render(raw, lastRows, "已上屏；紧接退格可恢复编辑")
-            if (raw.isEmpty() && undoArmed) predict()
+            // Replacing a selection reserves the next backspace for exact undo.
+            if (raw.isEmpty() && receipt.replaced.isEmpty()) predict()
         }
         paintStudio()
     }
@@ -1248,25 +1266,41 @@ class ImeLiveSession(
     }
     private fun predict() {
         paintStudio()
-        if(initialPro.optBoolean("clipboard_auto",false)&&clipboardEnabled){recommendClipboard();return}
-        val snapshot=capture()
-        val dictionary=JSONArray()
-        // Prediction is auxiliary. Never hold the write actor waiting for a decoder.
-        if(snapshot.before.isNotEmpty()) {
-            val event=epoch.get()
-            decoder.predict(snapshot.before).whenComplete { values,error ->
-                if(error==null && event==epoch.get()) enqueue {
-                    if(event==epoch.get() && raw.isEmpty()) {
-                        lastRows=values.orEmpty().take(6).map{ImeLiveRow("prediction",it,revision)}
-                        render(raw,lastRows,"下一词建议")
-                    }
-                }
+        val request = ++predictionRequest
+        if(initialPro.optBoolean("clipboard_auto",false) && clipboardEnabled && recommendClipboard()) return
+        if (!decoder.predictionsEnabled || toolEditor) return
+        val snapshot = capture()
+        val dictionary = JSONArray()
+        RimePrediction.contextKey(snapshot.before)?.let { key ->
+            RimePrediction.continuations(key).forEachIndexed { i, word ->
+                dictionary.put(JSONObject().put("left",key).put("next",word).put("weight",95 - i * 12))
             }
         }
-        val response = command(JSONObject().put("command","predict_next").put("scope",scope).put("dictionary",dictionary).put("limit",6), tolerate=true)
-        val rows = mutableListOf<ImeLiveRow>()
-        events(response).forEach { event -> if(event.optString("event")=="predicted") { val list=event.getJSONArray("candidates"); for(i in 0 until list.length()) rows.add(ImeLiveRow("prediction",list.getJSONObject(i).getString("text"),revision)) } }
-        lastRows=rows; render(raw,rows,if(rows.isEmpty()) "事务输入就绪" else "下一词建议")
+        val event = epoch.get()
+        val response = command(JSONObject().put("command","predict_next").put("scope",scope)
+            .put("dictionary",dictionary).put("limit",6), tolerate=true)
+        val actor = events(response).filter { it.optString("event") == "predicted" }.flatMap {
+            val list = it.getJSONArray("candidates")
+            List(list.length()) { i -> list.getJSONObject(i).getString("text") }
+        }
+        val before = snapshot.before
+        val version = revision
+        val personal = if (learning && !english && before.lastOrNull() in '一'..'鿿')
+            runCatching { decoder.personalNext(before) }.getOrDefault(emptyList()) else emptyList()
+        fun publish(rime: List<String>) {
+            val merged = RimePrediction.next(before, actor, rime, personal)
+            lastRows = merged.map { ImeLiveRow("prediction", it, version) }
+            render(raw,lastRows,if(lastRows.isEmpty()) "事务输入就绪" else "下一词建议", event)
+        }
+        publish(emptyList())
+        // A late or empty Rime result must not erase local suggestions or a newer draft.
+        val initial = lastRows
+        if (before.isNotEmpty()) runCatching { decoder.predict(before) }.getOrNull()?.whenComplete { values, error ->
+            if (error == null && !values.isNullOrEmpty() && event == epoch.get()) enqueue {
+                if (request == predictionRequest && event == epoch.get() && revision == version &&
+                    raw.isEmpty() && lastRows === initial) publish(values)
+            }
+        }
     }
     private fun call(op: String, payload: String): JSONObject {
         val reply = JSONObject(native(op, handle, payload))

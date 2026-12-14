@@ -2311,8 +2311,10 @@ internal class ImeTypingPanel(
                 normal && spec.secondary != null && uxPrefs.getBoolean("ime_long_press_symbols",true),
                 kind == ImeTouchArbiter.Kind.SPACE || (kind == ImeTouchArbiter.Kind.TEXT && normal && uxPrefs.getBoolean("ime_letter_cursor",true) && (spec.action as ImeKeyAction.Text).value.singleOrNull()?.isLetter() == true),
                 kind == ImeTouchArbiter.Kind.SPACE, cancelOnKeyExit = spec.id.startsWith("number_"))
-            val policy = ImeTouchArbiter.Policy(touchSlop,maxOf(dpf(uxPrefs.getInt("ime_swipe_distance",26).coerceIn(16,64).toFloat()),touchSlop*1.8f),
-                maxOf(touchSlop*1.4f,dpf(18f)),dpf(20f),dpf(48f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(20f) else dpf(14f),holdDelay(),this@ImeTypingPanel.policy.repeatIntervalMs,
+            val letter = currentLayer == ImeKeyboardLayer.LETTERS && key.letter in 'a'..'z'
+            val swipeDp = uxPrefs.getInt("ime_swipe_distance", if (letter) 31 else 26).coerceIn(if (letter) 26 else 16, 64)
+            val policy = ImeTouchArbiter.Policy(touchSlop,maxOf(dpf(swipeDp.toFloat()),touchSlop*1.8f),
+                maxOf(touchSlop*1.4f,dpf(if (letter) 23f else 18f)),dpf(20f),dpf(48f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(20f) else dpf(14f),holdDelay(),this@ImeTypingPanel.policy.repeatIntervalMs,
                 uxPrefs.getInt("ime_swipe_delay",0).coerceIn(0,300).toLong())
             arbiter.down(pointerId,behavior,policy,x,y,time,physicalMulti=physicalPointerCount>1)
             parent?.requestDisallowInterceptTouchEvent(true)

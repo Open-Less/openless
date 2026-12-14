@@ -553,6 +553,7 @@ class ImeLiveSessionTest {
         val views=LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
         val hints=LinkedBlockingQueue<String>()
         val decoded=java.util.Collections.synchronizedList(mutableListOf<String>())
+        val pairs = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String>>())
         val calibrated=java.util.Collections.synchronizedList(mutableListOf<String>())
         val acceptedCalibration=java.util.concurrent.atomic.AtomicInteger()
         val spatialSamples=java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -588,6 +589,8 @@ class ImeLiveSessionTest {
                 if (op == "dispatch" && payload.contains("calibrate_touch") && reply.contains("touch_calibrated")) acceptedCalibration.incrementAndGet()
             }
         },editor,object:ImeLiveDecoder{
+            override val predictionsEnabled = predictions
+            override fun recordPair(previous: String, word: String) { pairs.add(previous to word) }
             override val fullPinyinRecall = pinyinRecall != null
             override fun partialChoices(raw: String) = partial(raw)
             // Deterministic native predictor fixture, NOT a production dictionary.
@@ -1111,6 +1114,34 @@ class ImeLiveSessionTest {
             h.model.backspace();h.await{it.first=="nihao"}
             assertEquals("甲🙂旧乙",editor.text);assertEquals(2,editor.writes)
         }finally{h.model.close()}
+    }
+    @Test fun onlyConfirmedContiguousWordsWithLearningEnabledAreRecorded() {
+        for (allowed in listOf(true, false)) {
+            val h = Harness(personalization = allowed)
+            try {
+                h.model.input("nihao")
+                val word = h.await { it.second.any { row -> row.text == "你好" } }.second.first { it.text == "你好" }
+                h.model.choose(word)
+                val suggestions = h.await { it.second.any { row -> row.id == "prediction" && row.text == "世界" } }
+                assertTrue(h.pairs.isEmpty())
+                h.model.choosePrediction(suggestions.second.first { it.text == "世界" })
+                h.settledView { h.editor.writes == 2 && it.first.isEmpty() }
+                assertEquals("你好世界", h.editor.text)
+                assertEquals(if (allowed) listOf("你好" to "世界") else emptyList(), h.pairs.toList())
+            } finally { h.model.close() }
+        }
+    }
+    @Test fun confirmedChineseWordFusesActorDictionaryWithRimeWithoutAnotherWrite() {
+        val h = Harness()
+        try {
+            h.model.input("nihao")
+            val row = h.await { it.second.any { r -> r.text == "你好" } }.second.first { it.text == "你好" }
+            h.model.choose(row)
+            val next = h.await { it.second.firstOrNull()?.text == "世界" && it.second.any { r -> r.text == "请问" } }
+            assertEquals(1, next.second.count { it.text == "世界" })
+            assertTrue(next.second.all { it.id == "prediction" })
+            assertEquals(1, h.editor.writes)
+        } finally { h.model.close() }
     }
     @Test fun englishSpacePreservesLiteralTextAndPredictionIsExplicit(){
         val h=Harness(english=true);try{

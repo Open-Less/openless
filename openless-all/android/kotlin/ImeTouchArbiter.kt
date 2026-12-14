@@ -69,7 +69,9 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
                     s.behavior.cursor && abs(dx) > p.cursorEnter && abs(dx) > abs(dy) * 1.2f -> {
                         s.state = State.CURSOR; s.lastX = x; feedback(s, "cursor")
                     }
-                    s.behavior.secondary && at - s.downAt >= p.swipeDelay && -dy > p.swipe && -dy > abs(dx) * 1.15f -> {
+                    s.behavior.secondary && at - s.downAt >= p.swipeDelay &&
+                        -dy > p.swipe * (if (s.behavior.kind == Kind.TEXT && at - s.downAt < 35) 1.18f else 1f) &&
+                        -dy > abs(dx) * (if (s.behavior.kind == Kind.TEXT) 1.4f else 1.15f) -> {
                         s.state = State.SWIPE; s.swipeActive = true; feedback(s, "swipe")
                     }
                 }

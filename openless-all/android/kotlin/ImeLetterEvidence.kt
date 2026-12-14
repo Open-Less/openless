@@ -75,8 +75,9 @@ internal class ImeGlideBuffer {
     private var firstKey = '\u0000'
     private var lastKey = '\u0000'
     private var crossedKey = false
-    private var distance = 0f
-    val isGlide: Boolean get() = crossedKey && distance >= .085f
+    // A jittering tap can accumulate arbitrary path length on a key boundary.
+    private var reachSquared = 0f
+    val isGlide: Boolean get() = crossedKey && reachSquared >= .11f * .11f
 
     fun add(x: Float, y: Float, key: Char = '\u0000') {
         if (count == 0) firstKey = key else {
@@ -84,8 +85,11 @@ internal class ImeGlideBuffer {
             val dy = y - points[(count-1)*2+1]
             val step = kotlin.math.sqrt(dx*dx + dy*dy)
             if (step < .003f && key == lastKey) return
-            distance += step
-            crossedKey = crossedKey || key != firstKey
+            if (key != firstKey) {
+                crossedKey = true
+                val dx0 = x - points[0]; val dy0 = y - points[1]
+                reachSquared = maxOf(reachSquared, dx0 * dx0 + dy0 * dy0)
+            }
         }
         if (count == 256) {
             // Keep the start and decimate, rather than dropping an entire slow stroke.

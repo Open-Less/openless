@@ -74,6 +74,8 @@ internal class RimePinyinController(
         val owner = generation
         return { if (owner == generation && outcomeUnknown()) { clear(); update(emptyList()) } }
     }
+    private val associations by lazy { StrokeUserFrequency.associations(context) }
+    private var previousWord = ""
     @Volatile private var predictionContext = ""
     fun bindCommit(handler: (String) -> Boolean) { commit = { if (handler(it)) ImePendingWrite.Outcome.APPLIED else ImePendingWrite.Outcome.NOT_SENT } }
     fun bindDelivery(handler: (String) -> ImePendingWrite.Outcome) { commit = handler }
@@ -267,10 +269,13 @@ internal class RimePinyinController(
                     RimePrediction.rank(result, contextForPrediction)
                 } else if (input.isEmpty() && operation != "backspace" &&
                     (previousLength > 0 || operation == "literal") && predictionContext.isNotEmpty()) {
-                    runCatching {
-                        val values = request("predict", "", predictionContext.takeLast(8)).optJSONArray("candidates")
-                        if (values == null) emptyList() else List(values.length()) { values.getString(it) }.take(6)
+                    val native = runCatching {
+                        val values = request("predict", "", contextForPrediction).optJSONArray("candidates")
+                        if (values == null) emptyList() else List(minOf(16, values.length())) { values.getString(it) }
                     }.getOrDefault(emptyList())
+                    val personal = if (learning && OpenLessAndroidPreferences.strokeAssociationEnabled(context))
+                        RimePrediction.history(contextForPrediction) { associations.picksFor(it) } else emptyList()
+                    RimePrediction.next(contextForPrediction, emptyList(), native, personal)
                 } else result
                 val prefix = argument.takeIf { operation == "boundary" && it.isNotEmpty() }
                 val menu = if (input.isNotEmpty() && preedit.firstOrNull()?.let(::isPinyinHan) != true)
@@ -518,7 +523,7 @@ internal class RimePinyinController(
     fun insertDirect(text: String, update: (List<String>) -> Unit) { submit("direct", text, update) }
     fun clear() {
         predictionRows = emptyList()
-        predictionContext = ""
+        resetAssociationContext()
         generation++; requestId++; publishedRequestId = requestId; encoding = ""; preeditText = ""; cursor = -1; candidates = emptyList(); cloudChoices = emptySet()
         corrections = emptySet(); boundary = null
         recovery = null; statusHint = null; inFlight = null; more = false; displayedRows = emptyList(); nativeIndices.clear()
@@ -553,8 +558,17 @@ internal class RimePinyinController(
         }, 180)
     }
     fun recordCommittedText(text: String) {
+        val prior = previousWord
+        previousWord = text.takeIf { learning && RimePrediction.word(it) }.orEmpty()
+        if (prior.isNotEmpty() && previousWord.isNotEmpty()) {
+            val epoch = generation
+            worker.execute {
+                if (epoch == generation && learning && OpenLessAndroidPreferences.strokeAssociationEnabled(context))
+                    associations.record(prior, text)
+            }
+        }
         predictionContext = RimePrediction.append(predictionContext, text)
     }
     fun associationContext(): String = predictionContext
-    fun resetAssociationContext() { predictionContext = "" }
+    fun resetAssociationContext() { predictionContext = ""; previousWord = "" }
 }
