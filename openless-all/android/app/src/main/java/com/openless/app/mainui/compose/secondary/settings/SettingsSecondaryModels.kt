@@ -121,8 +121,15 @@ class ProviderApiKey private constructor(private val value: String) {
     internal fun revealForCredentialAdapter(): String = value
 
     // Both operands are bounded before folding (input, admitted identity or diagnostic).
-    // Lower first for dotted I and capital sharp S, then expand even partial title mappings.
-    private fun folded(text: String): String = text.lowercase().uppercase()
+    // Expand partial title mappings and capital sharp S, then elide the combining dot
+    // introduced by lowercasing dotted I. Apply the same mapping on both sides.
+    private fun folded(text: String): String = text.lowercase().uppercase().replace("I\u0307", "I")
+
+    // Keep a decomposed dotted I together so the sliding widths include its contraction.
+    private fun nextBoundary(text: String, start: Int): Int {
+        val end = text.offsetByCodePoints(start, 1)
+        return if (text.getOrNull(end) == '\u0307' && text[start].equals('i', ignoreCase = true)) end + 1 else end
+    }
 
     internal fun isEchoedIn(text: String): Boolean =
         text.contains(value, ignoreCase = true) || folded(text).contains(folded(value))
@@ -138,11 +145,11 @@ class ProviderApiKey private constructor(private val value: String) {
         var copied = 0
         val result = buildString {
             while (end < message.length) {
-                val next = message.offsetByCodePoints(end, 1)
+                val next = nextBoundary(message, end)
                 width += folded(message.substring(end, next)).length
                 end = next
                 while (width > target.length) {
-                    val after = message.offsetByCodePoints(start, 1)
+                    val after = nextBoundary(message, start)
                     width -= folded(message.substring(start, after)).length
                     start = after
                 }
@@ -1119,7 +1126,8 @@ private val SAFE_LABELED_FEEDBACK = Regex(
 // a complete network diagnostic with a closed vocabulary and bounded delay or clock.
 private val SAFE_NETWORK_RETRY = Regex(
     """(?i)network (?:error|timeout|unavailable|failure): (?:please )?(?:retry|try again) """ +
-        """(?:later|(?:in|after) [0-9]{1,3} ?(?:ms|milliseconds?|s|sec|seconds?|min|minutes?|hours?)|""" +
+        """(?:later|(?:in|after) (?:[0-9]{1,8} ?(?:ms|milliseconds?)|""" +
+        """[0-9]{1,3} ?(?:s|sec|seconds?|min|minutes?|hours?))|""" +
         """at (?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?(?: UTC)?)\.?""",
 )
 
@@ -1137,6 +1145,8 @@ private fun boundedValidationMessage(
         val separator = context.getOrNull(hint.range.last + 1)
         if (separator != ':' && separator != '=') return VALIDATION_FALLBACK
     }
+    // A compact delay with the spelled-out unit can itself look like a long opaque token.
+    val closedRetry = hints.none() && SAFE_NETWORK_RETRY.matches(redacted)
     val withoutSecrets = redacted
         .replace(SETTINGS_SECONDARY_AUTHORIZATION_PATTERN, "authorization: $SETTINGS_SECONDARY_REDACTED_CREDENTIAL")
         .replace(SETTINGS_SECONDARY_BEARER_PATTERN) { match ->
@@ -1150,7 +1160,7 @@ private fun boundedValidationMessage(
         .replace(SETTINGS_SECONDARY_LONG_OPAQUE_TOKEN_PATTERN) { match ->
             val token = match.value
             if (
-                token == "redacted-credential" ||
+                closedRetry || token == "redacted-credential" ||
                 token.none { it.isDigit() || it.isUpperCase() || it in "._~+/-" }
             ) {
                 token
@@ -1162,7 +1172,7 @@ private fun boundedValidationMessage(
     // may retain separators; never let an empty hint scan admit an arbitrary assignment.
     val assignment = context.any { it in ":=：＝" }
     val safeRetry = withoutSecrets == "Adapter rejected key $SETTINGS_SECONDARY_REDACTED_CREDENTIAL (401): retry later"
-    val safeNetworkRetry = hints.none() && SAFE_NETWORK_RETRY.matches(withoutSecrets)
+    val safeNetworkRetry = closedRetry && withoutSecrets == redacted
     if ((assignment || hints.any()) && !safeRetry && !safeNetworkRetry && !SAFE_LABELED_FEEDBACK.matches(withoutSecrets)) {
         return VALIDATION_FALLBACK
     }

@@ -79,6 +79,46 @@ class SettingsSecondaryModelsTest {
     }
 
     @Test
+    fun mixedLocaleExpansionIsBlockedInBothDirectionsBeforePublicationAndSave() {
+        val generated = buildString {
+            repeat(8) { append(('d'.code + it).toChar()) }
+            append(0x00DF.toChar())
+        }
+        val expanded = generated.uppercase(java.util.Locale.forLanguageTag("tr"))
+        assertTrue(expanded.length > generated.length && expanded != generated.uppercase())
+        listOf(generated to expanded, expanded to generated, generated to expanded.lowercase()).forEach { (raw, echo) ->
+            val input = ProviderApiKey.fromInput(raw)
+            fun finish(name: String, outcome: SettingsSecondaryCredentialOutcome): SettingsSecondaryReduction {
+                val draft = ProviderDraft(null, name, ProviderKind.ASR, input)
+                val opened = SettingsSecondaryUiState(overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft))
+                val pending = reduceSettingsSecondary(opened, SettingsSecondaryIntent.ValidateProvider).state
+                val request = requireNotNull(pending.pendingCredentialValidation)
+                return reduceSettingsSecondary(
+                    pending,
+                    SettingsSecondaryIntent.CredentialValidationCompleted(request.requestId, request.draft, outcome),
+                )
+            }
+
+            listOf(
+                finish("Cloud", SettingsSecondaryCredentialOutcome.Accepted("asr:$echo:row")),
+                finish("Cloud $echo", SettingsSecondaryCredentialOutcome.Accepted("asr:cloud")),
+            ).forEach { rejected ->
+                assertTrue(rejected.effect == null)
+                assertTrue(rejected.state.providers.isEmpty())
+                assertTrue(rejected.state.persisted().providers.isEmpty())
+                assertFalse(rejected.state.saving)
+                assertTrue(rejected.state.toast == "Provider identity was rejected.")
+            }
+            val detail = "Try $echo or $echo again."
+            val state = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(detail)).state
+            val editor = (state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+            listOf(state.toast, editor.validationMessage).forEach {
+                assertTrue(it == "Try <redacted-credential> or <redacted-credential> again.")
+            }
+        }
+    }
+
+    @Test
     fun mountedEditorRequiresItsOwnAcknowledgedNonemptyEdit() {
         val generated = (1..10).joinToString("") { ('a'.code + it).toChar().toString() }
         val retained = ProviderDraft(null, "Cloud", ProviderKind.ASR, ProviderApiKey.fromInput(generated))
@@ -116,7 +156,12 @@ class SettingsSecondaryModelsTest {
             val draft = (result.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
             return listOf(result.toast, draft.validationMessage)
         }
+        val delay = "1" + "0".repeat(3)
         listOf(
+            "Network error: retry in $delay ms.",
+            "Network timeout: try again after ${delay}0 milliseconds",
+            "Network unavailable: please retry in ${delay}00ms",
+            "Network failure: retry after ${delay}0000milliseconds.",
             "Network error: retry in 30 seconds.",
             "Network error: retry in 500 ms.",
             "Network timeout: try again after 1 millisecond.",
@@ -135,6 +180,11 @@ class SettingsSecondaryModelsTest {
             "Network error: retry in 500 ms=$marker",
             "Network error: retry in 500 ms. field=$marker",
             "Network error: retry in 500 msx",
+            "Network error: retry in $delay msx",
+            "Network error: retry in ${delay}00ms=$marker",
+            "Network error: retry in ${delay}0000milliseconds. field=$marker",
+            "Network error: retry in ${delay}00000 ms",
+            "Network error: retry in $delay seconds",
             "Network error: retry in some milliseconds",
             "Network error: retry in 30s; access_tokens=$marker",
             "Network error: retry at 12:30 field=$marker",
