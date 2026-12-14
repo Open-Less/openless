@@ -72,7 +72,7 @@ class ImeChineseModesTest {
                         shadowOf(Looper.getMainLooper()).idleFor(50, java.util.concurrent.TimeUnit.MILLISECONDS)
                         panel.sizePanel()
                         val pill = panel.preeditHeadroom.tree().filterIsInstance<TextView>().map { it.text.toString() }
-                        assertTrue(pill.toString(), "ni'hao│" in pill)
+                        assertTrue(pill.toString(), "ni'hao" in pill)
                         assertFalse(pill.any { "64426" in it })
                     } else {
                         val letters = panel.tree().filter { it.tag?.toString()?.startsWith("ime-key-letters_") == true }

@@ -100,7 +100,7 @@ class ImeUxParityReplayTest {
             var cursor=-1;val context=activity.get()
             val panel=ImeTypingPanel(context,ImePalette.resolve(false),View(context),onAction={},onFeedback={},onVoiceStart={false},onVoiceEnd={},onPreeditCursor={cursor=it;true})
             context.setContentView(panel);panel.submitCandidates(emptyList(),"nihao",null);imePresentationFrame();panel.setDraftCursor(2)
-            val preedit=panel.findViewWithTag<TextView>("ime-cand-preedit");assertEquals("ni│hao",preedit.text.toString());preedit.performClick();assertEquals(3,cursor)
+            val preedit=panel.findViewWithTag<TextView>("ime-cand-preedit");assertEquals("nihao",preedit.text.toString());preedit.performClick();assertEquals(3,cursor)
             context.getSharedPreferences("openless_ime_ui",0).edit().putBoolean("ime_preedit_candidates",true).commit();panel.submitCandidates(emptyList(),"nihao",null);imePresentationFrame()
             assertEquals(View.VISIBLE,(preedit.parent.parent as View).visibility)
             assertFalse(descendants(panel).filterIsInstance<TextView>().any{it!==preedit&&it.text=="ni│hao"})

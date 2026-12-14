@@ -168,7 +168,7 @@ class ImeUiBatchTwoTest {
                 assertEquals(initial, geometry())
             }
             val voice = shell.findViewWithTag<View>("ime-floating-voice")
-            assertEquals(0f, (voice.background as android.graphics.drawable.GradientDrawable).cornerRadius, 0f)
+            assertTrue(voice.background is android.graphics.drawable.ColorDrawable)
         } finally { owner.close(); activity.pause().stop().destroy() }
     }
 

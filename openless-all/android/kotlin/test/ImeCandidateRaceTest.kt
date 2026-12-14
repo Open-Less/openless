@@ -358,6 +358,7 @@ class ImeCandidateRaceTest {
         assertEquals("ni'hao", ImePinyinDisplay.from("nihao", "ni’hao").text)
         assertEquals(7, spelling.hit(9, 2))
         assertEquals(9, spelling.hit(9, 6))
+        assertEquals(10, spelling.hit(null, 6))
         assertEquals(raw, ImePinyinDisplay.from(raw, "我想other").text)
         assertEquals(3, ImePinyinDisplay.from("ni'hao", "ni hao").hit(6, 3))
         var cursor = -1
@@ -372,17 +373,21 @@ class ImeCandidateRaceTest {
         panel.submitCandidates(emptyList(), raw, displayFrame = true, formatted = spelling.text)
         measure()
         val label = panel.findViewWithTag<TextView>("ime-cand-preedit")
-        assertEquals("我想qu│'bei'jing", label.text.toString())
+        assertEquals(spelling.text, label.text.toString())
+        assertEquals(15f * context.resources.displayMetrics.scaledDensity, label.textSize, .01f)
         assertFalse(label.includeFontPadding)
-        assertEquals(0, label.paddingTop + label.paddingBottom)
+        val density = context.resources.displayMetrics.density
+        assertEquals((5 * density).toInt(), label.paddingTop)
+        assertEquals(label.paddingTop, label.paddingBottom)
         assertEquals(1f, label.lineSpacingMultiplier, 0f)
         assertEquals(0f, label.lineSpacingExtra, 0f)
         val pill = panel.findViewWithTag<View>("ime-preedit-pill")
-        val metrics = label.paint.fontMetricsInt
         assertEquals(0, pill.minimumHeight + pill.paddingTop + pill.paddingBottom)
-        assertEquals(maxOf(metrics.descent - metrics.ascent, label.textSize.toInt()), pill.height)
+        assertEquals((36 * density).toInt(), pill.height)
+        assertTrue(pill.height >= label.textSize + label.paddingTop + label.paddingBottom)
         assertEquals(panel.preeditHeadroom.height, pill.bottom)
         label.performClick(); measure()
+        assertEquals("我想qu│'bei'jing", label.text.toString())
         assertTrue(label.width >= pill.width - 2)
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             MotionEvent.obtain(0, 10, action, pill.width - 8f, pill.height / 2f, 0).let {

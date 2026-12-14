@@ -87,7 +87,8 @@ class ImeRequestedInteractionUpgradeTest {
             val pill = panel.findViewWithTag<View>("ime-preedit-pill")
             val body = panel.findViewWithTag<View>("ime-keyboard-body")
             val compactSize = label.textSize; val bodyTop = body.top
-            assertTrue(label.paddingLeft <= (4 * c.resources.displayMetrics.density).toInt())
+            assertEquals((12 * c.resources.displayMetrics.density).toInt(), label.paddingLeft)
+            assertEquals(label.paddingLeft, label.paddingRight)
             pill.performClick(); layout(panel)
             assertEquals(View.INVISIBLE, bar.visibility)
             assertTrue(label.textSize > compactSize)

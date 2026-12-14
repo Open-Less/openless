@@ -142,14 +142,15 @@ internal class ImeTypingPanel(
     private fun measurePill(widthMeasureSpec: Int) {
         val pillParams = preeditBar.layoutParams as FrameLayout.LayoutParams
         val pillContentWidth = preeditLabel.paint.measureText(preeditLabel.text.toString()).toInt() +
-            preeditLabel.paddingLeft + preeditLabel.paddingRight + dp(28)
+            preeditLabel.paddingLeft + preeditLabel.paddingRight
         val availableWidth = (View.MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight - dp(4)).coerceAtLeast(0)
         val maxWidth = if (preeditExpanded) availableWidth else (availableWidth * .72f).toInt()
         pillParams.width = if (preeditExpanded) maxWidth else minOf(pillContentWidth, maxWidth)
         // Keep the overhang within its fixed 52dp host even at large font scales.
-        val metrics = preeditLabel.paint.fontMetricsInt
-        val glyphHeight = maxOf(metrics.descent - metrics.ascent, preeditLabel.textSize.toInt())
-        pillParams.height = (glyphHeight + if (preeditExpanded) dp(1) else 0).coerceAtMost(dp(48))
+        val baseHeight = dp(if (preeditExpanded) 42 else 36)
+        val baseSp = if (preeditExpanded) ImeKeyGeometry.EXPANDED_SP else ImeKeyGeometry.PREEDIT_SP
+        val extra = (preeditLabel.textSize - baseSp * resources.displayMetrics.density).coerceAtLeast(0f)
+        pillParams.height = (baseHeight + extra).toInt().coerceAtMost(dp(48))
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         // Header logo ends at 158/1080. Keep overlaid rows outside its hit area.
@@ -858,7 +859,7 @@ internal class ImeTypingPanel(
     private fun updatePreeditEditing() {
         // Hide trailing close button in both collapsed and expanded states.
         preeditClear.visibility = GONE
-        preeditLabel.textSize = if (preeditExpanded) ImeKeyGeometry.EXPANDED_SP else (ImeKeyGeometry.PREEDIT_SP - 2f).coerceAtLeast(11f)
+        preeditLabel.textSize = if (preeditExpanded) ImeKeyGeometry.EXPANDED_SP else ImeKeyGeometry.PREEDIT_SP
         compactHeader?.visibility = if (preeditExpanded) INVISIBLE else VISIBLE
         paintDraft()
         preeditBar.requestLayout()
@@ -871,8 +872,7 @@ internal class ImeTypingPanel(
     private fun paintDraft() {
         val raw=candidatePreedit.orEmpty()
         val pos=if(draftCursor<0)raw.codePointCount(0,raw.length)else draftCursor.coerceIn(0,raw.codePointCount(0,raw.length))
-        // Hide cursor completely when collapsed; when expanded, strip any full-width '|' so caret occupies zero width.
-        val rendered = spelling.render(pos).replace("|", "")
+        val rendered = if (preeditExpanded) spelling.render(pos) else spelling.text
         if (preeditLabel.text.toString() != rendered) preeditLabel.text = rendered
         preeditLabel.invalidate()
         preeditLabel.contentDescription = if (english) "Edit pinyin, cursor $pos: $raw" else "编辑拼音，光标 $pos：$raw"
@@ -906,11 +906,11 @@ internal class ImeTypingPanel(
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             setTextColor(palette.text)
             setTypeface(Typeface.DEFAULT, Typeface.NORMAL)
-            textSize = (ImeKeyGeometry.PREEDIT_SP - 2f).coerceAtLeast(11f)
+            textSize = ImeKeyGeometry.PREEDIT_SP
             includeFontPadding = false
             minimumHeight = 0
             setLineSpacing(0f, 1f)
-            setPadding(dp(3), 0, dp(3), 0)
+            setPadding(dp(12), dp(5), dp(12), dp(5))
             tag = "ime-cand-preedit"
             isClickable = true
             isFocusable = true
@@ -968,7 +968,7 @@ internal class ImeTypingPanel(
                     // Resolve against the displayed compact geometry before changing font/width.
                     val index=getOffsetForPosition(event.x,event.y).coerceIn(0,text.length)
                     val right = layout?.getLineRight(0)?.plus(totalPaddingLeft)
-                    val selectedCursor = if (right != null && event.x >= right) length else spelling.hit(target, index)
+                    val selectedCursor = if (right != null && event.x >= right) length else spelling.hit(if (preeditExpanded) target else null, index)
                     expandPreedit()
                     onPreeditCursor(selectedCursor)
                 }
@@ -1012,7 +1012,7 @@ internal class ImeTypingPanel(
         }
         // Independent upper-left extension: never shares candidate-strip width.
         preeditBar.setOnClickListener { if (!listening && !processing) expandPreedit() }
-        preeditHeadroom.addView(preeditBar, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(32), Gravity.BOTTOM or Gravity.START).apply {
+        preeditHeadroom.addView(preeditBar, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(36), Gravity.BOTTOM or Gravity.START).apply {
             marginStart = dp(2); bottomMargin = 0
         })
         addView(preeditHeadroom, LayoutParams(LayoutParams.MATCH_PARENT, preeditHeadroomPx))

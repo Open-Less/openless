@@ -45,6 +45,15 @@ class ImeF2FloatingTest {
             assertFalse(shell.floating); assertEquals(View.GONE, rail.visibility); assertEquals(1f, body.alpha, .001f)
         }
     }
+    @Test fun voiceUsesSolidThemeSurface() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        for (dark in listOf(false, true)) {
+            val controls = ImeFloatingControls(context, ImePalette.resolve(dark), {}, {})
+            val color = (controls.voice.background as android.graphics.drawable.ColorDrawable).color
+            assertEquals(if (dark) 0xFF121416.toInt() else android.graphics.Color.WHITE, color)
+        }
+    }
+
     @Test fun compactVoiceRoutesPreviewActionsAndRestoresTheSameTypingView() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c = owner.get(); c.getSharedPreferences("openless_ime_ui",0).edit().clear().putString("ime_keyboard_form","Floating").commit()
@@ -61,6 +70,10 @@ class ImeF2FloatingTest {
             assertEquals(View.INVISIBLE, body.visibility); assertTrue(shell.touchBounds().height() < old.height())
             val bar = ui.voice.getChildAt(2) as ViewGroup
             val mic = bar.getChildAt(1) as ImeVoiceButton
+            assertTrue(mic.width > 0)
+            assertEquals(mic.width, mic.height)
+            assertEquals(android.graphics.drawable.GradientDrawable.OVAL,
+                (mic.background as android.graphics.drawable.GradientDrawable).shape)
             fun side(i: Int) = (bar.getChildAt(i) as ViewGroup).let { group ->
                 (0 until group.childCount).map(group::getChildAt).filter { it.visibility == View.VISIBLE }.map { it.contentDescription }
             }
@@ -75,12 +88,14 @@ class ImeF2FloatingTest {
             ui.render("实时预览",true,false,false,true,.4f)
             assertEquals("实时预览", (ui.voice.getChildAt(0) as TextView).text)
             assertFalse(ui.rail.getChildAt(0).isEnabled)
-            assertEquals(listOf("润色"), side(0)); assertEquals(listOf("翻译"), side(2))
-            pick("润色", "商务"); pick("翻译", "日语")
+            assertEquals(listOf("风格包"), side(0)); assertEquals(listOf("翻译"), side(2))
+            pick("风格包", "商务"); pick("翻译", "日语")
             ui.render("继续录音",true,false,false,true,.5f)
             assertEquals(listOf("商务"), side(0)); assertEquals(listOf("日语"), side(2))
             mic.performClick(); assertEquals("work", requests.last().getString("styleId"))
             assertEquals("日本語", requests.last().getString("imeTranslationTarget"))
+            ui.render("处理中",false,true,false,true,null)
+            assertEquals(listOf("商务"), side(0)); assertEquals(listOf("日语"), side(2))
             ui.render("完成",false,false,true,false,null)
             ui.render("再次录音",true,false,false,true,null); ui.voice.click("翻译"); mic.performClick()
             assertFalse(requests.last().has("imeTranslationTarget")); assertFalse(requests.last().has("styleId"))

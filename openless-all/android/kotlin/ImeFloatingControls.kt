@@ -85,10 +85,15 @@ internal class ImeFloatingControls(private val context: Context, private val col
         preview.scrollTo(0, (layout.height - preview.height).coerceAtLeast(0))
     }
     val voiceDragHeight get() = preview.bottom
-    private val mic = ImeVoiceButton(context, colors.copy(separator = colors.key)) {
+    private val voiceSurface = if (colors.dark) 0xFF121416.toInt() else android.graphics.Color.WHITE
+    private val controlSurface = if (colors.dark) 0xFF24282B.toInt() else 0xFFF3F6F7.toInt()
+    private val mic = ImeVoiceButton(context, colors.copy(key = voiceSurface, separator = colors.accent)) {
         if (it == ImeVoiceGesture.TAP) dictate(release)
     }.apply {
-        background = surface(if (colors.dark) 0x19FFFFFF else 0x73FFFFFF, 50)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(controlSurface)
+        }
     }
     private val common = icon("clipboard", "常用语") { switch(); phrases() }
     private val typing = icon("modes", "打字键盘", switch)
@@ -96,11 +101,11 @@ internal class ImeFloatingControls(private val context: Context, private val col
     private val newline = icon("enter", "回车") { enter() }
     private fun pill(title: String, action: () -> Unit) = TextView(context).apply {
         text = title; contentDescription = title; gravity = Gravity.CENTER; textSize = 14f
-        setTextColor(colors.text); background = surface(colors.key); isFocusable = true
+        setTextColor(colors.text); background = surface(controlSurface); isFocusable = true
         setPadding(dp(8), 0, dp(8), 0); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
         setOnClickListener { action() }
     }
-    private val polish = pill("润色") { open(Target.POLISH) }
+    private val polish = pill("风格包") { open(Target.POLISH) }
     private val translate = pill("翻译") { open(Target.TRANSLATE) }
     private val choices = row()
     private val picker = HorizontalScrollView(context).apply {
@@ -149,7 +154,7 @@ internal class ImeFloatingControls(private val context: Context, private val col
     private fun side(first: View, second: View, selector: View) = row().apply {
         orientation = LinearLayout.VERTICAL
         for (button in listOf(first, second, selector)) {
-            button.background = surface(colors.key)
+            button.background = surface(controlSurface)
             addView(button, LinearLayout.LayoutParams(if (button === selector) -1 else dp(44), dp(44)).apply {
                 topMargin = dp(3); bottomMargin = dp(3)
             })
@@ -162,13 +167,14 @@ internal class ImeFloatingControls(private val context: Context, private val col
     val voice = row().apply {
         tag = "ime-floating-voice"; orientation = LinearLayout.VERTICAL
         setPadding(dp(14), dp(8), dp(14), dp(12))
-        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(colors.surface, colors.candidateEnd))
+        setBackgroundColor(voiceSurface)
         addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(picker, -1, dp(44)); addView(actions, -1, dp(104))
     }
     fun showVoice(active: Boolean) {
         mode.tag = if (active) "modes" else "voice"
         mode.contentDescription = if (active) "打字键盘" else "语音键盘"
+        rail.background = surface(if (active) voiceSurface else colors.surface)
         mode.invalidate()
         if (!active) closeMenu()
     }
@@ -176,12 +182,15 @@ internal class ImeFloatingControls(private val context: Context, private val col
     fun render(message: String, capture: Boolean, busy: Boolean, canStart: Boolean, owned: Boolean, level: Float?) {
         val idle = ImeFloatingPolicy.switchAllowed(capture, busy)
         for (button in idleButtons) { button.isEnabled = idle; button.alpha = if (idle) 1f else .4f }
-        val selecting = capture && owned && !busy
+        val selecting = (capture || busy) && owned
+        polish.isEnabled = selecting && !busy
+        translate.isEnabled = selecting && !busy
+        if (busy && menu != null) closeMenu()
         if (recording != selecting) {
             recording = selecting
             closeMenu(); release = ImeFloatingRelease(null, false, null)
             for (button in listOf(common, typing, erase, newline)) button.visibility = if (selecting) View.GONE else View.VISIBLE
-            for ((button, title) in listOf(polish to "润色", translate to "翻译")) {
+            for ((button, title) in listOf(polish to "风格包", translate to "翻译")) {
                 button.visibility = if (selecting) View.VISIBLE else View.GONE
                 button.text = title; button.contentDescription = title
                 button.setTextColor(if (button === polish) colors.accent else colors.text)
