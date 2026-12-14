@@ -227,6 +227,7 @@ impl RenderOnce for OlTextField {
         let mut input = Input::new(&self.state)
             .appearance(false)
             .cleanable(self.cleanable)
+            .w_full()
             .p_0()
             .text_size(px(13.5 * s))
             .text_color(self.colors.ink);
@@ -248,7 +249,7 @@ impl RenderOnce for OlTextField {
                 .bg(bg)
                 .border_1()
                 .border_color(border_color)
-                .child(div().flex_1().min_w_0().child(input));
+                .child(div().flex_1().min_w_0().w_full().child(input));
         }
 
         let h = self.height.unwrap_or(36.0);
@@ -276,6 +277,7 @@ impl RenderOnce for OlTextField {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .w_full()
                     .h_full()
                     .flex()
                     .items_center()
@@ -338,7 +340,14 @@ impl RenderOnce for SelectTrigger {
                 d.cursor_pointer()
                     .hover(move |st| st.bg(colors.choice_active_bg))
             })
-            .child(div().flex_1().min_w_0().truncate().child(self.label))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(self.label),
+            )
             .child(
                 crate::assets::icon("chevDown")
                     .size(px(11. * s))
@@ -384,12 +393,12 @@ impl RenderOnce for ActionMenuTrigger {
             .rounded_full()
             .cursor_pointer()
             .bg(if self.selected {
-                colors.surface_2
+                colors.sidebar_active
             } else {
-                gpui::transparent_black()
+                colors.surface_2
             })
             .text_color(colors.ink_2)
-            .hover(move |st| st.bg(colors.surface_2).text_color(colors.ink))
+            .hover(move |st| st.bg(colors.choice_active_bg).text_color(colors.ink))
             .active(move |st| st.bg(colors.sidebar_active))
             .child(crate::assets::icon(self.icon).size(px(16. * s)))
     }
@@ -828,7 +837,14 @@ impl Desktop {
                                 FontWeight::MEDIUM
                             })
                             .when(opt.disabled, |el| el.opacity(0.45))
-                            .child(div().flex_1().min_w_0().truncate().child(opt.label.clone()));
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(opt.label.clone()),
+                            );
                         if is_selected {
                             item = item.child(
                                 crate::assets::icon("check")
@@ -954,12 +970,18 @@ impl Desktop {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .child(div().truncate().child(item.label.clone()))
+                                .child(
+                                    div()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(item.label.clone()),
+                                )
                                 .when_some(item.detail.clone(), |el, detail| {
                                     el.child(
                                         div()
                                             .mt(px(2. * s))
-                                            .truncate()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
                                             .text_size(px(10.5 * s))
                                             .text_color(c.ink_4)
                                             .child(detail),
@@ -1372,7 +1394,6 @@ impl Desktop {
                     .child(
                         div()
                             .min_w_0()
-                            .truncate()
                             .text_size(px(26. * s))
                             .line_height(px(32.5 * s))
                             .font_weight(FontWeight::SEMIBOLD)

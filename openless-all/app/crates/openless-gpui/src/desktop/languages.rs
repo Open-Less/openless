@@ -91,8 +91,12 @@ impl Desktop {
                     .child(self.search_field(&self.input)),
             )
             .child(self.pill(
-                self.t("translation.selectedLanguages")
-                    .replace("{{count}}", &working.len().to_string()),
+                if working.len() == 1 && self.language() == "en" {
+                    "1 language selected".into()
+                } else {
+                    self.t("translation.selectedLanguages")
+                        .replace("{{count}}", &working.len().to_string())
+                },
                 PillTone::Default,
                 PillSize::Md,
             ));
@@ -101,9 +105,9 @@ impl Desktop {
         } else {
             (width + 16.) * 7. / 12. - 16.
         };
-        let columns = if left_width >= 470. {
+        let columns = if left_width >= 600. {
             4
-        } else if left_width >= 360. {
+        } else if left_width >= 470. {
             3
         } else {
             2
@@ -311,7 +315,7 @@ impl Desktop {
                     .items_center()
                     .justify_between()
                     .gap(px(8. * s))
-                    .child(div().min_w_0().flex_1().truncate().child(title("translation.target.title")))
+                    .child(div().min_w_0().flex_1().child(title("translation.target.title")))
                     .child(self.pill(
                         self.t(if enabled {
                             "translation.statusEnabled"

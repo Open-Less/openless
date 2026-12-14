@@ -255,7 +255,8 @@ impl Desktop {
                             )
                             .child(
                                 div()
-                                    .truncate()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
                                     .text_size(px(13.5 * s))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c.ink)
@@ -332,12 +333,14 @@ impl Desktop {
             .settings_section()
             .gap(px(12. * s))
             .child(self.section_title(self.t("cloudSyncE2ee.title")))
-            .child(
-                div()
-                    .text_size(px(12.5 * s))
-                    .text_color(c.ink_3)
-                    .child(self.t("cloudSyncE2ee.description")),
-            );
+            .when(status.auth_state == AuthState::SignedIn || self.sync.login.is_some(), |s_col| {
+                s_col.child(
+                    div()
+                        .text_size(px(12.5 * s))
+                        .text_color(c.ink_3)
+                        .child(self.t("cloudSyncE2ee.description")),
+                )
+            });
         if let Some(flow) = &self.sync.login {
             let url = flow.verification_uri.clone();
             let code = flow.user_code.clone();
@@ -1014,7 +1017,8 @@ impl Desktop {
                         div()
                             .text_size(px(11.5 * s))
                             .text_color(c.ink_3)
-                            .truncate()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .child(format!(
                                 "{}: {local}",
                                 self.t("cloudSyncE2ee.conflictLocal")
@@ -1026,7 +1030,8 @@ impl Desktop {
                         div()
                             .text_size(px(11.5 * s))
                             .text_color(c.ink_3)
-                            .truncate()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .child(format!(
                                 "{}: {cloud}",
                                 self.t("cloudSyncE2ee.conflictCloud")

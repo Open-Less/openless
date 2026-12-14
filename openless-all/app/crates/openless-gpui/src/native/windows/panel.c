@@ -3,6 +3,51 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <stdint.h>
+#include <ShellScalingApi.h>
+#pragma comment(lib, "Shcore.lib")
+
+// GPUI 0.2.2 assigns zero-based IDs in EnumDisplayMonitors callback order.
+// Resolve either direction without comparing overlapping logical rectangles.
+typedef struct {
+    HMONITOR handle;
+    uint32_t id;
+    uint32_t next;
+} PanelMonitor;
+
+static BOOL CALLBACK find_panel_monitor(HMONITOR monitor, HDC dc, LPRECT rect, LPARAM data) {
+    PanelMonitor *query = (PanelMonitor *)data;
+    uint32_t id = query->next++;
+    (void)dc;
+    (void)rect;
+    if (monitor != query->handle && id != query->id) return TRUE;
+    query->handle = monitor;
+    query->id = id;
+    return FALSE;
+}
+
+uint32_t openless_panel_display(int foreground) {
+    PanelMonitor query = { NULL, UINT32_MAX, 0 };
+    HWND window = foreground ? GetForegroundWindow() : NULL;
+    if (window) query.handle = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    if (!query.handle) {
+        POINT point;
+        if (!GetCursorPos(&point)) return UINT32_MAX;
+        query.handle = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+    }
+    EnumDisplayMonitors(NULL, NULL, find_panel_monitor, (LPARAM)&query);
+    return query.id;
+}
+
+float openless_panel_scale(uint32_t id) {
+    PanelMonitor query = { NULL, id, 0 };
+    UINT x, y;
+    EnumDisplayMonitors(NULL, NULL, find_panel_monitor, (LPARAM)&query);
+    if (!query.handle || FAILED(GetDpiForMonitor(query.handle, MDT_EFFECTIVE_DPI, &x, &y))) {
+        return 0.0f;
+    }
+    return (float)x / USER_DEFAULT_SCREEN_DPI;
+}
 
 void openless_panel_show_at(HWND window, int x, int y, int width, int height) {
     LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
@@ -11,6 +56,10 @@ void openless_panel_show_at(HWND window, int x, int y, int width, int height) {
     UINT flags = SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW;
     if (width <= 0 || height <= 0) {
         flags |= SWP_NOMOVE | SWP_NOSIZE;
+    } else {
+        // Moving a hidden HWND to a different DPI can synchronously cause
+        // GPUI to apply WM_DPICHANGED's suggested rect. Settle it before show.
+        SetWindowPos(window, NULL, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
     }
     SetWindowPos(window, HWND_TOPMOST, x, y, width, height, flags);
 }
@@ -36,11 +85,4 @@ void openless_panel_input(HWND window, int enabled) {
 
 void openless_order_out(HWND window) {
     ShowWindow(window, SW_HIDE);
-}
-
-void openless_panel_screen(float *x, float *y) {
-    POINT point;
-    if (!GetCursorPos(&point)) return;
-    *x = (float)point.x;
-    *y = (float)point.y;
 }

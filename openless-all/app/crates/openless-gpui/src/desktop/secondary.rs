@@ -405,7 +405,20 @@ impl Desktop {
             "style.pack.activate"
         };
         let activate_el: AnyElement = if current {
-            self.pill(self.t(key), PillTone::Blue, PillSize::Md)
+            self.row()
+                .gap(px(4. * s))
+                .px(px(10. * s))
+                .py(px(4. * s))
+                .rounded_full()
+                .bg(c.pill_blue_bg)
+                .border_1()
+                .border_color(c.pill_blue_border)
+                .text_size(px(12. * s))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c.blue)
+                .flex_shrink_0()
+                .child(crate::assets::icon("check").size(px(12. * s)))
+                .child(self.t(key))
                 .into_any_element()
         } else {
             self.ol_button(
@@ -485,7 +498,6 @@ impl Desktop {
                                             .text_size(px(15. * s))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c.ink)
-                                            .truncate()
                                             .child(name),
                                     )
                                     .child(self.pack_chip(
@@ -536,6 +548,7 @@ impl Desktop {
         } else {
             prefs.active_style_pack_id
         };
+        let compact_tabs = width < 840.;
         let mut tabs = self.segmented_track().flex_nowrap();
         for (key, selection) in [("dictationTab", false), ("selectionTab", true)] {
             tabs = tabs.child(self.segmented_option(
@@ -543,7 +556,7 @@ impl Desktop {
                 self.t(&format!("style.pack.{key}")),
                 None,
                 selection == self.style_selection,
-                false,
+                compact_tabs,
                 cx,
                 move |view, _, cx| {
                     view.style_selection = selection;
@@ -552,14 +565,15 @@ impl Desktop {
             ));
         }
 
-        let mut bar_left = self.row().flex_wrap().gap(px(10. * s)).child(
+        let mut bar_left = self.row().flex_nowrap().gap(px(8. * s)).min_w_0().child(
             div()
-                .min_w(px(140. * s))
+                .min_w_0()
                 .child(
                     div()
                         .text_size(px(15. * s))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c.ink)
+                        .whitespace_nowrap()
                         .child(self.t(if self.style_selection {
                             "style.pack.selectionListTitle"
                         } else {
@@ -608,27 +622,28 @@ impl Desktop {
 
         let bar_right = self
             .row()
-            .flex_wrap()
-            .gap(px(8. * s))
+            .flex_nowrap()
+            .flex_shrink_0()
+            .gap(px(6. * s))
             .child(tabs)
             .child(self.pill(
                 self.t("style.pack.listCount")
                     .replace("{{count}}", &self.data.packs.len().to_string()),
                 PillTone::Outline,
-                PillSize::Md,
+                PillSize::Sm,
             ));
 
         let top_bar = div()
             .w_full()
-            .px(px(20. * s))
-            .py(px(16. * s))
+            .px(px(18. * s))
+            .py(px(14. * s))
             .border_b(px(0.5))
             .border_color(c.line)
             .flex()
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(12. * s))
+            .gap(px(8. * s))
             .child(bar_left)
             .child(bar_right);
 

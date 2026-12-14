@@ -1,4 +1,4 @@
-use super::components::{ButtonSize, ButtonVariant, EmptyStateKind, PillSize, PillTone};
+use super::components::{ButtonSize, ButtonVariant, PillSize, PillTone};
 use super::{Desktop, Page};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate};
 use gpui::{
@@ -250,14 +250,15 @@ impl Desktop {
                                 .text_size(px(22. * s))
                                 .line_height(px(26.4 * s))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .truncate()
+                                .whitespace_nowrap()
                                 .child(value.clone()),
                         )
                         .child(
                             self.label(trend.clone())
                                 .text_size(px(11.5 * s))
                                 .line_height(px(17. * s))
-                                .truncate()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
                                 .text_color(self.colors.ink_4),
                         ),
                 );
@@ -395,7 +396,8 @@ impl Desktop {
                     .when(!dense, |col| {
                         col.child(
                             div()
-                                .truncate()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
                                 .text_center()
                                 .text_color(if day == today {
                                     color
@@ -492,27 +494,51 @@ impl Desktop {
             if self.loading {
                 return panel.child(self.label(self.t("common.loading")).p_4());
             }
-            let action = self
-                .ol_button(
-                    "first-use-shortcuts",
-                    self.t("emptyStates.firstUse.viewShortcuts"),
-                    ButtonVariant::Ghost,
-                    ButtonSize::Sm,
-                    cx,
-                    |view, window, cx| {
-                        view.navigate(Page::Settings, window, cx);
-                        view.section = "shortcuts";
-                    },
-                )
-                .into_any_element();
+            let action = self.ol_button(
+                "first-use-shortcuts",
+                self.t("emptyStates.firstUse.viewShortcuts"),
+                ButtonVariant::Secondary,
+                ButtonSize::Sm,
+                cx,
+                |view, window, cx| {
+                    view.navigate(Page::Settings, window, cx);
+                    view.section = "shortcuts";
+                },
+            );
             return panel.child(
-                div().p(px(16. * s)).child(self.empty_state_card(
-                    "mic",
-                    EmptyStateKind::Normal,
-                    self.t("emptyStates.firstUse.recentTitle"),
-                    None,
-                    Some(action),
-                )),
+                div()
+                    .w_full()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10. * s))
+                    .px(px(16. * s))
+                    .py(px(18. * s))
+                    .child(
+                        div()
+                            .size(px(36. * s))
+                            .rounded(px(12. * s))
+                            .bg(self.colors.blue_soft)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                crate::assets::icon("mic")
+                                    .size(px(16. * s))
+                                    .text_color(self.colors.blue),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13. * s))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(self.colors.ink_2)
+                            .text_center()
+                            .child(self.t("emptyStates.firstUse.recentTitle")),
+                    )
+                    .child(action),
             );
         }
         panel.child(
@@ -723,7 +749,7 @@ impl Desktop {
                     .child(
                         self.label(self.t(key))
                             .text_size(px(if side_stats { 13. } else { 11. } * s))
-                            .truncate(),
+                            .whitespace_nowrap(),
                     ),
             );
         }
@@ -741,6 +767,8 @@ impl Desktop {
         let mut left = div().flex().flex_1().min_w_0().flex_col().justify_between();
         let mut panel = self
             .card()
+            .border_1()
+            .border_color(self.colors.line_soft)
             .flex_row()
             .flex_shrink_0()
             .h(px(if side_stats {
@@ -764,7 +792,7 @@ impl Desktop {
                     .child(
                         self.row()
                             .justify_between()
-                            .child(heading.text_size(px(14. * s)).min_w_0().truncate())
+                            .child(heading.text_size(px(14. * s)).min_w_0())
                             .child(summary),
                     )
                     .child(grid);
@@ -801,11 +829,16 @@ impl Desktop {
             .px(px(16. * s))
             .flex_shrink_0()
             .rounded(px(16. * s))
+            .bg(colors.surface)
+            .border_1()
+            .border_color(colors.line)
             .hover(move |style| style.bg(colors.active))
             .child(
                 div()
                     .flex_1()
-                    .truncate()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .text_size(px(14. * s))
                     .child(self.t("overview.activityAppsLabel")),
             )
@@ -879,7 +912,13 @@ impl Desktop {
                 rows = rows.child(
                     self.row()
                         .child(self.app_icon(name))
-                        .child(div().w(relative(0.33)).truncate().child(name.clone()))
+                        .child(
+                            div()
+                                .w(relative(0.33))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(name.clone()),
+                        )
                         .child(
                             div()
                                 .flex_1()

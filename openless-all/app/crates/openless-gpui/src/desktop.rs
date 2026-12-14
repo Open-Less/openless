@@ -64,6 +64,12 @@ struct ShortcutCapture {
     saving: Option<u64>,
 }
 
+enum TrayEdit {
+    Microphone(String),
+    ActivateStyle(String),
+    PreviousStyle,
+}
+
 pub struct Desktop {
     #[cfg(not(target_os = "linux"))]
     hotkeys: Option<openless_gpui_native::Hotkeys>,
@@ -88,6 +94,7 @@ pub struct Desktop {
     updates: updates::Checks,
     loading: bool,
     pending: bool,
+    deferred_tray: std::collections::VecDeque<TrayEdit>,
     notice: Option<String>,
     input: Entity<InputState>,
     secondary: Entity<InputState>,
@@ -254,6 +261,7 @@ impl Desktop {
             updates:updates::Checks::default(),
             loading: false,
             pending: false,
+            deferred_tray: Default::default(),
             notice: None,
             dialog: None,
             dialog_field: None,
@@ -493,6 +501,34 @@ impl Desktop {
         cx.notify();
     }
 
+    fn tray_edit(&mut self, edit: TrayEdit, cx: &mut Context<Self>) {
+        // perform() rejects concurrent edits. Preserve tray choices while a
+        // previous edit is waiting for its completion message.
+        if self.pending {
+            self.deferred_tray.push_back(edit);
+            return;
+        }
+        match edit {
+            TrayEdit::Microphone(name) => {
+                self.update_setting(cx, move |prefs| prefs.microphone_device_name = name);
+            }
+            TrayEdit::ActivateStyle(id) => {
+                let backend = self.backend.clone();
+                self.perform(cx, async move {
+                    backend.activate_style_pack(&id)?;
+                    Ok(())
+                });
+            }
+            TrayEdit::PreviousStyle => {
+                let backend = self.backend.clone();
+                self.perform(cx, async move {
+                    backend.activate_previous_style_pack()?;
+                    Ok(())
+                });
+            }
+        }
+    }
+
     fn receive(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         match message {
             Message::RestartWithCopy => cx.restart(),
@@ -623,6 +659,9 @@ impl Desktop {
                         self.notice = Some(error.to_string());
                     }
                 }
+                if let Some(next) = self.deferred_tray.pop_front() {
+                    self.tray_edit(next, cx);
+                }
             }
             Message::Loaded(..) | Message::Finished(..) => return,
             Message::ModelTest(result) => self.tested_model = Some(result),
@@ -752,7 +791,7 @@ impl Desktop {
                 }
                 BackendEventKind::PreferencesChanged(_) => {
                     #[cfg(not(target_os = "linux"))]
-                    self.sync_capsule(self.backend.snapshot().dictation, window, cx);
+                    self.reconcile_capsule(window, cx);
                     self.reload(cx);
                 }
                 BackendEventKind::CloudSyncRestoreCompleted(restored) => {
@@ -827,27 +866,13 @@ impl Desktop {
             Message::Host(HostAction::OpenExternalUrl(url)) => cx.open_url(&url),
             Message::Host(HostAction::Notify(text)) => self.notice = Some(text),
             Message::Host(_) => return,
-            Message::Microphone(name) => {
-                self.update_setting(cx, move |prefs| prefs.microphone_device_name = name);
-            }
-            Message::ActivateStyle(id) => {
-                let backend = self.backend.clone();
-                self.perform(cx, async move {
-                    backend.activate_style_pack(&id)?;
-                    Ok(())
-                });
-            }
-            Message::PreviousStyle => {
-                let backend = self.backend.clone();
-                self.perform(cx, async move {
-                    backend.activate_previous_style_pack()?;
-                    Ok(())
-                });
-            }
+            Message::Microphone(name) => self.tray_edit(TrayEdit::Microphone(name), cx),
+            Message::ActivateStyle(id) => self.tray_edit(TrayEdit::ActivateStyle(id), cx),
+            Message::PreviousStyle => self.tray_edit(TrayEdit::PreviousStyle, cx),
             Message::Quit => cx.quit(),
             Message::Resync => {
                 #[cfg(not(target_os = "linux"))]
-                self.sync_capsule(self.backend.snapshot().dictation, window, cx);
+                self.reconcile_capsule(window, cx);
                 self.reload(cx);
             }
         }

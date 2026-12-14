@@ -2,7 +2,7 @@ use super::{Desktop, Message};
 use crate::{
     locale::Catalog,
     native,
-    platform_capsule::{HEIGHT, Model, WIDTH, terminal},
+    platform_capsule::{HEIGHT, Model, WIDTH, capsule_state, terminal},
 };
 use async_channel::Sender;
 use gpui::{
@@ -124,20 +124,38 @@ impl Desktop {
         }
     }
 
+    pub(super) fn reconcile_capsule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = capsule_state(self.backend.snapshot(), self.session);
+        self.apply_capsule(state, window, cx);
+    }
+
     pub(super) fn sync_capsule(
         &mut self,
         state: DictationStateSnapshot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if state.session_id != self.session {
-            if !matches!(
+        // Late events from another job must not replace the foreground session.
+        // A snapshot reconciliation, in contrast, can recover a missed start.
+        if self.session.is_some()
+            && state.session_id != self.session
+            && !matches!(
                 state.phase,
                 Phase::Starting | Phase::Recording | Phase::Idle
-            ) && self.session.is_some()
-            {
-                return;
-            }
+            )
+        {
+            return;
+        }
+        self.apply_capsule(state, window, cx);
+    }
+
+    fn apply_capsule(
+        &mut self,
+        state: DictationStateSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if state.session_id != self.session {
             self.transcript = Default::default();
             self.session = state.session_id;
         }
@@ -179,17 +197,24 @@ impl Desktop {
         let model = Rc::new(RefCell::new(model));
         let mut displays = cx.displays();
         if mode != CapsuleDisplayMode::AllScreens {
-            let cursor = native::cursor_position();
-            let display = match mode {
-                CapsuleDisplayMode::PrimaryScreen => cx.primary_display(),
-                _ => displays
+            let display = if mode == CapsuleDisplayMode::PrimaryScreen {
+                cx.primary_display()
+            } else {
+                let target =
+                    native::panel_display(mode == CapsuleDisplayMode::ForegroundWindowScreen);
+                displays
                     .iter()
-                    .find(|d| d.bounds().contains(&cursor))
-                    .cloned(),
+                    .find(|d| u32::from(d.id()) == target)
+                    .cloned()
             };
-            displays = display.or_else(|| window.display(cx)).into_iter().collect();
+            displays = display
+                .or_else(|| window.display(cx))
+                .or_else(|| cx.primary_display())
+                .into_iter()
+                .collect();
         }
         for display in displays {
+            let display_id = display.id();
             let area = display.bounds();
             let dimensions = size(px(WIDTH as f32), px(HEIGHT as f32));
             let origin = point(
@@ -201,7 +226,7 @@ impl Desktop {
                 size: dimensions,
             };
             let options = WindowOptions {
-                display_id: Some(display.id()),
+                display_id: Some(display_id),
                 window_bounds: Some(WindowBounds::Windowed(panel_bounds)),
                 titlebar: None,
                 focus: false,
@@ -221,7 +246,7 @@ impl Desktop {
                 mode,
             };
             match cx.open_window(options, move |window, cx| {
-                native::show_panel_at(window, panel_bounds);
+                native::show_panel_at(window, display_id, panel_bounds);
                 cx.new(|_| panel)
             }) {
                 Ok(handle) => self.capsules.push(handle),

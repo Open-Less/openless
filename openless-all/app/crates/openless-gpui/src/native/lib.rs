@@ -392,19 +392,107 @@ pub fn open(
                 0,
                 prefs.voice_activation_enabled && prefs.voice_activation_hotkey_linked,
             );
-            warm_hub.configure(
-                crate::recorder::warm_capture_enabled(prefs.low_latency_dictation_enabled, false),
-                (!prefs.microphone_device_name.trim().is_empty())
-                    .then(|| prefs.microphone_device_name.clone()),
-                openless_core::AudioProcessingConfig {
-                    enhancement_enabled: prefs.audio_enhancement_enabled,
-                    echo_cancellation_enabled: prefs.echo_cancellation_enabled,
-                    dsp: prefs.audio_dsp,
-                },
-            );
+            CaptureSettings::from(&prefs).apply(&warm_hub);
         }
     }
     Ok(core)
+}
+
+#[cfg(windows)]
+#[derive(PartialEq)]
+struct CaptureSettings {
+    low_latency: bool,
+    linked: bool,
+    voice: VoiceActivationConfig,
+    processing: openless_core::AudioProcessingConfig,
+}
+
+#[cfg(windows)]
+impl From<&openless_core::UserPreferences> for CaptureSettings {
+    fn from(prefs: &openless_core::UserPreferences) -> Self {
+        Self {
+            low_latency: prefs.low_latency_dictation_enabled,
+            linked: prefs.voice_activation_hotkey_linked,
+            voice: VoiceActivationConfig {
+                enabled: prefs.voice_activation_enabled,
+                wake_enabled: prefs.voice_activation_wake_enabled,
+                finish_enabled: prefs.voice_activation_finish_enabled,
+                wake_phrase: prefs.voice_activation_wake_phrase.clone(),
+                finish_phrase: prefs.voice_activation_finish_phrase.clone(),
+                timeout_enabled: prefs.voice_activation_timeout_enabled,
+                timeout_seconds: prefs.voice_activation_timeout_seconds,
+                microphone_device_name: (!prefs.microphone_device_name.trim().is_empty())
+                    .then(|| prefs.microphone_device_name.clone()),
+                activation_generation: 0,
+            },
+            processing: openless_core::AudioProcessingConfig {
+                enhancement_enabled: prefs.audio_enhancement_enabled,
+                echo_cancellation_enabled: prefs.echo_cancellation_enabled,
+                dsp: prefs.audio_dsp,
+            },
+        }
+    }
+}
+
+#[cfg(windows)]
+impl CaptureSettings {
+    fn apply(&self, hub: &WarmCaptureHub) {
+        // Opt-in alone (missing model or finish-only mode) must not open the mic.
+        let listening = self.voice.enabled && hub.activation_is_active();
+        hub.configure(
+            recorder::warm_capture_enabled(self.low_latency, listening),
+            self.voice.microphone_device_name.clone(),
+            self.processing,
+        );
+    }
+}
+
+/// Serialize device changes off the UI thread. Each notification requests the
+/// latest committed settings, including updates received during a reconfigure.
+#[cfg(windows)]
+pub fn capture_settings_worker(
+    backend: Arc<openless_core::OpenLessBackend>,
+    report: impl Fn(String) + Send + 'static,
+) -> tokio::sync::watch::Sender<()> {
+    let (notify, mut changes) = tokio::sync::watch::channel(());
+    let mut previous = Some(CaptureSettings::from(&backend.get_preferences()));
+    executor().spawn(async move {
+        while changes.changed().await.is_ok() {
+            let next = CaptureSettings::from(&backend.get_preferences());
+            if previous.as_ref() == Some(&next) {
+                continue;
+            }
+            if previous.as_ref().is_none_or(|old| {
+                next.linked != old.linked
+                    || (next.voice != old.voice && (next.voice.enabled || old.voice.enabled))
+            }) {
+                // Core owns the linked hotkey's live requested state and pause
+                // revision. Replaying startup's revision zero would be stale.
+                if let Err(error) = backend.configure_voice_activation().await {
+                    report(error.to_string());
+                }
+            }
+            let core = Arc::clone(&backend);
+            match tokio::task::spawn_blocking(move || {
+                // The listener may have taken time to restart. Skip a superseded
+                // device; its notification will be handled on the next pass.
+                if next != CaptureSettings::from(&core.get_preferences()) {
+                    return None;
+                }
+                next.apply(&warm_capture_hub());
+                Some(next)
+            })
+            .await
+            {
+                Ok(applied) => previous = applied,
+                Err(error) => {
+                    previous = None;
+                    report(error.to_string());
+                }
+            }
+        }
+    });
+    notify
 }
 
 include!("capture.rs");

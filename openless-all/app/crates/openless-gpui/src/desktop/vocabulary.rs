@@ -638,7 +638,8 @@ impl Desktop {
                     .flex_1()
                     .font_family("monospace")
                     .text_size(px(13. * s))
-                    .truncate()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .when(!enabled, |node| node.text_color(colors.faint))
                     .child(word.phrase.clone()),
             )
@@ -868,7 +869,8 @@ impl Desktop {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
                         .font_family("monospace")
                         .text_size(px(12.5 * s))
                         .child(format!("{pattern} → {replacement}")),
@@ -969,27 +971,13 @@ impl Desktop {
             if self.loading {
                 card = card.child(self.label(self.t("common.loading")));
             } else {
-                let focus_input = self.input.clone();
-                let add_btn = self
-                    .ol_button(
-                        "corrections-empty-add",
-                        self.t_opt("emptyStates.firstUse.correctionsAdd")
-                            .unwrap_or_else(|| self.t("common.add")),
-                        ButtonVariant::Secondary,
-                        ButtonSize::Sm,
-                        cx,
-                        move |_, window, cx| {
-                            focus_input.update(cx, |state, cx| state.focus(window, cx));
-                        },
-                    )
-                    .into_any_element();
                 card = card.child(self.empty_state_card(
                     "arrowRight",
                     EmptyStateKind::Normal,
                     self.t_opt("emptyStates.firstUse.correctionsTitle")
                         .unwrap_or_else(|| self.t("vocab.corrections.empty")),
                     None,
-                    Some(add_btn),
+                    None,
                 ));
             }
         } else {

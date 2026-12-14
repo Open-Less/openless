@@ -4,7 +4,7 @@ mod paint;
 mod wayland;
 mod x11;
 
-use crate::platform_capsule::{Action, Model, Rect, Scene, terminal};
+use crate::platform_capsule::{Action, Model, Rect, Scene, capsule_state, terminal};
 use crate::{Message, locale::Catalog};
 use anyhow::Result;
 use async_channel::Sender;
@@ -70,10 +70,8 @@ pub(super) fn start(
         let mut initial = true;
         while !sender.is_closed() {
             let mut state = None;
-            if initial {
-                initial = false;
-                state = Some(backend.snapshot().dictation);
-            } else {
+            let mut reconcile = std::mem::take(&mut initial);
+            if !reconcile {
                 let showing = surface.is_some();
                 let event = executor.block_on(async {
                     tokio::select! {
@@ -85,27 +83,12 @@ pub(super) fn start(
                 match event {
                     Some(Err(EventRecvError::Closed)) => break,
                     Some(Err(EventRecvError::Lagged(_))) => {
-                        prefs = backend.get_preferences();
                         transcript = Default::default();
-                        state = Some(backend.snapshot().dictation);
+                        reconcile = true;
                     }
                     Some(Ok(event)) => match event.kind {
                         Event::BackendStopping => break,
-                        Event::PreferencesChanged(_) => {
-                            let updated = backend.get_preferences();
-                            if prefs
-                                .capsule_display_mode_v2
-                                .unwrap_or(prefs.capsule_display_mode)
-                                != updated
-                                    .capsule_display_mode_v2
-                                    .unwrap_or(updated.capsule_display_mode)
-                            {
-                                surface = None;
-                                pointer = Default::default();
-                            }
-                            prefs = updated;
-                            state = Some(backend.snapshot().dictation);
-                        }
+                        Event::PreferencesChanged(_) => reconcile = true,
                         Event::DictationStateChanged(next) => {
                             if matches!(next.phase, Phase::Starting | Phase::Recording)
                                 || model
@@ -164,6 +147,24 @@ pub(super) fn start(
                     },
                     _ => {}
                 }
+            }
+            if reconcile {
+                let updated = backend.get_preferences();
+                if prefs
+                    .capsule_display_mode_v2
+                    .unwrap_or(prefs.capsule_display_mode)
+                    != updated
+                        .capsule_display_mode_v2
+                        .unwrap_or(updated.capsule_display_mode)
+                {
+                    surface = None;
+                    pointer = Default::default();
+                }
+                prefs = updated;
+                state = Some(capsule_state(
+                    backend.snapshot(),
+                    model.as_ref().map(|m| m.session),
+                ));
             }
             if let Some(next) = state {
                 if let Some(id) = next.session_id.filter(|_| next.phase != Phase::Idle) {

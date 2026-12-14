@@ -429,7 +429,10 @@ impl Desktop {
                     .when_some(self.font_family("title"), |el, f| el.font_family(f))
                     .child(title),
             );
-        if self.page == Page::Settings {
+        if matches!(
+            self.page,
+            Page::Settings | Page::Services | Page::Models | Page::Sync
+        ) {
             header = header.child(
                 div()
                     .flex_shrink_0()
@@ -474,8 +477,8 @@ impl Desktop {
             .flex_shrink_0()
             .cursor_pointer()
             .px(px(10. * s))
-            .py(px(6. * s))
-            .min_h(px(36. * s))
+            .py(px(5. * s))
+            .min_h(px(32. * s))
             .rounded(px(RADIUS_CONTROL * s))
             .text_size(px(13. * s))
             .font_weight(FontWeight::MEDIUM)
@@ -498,7 +501,7 @@ impl Desktop {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(4. * s));
+            .gap(px(2. * s));
         if items.is_empty() {
             nav = nav.child(
                 self.label(self.t("modal.noResults"))
@@ -520,9 +523,10 @@ impl Desktop {
                     .flex_shrink_0()
                     .cursor_pointer()
                     .px(px(12. * s))
-                    .py(px(10. * s))
+                    .py(px(7. * s))
                     .rounded(px(RADIUS_CONTROL * s))
-                    .text_size(px(14. * s))
+                    .text_size(px(13.5 * s))
+                    .line_height(px(18.5 * s))
                     .when(active, |row| {
                         row.bg(colors.choice_active_bg)
                             .text_color(colors.ink)
@@ -541,7 +545,14 @@ impl Desktop {
                             .size(px(16. * s))
                             .flex_shrink_0(),
                     )
-                    .child(div().min_w_0().flex_1().truncate().child(title))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(title),
+                    )
                     .when(item.id.is_some(), |row| {
                         row.child(
                             crate::assets::icon("chevRight")
@@ -559,9 +570,9 @@ impl Desktop {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(4. * s))
-            .pt(px(12. * s))
-            .mt(px(4. * s))
+            .gap(px(2. * s))
+            .pt(px(8. * s))
+            .mt(px(2. * s))
             .border_t(px(0.5))
             .border_color(colors.line_soft);
         for (id, icon, key, url) in [
@@ -586,10 +597,11 @@ impl Desktop {
                     .items_center()
                     .gap(px(10. * s))
                     .px(px(10. * s))
-                    .py(px(8. * s))
+                    .py(px(6. * s))
                     .rounded(px(RADIUS_CONTROL * s))
                     .cursor_pointer()
-                    .text_size(px(13.5 * s))
+                    .text_size(px(13. * s))
+                    .line_height(px(18. * s))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors.inactive)
                     .hover(move |row| {
@@ -597,7 +609,14 @@ impl Desktop {
                             .text_color(colors.choice_hover_ink)
                     })
                     .child(crate::assets::icon(icon).size(px(14. * s)).flex_shrink_0())
-                    .child(div().flex_1().min_w_0().truncate().child(self.t(key)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(self.t(key)),
+                    )
                     .child(
                         crate::assets::icon("external")
                             .size(px(11. * s))
@@ -615,9 +634,9 @@ impl Desktop {
             .w(px(248. * s))
             .flex_shrink_0()
             .px(px(12. * s))
-            .pt(px(if cfg!(target_os = "macos") { 48. } else { 20. } * s))
-            .pb(px(16. * s))
-            .gap(px(10. * s))
+            .pt(px(if cfg!(target_os = "macos") { 42. } else { 18. } * s))
+            .pb(px(12. * s))
+            .gap(px(8. * s))
             .bg(colors.sidebar)
             .border_r(px(0.5))
             .border_color(colors.line_soft)
@@ -785,7 +804,9 @@ impl Desktop {
             return;
         }
         self.settings_ui.voice_operation = None;
-        if success {
+        // Windows reconciles all committed changes, including tray edits, on
+        // a single native worker. Do not restart its listener a second time.
+        if success && !cfg!(windows) {
             let backend = self.backend.clone();
             let sender = self.sender.clone();
             tokio::spawn(async move {

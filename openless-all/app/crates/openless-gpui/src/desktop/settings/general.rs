@@ -100,7 +100,8 @@ impl Desktop {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
                                 .text_size(px(12.5 * s))
                                 .text_color(c.ink)
                                 .font_family("monospace")
@@ -140,7 +141,8 @@ impl Desktop {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .truncate()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
                                         .text_size(px(12. * s))
                                         .text_color(c.ink_2)
                                         .font_family("monospace")
@@ -925,17 +927,39 @@ impl Desktop {
     pub(super) fn about_settings(&self, p: &UserPreferences, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let c = self.colors;
-        let hero = self.settings_section().child(
+        let compact_row = |label: String, first: bool, control: gpui::AnyElement| {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16. * s))
+                .py(px(7. * s))
+                .when(!first, |row| {
+                    row.border_t(px(0.5)).border_color(c.line_soft)
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(px(13. * s))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c.ink)
+                        .child(label),
+                )
+                .child(div().flex_shrink_0().child(control))
+        };
+
+        let hero = self.card().p(px(16. * s)).child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
                 .gap(px(14. * s))
-                .py(px(6. * s))
                 .child(
                     gpui::img(crate::assets::app_icon())
-                        .size(px(56. * s))
-                        .rounded(px(14. * s))
+                        .size(px(52. * s))
+                        .rounded(px(13. * s))
                         .shadow(c.shadow_sm())
                         .flex_shrink_0(),
                 )
@@ -945,7 +969,7 @@ impl Desktop {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(3. * s))
+                        .gap(px(2. * s))
                         .child(
                             div()
                                 .text_size(px(17. * s))
@@ -957,7 +981,6 @@ impl Desktop {
                             div()
                                 .text_size(px(12. * s))
                                 .text_color(c.ink_3)
-                                .truncate()
                                 .child(format!(
                                     "{} · v{}",
                                     self.t("modal.about.tagline"),
@@ -969,10 +992,12 @@ impl Desktop {
         );
 
         let resources = self
-            .settings_section()
-            .child(self.setting_row_2col(
+            .card()
+            .px(px(18. * s))
+            .py(px(6. * s))
+            .gap_0()
+            .child(compact_row(
                 self.t("aboutResources.website"),
-                None,
                 true,
                 self.ol_button(
                     "about-website",
@@ -981,11 +1006,11 @@ impl Desktop {
                     ButtonSize::Sm,
                     cx,
                     |_, _, cx| cx.open_url("https://openless.top"),
-                ),
+                )
+                .into_any_element(),
             ))
-            .child(self.setting_row_2col(
+            .child(compact_row(
                 self.t("aboutResources.docs"),
-                None,
                 false,
                 self.ol_button(
                     "modal.about.docsBtn",
@@ -994,37 +1019,37 @@ impl Desktop {
                     ButtonSize::Sm,
                     cx,
                     |_, _, cx| cx.open_url("https://openless.top/en/docs/installation/"),
-                ),
+                )
+                .into_any_element(),
             ))
-            .child(self.setting_row_2col(
+            .child(compact_row(
                 self.t("modal.about.source"),
-                None,
                 false,
                 self.ol_button(
                     "modal.about.source",
-                    "GitHub",
+                    "GitHub ↗",
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     cx,
                     |_, _, cx| cx.open_url("https://github.com/Open-Less/openless"),
-                ),
+                )
+                .into_any_element(),
             ))
-            .child(self.setting_row_2col(
+            .child(compact_row(
                 self.t("modal.about.feedback"),
-                None,
                 false,
                 self.ol_button(
                     "modal.about.feedbackBtn",
-                    self.t("modal.about.feedbackBtn"),
+                    format!("{} ↗", self.t("modal.about.feedbackBtn")),
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     cx,
                     |_, _, cx| cx.open_url("https://github.com/Open-Less/openless/issues"),
-                ),
+                )
+                .into_any_element(),
             ))
-            .child(self.setting_row_2col(
+            .child(compact_row(
                 self.t("modal.sections.releaseNotes"),
-                None,
                 false,
                 self.ol_button(
                     "modal.sections.releaseNotes",
@@ -1033,33 +1058,56 @@ impl Desktop {
                     ButtonSize::Sm,
                     cx,
                     |_, _, cx| cx.open_url("https://github.com/Open-Less/openless/releases"),
-                ),
+                )
+                .into_any_element(),
             ));
 
+        let auto_on = p.auto_update_check;
+        let beta_on = crate::desktop::updates::effective_beta(p);
         let updates = self
-            .settings_section()
-            .child(self.switch(
-                "settings.recording.autoUpdateCheckLabel",
-                p.auto_update_check,
-                cx,
-                |p, v| p.auto_update_check = v,
+            .card()
+            .px(px(18. * s))
+            .py(px(6. * s))
+            .gap_0()
+            .child(compact_row(
+                self.t("settings.recording.autoUpdateCheckLabel"),
+                true,
+                self.ol_switch(
+                    "settings.recording.autoUpdateCheckLabel",
+                    auto_on,
+                    false,
+                    false,
+                    cx,
+                    |view, next, _, cx| {
+                        view.update_setting(cx, move |p| p.auto_update_check = next);
+                    },
+                )
+                .into_any_element(),
             ))
-            .child(self.switch(
-                "settings.about.betaChannelToggleLabel",
-                crate::desktop::updates::effective_beta(p),
-                cx,
-                |p, v| {
-                    p.update_channel = if v {
-                        UpdateChannel::Beta
-                    } else {
-                        UpdateChannel::Stable
-                    };
-                    p.update_channel_explicit = true;
-                },
+            .child(compact_row(
+                self.t("settings.about.betaChannelToggleLabel"),
+                false,
+                self.ol_switch(
+                    "settings.about.betaChannelToggleLabel",
+                    beta_on,
+                    false,
+                    false,
+                    cx,
+                    |view, next, _, cx| {
+                        view.update_setting(cx, move |p| {
+                            p.update_channel = if next {
+                                UpdateChannel::Beta
+                            } else {
+                                UpdateChannel::Stable
+                            };
+                            p.update_channel_explicit = true;
+                        });
+                    },
+                )
+                .into_any_element(),
             ))
-            .child(self.setting_row_2col(
+            .child(compact_row(
                 self.t("desktopGuide.reopen"),
-                None,
                 false,
                 self.ol_button(
                     "reopen",
@@ -1075,14 +1123,15 @@ impl Desktop {
                             view.navigate(Page::Guide, window, cx);
                         }
                     },
-                ),
+                )
+                .into_any_element(),
             ));
 
         div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(4. * s))
+            .gap(px(12. * s))
             .child(hero)
             .child(resources)
             .child(updates)

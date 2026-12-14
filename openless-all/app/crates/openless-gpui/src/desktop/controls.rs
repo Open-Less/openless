@@ -126,11 +126,12 @@ impl Desktop {
             .min_w_0()
             .flex_shrink_0()
             .gap(px(10. * s))
-            .py(px(8. * s))
+            .py(px(if subitem { 5. } else { 6. } * s))
             .pr(px(10. * s))
             .pl(px(if subitem && !compact { 30. } else { 10. } * s))
             .rounded(px(RADIUS_SIDEBAR_ITEM * s))
-            .text_size(px(15. * s))
+            .text_size(px(if subitem { 13.5 } else { 14. } * s))
+            .line_height(px(if subitem { 18. } else { 19. } * s))
             .cursor_pointer()
             .when(compact, |r| r.justify_center().px(px(8. * s)))
             .when(active, |r| {
@@ -151,7 +152,14 @@ impl Desktop {
             );
         }
         if !compact {
-            row = row.child(div().flex_1().min_w_0().truncate().child(self.t(key)));
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(self.t(key)),
+            );
         }
         row.on_click(cx.listener(move |view, _, window, cx| view.navigate(page, window, cx)))
     }
@@ -177,9 +185,10 @@ impl Desktop {
             .flex_shrink_0()
             .gap(px(8. * s))
             .px(px(if compact { 8. } else { 12. } * s))
-            .py(px(8. * s))
+            .py(px(6.5 * s))
             .rounded(px(RADIUS_SIDEBAR_ITEM * s))
-            .text_size(px(14. * s))
+            .text_size(px(13.5 * s))
+            .line_height(px(18. * s))
             .whitespace_nowrap()
             .cursor_pointer()
             .when(active, |r| {
@@ -225,7 +234,7 @@ impl Desktop {
             .flex_shrink_0()
             .w_full()
             .px(px(10. * s))
-            .pb(px(12. * s))
+            .pb(px(10. * s))
             .cursor_pointer()
             .when(compact, |r| r.justify_center().px_0())
             .child(
@@ -289,9 +298,10 @@ impl Desktop {
                 .flex_shrink_0()
                 .gap(px(10. * s))
                 .px(px(10. * s))
-                .py(px(8. * s))
+                .py(px(6. * s))
                 .rounded(px(RADIUS_SIDEBAR_ITEM * s))
-                .text_size(px(15. * s))
+                .text_size(px(14. * s))
+                .line_height(px(19. * s))
                 .cursor_pointer()
                 .when(compact, |r| r.justify_center().px(px(8. * s)))
                 .when(group_active, |r| {
@@ -306,7 +316,14 @@ impl Desktop {
                 })
                 .child(crate::assets::icon(icon).size(px(16. * s)).flex_shrink_0())
                 .when(!compact, |row| {
-                    row.child(div().flex_1().min_w_0().truncate().child(self.t(key)))
+                    row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(self.t(key)),
+                    )
                         .child(
                             crate::assets::icon(if expanded { "chevDown" } else { "chevRight" })
                                 .size(px(12. * s))
@@ -350,7 +367,7 @@ impl Desktop {
         );
         let footer = div()
             .flex_shrink_0()
-            .pt(px(10. * s))
+            .pt(px(8. * s))
             .flex()
             .when(compact, |f| f.flex_col().items_center().gap(px(4. * s)))
             .when(!compact, |f| {
@@ -459,11 +476,7 @@ impl Desktop {
             Page::Usage => PageHeaderSpec {
                 kicker: None,
                 title: self.t("shell.footer.usage"),
-                desc: Some(if self.settings.locale.starts_with("zh") {
-                    "按服务与用途查看本机保留的使用记录。".into()
-                } else {
-                    "Review retained local records by service and purpose.".into()
-                }),
+                desc: self.t_opt("desktopUsage.description"),
                 compact: false,
             },
             _ => PageHeaderSpec {
@@ -791,7 +804,7 @@ impl Desktop {
         match dialog {
             Dialog::Delete(page, id) => {
                 let summary = self.item_label(*page, id);
-                body = body.child(div().truncate().text_color(c.ink_2).child(summary));
+                body = body.child(div().text_color(c.ink_2).child(summary));
             }
             Dialog::ClearHistory => {
                 let count = self
@@ -904,9 +917,13 @@ impl Desktop {
             .child(
                 div()
                     .id("modal-scroll")
+                    .w_full()
+                    .min_w_0()
                     .flex_1()
                     .min_h_0()
                     .max_h(px(520. * s))
+                    .flex()
+                    .flex_col()
                     .overflow_y_scroll()
                     .child(body),
             )

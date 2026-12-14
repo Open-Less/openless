@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <CoreGraphics/CoreGraphics.h>
 
 void openless_panel_show(void *rawView) {
     NSWindow *window = [(__bridge NSView *)rawView window];
@@ -28,10 +29,51 @@ void openless_order_out(void *rawView) {
     [[(__bridge NSView *)rawView window] orderOut:nil];
 }
 
-void openless_panel_screen(float *x, float *y) {
+static CGDirectDisplayID screen_id(NSScreen *screen) {
+    NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+    return number.unsignedIntValue;
+}
+
+static CGDirectDisplayID foreground_display(NSArray<NSScreen *> *screens) {
+    pid_t pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    if (pid <= 0) return 0;
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    // WindowServer returns front-to-back order. Use the largest overlap of
+    // the frontmost normal window, in Quartz coordinates on both sides.
+    for (NSDictionary *info in windows) {
+        if ([info[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid ||
+            [info[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+        NSDictionary *bounds = info[(__bridge NSString *)kCGWindowBounds];
+        CGRect frame;
+        if (!bounds || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &frame)) continue;
+        CGFloat largest = 0;
+        CGDirectDisplayID best = 0;
+        for (NSScreen *screen in screens) {
+            CGDirectDisplayID display = screen_id(screen);
+            CGRect overlap = CGRectIntersection(frame, CGDisplayBounds(display));
+            CGFloat area = overlap.size.width * overlap.size.height;
+            if (area > largest) {
+                largest = area;
+                best = display;
+            }
+        }
+        if (best) return best;
+    }
+    return 0;
+}
+
+uint32_t openless_panel_display(int foreground) {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    if (foreground) {
+        CGDirectDisplayID display = foreground_display(screens);
+        if (display) return display;
+    }
     NSPoint point = NSEvent.mouseLocation;
-    *x = point.x;
-    *y = NSMaxY(NSScreen.screens.firstObject.frame) - point.y;
+    for (NSScreen *screen in screens) {
+        if (NSPointInRect(point, screen.frame)) return screen_id(screen);
+    }
+    return screen_id(NSScreen.mainScreen);
 }
 
 void openless_drag_titlebar(void *rawView) {

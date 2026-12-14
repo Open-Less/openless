@@ -132,6 +132,35 @@ fn processing(phase: Phase) -> bool {
     )
 }
 
+pub fn capsule_state(
+    snapshot: openless_core::BackendSnapshot,
+    current: Option<SessionId>,
+) -> DictationStateSnapshot {
+    let capture = snapshot.dictation;
+    // A new recording takes the foreground just as it does on a live state event.
+    if matches!(capture.phase, Phase::Starting | Phase::Recording)
+        || (capture.phase != Phase::Idle && capture.session_id == current)
+    {
+        return capture;
+    }
+    // Core releases the capture slot at submission. Jobs are oldest first; keep
+    // the visible job, or recover the newest live one if capture is idle.
+    let mut latest = None;
+    for job in snapshot.processing_dictations.into_iter().rev() {
+        if job.session_id.is_some() && job.session_id == current {
+            return job;
+        }
+        if latest.is_none() && job.session_id.is_some() && processing(job.phase) {
+            latest = Some(job);
+        }
+    }
+    if capture.phase == Phase::Idle {
+        latest.unwrap_or(capture)
+    } else {
+        capture
+    }
+}
+
 impl Model {
     pub fn new(session: SessionId, catalog: Catalog) -> Self {
         let now = Instant::now();
@@ -563,4 +592,33 @@ fn text_width(text: &str, size: f32) -> f32 {
     text.chars()
         .map(|ch| if ch.is_ascii() { size * 0.63 } else { size })
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconcile_overlapping_submissions_and_new_capture() {
+        let job = |phase| DictationStateSnapshot {
+            session_id: Some(SessionId::new()),
+            phase,
+            ..Default::default()
+        };
+        let first = job(Phase::Polishing);
+        let second = job(Phase::Transcribing);
+        let mut snapshot = openless_core::BackendSnapshot {
+            processing_dictations: vec![first.clone(), second.clone(), job(Phase::Cancelled)],
+            ..Default::default()
+        };
+        assert_eq!(capsule_state(snapshot.clone(), first.session_id), first);
+        assert_eq!(capsule_state(snapshot.clone(), None), second);
+        snapshot.dictation = job(Phase::Inserting);
+        assert_eq!(capsule_state(snapshot.clone(), first.session_id), first);
+        snapshot.dictation = job(Phase::Recording);
+        assert_eq!(
+            capsule_state(snapshot.clone(), first.session_id),
+            snapshot.dictation
+        );
+    }
 }

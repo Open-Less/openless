@@ -312,7 +312,6 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap(px(16. * s))
-            .child(self.label(self.t("desktopUsage.description")))
             .child(controls);
         if self.loading && self.data.history.is_empty() && self.data.usage.is_empty() {
             return body;
@@ -411,14 +410,23 @@ impl Desktop {
                         .tooltip(move |win, cx| Tooltip::new(hint.clone()).build(win, cx))
                         .child(
                             self.row()
+                                .items_start()
+                                .min_h(px(30. * s))
                                 .gap(px(6. * s))
                                 .text_color(self.colors.ink_3)
                                 .child(
                                     crate::assets::icon(icon)
                                         .size(px(14. * s))
+                                        .mt(px(1. * s))
                                         .flex_shrink_0(),
                                 )
-                                .child(self.label(label).flex_1().min_w_0().truncate())
+                                .child(
+                                    self.label(label)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(11.5 * s))
+                                        .line_height(px(15. * s)),
+                                )
                                 .when(*key == "rate", |row| {
                                     row.child(self.usage_badge(format!(
                                         "{}/{}",
@@ -470,6 +478,7 @@ impl Desktop {
                 div()
                     .id(("usage-day", i))
                     .flex_1()
+                    .h_full()
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -481,7 +490,7 @@ impl Desktop {
                             self.label(value.to_string())
                                 .text_size(px(10. * s))
                                 .text_center()
-                                .truncate()
+                                .whitespace_nowrap()
                                 .mb_1(),
                         )
                     })

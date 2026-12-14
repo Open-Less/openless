@@ -104,11 +104,34 @@ fn main() -> Result<()> {
     platform_login::install(&dir, &mut settings, backend.clone(), send.clone());
     let mut events = backend.subscribe();
     let updates = send.clone();
+    #[cfg(windows)]
+    let capture_changed = {
+        let errors = send.clone();
+        openless_gpui_native::capture_settings_worker(backend.clone(), move |error| {
+            let errors = errors.clone();
+            tokio::spawn(async move {
+                let _ = errors.send(Message::Failure(error)).await;
+            });
+        })
+    };
     let listener = executor.spawn(async move {
         loop {
             let message = match events.recv().await {
-                Ok(event) => Message::Core(Box::new(event)),
-                Err(openless_core::EventRecvError::Lagged(_)) => Message::Resync,
+                Ok(event) => {
+                    #[cfg(windows)]
+                    if matches!(
+                        &event.kind,
+                        openless_core::BackendEventKind::PreferencesChanged(_)
+                    ) {
+                        let _ = capture_changed.send(());
+                    }
+                    Message::Core(Box::new(event))
+                }
+                Err(openless_core::EventRecvError::Lagged(_)) => {
+                    #[cfg(windows)]
+                    let _ = capture_changed.send(());
+                    Message::Resync
+                }
                 Err(openless_core::EventRecvError::Closed) => break,
                 Err(openless_core::EventRecvError::Empty) => continue,
             };
@@ -132,6 +155,13 @@ fn main() -> Result<()> {
         });
     }
     application.run(move |cx: &mut App| {
+        // AppKit can terminate inside the run loop. Drain before GPUI starts
+        // its time-limited wait for asynchronous quit handlers.
+        cx.on_app_quit(|_| {
+            preferences::flush_saves();
+            async {}
+        })
+        .detach();
         gpui_component::init(cx);
         #[cfg(target_os = "macos")]
         app_menu::install(&locale::Catalog::new(&settings.locale), notify.clone(), cx);
@@ -228,6 +258,7 @@ fn main() -> Result<()> {
             cx.activate(true);
         }
     });
+    preferences::flush_saves();
     send.close();
     listener.abort();
     #[cfg(target_os = "linux")]

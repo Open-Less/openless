@@ -484,12 +484,22 @@ impl Desktop {
                 )
                 .into_any_element()
             });
+            let trigger = self
+                .backend
+                .get_preferences()
+                .dictation_hotkey
+                .display_label(self.backend.platform_profile());
+            let empty_desc = if self.page == Page::QuickNote {
+                self.t_opt("quickNote.desc")
+            } else {
+                self.t_opt("emptyStates.firstUse.historyDesc")
+                    .map(|text| text.replace("{{trigger}}", &trigger))
+            };
             list_card = list_card.child(self.empty_state_page(
                 "history",
                 EmptyStateKind::Normal,
                 message,
-                self.t_opt("emptyStates.firstUse.historyDesc")
-                    .map(gpui::SharedString::from),
+                empty_desc.map(gpui::SharedString::from),
                 retry,
             ));
         } else {
@@ -1204,7 +1214,8 @@ impl Desktop {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .font_family("monospace")
                     .text_size(px(11.5 * s))
                     .text_color(c.ink_2)

@@ -269,7 +269,8 @@ impl Desktop {
                                             .text_size(px(12.5 * s))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(colors.ink)
-                                            .truncate()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
                                             .child(name.clone()),
                                     )
                                     .when_some(
@@ -278,7 +279,8 @@ impl Desktop {
                                             col.child(
                                                 self.label(self.category_name(routing, source))
                                                     .text_size(px(11. * s))
-                                                    .truncate(),
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap(),
                                             )
                                         },
                                     ),
@@ -526,9 +528,39 @@ impl Desktop {
         };
         let mut groups = div()
             .id("routing-groups")
+            .w_full()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
+        if routing.catalog.categories.is_empty() {
+            let retry = self
+                .ol_button_icon(
+                    "retry-categories",
+                    "refresh",
+                    self.t_opt("emptyStates.tryAgain")
+                        .unwrap_or_else(|| self.t("common.refresh")),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    |view, _, cx| {
+                        let backend = view.backend.clone();
+                        view.perform(cx, async move {
+                            backend.refresh_app_style_catalog().await?;
+                            Ok(())
+                        });
+                    },
+                )
+                .into_any_element();
+            groups = groups.child(self.empty_state_page(
+                "info",
+                EmptyStateKind::Failed,
+                self.t_opt("emptyStates.failed.appStyleCatalogTitle")
+                    .unwrap_or_else(|| self.t("appStyles.catalogUnavailable")),
+                self.t_opt("emptyStates.failed.appStyleCatalogDesc")
+                    .map(gpui::SharedString::from),
+                Some(retry),
+            ));
+        }
         for (i, category) in routing.catalog.categories.iter().enumerate() {
             let name = self.category_name(routing, &category.id);
             let id = category.id.clone();
@@ -567,6 +599,7 @@ impl Desktop {
         let query = self.input.read(cx).value().trim().to_lowercase();
         let mut apps = div()
             .id(gpui::SharedString::from(format!("app-list-{query}")))
+            .w_full()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
@@ -622,14 +655,16 @@ impl Desktop {
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_size(px(13. * s))
-                                    .truncate()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
                                     .child(app.app.name.clone()),
                             )
                             .when_some(app.category.as_deref(), |node, id| {
                                 node.child(
                                     self.label(self.category_name(routing, id))
                                         .text_size(px(11.5 * s))
-                                        .truncate(),
+                                        .overflow_hidden()
+                                        .whitespace_nowrap(),
                                 )
                             }),
                     )

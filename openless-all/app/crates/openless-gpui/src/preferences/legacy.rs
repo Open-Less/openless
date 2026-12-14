@@ -141,13 +141,14 @@ fn parse(storage: &Storage) -> UiPreferences {
     else {
         return prefs;
     };
+    prefs.onboarding_completed = guide["finished"] == true;
     let step = match guide["step"].as_str() {
         Some("features") => "tutorialShortcut",
         Some(step) if STEPS.contains(&step) => step,
-        _ => return prefs,
+        _ if prefs.onboarding_completed => "finish",
+        _ => "welcome",
     };
     prefs.onboarding_step = Some(step.into());
-    prefs.onboarding_completed = guide["finished"] == true;
     let mut units = 0;
     for ch in guide["name"].as_str().unwrap_or_default().chars() {
         units += ch.len_utf16();
@@ -182,8 +183,11 @@ pub(super) fn import(dir: &Path) -> Result<UiPreferences, Error> {
         }
     }
     #[cfg(target_os = "linux")]
-    if let Some(path) = child(dir, "typography.json")? {
-        prefs.typography = serde_json::from_slice(&fs::read(path)?)?;
+    if let Some(path) = child(dir, "typography.json")?
+        && let Ok(typography) = serde_json::from_slice::<Typography>(&fs::read(path)?)
+        && typography.valid()
+    {
+        prefs.typography = typography;
     }
     Ok(prefs)
 }
@@ -204,9 +208,17 @@ fn utf16(bytes: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::preferences::load;
-    use std::{path::PathBuf, time::SystemTime};
+    use std::path::PathBuf;
 
     struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Result<Self, Error> {
+            let path = std::env::temp_dir().join(format!("openless-ui-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&path)?;
+            Ok(Self(path))
+        }
+    }
 
     impl Drop for TestDir {
         fn drop(&mut self) {
@@ -233,13 +245,67 @@ mod tests {
     }
 
     #[test]
+    fn completed_guide_survives_missing_or_retired_step() {
+        for guide in [
+            r#"{"version":1,"finished":true}"#,
+            r#"{"version":1,"finished":true,"step":"retired"}"#,
+        ] {
+            let prefs = parse(&Storage::from([(
+                "ol.desktopOnboarding.v1".into(),
+                guide.into(),
+            )]));
+            assert!(prefs.onboarding_completed);
+            assert_eq!(prefs.onboarding_step.as_deref(), Some("finish"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn optional_typography_cannot_block_onboarding_import() -> Result<(), Error> {
+        let dir = TestDir::new()?;
+        fs::write(
+            dir.0.join("desktop-onboarding.json"),
+            r#"{"finished":true}"#,
+        )?;
+        for raw in ["{", r#"{"version":1,"width":"invalid","fonts":{}}"#] {
+            fs::write(dir.0.join("typography.json"), raw)?;
+            let prefs = import(&dir.0)?;
+            assert!(prefs.onboarding_completed);
+            assert_eq!(prefs.typography, Typography::default());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn committed_read_and_queued_saves_during_another_writer() -> Result<(), Error> {
+        use crate::preferences::{flush_saves, save_background};
+
+        let dir = TestDir::new()?;
+        let other = dir.0.join("other");
+        let mut first = load(&dir.0)?;
+        let mut second = load(&other)?;
+        let db = Connection::open(dir.0.join("ui-preferences.sqlite3"))?;
+        db.execute_batch("BEGIN IMMEDIATE; UPDATE ui_preferences SET payload='invalid'")?;
+        assert_eq!(load(&dir.0)?, first);
+        first.theme = "dark".into();
+        save_background(&dir.0, &first, |_| {})?;
+        second.locale = "ja".into();
+        save_background(&other, &second, |_| {})?;
+        first.theme = "light".into();
+        save_background(&dir.0, &first, |_| {})?;
+        let mut invalid = first.clone();
+        invalid.theme = "invalid".into();
+        assert!(save_background(&dir.0, &invalid, |_| {}).is_err());
+        db.execute_batch("ROLLBACK")?;
+        flush_saves();
+        assert_eq!(load(&dir.0)?, first);
+        assert_eq!(load(&other)?, second);
+        Ok(())
+    }
+
+    #[test]
     fn failed_import_retries_and_committed_preferences_win() -> Result<(), Error> {
-        let nonce = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)?
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("openless-ui-{}-{nonce}", std::process::id()));
-        fs::create_dir(&path)?;
-        let dir = TestDir(path);
+        let dir = TestDir::new()?;
         let old = dir.0.join("desktop-onboarding.json");
         fs::write(&old, "{")?;
         assert!(load(&dir.0).is_err());

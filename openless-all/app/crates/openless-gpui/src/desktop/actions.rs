@@ -154,7 +154,14 @@ impl Desktop {
     ) -> bool {
         let mut candidate = self.settings.clone();
         edit(&mut candidate);
-        if let Err(error) = candidate.save(&self.backend.config().data_dir) {
+        let sender = self.sender.clone();
+        if let Err(error) = crate::preferences::save_background(
+            &self.backend.config().data_dir,
+            &candidate,
+            move |error| {
+                let _ = sender.try_send(crate::Message::Failure(error));
+            },
+        ) {
             self.notice = Some(error);
             cx.notify();
             return false;

@@ -4,11 +4,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "linux")]
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(target_os = "linux")]
+use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
-#[cfg(target_os = "linux")]
-use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
 use std::thread::JoinHandle;
 #[cfg(target_os = "linux")]
@@ -110,7 +110,7 @@ pub struct SingleInstanceBroker {
     #[cfg(target_os = "linux")]
     socket_path: PathBuf,
     #[cfg(target_os = "linux")]
-    shutdown: Arc<AtomicBool>,
+    shutdown: UnixStream,
     #[cfg(target_os = "linux")]
     worker: Option<JoinHandle<()>>,
 }
@@ -161,7 +161,6 @@ impl SingleInstanceBroker {
     #[cfg(target_os = "linux")]
     fn bind_primary(guard: SingleInstanceGuard, socket_path: &Path) -> Result<Self, BackendError> {
         use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-        use std::os::unix::net::UnixListener;
 
         let parent = socket_path.parent().ok_or_else(|| {
             BackendError::new(
@@ -230,33 +229,28 @@ impl SingleInstanceBroker {
 
         let intents = Arc::new(Mutex::new(VecDeque::new()));
         let last_error = Arc::new(Mutex::new(None));
-        let shutdown = Arc::new(AtomicBool::new(false));
+        let (shutdown, wake) = UnixStream::pair().map_err(single_instance_io_error)?;
         let worker_intents = Arc::clone(&intents);
         let worker_error = Arc::clone(&last_error);
-        let worker_shutdown = Arc::clone(&shutdown);
         let worker = std::thread::Builder::new()
             .name("openless-single-instance".into())
-            .spawn(move || {
-                while !worker_shutdown.load(Ordering::Acquire) {
-                    match listener.accept() {
-                        Ok((mut stream, _)) => {
-                            if let Err(error) = receive_intent(&mut stream, &worker_intents) {
-                                *worker_error
-                                    .lock()
-                                    .expect("single-instance error lock poisoned") =
-                                    Some(error.to_string());
-                            }
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(20));
-                        }
-                        Err(error) => {
+            .spawn(move || loop {
+                match accept_until_shutdown(&listener, &wake) {
+                    Ok(Some(mut stream)) => {
+                        if let Err(error) = receive_intent(&mut stream, &worker_intents) {
                             *worker_error
                                 .lock()
                                 .expect("single-instance error lock poisoned") =
-                                Some(format!("single-instance listener failed: {error}"));
-                            break;
+                                Some(error.to_string());
                         }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        *worker_error
+                            .lock()
+                            .expect("single-instance error lock poisoned") =
+                            Some(format!("single-instance listener failed: {error}"));
+                        break;
                     }
                 }
             })
@@ -279,17 +273,66 @@ impl SingleInstanceBroker {
 }
 
 #[cfg(target_os = "linux")]
+fn accept_until_shutdown(
+    listener: &UnixListener,
+    wake: &UnixStream,
+) -> std::io::Result<Option<UnixStream>> {
+    use std::io::ErrorKind;
+    use std::os::fd::AsRawFd;
+
+    let mut fds = [listener.as_raw_fd(), wake.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    loop {
+        // SAFETY: both borrowed descriptors and the writable array live through poll.
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if fds[1].revents != 0 {
+            return Ok(None);
+        }
+        if fds[0].revents & libc::POLLIN == 0 {
+            return Err(std::io::Error::other(
+                "single-instance listener disconnected",
+            ));
+        }
+        // Keep accept nonblocking in case readiness was withdrawn before this call.
+        match listener.accept() {
+            Ok((stream, _)) => return Ok(Some(stream)),
+            Err(error)
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_command(reader: impl Read) -> std::io::Result<Option<LinuxLaunchIntent>> {
+    const MAX_MESSAGE_BYTES: usize = 64;
+    let mut buffer = Vec::with_capacity(MAX_MESSAGE_BYTES + 1);
+    let bounded = reader.take((MAX_MESSAGE_BYTES + 1) as u64);
+    BufReader::with_capacity(MAX_MESSAGE_BYTES + 1, bounded).read_until(b'\n', &mut buffer)?;
+    Ok(decode_launch_intent(&buffer).filter(|_| buffer.len() <= MAX_MESSAGE_BYTES))
+}
+
+#[cfg(target_os = "linux")]
 fn receive_intent(
-    stream: &mut std::os::unix::net::UnixStream,
+    stream: &mut UnixStream,
     intents: &Mutex<VecDeque<LinuxLaunchIntent>>,
 ) -> Result<(), BackendError> {
-    const MAX_MESSAGE_BYTES: usize = 64;
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .map_err(single_instance_io_error)?;
-    let mut buffer = [0_u8; MAX_MESSAGE_BYTES + 1];
-    let count = stream.read(&mut buffer).map_err(single_instance_io_error)?;
-    let Some(intent) = decode_launch_intent(&buffer[..count]) else {
+    let Some(intent) = read_command(&mut *stream).map_err(single_instance_io_error)? else {
         let _ = stream.write_all(b"invalid\n");
         return Err(BackendError::new(
             BackendErrorCode::InvalidArgument,
@@ -305,8 +348,6 @@ fn receive_intent(
 
 #[cfg(target_os = "linux")]
 fn forward_to_primary(socket_path: &Path, intent: LinuxLaunchIntent) -> Result<(), BackendError> {
-    use std::os::unix::net::UnixStream;
-
     let mut last_error = None;
     for _ in 0..40 {
         match UnixStream::connect(socket_path) {
@@ -321,10 +362,10 @@ fn forward_to_primary(socket_path: &Path, intent: LinuxLaunchIntent) -> Result<(
                     .shutdown(std::net::Shutdown::Write)
                     .map_err(single_instance_io_error)?;
                 let mut acknowledgement = [0_u8; 3];
-                let count = stream
-                    .read(&mut acknowledgement)
+                stream
+                    .read_exact(&mut acknowledgement)
                     .map_err(single_instance_io_error)?;
-                if &acknowledgement[..count] == b"ok\n" {
+                if &acknowledgement == b"ok\n" {
                     return Ok(());
                 }
                 return Err(BackendError::new(
@@ -363,8 +404,8 @@ fn single_instance_io_error(error: std::io::Error) -> BackendError {
 #[cfg(target_os = "linux")]
 impl Drop for SingleInstanceBroker {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);
+        // A private wakeup remains reliable even with a full backlog or an unlinked socket.
+        let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -375,6 +416,22 @@ impl Drop for SingleInstanceBroker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn command_framing_handles_fragments_and_bounds_unterminated_input() {
+        let intent = LinuxLaunchIntent::Cli(CliIntent::ToggleDictation);
+        let bytes = encode_launch_intent(intent);
+        for split in 1..bytes.len() {
+            let fragments = (&bytes[..split]).chain(&bytes[split..]);
+            assert_eq!(read_command(fragments).unwrap(), Some(intent));
+        }
+        assert_eq!(read_command(&bytes[..bytes.len() - 1]).unwrap(), None);
+        let oversized = [b'x'; 100];
+        let mut input = &oversized[..];
+        assert_eq!(read_command(&mut input).unwrap(), None);
+        assert_eq!(input.len(), oversized.len() - 65);
+    }
 
     #[test]
     fn launch_intent_protocol_round_trips_every_supported_action() {

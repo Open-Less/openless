@@ -166,7 +166,17 @@ pub fn tray(
         .with_tooltip(env!("OPENLESS_DATA_DIR_NAME"))
         .with_menu_on_left_click(cfg!(target_os = "macos"))
         .build()?;
-    let menu_sender = sender.clone();
+    // Native callbacks cannot wait for the bounded UI inbox. One FIFO relay
+    // waits for capacity without allowing later clicks to overtake a retry.
+    let (controls, mut pending) = tokio::sync::mpsc::unbounded_channel::<Message>();
+    tokio::spawn(async move {
+        while let Some(message) = pending.recv().await {
+            if sender.send(message).await.is_err() {
+                break;
+            }
+        }
+    });
+    let menu_sender = controls.clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         let id = event.id.as_ref();
         let message = match id {
@@ -183,7 +193,7 @@ pub fn tray(
                 None => return,
             },
         };
-        let _ = menu_sender.try_send(message);
+        let _ = menu_sender.send(message);
     }));
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if !cfg!(target_os = "macos")
@@ -196,7 +206,7 @@ pub fn tray(
                 }
             )
         {
-            let _ = sender.try_send(Message::Host(HostAction::ShowMain));
+            let _ = controls.send(Message::Host(HostAction::ShowMain));
         }
     }));
     Ok(tray)
@@ -206,14 +216,17 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::c_void;
 
 unsafe extern "C" {
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     fn openless_panel_show(raw: *mut c_void);
     #[cfg(windows)]
     fn openless_panel_show_at(raw: *mut c_void, x: i32, y: i32, width: i32, height: i32);
+    #[cfg(windows)]
+    fn openless_panel_scale(id: u32) -> f32;
     fn openless_panel_pointer(raw: *mut c_void, x: *mut f32, y: *mut f32);
     fn openless_panel_input(raw: *mut c_void, enabled: i32);
+    #[cfg(target_os = "macos")]
     fn openless_order_out(raw: *mut c_void);
-    fn openless_panel_screen(x: *mut f32, y: *mut f32);
+    fn openless_panel_display(foreground: i32) -> u32;
 }
 
 fn native_handle(window: &gpui::Window) -> Option<*mut c_void> {
@@ -227,6 +240,7 @@ fn native_handle(window: &gpui::Window) -> Option<*mut c_void> {
 }
 
 // All native pointers are borrowed from a live GPUI window on the UI thread.
+#[cfg(target_os = "macos")]
 pub fn hide_main(window: &mut gpui::Window) {
     if let Some(raw) = native_handle(window) {
         unsafe { openless_order_out(raw) };
@@ -235,20 +249,32 @@ pub fn hide_main(window: &mut gpui::Window) {
     }
 }
 
-pub fn show_panel_at(window: &gpui::Window, bounds: gpui::Bounds<gpui::Pixels>) {
+pub fn show_panel_at(
+    window: &gpui::Window,
+    display: gpui::DisplayId,
+    bounds: gpui::Bounds<gpui::Pixels>,
+) {
     if let Some(raw) = native_handle(window) {
         #[cfg(windows)]
         {
-            let scale = window.scale_factor();
+            // GPUI divides the entire virtual-screen rect (including negative
+            // origins) by the target DPI. The hidden HWND may still be on the
+            // default monitor, so its current scale is only a fallback.
+            let scale = unsafe { openless_panel_scale(display.into()) };
+            let scale = if scale > 0. {
+                scale
+            } else {
+                window.scale_factor()
+            };
             let x = (f32::from(bounds.origin.x) * scale).round() as i32;
             let y = (f32::from(bounds.origin.y) * scale).round() as i32;
             let w = (f32::from(bounds.size.width) * scale).round() as i32;
             let h = (f32::from(bounds.size.height) * scale).round() as i32;
             unsafe { openless_panel_show_at(raw, x, y, w, h) };
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         {
-            let _ = bounds;
+            let _ = (display, bounds);
             unsafe { openless_panel_show(raw) };
         }
     }
@@ -267,10 +293,8 @@ pub fn panel_input(window: &gpui::Window, enabled: bool) {
     }
 }
 
-pub fn cursor_position() -> gpui::Point<gpui::Pixels> {
-    let (mut x, mut y) = (0., 0.);
-    unsafe { openless_panel_screen(&mut x, &mut y) };
-    gpui::point(gpui::px(x), gpui::px(y))
+pub fn panel_display(foreground: bool) -> u32 {
+    unsafe { openless_panel_display(foreground.into()) }
 }
 
 struct Menus {

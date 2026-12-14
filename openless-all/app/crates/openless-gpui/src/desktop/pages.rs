@@ -43,7 +43,7 @@ impl Desktop {
                 self.loading
                     && matches!(
                         self.page,
-                        Page::Sync | Page::Services | Page::Marketplace | Page::Models
+                        Page::Sync | Page::Services | Page::Models
                     ),
                 |column| column.child(self.label(self.t("common.loading"))),
             )
