@@ -313,7 +313,7 @@ impl Desktop {
             .flex_col()
             .gap(px(8. * s))
             .child(hero)
-            .child(resources)
             .child(updates)
+            .child(resources)
     }
 }

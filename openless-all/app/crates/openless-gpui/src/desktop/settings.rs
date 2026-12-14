@@ -70,6 +70,12 @@ pub(super) struct Workspace {
     picking_pack: bool,
     pub(super) pairing_pin: Option<String>,
     pub(super) viewport: gpui::Size<gpui::Pixels>,
+    pub(in crate::desktop) failover_expanded_asr: bool,
+    pub(in crate::desktop) failover_expanded_llm: bool,
+    pub(super) hotword_capture_id: Option<String>,
+    pub(super) hotword_rows: Vec<openless_core::asr::hotword_trace::Request>,
+    pub(super) hotword_error: bool,
+    pub(super) hotword_task: Option<gpui::Task<()>>,
 }
 
 impl Workspace {
@@ -94,6 +100,12 @@ impl Workspace {
             picking_pack: false,
             pairing_pin: None,
             viewport: window.viewport_size(),
+            failover_expanded_asr: false,
+            failover_expanded_llm: false,
+            hotword_capture_id: None,
+            hotword_rows: Vec::new(),
+            hotword_error: false,
+            hotword_task: None,
         }
     }
 
@@ -107,6 +119,12 @@ impl Workspace {
         self.dsp = false;
         self.picking_pack = false;
         self.pairing_pin = None;
+        if let Some(id) = self.hotword_capture_id.take() {
+            let _ = openless_core::asr::hotword_trace::control("stop", &id);
+        }
+        self.hotword_rows.clear();
+        self.hotword_error = false;
+        self.hotword_task = None;
     }
 }
 

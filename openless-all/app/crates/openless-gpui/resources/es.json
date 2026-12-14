@@ -1615,7 +1615,15 @@
       "cursorProbeLabel": "Comprobar contexto del cursor",
       "cursorProbeDesc": "Pulsa y, antes de que termine la cuenta atrás, cambia a la aplicación de destino y selecciona un campo de texto. Se leerá el texto que rodea al cursor para comprobar qué aplicaciones permiten la lectura y cuáles bloquean las protecciones. Una sola lectura, sin enviarla a ningún proveedor.",
       "cursorProbeBtn": "Comprobar en 5 s",
-      "cursorProbeCountdown": "Se leerá en {{n}}s…"
+      "cursorProbeCountdown": "Se leerá en {{n}}s…",
+      "hotwordLabel": "Términos enviados",
+      "hotwordDesc": "Consulta los términos enviados a Volcengine y servicios compatibles con Whisper. Las últimas 20 entradas se mantienen en memoria hasta que detengas el registro, salgas de la página o pasen cinco minutos.",
+      "hotwordStart": "Iniciar registro",
+      "hotwordStop": "Detener y borrar",
+      "hotwordWait": "Dicta una frase para ver la próxima solicitud.",
+      "hotwordError": "Registro no disponible. Vuelve a iniciarlo.",
+      "hotwordCandidates": "{{n}} candidatos",
+      "hotwordNone": "No hay términos confirmados en esta solicitud"
     },
     "marketplace": {
       "title": "Catálogo",
@@ -1907,7 +1915,10 @@
       "hoursAgo": "hace {{count}}h",
       "daysAgo": "hace {{count}}d",
       "localEngineModelHint": "Descarga y cambia modelos locales en IA y modelos → Modelos locales.",
-      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices."
+      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices.",
+      "failoverTitle": "Canales de respaldo · {{n}}",
+      "failoverAsr": "Si falla el reconocimiento durante el dictado normal en este dispositivo, se envía la grabación completa a los canales marcados en el orden de la lista. Puede haber costes adicionales.",
+      "failoverLlm": "Si falla la revisión en este dispositivo, se envían el texto y el contexto autorizado a los canales marcados en orden. Puede haber costes adicionales. Solo se inserta el resultado final."
     },
     "providers": {
       "localEngineNoCredentials": "Los motores locales no necesitan una clave API ni una dirección.",

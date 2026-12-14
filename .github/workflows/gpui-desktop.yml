@@ -148,7 +148,11 @@ jobs:
           grep -Fx /usr/lib/openless-gpui-dev/openless "$RUN_ROOT/report/rpm-files.txt"
       - name: Create and verify macOS disk image
         if: runner.os == 'macOS'
-        run: bash openless-all/macos/scripts/package-gpui.sh "$CARGO_TARGET_DIR/release/openless" "$RUN_ROOT/packages"
+        run: |
+          set -euo pipefail
+          cp "$CARGO_TARGET_DIR/release/openless" "$RUN_ROOT/openless"
+          rm -rf "$CARGO_TARGET_DIR/release/deps" "$CARGO_TARGET_DIR/release/build" "$CARGO_TARGET_DIR/release/incremental"
+          bash openless-all/macos/scripts/package-gpui.sh "$RUN_ROOT/openless" "$RUN_ROOT/packages"
       - name: Install native Windows packaging tools
         if: runner.os == 'Windows'
         shell: pwsh

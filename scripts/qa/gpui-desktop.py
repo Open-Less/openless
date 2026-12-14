@@ -548,6 +548,9 @@ class Journeys(WindowControls):
 
     def settings_link(self, image, labels, divider):
         if labels == MODELS and self.layout == 'sections':
+            if sys.platform == 'darwin':
+                self.click(self.find(image, labels, (divider, self.header_bottom, image.width, image.height)))
+                return
             # The AI page description also mentions local models. Only the tabs below the mode picker are actionable.
             mode = self.find(image, ('traditional', '传统模式', '传统'),
                              (divider, self.header_bottom, image.width, min(360, image.height)))
@@ -605,7 +608,10 @@ class Journeys(WindowControls):
         time.sleep(0.45)
         image = self.snapshot('-rail')
         rail = (0, 0, 272, image.height)
-        selected = {'models': 'services', 'guide': 'about'}.get(name, name)
+        selected = {
+            'models': 'advanced' if sys.platform == 'darwin' else 'services',
+            'guide': 'about',
+        }.get(name, name)
         self.click(self.find(image, SECTIONS[selected], rail))
         image = self.destination(SECTIONS[selected], 272)
         if name == 'guide':

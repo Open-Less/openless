@@ -267,6 +267,7 @@ impl Desktop {
                     cx,
                     |p, v| p.use_system_proxy = v,
                 ))
+                .child(self.hotword_inspector(cx))
                 .child(
                     div()
                         .pt(px(14. * s))
@@ -291,6 +292,202 @@ impl Desktop {
                 ),
             _ => self.section_list(cx),
         }
+    }
+
+    fn toggle_hotword_inspector(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.settings_ui.hotword_capture_id.take() {
+            let _ = openless_core::asr::hotword_trace::control("stop", &id);
+            self.settings_ui.hotword_rows.clear();
+            self.settings_ui.hotword_error = false;
+            self.settings_ui.hotword_task = None;
+            cx.notify();
+            return;
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        self.settings_ui.hotword_error = false;
+        self.settings_ui.hotword_rows.clear();
+        match openless_core::asr::hotword_trace::control("start", &id) {
+            Ok(Some(rows)) => {
+                self.settings_ui.hotword_capture_id = Some(id.clone());
+                self.settings_ui.hotword_rows = rows;
+                let poll_id = id.clone();
+                self.settings_ui.hotword_task = Some(cx.spawn(async move |view, cx| {
+                    let started = std::time::Instant::now();
+                    while started.elapsed() < std::time::Duration::from_secs(300) {
+                        gpui::Timer::after(std::time::Duration::from_secs(2)).await;
+                        let result = openless_core::asr::hotword_trace::control("read", &poll_id);
+                        let keep_going = view
+                            .update(cx, |view, cx| {
+                                if view.settings_ui.hotword_capture_id.as_deref()
+                                    != Some(poll_id.as_str())
+                                {
+                                    return false;
+                                }
+                                match result {
+                                    Ok(Some(rows)) => {
+                                        view.settings_ui.hotword_rows = rows;
+                                        cx.notify();
+                                        true
+                                    }
+                                    Ok(None) => {
+                                        view.settings_ui.hotword_capture_id = None;
+                                        view.settings_ui.hotword_rows.clear();
+                                        view.settings_ui.hotword_task = None;
+                                        cx.notify();
+                                        false
+                                    }
+                                    Err(_) => {
+                                        view.settings_ui.hotword_error = true;
+                                        view.settings_ui.hotword_capture_id = None;
+                                        view.settings_ui.hotword_rows.clear();
+                                        view.settings_ui.hotword_task = None;
+                                        cx.notify();
+                                        false
+                                    }
+                                }
+                            })
+                            .unwrap_or(false);
+                        if !keep_going {
+                            return;
+                        }
+                    }
+                    let _ = openless_core::asr::hotword_trace::control("stop", &poll_id);
+                    let _ = view.update(cx, |view, cx| {
+                        if view.settings_ui.hotword_capture_id.as_deref()
+                            == Some(poll_id.as_str())
+                        {
+                            view.settings_ui.hotword_capture_id = None;
+                            view.settings_ui.hotword_rows.clear();
+                            view.settings_ui.hotword_task = None;
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+            _ => {
+                self.settings_ui.hotword_error = true;
+            }
+        }
+        cx.notify();
+    }
+
+    fn hotword_inspector(&self, cx: &Context<Self>) -> Div {
+        let s = self.scale();
+        let c = self.colors;
+        let active = self.settings_ui.hotword_capture_id.is_some();
+        let mut section = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8. * s))
+            .child(self.setting_row_2col(
+                self.t("settings.debug.hotwordLabel"),
+                Some(gpui::SharedString::from(self.t("settings.debug.hotwordDesc"))),
+                self.ol_button(
+                    "hotword-inspector-toggle",
+                    self.t(if active {
+                        "settings.debug.hotwordStop"
+                    } else {
+                        "settings.debug.hotwordStart"
+                    }),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    cx,
+                    |view, _, cx| view.toggle_hotword_inspector(cx),
+                )
+                .into_any_element(),
+            ));
+
+        if self.settings_ui.hotword_error {
+            section = section.child(
+                div()
+                    .text_size(px(12. * s))
+                    .text_color(c.err)
+                    .child(self.t("settings.debug.hotwordError")),
+            );
+        }
+
+        if active {
+            let mut box_el = div()
+                .w_full()
+                .p(px(12. * s))
+                .rounded(px(RADIUS_CONTROL * s))
+                .bg(c.surface_2)
+                .border_1()
+                .border_color(c.line_soft)
+                .flex()
+                .flex_col()
+                .gap(px(10. * s));
+            if self.settings_ui.hotword_rows.is_empty() {
+                box_el = box_el.child(
+                    div()
+                        .text_size(px(12. * s))
+                        .text_color(c.ink_3)
+                        .child(self.t("settings.debug.hotwordWait")),
+                );
+            } else {
+                for row in &self.settings_ui.hotword_rows {
+                    let time_str = chrono::DateTime::from_timestamp_millis(row.sent_at)
+                        .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+                        .unwrap_or_default();
+                    let candidates = self
+                        .t("settings.debug.hotwordCandidates")
+                        .replace("{{n}}", &row.candidates.to_string());
+                    let header = format!("{time_str} · {} · {candidates}", row.provider);
+                    let mut entry = div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4. * s))
+                        .child(
+                            div()
+                                .text_size(px(12.5 * s))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c.ink)
+                                .child(header),
+                        );
+                    if row.fields.is_empty() {
+                        entry = entry.child(
+                            div()
+                                .text_size(px(12. * s))
+                                .text_color(c.ink_3)
+                                .child(self.t("settings.debug.hotwordNone")),
+                        );
+                    } else {
+                        for field in &row.fields {
+                            let mut words = field.words.join(" · ");
+                            if field.count > field.words.len() {
+                                words.push_str(" …");
+                            }
+                            entry = entry.child(
+                                div()
+                                    .pl(px(8. * s))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2. * s))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5 * s))
+                                            .font_family("monospace")
+                                            .text_color(c.ink_2)
+                                            .child(format!("{} · {}", field.name, field.count)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12. * s))
+                                            .text_color(c.ink_3)
+                                            .child(words),
+                                    ),
+                            );
+                        }
+                    }
+                    box_el = box_el.child(entry);
+                }
+            }
+            section = section.child(box_el);
+        }
+
+        section
     }
 
     fn routing_settings(&self, cx: &Context<Self>) -> Div {

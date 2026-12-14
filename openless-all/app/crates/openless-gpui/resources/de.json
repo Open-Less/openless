@@ -1615,7 +1615,15 @@
       "cursorProbeLabel": "Cursorkontext prüfen",
       "cursorProbeDesc": "Klicke hier, wechsle dann zur Ziel-App und klicke vor Ablauf des Countdowns in ein Textfeld. Die Prüfung liest den Text rund um den Cursor. So erkennst du, welche Apps lesbar sind und welche die Schutzfunktion blockiert. Einmaliger Lesezugriff, ohne Übertragung an einen Anbieter.",
       "cursorProbeBtn": "Prüfen (in 5s)",
-      "cursorProbeCountdown": "Lesen in {{n}}s…"
+      "cursorProbeCountdown": "Lesen in {{n}}s…",
+      "hotwordLabel": "Gesendete Begriffe",
+      "hotwordDesc": "Zeigt die an Volcengine und Whisper-kompatible Dienste gesendeten Begriffe. Die letzten 20 Einträge bleiben bis zum Stoppen oder Verlassen der Seite höchstens fünf Minuten im Speicher.",
+      "hotwordStart": "Aufzeichnung starten",
+      "hotwordStop": "Stoppen und löschen",
+      "hotwordWait": "Diktieren Sie einen Satz, um die nächste Anfrage zu sehen.",
+      "hotwordError": "Aufzeichnung nicht verfügbar. Bitte erneut starten.",
+      "hotwordCandidates": "{{n}} Kandidaten",
+      "hotwordNone": "Keine bestätigten Begriffe in dieser Anfrage"
     },
     "marketplace": {
       "title": "Marktplatz",
@@ -1907,7 +1915,10 @@
       "hoursAgo": "vor {{count}} Std.",
       "daysAgo": "vor {{count}} Tagen",
       "localEngineModelHint": "Lokale Modelle lassen sich unter KI & Modelle → Lokale Modelle herunterladen und wechseln.",
-      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices."
+      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices.",
+      "failoverTitle": "Ersatzkanäle · {{n}}",
+      "failoverAsr": "Scheitert die Erkennung beim Diktieren auf diesem Gerät, geht die ganze Aufnahme in Listenreihenfolge an die gewählten Kanäle. Zusätzliche Kosten sind möglich.",
+      "failoverLlm": "Scheitert die Überarbeitung auf diesem Gerät, gehen Text und erlaubter Kontext in Listenreihenfolge an die gewählten Kanäle. Zusätzliche Kosten sind möglich. Nur das Endergebnis wird eingefügt."
     },
     "providers": {
       "localEngineNoCredentials": "Lokale Engines benötigen weder API-Schlüssel noch Endpunkt.",

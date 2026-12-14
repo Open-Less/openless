@@ -1615,7 +1615,15 @@
       "cursorProbeLabel": "커서 문맥 프로브",
       "cursorProbeDesc": "누른 뒤 카운트다운 안에 대상 앱으로 전환해 입력란을 클릭하세요. 그곳의 커서 주변 원문을 읽어, 어떤 앱이 읽히고 어떤 앱이 안전 게이트에 막히는지 확인할 수 있습니다. 한 번만 읽으며 어떤 제공자에게도 보내지 않습니다.",
       "cursorProbeBtn": "프로브 (5초 후)",
-      "cursorProbeCountdown": "{{n}}초 후 읽기…"
+      "cursorProbeCountdown": "{{n}}초 후 읽기…",
+      "hotwordLabel": "전송한 핫워드",
+      "hotwordDesc": "Volcengine 및 Whisper 호환 서비스에 보낸 단어를 확인합니다. 최근 20건은 메모리에만 남으며 중지하거나 이 페이지를 벗어나거나 5분이 지나면 삭제됩니다.",
+      "hotwordStart": "기록 시작",
+      "hotwordStop": "중지 및 지우기",
+      "hotwordWait": "한 문장을 받아쓰면 다음 요청을 볼 수 있습니다.",
+      "hotwordError": "기록을 시작할 수 없습니다. 다시 시도하세요.",
+      "hotwordCandidates": "후보 {{n}}개",
+      "hotwordNone": "이 요청에서 확인된 핫워드가 없습니다"
     },
     "marketplace": {
       "title": "확장 마켓",
@@ -1907,7 +1915,10 @@
       "hoursAgo": "{{count}}시간 전",
       "daysAgo": "{{count}}일 전",
       "localEngineModelHint": "AI와 모델 → 로컬 모델에서 모델을 내려받고 전환할 수 있습니다.",
-      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices."
+      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices.",
+      "failoverTitle": "예비 채널 · {{n}}",
+      "failoverAsr": "이 기기에서 일반 받아쓰기가 실패하면 녹음 전체를 선택한 채널에 목록 순서대로 전송합니다. 추가 요금이 발생할 수 있습니다.",
+      "failoverLlm": "이 기기에서 일반 받아쓰기 교정이 실패하면 원문과 허용된 문맥을 선택한 채널에 목록 순서대로 전송합니다. 추가 요금이 발생할 수 있으며 결과는 한 번에 입력합니다."
     },
     "providers": {
       "localEngineNoCredentials": "로컬 엔진은 API 키나 엔드포인트가 필요 없습니다.",

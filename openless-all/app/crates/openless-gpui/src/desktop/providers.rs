@@ -720,6 +720,17 @@ impl Desktop {
             list = list.child(item_box);
         }
         body = body.child(list);
+        if let Some(failover) = self.channel_failover_section(
+            kind,
+            &channels,
+            first_enabled_id,
+            &providers,
+            &prefs,
+            current,
+            cx,
+        ) {
+            body = body.child(failover);
+        }
         body.child(self.label(self.t("settings.channels.orderHint")))
             .child(
                 div()
@@ -727,6 +738,182 @@ impl Desktop {
                     .text_color(c.ink_4)
                     .child(self.t("settings.providers.credentialStorageNotice")),
             )
+    }
+
+    fn channel_failover_section(
+        &self,
+        kind: ChannelKind,
+        channels: &[&openless_core::Channel],
+        active_id: Option<&str>,
+        providers: &[openless_core::provider_rules::ProviderDescriptor],
+        prefs: &openless_core::UserPreferences,
+        current: PipelineMode,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        if current == PipelineMode::Deepseek || current == PipelineMode::Multimodal {
+            return None;
+        }
+        let supported = |ch: &openless_core::Channel| {
+            providers.iter().any(|d| {
+                d.provider_type.as_str() == ch.provider_type
+                    && (kind == ChannelKind::Llm
+                        || d.auth_requirement
+                            != openless_core::provider_rules::AuthRequirement::None)
+            })
+        };
+        let primary = active_id.and_then(|id| channels.iter().copied().find(|c| c.id == id))?;
+        if !primary.enabled || !supported(primary) || primary.provider_type == "lmstudio" {
+            return None;
+        }
+        let approvals = match kind {
+            ChannelKind::Asr => &prefs.asr_failover_channels,
+            ChannelKind::Llm => &prefs.llm_failover_channels,
+        };
+        let choices: Vec<_> = channels
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, c)| c.enabled && Some(c.id.as_str()) != active_id && supported(c))
+            .map(|(idx, ch)| {
+                let approved = approvals
+                    .iter()
+                    .any(|a| a.id == ch.id && a.provider_type == ch.provider_type);
+                (idx + 1, ch, approved)
+            })
+            .collect();
+        if choices.is_empty() {
+            return None;
+        }
+
+        let s = self.scale();
+        let c = self.colors;
+        let approved_count = choices.iter().filter(|(_, _, ok)| *ok).count();
+        let expanded = match kind {
+            ChannelKind::Asr => self.settings_ui.failover_expanded_asr,
+            ChannelKind::Llm => self.settings_ui.failover_expanded_llm,
+        };
+        let title = self
+            .t("settings.channels.failoverTitle")
+            .replace("{{n}}", &approved_count.to_string());
+        let desc = self.t(match kind {
+            ChannelKind::Asr => "settings.channels.failoverAsr",
+            ChannelKind::Llm => "settings.channels.failoverLlm",
+        });
+
+        let mut box_el = div()
+            .w_full()
+            .mt(px(4. * s))
+            .flex()
+            .flex_col()
+            .gap(px(8. * s))
+            .child(
+                div()
+                    .id(match kind {
+                        ChannelKind::Asr => "failover-toggle-asr",
+                        ChannelKind::Llm => "failover-toggle-llm",
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(6. * s))
+                    .cursor_pointer()
+                    .text_size(px(13. * s))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c.ink_2)
+                    .hover(move |st| st.text_color(c.ink))
+                    .child(if expanded { "▾" } else { "▸" })
+                    .child(title)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        match kind {
+                            ChannelKind::Asr => {
+                                view.settings_ui.failover_expanded_asr =
+                                    !view.settings_ui.failover_expanded_asr;
+                            }
+                            ChannelKind::Llm => {
+                                view.settings_ui.failover_expanded_llm =
+                                    !view.settings_ui.failover_expanded_llm;
+                            }
+                        }
+                        cx.notify();
+                    })),
+            );
+
+        if expanded {
+            let mut inner = div()
+                .w_full()
+                .p(px(12. * s))
+                .rounded(px(RADIUS_CONTROL * s))
+                .bg(c.surface_2)
+                .border_1()
+                .border_color(c.line_soft)
+                .flex()
+                .flex_col()
+                .gap(px(8. * s))
+                .child(
+                    div()
+                        .text_size(px(12. * s))
+                        .line_height(px(19. * s))
+                        .text_color(c.ink_3)
+                        .child(desc),
+                );
+            for (rank, ch, approved) in choices {
+                let ch_id = ch.id.clone();
+                let ch_type = ch.provider_type.clone();
+                let preset_label = providers
+                    .iter()
+                    .find(|p| p.provider_type.as_str() == ch.provider_type)
+                    .map(|p| self.t(&format!("settings.providers.presets.{}", p.label_key)))
+                    .unwrap_or_else(|| ch.provider_type.clone());
+                let label = if ch.name.trim().is_empty() {
+                    format!("{rank}. {preset_label}")
+                } else {
+                    format!("{rank}. {}", ch.name.trim())
+                };
+                inner = inner.child(
+                    div()
+                        .w_full()
+                        .py(px(4. * s))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10. * s))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(13. * s))
+                                .text_color(c.ink)
+                                .child(label),
+                        )
+                        .child(self.ol_switch(
+                            ("failover", rank),
+                            approved,
+                            true,
+                            self.pending,
+                            cx,
+                            move |view, next, _, cx| {
+                                let ch_id = ch_id.clone();
+                                let ch_type = ch_type.clone();
+                                view.update_setting(cx, move |p| {
+                                    let list = match kind {
+                                        ChannelKind::Asr => &mut p.asr_failover_channels,
+                                        ChannelKind::Llm => &mut p.llm_failover_channels,
+                                    };
+                                    list.retain(|a| a.id != ch_id);
+                                    if next {
+                                        list.push(openless_core::shared_types::BackupChannel {
+                                            id: ch_id,
+                                            provider_type: ch_type,
+                                        });
+                                    }
+                                });
+                            },
+                        )),
+                );
+            }
+            box_el = box_el.child(inner);
+        }
+
+        Some(box_el)
     }
 
     fn perform_model(

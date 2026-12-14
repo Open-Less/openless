@@ -1615,7 +1615,15 @@
       "cursorProbeLabel": "遊標上下文探針",
       "cursorProbeDesc": "點一下，然後在倒數內切到目標 app 並點進輸入框——探針會讀那裡的遊標附近原文，用來確認哪些 app 讀得到、哪些被安全閘門擋住。只讀一次，不送給任何服務商。",
       "cursorProbeBtn": "探測（5 秒後）",
-      "cursorProbeCountdown": "{{n}} 秒後讀取…"
+      "cursorProbeCountdown": "{{n}} 秒後讀取…",
+      "hotwordLabel": "熱詞傳送記錄",
+      "hotwordDesc": "查看火山引擎和 Whisper 相容介面實際傳送的詞條。僅在本機記憶體中保留最近 20 筆，關閉或離開本頁後清空，5 分鐘後自動停止。",
+      "hotwordStart": "開始記錄",
+      "hotwordStop": "停止並清空",
+      "hotwordWait": "錄音說一句話，完成辨識後在這裡查看。",
+      "hotwordError": "記錄無法使用，請重新開啟。",
+      "hotwordCandidates": "候選 {{n}} 個",
+      "hotwordNone": "請求中沒有可確認的熱詞"
     },
     "marketplace": {
       "title": "擴充市集",
@@ -1907,7 +1915,10 @@
       "hoursAgo": "{{count}} 小時前",
       "daysAgo": "{{count}} 天前",
       "localEngineModelHint": "本機引擎的模型下載與切換在「進階 → 本機模型」裡。",
-      "deleteScope": "從本機永久刪除「{{name}}」和已儲存的憑證？若已開啟加密同步，已同步的渠道也可能從其他裝置刪除。"
+      "deleteScope": "從本機永久刪除「{{name}}」和已儲存的憑證？若已開啟加密同步，已同步的渠道也可能從其他裝置刪除。",
+      "failoverTitle": "備用渠道 · {{n}}",
+      "failoverAsr": "選擇僅在本機生效。一般聽寫辨識失敗後，依清單順序將完整錄音傳送至勾選的渠道，可能額外計費。",
+      "failoverLlm": "選擇僅在本機生效。一般聽寫潤飾失敗後，依序將原文與已授權的上下文傳送至勾選的渠道，可能額外計費。啟用後一次寫入結果。"
     },
     "providers": {
       "localEngineNoCredentials": "本機引擎不需要 API Key 與網址。",
