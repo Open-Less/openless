@@ -306,6 +306,7 @@ fn history_rows_keep_payload_order_and_allow_row_level_updates() {
         asr_ms: None,
         polish_ms: None,
         references: Vec::new(),
+        polish_skip_reason: None,
     };
     for index in 0..4 {
         store

@@ -620,6 +620,7 @@ impl QaService {
             asr_ms: None,
             polish_ms: None,
             references: Vec::new(),
+            polish_skip_reason: None,
         };
         match persistence.history.append_with_retention(
             session,

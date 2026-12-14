@@ -371,6 +371,22 @@ pub(super) fn hide_selection_polish_capsule_if_current(inner: &Arc<Inner>, expec
     }
 }
 
+/// Selection-polish emit that only happens while `expected_epoch` is still the latest accepted
+/// presentation. Check and emit share the lock, so a dictation/QA capsule or another switch that
+/// arrived in between is never replaced.
+pub(super) fn emit_selection_polish_capsule_if_current(
+    inner: &Arc<Inner>,
+    expected_epoch: u64,
+    state: CapsuleState,
+    message: impl Into<String>,
+) -> Option<u64> {
+    let _event_guard = inner.capsule_event_lock.lock();
+    if inner.capsule_event_epoch.load(Ordering::SeqCst) != expected_epoch {
+        return None;
+    }
+    emit_capsule_with_context_locked(inner, state, 0.0, 0, Some(message.into()), None, true)
+}
+
 #[cfg(test)]
 mod epoch_tests {
     use super::*;
@@ -506,5 +522,55 @@ mod epoch_tests {
             assert_eq!(*visible.lock(), CapsuleState::Error);
             assert_eq!(epoch.load(Ordering::SeqCst), 2);
         }
+    }
+
+    #[tokio::test]
+    async fn selection_polish_hint_is_emitted_only_while_its_epoch_is_current() {
+        let (coordinator, _recorder, data_dir) =
+            super::super::hotkey_loops::less_computer_test_support::fixture_coordinator(
+                crate::types::HotkeyMode::Toggle,
+                std::time::Duration::ZERO,
+            );
+        let inner = &coordinator.inner;
+        let hint = |epoch| {
+            emit_selection_polish_capsule_if_current(
+                inner,
+                epoch,
+                CapsuleState::Done,
+                "style_llm_missing",
+            )
+        };
+
+        let switched =
+            emit_selection_polish_capsule(inner, CapsuleState::Done, "已切换：A").unwrap();
+        let shown = hint(switched).expect("nothing newer was shown, so the hint follows");
+        assert!(shown > switched);
+
+        // A newer selection-polish capsule (a quick A -> B -> A switch) makes the hint stale.
+        let second = emit_selection_polish_capsule(inner, CapsuleState::Done, "已切换：B").unwrap();
+        let message = inner.host.capsule_snapshot().unwrap().payload.message;
+        assert!(hint(shown).is_none());
+        assert_eq!(inner.capsule_event_epoch.load(Ordering::SeqCst), second);
+        assert_eq!(*inner.last_capsule_state.lock(), Some(CapsuleState::Done));
+        assert_eq!(
+            inner.host.capsule_snapshot().unwrap().payload.message,
+            message
+        );
+
+        // So does a dictation capsule: the hint must not replace it with Done.
+        let transcribing =
+            emit_capsule(inner, CapsuleState::Transcribing, 0.0, 0, None, None).unwrap();
+        assert!(hint(second).is_none());
+        assert_eq!(
+            inner.capsule_event_epoch.load(Ordering::SeqCst),
+            transcribing
+        );
+        assert_eq!(
+            *inner.last_capsule_state.lock(),
+            Some(CapsuleState::Transcribing)
+        );
+
+        drop(coordinator);
+        std::fs::remove_dir_all(data_dir).unwrap();
     }
 }

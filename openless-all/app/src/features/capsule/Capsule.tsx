@@ -19,6 +19,7 @@ import { CapsuleTranscriptRail, CapsuleTranslationBadge } from './LiveTranscript
 import { CapsulePickerMenu } from './capsulePickerMenu';
 import { CapsuleStyleBadge } from './CapsuleStyleBadge';
 import { CapsuleReferenceBadge } from './CapsuleReferenceBadge';
+import { capsuleMessageText } from './capsuleMessage';
 import {
   REFERENCE_NOTICE_MS,
   referenceBadgeView,
@@ -680,14 +681,9 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   const renderedState: CapsuleState = state === 'idle' ? lastVisibleState : state;
   const renderedSelectionPolish = state === 'idle' ? lastVisibleSelectionPolish : selectionPolish;
   const renderedMessage =
-    state === 'idle'
-      ? lastVisibleMessage
-      : state === 'transcribing' && localAsrText
-        ? localAsrText
-        : message === 'empty_transcript' ||
-            message === '未识别到语音，录音已保留，可在历史中重新转录'
-          ? t('capsule.emptyTranscript')
-          : message;
+    state === 'transcribing' && localAsrText
+      ? localAsrText
+      : capsuleMessageText(state === 'idle' ? lastVisibleMessage : message, t);
   const liveTranscript = visibleCapsuleTranscript(
     localAsrText,
     transcriptEnabled,

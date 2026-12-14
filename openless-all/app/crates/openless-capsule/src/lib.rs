@@ -101,6 +101,37 @@ pub struct CapsuleLabels {
     pub polish_failed: String,
 }
 
+/// Message code hosts send when a style switch needs a language model that is
+/// not set up. Must equal `OpenLessBackend::style_switch_hint_message()`.
+pub const STYLE_LLM_MISSING_MESSAGE: &str = "style_llm_missing";
+
+/// The native capsule shows `message` verbatim, so host message codes are
+/// mapped here per locale (the webview maps them in `capsuleMessage.ts`).
+pub fn message_text(message: Option<&str>, locale: &str) -> String {
+    let message = message.unwrap_or_default();
+    if message != STYLE_LLM_MISSING_MESSAGE {
+        return message.to_string();
+    }
+    let text = if locale.starts_with("zh-TW") || locale.starts_with("zh-HK") {
+        "未設定語言模型"
+    } else if locale.starts_with("zh") {
+        "未配置语言模型"
+    } else if locale.starts_with("ja") {
+        "LLM未設定"
+    } else if locale.starts_with("ko") {
+        "언어 모델 미설정"
+    } else if locale.starts_with("de") {
+        "Kein LLM"
+    } else if locale.starts_with("fr") {
+        "Aucun LLM"
+    } else if locale.starts_with("es") {
+        "Falta un LLM"
+    } else {
+        "No LLM set up"
+    };
+    text.to_string()
+}
+
 impl Default for CapsuleLabels {
     fn default() -> Self {
         Self::for_locale("en")
@@ -470,6 +501,22 @@ pub fn run_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn style_hint_token_maps_per_locale_and_other_text_passes_through() {
+        let map = message_text;
+        let token = Some(STYLE_LLM_MISSING_MESSAGE);
+        assert_eq!(map(token, "zh-CN"), "未配置语言模型");
+        assert_eq!(map(token, "zh-HK"), "未設定語言模型");
+        assert_eq!(map(token, "ja"), "LLM未設定");
+        assert_eq!(map(token, "ko"), "언어 모델 미설정");
+        assert_eq!(map(token, "es"), "Falta un LLM");
+        assert_eq!(map(token, "fr"), "Aucun LLM");
+        assert_eq!(map(token, "de"), "Kein LLM");
+        assert_eq!(map(token, "en"), "No LLM set up");
+        assert_eq!(map(Some("已切换：正式"), "en"), "已切换：正式");
+        assert_eq!(map(None, "en"), "");
+    }
     fn frame() -> Frame {
         Frame {
             session_id: "new".into(),

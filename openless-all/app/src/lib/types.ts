@@ -104,6 +104,8 @@ export interface DictationSession {
   polishMs: number | null;
   /** Copied texts, links, images, and files captured during this session. */
   references?: HistoryReference[];
+  /** Why the style's polish did not run without a failure ("llmNotConfigured"). Absent otherwise. */
+  polishSkipReason?: string;
 }
 
 export interface DictionaryEntry {

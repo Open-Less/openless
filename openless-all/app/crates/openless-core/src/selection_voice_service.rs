@@ -808,6 +808,7 @@ impl SelectionVoicePersistence {
             asr_ms: None,
             polish_ms: None,
             references: Vec::new(),
+            polish_skip_reason: None,
         };
         let activity_app = session.app_name.clone();
         let mut changed = false;

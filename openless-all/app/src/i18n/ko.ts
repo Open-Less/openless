@@ -356,6 +356,7 @@ export const ko: typeof zhCN = {
     translationChangeFailed: '언어를 변경하지 못했습니다. 다시 선택해 주세요.',
     styleChoose: '출력 스타일 선택',
     styleChangeFailed: '스타일을 변경하지 못했습니다. 다시 선택해 주세요.',
+    styleNeedsLlm: '언어 모델 미설정',
     styleStatus: '출력 스타일',
     translating: '번역 중',
     selectionPolish: {

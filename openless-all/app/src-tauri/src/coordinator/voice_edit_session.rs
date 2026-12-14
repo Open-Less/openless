@@ -650,6 +650,7 @@ fn persist_history(
         asr_ms: None,
         polish_ms: None,
         references: Vec::new(),
+        polish_skip_reason: None,
     };
     backend.upsert_history(
         session,

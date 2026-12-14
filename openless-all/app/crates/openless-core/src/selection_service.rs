@@ -592,6 +592,7 @@ impl SelectionServiceInner {
             asr_ms: None,
             polish_ms: completed.polish_ms,
             references: Vec::new(),
+            polish_skip_reason: None,
         };
         let activity_app = session.app_name.clone();
         let mut changed = false;
@@ -1056,6 +1057,7 @@ pub(crate) fn original_record(
         asr_ms: None,
         polish_ms: None,
         references: Vec::new(),
+        polish_skip_reason: None,
     }
 }
 

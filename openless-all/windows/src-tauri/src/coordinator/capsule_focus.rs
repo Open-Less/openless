@@ -428,6 +428,22 @@ pub(super) fn hide_selection_polish_capsule_if_current(inner: &Arc<Inner>, expec
     }
 }
 
+/// Selection-polish emit that only happens while `expected_epoch` is still the latest accepted
+/// presentation. Check and emit share the lock, so a dictation/QA capsule or another switch that
+/// arrived in between is never replaced.
+pub(super) fn emit_selection_polish_capsule_if_current(
+    inner: &Arc<Inner>,
+    expected_epoch: u64,
+    state: CapsuleState,
+    message: impl Into<String>,
+) -> Option<u64> {
+    let _event_guard = inner.capsule_event_lock.lock();
+    if inner.capsule_event_epoch.load(Ordering::SeqCst) != expected_epoch {
+        return None;
+    }
+    emit_capsule_with_context_locked(inner, state, 0.0, 0, Some(message.into()), None, true)
+}
+
 #[cfg(test)]
 mod epoch_tests {
     use super::*;

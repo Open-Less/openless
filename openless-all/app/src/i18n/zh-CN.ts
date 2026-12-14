@@ -343,6 +343,7 @@ export const zhCN = {
     translationChangeFailed: '语言切换失败，请重新选择。',
     styleChoose: '选择输出风格',
     styleChangeFailed: '风格切换失败，请重新选择。',
+    styleNeedsLlm: '未配置语言模型',
     styleStatus: '输出风格',
     translating: '正在翻译',
     selectionPolish: {

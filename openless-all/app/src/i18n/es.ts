@@ -376,6 +376,7 @@ export const es: typeof zhCN = {
     translationChangeFailed: 'No se pudo cambiar el idioma. Vuelve a seleccionarlo.',
     styleChoose: 'Elegir estilo de salida',
     styleChangeFailed: 'No se pudo cambiar el estilo. Vuelve a seleccionarlo.',
+    styleNeedsLlm: 'Falta un LLM',
     styleStatus: 'Estilo de salida',
     translating: 'Traduciendo',
     selectionPolish: {
