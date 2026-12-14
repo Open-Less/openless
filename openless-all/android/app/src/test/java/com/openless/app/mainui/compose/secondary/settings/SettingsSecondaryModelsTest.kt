@@ -86,8 +86,35 @@ class SettingsSecondaryModelsTest {
         }
         val expanded = generated.uppercase(java.util.Locale.forLanguageTag("tr"))
         assertTrue(expanded.length > generated.length && expanded != generated.uppercase())
-        listOf(generated to expanded, expanded to generated, generated to expanded.lowercase()).forEach { (raw, echo) ->
+        assertReducerMasksEchoes(listOf(generated to expanded, expanded to generated, generated to expanded.lowercase()))
+    }
+
+    @Test
+    fun canonicalLocaleExpansionsAndReorderedMarksAreBlockedInBothDirections() {
+        val locale = java.util.Locale.forLanguageTag("lt")
+        val prefix = (0..6).joinToString("") { ('p'.code + it).toChar().toString() }
+        for (accent in listOf(0x0300, 0x0301, 0x0303)) {
+            val original = java.text.Normalizer.normalize(
+                prefix + 'I' + accent.toChar(), java.text.Normalizer.Form.NFC,
+            )
+            val expanded = original.lowercase(locale)
+            assertTrue(original.length == prefix.length + 1 && expanded.length > original.length)
+            val below = 0x0323.toChar()
+            val reordered = java.text.Normalizer.normalize(expanded + below, java.text.Normalizer.Form.NFD)
+            assertTrue(reordered != expanded + below)
+            assertReducerMasksEchoes(
+                listOf(
+                    original to expanded, expanded to original,
+                    (original + below) to reordered, reordered to (original + below),
+                ),
+            )
+        }
+    }
+
+    private fun assertReducerMasksEchoes(pairs: List<Pair<String, String>>) {
+        pairs.forEach { (raw, echo) ->
             val input = ProviderApiKey.fromInput(raw)
+            assertTrue(input.revealForCredentialAdapter() == raw)
             fun finish(name: String, outcome: SettingsSecondaryCredentialOutcome): SettingsSecondaryReduction {
                 val draft = ProviderDraft(null, name, ProviderKind.ASR, input)
                 val opened = SettingsSecondaryUiState(overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft))
@@ -115,6 +142,10 @@ class SettingsSecondaryModelsTest {
             listOf(state.toast, editor.validationMessage).forEach {
                 assertTrue(it == "Try <redacted-credential> or <redacted-credential> again.")
             }
+            val ordinary = "Please try again later."
+            val safe = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(ordinary)).state
+            assertTrue(safe.toast == ordinary)
+            assertTrue((safe.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft.validationMessage == ordinary)
         }
     }
 

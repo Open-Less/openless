@@ -313,12 +313,17 @@ class SettingsSecondaryStaticContractTest {
     @Test
     fun echoAndRejectionChecksShareFullCaseMappingsAndClosedRetryGrammar() {
         val models = locateSettingsRoot().resolve("SettingsSecondaryModels.kt").readText()
-        assertTrue(models.contains("text.lowercase().uppercase().replace(\"I\\u0307\", \"I\")"))
+        assertTrue(models.contains("internal fun revealForCredentialAdapter(): String = value"))
+        assertTrue(models.contains("Normalizer.normalize(text, Normalizer.Form.NFD)"))
+        assertTrue(models.contains("Normalizer.normalize(decomposed.lowercase().uppercase(), Normalizer.Form.NFD)"))
+        assertTrue(models.contains("val end = nextBoundary(mapped, start)"))
+        assertTrue(models.contains("Character.getType(text.codePointAt(end))"))
         assertTrue(models.contains("folded(text).contains(folded(value))"))
         assertTrue(models.contains("val target = folded(value)"))
         assertTrue(models.contains("val next = nextBoundary(message, end)"))
         assertTrue(models.contains("val after = nextBoundary(message, start)"))
         assertTrue(models.contains("folded(message.substring(start, end)) == target"))
+        assertTrue(models.contains("if (folded(result).contains(target)) return VALIDATION_FALLBACK"))
         assertTrue(models.contains("if (isEchoedIn(redacted)) VALIDATION_FALLBACK"))
         assertTrue(models.contains("[0-9]{1,8} ?(?:ms|milliseconds?)"))
         assertTrue(models.contains("[0-9]{1,3} ?(?:s|sec|seconds?|min|minutes?|hours?)"))

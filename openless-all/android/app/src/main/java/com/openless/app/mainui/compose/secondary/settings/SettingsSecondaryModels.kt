@@ -1,6 +1,7 @@
 package com.openless.app.mainui.compose.secondary.settings
 
 import androidx.compose.runtime.Immutable
+import java.text.Normalizer
 
 const val SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS = 200
 const val SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS = 80
@@ -121,14 +122,40 @@ class ProviderApiKey private constructor(private val value: String) {
     internal fun revealForCredentialAdapter(): String = value
 
     // Both operands are bounded before folding (input, admitted identity or diagnostic).
-    // Expand partial title mappings and capital sharp S, then elide the combining dot
-    // introduced by lowercasing dotted I. Apply the same mapping on both sides.
-    private fun folded(text: String): String = text.lowercase().uppercase().replace("I\u0307", "I")
+    // Compare only: decompose before full case expansion and restore canonical mark
+    // order afterwards. A locale-inserted dot need not be the first mark on its base.
+    private fun folded(text: String): String {
+        val decomposed = Normalizer.normalize(text, Normalizer.Form.NFD)
+        val mapped = Normalizer.normalize(decomposed.lowercase().uppercase(), Normalizer.Form.NFD)
+        if ('\u0307' !in mapped) return mapped
+        return buildString {
+            var start = 0
+            while (start < mapped.length) {
+                val end = nextBoundary(mapped, start)
+                if (mapped[start] == 'I' || mapped[start] == 'J') {
+                    for (index in start until end) {
+                        if (mapped[index] != '\u0307') append(mapped[index])
+                    }
+                } else {
+                    append(mapped, start, end)
+                }
+                start = end
+            }
+        }
+    }
 
-    // Keep a decomposed dotted I together so the sliding widths include its contraction.
+    // Never split a base from marks that normalization may reorder or case mapping may drop.
     private fun nextBoundary(text: String, start: Int): Int {
-        val end = text.offsetByCodePoints(start, 1)
-        return if (text.getOrNull(end) == '\u0307' && text[start].equals('i', ignoreCase = true)) end + 1 else end
+        var end = text.offsetByCodePoints(start, 1)
+        while (end < text.length) {
+            when (Character.getType(text.codePointAt(end))) {
+                Character.NON_SPACING_MARK.toInt(),
+                Character.COMBINING_SPACING_MARK.toInt(),
+                Character.ENCLOSING_MARK.toInt() -> end = text.offsetByCodePoints(end, 1)
+                else -> break
+            }
+        }
+        return end
     }
 
     internal fun isEchoedIn(text: String): Boolean =
@@ -163,6 +190,8 @@ class ProviderApiKey private constructor(private val value: String) {
             }
             append(message, copied, message.length)
         }
+        // A match inside an expansion or mark sequence has no safe original span.
+        if (folded(result).contains(target)) return VALIDATION_FALLBACK
         val redacted = result.replace(value, SETTINGS_SECONDARY_REDACTED_CREDENTIAL, ignoreCase = true)
         return if (isEchoedIn(redacted)) VALIDATION_FALLBACK else redacted
     }
