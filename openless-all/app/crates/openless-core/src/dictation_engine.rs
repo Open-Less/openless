@@ -497,7 +497,9 @@ impl DictationEngine for PipelineDictationEngine {
                 }
             } else {
                 let preparation_result = preparation.prepare().await;
-                if preparation_result.is_err() || session.cancelled.load(Ordering::Acquire) {
+                if (preparation_result.is_err() && !has_local_fallback)
+                    || session.cancelled.load(Ordering::Acquire)
+                {
                     let recording = session
                         .resources
                         .lock()
@@ -1032,6 +1034,10 @@ impl PipelineDictationEngine {
                     )
                 });
             let race = match standby {
+                Some(standby) if context.asr_fallback_on_failure_only => AsrRace::Cloud {
+                    result: transcription.finish().await,
+                    standby: Some(standby),
+                },
                 Some(standby) => {
                     race_cloud_with_local_standby(transcription.finish(), standby).await
                 }
@@ -1306,6 +1312,19 @@ impl PipelineDictationEngine {
             }
             if let Some(commands) = context.voice_activation.as_ref() {
                 transcript.text = commands.clean(&transcript.text);
+            }
+            if local_fallback_used || local_won_race {
+                if let Some(local) = &context.asr_fallback {
+                    log::info!(
+                        "[dictation] session_id={session_id} source=fallback_to_local_offline model={:?}",
+                        local.model
+                    );
+                    // Some native sessions don't supply a label. Never attribute
+                    // their output to the selected cloud channel in history.
+                    asr_call_label.get_or_insert_with(|| {
+                        crate::auxiliary::AsrCallLabel::new(&local.provider_type, local.model.clone())
+                    });
+                }
             }
             let original_asr_text = transcript.text.clone();
             transcript.text = if local_fallback_used || local_won_race
@@ -5798,6 +5817,57 @@ mod tests {
             text: text.into(),
             duration_ms: 25,
         })
+    }
+
+    fn install_pinned_fixture(store: &crate::ModelStore, id: &str) {
+        let entry = store.catalog().find(crate::LocalAsrRuntime::SherpaOnnx, id).unwrap();
+        let dir = store.model_dir(&entry.target).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        let crate::ModelFileSelector::Pinned(files) = &entry.selector else {
+            panic!("expected pinned model");
+        };
+        for file in files {
+            crate::fs_ops::create_file(dir.join(&file.path)).unwrap().set_len(file.size_bytes).unwrap();
+        }
+        crate::fs_ops::write(dir.join(crate::MODEL_READY_SENTINEL), b"ready").unwrap();
+    }
+
+    #[tokio::test]
+    async fn automatic_recovery_uses_installed_priority_and_cleans_offline_text() {
+        let root = std::env::temp_dir().join(format!("asr-recovery-{}", uuid::Uuid::new_v4()));
+        let store = crate::ModelStore::new(crate::ModelStoreConfig::new(root.clone()).unwrap()).unwrap();
+        let prefs = crate::UserPreferences::default();
+        let mut context = (*fallback_context()).clone();
+        context.convert_spoken_numbers_to_arabic = true;
+        context.resolve_installed_fallback(&prefs, &store);
+        assert!(context.asr_fallback.is_none());
+        let offline = BackendError::new(BackendErrorCode::Provider, "connection lost").retryable(true);
+        let (engine, progress, started) = fallback_test_engine(vec![Err(offline.clone()); 3], vec![]);
+        let id = SessionId::new();
+        engine.start(id, Arc::new(context.clone()), progress.clone()).await.unwrap();
+        assert_eq!(engine.finish(id, progress).await.unwrap_err().error, offline);
+        assert_eq!(*started.lock().unwrap(), [CLOUD, CLOUD, CLOUD]);
+
+        for (model, error) in [
+            ("zipformer-zh-14m-streaming", "connection lost"),
+            ("paraformer-zh-en-small-int4-b64", "request timed out"),
+        ] {
+            install_pinned_fixture(&store, model);
+            context.resolve_installed_fallback(&prefs, &store);
+            assert!(context.asr_fallback_on_failure_only);
+            assert_eq!(context.asr_fallback.as_ref().unwrap().model.as_deref(), Some(model));
+            let (engine, progress, started) = fallback_test_engine(
+                vec![Err(BackendError::new(BackendErrorCode::Provider, error).retryable(true))],
+                vec![transcript("一百二十五元")],
+            );
+            let id = SessionId::new();
+            engine.start(id, Arc::new(context.clone()), progress.clone()).await.unwrap();
+            let result = engine.finish(id, progress).await.unwrap();
+            assert_eq!(result.raw_text, "125元。");
+            assert_eq!(result.asr_call_label.unwrap().model.as_deref(), Some(model));
+            assert_eq!(*started.lock().unwrap(), [CLOUD, LOCAL]);
+        }
+        crate::fs_ops::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

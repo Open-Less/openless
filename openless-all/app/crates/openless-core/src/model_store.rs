@@ -1414,6 +1414,24 @@ impl ModelStore {
         Ok(false)
     }
 
+    /// Only Sherpa is guaranteed by supports_sherpa_fallback. Probe in priority
+    /// order, without downloading or loading weights on the capture path.
+    pub(crate) fn installed_sherpa_fallback(&self, selected: &str) -> Option<&str> {
+        let runtime = LocalAsrRuntime::SherpaOnnx;
+        let preferred = [
+            "paraformer-zh-en-small-int4-b64",
+            crate::local_asr_catalog::SHERPA_ZIPFORMER_ZH_14M_ID,
+            selected.trim(),
+        ];
+        preferred.iter()
+            .filter_map(|id| self.catalog.find(runtime, id))
+            .chain(self.catalog.entries().iter().filter(|entry| {
+                entry.target.runtime == runtime && !preferred.contains(&entry.target.model_id())
+            }))
+            .find(|entry| self.is_installed(&entry.target).unwrap_or(false))
+            .map(|entry| entry.target.model_id())
+    }
+
     pub fn runtime_model_dir(&self, target: &LocalAsrTarget) -> Result<PathBuf, BackendError> {
         let primary = self.model_dir(target)?;
         if target.runtime == LocalAsrRuntime::Generic
