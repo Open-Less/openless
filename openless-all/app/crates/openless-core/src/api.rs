@@ -9402,9 +9402,32 @@ impl OpenLessBackend {
 
     pub async fn stop_dictation_session_with_options(
         &self,
+        expected_session_id: Option<SessionId>,
+        options: DictationStopOptions,
+        output_target: Option<DictationOutputTarget>,
+    ) -> Result<DictationResult, BackendError> {
+        self.stop_with_ime_target(expected_session_id, options, output_target, None)
+            .await
+    }
+
+    /// Android IME only: override the frozen target for this utterance, never preferences.
+    pub async fn stop_ime_translation(
+        &self,
+        session: SessionId,
+        options: DictationStopOptions,
+        language: &str,
+    ) -> Result<DictationResult, BackendError> {
+        let target = crate::language_catalog::native_language_name(language);
+        self.stop_with_ime_target(Some(session), options, None, target)
+            .await
+    }
+
+    async fn stop_with_ime_target(
+        &self,
         mut expected_session_id: Option<SessionId>,
         options: DictationStopOptions,
         output_target: Option<DictationOutputTarget>,
+        ime_target: Option<String>,
     ) -> Result<DictationResult, BackendError> {
         let (session_id, context, context_changed) = loop {
             // Register before inspecting the phase so a Starting -> Recording
@@ -9458,7 +9481,13 @@ impl OpenLessBackend {
                             }
                             None | Some(false) => captured.output_target,
                         });
-                        let targeted = captured.with_output_target(target);
+                        let mut targeted = captured.with_output_target(target);
+                        if let Some(language) = &ime_target {
+                            targeted
+                                .polish
+                                .translation_target_language
+                                .clone_from(language);
+                        }
                         let context = match options.translation_requested {
                             Some(requested) => {
                                 Arc::new(targeted.with_translation_requested(requested))
@@ -9476,6 +9505,8 @@ impl OpenLessBackend {
                                 || state.dictation_context.as_ref().is_some_and(|previous| {
                                     previous.polish.translation_active
                                         != context.polish.translation_active
+                                        || previous.polish.translation_target_language
+                                            != context.polish.translation_target_language
                                         || previous.polish.mode != context.polish.mode
                                         || previous.polish.style_system_prompt
                                             != context.polish.style_system_prompt
@@ -16509,6 +16540,39 @@ mod tests {
             Some("captured microphone")
         );
         assert!(last.polish.translation_active);
+        backend.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ime_translation_override_is_one_shot_and_missing_target_uses_frozen_default() {
+        let data_dir = TestDataDir::new("ime-translation-target");
+        let engine = crate::testing::FixtureDictationEngine::successful("raw", "translated");
+        let backend = backend_with_dictation_engine(
+            data_dir.path().to_path_buf(),
+            Arc::new(engine.clone()),
+        );
+        backend.start().await.unwrap();
+        let mut prefs = backend.get_preferences();
+        prefs.translation_target_language = "English".into();
+        prefs.working_languages = vec!["简体中文".into()];
+        backend.set_preferences(prefs).unwrap();
+        let options = DictationStopOptions {
+            translation_requested: Some(true),
+            ..Default::default()
+        };
+        for (choice, expected) in [(Some("日本語"), "日本語"), (None, "English")] {
+            let session = backend.start_dictation().await.unwrap();
+            if let Some(language) = choice {
+                backend.stop_ime_translation(session, options, language).await.unwrap();
+            } else {
+                backend.stop_dictation_session_with_options(Some(session), options, None).await.unwrap();
+            }
+            let contexts = engine.contexts();
+            let polish = &contexts.last().unwrap().polish;
+            assert!(polish.translation_active);
+            assert_eq!(polish.translation_target_language, expected);
+            assert_eq!(backend.get_preferences().translation_target_language, "English");
+        }
         backend.shutdown().await.unwrap();
     }
 

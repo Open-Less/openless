@@ -36,9 +36,9 @@ class ImeF2FloatingTest {
             assertEquals(.45f, body.alpha, .001f)
             val children = (0 until rail.childCount).map(rail::getChildAt)
             assertTrue(children.none { it is SeekBar || it is TextView })
-            assertEquals(listOf("voice", "dock", "hide"), children.filter { it.isClickable }.map { it.tag })
-            var hidden = false
-            shell.controls.hide = { hidden = true }; rail.click("收起键盘"); assertTrue(hidden)
+            assertEquals(listOf("voice", null, "dock"), children.map { it.tag })
+            assertFalse(children[1].isClickable); assertTrue(children[1].width > 0)
+            assertEquals(rail.width, children.last().right)
             prefs.edit().putInt(ImeFloatingPolicy.OPACITY, 75).apply()
             for (view in listOf(body, rail, shell.controls.voice)) assertEquals(.75f, view.alpha, .001f)
             rail.click("恢复到底部停靠"); layout(shell)
@@ -51,19 +51,47 @@ class ImeF2FloatingTest {
             val body = View(c); val shell = ImeFlexShell(c, body); c.setContentView(shell); layout(shell)
             val old = shell.touchBounds(); val ui = shell.controls
             val events = mutableListOf<String>()
-            ui.dictate = { events.add(it.name) }; ui.delete = { events.add("delete") }; ui.enter = { events.add("enter") }
+            val requests = mutableListOf<org.json.JSONObject>()
+            ui.dictate = { events.add(it.target.name); requests.add(org.json.JSONObject().also(it::writeTo)) }
+            ui.delete = { events.add("delete") }; ui.enter = { events.add("enter") }; ui.phrases = { events.add("phrases") }
+            ui.options = { target -> java.util.concurrent.CompletableFuture.completedFuture(listOf(
+                if (target == ImeVoiceSlide.Target.POLISH) ImeFloatingChoice("work", "商务") else ImeFloatingChoice("日本語", "日语")
+            )) }
             ui.rail.click("语音键盘"); layout(shell)
             assertEquals(View.INVISIBLE, body.visibility); assertTrue(shell.touchBounds().height() < old.height())
-            val mic = ui.voice.getChildAt(1) as ImeVoiceButton
             val bar = ui.voice.getChildAt(2) as ViewGroup
-            assertEquals(listOf("modes", "polish", "translation", "erase", "enter"), (0 until bar.childCount).map { bar.getChildAt(it).tag })
-            ui.render("开始",false,false,true,false,null); ui.voice.click("润色"); mic.performClick()
+            val mic = bar.getChildAt(1) as ImeVoiceButton
+            fun side(i: Int) = (bar.getChildAt(i) as ViewGroup).let { group ->
+                (0 until group.childCount).map(group::getChildAt).filter { it.visibility == View.VISIBLE }.map { it.contentDescription }
+            }
+            fun pick(title: String, name: String) {
+                ui.voice.click(title); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                assertEquals(View.VISIBLE, ui.voice.getChildAt(1).visibility)
+                ui.voice.click(name); assertEquals(View.GONE, ui.voice.getChildAt(1).visibility)
+            }
+            ui.render("开始",false,false,true,false,null)
+            assertEquals(listOf("常用语", "打字键盘"), side(0)); assertEquals(listOf("退格", "回车"), side(2))
+            mic.performClick()
             ui.render("实时预览",true,false,false,true,.4f)
             assertEquals("实时预览", (ui.voice.getChildAt(0) as TextView).text)
-            assertFalse(ui.rail.getChildAt(0).isEnabled); ui.voice.click("翻译"); mic.performClick()
-            ui.render("完成",false,false,true,false,null); ui.voice.click("翻译"); mic.performClick()
+            assertFalse(ui.rail.getChildAt(0).isEnabled)
+            assertEquals(listOf("润色"), side(0)); assertEquals(listOf("翻译"), side(2))
+            pick("润色", "商务"); pick("翻译", "日语")
+            ui.render("继续录音",true,false,false,true,.5f)
+            assertEquals(listOf("商务"), side(0)); assertEquals(listOf("日语"), side(2))
+            mic.performClick(); assertEquals("work", requests.last().getString("styleId"))
+            assertEquals("日本語", requests.last().getString("imeTranslationTarget"))
+            ui.render("完成",false,false,true,false,null)
+            ui.render("再次录音",true,false,false,true,null); ui.voice.click("翻译"); mic.performClick()
+            assertFalse(requests.last().has("imeTranslationTarget")); assertFalse(requests.last().has("styleId"))
+            ui.render("完成",false,false,true,false,null)
+            ui.render("录音",true,false,false,true,null); mic.performClick()
+            assertTrue(requests.last().getBoolean("imeFloatingPolish"))
+            ui.render("完成",false,false,true,false,null)
             ui.voice.click("退格"); ui.voice.click("回车")
-            assertEquals(listOf("POLISH", "TRANSLATE", "NORMAL", "delete", "enter"), events)
+            assertEquals(listOf("POLISH", "TRANSLATE", "TRANSLATE", "POLISH", "delete", "enter"), events)
+            ui.voice.click("常用语"); layout(shell); assertEquals("phrases", events.last()); assertEquals(View.VISIBLE, body.visibility)
+            ui.rail.click("语音键盘"); layout(shell)
             ui.voice.click("打字键盘"); layout(shell); assertEquals(View.VISIBLE, body.visibility); assertEquals(old, shell.touchBounds())
         }
     }

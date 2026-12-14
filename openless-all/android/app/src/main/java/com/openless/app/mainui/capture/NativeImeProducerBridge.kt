@@ -174,7 +174,16 @@ class NativeImeProducerBridge(
         p.explicitPolish = source == CaptureProducerSource.IME && args.optBoolean("polish") &&
             !p.args.optBoolean("cloud") && !p.args.optBoolean("quickNote") &&
             !p.args.optBoolean("translation") && !p.args.optBoolean("raw")
-        if (p.explicitPolish) flags.put("raw", true)
+        if (source == CaptureProducerSource.IME && args.optBoolean("imeFloatingPolish") &&
+            !p.args.optBoolean("cloud") && !p.args.optBoolean("quickNote") && !p.args.optBoolean("raw")) {
+            p.explicitPolish = true
+            (args.opt("styleId") as? String)?.let { p.args.put("styleId", it) }
+            if (p.args.optBoolean("translation")) {
+                (args.opt("imeTranslationTarget") as? String)?.let { flags.put("imeTranslationTarget", it) }
+            }
+        }
+        // Translation must run before the optional one-shot style pass.
+        if (p.explicitPolish && !p.args.optBoolean("translation")) flags.put("raw", true)
         ui.invoke(scope,"capture_finish",flags,{it as? JSONObject?:error("Missing dictation result")}){result->
             if(p.terminal||p.cancelled)return@invoke
             result.fold({completed(p,it)},{
@@ -234,7 +243,8 @@ class NativeImeProducerBridge(
                 if (p.terminal || p.cancelled) return@Runnable
                 if (liveTarget(p)) deliver(p, result, text, true) else error(p, "Cancelled")
             }.also { handler.postDelayed(it, 30_000L) }
-            p.polishCall = ui.invoke(scope, "ime_clipboard_polish", JSONObject().put("text", text),
+            val polishArgs = JSONObject().put("text", text).put("styleId", p.args.opt("styleId"))
+            p.polishCall = ui.invoke(scope, "ime_clipboard_polish", polishArgs,
                 { value -> (value as? String)?.takeIf { it.isNotBlank() } ?: error("Empty polish result") }) { reply ->
                 if (p.terminal || p.cancelled) return@invoke
                 if (!liveTarget(p)) { error(p, "Cancelled"); return@invoke }

@@ -460,6 +460,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             put("action", action)
             put("requestId", imeRequestId)
             imeSessionId?.let { put("sessionId", it) }
+            if (action == "stop") floatingRelease?.writeTo(this)
             put("translation", typingVoiceRelease == ImeVoiceSlide.Target.TRANSLATE)
             put("raw", rawModeArmed || speechDraft!=null)
             put("polish", action == "stop" && typingVoiceRelease == ImeVoiceSlide.Target.POLISH && speechDraft == null)
@@ -662,6 +663,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // stops (skip the LLM polish step). Reset whenever a fresh recording
     // starts or is cancelled, so it never leaks into a later utterance.
     private var typingVoiceRelease = ImeVoiceSlide.Target.NORMAL
+    private var floatingRelease: ImeFloatingRelease? = null
     private var rawModeArmed = false
         set(value) {
             if (value) pendingCloudArm = false
@@ -1248,10 +1250,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return ImeFlexShell(this, raised).also { shell ->
             flexShell = shell
             shell.refreshVoice = { renderVoiceUi() }
-            shell.controls.dictate = { target ->
-                if (recording) releasePanelVoice(target) else startToolbarDictation(holdCapture = true)
+            shell.controls.dictate = { choice ->
+                if (recording) {
+                    floatingRelease = choice
+                    releasePanelVoice(choice.target)
+                } else startToolbarDictation(holdCapture = true)
             }
-            shell.controls.hide = ::hideKeyboardPanel
+            shell.controls.phrases = {
+                selectInputMode(InputMode.CLIPBOARD)
+                clipboardPanel?.showPhrases()
+            }
             shell.controls.delete = { if (!dictationEditingLocked()) deleteBackward() }
             shell.controls.enter = { if (!dictationEditingLocked()) sendEnterKey() }
             typingPanel?.let { shell.attachOverlay(it.preeditHeadroom) }
@@ -3306,6 +3314,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             recording = true
             processing = false
             typingVoiceRelease = ImeVoiceSlide.Target.NORMAL
+            floatingRelease = null
             rawModeArmed = false
             quickNoteArmed = false
             cloudNoteArmed = false

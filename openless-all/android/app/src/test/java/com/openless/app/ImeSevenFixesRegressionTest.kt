@@ -70,12 +70,13 @@ class ImeSevenFixesRegressionTest {
                     val body = shell.touchBounds().apply { offset(origin[0], origin[1]) }
                     val slot = requireNotNull(ImeVisibleGeometry.inWindow(head))
                     assertFalse("fixed nonempty slot $form/$state", slot.isEmpty)
-                    val rail = if (shell.floating) requireNotNull(ImeVisibleGeometry.inWindow(shell.controls.rail)) else null
+                    val rail = ImeVisibleGeometry.inWindow(shell.controls.rail)
+                    assertEquals(shell.floating && spelling == null, rail != null)
                     assertEquals("slot ends at first control $form/$state", rail?.top ?: body.top, slot.bottom)
                     if (rail != null) assertEquals(body.top, rail.bottom)
                     assertEquals(if (shell.floating) origin[1] + shell.height else body.top, insets.contentTopInsets)
                     assertEquals(insets.contentTopInsets, insets.visibleTopInsets)
-                    val geometry = listOf(body.top, body.bottom, insets.contentTopInsets, slot.top, host.height, shell.height)
+                    val geometry = listOf(body.top, body.bottom, insets.contentTopInsets, slot.top + (rail?.height() ?: 0), host.height, shell.height)
                     if (state == 0) baseline = geometry
                     else assertEquals("zero pixels of movement in $form/$state", baseline, geometry)
 

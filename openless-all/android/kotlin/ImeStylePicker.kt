@@ -27,11 +27,13 @@ internal object ImeStylePicker {
         }
     }
 
-    fun choose(anchor: View, valid: () -> Boolean, selected: (String) -> Unit) {
-        CompletableFuture.supplyAsync {
+    fun enabledStyles() = CompletableFuture.supplyAsync {
             val rows = invoke("list_style_packs") as JSONArray
             (0 until rows.length()).map { rows.getJSONObject(it) }.filter { it.optBoolean("enabled", true) }
-        }.whenComplete { rows, error -> anchor.post {
+        }
+
+    fun choose(anchor: View, valid: () -> Boolean, selected: (String) -> Unit) {
+        enabledStyles().whenComplete { rows, error -> anchor.post {
             if (!valid() || !anchor.isAttachedToWindow) return@post
             if (error != null || rows.isNullOrEmpty()) {
                 Toast.makeText(anchor.context, "暂无可用风格包，请先在设置中配置", Toast.LENGTH_SHORT).show()

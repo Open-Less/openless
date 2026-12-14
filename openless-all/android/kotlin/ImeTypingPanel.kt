@@ -1267,6 +1267,9 @@ internal class ImeTypingPanel(
     // The full-width strip sits above the header. A header chip must own the row
     // even if a late prediction or audio frame causes a repaint.
     private fun mathRows() = candidates.firstOrNull()?.identity?.source == "actor:math"
+    internal val choosingText: Boolean get() = !candidatePreedit.isNullOrEmpty() ||
+        (candidateStrip.visibility == VISIBLE && candidates.isNotEmpty() && !quickChipVisible)
+
     private fun syncCandidateVisibility() {
         val math = mathRows()
         val strip = if (quickChipVisible) compactHeader == null else candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty()

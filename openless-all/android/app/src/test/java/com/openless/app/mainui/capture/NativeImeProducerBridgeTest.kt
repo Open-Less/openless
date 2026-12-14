@@ -120,9 +120,11 @@ class NativeImeProducerBridgeTest {
             bridge.updateOwner(candidate, active, attached, sensitive)
         }
         fun command(action: String, id: Long = 11, candidate: CaptureProducerOwner = owner,
-            session: String? = null, raw: Boolean = false, quick: Boolean = false, cloud: Boolean = false, translation: Boolean = false, polish: Boolean = false): JSONObject {
+            session: String? = null, raw: Boolean = false, quick: Boolean = false, cloud: Boolean = false, translation: Boolean = false, polish: Boolean = false,
+            floating: com.openless.app.ImeFloatingRelease? = null): JSONObject {
             val a = JSONObject().put("action", action).put("requestId", id)
                 .put("polish", polish).put("raw", raw).put("quickNote", quick).put("cloud", cloud).put("translation", translation)
+            floating?.writeTo(a)
             if (session != null) a.put("sessionId", session)
             return JSONObject(bridge.command(candidate, a.toString()))
         }
@@ -154,6 +156,21 @@ class NativeImeProducerBridgeTest {
         f.command("stop", raw = true); f.core("transcript_delta", delta); f.ui.pump()
         assertEquals(listOf("started", "partial", "completed"), f.events.map { it.getString("kind") })
         assertEquals(0, f.ui.count("ime_clipboard_polish")); f.close()
+    }
+
+    @Test fun floatingTranslationPreservesDefaultOrOverrideAndPolishesWithChosenPack() {
+        for (language in listOf(null, com.openless.app.ImeFloatingChoice("日本語", "日语"))) {
+            val f = Fixture(); f.attach(); f.command("start")
+            val choice = com.openless.app.ImeFloatingRelease(com.openless.app.ImeFloatingChoice("work", "商务"), true, language)
+            f.command("stop", translation = true, floating = choice)
+            f.promote(); f.ui.pump(); f.bound(); f.ui.pump()
+            val finish = f.ui.calls.single { it.first == "capture_finish" }.second
+            assertTrue(finish.getBoolean("translation")); assertFalse(finish.getBoolean("raw"))
+            assertEquals(language?.id, finish.opt("imeTranslationTarget"))
+            val polish = f.ui.calls.single { it.first == "ime_clipboard_polish" }.second
+            assertEquals("work", polish.getString("styleId")); assertEquals("result", polish.getString("text"))
+            f.close()
+        }
     }
 
     @Test fun explicitSwipePolishesEvenShortSpeechOnceAndFallsBackOnEmptyReply() {
