@@ -21,6 +21,11 @@ import com.openless.app.mainui.compose.navigation.FabRoute
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
 import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
 import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.routes.settings.SettingsRouteIntent
+import com.openless.app.mainui.compose.routes.settings.SettingsRouteState
+import com.openless.app.mainui.compose.routes.styles.StyleRouteIntent
+import com.openless.app.mainui.compose.routes.styles.StyleRouteState
+import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEntry
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEffect
 import com.openless.app.mainui.compose.secondary.history.HistoryPeelOperation
@@ -41,6 +46,9 @@ sealed interface ComposeHostIntent {
     data object DismissMigrationNotice : ComposeHostIntent
     data class PrimaryNavigation(val value: com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent) : ComposeHostIntent
     data class Overview(val value: OverviewIntent) : ComposeHostIntent
+    data class Vocabulary(val value: VocabularyRouteIntent) : ComposeHostIntent
+    data class Style(val value: StyleRouteIntent) : ComposeHostIntent
+    data class Settings(val value: SettingsRouteIntent) : ComposeHostIntent
     data class HistorySecondary(val value: com.openless.app.mainui.compose.secondary.history.HistorySecondaryIntent) : ComposeHostIntent
     data class History(val value: HistoryIntent) : ComposeHostIntent
     data class HistoryQueryChanged(val value: String) : ComposeHostIntent
@@ -96,6 +104,10 @@ data class ComposeHostState(
     val historySecondary: HistorySecondaryUiState? = null,
     val history: com.openless.app.mainui.compose.history.HistoryUiState =
         com.openless.app.mainui.compose.history.HistoryUiState(),
+    val vocabularyFilter: com.openless.app.mainui.compose.routes.vocab.VocabularyFilter =
+        com.openless.app.mainui.compose.routes.vocab.VocabularyFilter.ALL,
+    val style: StyleRouteState = StyleRouteState.initial(),
+    val settings: SettingsRouteState = SettingsRouteState.initial(),
     val hostError: String? = null,
     val migrationNotice: String? = null,
     val nativeControlsUnavailableNotice: String =
@@ -257,6 +269,39 @@ class ComposeMainHost(
                 historyIntentForOverviewIntent(intent.value)?.let(historyHolder::dispatch)
                     ?: bridgeIntentForOverviewIntent(intent.value, state.bridge.section)?.let(adapter::dispatch)
             }
+            is ComposeHostIntent.Vocabulary -> {
+                val nextFilter = when (val value = intent.value) {
+                    is VocabularyRouteIntent.SetFilter -> value.filter
+                    else -> state.vocabularyFilter
+                }
+                stateHolder.value = stateHolder.value.copy(vocabularyFilter = nextFilter)
+                when (intent.value) {
+                    VocabularyRouteIntent.Refresh -> adapter.dispatch(Issue14UiIntent.RefreshVocabulary)
+                    is VocabularyRouteIntent.ToggleEnabled -> adapter.dispatch(
+                        Issue14UiIntent.SetVocabularyEnabled(
+                            intent.value.row.id,
+                            intent.value.row.enabled.not(),
+                        ),
+                    )
+                    VocabularyRouteIntent.Add,
+                    VocabularyRouteIntent.Menu,
+                    is VocabularyRouteIntent.SetFilter -> Unit
+                }
+            }
+            is ComposeHostIntent.Style -> {
+                val reduction = com.openless.app.mainui.compose.routes.styles.reduceStyleRoute(
+                    state.style,
+                    intent.value,
+                )
+                stateHolder.value = stateHolder.value.copy(style = reduction.state)
+            }
+            is ComposeHostIntent.Settings -> {
+                val reduction = com.openless.app.mainui.compose.routes.settings.reduceSettingsRoute(
+                    state.settings,
+                    intent.value,
+                )
+                stateHolder.value = stateHolder.value.copy(settings = reduction.state)
+            }
             is ComposeHostIntent.HistoryQueryChanged -> state.historySecondary?.let { current ->
                 val next = reconcileHistorySecondaryForHistoryState(
                     current.copy(query = truncateHistoryQuery(intent.value)),
@@ -329,8 +374,12 @@ class ComposeMainHost(
     /** External NativeEntryPoints replace the route without creating navigation history. */
     fun replaceRoute(route: String, section: String) {
         if (closed) return
-        if (state.historySecondary != null) {
-            stateHolder.value = stateHolder.value.copy(historySecondary = null)
+        val historyRouteActive = state.bridge.route.equals("history", ignoreCase = true)
+        if (state.historySecondary != null || historyRouteActive) {
+            stateHolder.value = stateHolder.value.copy(
+                historySecondary = null,
+                history = com.openless.app.mainui.compose.history.HistoryUiState(),
+            )
             historyHolder.dispatch(HistoryIntent.Stop)
         }
         val current = state.bridge

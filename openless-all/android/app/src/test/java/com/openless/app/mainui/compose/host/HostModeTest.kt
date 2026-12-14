@@ -36,14 +36,16 @@ class HostModeTest {
         assertEquals(true, ComposeHostState().nativeControlsUnavailableNotice.contains("Return to Views"))
     }
 
-    @Test fun hostRegistersHomeAndPrimaryHistoryEntries() {
+    @Test fun hostRegistersHomeHistoryAndExistingParentEntries() {
         assertEquals(
-            listOf("route.home", "route.history"),
+            listOf("route.home", "route.history", "route.vocabulary", "route.settings", "route.styles"),
             ComposeHostRouteRegistry.registrations.map { it.id.stableId },
         )
         assertEquals("route.home", ComposeHostRouteRegistry.registrationFor(" OVERVIEW ")?.id?.stableId)
         assertEquals("route.history", ComposeHostRouteRegistry.registrationFor("history")?.id?.stableId)
-        assertEquals(null, ComposeHostRouteRegistry.registrationFor("vocabulary"))
+        assertEquals("route.vocabulary", ComposeHostRouteRegistry.registrationFor("vocabulary")?.id?.stableId)
+        assertEquals("route.settings", ComposeHostRouteRegistry.registrationFor("settings")?.id?.stableId)
+        assertEquals("route.styles", ComposeHostRouteRegistry.registrationFor("style")?.id?.stableId)
     }
 
     @Test fun historyEntryPointsResolveToTypedDocklessSecondaryRoutes() {

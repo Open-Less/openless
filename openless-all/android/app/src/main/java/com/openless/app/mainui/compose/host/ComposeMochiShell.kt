@@ -30,6 +30,9 @@ import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.components.dock.GlobalDockAndFab
 import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
 import com.openless.app.mainui.compose.routes.home.HomeRoute
+import com.openless.app.mainui.compose.routes.vocab.VocabularyRoute
+import com.openless.app.mainui.compose.routes.settings.SettingsRoute
+import com.openless.app.mainui.compose.routes.styles.StyleRoute
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryScreen
 import com.openless.app.mainui.compose.history.HistoryScreen
 import com.openless.app.mainui.compose.history.HistoryListPhase
@@ -165,6 +168,26 @@ private fun ComposeMochiShellContent(
                 onIntent = { onIntent(ComposeHostIntent.History(it)) },
                 modifier = Modifier.fillMaxSize(),
             )
+            com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Vocabulary ->
+                VocabularyRoute(
+                    state = state.bridge,
+                    filter = state.vocabularyFilter,
+                    onIntent = { onIntent(ComposeHostIntent.Vocabulary(it)) },
+                    onBridgeIntent = { onIntent(ComposeHostIntent.Bridge(it)) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Settings ->
+                SettingsRoute(
+                    state = state.settings,
+                    onIntent = { onIntent(ComposeHostIntent.Settings(it)) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles ->
+                StyleRoute(
+                    state = state.style,
+                    onIntent = { onIntent(ComposeHostIntent.Style(it)) },
+                    modifier = Modifier.fillMaxSize(),
+                )
             else -> Column(
                 modifier = Modifier
                     .fillMaxSize()

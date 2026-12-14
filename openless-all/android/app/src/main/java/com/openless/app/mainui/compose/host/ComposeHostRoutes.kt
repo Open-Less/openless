@@ -15,6 +15,7 @@ import com.openless.app.mainui.compose.overview.OverviewCapabilityState
 import com.openless.app.mainui.compose.overview.OverviewDistributionState
 import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.overview.OverviewUiState
+import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import com.openless.app.mainui.components.StyleSection
 import java.util.Locale
 
@@ -28,6 +29,9 @@ object ComposeHostRouteRegistry {
     val registrations: List<ComposeHostRouteRegistration> = listOf(
         ComposeHostRouteRegistration(PrimaryRouteId.HOME, "overview"),
         ComposeHostRouteRegistration(PrimaryRouteId.HISTORY, "history"),
+        ComposeHostRouteRegistration(PrimaryRouteId.VOCABULARY, "vocabulary"),
+        ComposeHostRouteRegistration(PrimaryRouteId.SETTINGS, "settings"),
+        ComposeHostRouteRegistration(PrimaryRouteId.STYLES, "style"),
     )
 
     fun registrationFor(route: String): ComposeHostRouteRegistration? =
