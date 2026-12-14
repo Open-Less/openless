@@ -156,16 +156,18 @@ class ProviderApiKey private constructor(private val value: String) {
 
     private fun comparisonForms(text: String): Set<String> = setOf(folded(text), expandedFirst(text))
 
+    private fun isMark(point: Int): Boolean = when (Character.getType(point)) {
+        Character.NON_SPACING_MARK.toInt(),
+        Character.COMBINING_SPACING_MARK.toInt(),
+        Character.ENCLOSING_MARK.toInt() -> true
+        else -> false
+    }
+
     // Group marks only for dot removal, not for selecting possible echo boundaries.
     private fun nextBoundary(text: String, start: Int): Int {
         var end = text.offsetByCodePoints(start, 1)
-        while (end < text.length) {
-            when (Character.getType(text.codePointAt(end))) {
-                Character.NON_SPACING_MARK.toInt(),
-                Character.COMBINING_SPACING_MARK.toInt(),
-                Character.ENCLOSING_MARK.toInt() -> end = text.offsetByCodePoints(end, 1)
-                else -> break
-            }
+        while (end < text.length && isMark(text.codePointAt(end))) {
+            end = text.offsetByCodePoints(end, 1)
         }
         return end
     }
@@ -236,8 +238,36 @@ class ProviderApiKey private constructor(private val value: String) {
         return containsForm(text, targets) || echoSpans(text, targets)?.isEmpty() != true
     }
 
-    private fun containsForm(text: String, targets: Set<String>): Boolean =
-        comparisonForms(text).any { field -> targets.any { target -> field.contains(target) } }
+    // Independently expanded clusters can place marks on either side of a new base.
+    // Compare bases only AFTER folding so marks that expand into letters survive.
+    // This projection cannot identify safe mask offsets; use it only to veto publication
+    // or residual feedback after the original-span masks have been applied.
+    private fun bases(mapped: String): String = buildString {
+        var index = 0
+        while (index < mapped.length) {
+            val point = mapped.codePointAt(index)
+            val next = index + Character.charCount(point)
+            if (!isMark(point)) append(mapped, index, next)
+            index = next
+        }
+    }
+
+    private fun containsForm(text: String, targets: Set<String>): Boolean {
+        val fields = comparisonForms(text)
+        if (fields.any { field -> targets.any { target -> field.contains(target) } }) return true
+        // Mark placement cannot differ in plain text. In particular, a mark-heavy
+        // key must not turn an empty or single-letter projection into a wildcard.
+        val target = targets.first()
+        val needle = bases(target)
+        if (needle.isEmpty() || needle == target) return false
+        val field = fields.first()
+        val haystack = bases(field)
+        if (haystack == field || !haystack.contains(needle)) return false
+        // For short projections also require enough mark units for the key.
+        // Locale dots can disappear during folding and are not required evidence.
+        val required = target.length - needle.length - target.count { it == '\u0307' }
+        return needle.length >= MIN_LENGTH || field.length - haystack.length >= required
+    }
 
     internal fun redactFrom(message: String): String {
         if (value.isEmpty()) return message

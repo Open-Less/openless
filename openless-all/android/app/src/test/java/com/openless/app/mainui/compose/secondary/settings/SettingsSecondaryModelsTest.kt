@@ -128,7 +128,46 @@ class SettingsSecondaryModelsTest {
         }
     }
 
-    private fun assertReducerMasksEchoes(pairs: List<Pair<String, String>>, suffix: String = "") {
+    @Test
+    fun independentClusterExpansionsFailClosedInBothDirectionsAfterNormalization() {
+        val prefix = (0..4).joinToString("") { ('a'.code + it).toChar().toString() }
+        val clusters = listOf(0x1FB3, 0x1FC3, 0x1FF3).map { it.toChar().toString() + 0x0301.toChar() }
+        fun normalize(text: String) = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
+        for (first in clusters) {
+            for (second in clusters) {
+                val original = prefix + first + second
+                val left = normalize(prefix + first.uppercase() + second)
+                val right = normalize(prefix + first + second.uppercase())
+                assertTrue(left != right && left != normalize(original) && right != normalize(original))
+                assertReducerMasksEchoes(
+                    listOf(
+                        original to left, left to original, original to right, right to original,
+                        left to right, right to left,
+                    ),
+                    ambiguous = true,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun shortOrEmptyBaseSequencesDoNotSuppressUnrelatedFeedback() {
+        val marks = 0x0301.toChar().toString().repeat(8)
+        for (raw in listOf(marks, 'e' + marks)) {
+            val input = ProviderApiKey.fromInput(raw)
+            assertTrue(input.isAcceptable())
+            for (message in listOf("Please try again later.", "R\u00e9essayez plus tard.")) {
+                assertFalse(input.isEchoedIn(message))
+                assertTrue(input.redactFrom(message) == message)
+            }
+        }
+    }
+
+    private fun assertReducerMasksEchoes(
+        pairs: List<Pair<String, String>>,
+        suffix: String = "",
+        ambiguous: Boolean = false,
+    ) {
         pairs.forEach { (raw, transformed) ->
             val echo = transformed + suffix
             val input = ProviderApiKey.fromInput(raw)
@@ -154,12 +193,24 @@ class SettingsSecondaryModelsTest {
                 assertFalse(rejected.state.saving)
                 assertTrue(rejected.state.toast == "Provider identity was rejected.")
             }
-            val detail = "Try $echo or $echo again."
-            val state = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(detail)).state
-            val editor = (state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
-            listOf(state.toast, editor.validationMessage).forEach {
-                assertTrue(it == "Try <redacted-credential>$suffix or <redacted-credential>$suffix again.")
+            val details = if (ambiguous) {
+                listOf("Try $echo again.", "Try $raw or $echo again.")
+            } else {
+                listOf("Try $echo or $echo again.")
             }
+            val expected = if (ambiguous) {
+                "Provider error: <redacted-credential>. Check credentials and retry."
+            } else {
+                "Try <redacted-credential>$suffix or <redacted-credential>$suffix again."
+            }
+            for (detail in details) {
+                val state = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(detail)).state
+                val editor = (state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+                assertTrue(state.toast == expected && editor.validationMessage == expected)
+            }
+            val admitted = finish("Cloud", SettingsSecondaryCredentialOutcome.Accepted("asr:cloud"))
+            assertTrue(admitted.effect is SettingsSecondaryEffect.AutoSave)
+            assertTrue(admitted.state.providers.single().id == "asr:cloud")
             val ordinary = "Please try again later."
             val safe = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(ordinary)).state
             assertTrue(safe.toast == ordinary)
