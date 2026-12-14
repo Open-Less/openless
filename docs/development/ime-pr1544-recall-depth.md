@@ -1,5 +1,7 @@
 # PR #1544: bounded local recall
 
+For the subsequent full-pinyin decoder, Emoji, same-corpus delta and synthetic key matrix, see [mixed publication](ime-pr1544-mixed-publication.md). The measurements below are the earlier baseline.
+
 ## Scope and provenance
 
 No proprietary dictionaries or weights were imported. English grows from 16,000 to 32,000 entries from the already-pinned FrequencyWords/OpenSubtitles source (CC BY-SA 4.0). Common technical spellings are hand-authored. Chinese retains the existing general 24,000-phrase vocabulary and adds an optional 72,000-phrase `zh-long.tsv` tier from the same pinned Rime Ice `base.dict.yaml` (GPL-3.0). Attribution ships with both mobile resource channels. The long tier is content-hashed in `lexicon-v1.json`, loaded once, and does not enlarge glide or short-query prediction vocabularies. Older installations without the tier remain supported.
