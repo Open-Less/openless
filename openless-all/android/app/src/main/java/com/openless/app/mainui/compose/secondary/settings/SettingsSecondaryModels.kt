@@ -100,6 +100,12 @@ data class ProviderUi(
     val configured: Boolean = false,
 ) {
     init {
+        require(id.length <= 2 * SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS) {
+            "Provider identity exceeds the presentation bound"
+        }
+        require(name.length <= 2 * SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS) {
+            "Provider name exceeds the presentation bound"
+        }
         require(id.isNotBlank()) { "Provider identity must not be blank" }
         require(id.codePointCount(0, id.length) <= SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS) {
             "Provider identity exceeds the presentation bound"
@@ -144,6 +150,12 @@ class ProviderApiKey private constructor(private val value: String) {
         }
     }
 
+    // NFD can move a mark across a character that expands into a new base.
+    // Keep both orders for each operand, without changing the adapter input.
+    private fun expandedFirst(text: String): String = folded(text.uppercase())
+
+    private fun comparisonForms(text: String): Set<String> = setOf(folded(text), expandedFirst(text))
+
     // Group marks only for dot removal, not for selecting possible echo boundaries.
     private fun nextBoundary(text: String, start: Int): Int {
         var end = text.offsetByCodePoints(start, 1)
@@ -162,7 +174,16 @@ class ProviderApiKey private constructor(private val value: String) {
     // depends on the base inside the span. Only an exact isolated fold proves a match.
     private fun weight(mapped: String): Long = mapped.sumOf { if (it == '\u0307') 0L else it.code + 1L }
 
-    private fun echoSpans(text: String, target: String): List<IntRange>? {
+    private fun echoSpans(text: String, targets: Set<String>): List<IntRange>? {
+        val spans = mutableSetOf<IntRange>()
+        for (target in targets) {
+            spans.addAll(matchingSpans(text, target, ::folded) ?: return null)
+            spans.addAll(matchingSpans(text, target, ::expandedFirst) ?: return null)
+        }
+        return spans.sortedBy { it.first }
+    }
+
+    private fun matchingSpans(text: String, target: String, fold: (String) -> String): List<IntRange>? {
         val wanted = weight(target)
         val weights = LongArray(text.length)
         var index = 0
@@ -171,7 +192,7 @@ class ProviderApiKey private constructor(private val value: String) {
             weights[index] = if (text[index] < '\u0080') {
                 text[index].uppercaseChar().code + 1L
             } else {
-                weight(folded(text.substring(index, next)))
+                weight(fold(text.substring(index, next)))
             }
             index = next
         }
@@ -192,7 +213,7 @@ class ProviderApiKey private constructor(private val value: String) {
             while (sum == wanted && candidate > start) {
                 budget -= candidate - start
                 if (budget < 0) return null
-                if (folded(text.substring(start, candidate)) == target) {
+                if (fold(text.substring(start, candidate)) == target) {
                     matches.add(start until candidate)
                     start = candidate
                     // Only zero-weight dots can follow a shorter matching candidate.
@@ -211,17 +232,21 @@ class ProviderApiKey private constructor(private val value: String) {
 
     internal fun isEchoedIn(text: String): Boolean {
         if (text.contains(value, ignoreCase = true)) return true
-        val target = folded(value)
-        return folded(text).contains(target) || echoSpans(text, target)?.isEmpty() != true
+        val targets = comparisonForms(value)
+        return containsForm(text, targets) || echoSpans(text, targets)?.isEmpty() != true
     }
+
+    private fun containsForm(text: String, targets: Set<String>): Boolean =
+        comparisonForms(text).any { field -> targets.any { target -> field.contains(target) } }
 
     internal fun redactFrom(message: String): String {
         if (value.isEmpty()) return message
-        val target = folded(value)
-        val spans = echoSpans(message, target) ?: return VALIDATION_FALLBACK
+        val targets = comparisonForms(value)
+        val spans = echoSpans(message, targets) ?: return VALIDATION_FALLBACK
         var copied = 0
         val result = buildString {
             for (span in spans) {
+                if (span.first < copied) return VALIDATION_FALLBACK
                 append(message, copied, span.first)
                 append(SETTINGS_SECONDARY_REDACTED_CREDENTIAL)
                 copied = span.last + 1
@@ -229,7 +254,7 @@ class ProviderApiKey private constructor(private val value: String) {
             append(message, copied, message.length)
         }
         // A match inside an expansion or mark sequence has no safe original span.
-        if (folded(result).contains(target)) return VALIDATION_FALLBACK
+        if (containsForm(result, targets)) return VALIDATION_FALLBACK
         val redacted = result.replace(value, SETTINGS_SECONDARY_REDACTED_CREDENTIAL, ignoreCase = true)
         return if (isEchoedIn(redacted)) VALIDATION_FALLBACK else redacted
     }

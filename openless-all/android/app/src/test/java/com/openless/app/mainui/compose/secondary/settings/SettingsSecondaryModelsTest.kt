@@ -113,6 +113,21 @@ class SettingsSecondaryModelsTest {
         }
     }
 
+    @Test
+    fun uppercaseBeforeDecompositionProtectsBothIdentitiesAndFeedbackInEitherDirection() {
+        val prefix = (0..6).joinToString("") { ('a'.code + it).toChar().toString() }
+        for (letter in listOf(0x1FB3, 0x1FC3, 0x1FF3)) {
+            val original = prefix + letter.toChar() + 0x0301.toChar()
+            val expanded = original.uppercase()
+            assertTrue(expanded.length > original.length)
+            val pairs = listOf(original to expanded, expanded to original)
+            assertReducerMasksEchoes(pairs)
+            // A lower-class trailing mark moves inside the echo under whole-field NFD.
+            assertReducerMasksEchoes(pairs, suffix = 0x0323.toChar().toString())
+            assertReducerMasksEchoes(pairs.map { (raw, echo) -> (raw + prefix) to (echo + prefix.uppercase()) })
+        }
+    }
+
     private fun assertReducerMasksEchoes(pairs: List<Pair<String, String>>, suffix: String = "") {
         pairs.forEach { (raw, transformed) ->
             val echo = transformed + suffix
@@ -1418,6 +1433,24 @@ class SettingsSecondaryModelsTest {
         assertEquals("asr:cloud-1", accepted.state.providers.single().id)
         assertEquals(SettingsSecondaryOverlay.None, accepted.state.overlay)
         assertTrue(accepted.effect is SettingsSecondaryEffect.AutoSave)
+    }
+
+    @Test
+    fun providerConstructionAndCopyBoundBothFieldsWithoutSplittingSupplementaryPoints() {
+        val point = String(Character.toChars(0x1F399))
+        val id = point.repeat(SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS)
+        val name = point.repeat(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS)
+        val row = ProviderUi(id, name, ProviderKind.ASR)
+        assertEquals(row, row.copy(id = id, name = name))
+        val oversizedId = " ".repeat(id.length) + "x"
+        val oversizedName = " ".repeat(name.length) + "x"
+        assertThrows(IllegalArgumentException::class.java) { ProviderUi(oversizedId, name, row.kind) }
+        assertThrows(IllegalArgumentException::class.java) { ProviderUi(id, oversizedName, row.kind) }
+        assertThrows(IllegalArgumentException::class.java) { row.copy(id = oversizedId) }
+        assertThrows(IllegalArgumentException::class.java) { row.copy(name = oversizedName) }
+        assertThrows(IllegalArgumentException::class.java) {
+            row.copy(name = "x".repeat(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS + 1))
+        }
     }
 
     @Test
