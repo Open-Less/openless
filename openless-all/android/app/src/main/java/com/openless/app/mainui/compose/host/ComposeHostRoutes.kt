@@ -81,6 +81,15 @@ internal fun bridgeIntentForOverviewIntent(
     OverviewIntent.OpenHistory -> null
 }
 
+internal fun bridgeIntentForVocabularyIntent(intent: VocabularyRouteIntent): Issue14UiIntent? = when (intent) {
+    VocabularyRouteIntent.Refresh -> Issue14UiIntent.RefreshVocabulary
+    is VocabularyRouteIntent.ToggleEnabled ->
+        Issue14UiIntent.SetVocabularyEnabled(intent.row.id, intent.row.enabled.not())
+    VocabularyRouteIntent.Add,
+    VocabularyRouteIntent.Menu,
+    is VocabularyRouteIntent.SetFilter -> null
+}
+
 
 internal fun overviewUiStateForBridge(state: Issue14UiState): OverviewUiState {
     val backend = when (state.connection) {

@@ -7,6 +7,7 @@ import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.bridge.LifecycleState
+import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.MutationState
 import com.openless.app.mainui.compose.history.GatewayHistoryPort
 import com.openless.app.mainui.compose.history.HistoryEffect
@@ -19,10 +20,14 @@ import com.openless.app.mainui.compose.history.HistoryUiState
 import com.openless.app.mainui.compose.secondary.history.QUERY_CODE_POINT_LIMIT
 import com.openless.app.mainui.compose.navigation.FabRoute
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
 import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
 import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.routes.settings.SettingsRouteEffect
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteIntent
+import com.openless.app.mainui.compose.routes.settings.SettingsRouteLoad
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteState
+import com.openless.app.mainui.compose.routes.styles.StyleRouteEffect
 import com.openless.app.mainui.compose.routes.styles.StyleRouteIntent
 import com.openless.app.mainui.compose.routes.styles.StyleRouteState
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
@@ -119,6 +124,7 @@ class ComposeMainHost(
     context: Context,
     gateway: NativeUiGateway,
     private val initialRestoration: Issue14Restoration,
+    private val initialStyleRestoration: ComposeActivityRestoration? = null,
     private val initialHistoryRestoration: HistoryRestoration = HistoryRestoration("history", 0L, null),
     private val initialHistorySecondaryRestoration: HistorySecondaryRestoration? = null,
     private val initialPrimaryFabMenuOpen: Boolean = false,
@@ -127,29 +133,52 @@ class ComposeMainHost(
     private val initialHistorySecondarySelectionMode: Boolean = false,
     initialMigrationNotice: String? = null,
     private val onReturnToViews: (String) -> Unit,
+    private val onOverviewIntent: (OverviewIntent) -> Unit = {},
+    private val onVocabularyIntent: (VocabularyRouteIntent) -> Unit = {},
+    private val onStyleIntent: (StyleRouteIntent) -> Unit = {},
+    private val onSettingsIntent: (SettingsRouteIntent) -> Unit = {},
+    private val onStyleEffect: (StyleRouteEffect) -> Unit = {},
+    private val onSettingsEffect: (SettingsRouteEffect) -> Unit = {},
     private val onHistoryEffect: (ComposeHostHistoryEffect) -> Unit = {},
 ) : AutoCloseable {
-    private val normalizedInitialRestoration = ComposeActivityRestoration.toCompose(initialRestoration)
+    private val normalizedActivityRestoration = composeRestorationForInitialFrame(
+        initialRestoration,
+        initialStyleRestoration,
+    )
+    private val normalizedInitialRestoration = ComposeActivityRestoration.toCompose(
+        Issue14Restoration(
+            route = normalizedActivityRestoration.route,
+            section = normalizedActivityRestoration.section,
+            scrollPositions = normalizedActivityRestoration.scrollPositions,
+            backStack = normalizedActivityRestoration.backStack,
+            uncertainMutation = normalizedActivityRestoration.uncertainMutation,
+        ),
+    )
     private val stateHolder: MutableState<ComposeHostState> = mutableStateOf(
         composeHostStateForInitialFrame(
-            normalizedInitialRestoration,
-            initialMigrationNotice,
-            initialHistorySecondaryRestoration,
-            initialPrimaryFabMenuOpen,
-            initialHistorySecondaryMenuOpen,
-            initialHistorySecondaryLiftedRecordId,
-            initialHistorySecondarySelectionMode,
+            restoration = normalizedInitialRestoration,
+            migrationNotice = initialMigrationNotice,
+            restored = normalizedActivityRestoration,
+            historySecondaryRestoration = initialHistorySecondaryRestoration,
+            primaryFabMenuOpen = initialPrimaryFabMenuOpen,
+            historySecondaryMenuOpen = initialHistorySecondaryMenuOpen,
+            historySecondaryLiftedRecordId = initialHistorySecondaryLiftedRecordId,
+            historySecondarySelectionMode = initialHistorySecondarySelectionMode,
         ),
     )
     private val adapter = Issue14LifecycleAdapter(
         context = context.applicationContext,
         port = GatewayIssue14NativePort(gateway),
         stateSink = { next ->
+            val previousBridge = stateHolder.value.bridge
             stateHolder.value = stateHolder.value.copy(
                 bridge = next,
                 primaryNavigation = primaryNavigationStateForBridge(next, stateHolder.value.primaryNavigation),
             )
             if (started) syncHistoryStateActivation()
+            if (shouldActivateRegisteredRoute(previousBridge, next)) {
+                activateRegisteredRoute(next.route)
+            }
         },
     )
     private val historyHolder = HistoryStateHolder(
@@ -183,6 +212,7 @@ class ComposeMainHost(
         if (closed || started) return
         started = true
         try {
+            reconcileStoppedSettingsSave()
             adapter.onStart()
             val restored = restorationLedger.hostCurrent()
             historyHolder.dispatch(HistoryIntent.Restore(restored.history))
@@ -233,6 +263,31 @@ class ComposeMainHost(
         }
     }
 
+    fun reconcileStoppedSettingsSave() {
+        val settings = state.settings
+        if (settings.feedback is com.openless.app.mainui.compose.routes.settings.SettingsRouteFeedback.Saving &&
+            settings.pendingSave != null
+        ) {
+            dispatch(ComposeHostIntent.Settings(
+                SettingsRouteIntent.SaveFailed(
+                    generation = settings.pendingSave.generation,
+                    failure = com.openless.app.mainui.compose.routes.settings.SettingsRouteSaveFailure.Uncertain(
+                        "Settings save was interrupted before its outcome was delivered.",
+                    ),
+                ),
+            ))
+        }
+    }
+
+    /**
+     * True while a dispatched settings save has no confirmed outcome: still saving, or
+     * already reconciled as uncertain. A host switch must not read this boundary as
+     * "nothing was ever written".
+     */
+    fun hasUnresolvedSettingsSave(): Boolean {
+        return state.settings.hasUnresolvedSaveFence
+    }
+
     fun dispatch(intent: ComposeHostIntent) {
         if (closed && !allowsClosedHostIntent(intent)) return
         when (intent) {
@@ -281,13 +336,17 @@ class ComposeMainHost(
                     bridgeIntentForPrimaryRoute(reduction.state.route)?.let(adapter::dispatch)
                 }
             }
-            is ComposeHostIntent.Overview -> if (intent.value == OverviewIntent.OpenHistory) {
-                openHistorySecondary(HistorySecondaryEntry.STATISTIC_CARD)
-            } else {
-                historyIntentForOverviewIntent(intent.value)?.let(historyHolder::dispatch)
-                    ?: bridgeIntentForOverviewIntent(intent.value, state.bridge.section)?.let(adapter::dispatch)
+            is ComposeHostIntent.Overview -> {
+                onOverviewIntent(intent.value)
+                if (intent.value == OverviewIntent.OpenHistory) {
+                    openHistorySecondary(HistorySecondaryEntry.STATISTIC_CARD)
+                } else {
+                    historyIntentForOverviewIntent(intent.value)?.let(historyHolder::dispatch)
+                        ?: bridgeIntentForOverviewIntent(intent.value, state.bridge.section)?.let(adapter::dispatch)
+                }
             }
             is ComposeHostIntent.Vocabulary -> {
+                onVocabularyIntent(intent.value)
                 val nextFilter = when (val value = intent.value) {
                     is VocabularyRouteIntent.SetFilter -> value.filter
                     else -> state.vocabularyFilter
@@ -307,18 +366,22 @@ class ComposeMainHost(
                 }
             }
             is ComposeHostIntent.Style -> {
+                onStyleIntent(intent.value)
                 val reduction = com.openless.app.mainui.compose.routes.styles.reduceStyleRoute(
                     state.style,
                     intent.value,
                 )
                 stateHolder.value = stateHolder.value.copy(style = reduction.state)
+                reduction.effect?.let(onStyleEffect)
             }
             is ComposeHostIntent.Settings -> {
+                onSettingsIntent(intent.value)
                 val reduction = com.openless.app.mainui.compose.routes.settings.reduceSettingsRoute(
                     state.settings,
                     intent.value,
                 )
                 stateHolder.value = stateHolder.value.copy(settings = reduction.state)
+                reduction.effect?.let(onSettingsEffect)
             }
             is ComposeHostIntent.HistoryQueryChanged -> state.historySecondary?.let { current ->
                 val next = constrainHistorySecondaryToVisibleRecords(
@@ -449,6 +512,17 @@ class ComposeMainHost(
             historyHolder.dispatch(HistoryIntent.CloseDetail)
             return true
         }
+        val currentNavigation = state.primaryNavigation
+        val reduction = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
+            currentNavigation,
+            PrimaryNavigationIntent.Back,
+        )
+        if (reduction.consumed) {
+            val next = reduction.state
+            stateHolder.value = stateHolder.value.copy(primaryNavigation = next)
+            dispatchPrimaryRoute(next)
+            return true
+        }
         val previous = current.backStack.lastOrNull()
         if (previous != null) {
             val parts = previous.split(':', limit = 2)
@@ -473,6 +547,21 @@ class ComposeMainHost(
     fun saveHostRestoration(): ComposeHostRestoration {
         if (started) restorationLedger.captureHost(hostSnapshot())
         return restorationLedger.hostCurrent()
+    }
+
+    fun savePresentationRestoration(): ComposeActivityRestoration {
+        val bridgeRestoration = saveRestoration()
+        return ComposeActivityRestoration.from(bridgeRestoration).copy(
+            uncertainMutation = bridgeRestoration.uncertainMutation ||
+                hasUnresolvedSettingsSave(),
+            styleQuery = state.style.query,
+            styleEditMode = state.style.editMode,
+            activeStyleId = state.style.activeStyleId,
+            settingsQuery = state.settings.query,
+            settingsSnapshot = (state.settings.load as? SettingsRouteLoad.Ready)?.snapshot,
+            settingsDraft = state.settings.draft,
+            settingsPendingSave = state.settings.pendingSave,
+        )
     }
 
     override fun close() {
@@ -554,6 +643,39 @@ class ComposeMainHost(
         }
     }
 
+    /** Keep the typed navigation reducer's bounded stack authoritative at the bridge boundary. */
+    private fun dispatchPrimaryRoute(navigation: PrimaryNavigationState) {
+        val navigate = bridgeIntentForPrimaryRoute(navigation.route) as Issue14UiIntent.Navigate
+        val backStack = navigation.backStack.map { route ->
+            val previous = bridgeIntentForPrimaryRoute(route) as Issue14UiIntent.Navigate
+            "${previous.route}:${previous.section}"
+        }
+        val current = state.bridge
+        adapter.dispatch(Issue14UiIntent.Restore(Issue14Restoration(
+            route = navigate.route,
+            section = primaryRouteBackSection(navigation.route, current.section),
+            scrollPositions = current.scrollPositions,
+            backStack = backStack,
+            uncertainMutation = current.uncertainMutation,
+        )))
+    }
+
+    private fun activateRegisteredRoute(route: String) {
+        when (ComposeHostRouteRegistry.registrationFor(route)?.id) {
+            com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES ->
+                dispatch(ComposeHostIntent.Style(StyleRouteIntent.Refresh))
+            com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS ->
+                dispatchSettingsRouteIfLoading()
+            else -> Unit
+        }
+    }
+
+    private fun dispatchSettingsRouteIfLoading() {
+        if (state.settings.load is SettingsRouteLoad.Loading) {
+            dispatch(ComposeHostIntent.Settings(SettingsRouteIntent.RetryLoad))
+        }
+    }
+
     private fun hostSnapshot(): ComposeHostRestoration = composeHostRestorationForStop(
         bridge = snapshot(),
         history = historyHolder.saveRestoration(),
@@ -583,6 +705,26 @@ class ComposeMainHost(
         historyHolder.dispatch(HistoryIntent.RouteActivated(route.stableId, historyRouteInstance))
         historyHolder.dispatch(HistoryIntent.Start)
     }
+}
+
+/**
+ * Route feature effects may use the native gateway only after the bridge has completed
+ * initialization and capability loading. A restored route can arrive while the bridge is
+ * still connecting, so activation is retried by the first READY state publication.
+ */
+internal fun shouldActivateRegisteredRoute(
+    previous: Issue14UiState,
+    next: Issue14UiState,
+): Boolean {
+    if (
+        next.lifecycle != LifecycleState.STARTED ||
+        next.connection != ConnectionState.READY ||
+        next.capabilities == null
+    ) return false
+
+    return previous.connection != ConnectionState.READY ||
+        previous.capabilities == null ||
+        !previous.route.equals(next.route, ignoreCase = true)
 }
 
 internal fun truncateHistoryQuery(value: String): String {
@@ -640,6 +782,28 @@ internal fun restorationForOverviewBack(current: Issue14UiState): Issue14Restora
         uncertainMutation = current.uncertainMutation,
     )
 
+/**
+ * Back to overview keeps the active bridge section, matching [restorationForOverviewBack],
+ * while a Style destination still dispatches its own subsection.
+ */
+internal fun primaryRouteBackSection(
+    destination: com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute,
+    currentSection: String,
+): String = when (destination) {
+    com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Home -> currentSection
+    is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles ->
+        styleSectionBridgeValue(destination.section)
+    else -> (bridgeIntentForPrimaryRoute(destination) as Issue14UiIntent.Navigate).section
+}
+
+private fun styleSectionBridgeValue(
+    section: com.openless.app.mainui.components.StyleSection,
+): String = when (section) {
+    com.openless.app.mainui.components.StyleSection.MY_STYLES -> "my-styles"
+    com.openless.app.mainui.components.StyleSection.MARKETPLACE -> "marketplace"
+    com.openless.app.mainui.components.StyleSection.TRANSLATION -> "translation"
+}
+
 internal fun allowsClosedHostIntent(intent: ComposeHostIntent): Boolean =
     intent == ComposeHostIntent.ReturnToViews
 
@@ -663,30 +827,54 @@ internal fun ComposeHostState.afterSuccessfulStart(): ComposeHostState = copy(ho
 internal fun composeHostStateForInitialFrame(
     restoration: Issue14Restoration,
     migrationNotice: String?,
+    restored: ComposeActivityRestoration? = null,
     historySecondaryRestoration: HistorySecondaryRestoration? = null,
     primaryFabMenuOpen: Boolean = false,
     historySecondaryMenuOpen: Boolean = false,
     historySecondaryLiftedRecordId: String? = null,
     historySecondarySelectionMode: Boolean = false,
 ): ComposeHostState {
-    val normalized = ComposeActivityRestoration.toCompose(restoration)
+    val normalized = restored ?: composeRestorationForInitialFrame(restoration)
+    val normalizedBridge = ComposeActivityRestoration.toCompose(
+        Issue14Restoration(
+            route = normalized.route,
+            section = normalized.section,
+            scrollPositions = normalized.scrollPositions,
+            backStack = normalized.backStack,
+            uncertainMutation = normalized.uncertainMutation,
+        ),
+    )
+    val styleRestored = com.openless.app.mainui.compose.routes.styles.reduceStyleRoute(
+        StyleRouteState.initial(),
+        StyleRouteIntent.Restore(normalized.styleQuery, normalized.styleEditMode, normalized.activeStyleId),
+    ).state
+    val settingsRestored = com.openless.app.mainui.compose.routes.settings.reduceSettingsRoute(
+        SettingsRouteState.initial(),
+        SettingsRouteIntent.Restore(
+            query = normalized.settingsQuery,
+            draft = normalized.settingsDraft,
+            snapshot = normalized.settingsSnapshot,
+            pendingSave = normalized.settingsPendingSave,
+            uncertain = normalized.uncertainMutation,
+        ),
+    ).state
     return ComposeHostState(
         bridge = Issue14UiState(
             lifecycle = LifecycleState.STOPPED,
-            connection = com.openless.app.mainui.compose.bridge.ConnectionState.IDLE,
-            uncertainMutation = normalized.uncertainMutation,
-            route = normalized.route,
-            section = normalized.section,
-            scrollPositions = normalized.scrollPositions.toMap(),
-            backStack = normalized.backStack.toList(),
+            connection = ConnectionState.IDLE,
+            uncertainMutation = normalizedBridge.uncertainMutation,
+            route = normalizedBridge.route,
+            section = normalizedBridge.section,
+            scrollPositions = normalizedBridge.scrollPositions.toMap(),
+            backStack = normalizedBridge.backStack.toList(),
         ),
         primaryNavigation = primaryNavigationStateForBridge(
             Issue14UiState(
-                route = normalized.route,
-                section = normalized.section,
-                backStack = normalized.backStack,
+                route = normalizedBridge.route,
+                section = normalizedBridge.section,
+                backStack = normalizedBridge.backStack,
             ),
-            com.openless.app.mainui.compose.navigation.PrimaryNavigationState.initial().copy(
+            PrimaryNavigationState.initial().copy(
                 fabMenuOpen = primaryFabMenuOpen,
             ),
         ),
@@ -695,6 +883,8 @@ internal fun composeHostStateForInitialFrame(
             liftedRecordId = historySecondaryLiftedRecordId,
             selectionMode = historySecondarySelectionMode,
         ),
+        style = styleRestored,
+        settings = settingsRestored,
         migrationNotice = migrationNotice,
     )
 }
@@ -764,6 +954,36 @@ private fun HistorySecondaryUiState.toHistorySecondaryRestoration(): HistorySeco
         query = query,
         selectedIds = selection.selectedIds,
     )
+
+private fun composeRestorationForInitialFrame(
+    restoration: Issue14Restoration,
+    restored: ComposeActivityRestoration? = null,
+): ComposeActivityRestoration {
+    val source = restored ?: ComposeActivityRestoration.from(restoration)
+    val normalized = ComposeActivityRestoration.toCompose(
+        Issue14Restoration(
+            route = source.route,
+            section = source.section,
+            scrollPositions = source.scrollPositions,
+            backStack = source.backStack,
+            uncertainMutation = source.uncertainMutation,
+        ),
+    )
+    return ComposeActivityRestoration(
+        route = normalized.route,
+        section = normalized.section,
+        scrollPositions = normalized.scrollPositions,
+        backStack = normalized.backStack,
+        uncertainMutation = normalized.uncertainMutation,
+        styleQuery = source.styleQuery,
+        styleEditMode = source.styleEditMode,
+        activeStyleId = source.activeStyleId,
+        settingsQuery = source.settingsQuery,
+        settingsSnapshot = source.settingsSnapshot,
+        settingsDraft = source.settingsDraft,
+        settingsPendingSave = source.settingsPendingSave,
+    )
+}
 
 /** Latest presentation snapshot across Activity stop/start; not a backend or UI state owner. */
 internal class ComposeHostRestorationLedger(

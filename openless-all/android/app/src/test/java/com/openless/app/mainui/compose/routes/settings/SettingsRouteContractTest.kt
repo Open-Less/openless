@@ -242,6 +242,89 @@ class SettingsRouteContractTest {
     }
 
     @Test
+    fun uncertainSaveFenceSurvivesPendingAndFailedReloadUntilAuthoritativeRead() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
+        val edited = reduceSettingsRoute(
+            SettingsRouteState.ready(snapshot),
+            SettingsRouteIntent.SetTheme(SettingsRouteTheme.DARK),
+        )
+        val saving = reduceSettingsRoute(edited.state, SettingsRouteIntent.Save)
+        val effect = saving.effect as SettingsRouteEffect.Save
+        val uncertain = reduceSettingsRoute(
+            saving.state,
+            SettingsRouteIntent.SaveFailed(
+                effect.generation,
+                SettingsRouteSaveFailure.Uncertain("unknown outcome"),
+            ),
+        ).state
+
+        val reloading = reduceSettingsRoute(uncertain, SettingsRouteIntent.RetryLoad)
+        assertEquals(SettingsRouteLoad.Loading, reloading.state.load)
+        assertEquals(uncertain.feedback, reloading.state.feedback)
+        assertEquals(uncertain.pendingSave, reloading.state.pendingSave)
+        assertTrue(reloading.state.hasUnresolvedSaveFence)
+        assertFalse(reloading.state.canEdit)
+
+        val failed = reduceSettingsRoute(
+            reloading.state,
+            SettingsRouteIntent.LoadFailed(reloading.state.requestGeneration, "offline"),
+        ).state
+        assertEquals(SettingsRouteLoad.Error("offline"), failed.load)
+        assertEquals(uncertain.feedback, failed.feedback)
+        assertTrue(failed.hasUnresolvedSaveFence)
+        assertFalse(failed.canEdit)
+
+        val authoritative = SettingsRouteSnapshot(SettingsRouteTheme.DARK, 45, true, 5L)
+        val recovered = reduceSettingsRoute(
+            failed,
+            SettingsRouteIntent.LoadSucceeded(failed.requestGeneration, authoritative),
+        ).state
+        assertEquals(SettingsRouteLoad.Ready(authoritative), recovered.load)
+        assertEquals(SettingsRouteDraft.from(authoritative), recovered.draft)
+        assertEquals(SettingsRouteFeedback.Idle, recovered.feedback)
+        assertEquals(null, recovered.pendingSave)
+        assertFalse(recovered.hasUnresolvedSaveFence)
+        assertTrue(recovered.canEdit)
+    }
+
+    @Test
+    fun conflictFeedbackOffersReloadAndRefreshesExpectedRevisionBeforeSavingAgain() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
+        val edited = reduceSettingsRoute(
+            SettingsRouteState.ready(snapshot),
+            SettingsRouteIntent.SetTheme(SettingsRouteTheme.DARK),
+        )
+        val saving = reduceSettingsRoute(edited.state, SettingsRouteIntent.Save)
+        val effect = saving.effect as SettingsRouteEffect.Save
+        val conflict = reduceSettingsRoute(
+            saving.state,
+            SettingsRouteIntent.SaveFailed(
+                effect.generation,
+                SettingsRouteSaveFailure.Conflict(expectedRevision = 4L, actualRevision = 5L),
+            ),
+        ).state
+
+        assertTrue(settingsFeedbackOffersReload(conflict.feedback))
+        assertTrue(settingsFeedbackOffersReload(SettingsRouteFeedback.Uncertain("unconfirmed")))
+        val reloading = reduceSettingsRoute(conflict, SettingsRouteIntent.RetryLoad)
+        val load = reloading.effect as SettingsRouteEffect.Load
+        val refreshed = SettingsRouteSnapshot(SettingsRouteTheme.LIGHT, 31, false, 5L)
+        val ready = reduceSettingsRoute(
+            reloading.state,
+            SettingsRouteIntent.LoadSucceeded(load.generation, refreshed),
+        ).state
+        assertEquals(SettingsRouteFeedback.Idle, ready.feedback)
+        assertEquals(5L, ready.draft?.baseRevision)
+
+        val editedAgain = reduceSettingsRoute(
+            ready,
+            SettingsRouteIntent.SetTheme(SettingsRouteTheme.DARK),
+        )
+        val saveAgain = reduceSettingsRoute(editedAgain.state, SettingsRouteIntent.Save)
+        assertEquals(5L, (saveAgain.effect as SettingsRouteEffect.Save).request.expectedRevision)
+    }
+
+    @Test
     fun staleLoadCannotJumpTheSettingsRouteAndVersionIsAStableRootContract() {
         val initial = SettingsRouteState.initial()
         val firstLoad = reduceSettingsRoute(initial, SettingsRouteIntent.RetryLoad)
@@ -285,6 +368,8 @@ class SettingsRouteContractTest {
         assertTrue(source.contains("Help & about"))
         assertTrue(source.contains("SETTINGS_ROUTE_VERSION"))
         assertTrue(source.contains("dockClearance"))
+        assertTrue(source.contains("settingsFeedbackOffersReload(feedback)"))
+        assertTrue(source.contains("SettingsRouteIntent.RetryLoad"))
         assertTrue(!source.contains("android.content.Context"))
         assertTrue(!source.contains("Activity"))
         assertTrue(!source.contains("JNI"))
