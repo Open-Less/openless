@@ -21,8 +21,13 @@ pub struct Pack {
     bytes: Box<[u8]>,
     count: usize,
     pub(super) kind: Kind,
-    pub(super) depth: usize,
+    maxima: Vec<u32>,
+    // Eight base-32 initials and a 24-bit row id. Each validated row
+    // occupies >=11 bytes with its offset in a <=128 MiB pack.
+    initials: Vec<u64>,
 }
+const BLOCK: usize = 64;
+const ROW_MASK: u64 = (1 << 24) - 1;
 fn number(bytes: &[u8]) -> usize {
     u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize
 }
@@ -53,7 +58,8 @@ impl Pack {
             bytes: bytes.into(),
             count,
             kind,
-            depth: 0,
+            maxima: vec![0; count.div_ceil(BLOCK)],
+            initials: Vec::new(),
         };
         let pool = &pack.bytes[13 + count * 4..];
         if pack.offset(0) != 0 || pack.offset(count) != pool.len() {
@@ -80,9 +86,42 @@ impl Pack {
                 return Err(bad);
             }
             previous = key;
-            pack.depth = pack.depth.max(n);
+            let freq = number(&row[n + 1..]) as u32;
+            pack.maxima[i / BLOCK] = pack.maxima[i / BLOCK].max(freq);
+            if phonetic {
+                let mut parts = key.split(|b| *b == b' ');
+                let code = parts
+                    .by_ref()
+                    .take(8)
+                    .fold(0u64, |v, s| v * 32 + u64::from(s[0] - b'a' + 1));
+                if code >= 1024 && parts.next().is_none() {
+                    pack.initials.push((code << 24) | i as u64);
+                }
+            }
         }
+        let mut index = std::mem::take(&mut pack.initials);
+        index.sort_unstable_by_key(|&item| {
+            let row = (item & ROW_MASK) as usize;
+            (item >> 24, std::cmp::Reverse(pack.entry(row).1), row)
+        });
+        pack.initials = index;
         Ok(pack)
+    }
+    fn entry(&self, i: usize) -> (&str, u32) {
+        let row = self.row(i);
+        let n = row.iter().position(|b| *b == 0).unwrap();
+        (
+            std::str::from_utf8(&row[n + 5..]).unwrap(),
+            number(&row[n + 1..]) as u32,
+        )
+    }
+    pub(super) fn abbreviated(&self, code: u64) -> impl Iterator<Item = (&str, u32)> {
+        let lo = self.initials.partition_point(|&x| x >> 24 < code);
+        self.initials[lo..]
+            .iter()
+            .take_while(move |&&x| x >> 24 == code)
+            .take(8)
+            .map(|&x| self.entry((x & ROW_MASK) as usize))
     }
     fn offset(&self, i: usize) -> usize {
         number(&self.bytes[9 + 4 * i..])
@@ -109,6 +148,9 @@ pub(super) struct Node<'a> {
     depth: usize,
 }
 impl<'a> Node<'a> {
+    pub fn syllable_start(self) -> bool {
+        self.depth == 0 || self.pack.row(self.lo)[self.depth - 1] == b' '
+    }
     fn bound(self, key: u8) -> usize {
         let (mut lo, mut hi) = (self.lo, self.hi);
         while lo < hi {
@@ -133,21 +175,24 @@ impl<'a> Node<'a> {
             ..self
         })
     }
-    pub fn postings(self, completion: bool) -> impl Iterator<Item = (&'a str, u32)> {
-        let split = self.bound(1);
-        let range = if completion {
-            split..self.hi
-        } else {
-            self.lo..split
-        };
-        range.map(move |i| {
-            let row = self.pack.row(i);
-            let n = row.iter().position(|b| *b == 0).unwrap();
-            (
-                std::str::from_utf8(&row[n + 5..]).unwrap(),
-                number(&row[n + 1..]) as u32,
-            )
-        })
+    // Skip a whole block only when even its maximum cannot tie the current kth row.
+    pub fn tails(self, mut floor: u32, mut offer: impl FnMut(&'a str, u32) -> u32) {
+        let mut i = self.bound(1);
+        while i < self.hi {
+            let end = ((i / BLOCK + 1) * BLOCK).min(self.hi);
+            if self.pack.maxima[i / BLOCK] >= floor {
+                for j in i..end {
+                    let (word, f) = self.pack.entry(j);
+                    if f >= floor {
+                        floor = offer(word, f);
+                    }
+                }
+            }
+            i = end;
+        }
+    }
+    pub fn postings(self) -> impl Iterator<Item = (&'a str, u32)> {
+        (self.lo..self.bound(1)).map(move |i| self.pack.entry(i))
     }
 }
 

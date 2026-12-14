@@ -4,6 +4,12 @@ use super::{
 };
 use std::{cmp::Reverse, collections::HashSet};
 const BEAM: usize = 32;
+// 5.2 natural-log units behind the best path within the same channel.
+const RELATIVE_BEAM: i64 = 520;
+
+fn channel(languages: u8, edited: bool, completion: bool) -> usize {
+    languages as usize | (usize::from(edited) << 2) | (usize::from(completion) << 3)
+}
 
 // Only lexical edges are reusable. L1 must run again after a context change.
 #[derive(Default)]
@@ -11,6 +17,7 @@ pub(super) struct Cache {
     stamp: Option<Stamp>,
     raw: String,
     edges: Vec<Vec<Edge>>,
+    read: Vec<usize>,
     pub reused: usize,
 }
 impl Cache {
@@ -29,26 +36,21 @@ impl Cache {
             .zip(req.raw.bytes())
             .take_while(|(a, b)| a == b)
             .count();
-        // A syllable takes at most two double keys per indexed letter;
-        // leave a lookahead byte for confirmations and unfinished tails.
-        let span =
-            (lex.packs().map(|p| p.depth).max().unwrap_or(0) * 2 + 1).max(phonetic::NAME_SPAN);
-        let keep = if compatible
-            && req.touches.is_empty()
-            && !matches!(s.mode,Mode::Keys(k) if k.is_wubi())
-        {
-            common.saturating_sub(span)
-        } else {
-            0
-        };
-        self.reused = keep;
-        self.edges.truncate(keep);
-        for at in keep..req.raw.len() {
-            self.edges.push(if req.raw.is_char_boundary(at) {
-                phonetic::edges(req, lex, at)
+        let reuse =
+            compatible && req.touches.is_empty() && !matches!(s.mode,Mode::Keys(k) if k.is_wubi());
+        self.reused = 0;
+        self.edges.resize_with(req.raw.len(), Vec::new);
+        self.read.resize(req.raw.len(), usize::MAX);
+        for at in 0..req.raw.len() {
+            if reuse && self.read[at] <= common {
+                self.reused += 1;
+                continue;
+            }
+            (self.edges[at], self.read[at]) = if req.raw.is_char_boundary(at) {
+                phonetic::scan(req, lex, at)
             } else {
-                vec![]
-            });
+                (vec![], usize::MAX)
+            };
         }
         self.raw = req.raw.into();
         self.stamp = req.touches.is_empty().then_some(s);
@@ -59,11 +61,12 @@ impl Cache {
 struct Path<'a> {
     text: String,
     last: Option<(&'a str, Kind)>,
-    words: Vec<&'a str>,
+    history: [&'a str; 2],
     score: i64,
     edited: bool,
     languages: u8,
     completion: bool,
+    state: usize,
 }
 fn prune(paths: &mut Vec<Path>) {
     paths.sort_by(|a, b| {
@@ -77,11 +80,13 @@ fn prune(paths: &mut Vec<Path>) {
     paths.dedup_by(|a, b| {
         a.text == b.text && a.last == b.last && a.edited == b.edited && a.completion == b.completion
     });
-    let mut classes = HashSet::new();
+    let mut classes = 0u16;
     let mut protected = Vec::new();
     let mut rest = Vec::new();
     for p in paths.drain(..) {
-        if classes.insert((p.edited, p.languages, p.completion)) {
+        let mask = 1u16 << channel(p.languages, p.edited, p.completion);
+        if classes & mask == 0 {
+            classes |= mask;
             protected.push(p)
         } else if rest.len() < BEAM {
             rest.push(p)
@@ -127,87 +132,139 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         vec![]
     };
     let mut graph = vec![vec![]; n + 1];
-    // Only skip allocations for plain Chinese after its protected class
-    // is present in a full, exact beam. Ties still use lexical ordering.
-    let mut floors = vec![i64::MIN; n + 1];
-    graph[0].push(Path::default());
-    let mut choices = Vec::new();
-    for at in 0..=n {
-        let mut beam = std::mem::take(&mut graph[at]);
-        prune(&mut beam);
-        for mut path in beam {
-            // Bound statistical lookups to the final beam, not the Cartesian
-            // product of prefixes and postings. Keep true lexical boundaries.
-            if at == n {
-                path.score += lex.models().rescore(req, &path.text, &path.words);
+    // Score incoming edges together so a good multi-syllable word sets
+    // the floor before the many low-frequency single-character splits.
+    let mut incoming = vec![vec![]; n + 1];
+    for (at, edges) in cache.edges.iter().enumerate() {
+        for e in edges
+            .iter()
+            .chain(fallback.get(at).and_then(Option::as_ref))
+        {
+            incoming[e.end].push((at, e, rank::prior(e)));
+        }
+    }
+    graph[0].push(Path {
+        history: rank::history(req),
+        ..Default::default()
+    });
+    for (end, edges) in incoming.iter_mut().enumerate().skip(1) {
+        let (prefixes, rest) = graph.split_at_mut(end);
+        let target = &mut rest[0];
+        if end > 1 && req.raw.as_bytes()[end - 1] == b'\'' && req.raw.as_bytes()[end - 2] != b'\'' {
+            target.extend(prefixes[end - 1].iter().filter(|p| !p.completion).cloned());
+        }
+        let mut floor = i64::MIN;
+        let mut best = [i64::MIN; 16];
+        edges.retain(|(at, _, _)| !prefixes[*at].is_empty());
+        edges.sort_unstable_by_key(|&(at, e, prior)| {
+            (e.completion, Reverse(prefixes[at][0].score + prior))
+        });
+        let mut memo = [(0, [""; 2]); BEAM];
+        for &(at, edge, prior) in edges.iter() {
+            let mut valid = 0u32;
+            // End-of-sentence evidence only applies to a complete composition,
+            // not a single dictionary lookup or a partial tail.
+            let eos = if end == n && at > 0 && !edge.completion {
+                lex.models().end(&edge.word)
+            } else {
+                0
+            };
+            let upper = lex.models().upper(&edge.word);
+            for path in &prefixes[at] {
+                let last = path.last;
+                if path.completion {
+                    continue;
+                }
+                if path.edited && edge.touch.is_some() {
+                    continue;
+                }
+                let base = path.score + prior + eos + rank::l1(req, last, edge);
+                let edited = path.edited || edge.touch.is_some();
+                let languages = path.languages | if edge.source == Kind::English { 1 } else { 2 };
+                let class = channel(languages, edited, edge.completion);
+                let winner = &mut best[class];
+                // A relative beam on intermediate states limits very unlikely
+                // segmentations while retaining a winner per channel. The last
+                // beam has no relative cutoff so rare direct hits stay pageable.
+                let cutoff = if end < n {
+                    floor.min(*winner).max(winner.saturating_sub(RELATIVE_BEAM))
+                } else {
+                    floor.min(*winner)
+                };
+                if base + upper < cutoff {
+                    continue;
+                }
+                // Different surfaces with identical LM histories have the same
+                // edge delta. Personal and switch costs remain path-specific.
+                let bit = 1u32 << path.state;
+                if valid & bit == 0 {
+                    memo[path.state] = lex.models().advance(req, last, path.history, &edge.word);
+                    valid |= bit;
+                }
+                let (delta, history) = memo[path.state];
+                let score = base + delta;
+                if score < cutoff {
+                    continue;
+                }
+                *winner = (*winner).max(score);
+                let mut text = String::with_capacity(path.text.len() + edge.word.len());
+                text.push_str(&path.text);
+                text.push_str(&edge.word);
+                target.push(Path {
+                    state: 0,
+                    history,
+                    text,
+                    last: Some((&edge.word, edge.source)),
+                    score,
+                    edited,
+                    languages,
+                    completion: edge.completion,
+                });
+                if target.len() >= BEAM + 12 || (target.len() == BEAM && floor == i64::MIN) {
+                    prune(target);
+                    if target.len() == BEAM && target.iter().all(|p| !p.completion) {
+                        floor = target.iter().map(|p| p.score).min().unwrap();
+                    }
+                }
             }
-            let last = path.last;
-            if let Some((_, source)) = last {
+        }
+        if end < n {
+            target.retain(|p| {
+                p.score
+                    >= best[channel(p.languages, p.edited, p.completion)]
+                        .saturating_sub(RELATIVE_BEAM)
+            });
+        }
+        prune(target);
+        target.sort_unstable_by_key(|p| Reverse(p.score));
+        if end < n {
+            for i in 0..target.len() {
+                let p = &target[i];
+                target[i].state = target[..i]
+                    .iter()
+                    .position(|q| q.last == p.last && q.history == p.history)
+                    .unwrap_or(i);
+            }
+        }
+    }
+    let mut choices = Vec::new();
+    let mut seen = HashSet::new();
+    for (at, beam) in graph.into_iter().enumerate().rev() {
+        for path in beam {
+            if let Some((_, source)) = path.last {
+                seen.insert((at, path.text.clone()));
                 choices.push(Choice {
                     id: CandidateId(0),
-                    text: path.text.clone(),
+                    text: path.text,
                     bytes: 0..at,
                     source,
                     score: path.score,
                     completion: path.completion,
                 });
             }
-            if at == n || path.completion {
-                continue;
-            }
-            if req.raw.as_bytes()[at] == b'\''
-                && last.is_some()
-                && req.raw.as_bytes()[at - 1] != b'\''
-            {
-                graph[at + 1].push(path);
-                continue;
-            }
-            for edge in cache.edges[at]
-                .iter()
-                .chain(fallback.get(at).and_then(Option::as_ref))
-            {
-                if path.edited && edge.touch.is_some() {
-                    continue;
-                }
-                let target = &mut graph[edge.end];
-                let score = path.score + rank::l1(req, last, edge);
-                if score < floors[edge.end]
-                    && edge.touch.is_none()
-                    && !path.edited
-                    && path.languages & 1 == 0
-                    && edge.source != Kind::English
-                    && !edge.completion
-                {
-                    continue;
-                }
-                let mut text = String::with_capacity(path.text.len() + edge.word.len());
-                text.push_str(&path.text);
-                text.push_str(&edge.word);
-                let mut words = Vec::new();
-                if lex.models().words.is_some() {
-                    words.reserve(path.words.len() + 1);
-                    words.extend_from_slice(&path.words);
-                    words.push(edge.word.as_str());
-                }
-                target.push(Path {
-                    words,
-                    text,
-                    last: Some((&edge.word, edge.source)),
-                    score,
-                    edited: path.edited || edge.touch.is_some(),
-                    languages: path.languages | if edge.source == Kind::English { 1 } else { 2 },
-                    completion: edge.completion,
-                });
-                if target.len() >= BEAM * 4 {
-                    prune(target);
-                    if target.len() == BEAM
-                        && target.iter().all(|p| !p.completion)
-                        && target.iter().any(|p| p.languages == 2 && !p.edited)
-                    {
-                        floors[edge.end] = target.iter().map(|p| p.score).min().unwrap();
-                    }
-                }
-            }
+        }
+        if seen.len() >= BEAM * 2 {
+            break;
         }
     }
     choices.sort_by(|a, b| {
@@ -224,7 +281,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 &b.text,
             ))
     });
-    let mut seen = HashSet::new();
+    seen.clear();
     choices.retain(|c| seen.insert((c.bytes.end, c.text.clone())));
     choices.truncate(BEAM * 2);
     for (i, c) in choices.iter_mut().enumerate() {

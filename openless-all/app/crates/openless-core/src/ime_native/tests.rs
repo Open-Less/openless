@@ -6,6 +6,65 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 const FULL: Mode = Mode::Keys(Scheme::Full);
+
+/// External three-column TSV: case id, raw input, expected full output.
+#[test]
+#[ignore = "requires local OLX1 and OLZHNG1 resources"]
+fn external_replay() {
+    use crate::{
+        ime_compact_lm::CompactLm,
+        ime_resources::{ResourceKey, ResourceOwner},
+    };
+    use std::{env, fs, sync::Arc, time::Instant};
+    let load = |var: &str, file: &str| {
+        fs::read(std::path::Path::new(&env::var(var).unwrap()).join(file)).unwrap()
+    };
+    let mut d = Dictionary::new(
+        ["base.olx", "characters.olx", "english.olx"]
+            .map(|file| {
+                let b = load("IME_PACKS", file);
+                let hash = Sha256::digest(&b).into();
+                Pack::load(b, hash).unwrap()
+            })
+            .into(),
+    );
+    let file = env::var("IME_MODEL").unwrap();
+    let bytes = fs::read(&file).unwrap();
+    let key = ResourceKey {
+        kind: "lm".into(),
+        locale: "zh".into(),
+        content_hash: file,
+        format_version: 1,
+    };
+    let model = Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap());
+    d.set_models(rank::Models {
+        chars: Some(model.clone()),
+        words: Some(model),
+    });
+    for row in fs::read_to_string(env::var("IME_CASES").unwrap())
+        .unwrap()
+        .lines()
+    {
+        let mut fields = row.splitn(3, '\t');
+        let id = fields.next().unwrap();
+        let raw = fields.next().unwrap();
+        let expected = fields.next().unwrap();
+        let (_, stamp) = reserve(&mut session(raw), &d, FULL);
+        let req = request(raw, stamp);
+        let start = Instant::now();
+        let reply = decode(&req, &d, &mut Default::default());
+        let us = start.elapsed().as_micros();
+        let choices = reply.map(|r| r.choices).unwrap_or_default();
+        let rank = choices
+            .iter()
+            .position(|c| c.bytes.end == raw.len() && c.text == expected)
+            .map_or(0, |i| i + 1);
+        println!(
+            "case\t{id}\t{rank}\t{us}\t{}",
+            choices.first().map_or("", |c| c.text.as_str())
+        );
+    }
+}
 fn fixture(kind: Kind, rows: &[(&str, &str, u32)]) -> Pack {
     let mut rows = rows.to_vec();
     rows.sort();
@@ -231,7 +290,12 @@ fn overlays_hot_swap_and_stale_generation() {
 }
 #[test]
 fn incremental_replay_matches_full_after_append_delete_and_edit() {
-    let d = data();
+    let mut d = data();
+    d.mount(
+        "deep",
+        Some(fixture(Kind::Domain, &[(&"z".repeat(64), "深", 1)])),
+    )
+    .unwrap();
     let mut cache = lattice::Cache::default();
     let mut tx = session("ni");
     let mut reused = 0;
@@ -376,7 +440,8 @@ fn lexical_cost_and_tail_budget() {
         ("he", "和", 30_000_000),
         ("shan he", "山河", 1_000_000),
     ];
-    rows.extend(std::iter::repeat_n(("shu", "树", 20), 100));
+    let words: Vec<_> = (0..100).map(|i| format!("树{i}")).collect();
+    rows.extend(words.iter().map(|word| ("shu", word.as_str(), 20)));
     let d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
     assert_eq!(top(&d, "shanhe", FULL), "山河");
     let (_, stamp) = reserve(&mut session("sh"), &d, FULL);
@@ -389,6 +454,56 @@ fn lexical_cost_and_tail_budget() {
     assert_eq!(top(&d, "shanQZXhe", FULL), "山QZX和");
     assert_eq!(top(&d, "shanqzxhe", FULL), "山qzx和");
     assert_eq!(top(&d, "shandockerhe", FULL), "山Docker和");
+}
+
+#[test]
+fn tail_frequency_is_global_across_blocks_and_packs() {
+    let words: Vec<_> = (0..140).map(|i| format!("字{i}")).collect();
+    let rows: Vec<_> = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| ("za", w.as_str(), i as u32 + 1))
+        .collect();
+    for reverse in [false, true] {
+        let mut packs = vec![
+            fixture(Kind::Pinyin, &rows),
+            fixture(Kind::Domain, &[("zuo", "座", 900), ("zuo", "字139", 1000)]),
+        ];
+        if reverse {
+            packs.reverse();
+        }
+        let d = Dictionary::new(packs);
+        let (_, stamp) = reserve(&mut session("z"), &d, FULL);
+        let tail = phonetic::edges(&request("z", stamp), &d, 0);
+        assert_eq!(tail.len(), 12);
+        assert_eq!(
+            tail.iter().map(|e| e.frequency).collect::<Vec<_>>(),
+            [1000, 900, 139, 138, 137, 136, 135, 134, 133, 132, 131, 130]
+        );
+    }
+}
+
+#[test]
+fn initials_retroflex_and_one_transposition_only() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("dong nan xi bei", "东南西北", 10),
+            ("shui", "水", 100),
+            ("lan", "蓝", 100),
+            ("tian", "天", 100),
+        ],
+    )]);
+    assert_eq!(top(&d, "dnxb", FULL), "东南西北");
+    assert_eq!(top(&d, "sui", FULL), "水");
+    assert_eq!(top(&d, "lantian", FULL), "蓝天");
+    assert_eq!(top(&d, "lantain", FULL), "蓝天");
+    for raw in ["lnatain", "lant'ain", "lanTAin"] {
+        assert!(!query(&d, raw, FULL)
+            .choices
+            .iter()
+            .any(|c| c.text == "蓝天"));
+    }
 }
 
 #[test]
@@ -441,6 +556,21 @@ fn statistical_models_resolve_homophones_and_invalidate_tickets() {
             Err(Reject::Stale)
         ));
         assert_eq!(top(&d, raw, FULL), "春风来");
+        // The LM winner starts outside both the intermediate and final beam.
+        let alternatives: Vec<_> = (0..40).map(|i| format!("莱{i}")).collect();
+        let mut rows = vec![
+            ("chun", "春", 30),
+            ("feng", "风", 20),
+            ("lai", "来", 30),
+            ("yu", "雨", 50),
+        ];
+        rows.extend(alternatives.iter().map(|w| ("lai", w.as_str(), 35)));
+        let mut wide = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+        wide.set_models(rank::Models {
+            chars: chars.then(|| model.clone()),
+            words: (!chars).then(|| model.clone()),
+        });
+        assert_eq!(top(&wide, "chunfenglaiyu", FULL), "春风来雨");
     }
 }
 
