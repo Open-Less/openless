@@ -283,3 +283,13 @@ fn resolve_openless_log_path() -> Result<std::path::PathBuf, String> {
         .join(", ");
     Err(format!("日志文件不存在（已尝试：{tried}）"))
 }
+
+#[tauri::command]
+pub fn debug_asr_hotwords(
+    window: tauri::Window,
+    action: String,
+    capture_id: String,
+) -> Result<Option<Vec<openless_core::asr::hotword_trace::Request>>, String> {
+    crate::commands::ensure_main_window(&window)?;
+    openless_core::asr::hotword_trace::control(&action, &capture_id)
+}

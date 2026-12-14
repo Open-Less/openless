@@ -2569,6 +2569,21 @@ impl OpenLessBackend {
         context.input_app = input_app;
         context.pipeline_mode = pipeline_mode;
         if purpose == DictationContextPurpose::Dictation
+            && crate::channel_failover::eligible(&context)
+            && (!preferences.asr_failover_channels.is_empty()
+                || !preferences.llm_failover_channels.is_empty())
+        {
+            context.failover = crate::channel_failover::Plan::freeze(
+                &self.deps.credential_store,
+                &preferences,
+                &context,
+                revision,
+                Arc::clone(&self.preferences_revision),
+                Arc::clone(&self.provider_credentials_revision),
+            )
+            .await;
+        }
+        if purpose == DictationContextPurpose::Dictation
             && options.output_target != DictationOutputTarget::AskComposer
             && preferences.expression_learning_enabled
         {

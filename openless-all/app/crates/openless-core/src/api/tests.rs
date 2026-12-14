@@ -3317,6 +3317,8 @@ fn history_facade_persists_shared_types_and_publishes_revisions() {
         .apply_history_retranscription(
             &entry.id,
             "must not replace history".into(),
+            None,
+            crate::auxiliary::RetranscriptionChannel::Asr,
             &asr_call,
             1,
         )
@@ -3327,7 +3329,14 @@ fn history_facade_persists_shared_types_and_publishes_revisions() {
     entry.error_code = Some("polishFailed".to_string());
     assert!(backend.update_history_entry(entry.clone()).unwrap());
     let polish_error = backend
-        .apply_history_retranscription(&entry.id, "must remain a preview".into(), &asr_call, 1)
+        .apply_history_retranscription(
+            &entry.id,
+            "must remain a preview".into(),
+            None,
+            crate::auxiliary::RetranscriptionChannel::Asr,
+            &asr_call,
+            1,
+        )
         .unwrap_err();
     assert_eq!(polish_error.code, BackendErrorCode::InvalidState);
 
@@ -3337,10 +3346,18 @@ fn history_facade_persists_shared_types_and_publishes_revisions() {
         .update_history_entry(history_session("missing"))
         .unwrap());
     let retranscribed = backend
-        .apply_history_retranscription(&entry.id, "retranscribed".into(), &asr_call, 480)
+        .apply_history_retranscription(
+            &entry.id,
+            "retranscribed".into(),
+            None,
+            crate::auxiliary::RetranscriptionChannel::Asr,
+            &asr_call,
+            480,
+        )
         .unwrap();
     assert_eq!(retranscribed.raw_transcript, "retranscribed");
     assert_eq!(retranscribed.final_text, "retranscribed");
+    assert!(retranscribed.polish_source.is_none());
     assert_eq!(retranscribed.asr_provider.as_deref(), Some("channel-b"));
     assert_eq!(retranscribed.asr_model.as_deref(), Some("model-b"));
     assert_eq!(retranscribed.asr_ms, Some(480));
@@ -3348,14 +3365,49 @@ fn history_facade_persists_shared_types_and_publishes_revisions() {
     assert!(retranscribed.llm_provider.is_none());
     assert!(retranscribed.llm_model.is_none());
     assert!(retranscribed.polish_ms.is_none());
+    entry.error_code = Some("transcribeFailed".to_string());
+    entry.asr_provider = Some("old-asr".into());
+    entry.asr_model = Some("old-asr-model".into());
+    entry.asr_ms = Some(1);
+    entry.llm_provider = None;
+    entry.llm_model = None;
+    entry.polish_ms = None;
+    assert!(backend.update_history_entry(entry.clone()).unwrap());
+    let omni_call = crate::auxiliary::AsrCallLabel {
+        provider: "recorded-omni-channel".into(),
+        model: Some("omni-model".into()),
+    };
+    let omni_retranscribed = backend
+        .apply_history_retranscription(
+            &entry.id,
+            "omni retranscribed".into(),
+            Some("omni source".into()),
+            crate::auxiliary::RetranscriptionChannel::Omni,
+            &omni_call,
+            960,
+        )
+        .unwrap();
+    assert_eq!(omni_retranscribed.raw_transcript, "omni source");
+    assert_eq!(omni_retranscribed.final_text, "omni retranscribed");
+    assert_eq!(omni_retranscribed.polish_source.as_deref(), Some("omni source"));
+    assert_eq!(omni_retranscribed.asr_provider, None);
+    assert_eq!(omni_retranscribed.asr_model, None);
+    assert_eq!(omni_retranscribed.asr_ms, None);
+    assert_eq!(
+        omni_retranscribed.llm_provider.as_deref(),
+        Some("recorded-omni-channel")
+    );
+    assert_eq!(omni_retranscribed.llm_model.as_deref(), Some("omni-model"));
+    assert_eq!(omni_retranscribed.polish_ms, Some(960));
+
     backend.delete_history(&entry.id).unwrap();
     backend.clear_history().unwrap();
     backend.record_activity("2026-08-27", 42, 1000).unwrap();
 
     assert!(backend.list_history().unwrap().is_empty());
     assert_eq!(backend.list_activity().unwrap()[0].chars, 42);
-    assert_eq!(backend.snapshot().history_revision, 7);
-    for expected_revision in 1..=7 {
+    assert_eq!(backend.snapshot().history_revision, 9);
+    for expected_revision in 1..=9 {
         assert_eq!(
             events.try_recv().unwrap().kind,
             BackendEventKind::HistoryChanged(HistoryChange {

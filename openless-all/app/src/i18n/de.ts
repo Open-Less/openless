@@ -1466,6 +1466,15 @@ export const de: typeof zhCN = {
       cursorProbeLabel: 'Cursorkontext prüfen',
       cursorProbeDesc:
         'Klicke hier, wechsle dann zur Ziel-App und klicke vor Ablauf des Countdowns in ein Textfeld. Die Prüfung liest den Text rund um den Cursor. So erkennst du, welche Apps lesbar sind und welche die Schutzfunktion blockiert. Einmaliger Lesezugriff, ohne Übertragung an einen Anbieter.',
+      hotwordLabel: 'Gesendete Begriffe',
+      hotwordDesc:
+        'Zeigt die an Volcengine und Whisper-kompatible Dienste gesendeten Begriffe. Die letzten 20 Einträge bleiben bis zum Stoppen oder Verlassen der Seite höchstens fünf Minuten im Speicher.',
+      hotwordWait: 'Diktieren Sie einen Satz, um die nächste Anfrage zu sehen.',
+      hotwordCandidates: '{{n}} Kandidaten',
+      hotwordNone: 'Keine bestätigten Begriffe in dieser Anfrage',
+      hotwordError: 'Aufzeichnung nicht verfügbar. Bitte erneut starten.',
+      hotwordStop: 'Stoppen und löschen',
+      hotwordStart: 'Aufzeichnung starten',
       cursorProbeBtn: 'Prüfen (in 5s)',
       cursorProbeCountdown: 'Lesen in {{n}}s…',
     },
@@ -1766,8 +1775,10 @@ export const de: typeof zhCN = {
       passed: 'Prüfung bestanden',
       failed: 'Prüfung fehlgeschlagen · {{reason}}',
       failedPlain: 'Prüfung fehlgeschlagen',
-      failureKeepsEnabled:
-        'Eine fehlgeschlagene Prüfung schaltet den Dienst nicht ab. Anfragen nutzen weiter den ersten aktivierten Dienst und wechseln nicht automatisch.',
+      failoverTitle: 'Ersatzkanäle · {{n}}',
+      failoverAsr: 'Scheitert die Erkennung beim Diktieren auf diesem Gerät, geht die ganze Aufnahme in Listenreihenfolge an die gewählten Kanäle. Zusätzliche Kosten sind möglich.',
+      failoverLlm: 'Scheitert die Überarbeitung auf diesem Gerät, gehen Text und erlaubter Kontext in Listenreihenfolge an die gewählten Kanäle. Zusätzliche Kosten sind möglich. Nur das Endergebnis wird eingefügt.',
+      failureKeepsEnabled: 'Eine fehlgeschlagene Prüfung ändert weder Aktivierung noch Reihenfolge.',
       reverify: 'Erneut prüfen',
       elapsed: 'Dauer: {{ms}}\u00a0ms',
       staleResult: 'Das Ergebnis ist älter als 24 Stunden',

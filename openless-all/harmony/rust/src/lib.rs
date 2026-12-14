@@ -409,6 +409,10 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
             return Ok(Value::Null);
         }
+        "debug_asr_hotwords" => json!(openless_core::asr::hotword_trace::control(
+            required(&args, "action")?,
+            required(&args, "captureId")?,
+        )?),
         "__hydrate_credential" => {
             host.credentials
                 .hydrate(

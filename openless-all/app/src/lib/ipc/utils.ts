@@ -88,3 +88,20 @@ export async function debugReadCursorContext(
     throw new Error('Host document access is unavailable in browser preview');
   });
 }
+
+export interface HotwordRequest {
+  id: string;
+  provider: string;
+  sentAt: number;
+  candidates: number;
+  fields: { name: string; count: number; words: string[] }[];
+}
+
+export function debugAsrHotwords(
+  action: 'start' | 'read' | 'stop',
+  captureId: string,
+): Promise<HotwordRequest[] | null> {
+  return invokeOrMock('debug_asr_hotwords', { action, captureId }, () =>
+    action === 'stop' ? null : [],
+  );
+}

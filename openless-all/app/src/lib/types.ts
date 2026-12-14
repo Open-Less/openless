@@ -613,6 +613,8 @@ export interface UserPreferences {
   sherpaOnnxKeepLoadedSecs: number;
   /** When a cloud ASR provider fails, transcribe the recording with the selected sherpa-onnx model. */
   localAsrFallbackEnabled: boolean;
+  asrFailoverChannels?: { id: string; providerType: string }[];
+  llmFailoverChannels?: { id: string; providerType: string }[];
   /** History retention days. 0 = no time-based cleanup (the 200-entry cap still applies). Default 7. */
   historyRetentionDays: number;
   /** Conversation-aware polish context window (minutes). 0 = off. Default 5. See PR-A. */

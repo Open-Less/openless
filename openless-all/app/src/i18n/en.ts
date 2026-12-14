@@ -1429,6 +1429,15 @@ export const en: typeof zhCN = {
       cursorProbeLabel: 'Cursor context probe',
       cursorProbeDesc:
         'Click, then switch to the target app and click into a text field before the countdown ends. The probe reads the text around your cursor there, so you can see which apps are readable and which the safety gate blocks. One read, sent to no provider.',
+      hotwordLabel: 'Sent hotwords',
+      hotwordDesc:
+        'Inspect terms sent to Volcengine and Whisper-compatible services. The last 20 entries stay in memory until you stop, leave this page or reach five minutes.',
+      hotwordWait: 'Dictate a sentence to inspect the next request.',
+      hotwordCandidates: '{{n}} candidates',
+      hotwordNone: 'No confirmed hotwords in this request',
+      hotwordError: 'Capture unavailable. Try starting again.',
+      hotwordStop: 'Stop and clear',
+      hotwordStart: 'Start capture',
       cursorProbeBtn: 'Probe (in 5s)',
       cursorProbeCountdown: 'Reading in {{n}}s…',
     },
@@ -1717,8 +1726,10 @@ export const en: typeof zhCN = {
       passed: 'Check passed',
       failed: 'Check failed · {{reason}}',
       failedPlain: 'Check failed',
-      failureKeepsEnabled:
-        'A failed check does not turn this service off. Requests still use the first enabled service and do not switch to the next one.',
+      failoverTitle: 'Backup channels · {{n}}',
+      failoverAsr: 'On this device, if recognition fails during regular dictation, send the full recording to selected channels in list order. Extra charges may apply.',
+      failoverLlm: 'On this device, if polishing fails during regular dictation, send the text and allowed context to selected channels in list order. Extra charges may apply. Insert only the final result.',
+      failureKeepsEnabled: 'A failed check leaves the channel enabled and keeps its position.',
       reverify: 'Check again',
       elapsed: 'Took {{ms}}\u00a0ms',
       staleResult: 'Result is over 24 hours old',

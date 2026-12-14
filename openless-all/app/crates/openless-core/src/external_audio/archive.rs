@@ -146,16 +146,28 @@ impl ExternalRecordingArchive {
         directory: &Path,
         session_id: SessionId,
         plan: &RecordingPlan,
+        reserved_sessions: usize,
     ) -> std::io::Result<Self> {
-        Self::create_named(directory, format!("{session_id}.wav"), plan)
+        Self::create_named(
+            directory,
+            format!("{session_id}.wav"),
+            plan,
+            reserved_sessions,
+        )
     }
 
     pub(super) fn create_raw(
         directory: &Path,
         session_id: SessionId,
         plan: &RecordingPlan,
+        reserved_sessions: usize,
     ) -> std::io::Result<Self> {
-        Self::create_named(directory, format!("{session_id}.raw.wav"), plan)
+        Self::create_named(
+            directory,
+            format!("{session_id}.raw.wav"),
+            plan,
+            reserved_sessions,
+        )
     }
 
     /// Creates a zero-disk-syscall memory-first archive for ephemeral short
@@ -206,9 +218,32 @@ impl ExternalRecordingArchive {
         directory: &Path,
         file_name: String,
         plan: &RecordingPlan,
+        reserved_sessions: usize,
     ) -> std::io::Result<Self> {
+        crate::fs_ops::create_dir_all(directory)?;
+        let entries = crate::fs_ops::read_dir(directory)?
+            .flatten()
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                if !metadata.is_file() {
+                    return None;
+                }
+                let modified = metadata.modified().ok()?;
+                Some((entry.path(), modified))
+            })
+            .collect::<Vec<_>>();
+        let keep = crate::recording_retention::session_cap(plan.max_entries)
+            .saturating_sub(reserved_sessions);
+        for path in crate::recording_retention::expired_recordings(
+            entries,
+            plan.retention_days,
+            keep,
+            SystemTime::now(),
+        ) {
+            let _ = crate::fs_ops::remove_file(path);
+        }
+
         let path = directory.join(file_name);
-        prune_recordings_directory(directory, &path, plan.retention_days, plan.max_entries)?;
         let mut file = crate::fs_ops::create_private_file(&path)?;
         file.write_all(&crate::audio::dictation_wav_header(0))?;
         Ok(Self {
@@ -644,6 +679,7 @@ mod range_tests {
             &directory,
             SessionId::new(),
             &crate::DictationContext::default().recording,
+            1,
         )
         .unwrap();
         archive.append(&[1, 2, 3, 4, 5, 6]);

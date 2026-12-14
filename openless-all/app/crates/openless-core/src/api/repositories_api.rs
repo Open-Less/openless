@@ -1162,8 +1162,10 @@ impl OpenLessBackend {
         &self,
         session_id: &str,
         text: String,
-        asr_call_label: &crate::auxiliary::AsrCallLabel,
-        asr_ms: u64,
+        source_text: Option<String>,
+        channel: crate::auxiliary::RetranscriptionChannel,
+        provider_label: &crate::auxiliary::AsrCallLabel,
+        elapsed_ms: u64,
     ) -> Result<DictationSession, BackendError> {
         // The host supplies only bytes and the measured provider result. All
         // record attribution/mutation stays here so Tauri and future hosts
@@ -1187,15 +1189,28 @@ impl OpenLessBackend {
                 "history entry is not a failed transcription",
             ));
         }
-        entry.raw_transcript = text.clone();
+        entry.raw_transcript = source_text.clone().unwrap_or_else(|| text.clone());
         entry.final_text = text;
+        entry.polish_source = source_text;
         entry.error_code = None;
-        entry.asr_provider = Some(asr_call_label.provider.clone());
-        entry.asr_model = asr_call_label.model.clone();
-        entry.asr_ms = Some(asr_ms);
-        entry.llm_provider = None;
-        entry.llm_model = None;
-        entry.polish_ms = None;
+        match channel {
+            crate::auxiliary::RetranscriptionChannel::Omni => {
+                entry.asr_provider = None;
+                entry.asr_model = None;
+                entry.asr_ms = None;
+                entry.llm_provider = Some(provider_label.provider.clone());
+                entry.llm_model = provider_label.model.clone();
+                entry.polish_ms = Some(elapsed_ms);
+            }
+            crate::auxiliary::RetranscriptionChannel::Asr => {
+                entry.asr_provider = Some(provider_label.provider.clone());
+                entry.asr_model = provider_label.model.clone();
+                entry.asr_ms = Some(elapsed_ms);
+                entry.llm_provider = None;
+                entry.llm_model = None;
+                entry.polish_ms = None;
+            }
+        }
         if !self.update_history_entry(entry.clone())? {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidArgument,

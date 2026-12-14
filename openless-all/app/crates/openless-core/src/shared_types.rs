@@ -398,6 +398,14 @@ pub(crate) fn default_voice_activation_timeout_seconds() -> u32 {
     crate::voice_activation::DEFAULT_TIMEOUT_SECONDS
 }
 
+/// A backup is approved for a specific channel and protocol, never an entire vendor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupChannel {
+    pub id: String,
+    pub provider_type: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UserPreferences {
@@ -764,6 +772,10 @@ pub struct UserPreferences {
     /// only takes effect where local ASR is supported and a model is installed.
     #[serde(default)]
     pub local_asr_fallback_enabled: bool,
+    #[serde(default)]
+    pub asr_failover_channels: Vec<BackupChannel>,
+    #[serde(default)]
+    pub llm_failover_channels: Vec<BackupChannel>,
     /// Auto-update channel. stable = background auto-update checks the
     /// stable manifest; beta = the beta manifest. Manual check buttons pass
     /// the channel explicitly, decoupled from this pref.
@@ -1235,6 +1247,8 @@ impl UserPreferences {
             sherpa_onnx_language_hint: String::new(),
             sherpa_onnx_keep_loaded_secs: default_local_asr_keep_loaded_secs(),
             local_asr_fallback_enabled: false,
+            asr_failover_channels: Vec::new(),
+            llm_failover_channels: Vec::new(),
             update_channel: UpdateChannel::default(),
             update_channel_explicit: false,
             history_retention_days: default_history_retention_days(),

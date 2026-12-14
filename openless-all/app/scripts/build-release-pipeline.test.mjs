@@ -163,6 +163,23 @@ try {
   const limitedPlan = planCachePruning([sharedCache, isolatedCache], { limitBytes: GB });
   assert.deepEqual(limitedPlan.retained.map(({ id }) => id), [sharedCache.id]);
 
+  const gradleSnapshot = (id, profile, hash, created_at) => ({
+    ...sharedCache, id, created_at,
+    key: `gradle-android-v1-Linux-X64-${profile}-${hash.repeat(64)}`,
+  });
+  const check = gradleSnapshot(12, 'check', 'a', '2026-12-01T01:00:00Z');
+  const release = gradleSnapshot(13, 'release', 'a', '2026-12-01T02:00:00Z');
+  const olderCheck = gradleSnapshot(14, 'check', 'b', '2025-12-31T00:00:00Z');
+  const newerRust = { ...sharedCache, size_in_bytes: 6 * GB, created_at: '2026-12-02T01:00:00Z' };
+  const snapshots = [olderCheck, check, release, newerRust];
+  const budget = planCachePruning(snapshots);
+  assert.equal(budget.retainedBytes, 8 * GB);
+  assert.deepEqual(budget.retained.map(({ id }) => id), [newerRust.id, release.id, check.id]);
+  const retainedIds = (limitBytes) => planCachePruning(snapshots, { limitBytes }).retained.map(({ id }) => id);
+  assert.deepEqual(retainedIds(2 * GB), [release.id, check.id]);
+  assert.deepEqual(retainedIds(GB), [release.id]);
+  assert.deepEqual(retainedIds(GB / 2), []);
+
   // 4. Python syntax & behavioral verification of mirror-oss.py and windows-symbol-pair.py
   const py = resolvePythonCommand();
   const pyEnv = {

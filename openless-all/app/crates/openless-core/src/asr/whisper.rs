@@ -28,6 +28,7 @@ pub const ZENMUX_DEFAULT_MODEL: &str = "qwen/qwen3-asr-flash";
 pub use crate::provider_rules::AsrRequestFormat;
 
 pub struct WhisperBatchASR {
+    hotword_report: Option<super::hotword_trace::Reporter>,
     api_key: String,
     base_url: String,
     model: String,
@@ -62,6 +63,7 @@ impl WhisperBatchASR {
         verbose_json: bool,
     ) -> Self {
         Self {
+            hotword_report: None,
             api_key,
             base_url,
             model,
@@ -76,6 +78,15 @@ impl WhisperBatchASR {
             languages: Vec::new(),
             endpoint_path: None,
             buffer: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn trace_dictionary(&mut self, provider: &str, phrases: &[String]) {
+        if self.request_format == AsrRequestFormat::Multipart {
+            self.hotword_report = super::hotword_trace::Reporter::new(provider, phrases.len());
+            if let (Some(report), Some(prompt)) = (&self.hotword_report, &self.prompt) {
+                report.dictionary_prompt(phrases, prompt.trim());
+            }
         }
     }
 
@@ -242,9 +253,15 @@ impl WhisperBatchASR {
                     if !hotwords.is_empty() {
                         if let Ok(encoded) = serde_json::to_string(&hotwords) {
                             form = form.text("hotwords", encoded);
+                            if let Some(report) = &self.hotword_report {
+                                report.field("hotwords", hotwords.iter().copied());
+                            }
                         }
                     }
 
+                    if let Some(report) = &self.hotword_report {
+                        report.field("keywords[]", self.keywords.iter().map(String::as_str));
+                    }
                     for keyword in &self.keywords {
                         form = form.text("keywords[]", keyword.clone());
                     }
@@ -316,6 +333,9 @@ impl WhisperBatchASR {
                 .send()
                 .await
                 .context("Whisper HTTP request failed")?;
+            if let Some(report) = &self.hotword_report {
+                report.sent();
+            }
 
             // The API rejects the whole request for an unsupported language code and
             // publishes no complete list, so a rejected hint must not cost the dictation.
@@ -653,9 +673,9 @@ fn is_cjk(ch: char) -> bool {
 }
 
 fn log_dropped_phrases_when_changed(included: &[&str], dropped: &[&str]) {
-    static LAST_DROPPED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    static LAST_DROPPED: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
 
-    let fingerprint = (!dropped.is_empty()).then(|| dropped.join(", "));
+    let fingerprint = (!dropped.is_empty()).then_some((included.len(), dropped.len()));
     let Ok(mut last) = LAST_DROPPED.lock() else {
         return;
     };
@@ -667,11 +687,10 @@ fn log_dropped_phrases_when_changed(included: &[&str], dropped: &[&str]) {
         return;
     }
     log::info!(
-        "[asr-vocab] prompt budget {} chars: kept {} phrase(s), dropped {}: {:?}",
+        "[asr-vocab] prompt budget {} chars: kept {} phrase(s), dropped {}",
         PROMPT_CHAR_BUDGET,
         included.len(),
-        dropped.len(),
-        dropped
+        dropped.len()
     );
 }
 
@@ -1483,7 +1502,7 @@ mod tests {
         });
         let base_url = format!("http://{}", addr);
 
-        let asr = WhisperBatchASR::new(
+        let mut asr = WhisperBatchASR::new(
             "key".to_string(),
             base_url,
             "gpt-transcribe".to_string(),
@@ -1498,11 +1517,18 @@ mod tests {
             "OpenLess".to_string(),
             "Access Token".to_string(),
         ]);
+        let (report, read) = crate::asr::hotword_trace::fixture("whisper", 5);
+        asr.hotword_report = Some(report);
+        assert!(read().is_empty());
         let pcm = vec![0u8; 32_000 * 2];
         asr.consume_pcm_chunk(&pcm);
 
         let transcript = asr.transcribe().await.unwrap();
         assert_eq!(transcript.text, "先获取 Access Token");
+        let rows = read();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].fields[0].name, "keywords[]");
+        assert_eq!(rows[0].fields[0].words, ["OpenLess", "Access Token"]);
         server.join().unwrap();
     }
 

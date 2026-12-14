@@ -1419,6 +1419,15 @@ export const ja: typeof zhCN = {
       cursorProbeLabel: 'カーソル文脈プローブ',
       cursorProbeDesc:
         'クリックしたあと、カウントダウン中に対象アプリへ切り替えて入力欄をクリックしてください。そこのカーソル周辺の原文を読み取り、どのアプリが読めてどれが安全ゲートに阻まれるかを確認できます。読み取りは一度きりで、どのプロバイダにも送信しません。',
+      hotwordLabel: '送信したホットワード',
+      hotwordDesc:
+        '火山引擎と Whisper 互換サービスに送った語句を確認します。直近 20 件だけをメモリに保持し、停止時、ページを離れたとき、または 5 分後に消去します。',
+      hotwordWait: '音声入力すると、次のリクエストをここで確認できます。',
+      hotwordCandidates: '候補 {{n}} 件',
+      hotwordNone: '送信を確認できた語句はありません',
+      hotwordError: '記録できません。再度開始してください。',
+      hotwordStop: '停止して消去',
+      hotwordStart: '記録を開始',
       cursorProbeBtn: 'プローブ（5 秒後）',
       cursorProbeCountdown: '{{n}} 秒後に読み取り…',
     },
@@ -1710,8 +1719,10 @@ export const ja: typeof zhCN = {
       passed: '確認に成功',
       failed: '確認に失敗 · {{reason}}',
       failedPlain: '確認に失敗',
-      failureKeepsEnabled:
-        '確認に失敗しても、このサービスは自動では停止しません。リクエストは有効な一覧の先頭を使い、次へは自動で切り替わりません。',
+      failoverTitle: '予備のチャンネル · {{n}}',
+      failoverAsr: 'この端末の通常の音声入力で認識に失敗すると、録音全体を選択した順に送信します。追加料金が発生する場合があります。',
+      failoverLlm: 'この端末の通常の音声入力で整形に失敗すると、原文と許可済みの文脈を一覧順に送信します。追加料金が発生する場合があります。結果は最後に一括入力します。',
+      failureKeepsEnabled: '検証に失敗しても有効状態や順序は変わりません。',
       reverify: '再確認',
       elapsed: '所要時間 {{ms}}\u00a0ms',
       staleResult: '24 時間以上前の結果',
