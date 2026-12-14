@@ -11,6 +11,9 @@ import com.openless.app.mainui.compose.routes.vocab.VocabularyFilter
 import com.openless.app.mainui.screens.NativeVocabulary
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -166,6 +169,37 @@ class AssemblyContractTest {
         assertEquals(2, exits)
     }
 
+    @Test fun onlyRejectedDictionaryValuesSuppressReload() {
+        fun row(id: String) = JSONObject().put("id", id).put("phrase", "fixture").put("enabled", true)
+        fun rejected(value: Any) {
+            val error = assertThrows(DictionaryRejected::class.java) { decodeDictionary(value, VocabularyFilter.ALL) }
+            assertNull(error.cause)
+            assertNull(error.message)
+            val failure = dictionaryLoadFailure(error)
+            assertFalse(failure.retryable)
+            assertTrue(failure.message.contains("Back"))
+        }
+        val rows = JSONArray()
+        repeat(4096) { rows.put(row(it.toString())) }
+        assertTrue(decodeDictionary(rows, VocabularyFilter.ALL).atCapacity)
+        rejected(rows.put(row("4096")))
+        rejected(JSONObject())
+        rejected(JSONArray().put("not a row"))
+        rejected(JSONArray().put(JSONObject()))
+        rejected(JSONArray().put(row("1")).put(row("1")))
+        rejected(JSONArray().put(row("x".repeat(257))))
+        rejected(JSONArray().put(row("1").put("phrase", "x".repeat(513))))
+        rejected(JSONArray().put(row("1").put("note", "x".repeat(4097))))
+
+        assertTrue(dictionaryLoadFailure(java.io.IOException()).retryable)
+        assertTrue(dictionaryLoadFailure(IllegalArgumentException()).retryable)
+        val cancelled = CancellationException("cancelled")
+        assertSame(cancelled, assertThrows(CancellationException::class.java) { dictionaryLoadFailure(cancelled) })
+        var closed = false
+        checkNotNull(vocabularyBack(null) { closed = true }).invoke()
+        assertTrue(closed)
+    }
+
     @Test fun addedRowsUseNativeNoteVisibilityBeforeSelectionAndAfterReload() {
         val manual = NativeVocabulary("1", "first", "manual", true)
         val added = NativeVocabulary("2", "second", "", true)
@@ -217,6 +251,15 @@ class AssemblyContractTest {
         assertTrue(source("assembly/VocabularyPage").contains("VocabularyEvent.Reply(pending, result)"))
         val page = source("assembly/VocabularyPage")
         val port = source("assembly/VocabularyPort")
+        assertTrue(port.substringAfter("invoke(\"list_vocab\", JSONObject()) { raw ->").trimStart()
+            .startsWith("decodeDictionary(raw, filter)"))
+        val load = page.substringAfter("active.load()").substringBefore("fun accept(")
+        assertTrue(load.contains("val reason = dictionaryLoadFailure(error)"))
+        assertTrue(load.contains("if (port === active) loadFailure = reason"))
+        assertTrue(page.contains("val problem = loadFailure"))
+        val reload = page.substringBefore("OpenLessSemanticButton(label = \"Reload\"")
+        assertTrue(reload.trimEnd().endsWith("if (current?.uncertain == true || problem?.retryable == true) {"))
+        assertEquals(1, page.split("reload++").size - 1)
         assertTrue(page.contains("ChildPage(onBack = vocabularyBack(current)"))
         assertTrue(page.contains("Lifecycle.Event.ON_START -> if (port == null)"))
         assertTrue(page.contains("port = VocabularyPort(gateway, commands, lifecycle, filter)"))

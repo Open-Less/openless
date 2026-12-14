@@ -19,6 +19,17 @@ import kotlinx.coroutines.CancellationException
 
 internal enum class WordEntry { Add, Menu, Selection, Gallery }
 
+internal enum class DictionaryLoadFailure(val message: String, val retryable: Boolean) {
+    Rejected("The dictionary is invalid or too large to open. Use Back to return to the list.", false),
+    Unavailable("Cannot load a complete dictionary.", true),
+}
+
+internal fun dictionaryLoadFailure(error: Exception): DictionaryLoadFailure = when (error) {
+    is CancellationException -> throw error
+    is DictionaryRejected -> DictionaryLoadFailure.Rejected
+    else -> DictionaryLoadFailure.Unavailable
+}
+
 internal class VocabularyWriteNotice(restored: Boolean = false) {
     private var writing = false
     var interrupted by mutableStateOf(restored)
@@ -87,6 +98,7 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
     key(gateway, commands, lifecycle, reload) {
         var port by remember { mutableStateOf<VocabularyPort?>(null) }
         var page by remember { mutableStateOf<VocabularySecondaryState?>(null) }
+        var loadFailure by remember { mutableStateOf<DictionaryLoadFailure?>(null) }
         var failure by remember { mutableStateOf<String?>(null) }
         DisposableEffect(lifecycle) {
             fun release() {
@@ -95,6 +107,7 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
                 // Cancellation may resume a suspended call inline. Fence it before closing.
                 port = null
                 page = null
+                loadFailure = null
                 failure = null
                 old.close()
             }
@@ -125,10 +138,9 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
                     failure = "Write interrupted. Changes may be partial. Dictionary reloaded; check before retrying."
                     notice.settle(snapshot)
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (port === active) failure = "Cannot load a complete dictionary."
+            } catch (error: Exception) {
+                val reason = dictionaryLoadFailure(error)
+                if (port === active) loadFailure = reason
             }
         }
         fun accept(event: VocabularyEvent) {
@@ -165,9 +177,12 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
         ChildPage(onBack = vocabularyBack(current) { if (page?.pending == null) close() }) {
             if (current == null && notice.interrupted) Feedback("Write interrupted. Some changes may have been applied.")
             if (pending is VocabularyEffect.Delete) Feedback("Deleting words. Please wait…")
-            if (current?.uncertain == true || (current == null && failure != null)) {
-                Feedback(if (current == null) failure.orEmpty() else "Result unknown. Changes may be partial. Reload before making changes.")
-                OpenLessSemanticButton(label = "Reload", onClick = { reload++ })
+            val problem = loadFailure
+            if (current?.uncertain == true || (current == null && problem != null)) {
+                Feedback(if (current == null) checkNotNull(problem).message else "Result unknown. Changes may be partial. Reload before making changes.")
+                if (current?.uncertain == true || problem?.retryable == true) {
+                    OpenLessSemanticButton(label = "Reload", onClick = { reload++ })
+                }
             } else if (current != null) {
                 failure?.let { Feedback(it) }
                 if (current.toast?.notice == VocabularyNotice.Deleted) Feedback("Native deletion cannot be undone.")

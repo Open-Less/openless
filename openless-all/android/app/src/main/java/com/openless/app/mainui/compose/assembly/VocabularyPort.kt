@@ -19,6 +19,21 @@ internal fun projectWords(rows: List<NativeVocabulary>, filter: VocabularyFilter
     return rows.map { VocabularyWord(it.id, it.phrase, it.id in visible) }
 }
 
+internal class DictionaryRejected : Exception()
+
+// Only the value inside a successful native envelope is dictionary data.
+internal fun decodeDictionary(raw: Any, filter: VocabularyFilter): VocabularySecondaryState = try {
+    val array = raw as JSONArray
+    require(array.length() <= 4096)
+    val rows = List(array.length()) { NativeScreenData.createdVocabulary(array.getJSONObject(it)) }
+    VocabularySecondaryState.open(projectWords(rows, filter), array.length())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    // Includes checked Android JSON failures. Do not retain the rejected value or cause.
+    throw DictionaryRejected()
+}
+
 /** One START interval. The page invalidates this owner before closing its queue scope. */
 internal class VocabularyPort(
     private val gateway: NativeUiGateway,
@@ -42,10 +57,7 @@ internal class VocabularyPort(
     suspend fun load(): VocabularySecondaryState = load(filter)
 
     private suspend fun load(filter: VocabularyFilter): VocabularySecondaryState = invoke("list_vocab", JSONObject()) { raw ->
-        val array = raw as JSONArray
-        require(array.length() <= 4096)
-        val rows = List(array.length()) { NativeScreenData.createdVocabulary(array.getJSONObject(it)) }
-        VocabularySecondaryState.open(projectWords(rows, filter), array.length())
+        decodeDictionary(raw, filter)
     }
 
     suspend fun perform(request: VocabularyEffect): VocabularyResult = perform(request, filter)
