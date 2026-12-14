@@ -41,6 +41,7 @@ object StyleRouteSemantics {
     const val ERROR = "routes.styles.error"
     const val UNAVAILABLE = "routes.styles.unavailable"
     const val EDIT = "routes.styles.edit"
+    const val NOTICE = "routes.styles.notice"
     const val DOCK_CLEARANCE = "routes.styles.dock-clearance"
 
     fun card(id: String): String = "$ROOT.card.$id"
@@ -93,6 +94,16 @@ fun StyleRoute(
             contentDescription = "Search styles",
             modifier = Modifier.testTag(StyleRouteSemantics.SEARCH),
         )
+        state.selectionNotice?.let { notice ->
+            // Fail-closed feedback for a selection the native slice cannot perform.
+            BasicText(
+                text = notice,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(StyleRouteSemantics.NOTICE),
+                style = tokens.typography.footnote.copy(color = tokens.colors.error),
+            )
+        }
         StyleRouteContent(state, onIntent, Modifier.weight(1f))
         // The dock is an overlay owner. Keep this reserved tail in every content state
         // so route entry and loading/error transitions cannot jump under the dock.

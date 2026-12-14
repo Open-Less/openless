@@ -9,6 +9,15 @@ const val STYLE_ROUTE_MAX_ITEMS = 100
 const val STYLE_ROUTE_MAX_QUERY_LENGTH = 120
 const val STYLE_ROUTE_MAX_ERROR_LENGTH = 240
 
+/**
+ * The Android native contract exposes `list_style_packs` only: there is no ported
+ * activation command, and `update_setting_fields` accepts the theme, retention and
+ * debug-audio fields only. A selection therefore has to fail closed instead of
+ * showing an "In use" state that the backend never accepted.
+ */
+const val STYLE_ROUTE_SELECTION_UNAVAILABLE =
+    "Changing the active style is not available in this native slice; nothing was changed."
+
 private val BUILT_IN_STYLE_IDS = setOf(
     "builtin.raw",
     "builtin.light",
@@ -29,6 +38,8 @@ data class StyleRouteItem(
     val description: String,
     val enabled: Boolean,
     val removable: Boolean = id !in BUILT_IN_STYLE_IDS,
+    // Verbatim from the native `active` flag; never set by a local selection.
+    val active: Boolean = false,
 ) {
     init {
         require(id.isNotBlank()) { "Style identity is required" }
@@ -43,6 +54,7 @@ data class StyleRouteItem(
             name = value.name.take(STYLE_ROUTE_MAX_ERROR_LENGTH),
             description = value.description.take(STYLE_ROUTE_MAX_ERROR_LENGTH),
             enabled = value.enabled,
+            active = value.active,
         )
     }
 }
@@ -101,10 +113,15 @@ data class StyleRouteState(
     val editMode: Boolean = false,
     val activeStyleId: String? = null,
     val requestGeneration: Long = 0L,
+    // Bounded, user-visible rejection for a control this slice cannot perform.
+    val selectionNotice: String? = null,
 ) {
     init {
         require(requestGeneration >= 0L) { "Style request generation must be non-negative" }
         require(query.length <= STYLE_ROUTE_MAX_QUERY_LENGTH) { "Style query is too long" }
+        require(selectionNotice.orEmpty().length <= STYLE_ROUTE_MAX_ERROR_LENGTH) {
+            "Style selection notice is too long"
+        }
     }
 
     val visibleItems: List<StyleRouteItem>
@@ -150,8 +167,21 @@ fun reduceStyleRoute(
     )
     StyleRouteIntent.ToggleEdit -> StyleRouteReduction(state.copy(editMode = !state.editMode))
     is StyleRouteIntent.SelectStyle -> {
-        val exists = (state.content as? StyleRouteContent.Ready)?.page?.items?.any { it.id == intent.id } == true
-        if (exists) StyleRouteReduction(state.copy(activeStyleId = intent.id)) else StyleRouteReduction(state)
+        val item = (state.content as? StyleRouteContent.Ready)?.page?.items?.firstOrNull { it.id == intent.id }
+        when {
+            // Unknown identities stay a silent no-op, as before.
+            item == null -> StyleRouteReduction(state)
+            // Already the backend-reported active pack: nothing to change and nothing to report.
+            state.activeStyleId == item.id -> StyleRouteReduction(state.copy(selectionNotice = null))
+            /*
+             * Activation has no verified native command in this slice, so a local
+             * selection would only fabricate an "In use" state. Reject it visibly and
+             * leave `activeStyleId` bound to the last native snapshot.
+             */
+            else -> StyleRouteReduction(
+                state.copy(selectionNotice = STYLE_ROUTE_SELECTION_UNAVAILABLE.take(STYLE_ROUTE_MAX_ERROR_LENGTH)),
+            )
+        }
     }
     is StyleRouteIntent.RequestRemoveStyle -> {
         val removable = (state.content as? StyleRouteContent.Ready)?.page?.items
@@ -166,7 +196,11 @@ fun reduceStyleRoute(
     StyleRouteIntent.Refresh -> {
         val generation = state.requestGeneration + 1L
         StyleRouteReduction(
-            state.copy(content = StyleRouteContent.Loading, requestGeneration = generation),
+            state.copy(
+                content = StyleRouteContent.Loading,
+                requestGeneration = generation,
+                selectionNotice = null,
+            ),
             StyleRouteEffect.Load(generation),
         )
     }
@@ -178,7 +212,14 @@ fun reduceStyleRoute(
         } else {
             StyleRouteContent.Ready(intent.page)
         }
-        StyleRouteReduction(state.copy(content = content))
+        // The active identity is read from the native snapshot, never inferred locally.
+        StyleRouteReduction(
+            state.copy(
+                content = content,
+                activeStyleId = intent.page.items.firstOrNull { it.active }?.id,
+                selectionNotice = null,
+            ),
+        )
     }
     is StyleRouteIntent.LoadFailed -> if (intent.generation != state.requestGeneration) {
         StyleRouteReduction(state)
@@ -192,6 +233,7 @@ fun reduceStyleRoute(
             query = intent.query.take(STYLE_ROUTE_MAX_QUERY_LENGTH),
             editMode = intent.editMode,
             activeStyleId = intent.activeStyleId,
+            selectionNotice = null,
         ),
     )
 }

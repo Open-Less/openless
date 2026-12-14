@@ -9,7 +9,8 @@ data class NativeMainCapabilities(val commands: Set<String>, val voice: Boolean,
 data class NativeHistoryRecord(val id: String, val createdAt: String, val raw: String, val finalText: String,
                                val hasAudio: Boolean?)
 data class NativeVocabulary(val id: String, val phrase: String, val note: String, val enabled: Boolean)
-data class NativeStyle(val id: String, val name: String, val description: String, val enabled: Boolean)
+data class NativeStyle(val id: String, val name: String, val description: String, val enabled: Boolean,
+                       val active: Boolean = false)
 data class NativeActivityDay(val date: String, val count: Long, val chars: Long, val durationMs: Long)
 data class NativeChannel(val id: String, val name: String, val provider: String, val enabled: Boolean)
 enum class NativeChannelAction { PREFER, TOGGLE_ENABLED, RENAME, DELETE }
@@ -64,7 +65,9 @@ object NativeScreenData {
         NativeVocabulary(o.getString("id"), o.getString("phrase"), optional(o, "note"), o.getBoolean("enabled"))
     }
     fun styles(value: Any): NativeListPage<NativeStyle> = bounded(value) { o ->
-        NativeStyle(o.getString("id"), o.getString("name"), o.getString("description"), o.getBoolean("enabled"))
+        NativeStyle(o.getString("id"), o.getString("name"), o.getString("description"), o.getBoolean("enabled"),
+            // Core reports the active pack on every row of list_style_packs; absent means not active.
+            o.optBoolean("active", false))
     }
     fun activity(value: Any): List<NativeActivityDay> = rows(value) { o ->
         NativeActivityDay(o.getString("date"), o.getLong("count"), o.getLong("chars"), o.getLong("durationMs"))
