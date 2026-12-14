@@ -245,17 +245,32 @@ class ProviderApiKey private constructor(private val value: String) {
         val projectedFields = fields.map(::withoutDots)
         val projectedTargets = targets.mapNotNull(::dotlessTarget)
         if (projectedTargets.any { key -> projectedFields.any { it.contains(key) } }) return true
-        // Mark placement cannot differ in plain text. In particular, a mark-heavy
-        // key must not turn an empty or single-letter projection into a wildcard.
-        val target = projectedTargets.firstOrNull() ?: targets.first()
-        val needle = bases(target)
-        if (needle.isEmpty() || needle == target) return false
-        val field = if (projectedTargets.isEmpty()) fields.first() else projectedFields.first()
-        val haystack = bases(field)
-        if (haystack == field || !haystack.contains(needle)) return false
-        // For short projections also require enough mark units for the key.
-        val required = target.length - needle.length
-        return needle.length >= MIN_LENGTH || field.length - haystack.length >= required
+        // Compare the original folds, not the dot-stripped forms: expansion can
+        // compensate for a lost mark without changing the operand length.
+        for (target in targets) {
+            val needle = bases(target)
+            if (needle.isEmpty() || needle == target) continue
+            for (field in fields) {
+                val haystack = bases(field)
+                if (haystack == field || !haystack.contains(needle)) continue
+                if (needle.codePointCount(0, needle.length) > 1) return true
+                if (bases(text) != text && hasMarkedBase(field, needle)) return true
+            }
+        }
+        return false
+    }
+
+    // A lone base anywhere in ordinary prose is not evidence. Require marks
+    // beside that base and exclude accents introduced solely by decomposition.
+    private fun hasMarkedBase(field: String, needle: String): Boolean {
+        var start = field.indexOf(needle)
+        while (start >= 0) {
+            val end = start + needle.length
+            if (start > 0 && isMark(field.codePointBefore(start))) return true
+            if (end < field.length && isMark(field.codePointAt(end))) return true
+            start = field.indexOf(needle, end)
+        }
+        return false
     }
 
     internal fun redactFrom(message: String): String {

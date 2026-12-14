@@ -176,13 +176,66 @@ class SettingsSecondaryModelsTest {
     }
 
     @Test
+    fun shortMarkedProjectionsVetoDotLossEvenWhenExpansionRestoresTheLength() {
+        val locale = java.util.Locale.forLanguageTag("lt")
+        val dot = 0x0307.toChar()
+        for (base in listOf(0x0456, 0x0458)) {
+            for (width in 1..3) {
+                val raw = buildString {
+                    append(base.toChar())
+                    append(dot)
+                    when (width) {
+                        1 -> {
+                            repeat(6) { append(dot) }
+                            append(0x0323.toChar()) // Reorders ahead of the remaining dots.
+                        }
+                        2 -> {
+                            append(0x006B.toChar())
+                            repeat(6) { append(dot) }
+                        }
+                        3 -> {
+                            append(0x00DF.toChar())
+                            repeat(5) { append(dot) }
+                        }
+                    }
+                }
+                val upper = raw.uppercase(locale)
+                assertTrue(upper.count { it == dot } == raw.count { it == dot } - 1)
+                assertTrue(upper.count { it.isLetter() } == width)
+                if (width == 3) assertTrue(raw.length == 8 && upper.length == 8)
+                val reordered = java.text.Normalizer.normalize(upper, java.text.Normalizer.Form.NFD)
+                if (width == 1) assertTrue(reordered != upper)
+                for (form in setOf(upper, reordered)) {
+                    assertReducerMasksEchoes(listOf(raw to form, form to raw), ambiguous = true)
+                }
+                assertReducerMasksEchoes(listOf(raw to raw, upper to upper))
+            }
+        }
+    }
+
+    @Test
+    fun shortMarkedProjectionSurvivesIndependentExpansionAndCanonicalReordering() {
+        val locale = java.util.Locale.forLanguageTag("lt")
+        val dotted = 0x0456.toChar().toString() + 0x0307.toChar()
+        val cluster = 0x1FB3.toChar().toString() + 0x0301.toChar() + 0x0323.toChar()
+        val tail = 0x0307.toChar().toString().repeat(5)
+        val raw = dotted + cluster + tail
+        val partial = dotted.uppercase(locale) + cluster.uppercase() + tail
+        val ordered = java.text.Normalizer.normalize(partial, java.text.Normalizer.Form.NFD)
+        assertTrue(partial != ordered)
+        assertReducerMasksEchoes(listOf(raw to ordered, ordered to raw))
+    }
+
+    @Test
     fun shortOrEmptyBaseSequencesDoNotSuppressUnrelatedFeedback() {
         val marks = 0x0301.toChar().toString().repeat(8)
         val dots = 0x0307.toChar().toString().repeat(8)
         for (raw in listOf(marks, 'e' + marks, dots, 'e' + dots, 'i' + dots)) {
             val input = ProviderApiKey.fromInput(raw)
             assertTrue(input.isAcceptable())
-            for (message in listOf("Please try again later.", "R\u00e9essayez plus tard.")) {
+            assertTrue(input.isEchoedIn("Try $raw again."))
+            assertTrue(input.redactFrom("Try $raw again.") == "Try <redacted-credential> again.")
+            for (message in listOf("Please try again later.", "R\u00e9essayez plus tard.", "Retry later: x${dots.first()}")) {
                 assertFalse(input.isEchoedIn(message))
                 assertTrue(input.redactFrom(message) == message)
             }
@@ -198,18 +251,25 @@ class SettingsSecondaryModelsTest {
             val echo = transformed + suffix
             val input = ProviderApiKey.fromInput(raw)
             assertTrue(input.revealForCredentialAdapter() == raw)
+            assertTrue(input.isEchoedIn(echo))
+            assertTrue(input.isEchoedIn("asr:$echo:row"))
             fun finish(name: String, outcome: SettingsSecondaryCredentialOutcome): SettingsSecondaryReduction {
                 val draft = ProviderDraft(null, name, ProviderKind.ASR, input)
                 val opened = SettingsSecondaryUiState(overlay = SettingsSecondaryOverlay.ProviderConfiguration(draft))
-                val pending = reduceSettingsSecondary(opened, SettingsSecondaryIntent.ValidateProvider).state
-                val request = requireNotNull(pending.pendingCredentialValidation)
+                val validation = reduceSettingsSecondary(opened, SettingsSecondaryIntent.ValidateProvider)
+                val platform = validation.effect as SettingsSecondaryEffect.Platform
+                assertTrue(requireNotNull(platform.autoSave).snapshot.providers.isEmpty())
+                val request = platform.intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+                assertTrue(request.credential.revealForCredentialAdapter().toByteArray().contentEquals(raw.toByteArray()))
                 return reduceSettingsSecondary(
-                    pending,
+                    validation.state,
                     SettingsSecondaryIntent.CredentialValidationCompleted(request.requestId, request.draft, outcome),
                 )
             }
 
             listOf(
+                finish("Cloud", SettingsSecondaryCredentialOutcome.Accepted(echo)),
+                finish(echo, SettingsSecondaryCredentialOutcome.Accepted("asr:cloud")),
                 finish("Cloud", SettingsSecondaryCredentialOutcome.Accepted("asr:$echo:row")),
                 finish("Cloud $echo", SettingsSecondaryCredentialOutcome.Accepted("asr:cloud")),
             ).forEach { rejected ->
@@ -217,7 +277,10 @@ class SettingsSecondaryModelsTest {
                 assertTrue(rejected.state.providers.isEmpty())
                 assertTrue(rejected.state.persisted().providers.isEmpty())
                 assertFalse(rejected.state.saving)
+                assertTrue(rejected.state.pendingCredentialValidation == null)
                 assertTrue(rejected.state.toast == "Provider identity was rejected.")
+                val editor = (rejected.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+                assertTrue(editor.validationMessage == rejected.state.toast)
             }
             val details = if (ambiguous) {
                 listOf("Try $echo again.", "Try $raw or $echo again.")
@@ -230,12 +293,17 @@ class SettingsSecondaryModelsTest {
                 "Try <redacted-credential>$suffix or <redacted-credential>$suffix again."
             }
             for (detail in details) {
-                val state = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(detail)).state
+                val rejection = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(detail))
+                assertTrue(rejection.effect == null)
+                val state = rejection.state
+                assertTrue(state.pendingCredentialValidation == null && !state.saving)
+                assertTrue(state.providers.isEmpty() && state.persisted().providers.isEmpty())
                 val editor = (state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
                 assertTrue(state.toast == expected && editor.validationMessage == expected)
             }
             val admitted = finish("Cloud", SettingsSecondaryCredentialOutcome.Accepted("asr:cloud"))
-            assertTrue(admitted.effect is SettingsSecondaryEffect.AutoSave)
+            val saved = (admitted.effect as SettingsSecondaryEffect.AutoSave).snapshot.providers.single()
+            assertTrue(saved.id == "asr:cloud" && saved.name == "Cloud")
             assertTrue(admitted.state.providers.single().id == "asr:cloud")
             for (ordinary in listOf("Please try again later.", "Network error: retry in 1000 ms.")) {
                 val safe = finish("Cloud", SettingsSecondaryCredentialOutcome.Rejected(ordinary)).state
