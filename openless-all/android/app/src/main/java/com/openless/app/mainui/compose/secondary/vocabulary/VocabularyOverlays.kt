@@ -60,10 +60,14 @@ internal fun BoxScope.VocabularyOverlays(
     // Retain only the outgoing visual, never its actions or focus, for reverse travel.
     var retained by remember { mutableStateOf<VocabularySecondaryState?>(null) }
     val shown = if (open) state else retained
-    val travel = remember(motion) { Animatable(if (motion.reduced && open) 1f else 0f) }
-    val dim = remember(motion) { Animatable(if (motion.reduced && open) 1f else 0f) }
+    val travel = remember(motion) { Animatable(0f) }
+    val dim = remember(motion) { Animatable(0f) }
     SideEffect { if (open) retained = state }
     LaunchedEffect(panel, motion) {
+        if (motion.reduced) {
+            if (!open) retained = null
+            return@LaunchedEffect
+        }
         val menu = shown?.panel == VocabularyPanel.Menu
         if (open) travel.snapTo(0f)
         val backdrop = launch { dim.animateTo(if (open) 1f else 0f, tween(motion.dim)) }
@@ -81,7 +85,7 @@ internal fun BoxScope.VocabularyOverlays(
         val menu = shown.panel == VocabularyPanel.Menu
         val enabled = open && !state.locked
         val shade = if (t.colors.canvas.luminance() < .5f) .44f else .28f
-        Box(Modifier.matchParentSize().graphicsLayer { alpha = dim.value }
+        Box(Modifier.matchParentSize().graphicsLayer { alpha = motion.overlayProgress(open, dim.value) }
             .background(if (menu) Color.Transparent else Color.Black.copy(alpha = shade))
             .then(if (open) Modifier.clickable(enabled = enabled, role = Role.Button) {
                 send(VocabularyAction.Cancel)
@@ -90,7 +94,7 @@ internal fun BoxScope.VocabularyOverlays(
         val placement = if (menu) Modifier.align(Alignment.TopEnd)
             .padding(horizontal = t.spacing.page).padding(top = t.spacing.statusBar + WordGeometry.menuTop, bottom = 60.dp)
             .width(WordGeometry.menuWidth).graphicsLayer {
-                val p = travel.value
+                val p = motion.overlayProgress(open, travel.value)
                 val anchor = WordGeometry.circle.toPx() / 2f
                 val x = anchor / size.width.coerceAtLeast(1f)
                 transformOrigin = TransformOrigin(if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) x else 1f - x,
@@ -100,7 +104,7 @@ internal fun BoxScope.VocabularyOverlays(
                 alpha = p
             } else Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding()
             .padding(top = t.spacing.statusBar + t.spacing.section)
-            .graphicsLayer { translationY = (1f - travel.value) * size.height * 1.04f }
+            .graphicsLayer { translationY = (1f - motion.overlayProgress(open, travel.value)) * size.height * 1.04f }
         Box(placement.then(if (open) Modifier.semantics { paneTitle = when (panel) {
             VocabularyPanel.Menu -> "Vocabulary menu"
             VocabularyPanel.Add -> "Add word"
@@ -115,7 +119,7 @@ internal fun BoxScope.VocabularyOverlays(
                             enabled && shown.words.isNotEmpty()) { send(VocabularyAction.Sync) }
                         Spacer(Modifier.fillMaxWidth().height(1.dp).background(t.colors.divider))
                         Option("Clear dictionary", enabled && shown.words.isNotEmpty(), danger = true) { send(VocabularyAction.Clear) }
-
+                        Option("Cancel", enabled) { send(VocabularyAction.Cancel) }
                     }
                     VocabularyPanel.Add -> AddSheet(shown, enabled, send)
                     VocabularyPanel.Clear, VocabularyPanel.DeleteSelected -> {

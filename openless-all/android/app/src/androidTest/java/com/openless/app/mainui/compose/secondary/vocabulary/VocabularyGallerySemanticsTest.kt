@@ -22,6 +22,33 @@ class VocabularyGallerySemanticsTest {
         }
     }
 
+    @Test fun emptyMenuHasAccessibleCancelWhileBackgroundIsDisabled() {
+        state.value = VocabularySecondaryState.open(emptyList(), total = 0)
+        mount()
+        compose.onNodeWithContentDescription("Vocabulary menu").performClick()
+        compose.onNodeWithText("Select words").assertIsNotEnabled()
+        compose.onNodeWithText("Sync to keyboard").assertIsNotEnabled()
+        compose.onNodeWithText("Clear dictionary").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Add word", useUnmergedTree = true).assertIsNotEnabled()
+        compose.onNodeWithText("Cancel").assertHasClickAction().assertIsEnabled().performClick()
+        compose.onNodeWithText("Cancel").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Add word").assertIsEnabled()
+        compose.runOnIdle { assertEquals(VocabularyPanel.None, state.value.panel) }
+    }
+
+    @Test fun menuCancelRemainsLockedUntilSyncResolves() {
+        mount()
+        compose.onNodeWithContentDescription("Vocabulary menu").performClick()
+        compose.onNodeWithText("Sync to keyboard").performClick()
+        compose.onNodeWithText("Cancel").assertIsNotEnabled()
+        compose.runOnIdle {
+            val request = state.value.pending as VocabularyEffect.Sync
+            state.value = state.value.reduce(VocabularyEvent.Reply(request, VocabularyResult.RejectedBeforeDispatch)).state
+        }
+        compose.onNodeWithText("Cancel").assertIsEnabled().performClick()
+        compose.onNodeWithContentDescription("Vocabulary menu").assertIsEnabled()
+    }
+
     @Test fun duplicateIsAnnouncedAndConfirmDisabledUntilCorrected() {
         mount()
         compose.onNodeWithContentDescription("Add word").performClick()

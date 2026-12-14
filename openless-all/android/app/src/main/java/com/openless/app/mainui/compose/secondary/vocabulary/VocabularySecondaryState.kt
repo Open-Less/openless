@@ -161,6 +161,11 @@ class VocabularySecondaryState private constructor(private val frame: Frame) {
                     val text = action.text
                     if (text.length > WordLimit || text.any(Char::isISOControl) || text == draft) return stay()
                     val normalized = text.trim().lowercase()
+                    // An authoritative duplicate may not be present in the local snapshot.
+                    // Keep the rejection (and the current toast lifetime) for equivalent edits.
+                    if (duplicate && normalized == draft.trim().lowercase()) {
+                        return next(frame.copy(draft = text))
+                    }
                     val exists = normalized.isNotEmpty() && words.any { it.phrase.trim().lowercase() == normalized }
                     next(frame.copy(draft = text, duplicate = exists,
                         toast = if (exists) notice(VocabularyNotice.Duplicate) else null))
@@ -214,6 +219,8 @@ class VocabularySecondaryState private constructor(private val frame: Frame) {
     private fun complete(request: VocabularyEffect, result: VocabularyResult): VocabularyStep {
         val ready = frame.copy(pending = null)
         return when {
+            request is VocabularyEffect.Undo && result == VocabularyResult.RejectedBeforeDispatch ->
+                next(ready.copy(undo = request.deletion, toast = notice(VocabularyNotice.Deleted)))
             result == VocabularyResult.RejectedBeforeDispatch -> next(ready.copy(toast = notice(VocabularyNotice.Unavailable)))
             request is VocabularyEffect.Add && result == VocabularyResult.Duplicate ->
                 next(ready.copy(duplicate = true, toast = notice(VocabularyNotice.Duplicate)))

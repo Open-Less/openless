@@ -57,6 +57,28 @@ class VocabularySecondaryTest {
         assertTrue(submit.state.reduce(VocabularyEvent.Reply(request, VocabularyResult.Duplicate)).state.duplicate)
     }
 
+    @Test fun remoteDuplicateSurvivesEquivalentEditsAndExpiryUntilCorrected() {
+        val sent = fresh().go(VocabularyAction.Add, VocabularyAction.Edit("Remote")).act(VocabularyAction.Submit)
+        val request = sent.effect as VocabularyEffect.Add
+        val rejected = sent.state.reduce(VocabularyEvent.Reply(request, VocabularyResult.Duplicate)).state
+        val toast = requireNotNull(rejected.toast)
+        val spaced = rejected.go(VocabularyAction.Edit(" Remote "))
+        assertSame(toast, spaced.toast)
+        assertFalse(spaced.canSubmit)
+        val expired = spaced.reduce(VocabularyEvent.Expire(toast)).state
+        val equivalent = expired.go(VocabularyAction.Edit(" REMOTE "), VocabularyAction.Edit("remote"))
+        assertEquals("remote", equivalent.draft)
+        assertNull(equivalent.toast)
+        assertTrue(equivalent.duplicate)
+        assertFalse(equivalent.canSubmit)
+        assertNull(equivalent.act(VocabularyAction.Submit).effect)
+        assertTrue(equivalent.go(VocabularyAction.Edit("Alpha")).duplicate)
+        val corrected = equivalent.go(VocabularyAction.Edit("Remote2"))
+        assertFalse(corrected.duplicate)
+        assertTrue(corrected.canSubmit)
+        assertEquals("Remote2", (corrected.act(VocabularyAction.Submit).effect as VocabularyEffect.Add).phrase)
+    }
+
     @Test fun sweepSelectAllShareAndCancelStayWithinVisibleScope() {
         val start = gallery()
         assertNull(start.act(VocabularyAction.Share).effect)
@@ -100,6 +122,52 @@ class VocabularySecondaryTest {
         assertEquals(rows, undo.state.reduce(VocabularyEvent.Reply(requireNotNull(undo.effect), VocabularyResult.Applied)).state.words)
         val expired = settled.reduce(VocabularyEvent.Expire(requireNotNull(settled.toast))).state
         assertNull(expired.act(VocabularyAction.Undo).effect)
+    }
+
+    @Test fun onlyPreDispatchRejectionReoffersSameDeletionWithFreshUndoLifetime() {
+        val sent = gallery().go(VocabularyAction.Toggle("a"), VocabularyAction.Delete).act(VocabularyAction.Confirm)
+        val deleted = sent.state.reduce(VocabularyEvent.Reply(requireNotNull(sent.effect), VocabularyResult.Applied)).state
+        val removal = requireNotNull(deleted.removal)
+        val offered = deleted.reduce(VocabularyEvent.Settled(removal)).state
+        val original = requireNotNull(offered.toast)
+        val first = offered.act(VocabularyAction.Undo)
+        val request = first.effect as VocabularyEffect.Undo
+        val rejection = VocabularyEvent.Reply(request, VocabularyResult.RejectedBeforeDispatch)
+        val retryable = first.state.reduce(rejection).state
+        val freshToast = requireNotNull(retryable.toast)
+        assertEquals(VocabularyNotice.Deleted, freshToast.notice)
+        assertNotSame(original, freshToast)
+        assertEquals(deleted.words, retryable.words)
+        assertSame(retryable, retryable.reduce(VocabularyEvent.Expire(original)).state)
+        assertNull(retryable.reduce(offered.input(VocabularyAction.Undo)).effect)
+        val expired = retryable.reduce(VocabularyEvent.Expire(freshToast)).state
+        assertNull(expired.act(VocabularyAction.Undo).effect)
+
+        val retry = retryable.act(VocabularyAction.Undo)
+        val second = retry.effect as VocabularyEffect.Undo
+        assertSame(removal, second.deletion)
+        assertNotSame(request, second)
+        assertSame(retry.state, retry.state.reduce(rejection).state)
+        val restored = retry.state.reduce(VocabularyEvent.Reply(second, VocabularyResult.Applied)).state
+        assertEquals(rows, restored.words)
+        assertNull(restored.act(VocabularyAction.Undo).effect)
+
+        val unknown = first.state.reduce(VocabularyEvent.Reply(request, VocabularyResult.Unknown)).state
+        assertTrue(unknown.uncertain)
+        assertEquals(VocabularyNotice.Uncertain, unknown.toast?.notice)
+        assertNull(unknown.act(VocabularyAction.Undo).effect)
+        assertSame(unknown, unknown.reduce(rejection).state)
+    }
+
+    @Test fun reducedPanelAndScrimIgnorePreviousFrameWhileNormalMotionInterpolates() {
+        val reduced = WordMotion(true)
+        val normal = WordMotion(false)
+        for (previous in listOf(0f, .35f, 1f)) {
+            assertEquals(1f, reduced.overlayProgress(open = true, animated = previous), 0f)
+            assertEquals(0f, reduced.overlayProgress(open = false, animated = previous), 0f)
+            assertEquals(previous, normal.overlayProgress(open = true, animated = previous), 0f)
+            assertEquals(previous, normal.overlayProgress(open = false, animated = previous), 0f)
+        }
     }
 
     @Test fun wireframeTracksHoldUntilLastRowHasLiftedAndSnapAtZeroWhenReduced() {

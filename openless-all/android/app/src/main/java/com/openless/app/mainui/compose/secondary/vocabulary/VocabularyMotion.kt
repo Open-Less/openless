@@ -27,6 +27,13 @@ internal object WordGeometry {
 }
 
 internal class WordMotion(val reduced: Boolean) {
+    // Reduced motion must not wait for an animation coroutine, even on the first frame.
+    fun overlayProgress(open: Boolean, animated: Float): Float = when {
+        !reduced -> animated
+        open -> 1f
+        else -> 0f
+    }
+
     fun duration(ms: Int) = if (reduced) 0 else ms
     val menuIn = duration(380)
     val menuOut = duration(270)
