@@ -120,8 +120,14 @@ class ProviderApiKey private constructor(private val value: String) {
 
     internal fun isEchoedIn(text: String): Boolean = text.contains(value, ignoreCase = true)
 
-    internal fun redactFrom(message: String): String =
-        if (value.isEmpty()) message else message.replace(value, SETTINGS_SECONDARY_REDACTED_CREDENTIAL)
+    internal fun redactFrom(message: String): String {
+        if (value.isEmpty()) return message
+        // Full case conversion can expand a Unicode character; match longer forms first.
+        return listOf(value, value.lowercase(), value.uppercase()).distinct().sortedByDescending { it.length }
+            .fold(message) { text, variant ->
+                text.replace(variant, SETTINGS_SECONDARY_REDACTED_CREDENTIAL, ignoreCase = true)
+            }
+    }
 
     override fun toString(): String = SETTINGS_SECONDARY_REDACTED_CREDENTIAL
 
@@ -237,8 +243,11 @@ class SettingsSecondaryPersistedState(
     )
 }
 
+// Distinguish an omitted copy argument from an explicit notification with identical text.
+private val KEEP_TOAST = String(charArrayOf())
+
 @Immutable
-class SettingsSecondaryUiState(
+class SettingsSecondaryUiState private constructor(
     val voice: VoiceSettingsState = VoiceSettingsState(),
     val keyboard: KeyboardSettingsState = KeyboardSettingsState.DEFAULT,
     val pipeline: PipelineMode = PipelineMode.TRADITIONAL,
@@ -255,27 +264,29 @@ class SettingsSecondaryUiState(
     val nextModelCheckRequestId: Long = 0,
     val pendingModelCheckEngine: VoiceEngine? = null,
     val pendingModelCheckDeleteGeneration: Long? = null,
+    internal val modelToast: Boolean,
 ) {
-    val providers: List<ProviderUi> = snapshotProviders(providers)
+    // Keep the original no-argument JVM constructor as well as named Kotlin construction.
+    constructor() : this(voice = VoiceSettingsState())
 
-    fun copy(
-        voice: VoiceSettingsState = this.voice,
-        keyboard: KeyboardSettingsState = this.keyboard,
-        pipeline: PipelineMode = this.pipeline,
-        providers: List<ProviderUi> = this.providers,
-        overlay: SettingsSecondaryOverlay = this.overlay,
-        toast: String? = this.toast,
-        saving: Boolean = this.saving,
-        lastDeletedProvider: ProviderUi? = this.lastDeletedProvider,
-        lastDeletedProviderIndex: Int? = this.lastDeletedProviderIndex,
-        deleteGeneration: Long = this.deleteGeneration,
-        pendingCredentialValidation: SettingsSecondaryCredentialValidationRequest? = this.pendingCredentialValidation,
-        nextCredentialValidationRequestId: Long = this.nextCredentialValidationRequestId,
-        pendingModelCheckRequestId: Long? = this.pendingModelCheckRequestId,
-        nextModelCheckRequestId: Long = this.nextModelCheckRequestId,
-        pendingModelCheckEngine: VoiceEngine? = this.pendingModelCheckEngine,
-        pendingModelCheckDeleteGeneration: Long? = this.pendingModelCheckDeleteGeneration,
-    ): SettingsSecondaryUiState = SettingsSecondaryUiState(
+    constructor(
+        voice: VoiceSettingsState = VoiceSettingsState(),
+        keyboard: KeyboardSettingsState = KeyboardSettingsState.DEFAULT,
+        pipeline: PipelineMode = PipelineMode.TRADITIONAL,
+        providers: List<ProviderUi> = emptyList(),
+        overlay: SettingsSecondaryOverlay = SettingsSecondaryOverlay.None,
+        toast: String? = null,
+        saving: Boolean = false,
+        lastDeletedProvider: ProviderUi? = null,
+        lastDeletedProviderIndex: Int? = null,
+        deleteGeneration: Long = 0,
+        pendingCredentialValidation: SettingsSecondaryCredentialValidationRequest? = null,
+        nextCredentialValidationRequestId: Long = 0,
+        pendingModelCheckRequestId: Long? = null,
+        nextModelCheckRequestId: Long = 0,
+        pendingModelCheckEngine: VoiceEngine? = null,
+        pendingModelCheckDeleteGeneration: Long? = null,
+    ) : this(
         voice = voice,
         keyboard = keyboard,
         pipeline = pipeline,
@@ -292,6 +303,66 @@ class SettingsSecondaryUiState(
         nextModelCheckRequestId = nextModelCheckRequestId,
         pendingModelCheckEngine = pendingModelCheckEngine,
         pendingModelCheckDeleteGeneration = pendingModelCheckDeleteGeneration,
+        modelToast = false,
+    )
+
+    internal fun withModelToast(message: String): SettingsSecondaryUiState = SettingsSecondaryUiState(
+        voice = voice,
+        keyboard = keyboard,
+        pipeline = pipeline,
+        providers = providers,
+        overlay = overlay,
+        toast = message,
+        saving = saving,
+        lastDeletedProvider = lastDeletedProvider,
+        lastDeletedProviderIndex = lastDeletedProviderIndex,
+        deleteGeneration = deleteGeneration,
+        pendingCredentialValidation = pendingCredentialValidation,
+        nextCredentialValidationRequestId = nextCredentialValidationRequestId,
+        pendingModelCheckRequestId = pendingModelCheckRequestId,
+        nextModelCheckRequestId = nextModelCheckRequestId,
+        pendingModelCheckEngine = pendingModelCheckEngine,
+        pendingModelCheckDeleteGeneration = pendingModelCheckDeleteGeneration,
+        modelToast = true,
+    )
+
+    val providers: List<ProviderUi> = snapshotProviders(providers)
+
+    fun copy(
+        voice: VoiceSettingsState = this.voice,
+        keyboard: KeyboardSettingsState = this.keyboard,
+        pipeline: PipelineMode = this.pipeline,
+        providers: List<ProviderUi> = this.providers,
+        overlay: SettingsSecondaryOverlay = this.overlay,
+        toast: String? = KEEP_TOAST,
+        saving: Boolean = this.saving,
+        lastDeletedProvider: ProviderUi? = this.lastDeletedProvider,
+        lastDeletedProviderIndex: Int? = this.lastDeletedProviderIndex,
+        deleteGeneration: Long = this.deleteGeneration,
+        pendingCredentialValidation: SettingsSecondaryCredentialValidationRequest? = this.pendingCredentialValidation,
+        nextCredentialValidationRequestId: Long = this.nextCredentialValidationRequestId,
+        pendingModelCheckRequestId: Long? = this.pendingModelCheckRequestId,
+        nextModelCheckRequestId: Long = this.nextModelCheckRequestId,
+        pendingModelCheckEngine: VoiceEngine? = this.pendingModelCheckEngine,
+        pendingModelCheckDeleteGeneration: Long? = this.pendingModelCheckDeleteGeneration,
+    ): SettingsSecondaryUiState = SettingsSecondaryUiState(
+        voice = voice,
+        keyboard = keyboard,
+        pipeline = pipeline,
+        providers = providers,
+        overlay = overlay,
+        toast = if (toast === KEEP_TOAST) this.toast else toast,
+        saving = saving,
+        lastDeletedProvider = lastDeletedProvider,
+        lastDeletedProviderIndex = lastDeletedProviderIndex,
+        deleteGeneration = deleteGeneration,
+        pendingCredentialValidation = pendingCredentialValidation,
+        nextCredentialValidationRequestId = nextCredentialValidationRequestId,
+        pendingModelCheckRequestId = pendingModelCheckRequestId,
+        nextModelCheckRequestId = nextModelCheckRequestId,
+        pendingModelCheckEngine = pendingModelCheckEngine,
+        pendingModelCheckDeleteGeneration = pendingModelCheckDeleteGeneration,
+        modelToast = toast === KEEP_TOAST && this.modelToast,
     )
 
     override fun equals(other: Any?): Boolean = other is SettingsSecondaryUiState &&
@@ -301,6 +372,7 @@ class SettingsSecondaryUiState(
         providers == other.providers &&
         overlay == other.overlay &&
         toast == other.toast &&
+        modelToast == other.modelToast &&
         saving == other.saving &&
         lastDeletedProvider == other.lastDeletedProvider &&
         lastDeletedProviderIndex == other.lastDeletedProviderIndex &&
@@ -319,6 +391,7 @@ class SettingsSecondaryUiState(
         providers,
         overlay,
         toast,
+        modelToast,
         saving,
         lastDeletedProvider,
         lastDeletedProviderIndex,
@@ -492,8 +565,9 @@ private fun reduceAdmittedIntent(
 ): SettingsSecondaryReduction = when (intent) {
     is SettingsSecondaryIntent.SelectVoiceEngine -> {
         val engineChanged = state.voice.engine != intent.engine
+        val current = if (engineChanged && state.modelToast) state.copy(toast = null) else state
         state.changeAndSave(
-            state.copy(
+            current.copy(
                 voice = state.voice.copy(
                     engine = intent.engine,
                     model = if (engineChanged) VoiceModelStatus() else state.voice.model,
@@ -710,15 +784,12 @@ private fun reduceAdmittedIntent(
                         pendingModelCheckRequestId = null,
                         pendingModelCheckEngine = null,
                         pendingModelCheckDeleteGeneration = null,
-                        toast = if (preserveNewerProviderRemoval) {
-                            state.toast
-                        } else {
-                            message ?: if (outcome.available) "Model is ready" else "Model is unavailable"
-                        },
                         lastDeletedProvider = if (preserveNewerProviderRemoval) state.lastDeletedProvider else null,
                         lastDeletedProviderIndex = if (preserveNewerProviderRemoval) state.lastDeletedProviderIndex else null,
                     )
-                    SettingsSecondaryReduction(next, SettingsSecondaryEffect.AutoSave(next.persisted()))
+                    val feedback = message ?: if (outcome.available) "Model is ready" else "Model is unavailable"
+                    val result = if (preserveNewerProviderRemoval) next else next.withModelToast(feedback)
+                    SettingsSecondaryReduction(result, SettingsSecondaryEffect.AutoSave(result.persisted()))
                 }
                 is SettingsSecondaryModelCheckOutcome.Failed -> {
                     val message = boundedModelCheckMessage(outcome.message, state.voice.engine)
@@ -729,11 +800,11 @@ private fun reduceAdmittedIntent(
                         pendingModelCheckRequestId = null,
                         pendingModelCheckEngine = null,
                         pendingModelCheckDeleteGeneration = null,
-                        toast = if (preserveNewerProviderRemoval) state.toast else message,
                         lastDeletedProvider = if (preserveNewerProviderRemoval) state.lastDeletedProvider else null,
                         lastDeletedProviderIndex = if (preserveNewerProviderRemoval) state.lastDeletedProviderIndex else null,
                     )
-                    SettingsSecondaryReduction(next, SettingsSecondaryEffect.AutoSave(next.persisted()))
+                    val result = if (preserveNewerProviderRemoval) next else next.withModelToast(message)
+                    SettingsSecondaryReduction(result, SettingsSecondaryEffect.AutoSave(result.persisted()))
                 }
             }
         }
@@ -989,8 +1060,8 @@ private val SETTINGS_SECONDARY_AUTHORIZATION_PATTERN = Regex(
 )
 // Match the whole label: underscores in access_token and client_secret are word characters.
 private val SETTINGS_SECONDARY_CREDENTIAL_LABEL_PATTERN = Regex(
-    """(?i)\b([a-z0-9_]*(?:api[ _-]?key|credential|password|passwd|secret|token))\b["']?(?:\s*[:=]\s*|\s+)""" +
-        """(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)""",
+    """(?i)\b([a-z0-9_]*(?:api[ _-]?key|credential|password|passwd|secret|token)s?)\b["']?(?:\s*[:=]\s*|\s+)""" +
+        """(?:"[^"\x0D\n]*"|'[^'\x0D\n]*'|\S+)""",
 )
 private val SETTINGS_SECONDARY_BEARER_PATTERN = Regex("(?i)\\b(bearer|basic)\\s+[A-Za-z0-9._~+/-]+=*")
 private val SETTINGS_SECONDARY_CREDENTIAL_TOKEN_PATTERN = Regex(
@@ -1002,7 +1073,7 @@ private val SETTINGS_SECONDARY_LONG_OPAQUE_TOKEN_PATTERN = Regex("(?<![A-Za-z0-9
 // text for labeled errors: only known labels, redaction markers and safe retry copy survive.
 private const val VALIDATION_FALLBACK = "Provider error: <redacted-credential>. Check credentials and retry."
 private val CREDENTIAL_HINT = Regex(
-    """(?i)\b[a-z0-9_]*(?:api[ _-]?key|credential|password|passwd|secret|token|authorization|bearer|basic)\b""",
+    """(?i)\b[a-z0-9_]*(?:api[ _-]?key|credential|password|passwd|secret|token|authorization|bearer|basic)s?\b""",
 )
 private val SAFE_LABELED_FEEDBACK = Regex(
     """(?:Provider error )?(?:(?:access_token|refresh_token|client_secret|api_key|token|authorization): """ +
@@ -1044,7 +1115,14 @@ private fun boundedValidationMessage(
                 SETTINGS_SECONDARY_REDACTED_CREDENTIAL
             }
         }
-    if (hints.any() && !SAFE_LABELED_FEEDBACK.matches(withoutSecrets)) return VALIDATION_FALLBACK
+    // Unknown assignment names are untrusted too. Only closed, already-redacted forms
+    // may retain separators; never let an empty hint scan admit an arbitrary assignment.
+    val assignment = context.any { it in ":=：＝" }
+    val safeRetry = withoutSecrets == "Adapter rejected key $SETTINGS_SECONDARY_REDACTED_CREDENTIAL (401): retry later"
+    if ((assignment || hints.any()) && !safeRetry && !SAFE_LABELED_FEEDBACK.matches(withoutSecrets)) {
+        return VALIDATION_FALLBACK
+    }
+    if (credential?.isEchoedIn(withoutSecrets) == true) return VALIDATION_FALLBACK
     return withoutSecrets.ifBlank { "Provider validation failed." }
         .takeCodePoints(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)
 }

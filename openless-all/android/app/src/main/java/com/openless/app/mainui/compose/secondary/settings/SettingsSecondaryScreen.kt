@@ -91,7 +91,8 @@ fun SettingsSecondaryScreen(
     val keyboardMatches = settingsSecondarySectionMatches(
         normalizedQuery,
         listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset") +
-            DictusSnapLevel.entries.map { settingsSecondaryNormalizedQuery(it.label) },
+            DictusSnapLevel.entries.map { settingsSecondaryNormalizedQuery(it.label) } +
+            DictusVoiceButtonPosition.entries.map { settingsSecondaryNormalizedQuery(it.label) },
     )
     val developerMatches = settingsSecondarySectionMatches(
         normalizedQuery,
@@ -552,7 +553,7 @@ private fun BoxScope.SettingsPortalSurface(tag: String, high: Boolean = false, c
         OpenLessGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (high) Modifier.imePadding() else Modifier)
+                .imePadding()
                 .padding(tokens.spacing.page)
                 .testTag(tag)
                 .clip(tokens.shapes.sheet)
@@ -566,8 +567,8 @@ private fun BoxScope.SettingsPortalSurface(tag: String, high: Boolean = false, c
                 .animateContentSize(animationSpec = tween(tokens.motion.panelMillis)),
             contentDescription = if (high) "Provider configuration sheet" else "Settings portal menu",
         ) {
-            // Scroll the complete configuration, including Cancel and Validate, inside the IME-safe area.
-            val viewport = if (high) Modifier.verticalScroll(rememberScrollState()) else Modifier
+            // The picker may replace the editor before the IME finishes closing.
+            val viewport = Modifier.verticalScroll(rememberScrollState())
             Column(
                 Modifier.fillMaxWidth().then(viewport).padding(tokens.spacing.card),
                 verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),

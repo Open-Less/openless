@@ -9,6 +9,97 @@ import org.junit.Test
 
 class SettingsSecondaryModelsTest {
     @Test
+    fun pluralQuotedAndUnknownAssignmentsFailClosedOnBothSurfaces() {
+        val (pending, request) = pendingCredentialValidation()
+        val marker = listOf('q', '7', 'z').joinToString("")
+        listOf(
+            "access_tokens=$marker",
+            "client_secrets: '$marker'",
+            "\"service_access_tokens\": \"$marker\"",
+            "'client-secrets' = '$marker'",
+            "customTokens $marker",
+            "unrecognized_field=$marker",
+        ).forEach { detail ->
+            val state = reduceSettingsSecondary(
+                pending,
+                SettingsSecondaryIntent.CredentialValidationCompleted(
+                    request.requestId, request.draft, SettingsSecondaryCredentialOutcome.Rejected(detail),
+                ),
+            ).state
+            val draft = (state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+            listOf(state.toast, draft.validationMessage).forEach { feedback ->
+                assertFalse(requireNotNull(feedback).contains(marker))
+                assertTrue(requireNotNull(feedback).contains("Check credentials and retry"))
+            }
+        }
+    }
+
+    @Test
+    fun normalizedEchoIsRemovedFromToastAndDraftWithoutLosingSafeFeedback() {
+        val sample = listOf("Mixed", "Example", "Letters").joinToString("")
+        val opened = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput(sample)))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider).state
+        val request = requireNotNull(pending.pendingCredentialValidation)
+        listOf(sample, sample.lowercase(), sample.uppercase()).forEach { echo ->
+            val rejected = reduceSettingsSecondary(
+                pending,
+                SettingsSecondaryIntent.CredentialValidationCompleted(
+                    request.requestId, request.draft, SettingsSecondaryCredentialOutcome.Rejected("Try again after $echo"),
+                ),
+            ).state
+            val draft = (rejected.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
+            listOf(rejected.toast, draft.validationMessage).forEach { feedback ->
+                assertFalse(requireNotNull(feedback).contains(sample, ignoreCase = true))
+                assertTrue(feedback == "Try again after <redacted-credential>")
+            }
+        }
+    }
+
+    @Test
+    fun changingEngineOnlyExpiresItsOwnModelNotification() {
+        val switch = SettingsSecondaryIntent.SelectVoiceEngine(VoiceEngine.WHISPER)
+        val provider = ProviderUi("asr:one", "One", ProviderKind.ASR)
+        val initial = SettingsSecondaryUiState(providers = listOf(provider))
+        val issued = reduceSettingsSecondary(initial, SettingsSecondaryIntent.CheckVoiceModel)
+        val request = (issued.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        listOf(
+            SettingsSecondaryModelCheckOutcome.Completed(true),
+            SettingsSecondaryModelCheckOutcome.Completed(false),
+            SettingsSecondaryModelCheckOutcome.Completed(true, "Provider restored"),
+            SettingsSecondaryModelCheckOutcome.Failed("Try again"),
+        ).forEach { outcome ->
+            val completion = SettingsSecondaryIntent.ModelCheckCompleted(request.requestId, request.engine, outcome)
+            val result = reduceSettingsSecondary(issued.state, completion).state
+            assertTrue(result.toast != null)
+            val same = reduceSettingsSecondary(result, SettingsSecondaryIntent.SelectVoiceEngine(request.engine)).state
+            assertEquals(result, same)
+            val changed = reduceSettingsSecondary(same, switch).state
+            assertNull(changed.toast)
+            assertEquals(VoiceModelStatus(), changed.voice.model)
+            assertEquals(result.toast, reduceSettingsSecondary(result.copy(toast = result.toast), switch).state.toast)
+
+            val deleted = reduceSettingsSecondary(issued.state, SettingsSecondaryIntent.DeleteProvider(provider.id)).state
+            val newer = reduceSettingsSecondary(deleted, completion).state
+            val switched = reduceSettingsSecondary(newer, switch).state
+            assertEquals(SETTINGS_SECONDARY_PROVIDER_REMOVED_TOAST, switched.toast)
+            val restored = reduceSettingsSecondary(switched, SettingsSecondaryIntent.UndoDeleteProvider).state
+            assertEquals(listOf(provider), restored.providers)
+            val undone = reduceSettingsSecondary(newer, SettingsSecondaryIntent.UndoDeleteProvider).state
+            assertEquals("Provider restored", reduceSettingsSecondary(undone, switch).state.toast)
+        }
+    }
+
+    @Test
+    fun cancellingCapturePortalKeepsTheCurrentMethod() {
+        val initial = SettingsSecondaryUiState()
+        val opened = reduceSettingsSecondary(initial, SettingsSecondaryIntent.OpenCaptureMethodPortal)
+        assertTrue(opened.state.isOverlayOpen)
+        assertEquals(SettingsSecondaryReduction(initial), reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.CloseOverlay))
+    }
+
+    @Test
     fun acceptedIdentityCannotPublishAnEchoOfThePendingCredential() {
         val sample = listOf("sample", "value").joinToString("-")
         fun complete(name: String, returnedId: String?): SettingsSecondaryReduction {

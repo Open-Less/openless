@@ -36,7 +36,9 @@ class SettingsSecondaryStaticContractTest {
         assertFalse(models.contains("override fun toString(): String = value"))
         assertTrue(models.contains("internal fun revealForCredentialAdapter(): String"))
         assertTrue(models.contains("internal fun redactFrom(message: String): String"))
-        assertTrue(models.contains("if (value.isEmpty()) message else message.replace(value, SETTINGS_SECONDARY_REDACTED_CREDENTIAL)"))
+        assertTrue(models.contains("text.replace(variant, SETTINGS_SECONDARY_REDACTED_CREDENTIAL, ignoreCase = true)"))
+        assertTrue(models.contains("credential?.isEchoedIn(withoutSecrets) == true"))
+        assertTrue(models.contains("(assignment || hints.any())"))
         assertTrue(models.contains("boundedValidationMessage(outcome.message, pending.credential)"))
         assertTrue(models.contains("credential?.redactFrom(value) ?: value"))
         assertTrue(models.contains("SETTINGS_SECONDARY_REDACTED_CREDENTIAL = \"<redacted-credential>\""))
@@ -145,7 +147,7 @@ class SettingsSecondaryStaticContractTest {
         assertTrue(models.contains("val snapshot = ArrayList(source)"))
         assertTrue(models.contains("return java.util.Collections.unmodifiableList(snapshot)"))
         listOf("SettingsSecondaryPersistedState", "SettingsSecondaryUiState").forEach { name ->
-            val state = models.substringAfter("class $name(", "").substringBefore("\n}")
+            val state = models.substringAfter("class $name", "").substringBefore("\n}")
             assertTrue(state.contains("val providers: List<ProviderUi> = snapshotProviders(providers)"))
             assertTrue(state.contains("providers: List<ProviderUi> = this.providers"))
         }
@@ -225,8 +227,9 @@ class SettingsSecondaryStaticContractTest {
         assertTrue(actions.contains("enabled = !validationPending"))
         val portal = screen.substringAfter("private fun BoxScope.SettingsPortalSurface(", "")
             .substringBefore("private fun BoxScope.SettingsToast(")
-        assertTrue(portal.contains("if (high) Modifier.imePadding() else Modifier"))
-        assertTrue(portal.contains("val viewport = if (high) Modifier.verticalScroll(rememberScrollState())"))
+        assertTrue(portal.contains(".imePadding()"))
+        assertFalse(portal.contains("if (high) Modifier.imePadding()"))
+        assertTrue(portal.contains("val viewport = Modifier.verticalScroll(rememberScrollState())"))
         assertTrue(portal.substringAfter(".then(viewport)", "").contains("content()"))
     }
 
@@ -241,12 +244,15 @@ class SettingsSecondaryStaticContractTest {
     }
 
     @Test
-    fun snapLabelsOnlyExtendKeyboardSearch() {
+    fun snapAndPositionLabelsOnlyExtendKeyboardSearch() {
         val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
         val keyboard = screen.substringAfter("val keyboardMatches = settingsSecondarySectionMatches(", "")
             .substringBefore("val developerMatches")
         assertTrue(keyboard.contains("DictusSnapLevel.entries.map { settingsSecondaryNormalizedQuery(it.label) }"))
-        val labels = DictusSnapLevel.entries.map { settingsSecondaryNormalizedQuery(it.label) }
+        assertTrue(keyboard.contains("DictusVoiceButtonPosition.entries.map { settingsSecondaryNormalizedQuery(it.label) }"))
+        val positions = DictusVoiceButtonPosition.entries.map { settingsSecondaryNormalizedQuery(it.label) }
+        assertEquals(listOf("left", "right"), positions)
+        val labels = DictusSnapLevel.entries.map { settingsSecondaryNormalizedQuery(it.label) } + positions
         assertTrue(settingsSecondarySectionMatches("maxim", labels))
         labels.forEach { label ->
             assertTrue(settingsSecondarySectionMatches(label, labels))
@@ -255,6 +261,35 @@ class SettingsSecondaryStaticContractTest {
         }
         assertFalse(settingsSecondarySectionMatches("cloud", labels))
         assertTrue(screen.contains("settingsSecondaryProviderMatches(it.name, normalizedQuery)"))
+    }
+
+    @Test
+    fun pickerAndCaptureCancelRemainInsideTheScrollablePortal() {
+        val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
+        val capture = screen.substringAfter("private fun BoxScope.CaptureMethodPortal(", "")
+            .substringBefore("private fun BoxScope.ProviderPickerPortal(")
+        val picker = screen.substringAfter("private fun BoxScope.ProviderPickerPortal(", "")
+            .substringBefore("private fun BoxScope.ProviderConfigurationSheet(")
+        assertTrue(capture.substringAfter("SettingsPortalSurface(SettingsSecondarySemantics.CAPTURE_METHOD_PORTAL)", "")
+            .contains("CloseOverlayButton(onIntent)"))
+        assertTrue(picker.substringAfter("SettingsPortalSurface(SettingsSecondarySemantics.PROVIDER_PICKER)", "")
+            .contains("SettingsSecondaryIntent.CancelProviderPicker"))
+        val portal = screen.substringAfter("private fun BoxScope.SettingsPortalSurface(", "")
+            .substringBefore("private fun BoxScope.SettingsToast(")
+        assertTrue(portal.substringAfter(".imePadding()", "")
+            .substringAfter("val viewport = Modifier.verticalScroll(rememberScrollState())", "")
+            .substringAfter(".then(viewport)", "").contains("content()"))
+    }
+
+    @Test
+    fun engineChangeUsesToastOwnershipNotNotificationText() {
+        val models = locateSettingsRoot().resolve("SettingsSecondaryModels.kt").readText()
+        val selection = models.substringAfter("is SettingsSecondaryIntent.SelectVoiceEngine ->", "")
+            .substringBefore("SettingsSecondaryIntent.CheckVoiceModel ->")
+        assertTrue(selection.contains("engineChanged && state.modelToast"))
+        assertTrue(selection.contains("state.copy(toast = null)"))
+        assertTrue(models.contains("if (preserveNewerProviderRemoval) next else next.withModelToast(feedback)"))
+        assertTrue(models.contains("if (preserveNewerProviderRemoval) next else next.withModelToast(message)"))
     }
 
     private fun locateSettingsRoot(): Path {
