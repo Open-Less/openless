@@ -997,8 +997,8 @@ internal class ImeTypingPanel(
             gravity = Gravity.CENTER_VERTICAL
             tag = "ime-preedit-pill"
             minimumHeight = 0
-            setPadding(0, 0, 0, 0)
-            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(palette.key) }
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = GradientDrawable().apply { cornerRadius = dp(6).toFloat(); setColor(palette.key) }
             elevation = dp(2).toFloat()
             isClickable = true
             visibility = INVISIBLE
@@ -1007,7 +1007,7 @@ internal class ImeTypingPanel(
         }
         // Independent upper-left extension: never shares candidate-strip width.
         preeditBar.setOnClickListener { if (!listening && !processing) expandPreedit() }
-        preeditHeadroom.addView(preeditBar, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(28), Gravity.BOTTOM or Gravity.START).apply {
+        preeditHeadroom.addView(preeditBar, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(32), Gravity.BOTTOM or Gravity.START).apply {
             marginStart = dp(2); bottomMargin = 0
         })
         addView(preeditHeadroom, LayoutParams(LayoutParams.MATCH_PARENT, preeditHeadroomPx))
@@ -1424,41 +1424,36 @@ internal class ImeTypingPanel(
         override fun onDraw(canvas: Canvas) {
             val scale = (this@ImeTypingPanel.width / 1080f).coerceAtLeast(0.1f)
             val pad = 0.5f
-            val topHeight = minOf(98f * scale, height * 0.72f)
+            val boxHeight = minOf(92f * scale, height - 2f * pad).coerceAtLeast(1f)
             val radius: Float
-            val centerY: Float
             if (accentHighlight) {
-                // Swipe-up preview: clean square box centered horizontally.
-                val side = minOf(width - 2f * pad, topHeight - 2f * pad).coerceAtLeast(1f)
-                val left = (width - side) / 2f
-                rect.set(left, pad, left + side, pad + side)
-                radius = kotlin.math.round(10f * scale)
-                centerY = pad + side / 2f
+                // Swipe-up preview: clean horizontal rectangle matching long-press choiceBubble style (single item).
+                rect.set(pad, pad, width - pad, pad + boxHeight)
+                radius = dpf(11f)
             } else {
-                // Key-press preview: clean rounded rectangle without bottom triangular tail.
-                rect.set(pad, pad, width - pad, topHeight)
-                radius = kotlin.math.round(18f * scale)
-                centerY = topHeight / 2f
+                // Key-press preview: clean floating rounded rectangle with zero bottom tail/protrusion.
+                rect.set(pad, pad, width - pad, pad + boxHeight)
+                radius = kotlin.math.round(14f * scale)
             }
             outline.reset()
             outline.addRoundRect(rect, radius, radius, Path.Direction.CW)
-            bgPaint.color = if (accentHighlight) { if (palette.dark) 0xFF2C2C2C.toInt() else 0xFF4C4C4C.toInt() }
+            bgPaint.color = if (accentHighlight) palette.accent
                 else if (palette.dark) 0xFF535353.toInt() else palette.key
             canvas.drawPath(outline, bgPaint)
             borderPaint.color = palette.separator
             borderPaint.strokeWidth = 1f
-            canvas.drawPath(outline, borderPaint)
+            if (!accentHighlight) canvas.drawPath(outline, borderPaint)
 
             textPaint.typeface=displayTypeface()
-            textPaint.color = if (accentHighlight) Color.WHITE else palette.text
+            textPaint.color = if (accentHighlight) palette.surface else palette.text
             textPaint.textSize = when {
                 glyph.length > 1 -> 44f
-                glyph.firstOrNull()?.isLowerCase() == true -> 86f
-                glyph.firstOrNull()?.isDigit() == true -> 72f
-                else -> 82f
+                glyph.firstOrNull()?.isLowerCase() == true -> 82f
+                glyph.firstOrNull()?.isDigit() == true -> 70f
+                else -> 78f
             } * scale
             val fm = textPaint.fontMetrics
-            val baseline = centerY - (fm.ascent + fm.descent) / 2f
+            val baseline = pad + boxHeight / 2f - (fm.ascent + fm.descent) / 2f
             canvas.drawText(glyph, width / 2f, baseline, textPaint)
         }
     }
@@ -1858,7 +1853,7 @@ internal class ImeTypingPanel(
             cancelTouch()
             accessibleChoiceOwner = key
             pressed = key
-            choices = ImeLetterTouchPolicy.alternatives(spec.action.value, spec.secondary)
+            choices = ImeLetterTouchPolicy.alternatives(spec.action.value, ImeKeyLabels.secondary(spec, uxPrefs.getBoolean("ime_number_row", false)))
             showChoicesBubble()
             choiceBubble.getChildAt(0)?.let {
                 it.requestFocus()
@@ -1984,7 +1979,7 @@ internal class ImeTypingPanel(
                 ImeTouchArbiter.Action.SECONDARY -> completeKey(spec, true, null, emptyList())
                 ImeTouchArbiter.Action.POPUP -> {
                     visualOwner = capture; pressed = key
-                    choices = ImeLetterTouchPolicy.alternatives((spec.action as? ImeKeyAction.Text)?.value ?: spec.label, spec.secondary)
+                    choices = ImeLetterTouchPolicy.alternatives((spec.action as? ImeKeyAction.Text)?.value ?: spec.label, ImeKeyLabels.secondary(spec, uxPrefs.getBoolean("ime_number_row", false)))
                     choiceIndex = 0; showChoicesBubble(); onSemanticFeedback(ImeFeedbackIntent.LOCK)
                     arbiter.session(effect.pointer)?.choice = choiceIndex
                 }
