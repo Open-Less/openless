@@ -228,6 +228,10 @@ struct UserPreferencesWire {
     #[serde(default)]
     local_asr_fallback_enabled: bool,
     #[serde(default)]
+    asr_failover_channels: Vec<BackupChannel>,
+    #[serde(default)]
+    llm_failover_channels: Vec<BackupChannel>,
+    #[serde(default)]
     update_channel: UpdateChannel,
     #[serde(default)]
     update_channel_explicit: Option<bool>,
@@ -661,6 +665,8 @@ impl UserPreferencesWire {
             sherpa_onnx_language_hint: wire.sherpa_onnx_language_hint,
             sherpa_onnx_keep_loaded_secs: wire.sherpa_onnx_keep_loaded_secs,
             local_asr_fallback_enabled: wire.local_asr_fallback_enabled,
+            asr_failover_channels: wire.asr_failover_channels,
+            llm_failover_channels: wire.llm_failover_channels,
             update_channel: wire.update_channel,
             update_channel_explicit,
             history_retention_days: wire.history_retention_days,

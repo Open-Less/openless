@@ -1807,8 +1807,10 @@ export const de: typeof zhCN = {
       passed: 'Prüfung bestanden',
       failed: 'Prüfung fehlgeschlagen · {{reason}}',
       failedPlain: 'Prüfung fehlgeschlagen',
-      failureKeepsEnabled:
-        'Eine fehlgeschlagene Prüfung schaltet den Dienst nicht ab. Anfragen nutzen weiter den ersten aktivierten Dienst und wechseln nicht automatisch.',
+      failoverTitle: 'Ersatzkanäle · {{n}}',
+      failoverAsr: 'Scheitert die Erkennung beim Diktieren auf diesem Gerät, geht die ganze Aufnahme in Listenreihenfolge an die gewählten Kanäle. Zusätzliche Kosten sind möglich.',
+      failoverLlm: 'Scheitert die Überarbeitung auf diesem Gerät, gehen Text und erlaubter Kontext in Listenreihenfolge an die gewählten Kanäle. Zusätzliche Kosten sind möglich. Nur das Endergebnis wird eingefügt.',
+      failureKeepsEnabled: 'Eine fehlgeschlagene Prüfung ändert weder Aktivierung noch Reihenfolge.',
       reverify: 'Erneut prüfen',
       elapsed: 'Dauer: {{ms}}\u00a0ms',
       staleResult: 'Das Ergebnis ist älter als 24 Stunden',

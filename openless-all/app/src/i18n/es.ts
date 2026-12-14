@@ -1800,8 +1800,10 @@ export const es: typeof zhCN = {
       passed: 'Comprobación correcta',
       failed: 'Comprobación fallida · {{reason}}',
       failedPlain: 'Comprobación fallida',
-      failureKeepsEnabled:
-        'Un fallo no desactiva este servicio. Las solicitudes siguen usando el primer servicio activado y no cambian solas al siguiente.',
+      failoverTitle: 'Canales de respaldo · {{n}}',
+      failoverAsr: 'Si falla el reconocimiento durante el dictado normal en este dispositivo, se envía la grabación completa a los canales marcados en el orden de la lista. Puede haber costes adicionales.',
+      failoverLlm: 'Si falla la revisión en este dispositivo, se envían el texto y el contexto autorizado a los canales marcados en orden. Puede haber costes adicionales. Solo se inserta el resultado final.',
+      failureKeepsEnabled: 'Una verificación fallida no desactiva el canal ni cambia su orden.',
       reverify: 'Comprobar de nuevo',
       elapsed: 'Duración: {{ms}}\u00a0ms',
       staleResult: 'El resultado tiene más de 24 horas',

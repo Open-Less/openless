@@ -34,6 +34,7 @@ import { Button as Btn } from '../../ui/controls/Button';
 import { Pill } from '../../ui/controls/Pill';
 import { getRuntimeOS } from '../../runtime/environment';
 import { getPlatformCapabilities } from '../../runtime/platform';
+import { ChannelFailover } from './ChannelFailover';
 import { OmniChannelSection } from './ProvidersSection';
 
 import {
@@ -314,6 +315,9 @@ export function ChannelList({
         </Btn>
       </div>
 
+      {loaded && !loadError && (
+        <ChannelFailover kind={kind} channels={channels} activeId={activeId} descriptors={descriptors} />
+      )}
       {!loaded && <PageSkeleton />}
       <span className="ol-sr-only" aria-live="polite">
         {orderNotice}

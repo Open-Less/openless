@@ -1681,8 +1681,10 @@ export const zhCN = {
       passed: '验证通过',
       failed: '验证失败 · {{reason}}',
       failedPlain: '验证失败',
-      failureKeepsEnabled:
-        '验证失败不会自动停用。请求仍使用列表中第一个已启用的渠道，不会自动改用下一个。',
+      failoverTitle: '备用渠道 · {{n}}',
+      failoverAsr: '选择仅在本机生效。普通听写识别失败后，按列表顺序把完整录音发送到勾选的渠道，可能额外计费。',
+      failoverLlm: '选择仅在本机生效。普通听写润色失败后，按顺序把原文和已授权的上下文发送到勾选的渠道，可能额外计费。启用后一次性写入结果。',
+      failureKeepsEnabled: '验证失败不会停用渠道或更改顺序。',
       reverify: '重新验证',
       elapsed: '耗时 {{ms}}\u00a0ms',
       staleResult: '结果已超过 24 小时',
