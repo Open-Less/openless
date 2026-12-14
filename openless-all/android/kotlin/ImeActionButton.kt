@@ -81,6 +81,7 @@ internal class ImeActionButton(
     private val customSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
 
     override fun onDraw(canvas: Canvas) {
+        if (ImeKeyGeometry.drawPunctuation(this, canvas)) return
         val raw = text?.toString().orEmpty()
         if ('\n' !in raw || width <= 0 || height <= 0) {
             super.onDraw(canvas)

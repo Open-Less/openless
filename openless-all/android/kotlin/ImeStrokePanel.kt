@@ -44,6 +44,15 @@ internal class ImeStrokePanel(
         textSize = 15f
         setTextColor(palette.secondaryText)
     }
+    private val strokePreview = TextView(context).apply {
+        tag = "ime-stroke-preedit"
+        textSize = 17f
+        gravity = Gravity.CENTER_VERTICAL
+        setTextColor(palette.accent)
+        setSingleLine()
+        ellipsize = android.text.TextUtils.TruncateAt.START
+        visibility = GONE
+    }
     private val divider = View(context).apply { setBackgroundColor(palette.separator) }
     private val bodyHost = FrameLayout(context)
     private val body = LinearLayout(context).apply { orientation = VERTICAL }
@@ -71,6 +80,7 @@ internal class ImeStrokePanel(
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
 
         val candidateRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        candidateRow.addView(strokePreview, LayoutParams(0, LayoutParams.MATCH_PARENT, .52f))
         candidateRow.addView(strip, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         clearPreedit.visibility = INVISIBLE
         candidateRow.addView(clearPreedit, LayoutParams(dp(38), LayoutParams.MATCH_PARENT))
@@ -114,7 +124,10 @@ internal class ImeStrokePanel(
             updateDynamicContent()
         }
         updatePreedit()
-        refreshStrip()
+        if (stripCode != preeditText.toString()) {
+            lastCandidates = emptyList()
+            refreshStrip()
+        }
         refreshBlockedVisuals()
     }
 
@@ -168,7 +181,20 @@ internal class ImeStrokePanel(
         row.addView(buildPunctuationRail(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.135f))
         row.addView(buildStrokeGrid(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.69f))
         row.addView(buildStrokeActions(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.175f))
-        body.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        body.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 0, 3f))
+        val bottom = LinearLayout(context)
+        val language = commandKey("中/EN", ui("切换中英文", "Switch language"), "language", labelSize = 14f).apply {
+            tag = "ime-stroke-language"
+            keyboardSwipe.bind(this)
+        }
+        val space = spaceButton()
+        listOf(commandKey("符号", ui("符号", "Symbols"), "symbols"), space, language,
+            commandKey("回车", ui("回车", "Enter"), "enter")).forEach { key ->
+            bottom.addView(key, LayoutParams(0, LayoutParams.MATCH_PARENT, if (key === space) 2.4f else 1f).apply {
+                setMargins(dp(2), dp(2), dp(2), dp(2))
+            })
+        }
+        body.addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
     private fun buildPunctuationRail(): LinearLayout {
@@ -215,13 +241,6 @@ internal class ImeStrokePanel(
                 commandKey("分词", ui("分词", "Segment word"), "segment"),
                 commandKey("语音", ui("语音输入", "Voice input"), "voice"),
             ),
-            listOf(
-                commandKey("符号", ui("符号", "Symbols"), "symbols", labelSize = 15f),
-                spaceButton(),
-                commandKey("中/EN", ui("切换中英文", "Switch language"), "language", labelSize = 14f).apply {
-                    tag = "ime-stroke-language"; keyboardSwipe.bind(this)
-                },
-            ),
         )
         rows.forEach { rowKeys ->
             val row = LinearLayout(context).apply { gravity = Gravity.CENTER }
@@ -241,10 +260,9 @@ internal class ImeStrokePanel(
             gravity = Gravity.CENTER
         }
         val cells = listOf(
-            commandKey("←", ui("退格", "Backspace"), "backspace", repeat = true, labelSize = 22f),
+            commandKey("⌫", ui("退格", "Backspace"), "backspace", labelSize = 22f),
             commandKey("重输", ui("清除笔画编码", "Clear stroke code"), "clear", labelSize = 15f),
             commandKey("↵", ui("回车", "Enter"), "enter", labelSize = 22f),
-            commandKey("回车", ui("回车", "Enter"), "enter", labelSize = 15f),
         )
         cells.forEach { key ->
             actions.addView(key, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
@@ -370,11 +388,16 @@ internal class ImeStrokePanel(
         }
     }
 
+    private var stripCode = ""
     private fun updatePreedit() {
+        strokePreview.text = preeditText
+        strokePreview.visibility = if (preeditText.isEmpty()) GONE else VISIBLE
         clearPreedit.visibility = if (preeditText.isEmpty()) INVISIBLE else VISIBLE
     }
 
     private fun refreshStrip() {
+        stripCode = preeditText.toString()
+        strip.composing = stripCode.isNotEmpty()
         strip.submit(
             lastCandidates.map { ImeCandidateStrip.Item(it.label, it.select) },
             if (preeditText.isEmpty()) null else preeditText,

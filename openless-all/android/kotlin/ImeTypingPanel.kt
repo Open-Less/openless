@@ -1370,7 +1370,11 @@ internal class ImeTypingPanel(
         } else IMPORTANT_FOR_ACCESSIBILITY_AUTO
     }
 
-    private fun label(value: String, size: Float) = TextView(context).apply {
+    private fun label(value: String, size: Float): TextView = object : TextView(context) {
+        override fun onDraw(canvas: Canvas) {
+            if (!ImeKeyGeometry.drawPunctuation(this, canvas)) super.onDraw(canvas)
+        }
+    }.apply {
         text = value
         textSize = size
         typeface=displayTypeface()
@@ -1724,7 +1728,7 @@ internal class ImeTypingPanel(
                 primaryPaint.getTextBounds(displayText, 0, displayText.length, glyphBounds)
                 if (!glyphBounds.isEmpty) {
                     primaryXOffset = ImeKeyGeometry.inkOrigin(width, glyphBounds.left, glyphBounds.right) - cx
-                    primaryBaseline = ImeKeyGeometry.inkOrigin(height, glyphBounds.top, glyphBounds.bottom)
+                    primaryBaseline = ImeKeyGeometry.punctuationBaseline(height, glyphBounds.top, glyphBounds.bottom, dpf(1f))
                 } else primaryPaint.textAlign = Paint.Align.CENTER
             }
             markFit(displayText, secondary)

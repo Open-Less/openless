@@ -10,8 +10,10 @@ internal class StrokeComposition(
     private val changed: () -> Unit,
 ) {
     var code = ""; private set
-    private val segments = mutableListOf<String>()
-    val prefix get() = segments.joinToString("")
+    private data class Segment(val code: String, val word: String)
+    private val segments = mutableListOf<Segment>()
+    val prefix get() = segments.joinToString("") { it.word }
+    private var committing = false
     var matches = emptyList<String>(); private set
     var revision = 0L; private set
     private var pending = false
@@ -35,7 +37,7 @@ internal class StrokeComposition(
     fun backspace(): Boolean {
         when {
             code.isNotEmpty() -> update(code.dropLast(1))
-            segments.isNotEmpty() -> { segments.removeAt(segments.lastIndex); revision++; changed() }
+            segments.isNotEmpty() -> update(segments.removeAt(segments.lastIndex).code.dropLast(1))
             else -> return false
         }
         return true
@@ -47,8 +49,8 @@ internal class StrokeComposition(
         val ticket = revision
         changed()
         if (pending) lookup(value, prefix) { result ->
-            if (revision != ticket) return@lookup
-            matches = result.distinct()
+            if (revision != ticket || !pending) return@lookup
+            matches = result.filter { it.isNotBlank() }.distinct()
             pending = false
             changed()
             val replay = queued.toList()
@@ -63,18 +65,27 @@ internal class StrokeComposition(
         else action()
     }
     fun segment() {
-        segments.add(matches.firstOrNull() ?: return)
+        segments.add(Segment(code, matches.firstOrNull() ?: return))
         clearCode()
         changed()
     }
     fun select(ticket: Long, word: String): Boolean {
-        if (ticket != revision || pending) return false
-        if (code.isNotEmpty() && word !in matches) return false
+        if (ticket != revision || pending || committing) return false
+        if (code.isEmpty() && word.isNotEmpty() || code.isNotEmpty() && word !in matches) return false
         val value = prefix + word
-        if (value.isEmpty() || !commit(value)) return false
-        if (code.isNotEmpty()) learn(code, word, word == matches.firstOrNull())
-        reset()
-        return true
+        if (value.isEmpty()) return false
+        committing = true
+        try {
+            if (!commit(value)) return false
+            // An editor may synchronously start a new field inside commitText.
+            if (ticket == revision) {
+                val selectedCode = code
+                val top = word == matches.firstOrNull()
+                reset()
+                if (selectedCode.isNotEmpty()) learn(selectedCode, word, top)
+            }
+            return true
+        } finally { committing = false }
     }
     val composing get() = code.isNotEmpty() || segments.isNotEmpty()
     fun confirm(): Boolean = select(revision, matches.firstOrNull().orEmpty())
@@ -142,7 +153,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             strokeNumberMode, numberSymbolMode, symbolPageIndex, numberPanelSymbolPages.size,
             numberPanelSymbolPages[symbolPageIndex], emptyList())
         val ticket = input.revision
-        val words = if (input.code.isEmpty() && input.prefix.isNotEmpty()) listOf("") else input.matches
+        val words = if (input.code.isEmpty() && input.prefix.isNotEmpty()) listOf("") else input.matches.distinctBy(service::outputScript)
         current.submitCandidates(words.map { word ->
             ImeStrokePanel.Candidate(service.outputScript(input.prefix + word)) {
                 if (current === panel && isCurrentPanel()) input.select(ticket, word)
@@ -188,7 +199,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         strokeRepository.searchAsync(code, context, deliver)
     }
     private fun commitWord(word: String): Boolean {
-        if (service.isSensitiveField(service.currentInputEditorInfo)) return false
+        if (!isCurrentPanel() || service.isSensitiveField(service.currentInputEditorInfo)) return false
         if (service.currentInputConnection?.commitText(service.outputScript(word), 1) != true) return false
         confirmedText = if (service.personalizedLearningAllowed()) RimePrediction.append(confirmedText, word) else ""
         return true

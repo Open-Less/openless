@@ -33,6 +33,19 @@ internal class ImePinyinDisplay private constructor(spelling: String, private va
             val tail = if (' ' in remaining) remaining else ImePinyinPrior.segmented(remaining)
             val letters = tail.replace(" ", "")
             if (letters.isEmpty()) return literal()
+            if (raw.any { it in '2'..'9' } && raw.all { it in '2'..'9' || it == '\'' } &&
+                selected.isEmpty() && letters.all { it in 'a'..'z' } &&
+                ImeChineseCodes.t9(letters).startsWith(raw.replace("'", ""))) {
+                val offsets = IntArray(tail.length + 1)
+                var pos = 0
+                tail.forEachIndexed { i, c ->
+                    if (raw.getOrNull(pos) == '\'') pos++
+                    if (c != ' ' && pos < raw.length) pos++
+                    offsets[i + 1] = if (pos == raw.length && i < tail.lastIndex) pos - 1 else pos
+                }
+                offsets[tail.length] = raw.length
+                return ImePinyinDisplay(tail, offsets)
+            }
             var start = raw.length
             for (letter in letters.reversed()) {
                 while (start > 0 && raw[start-1] == '\'') start--

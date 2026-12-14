@@ -25,7 +25,7 @@ class ImeBottomRowAcceptanceTest {
     private fun descendants(view: View): List<View> = listOf(view) +
         if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
 
-    @Test fun reusedChineseGridRefreshesLegendsAndCentersRenderedInk() {
+    @Test fun reusedChineseGridRefreshesLegendsAndLowersPunctuationInk() {
         val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {}, {}, { false }, {})
         fun render(mode: String) {
             panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false, mode)
@@ -56,7 +56,7 @@ class ImeBottomRowAcceptanceTest {
             }
             assertFalse("$id has no ink", ink.isEmpty)
             assertEquals("$id x $ink", key.width / 2f, ink.exactCenterX(), 1f)
-            assertEquals("$id y $ink", key.height / 2f, ink.exactCenterY(), 1f)
+            assertEquals("$id y $ink", key.height / 2f + 4f * key.resources.displayMetrics.density, ink.exactCenterY(), 1f)
         }
     }
 

@@ -49,7 +49,7 @@ class ImeE1Test {
         }
     }
 
-    @Test fun bottomPunctuationInkCentersOnWholeKeyIncludingShadow() {
+    @Test fun bottomPunctuationUsesWholeKeyCenterPlusBaselineOffset() {
         val bottom = keys(zh).associateBy { it.id }
         for ((id, mark, bounds) in listOf(Triple("bottom_comma", "，", listOf(7, -12, 16, 5)),
             Triple("bottom_period", "。", listOf(2, -15, 19, 1)))) {
@@ -57,9 +57,9 @@ class ImeE1Test {
             val (left, top, right, bottomY) = bounds
             for (size in listOf(90, 91, 139, 140)) {
                 val x = ImeKeyGeometry.inkOrigin(size, left, right)
-                val y = ImeKeyGeometry.inkOrigin(size, top, bottomY)
+                val y = ImeKeyGeometry.punctuationBaseline(size, top, bottomY, 2f)
                 assertEquals(size / 2f, x + (left + right) / 2f, 0f)
-                assertEquals(size / 2f, y + (top + bottomY) / 2f, 0f)
+                assertEquals(size / 2f + 8f, y + (top + bottomY) / 2f, 0f)
             }
         }
     }

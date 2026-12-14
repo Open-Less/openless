@@ -6,7 +6,7 @@ import android.os.Looper
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Five-stroke lookup backed by Rime's stroke schema with host-side wildcard and pick ranking. */
+/** Stateless prefix lookup: never replay strokes through an auto-committing Rime session. */
 internal class StrokeInputRepository(context: Context) {
     private val appContext = context.applicationContext
     private val executor = Executors.newSingleThreadExecutor { task ->
@@ -16,9 +16,6 @@ internal class StrokeInputRepository(context: Context) {
 
     private val userFrequency = StrokeUserFrequency.strokeCodes(context)
 
-    private var session = ""
-    private var sessionGeneration = -1L
-    private val loading = Any()
     // Confined to the query executor. TSV is in Unicode order, not frequency order.
     private val strokeEntries by lazy {
         val counts = appContext.assets.open("stroke-frequency.tsv").bufferedReader().useLines { lines ->
@@ -32,7 +29,7 @@ internal class StrokeInputRepository(context: Context) {
     private val queryEpoch = AtomicInteger(0)
 
     fun preloadAsync() {
-        executor.execute { runCatching { ensureSession() } }
+        executor.execute { runCatching { strokeEntries } }
     }
 
     fun searchAsync(pattern: String, predictionContext: String, callback: (List<String>) -> Unit) {
@@ -40,11 +37,11 @@ internal class StrokeInputRepository(context: Context) {
         executor.execute {
             if (epoch != queryEpoch.get()) return@execute
             val result = if (pattern.isEmpty()) emptyList() else runCatching {
-                val candidates = queryRime(pattern).ifEmpty { fallbackCandidates(pattern) }
+                val candidates = fallbackCandidates(pattern)
                 rankWithUserPicks(pattern, RimePrediction.rank(candidates, predictionContext))
             }.getOrElse { failure ->
-                android.util.Log.w("OpenLessStroke", "rime stroke query failed: ${failure.javaClass.simpleName}")
-                runCatching { rankWithUserPicks(pattern, fallbackCandidates(pattern)) }.getOrDefault(emptyList())
+                android.util.Log.w("OpenLessStroke", "stroke query failed: ${failure.javaClass.simpleName}")
+                emptyList()
             }
             main.post { if (epoch == queryEpoch.get()) callback(result) }
         }
@@ -60,67 +57,34 @@ internal class StrokeInputRepository(context: Context) {
 
     fun shutdown() {
         queryEpoch.incrementAndGet()
-        executor.execute {
-            if (session.isNotEmpty()) {
-                runCatching { RimeTaskQueue.run { OpenLessRime.request("destroy", session) } }
-            }
-            session = ""
-        }
         executor.shutdown()
-    }
-
-    private fun ensureSession() {
-        if (session.isNotEmpty() && sessionGeneration == OpenLessRime.sessionGeneration) return
-        synchronized(loading) {
-            if (session.isNotEmpty() && sessionGeneration == OpenLessRime.sessionGeneration) return
-            OpenLessRime.initialize(appContext)
-            val created = OpenLessRime.createSession("stroke")
-            session = created.first
-            sessionGeneration = created.second
-        }
-    }
-
-    private fun queryRime(pattern: String): List<String> {
-        if ('*' in pattern) return fallbackCandidates(pattern)
-        return RimeTaskQueue.run {
-            ensureSession()
-            queryCode(pattern)
-        }
-    }
-
-    private fun queryCode(code: String): List<String> {
-        OpenLessRime.request("clear", session)
-        for (stroke in code) {
-            if (stroke !in STROKE_KEYS) return emptyList()
-            OpenLessRime.request("key", session, stroke.code.toString())
-        }
-        var state = OpenLessRime.request("candidates", session)
-        val rows = mutableListOf<String>()
-        rows += strings(state)
-        val revision = state.optLong("revision")
-        if (state.optBoolean("candidateHasNext")) {
-            state = OpenLessRime.request("candidates", session, "8@$revision")
-            rows += strings(state)
-        }
-        return rows
-    }
-
-    private fun strings(state: org.json.JSONObject): List<String> {
-        val rows = state.optJSONArray("candidates") ?: return emptyList()
-        return (0 until rows.length()).mapNotNull { rows.optString(it).takeIf(String::isNotEmpty) }
     }
 
     private fun rankWithUserPicks(pattern: String, candidates: List<String>): List<String> {
         val entries = candidates.map { it to pattern }
-        return rankStrokeCandidates(entries, pattern, userFrequency.picksFor(pattern), MAX_CANDIDATES) { 0L }
+        return rankStrokeCandidates(entries, pattern, userFrequency.picksFor(pattern).filter { it.first in candidates }, MAX_CANDIDATES) { 0L }
     }
 
     internal fun fallbackCandidates(pattern: String): List<String> =
-        filterStrokeEntries(pattern, strokeEntries, MAX_CANDIDATES)
+        strokeMatches(pattern, strokeEntries, MAX_CANDIDATES)
 
     private companion object {
         const val MAX_CANDIDATES = 36
     }
+}
+
+/** Exact characters precede longer completions, preserving frequency within both groups. */
+internal fun strokeMatches(pattern: String, entries: List<Pair<String, String>>, limit: Int): List<String> {
+    if (pattern.isEmpty() || limit <= 0 || pattern.any { it !in "hspnz*" }) return emptyList()
+    val exact = linkedSetOf<String>()
+    val longer = linkedSetOf<String>()
+    for ((word, code) in entries) {
+        if (code.length != pattern.length && longer.size >= limit) continue
+        if (!strokeCodeMatches(pattern, code)) continue
+        if (code.length == pattern.length) exact += word else longer += word
+        if (exact.size == limit) break
+    }
+    return (exact + longer).take(limit)
 }
 
 internal fun filterStrokeEntries(

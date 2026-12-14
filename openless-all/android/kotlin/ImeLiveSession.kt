@@ -172,6 +172,12 @@ class ImeLiveSession(
     private var revision = "0"
     private var t9Rows: List<ImeLiveRow> = emptyList()
     private var t9Source = ""
+    @Volatile private var readings = "" to emptyMap<String, String>()
+    fun t9Spelling(source: String, rows: List<ImeLiveRow>): String? {
+        val (input, byWord) = readings
+        if (!t9Enabled || source != input) return null
+        return rows.firstNotNullOfOrNull { byWord[it.text] }
+    }
     private val initialPro = runCatching { JSONObject(proConfig) }.getOrElse { JSONObject() }
     private var traditional = initialPro.optBoolean("traditional",false)
     val glideEnabled: Boolean get() = !t9Enabled && (english || initialPro.optString("scheme", "full") == "full")
@@ -1143,6 +1149,16 @@ class ImeLiveSession(
                 // A verified whole row must consume the original input, not adopt that stale tail.
                 if (primary != null) partial.keys.removeAll(rows[primary].toSet())
                 if (prefix != null) prefix.characters.forEach { partial[it] = source.drop(prefix.consumeEnd) }
+                if (t9Enabled) {
+                    val byWord = mutableMapOf<String, String>()
+                    rows.forEachIndexed { i, words ->
+                        val query = queries.getString(i)
+                        if (ImeChineseCodes.t9(query) == source.replace("'", "")) {
+                            words.forEach { byWord.putIfAbsent(it, query) }
+                        }
+                    }
+                    readings = source to byWord
+                }
                 command(publish, tolerate = true, candidateEvent = event, partial = partial)
                 if(event==epoch.get() && t9Rows.isNotEmpty() && raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选",event)}
             }

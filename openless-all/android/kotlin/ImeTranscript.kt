@@ -1,9 +1,10 @@
 package com.openless.app
 
 /** Matches Core TranscriptAccumulator: offset counts Unicode scalars, not UTF-16 units.
- * This is a display-only buffer. Only the owned completed event can write to the editor. */
+ * The caption is truncated; composing replacements always use the full text. */
 internal class ImeTranscript {
-    private var text = ""
+    var text = ""
+        private set
     var caption: String = ""
         private set
     fun clear() { text = ""; caption = "" }

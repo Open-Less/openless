@@ -20,6 +20,7 @@ internal class ImeLocalChineseSession(
     @Volatile private var generation = 0L
     private var code = ""
     private var words = emptyList<String>()
+    private var spelling: String? = null
     private var pending = false
     private val deferred = ArrayDeque<ImeKeyAction>()
     val composing get() = code.isNotEmpty() || strokes.isNotEmpty()
@@ -28,7 +29,7 @@ internal class ImeLocalChineseSession(
     fun close() { reset(); worker.shutdownNow() }
     fun reset() {
         generation++
-        code = ""; words = emptyList(); strokes = emptyList(); pending = false; deferred.clear()
+        code = ""; spelling = null; words = emptyList(); strokes = emptyList(); pending = false; deferred.clear()
         panel()?.resetLocalInk()
     }
     fun clear() { reset(); render() }
@@ -41,16 +42,16 @@ internal class ImeLocalChineseSession(
             submitCandidates(words.map { text -> ImeTypingPanel.Candidate(text, {
                 if (generation == ticket && active() == mode &&
                     (mode != "handwriting" || acceptsLocalInk(strokes))) choose(text)
-            }) }, code.ifEmpty { null }, error ?: mode, composition = ticket, displayFrame = true)
+            }) }, code.ifEmpty { null }, error ?: mode, composition = ticket, displayFrame = true, formatted = spelling)
         }
     }
     private fun choose(text: String) {
         clear()
         commit(text)
     }
-    private fun query(mode: String, decode: () -> List<String>) {
+    private fun query(mode: String, decode: () -> ImeChineseIndex.Result) {
         val ticket = ++generation
-        words = emptyList(); pending = true
+        spelling = null; words = emptyList(); pending = true
         render()
         worker.execute {
             if (ticket != generation) return@execute
@@ -58,7 +59,8 @@ internal class ImeLocalChineseSession(
             main.post {
                 if (ticket != generation || active() != mode) return@post
                 pending = false
-                words = result.getOrDefault(emptyList())
+                words = result.getOrNull()?.words.orEmpty()
+                spelling = result.getOrNull()?.spelling?.takeIf { it.isNotBlank() }
                 render(if (result.isFailure) "本地词典或模板不可用" else null)
                 val actions = deferred.toList()
                 deferred.clear()
@@ -70,7 +72,7 @@ internal class ImeLocalChineseSession(
         if (active() != "handwriting") return
         if (value.isEmpty()) { clear(); return }
         strokes = value
-        query("handwriting") { ImeHandwritingRecognizer.get(app).recognize(value).map { it.text } }
+        query("handwriting") { ImeChineseIndex.Result(ImeHandwritingRecognizer.get(app).recognize(value).map { it.text }, null) }
     }
     fun handle(action: ImeKeyAction): Boolean {
         val mode = active() ?: return false
@@ -115,7 +117,7 @@ internal class ImeLocalChineseSession(
         if (input.isEmpty()) clear() else query(mode) {
             val book = index?.takeIf { it.first == mode }?.second ?: ImeChineseIndex(mode, dictionary)
                 .also { index = mode to it }
-            book.lookup(input)
+            book.decode(input)
         }
         return true
     }

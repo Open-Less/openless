@@ -68,6 +68,12 @@ class ImeChineseModesTest {
                             val group = ImeChineseCodes.groups[digit - '2'].lowercase()
                             panel.findViewWithTag<View>("ime-key-t9-$digit $group").performClick()
                         }
+                        worker.submit {}.get(15, java.util.concurrent.TimeUnit.SECONDS)
+                        shadowOf(Looper.getMainLooper()).idleFor(50, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        panel.sizePanel()
+                        val pill = panel.preeditHeadroom.tree().filterIsInstance<TextView>().map { it.text.toString() }
+                        assertTrue(pill.toString(), "ni'hao│" in pill)
+                        assertFalse(pill.any { "64426" in it })
                     } else {
                         val letters = panel.tree().filter { it.tag?.toString()?.startsWith("ime-key-letters_") == true }
                         assertEquals(26, letters.size)

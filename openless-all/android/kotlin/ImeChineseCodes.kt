@@ -48,10 +48,11 @@ internal object ImeChineseCodes {
 
 /** Worker-confined, ordered prefix index. No editor text or learning data is retained. */
 internal class ImeChineseIndex(private val mode: String, open: (String) -> InputStream) {
-    private data class Word(val text: String, val weight: Long)
+    private data class Word(val text: String, val weight: Long, val spelling: String? = null)
+    data class Result(val words: List<String>, val spelling: String?)
     private val entries = java.util.TreeMap<String, MutableList<Word>>()
-    private fun add(code: String, text: String, weight: Long) {
-        if (code.isNotEmpty()) entries.getOrPut(code) { ArrayList(1) }.add(Word(text, weight))
+    private fun add(code: String, text: String, weight: Long, spelling: String? = null) {
+        if (code.isNotEmpty()) entries.getOrPut(code) { ArrayList(1) }.add(Word(text, weight, spelling))
     }
     init {
         fun read(name: String, accept: (String, String, Long) -> Unit) {
@@ -67,7 +68,7 @@ internal class ImeChineseIndex(private val mode: String, open: (String) -> Input
             read("ice_8105.dict.yaml") { text, py, weight ->
                 if (text.length == 1) sounds.getOrPut(text[0]) { mutableListOf() }.add(py)
                 val code = if (mode == "double") ImeChineseCodes.flypy(py) else ImeChineseCodes.t9(py)
-                if (code != null) add(code, text, weight)
+                if (code != null) add(code, text, weight, py.takeIf { mode == "pinyin9" })
                 if (mode == "double" && py in listOf("ju", "qu", "xu", "yu")) add("${py.first()}v", text, weight)
             }
             // zh.tsv stores joined spellings. Resolve syllable boundaries using the
@@ -77,22 +78,29 @@ internal class ImeChineseIndex(private val mode: String, open: (String) -> Input
                     if (i == text.length) return "".takeIf { pos == py.length }
                     for (sound in sounds[text[i]].orEmpty()) {
                         if (!py.startsWith(sound, pos)) continue
-                        val pair = ImeChineseCodes.flypy(sound) ?: continue
+                        if (sound.isEmpty()) continue
                         val rest = encode(i + 1, pos + sound.length) ?: continue
-                        return pair + rest
+                        if (mode == "pinyin9") return if (rest.isEmpty()) sound else "$sound'$rest"
+                        return (ImeChineseCodes.flypy(sound) ?: continue) + rest
                     }
                     return null
                 }
-                val code = if (mode == "double") encode(0, 0) else ImeChineseCodes.t9(py)
-                if (code != null) add(code, text, weight)
+                val encoding = encode(0, 0)
+                if (mode == "double") encoding?.let { add(it, text, weight) }
+                else add(ImeChineseCodes.t9(py), text, weight, encoding ?: py)
             }
         }
     }
-    fun lookup(raw: String): List<String> {
+    fun lookup(raw: String): List<String> = decode(raw).words
+    fun decode(raw: String): Result {
+        val ranked = rankedWords(raw).distinctBy { it.text }.take(48)
+        return Result(ranked.map { it.text }, ranked.firstOrNull()?.spelling)
+    }
+    private fun rankedWords(raw: String): List<Word> {
         val parts = raw.split('\'', ' ').filter(String::isNotEmpty)
         val code = parts.joinToString("")
         if (code.isEmpty()) return emptyList()
-        fun best(words: List<Word>) = words.sortedByDescending { it.weight }.map { it.text }.distinct().take(48)
+        fun best(words: List<Word>) = words.sortedByDescending { it.weight }.distinctBy { it.text }.take(48)
         if (mode == "wubi" && 'z' in code) {
             val prefix = code.substringBefore('z')
             val matches = entries.tailMap(prefix).asSequence().takeWhile { it.key.startsWith(prefix) }
@@ -104,17 +112,21 @@ internal class ImeChineseIndex(private val mode: String, open: (String) -> Input
         if (parts.size > 1) {
             val segments = parts.map { best(entries[it].orEmpty()).take(6) }
             if (segments.all { it.isNotEmpty() }) {
-                val prefix = segments.dropLast(1).joinToString("") { it.first() }
-                exact.addAll(segments.last().map { prefix + it })
+                val prefix = segments.dropLast(1).map { it.first() }
+                exact.addAll(segments.last().map { last ->
+                    val phrase = prefix + last
+                    Word(phrase.joinToString("") { it.text }, 0L,
+                        if (mode == "pinyin9") phrase.joinToString("'") { it.spelling.orEmpty() } else null)
+                })
             }
         }
         if (exact.isEmpty() && mode == "double" && code.length > 2 && code.length % 2 == 0) {
             val syllables = code.chunked(2).map { best(entries[it].orEmpty()).firstOrNull() }
-            if (syllables.none { it == null }) exact.add(syllables.joinToString(""))
+            if (syllables.none { it == null }) exact.add(Word(syllables.filterNotNull().joinToString("") { it.text }, 0L))
         }
-        if (exact.size >= 48) return exact.distinct().take(48)
+        if (exact.distinctBy { it.text }.size >= 48) return exact
         val next = entries.tailMap(code, false).asSequence().takeWhile { it.key.startsWith(code) }
             .flatMap { it.value.asSequence() }.take(2048).toList()
-        return (exact + best(next)).distinct().take(48)
+        return exact + best(next)
     }
 }

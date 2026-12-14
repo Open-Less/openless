@@ -28,7 +28,7 @@ class ImeA3FocusedTest {
         }
     }
 
-    @Test fun chinesePunctuationInkIsCenteredOnBothAxes() {
+    @Test fun chinesePunctuationInkIsHorizontallyCenteredAndLoweredFourDp() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c = owner.get()
             val panel = ImeTypingPanel(c, ImePalette.resolve(false), View(c), onAction={}, onFeedback={}, onVoiceStart={false}, onVoiceEnd={})
@@ -48,7 +48,7 @@ class ImeA3FocusedTest {
                     val baseline = field("primaryBaseline") as Float
                     assertEquals(Paint.Align.LEFT, paint.textAlign)
                     assertEquals(key.width/2f, x + bounds.exactCenterX(), .6f)
-                    assertEquals(key.height/2f, baseline + bounds.exactCenterY(), .6f)
+                    assertEquals(key.height/2f + 4f * c.resources.displayMetrics.density, baseline + bounds.exactCenterY(), .6f)
                 }
             }
         }

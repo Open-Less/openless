@@ -222,7 +222,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 }, if(row.id.toLongOrNull()?.let{it>0}==true) ({ showLiveCandidateActions(model,row) }) else null,
                     ImeCandidateIdentity(row.text,"actor:${row.id.substringBefore(':')}","${row.id}:${row.text}",Triple(model,row.id,row.revision))) },
                     draft.takeIf { it.isNotEmpty() }, hint, composition = draft.takeIf { it.isNotEmpty() }?.let { Triple(model, it, candidateRevision) },
-                    displayFrame = true, formatted = decoder.formattedSpelling(draft))
+                    displayFrame = true, formatted = model.t9Spelling(draft, rows) ?: decoder.formattedSpelling(draft))
                 typingPanel?.submitExperimentActions(model, draft.isEmpty(), {requestLiveHistory(model)}, {requestSystemCode(model)})
                 // onUpdateSelection may run during a native write, before its ACK clears raw.
                 calculation = if (draft.isEmpty() && inlineAllowed()) port.last?.let { snapshot ->
@@ -310,6 +310,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var producerViewActive = false
     private val handler = Handler(Looper.getMainLooper())
     private val transcript = ImeTranscript()
+    private var streamingPreview: ImeStreamingPreview? = null
+    private fun discardStreamingPreview() {
+        val preview = streamingPreview ?: return
+        streamingPreview = null
+        preview.finish(currentInputConnection, null)
+    }
     private var speechDraft: ImeSpeechDraft? = null
     private var speechPreedit: AndroidSpeechPreedit? = null
     private var speechFrame: ImeSpeechFrame? = null
@@ -482,6 +488,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun cancelImeSession() {
+        discardStreamingPreview()
         transcript.clear()
         closeSpeechDraft()
         if (imeRequestId != 0L) { lastCancelledImeRequest = imeRequestId; sendImeCommand("cancel") }
@@ -507,7 +514,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         imeStopRequested = true
         imeCaptureEnded = true
         if (imeSessionId == null) pendingImeStop = true
-        else if (!sendImeCommand("stop")) { recording = false; processing = false }
+        else if (!sendImeCommand("stop")) { discardStreamingPreview(); recording = false; processing = false }
     }
 
     private fun onImeSessionEvent(json: String) {
@@ -562,7 +569,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     imeCaptureEnded || imeStopRequested || !isInputViewShown || speechDraft != null ||
                     isSensitiveField(currentInputEditorInfo)) return
                 val text = event.opt("text") as? String ?: return
-                if (transcript.update(event.optLong("offset", -1), text)) renderVoiceUi()
+                if (transcript.update(event.optLong("offset", -1), text)) {
+                    if (!cloudNoteArmed && !pendingCloudArm && !quickNoteArmed && draftEdit == null &&
+                        liveIme == null && !liveQuarantined) {
+                        val editor = currentInputConnection
+                        if (streamingPreview == null && editor != null) streamingPreview = ImeStreamingPreview(editor)
+                        streamingPreview?.update(editor, transcript.text)
+                    }
+                    renderVoiceUi()
+                }
             }
             "completed" -> {
                 if (!ownsImeRequest() || event.optString("sessionId") != imeSessionId) return
@@ -578,6 +593,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 recording = false
                 processing = false
                 cloudNoteArmed = false
+                if (event.optBoolean("cloud") || event.optBoolean("quickNote") || speechDraft != null ||
+                    isSensitiveField(currentInputEditorInfo)) discardStreamingPreview()
                 if (event.optBoolean("cloud")) {
                     if (reviewCloudNote) openCloudNoteDraft(event.optString("text"), destination)
                     else submitCloudNoteText(event.optString("text"), destination, imeRequestId)
@@ -600,6 +617,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 }
             }
             "error" -> {
+                discardStreamingPreview()
                 transcript.clear()
                 if(isSensitiveField(currentInputEditorInfo))closeSpeechDraft() else speechDraft?.finalText(null)
                 typingVoiceOwner = null
@@ -1120,7 +1138,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         OpenLessOverlayBridge.imeListener = this
         OpenLessOverlayBridge.imeSessionListener = ::onImeSessionEvent
         startRuntimeService()
-        // Pre-warm the Rime stroke and pinyin engines off the UI thread.
+        // Pre-warm the stroke dictionary and pinyin engine off the UI thread.
         strokeController.preloadAsync()
         rimePinyinController.preload()
         clipboardManager.addPrimaryClipChangedListener(clipboardHistoryListener)
@@ -3178,7 +3196,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // Selecting another span must not discard the user's pending undo/redo.
         if (newSelStart < 0 || newSelStart != newSelEnd) return
         invalidateDictationResultIfTextChanged()
-        if (newSelStart == 0) clearCandidatesIfFieldEmptied()
+        // A repeated (0,0) selection notification is not a host clear. The
+        // stroke buffer lives in the keyboard and may be the only text yet.
+        if (newSelStart == 0 && (oldSelStart > 0 || oldSelEnd > 0 || inputMode != InputMode.STROKE)) clearCandidatesIfFieldEmptied()
         updateAutoShift()
     }
 
@@ -3211,7 +3231,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     internal fun toggleDictation(initialCloud: Boolean = false, holdCapture: Boolean = false) {
         if (!recording && !liveHandoff(true)) return
         if (processing) return
-        if (!recording) { transcript.clear(); closeSpeechDraft() }
+        if (!recording && !processing) { discardStreamingPreview(); transcript.clear(); closeSpeechDraft() }
         if (recording && quickNoteArmed) {
             quickNoteDictation()
             return
@@ -3561,6 +3581,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 setState("thinking", ui("正在完成听写", "Finishing dictation"))
             }
             ImeVoiceFrameAction.EXTERNALLY_COMPLETED -> {
+                discardStreamingPreview()
                 imeFrameGate.finish(activeImeOwner)
                 activeImeOwner = null
                 typingVoiceOwner = null
@@ -3572,6 +3593,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 setState("error", ui("听写已由其他入口结束，本输入法未收到文字；请检查历史或重试", "Dictation ended elsewhere; this keyboard received no text. Check history or retry"))
             }
             ImeVoiceFrameAction.CANCELLED -> {
+                discardStreamingPreview()
                 imeFrameGate.finish(activeImeOwner)
                 activeImeOwner = null
                 typingVoiceOwner = null
@@ -3588,6 +3610,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     processing = true
                     setState("thinking", message.orDefault("正在确认听写结果"))
                 } else {
+                    discardStreamingPreview()
                     imeFrameGate.finish(activeImeOwner)
                     activeImeOwner = null
                     typingVoiceOwner = null
@@ -3600,6 +3623,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun invalidateSession(message: String) {
+        discardStreamingPreview()
         transcript.clear()
         closeSpeechDraft()
         sessionEpoch++
@@ -4146,6 +4170,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun commitImeText(text: String) {
+        if (liveQuarantined || liveIme != null || text.isBlank()) discardStreamingPreview()
         if(liveQuarantined || liveIme!=null){
             recording=false;processing=false
             setState("error","事务输入尚未移交或结果未知，请检查文本并重新聚焦")
@@ -4158,7 +4183,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             return
         }
         val connection = currentInputConnection
-        if (connection == null || !connection.commitText(text, 1)) {
+        val preview = streamingPreview
+        streamingPreview = null
+        val committed = preview?.finish(connection, text) ?: (connection?.commitText(text, 1) == true)
+        if (!committed || connection == null) {
             recording = false
             processing = false
             setState("error", "输入连接已失效")

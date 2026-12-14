@@ -16,4 +16,19 @@ internal object ImeKeyGeometry {
 
     // Translate a left-aligned glyph origin (or baseline) to center its visible ink.
     fun inkOrigin(size: Int, low: Int, high: Int) = (size - low - high) / 2f
+    fun punctuationBaseline(height: Int, top: Int, bottom: Int, density: Float) =
+        inkOrigin(height, top, bottom) + 4f * density
+
+    fun drawPunctuation(view: android.widget.TextView, canvas: android.graphics.Canvas): Boolean {
+        val mark = view.text.toString()
+        if (mark != "，" && mark != "。") return false
+        val paint = view.paint
+        val bounds = android.graphics.Rect()
+        paint.getTextBounds(mark, 0, 1, bounds)
+        if (bounds.isEmpty) return false
+        paint.color = view.currentTextColor
+        canvas.drawText(mark, inkOrigin(view.width, bounds.left, bounds.right),
+            punctuationBaseline(view.height, bounds.top, bounds.bottom, view.resources.displayMetrics.density), paint)
+        return true
+    }
 }
