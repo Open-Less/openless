@@ -1,3 +1,4 @@
+import { HotwordInspector } from './HotwordInspector';
 import { TextField } from '../../../ui/controls/TextField';
 
 import { useEffect, useRef, useState } from 'react';
@@ -162,6 +163,7 @@ export function DebugToolsSection() {
           />
         </div>
       </SettingRow>
+      <HotwordInspector />
       {/* Cursor context probe. Milestone 1's deliverable "see with your own eyes what it reads in
           each app" — without this entry point, that command might as well not exist. */}
       <SettingRow

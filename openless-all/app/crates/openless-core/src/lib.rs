@@ -25,6 +25,7 @@ pub mod audio;
 pub mod audio_dsp;
 pub use audio_dsp::{AecMode, AudioDspConfig, AudioDspStage, NoiseReduction};
 pub mod auxiliary;
+mod channel_failover;
 pub mod cli;
 mod cloud_providers;
 pub use cloud_providers::parse_temperature;
@@ -97,6 +98,7 @@ pub mod provider_transport;
 #[cfg(feature = "qa-harness")]
 pub mod qa_harness;
 mod qa_service;
+pub mod recording_retention;
 pub mod assistant_api;
 pub mod assistant;
 mod remote_input_service;
@@ -159,7 +161,7 @@ pub use audio::{
     NormalizedPcmChunk, PcmNormalizer, ReferenceAudioBuffer,
 };
 pub(crate) use audio::DICTATION_SAMPLE_RATE;
-pub use auxiliary::{AsrCallLabel, RepolishRequest, RetranscriptionFailure, RetranscriptionResult};
+pub use auxiliary::{AsrCallLabel, RepolishRequest, RetranscriptionChannel, RetranscriptionFailure, RetranscriptionResult};
 pub use cli::{
     decode_launch_intent, encode_launch_intent, parse_cli_intent, CliIntent, LaunchIntent,
 };

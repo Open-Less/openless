@@ -1372,6 +1372,15 @@ export const zhCN = {
       cursorProbeLabel: '光标上下文探针',
       cursorProbeDesc:
         '点一下，然后在倒计时内切到目标 app 并点进输入框——探针会读那里的光标附近原文，用来确认哪些 app 读得到、哪些被安全闸门拦住。只读一次，不发给任何服务商。',
+      hotwordLabel: '热词发送记录',
+      hotwordDesc:
+        '查看火山引擎和 Whisper 兼容接口实际发送的词条。仅在本机内存中保留最近 20 条，关闭或离开本页后清空，5 分钟后自动停止。',
+      hotwordWait: '开始录音并说一句话，完成识别后在这里查看。',
+      hotwordCandidates: '候选 {{n}} 个',
+      hotwordNone: '请求中没有可确认的热词',
+      hotwordError: '记录不可用，请重新开启。',
+      hotwordStop: '停止并清空',
+      hotwordStart: '开始记录',
       cursorProbeBtn: '探测（5 秒后）',
       cursorProbeCountdown: '{{n}} 秒后读取…',
     },
@@ -1645,8 +1654,10 @@ export const zhCN = {
       passed: '验证通过',
       failed: '验证失败 · {{reason}}',
       failedPlain: '验证失败',
-      failureKeepsEnabled:
-        '验证失败不会自动停用。请求仍使用列表中第一个已启用的渠道，不会自动改用下一个。',
+      failoverTitle: '备用渠道 · {{n}}',
+      failoverAsr: '选择仅在本机生效。普通听写识别失败后，按列表顺序把完整录音发送到勾选的渠道，可能额外计费。',
+      failoverLlm: '选择仅在本机生效。普通听写润色失败后，按顺序把原文和已授权的上下文发送到勾选的渠道，可能额外计费。启用后一次性写入结果。',
+      failureKeepsEnabled: '验证失败不会停用渠道或更改顺序。',
       reverify: '重新验证',
       elapsed: '耗时 {{ms}}\u00a0ms',
       staleResult: '结果已超过 24 小时',

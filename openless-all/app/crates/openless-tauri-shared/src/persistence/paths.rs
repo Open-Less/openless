@@ -9,7 +9,7 @@ use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Context, Result};
 
-use super::{data_dir, ensure_dir, HISTORY_CAP, PREFERENCES_FILE};
+use super::{data_dir, ensure_dir, PREFERENCES_FILE};
 
 static RECORDING_ARCHIVE_LEASES: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -150,14 +150,7 @@ pub fn quick_note_recordings_root() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Prunes `recordings/*.wav` with a double cap:
-/// - `retention_days > 0` -> delete files older than N days (same retention
-///   logic as history).
-/// - `max_entries == Some(n)` -> keep the newest n files by mtime descending
-///   (clamped to 1..=HISTORY_CAP); with `None`, fall back to the HISTORY_CAP
-///   (200) hard limit to avoid unbounded growth.
-/// Called before each new recording is created. Failures only log a warn so
-/// the main path is unaffected.
+/// Prunes `recordings/*.wav` by `retention_days` age and `max_entries` session count.
 pub fn prune_recordings(retention_days: u32, max_entries: Option<u32>) -> Result<()> {
     let dir = match data_dir() {
         Ok(d) => d.join("recordings"),
@@ -171,16 +164,19 @@ fn prune_recordings_in_dir(
     retention_days: u32,
     max_entries: Option<u32>,
 ) -> Result<()> {
-    openless_core::wav_archive::prune_wav_recordings(
+    let keep = openless_core::recording_retention::session_cap(max_entries);
+    let doomed = openless_core::recording_retention::recordings_to_prune(
         dir,
         retention_days,
-        max_entries,
-        false,
-        0,
-        is_recording_archive_leased,
-        remove_unleased_recording,
+        keep,
     )
-    .context("read recordings dir")
+    .context("scan recordings dir")?;
+    for path in doomed {
+        if let Err(err) = remove_unleased_recording(&path) {
+            log::warn!("[recordings] prune remove failed for {path:?}: {err}");
+        }
+    }
+    Ok(())
 }
 
 /// Recording file path for one session. Does not guarantee the file exists
@@ -260,9 +256,9 @@ mod tests {
             std::env::temp_dir().join(format!("openless-prune-lease-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
 
-        let leased_path = dir.join("leased.wav");
-        let expired_unleased = dir.join("expired.wav");
-        let newer_unleased = dir.join("newer.wav");
+        let leased_path = dir.join(format!("{}.wav", uuid::Uuid::new_v4()));
+        let expired_unleased = dir.join(format!("{}.wav", uuid::Uuid::new_v4()));
+        let newer_unleased = dir.join(format!("{}.wav", uuid::Uuid::new_v4()));
 
         let old_time = SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
         let mid_time = SystemTime::now() - Duration::from_secs(60);

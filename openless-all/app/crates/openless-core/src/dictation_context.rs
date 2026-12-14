@@ -242,6 +242,7 @@ pub struct DictationContext {
     /// Local model a failed cloud ASR call is retried with, frozen at session
     /// start (see local_asr_fallback()); None when the fallback doesn't apply.
     pub asr_fallback: Option<ProviderInvocation>,
+    pub(crate) failover: crate::channel_failover::Plan,
     pub llm: ProviderInvocation,
     /// Raw may start without an LLM. If translation is requested at stop,
     /// preserve the start-time resolution failure instead of using a disabled
@@ -472,6 +473,7 @@ impl DictationContext {
             voice_activation: None,
             asr,
             asr_fallback,
+            failover: Default::default(),
             llm,
             deferred_llm_error: None,
             unconfigured_llm_raw: None,
@@ -938,6 +940,11 @@ impl ProviderInvocation {
 }
 
 pub fn build_asr_prompt(phrases: &[String]) -> Option<String> {
+    let included = asr_prompt_phrases(phrases);
+    (!included.is_empty()).then(|| format!("{}.", included.join(", ")))
+}
+
+pub(crate) fn asr_prompt_phrases(phrases: &[String]) -> Vec<&str> {
     let mut included = Vec::new();
     let mut used_chars = 0_usize;
     for phrase in phrases {
@@ -952,10 +959,7 @@ pub fn build_asr_prompt(phrases: &[String]) -> Option<String> {
         included.push(phrase);
         used_chars += added;
     }
-    if included.is_empty() {
-        return None;
-    }
-    Some(format!("{}.", included.join(", ")))
+    included
 }
 
 /// Keep only recent successful turns from the same style pack. The input and

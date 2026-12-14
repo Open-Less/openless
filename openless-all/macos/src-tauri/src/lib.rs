@@ -727,6 +727,7 @@ macro_rules! app_invoke_handler_desktop {
             commands::foundry_local_asr_reveal_model_dir,
             commands::export_error_log,
             commands::debug_read_cursor_context,
+            commands::debug_asr_hotwords,
             commands::accept_pending_correction,
             commands::add_learned_vocab,
             commands::reject_pending_correction,

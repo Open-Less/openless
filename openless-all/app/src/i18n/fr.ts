@@ -1478,6 +1478,15 @@ export const fr: typeof zhCN = {
       cursorProbeLabel: 'Sonde du contexte du curseur',
       cursorProbeDesc:
         'Cliquez, puis passez à l’application cible et placez le curseur dans un champ avant la fin du décompte. La sonde lit le texte autour du curseur pour vérifier quelles applications sont lisibles et lesquelles sont bloquées par les protections. Une seule lecture, sans envoi à un fournisseur.',
+      hotwordLabel: 'Termes envoyés',
+      hotwordDesc:
+        'Consultez les termes envoyés à Volcengine et aux services compatibles Whisper. Les 20 dernières entrées restent en mémoire jusqu’à l’arrêt, à la fermeture de la page ou pendant cinq minutes.',
+      hotwordWait: 'Dictez une phrase pour examiner la prochaine requête.',
+      hotwordCandidates: '{{n}} candidats',
+      hotwordNone: 'Aucun terme confirmé dans cette requête',
+      hotwordError: 'Enregistrement indisponible. Réessayez.',
+      hotwordStop: 'Arrêter et effacer',
+      hotwordStart: 'Démarrer le suivi',
       cursorProbeBtn: 'Sonder dans 5 s',
       cursorProbeCountdown: 'Lecture dans {{n}}s…',
     },
@@ -1778,8 +1787,10 @@ export const fr: typeof zhCN = {
       passed: 'Vérification réussie',
       failed: 'Échec de la vérification · {{reason}}',
       failedPlain: 'Échec de la vérification',
-      failureKeepsEnabled:
-        'Un échec ne désactive pas ce service. Les requêtes utilisent le premier service activé et ne passent pas automatiquement au suivant.',
+      failoverTitle: 'Canaux de secours · {{n}}',
+      failoverAsr: 'Sur cet appareil, en cas d’échec de la reconnaissance pendant une dictée, l’audio complet est envoyé aux canaux cochés dans l’ordre de la liste. Des frais peuvent s’appliquer.',
+      failoverLlm: 'Sur cet appareil, en cas d’échec de la reformulation, le texte et le contexte autorisé sont envoyés aux canaux cochés dans l’ordre. Des frais peuvent s’appliquer. Seul le résultat final est inséré.',
+      failureKeepsEnabled: 'Un échec de vérification ne désactive pas le canal et ne modifie pas son ordre.',
       reverify: 'Vérifier à nouveau',
       elapsed: 'Durée : {{ms}}\u00a0ms',
       staleResult: 'Le résultat date de plus de 24 heures',

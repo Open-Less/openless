@@ -433,7 +433,7 @@ pub struct OpenLessBackend {
     preferences: Arc<PreferencesStore>,
     preferences_revision: Arc<AtomicU64>,
     dictation_provider_warmth: Mutex<Option<DictationProviderWarmth>>,
-    provider_credentials_revision: AtomicU64,
+    provider_credentials_revision: Arc<AtomicU64>,
     settings_write_gate: Arc<Mutex<()>>,
     // Serialize channel ownership changes through runtime cleanup, not status reads.
     local_asr_channel_gate: tokio::sync::Mutex<()>,

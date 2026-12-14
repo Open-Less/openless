@@ -1462,6 +1462,15 @@ export const es: typeof zhCN = {
       cursorProbeLabel: 'Comprobar contexto del cursor',
       cursorProbeDesc:
         'Pulsa y, antes de que termine la cuenta atrás, cambia a la aplicación de destino y selecciona un campo de texto. Se leerá el texto que rodea al cursor para comprobar qué aplicaciones permiten la lectura y cuáles bloquean las protecciones. Una sola lectura, sin enviarla a ningún proveedor.',
+      hotwordLabel: 'Términos enviados',
+      hotwordDesc:
+        'Consulta los términos enviados a Volcengine y servicios compatibles con Whisper. Las últimas 20 entradas se mantienen en memoria hasta que detengas el registro, salgas de la página o pasen cinco minutos.',
+      hotwordWait: 'Dicta una frase para ver la próxima solicitud.',
+      hotwordCandidates: '{{n}} candidatos',
+      hotwordNone: 'No hay términos confirmados en esta solicitud',
+      hotwordError: 'Registro no disponible. Vuelve a iniciarlo.',
+      hotwordStop: 'Detener y borrar',
+      hotwordStart: 'Iniciar registro',
       cursorProbeBtn: 'Comprobar en 5 s',
       cursorProbeCountdown: 'Se leerá en {{n}}s…',
     },
@@ -1761,8 +1770,10 @@ export const es: typeof zhCN = {
       passed: 'Comprobación correcta',
       failed: 'Comprobación fallida · {{reason}}',
       failedPlain: 'Comprobación fallida',
-      failureKeepsEnabled:
-        'Un fallo no desactiva este servicio. Las solicitudes siguen usando el primer servicio activado y no cambian solas al siguiente.',
+      failoverTitle: 'Canales de respaldo · {{n}}',
+      failoverAsr: 'Si falla el reconocimiento durante el dictado normal en este dispositivo, se envía la grabación completa a los canales marcados en el orden de la lista. Puede haber costes adicionales.',
+      failoverLlm: 'Si falla la revisión en este dispositivo, se envían el texto y el contexto autorizado a los canales marcados en orden. Puede haber costes adicionales. Solo se inserta el resultado final.',
+      failureKeepsEnabled: 'Una verificación fallida no desactiva el canal ni cambia su orden.',
       reverify: 'Comprobar de nuevo',
       elapsed: 'Duración: {{ms}}\u00a0ms',
       staleResult: 'El resultado tiene más de 24 horas',
