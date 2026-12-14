@@ -157,6 +157,7 @@ data class SettingsSecondaryModelCheckRequest(
 data class SettingsSecondaryCredentialValidationRequest(
     val requestId: Long,
     val draft: SettingsSecondaryProviderDraftIdentity,
+    val deleteGeneration: Long,
 )
 
 sealed interface SettingsSecondaryOverlay {
@@ -196,6 +197,7 @@ data class SettingsSecondaryUiState(
     val nextCredentialValidationRequestId: Long = 0,
     val pendingModelCheckRequestId: Long? = null,
     val nextModelCheckRequestId: Long = 0,
+    val pendingModelCheckEngine: VoiceEngine? = null,
 ) {
     init {
         require(providers.map { it.id }.distinct().size == providers.size) {
@@ -283,6 +285,7 @@ sealed interface SettingsSecondaryIntent {
 
     data class ModelCheckCompleted(
         val requestId: Long,
+        val engine: VoiceEngine,
         val outcome: SettingsSecondaryModelCheckOutcome,
     ) : SettingsSecondaryIntent
     data class CredentialValidationCompleted(
@@ -303,9 +306,19 @@ fun reduceSettingsSecondary(
     state: SettingsSecondaryUiState,
     intent: SettingsSecondaryIntent,
 ): SettingsSecondaryReduction = when (intent) {
-    is SettingsSecondaryIntent.SelectVoiceEngine -> state.changeAndSave(
-        state.copy(voice = state.voice.copy(engine = intent.engine)),
-    )
+    is SettingsSecondaryIntent.SelectVoiceEngine -> {
+        val engineChanged = state.voice.engine != intent.engine
+        state.changeAndSave(
+            state.copy(
+                voice = state.voice.copy(
+                    engine = intent.engine,
+                    model = if (engineChanged) VoiceModelStatus() else state.voice.model,
+                ),
+                pendingModelCheckRequestId = if (engineChanged) null else state.pendingModelCheckRequestId,
+                pendingModelCheckEngine = if (engineChanged) null else state.pendingModelCheckEngine,
+            ),
+        )
+    }
     SettingsSecondaryIntent.CheckVoiceModel -> {
         if (state.voice.model.checking) {
             SettingsSecondaryReduction(state)
@@ -318,6 +331,7 @@ fun reduceSettingsSecondary(
                     toast = null,
                     pendingModelCheckRequestId = requestId,
                     nextModelCheckRequestId = requestId,
+                    pendingModelCheckEngine = request.engine,
                 ),
                 SettingsSecondaryEffect.CheckVoiceModel(request),
             )
@@ -464,12 +478,16 @@ fun reduceSettingsSecondary(
     SettingsSecondaryIntent.ValidateProvider -> validateProvider(state)
 
     is SettingsSecondaryIntent.ModelCheckCompleted -> {
-        if (state.pendingModelCheckRequestId != intent.requestId) {
+        if (
+            state.pendingModelCheckRequestId != intent.requestId ||
+            state.pendingModelCheckEngine != intent.engine ||
+            state.voice.engine != intent.engine
+        ) {
             SettingsSecondaryReduction(state)
         } else {
             when (val outcome = intent.outcome) {
                 is SettingsSecondaryModelCheckOutcome.Completed -> {
-                    val message = outcome.message?.let { boundedModelCheckMessage(it, state.voice.engine) }
+                    val message = boundedCompletedModelCheckMessage(outcome.message)
                     val next = state.copy(
                         voice = state.voice.copy(
                             model = VoiceModelStatus(
@@ -480,6 +498,7 @@ fun reduceSettingsSecondary(
                             ),
                         ),
                         pendingModelCheckRequestId = null,
+                        pendingModelCheckEngine = null,
                         toast = message ?: if (outcome.available) "Model is ready" else "Model is unavailable",
                     )
                     SettingsSecondaryReduction(next.clearUndoTarget())
@@ -491,6 +510,7 @@ fun reduceSettingsSecondary(
                             model = VoiceModelStatus(checked = true, checking = false, message = message),
                         ),
                         pendingModelCheckRequestId = null,
+                        pendingModelCheckEngine = null,
                         toast = message,
                     )
                     SettingsSecondaryReduction(next.clearUndoTarget())
@@ -532,6 +552,7 @@ private fun validateProvider(state: SettingsSecondaryUiState): SettingsSecondary
             name = draft.name,
             kind = draft.kind,
         ),
+        deleteGeneration = state.deleteGeneration,
     )
     return SettingsSecondaryReduction(
         state.copy(
@@ -560,6 +581,9 @@ private fun applyCredentialOutcome(
         return SettingsSecondaryReduction(state)
     }
     val settledState = state.copy(pendingCredentialValidation = null, saving = false)
+    if (pending.deleteGeneration != state.deleteGeneration) {
+        return SettingsSecondaryReduction(settledState)
+    }
     return when (outcome) {
     is SettingsSecondaryCredentialOutcome.Rejected -> {
         val rejected = SettingsSecondaryReduction(
@@ -579,9 +603,6 @@ private fun applyCredentialOutcome(
         val overlay = state.overlay as? SettingsSecondaryOverlay.ProviderConfiguration
             ?: return SettingsSecondaryReduction(settledState.copy(saving = false))
         val draft = overlay.draft
-        if (settledState.lastDeletedProvider != null || settledState.toast == SETTINGS_SECONDARY_PROVIDER_REMOVED_TOAST) {
-            return SettingsSecondaryReduction(settledState.clearUndoTarget())
-        }
         val editTarget = draft.existingProviderId
         // A native identity is untrusted: blank, padded, control-bearing, or oversized results
         // fail closed instead of reaching ProviderUi or its provider semantics tags.
@@ -665,6 +686,9 @@ internal fun admitProviderId(value: String?): String? {
 
 private fun SettingsSecondaryUiState.clearUndoTarget(): SettingsSecondaryUiState =
     copy(lastDeletedProvider = null, lastDeletedProviderIndex = null)
+
+private fun boundedCompletedModelCheckMessage(value: String?): String? =
+    value?.takeUnless { it.isBlank() }?.takeCodePoints(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS)
 
 private fun boundedModelCheckMessage(value: String, engine: VoiceEngine): String {
     val fallback = when (engine) {

@@ -46,10 +46,12 @@ class SettingsSecondaryModelsTest {
         val checking = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.CheckVoiceModel)
         assertTrue(checking.state.voice.model.checking)
         assertTrue(checking.effect is SettingsSecondaryEffect.CheckVoiceModel)
+        val request = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request
         val completed = reduceSettingsSecondary(
             checking.state,
             SettingsSecondaryIntent.ModelCheckCompleted(
-                requestId = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request.requestId,
+                requestId = request.requestId,
+                engine = request.engine,
                 outcome = SettingsSecondaryModelCheckOutcome.Completed(true),
             ),
         )
@@ -65,6 +67,7 @@ class SettingsSecondaryModelsTest {
             checking.state,
             SettingsSecondaryIntent.ModelCheckCompleted(
                 requestId = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request.requestId,
+                engine = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request.engine,
                 outcome = SettingsSecondaryModelCheckOutcome.Completed(
                     available = false,
                     message = "x".repeat(SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS + 1),
@@ -79,6 +82,37 @@ class SettingsSecondaryModelsTest {
             SETTINGS_SECONDARY_MAX_VALIDATION_MESSAGE_CODE_POINTS,
             completed.state.toast!!.codePointCount(0, completed.state.toast.length),
         )
+    }
+
+    @Test
+    fun modelCheckCompletionIsFencedToTheIssuedEngineAndBlankSuccessStaysSuccessful() {
+        val checking = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.CheckVoiceModel)
+        val request = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        val stale = reduceSettingsSecondary(
+            reduceSettingsSecondary(checking.state, SettingsSecondaryIntent.SelectVoiceEngine(VoiceEngine.WHISPER)).state,
+            SettingsSecondaryIntent.ModelCheckCompleted(
+                requestId = request.requestId,
+                engine = request.engine,
+                outcome = SettingsSecondaryModelCheckOutcome.Completed(true),
+            ),
+        )
+        assertEquals(VoiceEngine.WHISPER, stale.state.voice.engine)
+        assertFalse(stale.state.voice.model.checked)
+        assertNull(stale.effect)
+
+        val second = reduceSettingsSecondary(stale.state, SettingsSecondaryIntent.CheckVoiceModel)
+        val secondRequest = (second.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        val success = reduceSettingsSecondary(
+            second.state,
+            SettingsSecondaryIntent.ModelCheckCompleted(
+                requestId = secondRequest.requestId,
+                engine = secondRequest.engine,
+                outcome = SettingsSecondaryModelCheckOutcome.Completed(true, "  "),
+            ),
+        )
+        assertTrue(success.state.voice.model.available)
+        assertEquals("Model is ready", success.state.toast)
+        assertNull(success.state.voice.model.message)
     }
 
     @Test
@@ -259,6 +293,35 @@ class SettingsSecondaryModelsTest {
         assertEquals("Cloud", accepted.state.providers.single().name)
         assertTrue(accepted.effect is SettingsSecondaryEffect.AutoSave)
         assertFalse(accepted.state.providers.single().name.contains("secret"))
+    }
+
+    @Test
+    fun acceptedCredentialIsNotDiscardedByAnUnrelatedRemovalUndoToast() {
+        val deletedProvider = ProviderUi("asr:old", "Old", ProviderKind.ASR)
+        val deleted = reduceSettingsSecondary(
+            SettingsSecondaryUiState(providers = listOf(deletedProvider)),
+            SettingsSecondaryIntent.DeleteProvider(deletedProvider.id),
+        )
+        val opened = reduceSettingsSecondary(
+            deleted.state,
+            SettingsSecondaryIntent.OpenProviderConfiguration(null),
+        )
+        val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
+        val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val request = (pending.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        val accepted = reduceSettingsSecondary(
+            pending.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = request.requestId,
+                draft = request.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Accepted("asr:cloud"),
+            ),
+        )
+        assertEquals(SettingsSecondaryOverlay.None, accepted.state.overlay)
+        assertEquals(listOf("asr:cloud"), accepted.state.providers.map { it.id })
+        assertTrue(accepted.effect is SettingsSecondaryEffect.AutoSave)
+        assertNull(accepted.state.lastDeletedProvider)
     }
 
     @Test
