@@ -29,6 +29,7 @@ import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.components.dock.GlobalDockAndFab
 import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
+import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 import com.openless.app.mainui.compose.routes.home.HomeRoute
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRoute
 import com.openless.app.mainui.compose.routes.settings.SettingsRoute
@@ -157,32 +158,40 @@ private fun ComposeMochiShellContent(
             ComposeHostFallbackNotice(state, onIntent)
             return@Box
         }
-        when (state.primaryNavigation.route) {
-            com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Home -> HomeRoute(
+        when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id) {
+            PrimaryRouteId.HOME -> HomeRoute(
                 state = overviewUiStateForHost(state.bridge, state.history),
                 onIntent = { onIntent(ComposeHostIntent.Overview(it)) },
+                initialScrollPosition = scrollPositionForRoute(state.bridge),
+                onScrollPositionChanged = { position ->
+                    onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
+                },
                 modifier = Modifier.fillMaxSize(),
             )
-            is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.History -> HistoryScreen(
+            PrimaryRouteId.HISTORY -> HistoryScreen(
                 state = state.history,
                 onIntent = { onIntent(ComposeHostIntent.History(it)) },
                 modifier = Modifier.fillMaxSize(),
             )
-            com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Vocabulary ->
+            PrimaryRouteId.VOCABULARY ->
                 VocabularyRoute(
                     state = state.bridge,
                     filter = state.vocabularyFilter,
                     onIntent = { onIntent(ComposeHostIntent.Vocabulary(it)) },
                     onBridgeIntent = { onIntent(ComposeHostIntent.Bridge(it)) },
+                    initialScrollPosition = scrollPositionForRoute(state.bridge),
+                    onScrollPositionChanged = { position ->
+                        onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
-            com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Settings ->
+            PrimaryRouteId.SETTINGS ->
                 SettingsRoute(
                     state = state.settings,
                     onIntent = { onIntent(ComposeHostIntent.Settings(it)) },
                     modifier = Modifier.fillMaxSize(),
                 )
-            is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.Styles ->
+            PrimaryRouteId.STYLES ->
                 StyleRoute(
                     state = state.style,
                     onIntent = { onIntent(ComposeHostIntent.Style(it)) },

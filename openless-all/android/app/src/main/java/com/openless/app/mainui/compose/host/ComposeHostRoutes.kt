@@ -2,6 +2,7 @@ package com.openless.app.mainui.compose.host
 
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiError
+import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.history.HistoryIntent
@@ -9,6 +10,7 @@ import com.openless.app.mainui.compose.history.HistoryListPhase
 import com.openless.app.mainui.compose.history.HistoryUiState
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
+import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
 import com.openless.app.mainui.compose.overview.OverviewBackendState
 import com.openless.app.mainui.compose.overview.OverviewCapabilityState
@@ -37,6 +39,24 @@ object ComposeHostRouteRegistry {
     fun registrationFor(route: String): ComposeHostRouteRegistration? =
         registrations.firstOrNull { it.bridgeRoute == route.trim().lowercase(Locale.ROOT) }
 }
+
+internal fun scrollPositionForRoute(state: Issue14UiState): ScrollPositionPx =
+    ScrollPositionPx(state.scrollPositions["${state.route}:${state.section}"]?.coerceAtLeast(0) ?: 0)
+
+internal fun scrollPositionRestoreIntent(
+    state: Issue14UiState,
+    position: ScrollPositionPx,
+): Issue14UiIntent.Restore = Issue14UiIntent.Restore(
+    Issue14Restoration(
+        route = state.route,
+        section = state.section,
+        scrollPositions = state.scrollPositions + (
+            "${state.route}:${state.section}" to position.value
+        ),
+        backStack = state.backStack,
+        uncertainMutation = state.uncertainMutation,
+    ),
+)
 
 internal fun historyIntentForOverviewIntent(intent: OverviewIntent): HistoryIntent? = when (intent) {
     OverviewIntent.RetryHistory -> HistoryIntent.Retry

@@ -145,10 +145,18 @@ class ComposeMainHost(
         context = context.applicationContext,
         port = GatewayIssue14NativePort(gateway),
         stateSink = { next ->
+            val historySurfaceWasVisible = stateHolder.value.historySecondary != null ||
+                stateHolder.value.bridge.route.equals("history", ignoreCase = true)
             stateHolder.value = stateHolder.value.copy(
                 bridge = next,
                 primaryNavigation = primaryNavigationStateForBridge(next, stateHolder.value.primaryNavigation),
             )
+            if (started) {
+                val historySurfaceIsVisible = historySurfaceWasVisible ||
+                    next.route.equals("history", ignoreCase = true)
+                if (historySurfaceIsVisible) historyHolder.dispatch(HistoryIntent.Start)
+                else historyHolder.dispatch(HistoryIntent.Stop)
+            }
         },
     )
     private val historyHolder = HistoryStateHolder(
@@ -260,6 +268,15 @@ class ComposeMainHost(
                         intent.value,
                     )
                     stateHolder.value = stateHolder.value.copy(primaryNavigation = reduction.state)
+                    if (reduction.state.route is com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute.History) {
+                        historyRouteInstance++
+                        historyHolder.dispatch(
+                            HistoryIntent.RouteActivated("history", historyRouteInstance),
+                        )
+                        historyHolder.dispatch(HistoryIntent.Start)
+                    } else {
+                        historyHolder.dispatch(HistoryIntent.Stop)
+                    }
                     bridgeIntentForPrimaryRoute(reduction.state.route)?.let(adapter::dispatch)
                 }
             }
@@ -303,10 +320,10 @@ class ComposeMainHost(
                 stateHolder.value = stateHolder.value.copy(settings = reduction.state)
             }
             is ComposeHostIntent.HistoryQueryChanged -> state.historySecondary?.let { current ->
-                val next = reconcileHistorySecondaryForHistoryState(
+                val next = constrainHistorySecondaryToVisibleRecords(
                     current.copy(query = truncateHistoryQuery(intent.value)),
-                    state.history,
-                ) ?: return@let
+                    state.history.items,
+                )
                 stateHolder.value = stateHolder.value.copy(historySecondary = next)
                 if (current.route is HistorySecondaryRoute.Detail && next.route is HistorySecondaryRoute.List) {
                     historyHolder.dispatch(HistoryIntent.CloseDetail)
@@ -391,10 +408,14 @@ class ComposeMainHost(
             uncertainMutation = current.uncertainMutation,
         )
         if (started) {
-            adapter.dispatch(Issue14UiIntent.Restore(replacement))
             if (route.equals("history", ignoreCase = true)) {
-                historyHolder.dispatch(HistoryIntent.Start)
+                historyRouteInstance++
+                historyHolder.dispatch(
+                    HistoryIntent.RouteActivated("history", historyRouteInstance),
+                )
             }
+            adapter.dispatch(Issue14UiIntent.Restore(replacement))
+            if (route.equals("history", ignoreCase = true)) historyHolder.dispatch(HistoryIntent.Start)
         } else {
             restorationLedger.capture(replacement)
         }
@@ -549,6 +570,7 @@ class ComposeMainHost(
         historyRouteInstance++
         stateHolder.value = stateHolder.value.copy(historySecondary = HistorySecondaryUiState(route = route))
         historyHolder.dispatch(HistoryIntent.RouteActivated(route.stableId, historyRouteInstance))
+        historyHolder.dispatch(HistoryIntent.Start)
     }
 }
 
