@@ -3,6 +3,7 @@
 pub mod ask_window;
 pub mod asr_local;
 pub mod browser_scene;
+pub mod build_identity;
 pub mod capsule;
 pub mod coordinator;
 pub mod endpoint_security;

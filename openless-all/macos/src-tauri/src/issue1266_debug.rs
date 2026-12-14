@@ -286,14 +286,7 @@ pub(crate) fn lock_host(mutex: &parking_lot::Mutex<()>, kind: Kind) -> HostGuard
 
 pub(crate) fn initialize() {}
 
-pub(crate) fn build_id() -> &'static str {
-    let value = option_env!("OPENLESS_BUILD_ID").unwrap_or("unbound");
-    if value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        value
-    } else {
-        "unbound"
-    }
-}
+pub(crate) use openless_tauri_shared::build_identity::build_id;
 
 /// Old voice-1003 identities do not cover any of this session's six probes.
 /// Only closed statuses are counted; arbitrary legacy JSON is never forwarded.

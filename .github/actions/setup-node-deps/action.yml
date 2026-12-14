@@ -14,6 +14,7 @@ runs:
   using: composite
   steps:
     - name: Setup Node.js
+      if: inputs.node-version != ''
       uses: actions/setup-node@v6
       with:
         node-version: ${{ inputs.node-version }}
@@ -25,7 +26,7 @@ runs:
         set -euo pipefail
         cache_path="$(npm config get cache)"
         arch="$(node -p process.arch)"
-        deps_hash="$(node scripts/cicd/cli.mjs version npm-hash)"
+        deps_hash="$(node --input-type=module -e 'import {computeNpmDependencyHash} from "./scripts/cicd/lib/version.mjs"; console.log(computeNpmDependencyHash())')"
         {
           echo "path=$cache_path"
           echo "arch=$arch"

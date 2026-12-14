@@ -9,7 +9,9 @@ rust-version = "1.99"
 
 [lib]
 name = "openless_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Android loads the cdylib through JNI. Rust tests use the rlib, while iOS
+# builds its own static archive from the dedicated CoreHost manifest.
+crate-type = ["cdylib", "rlib"]
 
 [build-dependencies]
 # Keep on the same train as `tauri = "=2.12.4"`. Floating `version = "2"` resolves

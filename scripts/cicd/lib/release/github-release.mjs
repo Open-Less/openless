@@ -1,25 +1,31 @@
 import {
+  constants,
   copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
   DEFAULT_CDN_BASE_URL,
+  MACOS_TAURI_ROOT,
   ensureScratchDir,
   resolveRepository,
   runCommand,
 } from '../context.mjs';
 import { signAndroidApks } from '../platforms/android.mjs';
 import { checkVersionConsistency, parseReleaseTag } from '../version.mjs';
+import { candidatePackages } from './candidate.mjs';
 import {
   ANDROID_ABI_TO_ARCH,
   SHA256SUMS_NAME,
   SIGNATURE_INDEX_NAME,
   buildSignatureIndex,
+  decodeMinisignCommentVersion,
   parseSha256Sums,
   stageCompatibilityAliases,
   writeSha256Sums,
@@ -45,7 +51,7 @@ export function readGithubRelease(tag, repository = resolveRepository(), env = p
   return JSON.parse(res.stdout);
 }
 
-export function buildReleaseNotesPrelude() {
+export function buildReleaseNotesPrelude(fullBeta = false) {
   return [
     '### macOS 用户首次安装提示',
     '',
@@ -61,7 +67,8 @@ export function buildReleaseNotesPrelude() {
     '',
     '- `vX.Y.Z-tauri` 为正式版（Stable），通过 `/updates/stable/` 更新源分发。',
     '- `vX.Y.Z-Beta.N-tauri` 为测试版（Beta pre-release），仅向开启 Beta 频道的客户端推送，不影响 Stable 用户。',
-    '- Android 真机推荐下载 `OpenLess_<version>_arm64-v8a.apk`；iOS 未签名包（`.ipa`）可通过自签工具或侧载工具安装。',
+    '- Android 真机推荐下载 `OpenLess_<version>_arm64-v8a.apk`。',
+    fullBeta ? '- iOS 的签名 IPA 供分发描述文件覆盖的设备侧载。' : '- iOS 未签名包（`.ipa`）可通过自签工具或侧载工具安装。',
     '',
   ].join('\n');
 }
@@ -91,7 +98,7 @@ export function prepareDraftRelease({
   const existing = readGithubRelease(tag, repository, env);
   if (!existing) {
     const notesPath = join(ensureScratchDir('openless-release-notes-'), 'prelude.md');
-    writeFileSync(notesPath, buildReleaseNotesPrelude(), 'utf8');
+    writeFileSync(notesPath, buildReleaseNotesPrelude(env.OPENLESS_FULL_BETA === 'true'), 'utf8');
     const createArgs = [
       'release',
       'create',
@@ -150,7 +157,7 @@ function isPublishableReleaseAsset(fileName) {
     fileName.startsWith('OpenLess_macos_') ||
     fileName.startsWith('OpenLess_windows_') ||
     fileName.startsWith('OpenLess_android_') ||
-    fileName.includes('-signed.') ||
+    (fileName.includes('-signed.') && !fileName.endsWith('-signed.ipa')) ||
     fileName.startsWith('OpenLess-android-debug-') ||
     fileName === 'openless.exe' ||
     fileName.endsWith('.pdb') ||
@@ -175,6 +182,45 @@ const REQUIRED_FULL_RELEASE_PATTERNS = [
   { id: 'android-x86_64', re: /^OpenLess_.+_x86_64\.apk$/ },
 ];
 
+function verifyCandidateSignatures(directory, names, tagInfo, env) {
+  const version = tagInfo.version;
+  const payloads = [
+    'OpenLess_aarch64.app.tar.gz', 'OpenLess_x86_64.app.tar.gz',
+    `OpenLess_${version}_x64-setup.exe`,
+    ...Object.keys(ANDROID_ABI_TO_ARCH).map(abi => `OpenLess_${version}_${abi}.apk`),
+  ];
+  const installers = [`OpenLess_${version}_aarch64.dmg`, `OpenLess_${version}_x64.dmg`, 'OpenLess_harmony_arm64.hap'];
+  if (!tagInfo.isPrerelease) installers.push(`OpenLess_${version}_x64_en-US.msi`);
+  if (tagInfo.channel === 'beta') {
+    const prefix = `OpenLess_${version}_ios_arm64-`;
+    const ipas = names.filter(name => name.startsWith(prefix) && /^[0-9a-f]{8}-(?:unsigned|signed)\.ipa$/.test(name.slice(prefix.length)));
+    if (ipas.length !== 1) throw new Error(`Expected one versioned iOS device IPA for Beta ${version}`);
+  }
+  for (const name of [...installers, ...payloads]) {
+    if (!names.includes(name)) throw new Error(`Release candidate is missing ${name}`);
+  }
+  const signatures = new Set([...payloads, ...names.filter(name => name.endsWith('.sig')).map(name => name.slice(0, -4))]);
+  const scratch = ensureScratchDir('openless-verify-candidate-');
+  try {
+    const publicKey = JSON.parse(readFileSync(join(MACOS_TAURI_ROOT, 'tauri.conf.json'), 'utf8')).plugins.updater.pubkey;
+    const key = join(scratch, 'updater.pub');
+    const signature = join(scratch, 'payload.minisig');
+    writeFileSync(key, Buffer.from(publicKey, 'base64'));
+    for (const name of signatures) {
+      const payload = join(directory, name);
+      const encoded = readFileSync(`${payload}.sig`, 'utf8').trim();
+      writeFileSync(signature, Buffer.from(encoded, 'base64'));
+      runCommand('minisign', ['-Vm', payload, '-p', key, '-x', signature, '-q'], { env });
+      const fields = decodeMinisignCommentVersion(encoded);
+      if (name.endsWith('.apk') ? fields.file !== name : fields.version !== version) {
+        throw new Error(`Signed release metadata does not match ${name} (${version})`);
+      }
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 export function publishReleaseAssets({
   tag,
   repository = resolveRepository(),
@@ -190,10 +236,23 @@ export function publishReleaseAssets({
   const tagInfo = parseReleaseTag(tag);
   const resolvedStage = resolve(stageDir);
   const resolvedUpdater = resolve(updaterDir);
+  const fullBeta = env.OPENLESS_FULL_BETA === 'true';
+  if (fullBeta && env.LINUX_ACCEPTED_RELEASE_TAG !== tag) {
+    throw new Error(`Linux device acceptance is required to publish all platforms for ${tag}`);
+  }
   mkdirSync(resolvedStage, { recursive: true });
   mkdirSync(resolvedUpdater, { recursive: true });
 
-  const allFiles = collectFilesRecursive(resolve(artifactsDir));
+  const candidate = env.REQUIRE_SIGNED_CANDIDATE === 'true';
+  const raw = resolve(artifactsDir);
+  if (candidate) {
+    for (const name of candidatePackages(tag)) {
+      if (!statSync(join(raw, name), { throwIfNoEntry: false })?.isDirectory()) {
+        throw new Error(`Missing downloaded candidate artifact: ${name}`);
+      }
+    }
+  }
+  const allFiles = collectFilesRecursive(raw);
   const seenBasenames = new Map();
   let stagedCount = 0;
   for (const srcPath of allFiles) {
@@ -211,7 +270,7 @@ export function publishReleaseAssets({
       );
     }
     seenBasenames.set(name, srcPath);
-    copyFileSync(srcPath, join(resolvedStage, name));
+    copyFileSync(srcPath, join(resolvedStage, name), constants.COPYFILE_FICLONE);
     stagedCount += 1;
   }
 
@@ -224,11 +283,17 @@ export function publishReleaseAssets({
     .filter((n) => n.endsWith('.apk') && !existsSync(join(resolvedStage, `${n}.sig`)))
     .map((n) => join(resolvedStage, n));
 
-  if (unsignedApks.length > 0 && env.TAURI_SIGNING_PRIVATE_KEY) {
+  if (candidate) {
+    const sourceVersion = checkVersionConsistency({ releaseTag: tag });
+    if (!sourceVersion.ok) throw new Error(`Candidate version mismatch: ${sourceVersion.mismatches.join(', ')}`);
+    verifyCandidateSignatures(resolvedStage, stagedNames, { ...tagInfo, version: sourceVersion.version }, env);
+  } else if (fullBeta && unsignedApks.length > 0) {
+    throw new Error(`Missing Android update signatures in source build: ${unsignedApks.map(p => basename(p)).join(', ')}`);
+  } else if (unsignedApks.length > 0 && env.TAURI_SIGNING_PRIVATE_KEY) {
     signAndroidApks(unsignedApks, { dryRun, env });
   }
 
-  if (!dryRun && env.TAURI_SIGNING_PRIVATE_KEY) {
+  if (!fullBeta && !dryRun && (candidate || env.TAURI_SIGNING_PRIVATE_KEY || stagedNames.some(name => name.endsWith('.sig')))) {
     const currentNames = readdirSync(resolvedStage);
     const versionMatch =
       currentNames
@@ -262,7 +327,7 @@ export function publishReleaseAssets({
     }
   }
 
-  if (aliasesDir && !dryRun) {
+  if (!fullBeta && aliasesDir && !dryRun) {
     stageCompatibilityAliases({ sourceDir: resolvedStage, outputDir: aliasesDir });
   }
 
@@ -275,12 +340,14 @@ export function publishReleaseAssets({
   if (!release) {
     throw new Error(`Draft release ${tag} does not exist. Run "release prepare" first.`);
   }
-  if (!release.isDraft) {
+  const resumePublicBeta = fullBeta && release.isPrerelease && release.tagName === tag &&
+    release.assets?.some(asset => asset.name === 'SHA256SUMS.minisig');
+  if (!release.isDraft && !resumePublicBeta) {
     throw new Error(`Refusing to upload assets to already-published release ${tag}.`);
   }
 
   let previousIndex = null;
-  const remoteAssets = release.assets ?? [];
+  const remoteAssets = fullBeta ? [] : (release.assets ?? []);
   const existingIndexAsset = remoteAssets.find((a) => a.name === SIGNATURE_INDEX_NAME);
   if (existingIndexAsset) {
     const dl = runCommand(
@@ -314,16 +381,18 @@ export function publishReleaseAssets({
   }
 
   const hasLocalSigs = readdirSync(resolvedStage).some((n) => n.endsWith('.sig'));
+  const localDigests = new Map();
   if (hasLocalSigs || previousIndex) {
     buildSignatureIndex({
       directory: resolvedStage,
       releaseTag: tag,
       previousIndex,
       removeDetachedSigs: true,
+      localDigests,
     });
   }
 
-  const sums = writeSha256Sums(resolvedStage, { retainedRemoteHashes });
+  const sums = writeSha256Sums(resolvedStage, { retainedRemoteHashes, localDigests });
   const combinedInventory = new Set([...retainedRemoteHashes.keys(), ...readdirSync(resolvedStage)]);
   if (expectedPlatforms === 'all') {
     const missing = REQUIRED_FULL_RELEASE_PATTERNS.filter(
@@ -340,14 +409,11 @@ export function publishReleaseAssets({
     .sort()
     .map((n) => join(resolvedStage, n));
 
-  runCommand(
-    'gh',
-    ['release', 'upload', tag, '--repo', repository, '--clobber', ...finalFiles],
-    {
-      env,
-      title: `Upload ${finalFiles.length} verified release assets to draft ${tag}`,
-    },
-  );
+  if (!fullBeta) {
+    runCommand('gh', ['release', 'upload', tag, '--repo', repository, '--clobber', ...finalFiles], {
+      env, title: `Upload ${finalFiles.length} verified release assets to draft ${tag}`,
+    });
+  }
 
   return {
     stagedCount: finalFiles.length,

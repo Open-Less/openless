@@ -6,8 +6,8 @@ export function extractCacheFamily(key) {
     // node-cache-macOS-arm64-npm-<sha> -> node-cache-macOS-arm64-npm
     return k.replace(/-[0-9a-f]{32,64}$/, '');
   }
-  if (k.startsWith('frontend-dist-')) {
-    return k.replace(/-[0-9a-f]{40}$/, '');
+  if (k.startsWith('frontend-dist-') || k.startsWith('desktop-capsule-') || k.startsWith('windows-ime-')) {
+    return k.replace(/-(?:[0-9a-f]{40}|[0-9a-f]{64})$/, '');
   }
   if (k.startsWith('gradle-home-v1|')) {
     return k.replace(/-[0-9a-f]{40}$/, '');
@@ -18,7 +18,7 @@ export function extractCacheFamily(key) {
   if (k.startsWith('v0-rust-') || k.startsWith('v1-rust-') || k.startsWith('v2-rust-')) {
     return k.replace(/-[0-9a-f]{8}-[0-9a-f]{8}$/, '');
   }
-  if (k.startsWith('ios-native-') || k.startsWith('harmony-rime-') || k.startsWith('mobile-rime-') || k.startsWith('rime-android-stage-')) {
+  if (k.startsWith('ios-native-') || k.startsWith('ios-device-core-') || k.startsWith('harmony-rime-') || k.startsWith('mobile-rime-') || k.startsWith('rime-android-stage-')) {
     return k.replace(/-[0-9a-f]{16,64}$/, '');
   }
   return k;

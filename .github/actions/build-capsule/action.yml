@@ -1,0 +1,86 @@
+name: Build or restore the desktop capsule helper
+description: Cache the unsigned helper as an independent build action before packaging.
+inputs:
+  platform:
+    description: Desktop platform (macos or windows)
+    required: true
+  target:
+    description: Rust target triple consumed by the package
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Fingerprint the capsule compilation
+      id: inputs
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        base=openless-all/$PLATFORM
+        case "$PLATFORM:$TARGET" in
+          macos:aarch64-apple-darwin|macos:x86_64-apple-darwin)
+            file="$base/native-capsule/target/bundle/openless-native-capsule-$TARGET"
+            deployment=$(node -p 'require("./openless-all/macos/src-tauri/tauri.conf.json").bundle.macOS.minimumSystemVersion')
+            echo "deployment=$deployment" >> "$GITHUB_OUTPUT" ;;
+          windows:x86_64-pc-windows-msvc)
+            file="$base/native-capsule/target/release/openless-native-capsule.exe"
+            deployment= ;;
+          *) exit 1 ;;
+        esac
+        echo "file=$file" >> "$GITHUB_OUTPUT"
+        {
+          node .github/actions/build-capsule/inputs.mjs
+          rustc -vV
+          cargo -V
+          if [ "$PLATFORM" = macos ]; then xcodebuild -version; xcrun --show-sdk-build-version; fi
+          node -p 'JSON.stringify(Object.entries(process.env).filter(([k]) => /^(CARGO_PROFILE_|CARGO_TARGET_|CARGO_INCREMENTAL$|CARGO_BUILD_INCREMENTAL$|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTFLAGS$|RUSTC_WRAPPER$|CC$|CXX$|CFLAGS$|CXXFLAGS$|SDKROOT$|DEVELOPER_DIR$|LIB$|INCLUDE$|ImageVersion$|ImageOS$|RUNNER_ARCH$)/.test(k)).sort())'
+          echo "$TARGET $deployment"
+          echo "${OPENLESS_BETA_TOOLCHAIN_ID:-}"
+        } | node -e 'const data = require("node:fs").readFileSync(0); console.log("digest=" + require("node:crypto").createHash("sha256").update(data).digest("hex"))' >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache/restore@v5
+      id: cache
+      with:
+        path: ${{ steps.inputs.outputs.file }}
+        key: ${{ format('desktop-capsule-{0}-{1}', inputs.target, steps.inputs.outputs.digest) }}
+
+    - name: Compile capsule helper
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        TARGET: ${{ inputs.target }}
+        DEPLOYMENT: ${{ steps.inputs.outputs.deployment }}
+      run: |
+        set -euo pipefail
+        if [ "$PLATFORM" = macos ]; then
+          MACOSX_DEPLOYMENT_TARGET="$DEPLOYMENT" TAURI_ENV_TARGET_TRIPLE="$TARGET" bash openless-all/macos/scripts/bundle-native-capsule.sh
+        else
+          cd openless-all/windows
+          cargo build --locked --release --manifest-path native-capsule/Cargo.toml --target-dir native-capsule/target
+        fi
+
+    - uses: actions/cache/save@v5
+      if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/')
+      with:
+        path: ${{ steps.inputs.outputs.file }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    - name: Select the verified capsule helper for the bundler
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        TARGET: ${{ inputs.target }}
+        HELPER: ${{ steps.inputs.outputs.file }}
+      run: |
+        set -euo pipefail
+        test -s "$HELPER"
+        if [ "$PLATFORM" = macos ]; then
+          arch=${TARGET%%-*}
+          if [ "$arch" = aarch64 ]; then arch=arm64; fi
+          lipo "$HELPER" -verify_arch "$arch"
+          test -x "$HELPER"
+        fi
+        echo "OPENLESS_PREBUILT_CAPSULE=$TARGET" >> "$GITHUB_ENV"

@@ -106,7 +106,7 @@ export function prepareWixOverlay({
   return { overlayPath, parsed };
 }
 
-function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
+export function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
   const imeScript = join(WINDOWS_ROOT, 'scripts', 'windows-ime-build.ps1');
   const imeRoot = join(WINDOWS_TAURI_ROOT, 'target', 'windows-ime-msvc');
   const targets = [
@@ -117,6 +117,9 @@ function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
   for (const t of targets) {
     const outDir = join(imeRoot, t.folder, 'Release');
     const objDir = join(imeRoot, 'obj', t.folder, 'Release');
+    const dllPath = join(outDir, 'OpenLessIme.dll');
+    outputs[t.key] = dllPath;
+    if (env.OPENLESS_PREBUILT_WINDOWS_IME === '1' && existsSync(dllPath)) continue;
     runCommand(
       'pwsh',
       [
@@ -141,11 +144,9 @@ function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
         title: `Build Windows TSF IME (${t.platform})`,
       },
     );
-    const dllPath = join(outDir, 'OpenLessIme.dll');
     if (!dryRun && !existsSync(dllPath)) {
       throw new Error(`Expected OpenLessIme.dll at ${dllPath}`);
     }
-    outputs[t.key] = dllPath;
   }
   return outputs;
 }
@@ -358,27 +359,14 @@ export function buildWindows({
   const distState = ensureFrontendDist({ appRoot: APP_ROOT, prebuiltDist, dryRun, env });
 
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'windows', mode });
-  buildWindowsNativeCapsule({ dryRun, env: cargoEnv });
+  if (cargoEnv.OPENLESS_PREBUILT_CAPSULE !== 'x86_64-pc-windows-msvc') {
+    buildWindowsNativeCapsule({ dryRun, env: cargoEnv });
+  }
   const imeEnv = buildWindowsImeDlls({ dryRun, env: cargoEnv });
   const buildEnv = { ...cargoEnv, ...imeEnv };
 
   const hasSigningKey = Boolean(buildEnv.TAURI_SIGNING_PRIVATE_KEY);
-  const { overlayPath, parsed } = dryRun
-    ? {
-        overlayPath: join(WINDOWS_TAURI_ROOT, 'tauri.msi-version.json'),
-        parsed: parseVersion(
-          JSON.parse(readFileSync(join(WINDOWS_TAURI_ROOT, 'tauri.conf.json'), 'utf8')).version,
-        ),
-      }
-    : prepareWixOverlay({
-        tauriRoot: WINDOWS_TAURI_ROOT,
-        windowsRoot: WINDOWS_ROOT,
-        imeDllX64: imeEnv.OPENLESS_IME_DLL_X64,
-        imeDllX86: imeEnv.OPENLESS_IME_DLL_X86,
-        createUpdaterArtifacts: hasSigningKey,
-        skipBeforeBuild: true,
-        includeCapsuleResource: true,
-      });
+  const parsed = parseVersion(JSON.parse(readFileSync(join(WINDOWS_TAURI_ROOT, 'tauri.conf.json'), 'utf8')).version);
 
   const tauriCli = resolveTauriCliInvocation(APP_ROOT);
   const featureArgs = diagnostics ? ['--features', 'issue-1266-diagnostics'] : [];
@@ -394,12 +382,17 @@ export function buildWindows({
       ...(distState.distDir ? { build: { beforeBuildCommand: '' } } : {}),
       bundle: {
         resources: { ...WINDOWS_CAPSULE_RESOURCE },
+        ...(parsed.channel === 'beta' && buildEnv.OPENLESS_BETA_PACKAGE === '1'
+          ? { windows: { nsis: { compression: 'zlib' } } } : {}),
         ...(hasSigningKey ? { createUpdaterArtifacts: true } : {}),
       },
     };
     if (!dryRun) {
       mkdirSync(dirname(nsisOverlayPath), { recursive: true });
-      writeFileSync(nsisOverlayPath, `${JSON.stringify(nsisOverlay, null, 2)}\n`, 'utf8');
+      const content = `${JSON.stringify(nsisOverlay, null, 2)}\n`;
+      if (!existsSync(nsisOverlayPath) || readFileSync(nsisOverlayPath, 'utf8') !== content) {
+        writeFileSync(nsisOverlayPath, content, 'utf8');
+      }
     }
     runCommand(
       tauriCli.command,
@@ -426,6 +419,12 @@ export function buildWindows({
   }
 
   if (wantMsi) {
+    const overlayPath = dryRun ? join(WINDOWS_TAURI_ROOT, 'tauri.msi-version.json') : prepareWixOverlay({
+      imeDllX64: imeEnv.OPENLESS_IME_DLL_X64,
+      imeDllX86: imeEnv.OPENLESS_IME_DLL_X86,
+      createUpdaterArtifacts: hasSigningKey,
+      skipBeforeBuild: true,
+    }).overlayPath;
     if (!wantNsis) {
       runCommand(
         tauriCli.command,

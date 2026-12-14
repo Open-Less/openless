@@ -1,0 +1,43 @@
+name: Cache the unsigned iOS Core library and its Rust licenses
+description: Reuse the device library only for identical source, patch, toolchain and compiler inputs.
+outputs:
+  cache-hit:
+    description: Whether the exact device library and licenses were restored
+    value: ${{ steps.restore.outputs.cache-hit }}
+  key:
+    description: Key for publishing the completed compilation
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - name: Identify Core and mobile host inputs
+      id: inputs
+      shell: bash
+      run: |
+        set -euo pipefail
+        mobile=.
+        if [ -d mobile-source/.git ]; then mobile=mobile-source; fi
+        {
+          git ls-tree -z HEAD -- .cargo .gitattributes openless-all/app/.cargo openless-all/app/Cargo.toml \
+            openless-all/app/Cargo.lock openless-all/app/crates openless-all/app/contract openless-all/app/assets \
+            openless-all/app/vendor openless-all/macos/scripts/rustc-macos-proc-macro-wrapper.sh \
+            .github/actions/cache-ios-core .github/actions/setup-rust scripts/cicd/lib/toolchain.mjs \
+            scripts/cicd/lib/platforms/ios.mjs
+          git -C "$mobile" ls-tree -z HEAD -- openless-all/ios/CoreHost openless-all/ios/scripts/build-core.sh \
+            openless-all/ios/scripts/prepare-core.py openless-all/ios/scripts/collect-rust-licenses.py \
+            openless-all/ios/scripts/validate-deployment.py openless-all/ios/Resources/Licenses
+          rustc -vV
+          cargo -V
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-build-version
+          echo "${OPENLESS_BETA_TOOLCHAIN_ID:-}"
+          node -p 'JSON.stringify(Object.entries(process.env).filter(([k]) => /^(CARGO_PROFILE_|CARGO_TARGET_|CARGO_INCREMENTAL$|CARGO_BUILD_INCREMENTAL$|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTFLAGS$|RUSTC_WRAPPER$|CC$|CXX$|CFLAGS$|CXXFLAGS$|DEVELOPER_DIR$|ImageOS$|ImageVersion$|RUNNER_ARCH$)/.test(k)).sort())'
+        } | shasum -a 256 | awk '{print "digest=" $1}' >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache/restore@v5
+      id: restore
+      with:
+        key: ${{ format('ios-device-core-v1-{0}', steps.inputs.outputs.digest) }}
+        path: |
+          openless-all/ios/Frameworks/device/libOpenLessCore.a
+          openless-all/ios/Resources/Licenses/Rust

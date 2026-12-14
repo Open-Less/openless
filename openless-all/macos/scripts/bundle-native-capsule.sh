@@ -22,6 +22,11 @@ case "$triple" in
     ;;
 esac
 
+if [[ -n "${OPENLESS_PREBUILT_CAPSULE:-}" && "$profile" == release && "$OPENLESS_PREBUILT_CAPSULE" == "$triple" ]]; then
+  test -x "target/bundle/openless-native-capsule-$triple"
+  exit 0
+fi
+
 mkdir -p target/bundle
 helpers=()
 for target in "${targets[@]}"; do
