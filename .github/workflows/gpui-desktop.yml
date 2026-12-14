@@ -5,6 +5,8 @@ on:
     branches: [Baiqing/desktop-gpui-migration, Baiqing/gpui-macos-preview]
     paths:
       - openless-all/app/crates/openless-gpui/**
+      - openless-all/macos/native/**
+      - openless-all/windows/native/**
       - openless-all/linux/scripts/package-linux-qt.sh
       - openless-all/macos/scripts/package-gpui.sh
       - openless-all/windows/scripts/package-gpui.ps1

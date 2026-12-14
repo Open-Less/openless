@@ -1,7 +1,3 @@
-fn local_asr_backend_error(code: BackendErrorCode, error: impl std::fmt::Display) -> BackendError {
-    BackendError::new(code, error.to_string())
-}
-
 struct DesktopLocalAsrRuntimeAdapter;
 
 impl openless_core::ModelRuntimeAdapter for DesktopLocalAsrRuntimeAdapter {

@@ -15,9 +15,11 @@ compile_error!("openless-macos only supports macOS");
 
 mod activity_app_icons;
 mod asr;
+#[path = "../../native/audio_mute.rs"]
 mod audio_mute;
 mod cli;
 
+#[path = "../../native/combo_hotkey.rs"]
 #[doc(hidden)]
 pub mod combo_hotkey;
 
@@ -29,8 +31,10 @@ mod correction;
 #[doc(hidden)]
 pub mod desktop_resources;
 
+#[path = "../../native/macos_dictation_key.rs"]
 mod macos_dictation_key;
 
+#[path = "../../native/macos_streaming_input.rs"]
 mod macos_streaming_input;
 
 use openless_tauri_shared::native_audio_cue;
@@ -51,38 +55,48 @@ use openless_tauri_shared::global_hotkey_runtime;
 // Reads the host app's text around the cursor as LLM polish context. The only place that
 // touches other apps' documents; all platform differences and security guards live here.
 // Currently macOS-only; other platforms degrade gracefully.
+#[path = "../../native/host_document/mod.rs"]
 mod host_document;
 
+#[path = "../../native/browser_scene/mod.rs"]
 mod browser_scene;
 
-#[path = "hotkey.rs"]
+#[path = "../../native/hotkey.rs"]
 #[doc(hidden)]
 pub mod hotkey;
 
+#[path = "../../native/dictation_references.rs"]
 mod dictation_references;
+#[path = "../../native/insertion.rs"]
 mod insertion;
 mod llm_gemini;
 
 mod macos_capsule_input;
+#[path = "../../native/macos_mic_mode.rs"]
 mod macos_mic_mode;
+#[path = "../../native/mouse_dictation.rs"]
 mod mouse_dictation;
 
 mod net;
 mod omni;
 mod permissions;
+#[path = "../../native/persistence/mod.rs"]
 mod persistence;
 mod polish;
 
 mod ask_window;
+#[path = "../../native/recorder.rs"]
 mod recorder;
 
 mod remote_server;
 
-#[path = "selection.rs"]
+#[path = "../../native/selection.rs"]
 mod selection;
 
+#[path = "../../native/shortcut_binding.rs"]
 mod shortcut_binding;
 
+#[path = "../../native/side_aware_combo.rs"]
 mod side_aware_combo;
 
 use openless_desktop_tauri::tauri_events;
@@ -93,6 +107,7 @@ mod unicode_keystroke;
 
 mod update_source;
 
+#[path = "../../native/build_identity.rs"]
 mod build_identity;
 
 use std::sync::atomic::{AtomicBool, Ordering};

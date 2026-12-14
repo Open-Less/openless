@@ -1,12 +1,18 @@
 //! Foundry and Sherpa native speech recognition runtimes.
+#[path = "../../../../native/asr_local/foundry.rs"]
 pub mod foundry;
+#[path = "../../../../native/asr_local/foundry_native.rs"]
 pub mod foundry_native;
 pub mod foundry_provider;
+#[path = "../../../../native/asr_local/foundry_runtime.rs"]
 pub mod foundry_runtime;
 use openless_tauri_shared::asr_local::native_model_receipt;
 pub use openless_tauri_shared::asr_local::sherpa;
+#[path = "../../../../native/asr_local/sherpa_engine.rs"]
 pub(crate) mod sherpa_engine;
+#[path = "../../../../native/asr_local/sherpa_provider.rs"]
 pub mod sherpa_provider;
+#[path = "../../../../native/asr_local/sherpa_runtime.rs"]
 pub mod sherpa_runtime;
 pub use openless_tauri_shared::asr_local::test_run;
 

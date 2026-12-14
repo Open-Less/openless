@@ -340,7 +340,7 @@ pub(crate) fn run_pdf_worker_if_requested() -> Option<i32> {
     Some(if result.is_ok() { 0 } else { 1 })
 }
 
-#[path = "pdf_limits.rs"]
+#[path = "../../../native/pdf_limits.rs"]
 mod pdf_limits;
 use pdf_limits::install_pdf_worker_limits;
 

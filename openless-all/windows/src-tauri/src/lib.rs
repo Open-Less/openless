@@ -7,9 +7,11 @@ mod activity_app_icons;
 mod asr;
 #[doc(hidden)]
 pub use asr::local::{sherpa_runtime::WindowsSherpaBackend, SherpaOnnxAsr, SherpaOnnxRuntime};
+#[path = "../../native/audio_mute.rs"]
 mod audio_mute;
 
 mod cli;
+#[path = "../../native/combo_hotkey.rs"]
 mod combo_hotkey;
 mod commands;
 mod coordinator;
@@ -29,33 +31,47 @@ use openless_tauri_shared::endpoint_security;
 mod external_url;
 use openless_tauri_shared::global_hotkey_runtime;
 // UI Automation reads the original editor for cursor context and selection.
+#[path = "../../native/host_document/mod.rs"]
 mod host_document;
+#[path = "../../native/hotkey.rs"]
 mod hotkey;
+#[path = "../../native/insertion.rs"]
 mod insertion;
+#[path = "../../native/dictation_references.rs"]
 mod dictation_references;
 mod llm_gemini;
+#[path = "../../native/mouse_dictation.rs"]
 mod mouse_dictation;
 mod net;
 mod omni;
 mod permissions;
+#[path = "../../native/persistence/mod.rs"]
 mod persistence;
 mod polish;
 mod ask_window;
+#[path = "../../native/recorder.rs"]
 mod recorder;
 mod remote_server;
+#[path = "../../native/selection.rs"]
 mod selection;
+#[path = "../../native/shortcut_binding.rs"]
 mod shortcut_binding;
+#[path = "../../native/side_aware_combo.rs"]
 mod side_aware_combo;
 use openless_desktop_tauri::tauri_events;
 use openless_tauri_shared::remote_server::tls_crypto;
 mod types;
 mod unicode_keystroke;
 mod update_source;
+#[path = "../../native/windows_ime_ipc.rs"]
 mod windows_ime_ipc;
 mod windows_ime_profile;
+#[path = "../../native/windows_ime_protocol.rs"]
 mod windows_ime_protocol;
+#[path = "../../native/windows_ime_session.rs"]
 mod windows_ime_session;
 
+#[path = "../../native/build_identity.rs"]
 mod build_identity;
 
 use std::sync::atomic::{AtomicBool, Ordering};

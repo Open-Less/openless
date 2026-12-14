@@ -539,7 +539,7 @@ impl openless_core::ModelRuntimeAdapter for DesktopLocalAsrRuntimeAdapter {
 }
 
 const LOCAL_ASR_TEST_WAV: &[u8] =
-    include_bytes!("../../../../../../windows/src-tauri/assets/local-asr-test.wav");
+    include_bytes!("../../../../../../windows/native/local-asr-test.wav");
 
 async fn test_foundry_model(
     target: openless_core::LocalAsrTarget,

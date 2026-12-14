@@ -5,9 +5,12 @@ use crate::locale::LANGUAGES;
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px};
 use openless_core::UserPreferences;
 
+mod about;
 mod advanced;
+mod appearance;
 mod editor;
 mod general;
+mod privacy;
 mod shortcuts;
 
 const SECTIONS: [&str; 8] = [

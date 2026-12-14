@@ -26,10 +26,10 @@ fn windows() {
         .file("windows/panel.c")
         .compile("openless_gpui_panel");
     println!(
-        "cargo:rerun-if-changed=../../../../../windows/src-tauri/src/activity_app_icon_windows.c"
+        "cargo:rerun-if-changed=../../../../../windows/native/activity_app_icon_windows.c"
     );
     cc::Build::new()
-        .file("../../../../../windows/src-tauri/src/activity_app_icon_windows.c")
+        .file("../../../../../windows/native/activity_app_icon_windows.c")
         .compile("openless_activity_app_icon");
     for library in ["windowscodecs", "ole32", "shell32", "shcore", "user32", "uuid"] {
         println!("cargo:rustc-link-lib={library}");
@@ -48,16 +48,16 @@ fn macos() {
     println!("cargo:rustc-link-lib=framework=Speech");
     link_macos_compiler_runtime();
     println!(
-        "cargo:rerun-if-changed=../../../../../macos/src-tauri/src/playback_reference_macos.m"
+        "cargo:rerun-if-changed=../../../../../macos/native/playback_reference_macos.m"
     );
     cc::Build::new()
-        .file("../../../../../macos/src-tauri/src/playback_reference_macos.m")
+        .file("../../../../../macos/native/playback_reference_macos.m")
         .flag("-fobjc-arc")
         .flag("-mmacosx-version-min=14.0")
         .compile("openless_playback_reference");
-    println!("cargo:rerun-if-changed=../../../../../macos/src-tauri/src/macos_mic_mode.m");
+    println!("cargo:rerun-if-changed=../../../../../macos/native/macos_mic_mode.m");
     cc::Build::new()
-        .file("../../../../../macos/src-tauri/src/macos_mic_mode.m")
+        .file("../../../../../macos/native/macos_mic_mode.m")
         .flag("-fobjc-arc")
         .flag("-mmacosx-version-min=14.0")
         .compile("openless_macos_mic_mode");
@@ -73,7 +73,7 @@ fn macos() {
 }
 
 fn build_experimental_gemma() {
-    const SOURCE: &str = "../../../../../macos/src-tauri/src/asr/local/experimental/gemma.swift";
+    const SOURCE: &str = "../../../../../macos/native/asr_local/experimental/gemma.swift";
     println!("cargo:rerun-if-changed={SOURCE}");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let status = std::process::Command::new("xcrun")

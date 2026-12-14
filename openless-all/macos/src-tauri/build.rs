@@ -6,9 +6,9 @@ fn main() {
     // Apple system recognition is independent of downloadable model runtimes.
     println!("cargo:rustc-link-lib=framework=Speech");
     link_macos_compiler_runtime();
-    println!("cargo:rerun-if-changed=src/playback_reference_macos.m");
+    println!("cargo:rerun-if-changed=../native/playback_reference_macos.m");
     cc::Build::new()
-        .file("src/playback_reference_macos.m")
+        .file("../native/playback_reference_macos.m")
         .flag("-fobjc-arc")
         .flag("-mmacosx-version-min=14.0")
         .compile("openless_playback_reference");
@@ -30,9 +30,9 @@ fn main() {
         .flag("-fobjc-arc")
         .flag("-mmacosx-version-min=14.0")
         .compile("openless_activity_app_icon");
-    println!("cargo:rerun-if-changed=src/macos_mic_mode.m");
+    println!("cargo:rerun-if-changed=../native/macos_mic_mode.m");
     cc::Build::new()
-        .file("src/macos_mic_mode.m")
+        .file("../native/macos_mic_mode.m")
         .flag("-fobjc-arc")
         .flag("-mmacosx-version-min=14.0")
         .compile("openless_macos_mic_mode");
@@ -50,7 +50,7 @@ fn main() {
 }
 
 fn build_experimental_gemma() {
-    const SOURCE: &str = "src/asr/local/experimental/gemma.swift";
+    const SOURCE: &str = "../native/asr_local/experimental/gemma.swift";
     println!("cargo:rerun-if-changed={SOURCE}");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let status = std::process::Command::new("xcrun")

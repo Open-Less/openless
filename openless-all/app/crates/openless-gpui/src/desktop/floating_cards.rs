@@ -3,12 +3,12 @@
 //! - `VocabSuggestionCard` (bottom-right, when pending vocabulary learning suggestions arrive)
 //! - `SelectionPolishNotice` (bottom-center pill, during/after selection polish)
 
-use super::Desktop;
+use super::{Desktop, theme::Palette};
 use crate::{locale::Catalog, native};
 use gpui::{
     Animation, AnimationExt, Bounds, ClipboardItem, Context, ElementId, FontWeight, IntoElement,
     Render, SharedString, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, point, prelude::*, px, rgba, size,
+    WindowKind, WindowOptions, div, point, prelude::*, px, size,
 };
 use openless_core::{
     OpenLessBackend, SelectionPhase, SelectionSnapshot, shared_types::PendingCorrection,
@@ -22,12 +22,11 @@ const FALLBACK_TTL: Duration = Duration::from_secs(20);
 const COPIED_FEEDBACK: Duration = Duration::from_millis(1600);
 const SELECTION_SETTLE_TTL: Duration = Duration::from_millis(1650);
 
-fn card_colors(dark: bool) -> (u32, u32, u32, u32, u32, u32) {
+fn card_palette(dark: bool) -> Palette {
     if dark {
-        // (bg, border, ink, muted, btn_sec_bg, btn_pri_bg)
-        (0x1b222cf5, 0xe2e8f024, 0xf4f7fbff, 0x94a3b8ff, 0x26313fff, 0x3979f3ff)
+        Palette::dark()
     } else {
-        (0xfafafaf5, 0x0000001a, 0x18181bff, 0x64748bff, 0x0000000f, 0x2563ebff)
+        Palette::light()
     }
 }
 
@@ -128,7 +127,7 @@ impl InsertFallbackPanel {
 impl Render for InsertFallbackPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         native::panel_input(window, true);
-        let (bg, border, ink, _muted, btn_sec, btn_pri) = card_colors(self.dark);
+        let p = card_palette(self.dark);
         let copy_label = if self.copied {
             self.catalog.text("insertFallbackCard.copied")
         } else {
@@ -153,9 +152,9 @@ impl Render for InsertFallbackPanel {
                     .w_full()
                     .rounded(px(16.))
                     .p(px(12.))
-                    .bg(rgba(bg))
+                    .bg(p.surface_raised.opacity(0.96))
                     .border_1()
-                    .border_color(rgba(border))
+                    .border_color(p.select_popover_border)
                     .flex()
                     .flex_col()
                     .gap(px(10.))
@@ -166,7 +165,7 @@ impl Render for InsertFallbackPanel {
                             .overflow_y_scroll()
                             .text_size(px(13.))
                             .line_height(px(18.))
-                            .text_color(rgba(ink))
+                            .text_color(p.ink)
                             .child(self.text.clone()),
                     )
                     .child(
@@ -181,14 +180,14 @@ impl Render for InsertFallbackPanel {
                                     .h(px(30.))
                                     .px(px(12.))
                                     .rounded(px(999.))
-                                    .bg(rgba(btn_pri))
+                                    .bg(p.accent_solid_bg)
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(gpui::white())
+                                    .text_color(p.accent_solid_ink)
                                     .hover(|s| s.opacity(0.9))
                                     .child(copy_label)
                                     .on_click(cx.listener(|view, _, window, cx| {
@@ -214,14 +213,14 @@ impl Render for InsertFallbackPanel {
                                     .h(px(30.))
                                     .px(px(12.))
                                     .rounded(px(999.))
-                                    .bg(rgba(btn_sec))
+                                    .bg(p.control_muted)
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgba(ink))
+                                    .text_color(p.ink)
                                     .hover(|s| s.opacity(0.85))
                                     .child(dismiss_label)
                                     .on_click(|_, window, _| window.remove_window()),
@@ -300,7 +299,7 @@ impl Render for VocabSuggestionPanel {
             window.on_next_frame(|window, _| window.remove_window());
             return div().size_full();
         }
-        let (bg, border, ink, muted, btn_sec, btn_pri) = card_colors(self.dark);
+        let p = card_palette(self.dark);
         let from_observed = self
             .suggestions
             .iter()
@@ -341,17 +340,17 @@ impl Render for VocabSuggestionPanel {
                                 div()
                                     .min_w_0()
                                     .flex_shrink()
-                                    .text_color(rgba(muted))
+                                    .text_color(p.ink_3)
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .child(item.pattern.clone()),
                             )
-                            .child(div().flex_shrink_0().text_color(rgba(muted)).child("→"))
+                            .child(div().flex_shrink_0().text_color(p.ink_3).child("→"))
                             .child(
                                 div()
                                     .min_w_0()
                                     .flex_shrink()
-                                    .text_color(rgba(ink))
+                                    .text_color(p.ink)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .overflow_hidden()
                                     .text_ellipsis()
@@ -363,7 +362,7 @@ impl Render for VocabSuggestionPanel {
                             .id(("vocab-accept", idx))
                             .size(px(26.))
                             .rounded_full()
-                            .bg(rgba(btn_pri))
+                            .bg(p.accent_solid_bg)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -372,7 +371,7 @@ impl Render for VocabSuggestionPanel {
                             .child(
                                 crate::assets::icon("check")
                                     .size(px(13.))
-                                    .text_color(gpui::white()),
+                                    .text_color(p.accent_solid_ink),
                             )
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 let _ = view.backend.accept_pending_correction(&accept_id);
@@ -389,7 +388,7 @@ impl Render for VocabSuggestionPanel {
                             .id(("vocab-reject", idx))
                             .size(px(26.))
                             .rounded_full()
-                            .bg(rgba(btn_sec))
+                            .bg(p.control_muted)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -398,7 +397,7 @@ impl Render for VocabSuggestionPanel {
                             .child(
                                 crate::assets::icon("close")
                                     .size(px(13.))
-                                    .text_color(rgba(ink)),
+                                    .text_color(p.ink),
                             )
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 let _ = view.backend.reject_pending_correction(&reject_id);
@@ -424,16 +423,16 @@ impl Render for VocabSuggestionPanel {
                     .w_full()
                     .rounded(px(16.))
                     .p(px(12.))
-                    .bg(rgba(bg))
+                    .bg(p.surface_raised.opacity(0.96))
                     .border_1()
-                    .border_color(rgba(border))
+                    .border_color(p.select_popover_border)
                     .flex()
                     .flex_col()
                     .gap(px(10.))
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(rgba(muted))
+                            .text_color(p.ink_3)
                             .child(title),
                     )
                     .child(rows)
@@ -478,23 +477,23 @@ impl SelectionNoticePanel {
 impl Render for SelectionNoticePanel {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         native::panel_input(window, false);
-        let (bg, border, ink, _muted, _, _) = card_colors(self.dark);
+        let p = card_palette(self.dark);
         let (symbol, color, label_key) = match self.phase {
             SelectionPhase::Capturing | SelectionPhase::Applying => {
-                ("…", 0x3b82f6ffu32, "capsule.selectionPolish.polishing")
+                ("…", p.blue, "capsule.selectionPolish.polishing")
             }
-            SelectionPhase::Completed => ("✓", 0x16a34affu32, "capsule.selectionPolish.replaced"),
-            SelectionPhase::Cancelled => ("·", ink, "capsule.selectionPolish.noSelection"),
-            SelectionPhase::Failed => ("!", 0xdc2626ffu32, "capsule.selectionPolish.failed"),
+            SelectionPhase::Completed => ("✓", p.ok, "capsule.selectionPolish.replaced"),
+            SelectionPhase::Cancelled => ("·", p.ink, "capsule.selectionPolish.noSelection"),
+            SelectionPhase::Failed => ("!", p.err, "capsule.selectionPolish.failed"),
             SelectionPhase::Idle | SelectionPhase::Preview => {
                 window.on_next_frame(|window, _| window.remove_window());
                 return div().size_full();
             }
         };
         let edge = if self.phase == SelectionPhase::Failed {
-            0xff70666b
+            p.err.opacity(0.45)
         } else {
-            border
+            p.select_popover_border
         };
         let anim_id = ElementId::Name(SharedString::from(format!("sel-notice-{:?}", self.phase)));
         div()
@@ -507,15 +506,15 @@ impl Render for SelectionNoticePanel {
                     .px(px(14.))
                     .py(px(8.))
                     .rounded_full()
-                    .bg(rgba(bg))
+                    .bg(p.surface_raised.opacity(0.96))
                     .border_1()
-                    .border_color(rgba(edge))
+                    .border_color(edge)
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgba(color))
+                    .text_color(color)
                     .child(symbol)
                     .child(self.catalog.text(label_key))
                     .with_animation(

@@ -7,6 +7,7 @@
 
 pub mod apple_speech;
 
+#[path = "../../../native/asr_local/mod.rs"]
 pub mod local;
 
 pub use openless_core::asr::{bailian, pcm, volcengine, wav, whisper, RawTranscript};

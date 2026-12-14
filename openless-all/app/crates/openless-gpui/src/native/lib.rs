@@ -4,11 +4,11 @@
 
 #[cfg_attr(
     windows,
-    path = "../../../../../windows/src-tauri/src/ask_window/pdf_limits.rs"
+    path = "../../../../../windows/native/pdf_limits.rs"
 )]
 #[cfg_attr(
     target_os = "macos",
-    path = "../../../../../macos/src-tauri/src/ask_window/pdf_limits.rs"
+    path = "../../../../../macos/native/pdf_limits.rs"
 )]
 mod pdf_limits;
 pub use pdf_limits::install_pdf_worker_limits;

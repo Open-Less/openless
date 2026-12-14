@@ -149,7 +149,7 @@ pub fn tray(
     catalog: &Catalog,
     sender: Sender<Message>,
 ) -> anyhow::Result<TrayIcon> {
-    let bytes = include_bytes!("../../../../windows/src-tauri/icons/32x32.png");
+    let bytes = include_bytes!("../resources/tray-32x32.png");
     let rgba = image::load_from_memory(bytes)?.into_rgba8();
     let (width, height) = rgba.dimensions();
     let icon = Icon::from_rgba(rgba.into_raw(), width, height)?;

@@ -1,5 +1,5 @@
 //! Installation namespaces are fixed in the binary, independent of launch environment.
-#[path = "../../../app/hosts/profiles/mod.rs"]
+#[path = "../../app/hosts/profiles/mod.rs"]
 mod host_profiles;
 use host_profiles::HostProfileFactories as _;
 pub(crate) const DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");

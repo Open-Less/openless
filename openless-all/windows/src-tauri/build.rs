@@ -9,9 +9,9 @@ fn main() {
             "cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
         );
     }
-    println!("cargo:rerun-if-changed=src/activity_app_icon_windows.c");
+    println!("cargo:rerun-if-changed=../native/activity_app_icon_windows.c");
     cc::Build::new()
-        .file("src/activity_app_icon_windows.c")
+        .file("../native/activity_app_icon_windows.c")
         .compile("openless_activity_app_icon");
     for library in ["windowscodecs", "ole32", "shell32", "user32", "uuid"] {
         println!("cargo:rustc-link-lib={library}");

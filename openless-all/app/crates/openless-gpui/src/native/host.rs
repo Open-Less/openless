@@ -4,7 +4,7 @@ pub(crate) use openless_tauri_shared::{
 };
 
 #[cfg(target_os = "windows")]
-#[path = "../../../../../windows/src-tauri/src"]
+#[path = "../../../../../windows/native"]
 mod platform {
     pub(crate) mod audio_mute;
     pub(crate) mod build_identity;
@@ -25,7 +25,7 @@ mod platform {
 }
 
 #[cfg(target_os = "macos")]
-#[path = "../../../../../macos/src-tauri/src"]
+#[path = "../../../../../macos/native"]
 mod platform {
     pub(crate) mod audio_mute;
     pub(crate) mod browser_scene;
