@@ -6,6 +6,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.openless.app.mainui.compose.bridge.*
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.host.ComposeHostState
@@ -15,6 +17,12 @@ import com.openless.app.mainui.core.NativeUiGatewayOwner
 import kotlinx.coroutines.CancellationException
 
 internal enum class WordEntry { Add, Menu, Selection, Gallery }
+
+internal fun vocabularyBack(state: VocabularySecondaryState?, close: () -> Unit): (() -> Unit)? = when {
+    state?.pending != null -> ({ Unit }) // null delegates to the Activity; consume until settlement.
+    state != null && !state.locked && (state.panel != VocabularyPanel.None || state.selecting) -> null
+    else -> close
+}
 
 internal fun VocabularySecondaryState.enter(entry: WordEntry): VocabularySecondaryState {
     fun VocabularySecondaryState.send(action: VocabularyAction) = reduce(input(action)).state
@@ -33,10 +41,12 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
     val lifecycle = view.findViewTreeOnBackPressedDispatcherOwner()?.lifecycle
     val bridge = host.bridge
     val commands = bridge.capabilities?.commands.orEmpty()
+    var interrupted by remember { mutableStateOf(false) }
     val ready = bridge.lifecycle == LifecycleState.STARTED && bridge.connection == ConnectionState.READY &&
         bridge.mutation == MutationState.IDLE && !bridge.uncertainMutation && "list_vocab" in commands
     if (!ready || gateway == null || lifecycle == null) {
         ChildPage(onBack = close) {
+            if (interrupted) Feedback("Write interrupted. Some changes may have been applied.")
             Feedback("Vocabulary is not ready. Return to the list to reconnect or reload.")
             OpenLessSemanticButton(label = "Return to list", onClick = close)
         }
@@ -45,27 +55,55 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
     var reload by remember { mutableIntStateOf(0) }
     var mode by rememberSaveable { mutableStateOf(entry) }
     val filter = rememberSaveable { host.vocabularyFilter }
-    key(gateway, commands, reload) {
+    key(gateway, commands, lifecycle, reload) {
         var port by remember { mutableStateOf<VocabularyPort?>(null) }
         var page by remember { mutableStateOf<VocabularySecondaryState?>(null) }
         var failure by remember { mutableStateOf<String?>(null) }
         DisposableEffect(lifecycle) {
-            val owner = VocabularyPort(gateway, commands, lifecycle)
-            port = owner
-            onDispose { owner.close() }
+            fun release() {
+                val old = port ?: return
+                if (page?.pending != null || page?.uncertain == true) interrupted = true
+                // Cancellation may resume a suspended call inline. Fence it before closing.
+                port = null
+                page = null
+                failure = null
+                old.close()
+            }
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> if (port == null) {
+                        port = VocabularyPort(gateway, commands, lifecycle, filter)
+                    }
+                    Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> release()
+                    else -> Unit
+                }
+            }
+            // Registration also catches up an already-started lifecycle.
+            lifecycle.addObserver(observer)
+            onDispose {
+                lifecycle.removeObserver(observer)
+                release()
+            }
         }
         val active = port
         LaunchedEffect(active) {
-            if (active == null) return@LaunchedEffect
+            if (active == null || port !== active) return@LaunchedEffect
             try {
-                page = active.load(filter).enter(mode)
+                val snapshot = active.load()
+                if (port !== active) return@LaunchedEffect
+                page = snapshot.enter(mode)
+                if (interrupted) {
+                    failure = "Write interrupted. Changes may be partial. Dictionary reloaded; check before retrying."
+                    interrupted = false
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                failure = "Cannot load a complete dictionary. No changes made."
+                if (port === active) failure = "Cannot load a complete dictionary."
             }
         }
         fun accept(event: VocabularyEvent) {
+            if (active == null || port !== active) return
             val current = page ?: return
             if (event is VocabularyEvent.Input) failure = null
             val next = current.reduce(event).state
@@ -83,8 +121,9 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
         val current = page
         val pending = current?.pending
         LaunchedEffect(active, pending) {
-            if (active == null || pending == null) return@LaunchedEffect
+            if (active == null || pending == null || port !== active || page?.pending !== pending) return@LaunchedEffect
             val result = active.perform(pending)
+            if (port !== active || page?.pending !== pending) return@LaunchedEffect
             accept(VocabularyEvent.Reply(pending, result))
             if (result == VocabularyResult.RejectedBeforeDispatch) {
                 failure = "This action is unavailable. No changes made."
@@ -92,12 +131,11 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
                 refresh()
             }
         }
-        // VocabularySecondary already owns Cancel for panels and selection. Never stack a second callback.
-        val ownsCancel = current != null && !current.locked &&
-            (current.panel != VocabularyPanel.None || current.selecting)
-        ChildPage(onBack = if (ownsCancel) null else close) {
+        ChildPage(onBack = vocabularyBack(current) { if (page?.pending == null) close() }) {
+            if (interrupted) Feedback("Write interrupted. Some changes may have been applied.")
+            if (pending is VocabularyEffect.Delete) Feedback("Deleting words. Please wait…")
             if (current?.uncertain == true || (current == null && failure != null)) {
-                Feedback(if (current == null) failure.orEmpty() else "Result unknown. Reload before making changes.")
+                Feedback(if (current == null) failure.orEmpty() else "Result unknown. Changes may be partial. Reload before making changes.")
                 OpenLessSemanticButton(label = "Reload", onClick = { reload++ })
             } else if (current != null) {
                 failure?.let { Feedback(it) }

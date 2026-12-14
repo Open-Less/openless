@@ -3,6 +3,8 @@ package com.openless.app.mainui.compose.assembly
 import com.openless.app.mainui.compose.secondary.market.*
 import com.openless.app.mainui.compose.secondary.settings.*
 import com.openless.app.mainui.compose.secondary.vocabulary.*
+import com.openless.app.mainui.compose.routes.vocab.VocabularyFilter
+import com.openless.app.mainui.screens.NativeVocabulary
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.Assert.*
@@ -55,6 +57,58 @@ class AssemblyContractTest {
         assertFalse(selecting.reduce(selecting.input(VocabularyAction.Cancel)).state.selecting)
     }
 
+    private fun VocabularySecondaryState.actOn(action: VocabularyAction) = reduce(input(action)).state
+
+    @Test fun confirmedBatchConsumesBackUntilSettledAndStaleRepliesCannotCompleteAnotherBatch() {
+        val rows = listOf(VocabularyWord("1", "first"), VocabularyWord("2", "second"))
+        val confirm = VocabularySecondaryState.open(rows, 2).enter(WordEntry.Selection)
+            .actOn(VocabularyAction.SelectAll).actOn(VocabularyAction.Delete)
+        var exits = 0
+        fun back(state: VocabularySecondaryState) = vocabularyBack(state) { exits++ }
+        assertNull(back(confirm))
+        assertTrue(confirm.actOn(VocabularyAction.Cancel).selecting)
+        val pending = confirm.actOn(VocabularyAction.Confirm)
+        val request = pending.pending as VocabularyEffect.Delete
+        assertEquals(setOf("1", "2"), request.ids)
+        repeat(3) { checkNotNull(back(pending)).invoke() }
+        assertEquals(0, exits)
+        assertSame(pending, pending.actOn(VocabularyAction.Cancel))
+        assertNull(pending.reduce(pending.input(VocabularyAction.Confirm)).effect)
+        val partial = pending.reduce(VocabularyEvent.Reply(request, VocabularyResult.Unknown)).state
+        assertTrue(partial.uncertain)
+        assertNull(partial.pending)
+        checkNotNull(back(partial)).invoke()
+        assertEquals(1, exits)
+        val reloaded = VocabularySecondaryState.open(rows.drop(1), 1).enter(WordEntry.Selection)
+        assertNull(reloaded.pending)
+        val late = VocabularyEvent.Reply(request, VocabularyResult.Applied)
+        assertSame(reloaded, reloaded.reduce(late).state)
+        val next = reloaded.actOn(VocabularyAction.SelectAll).actOn(VocabularyAction.Delete)
+            .actOn(VocabularyAction.Confirm)
+        assertSame(next, next.reduce(late).state)
+        val completed = pending.reduce(late).state
+        assertTrue(completed.words.isEmpty())
+        checkNotNull(back(completed)).invoke()
+        assertEquals(2, exits)
+    }
+
+    @Test fun addedRowsUseNativeNoteVisibilityBeforeSelectionAndAfterReload() {
+        val manual = NativeVocabulary("1", "first", "manual", true)
+        val added = NativeVocabulary("2", "second", "", true)
+        for (filter in listOf(VocabularyFilter.MANUAL, VocabularyFilter.AUTOMATIC, VocabularyFilter.ALL)) {
+            val initial = VocabularySecondaryState.open(projectWords(listOf(manual), filter), 1)
+            val pending = initial.enter(WordEntry.Add).actOn(VocabularyAction.Edit(added.phrase))
+                .actOn(VocabularyAction.Submit)
+            val word = projectWords(listOf(added), filter).single()
+            assertEquals(filter != VocabularyFilter.MANUAL, word.visible)
+            val result = pending.reduce(VocabularyEvent.Reply(checkNotNull(pending.pending), VocabularyResult.Added(word))).state
+            assertEquals(projectWords(listOf(added, manual), filter), result.words)
+            val selection = result.enter(WordEntry.Selection).actOn(VocabularyAction.SelectAll)
+            assertEquals(filter != VocabularyFilter.MANUAL, added.id in selection.selected)
+            assertEquals(filter != VocabularyFilter.AUTOMATIC, manual.id in selection.selected)
+        }
+    }
+
     @Test fun productionEdgesAndCredentialRejectionStayConnected() {
         val root = generateSequence(Path.of(System.getProperty("user.dir")).toAbsolutePath()) { it.parent }
             .map { it.resolve("app/src/main/java/com/openless/app/mainui/compose") }
@@ -75,6 +129,25 @@ class AssemblyContractTest {
         assertTrue(settings.contains("copy(toast = null)"))
         assertTrue(settings.indexOf("session.state.overlay is") < settings.indexOf("session.state.isOverlayOpen"))
         assertTrue(source("assembly/VocabularyPage").contains("VocabularyEvent.Reply(pending, result)"))
+        val page = source("assembly/VocabularyPage")
+        val port = source("assembly/VocabularyPort")
+        assertTrue(page.contains("ChildPage(onBack = vocabularyBack(current)"))
+        assertTrue(page.contains("Lifecycle.Event.ON_START -> if (port == null)"))
+        assertTrue(page.contains("port = VocabularyPort(gateway, commands, lifecycle, filter)"))
+        assertTrue(page.contains("Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> release()"))
+        assertTrue(page.substringAfter("onDispose {").substringBefore("}").contains("release()"))
+        val release = page.substringAfter("fun release() {").substringBefore("old.close()")
+        assertTrue(release.contains("port = null") && release.contains("page = null"))
+        assertTrue(page.substringAfter("active.load()").substringBefore("page = snapshot").contains("port !== active"))
+        val dispatch = page.substringAfter("LaunchedEffect(active, pending)").substringBefore("accept(VocabularyEvent.Reply")
+        val guard = "port !== active || page?.pending !== pending"
+        assertTrue(dispatch.substringBefore("active.perform(pending)").contains(guard))
+        assertTrue(dispatch.substringAfter("active.perform(pending)").contains(guard))
+        assertEquals(1, page.split("active.perform(pending)").size - 1)
+        assertTrue(port.contains("VocabularyResult.Added(projectWords(listOf(row), filter).single())"))
+        assertTrue(port.contains("VocabularySecondaryState.open(projectWords(rows, filter)"))
+        assertTrue(port.contains("filterVocabularyRows(rows, filter)"))
+        assertTrue(port.contains("fun close() = scope.close()"))
         assertTrue(source("assembly/AssemblyFrame").contains("callback.remove()"))
         assertNull(day("2025-02-29"))
         assertNotNull(day("2024-02-29"))

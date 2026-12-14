@@ -1,35 +1,33 @@
 package com.openless.app.mainui.compose.assembly
 
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import com.openless.app.mainui.compose.routes.vocab.VocabularyFilter
 import com.openless.app.mainui.compose.routes.vocab.filterVocabularyRows
 import com.openless.app.mainui.compose.secondary.vocabulary.*
 import com.openless.app.mainui.core.NativeUiGateway
 import com.openless.app.mainui.screens.NativeScreenData
+import com.openless.app.mainui.screens.NativeVocabulary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.coroutines.resumeWithException
 
-/** One screen lifetime. NativeCommandQueue owns cancellation; no second pending-call registry. */
+internal fun projectWords(rows: List<NativeVocabulary>, filter: VocabularyFilter): List<VocabularyWord> {
+    require(rows.all { it.note.length <= 4096 })
+    val visible = filterVocabularyRows(rows, filter).mapTo(hashSetOf()) { it.id }
+    return rows.map { VocabularyWord(it.id, it.phrase, it.id in visible) }
+}
+
+/** One START interval. The page invalidates this owner before closing its queue scope. */
 internal class VocabularyPort(
     private val gateway: NativeUiGateway,
     private val commands: Set<String>,
     private val lifecycle: Lifecycle,
+    private val filter: VocabularyFilter,
 ) {
     private val scope = gateway.openScope()
-    private val stop = LifecycleEventObserver { _, event ->
-        if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_DESTROY) close()
-    }
-
-    init { lifecycle.addObserver(stop) }
-
-    fun close() {
-        lifecycle.removeObserver(stop)
-        scope.close()
-    }
+    fun close() = scope.close()
 
     private suspend fun <T> invoke(command: String, args: JSONObject, decode: (Any) -> T): T {
         check(!scope.isClosed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && command in commands)
@@ -41,16 +39,19 @@ internal class VocabularyPort(
     }
 
     // The primary bridge deliberately truncates to 100. Never clear a partial dictionary.
-    suspend fun load(filter: VocabularyFilter): VocabularySecondaryState = invoke("list_vocab", JSONObject()) { raw ->
+    suspend fun load(): VocabularySecondaryState = load(filter)
+
+    private suspend fun load(filter: VocabularyFilter): VocabularySecondaryState = invoke("list_vocab", JSONObject()) { raw ->
         val array = raw as JSONArray
         require(array.length() <= 4096)
         val rows = List(array.length()) { NativeScreenData.createdVocabulary(array.getJSONObject(it)) }
-        require(rows.all { it.note.length <= 4096 })
-        val visible = filterVocabularyRows(rows, filter).mapTo(hashSetOf()) { it.id }
-        VocabularySecondaryState.open(rows.map { VocabularyWord(it.id, it.phrase, it.id in visible) }, array.length())
+        VocabularySecondaryState.open(projectWords(rows, filter), array.length())
     }
 
-    suspend fun perform(request: VocabularyEffect): VocabularyResult {
+    suspend fun perform(request: VocabularyEffect): VocabularyResult = perform(request, filter)
+
+    // Capture only the filter value in worker decoders, not the lifecycle-bound port.
+    private suspend fun perform(request: VocabularyEffect, filter: VocabularyFilter): VocabularyResult {
         val command = when (request) {
             is VocabularyEffect.Add -> "add_vocab"
             is VocabularyEffect.Delete -> "remove_vocab"
@@ -63,7 +64,7 @@ internal class VocabularyPort(
             when (request) {
                 is VocabularyEffect.Add -> invoke(command, JSONObject().put("phrase", request.phrase)) { raw ->
                     val row = NativeScreenData.createdVocabulary(raw)
-                    VocabularyResult.Added(VocabularyWord(row.id, row.phrase))
+                    VocabularyResult.Added(projectWords(listOf(row), filter).single())
                 }
                 is VocabularyEffect.Delete -> {
                     // No bulk endpoint. A partial batch must reconcile, never acknowledge the set.
