@@ -36,6 +36,8 @@ class SettingsSecondaryStaticContractTest {
         assertTrue(models.contains("A provider with this identity already exists."))
         assertTrue(models.contains("require(!saving || pendingCredentialValidation != null)"))
         assertTrue(models.contains("next.copy(saving = next.pendingCredentialValidation != null)"))
+        assertTrue(models.contains("voice.copy(model = voice.model.copy(checking = false))"))
+        assertTrue(models.contains("internal fun settingsSecondarySectionMatches("))
         assertTrue(screen.contains("import androidx.compose.foundation.layout.BoxScope"))
         assertTrue(screen.contains("import androidx.compose.ui.semantics.password"))
         assertTrue(screen.contains("contentDescription = \"Provider name\""))
@@ -44,6 +46,8 @@ class SettingsSecondaryStaticContractTest {
         assertTrue(screen.contains("val boundedQuery = settingsSecondaryBoundedQuery(query)"))
         assertTrue(screen.contains("query = boundedQuery"))
         assertFalse(screen.contains("val normalizedQuery = query.trim()"))
+        assertTrue(screen.contains("settingsSecondarySectionMatches("))
+        assertFalse(screen.contains("any { it in normalizedQuery }"))
     }
 
     private fun locateSettingsRoot(): Path {

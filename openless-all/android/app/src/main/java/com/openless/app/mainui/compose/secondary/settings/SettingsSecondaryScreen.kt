@@ -61,9 +61,18 @@ fun SettingsSecondaryScreen(
     val tokens = OpenLessTheme.tokens
     val boundedQuery = settingsSecondaryBoundedQuery(query)
     val normalizedQuery = settingsSecondaryNormalizedQuery(query)
-    val voiceMatches = normalizedQuery.isBlank() || listOf("voice", "engine", "model", "microphone", "capture").any { it in normalizedQuery }
-    val keyboardMatches = normalizedQuery.isBlank() || listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset").any { it in normalizedQuery }
-    val developerMatches = normalizedQuery.isBlank() || listOf("developer", "pipeline", "traditional", "multimodal", "provider", "add").any { it in normalizedQuery }
+    val voiceMatches = settingsSecondarySectionMatches(
+        normalizedQuery,
+        listOf("voice", "engine", "model", "microphone", "capture"),
+    )
+    val keyboardMatches = settingsSecondarySectionMatches(
+        normalizedQuery,
+        listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset"),
+    )
+    val developerMatches = settingsSecondarySectionMatches(
+        normalizedQuery,
+        listOf("developer", "pipeline", "traditional", "multimodal", "provider", "add"),
+    )
     val visibleProviders = if (normalizedQuery.isBlank() || developerMatches) state.providers else state.providers.filter {
         it.name.lowercase().contains(normalizedQuery)
     }

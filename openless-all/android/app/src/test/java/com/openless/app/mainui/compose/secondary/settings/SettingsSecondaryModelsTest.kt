@@ -116,11 +116,41 @@ class SettingsSecondaryModelsTest {
     }
 
     @Test
+    fun persistedSnapshotClearsInFlightModelCheckWithoutLosingCompletedStatus() {
+        val checking = reduceSettingsSecondary(
+            SettingsSecondaryUiState(voice = VoiceSettingsState(engine = VoiceEngine.WHISPER)),
+            SettingsSecondaryIntent.CheckVoiceModel,
+        )
+        assertTrue(checking.state.voice.model.checking)
+        assertFalse(checking.state.persisted().voice.model.checking)
+        assertTrue(checking.state.voice.model.checking)
+
+        val restored = SettingsSecondaryUiState(voice = checking.state.persisted().voice)
+        val retried = reduceSettingsSecondary(restored, SettingsSecondaryIntent.CheckVoiceModel)
+        val retryRequest = (retried.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        assertTrue(retried.state.voice.model.checking)
+
+        val completed = reduceSettingsSecondary(
+            retried.state,
+            SettingsSecondaryIntent.ModelCheckCompleted(
+                requestId = retryRequest.requestId,
+                engine = retryRequest.engine,
+                outcome = SettingsSecondaryModelCheckOutcome.Completed(true, "Whisper ready"),
+            ),
+        )
+        val persisted = completed.state.persisted().voice.model
+        assertFalse(persisted.checking)
+        assertTrue(persisted.checked)
+        assertTrue(persisted.available)
+        assertEquals("Whisper ready", persisted.message)
+    }
+
+    @Test
     fun providerQueryBoundUsesCodePointsWithoutSplittingSupplementaryCharacters() {
         val source = "a".repeat(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS - 1) + "😀"
         val bounded = source.takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)
         assertEquals(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS, bounded.codePointCount(0, bounded.length))
-        assertFalse(bounded.toCharArray().lastOrNull()?.isHighSurrogate == true)
+        assertFalse(bounded.toCharArray().lastOrNull()?.isHighSurrogate() == true)
     }
 
     @Test
@@ -377,7 +407,7 @@ class SettingsSecondaryModelsTest {
         val named = reduceSettingsSecondary(opened.state, SettingsSecondaryIntent.SetProviderName(name))
         val draft = (named.state.overlay as SettingsSecondaryOverlay.ProviderConfiguration).draft
         assertEquals(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS, draft.name.codePointCount(0, draft.name.length))
-        assertTrue(draft.name.toCharArray().lastOrNull()?.isHighSurrogate != true)
+        assertTrue(draft.name.toCharArray().lastOrNull()?.isHighSurrogate() != true)
 
         val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey("secret-value"))
         val pending = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
@@ -470,6 +500,23 @@ class SettingsSecondaryModelsTest {
         assertThrows(IllegalArgumentException::class.java) {
             ProviderUi("x".repeat(SETTINGS_SECONDARY_MAX_PROVIDER_ID_CODE_POINTS + 1), "One", ProviderKind.ASR)
         }
+    }
+
+    @Test
+    fun sectionSearchMatchesPartialAndMultiWordQueries() {
+        val voice = listOf("voice", "engine", "model", "microphone", "capture")
+        val keyboard = listOf("keyboard", "height", "position", "vibration", "volume", "dictus", "reset")
+        val developer = listOf("developer", "pipeline", "traditional", "multimodal", "provider", "add")
+
+        assertTrue(settingsSecondarySectionMatches("voi", voice))
+        assertFalse(settingsSecondarySectionMatches("voi", keyboard))
+        assertTrue(settingsSecondarySectionMatches("key", keyboard))
+        assertTrue(settingsSecondarySectionMatches("dev", developer))
+        assertTrue(settingsSecondarySectionMatches("voice engine", voice))
+        assertTrue(settingsSecondarySectionMatches("model voice", voice))
+        assertTrue(settingsSecondarySectionMatches("voice model check", voice))
+        assertTrue(settingsSecondarySectionMatches("", voice))
+        assertFalse(settingsSecondarySectionMatches("zzz", voice))
     }
 
     @Test

@@ -216,7 +216,9 @@ data class SettingsSecondaryUiState(
     val isOverlayOpen: Boolean get() = overlay !is SettingsSecondaryOverlay.None
 
     fun persisted(): SettingsSecondaryPersistedState = SettingsSecondaryPersistedState(
-        voice = voice,
+        // Model-check completion is fenced by in-memory request state; persisting an in-flight
+        // checking flag would strand the restored screen in a busy state that cannot settle.
+        voice = voice.copy(model = voice.model.copy(checking = false)),
         keyboard = keyboard,
         pipeline = pipeline,
         providers = providers.toList(),
@@ -733,6 +735,22 @@ internal fun settingsSecondaryNormalizedQuery(rawQuery: String): String =
         .trim()
         .lowercase()
         .takeCodePoints(SETTINGS_SECONDARY_MAX_QUERY_CODE_POINTS)
+
+/**
+ * Section visibility for the incremental search field: a partial query matches a keyword
+ * (`voi` shows Voice), a complete keyword still matches inside a longer query, and every
+ * whitespace-separated token can also match its own keyword (`voice engine`).
+ */
+internal fun settingsSecondarySectionMatches(
+    normalizedQuery: String,
+    keywords: List<String>,
+): Boolean {
+    if (normalizedQuery.isBlank()) return true
+    val query = normalizedQuery.trim()
+    if (keywords.any { it.contains(query) || query.contains(it) }) return true
+    val tokens = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    return tokens.isNotEmpty() && tokens.all { token -> keywords.any { it.contains(token) } }
+}
 
 private fun boundedProviderName(value: String): String =
     value.takeCodePoints(SETTINGS_SECONDARY_MAX_PROVIDER_NAME_CODE_POINTS)
