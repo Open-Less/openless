@@ -1,0 +1,10 @@
+{
+  "characters": ["pinyin", "GPL-3.0", "iDvel/rime-ice/88bf44d41b4f33ed2578b896e9d9606b572f7592/cn_dicts/8105.dict.yaml", "1f9a42b91dea6982baee2551981780271aeffd78876662b9c9f324e56b37b120"],
+  "base": ["pinyin", "GPL-3.0", "iDvel/rime-ice/88bf44d41b4f33ed2578b896e9d9606b572f7592/cn_dicts/base.dict.yaml", "c1f07daa4680a437a04169211e4a80b19923fd61cff322753d3ee98a7e1bffc8"],
+  "english": ["english", "GPL-3.0", "iDvel/rime-ice/88bf44d41b4f33ed2578b896e9d9606b572f7592/en_dicts/en.dict.yaml", "1049164da983c1c5a933d6401df9a8e5f8a378b0c67b102e0f75f0a65226ec44"],
+  "it": ["domain", "review-required", "thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_IT.txt", "e8cd42c9f5559735fa3bfb91515cbe051f991efd4a803038a1d5c0da85af3526"],
+  "medical": ["domain", "review-required", "thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_medical.txt", "a01f39f1677af0b6a620bbc68bf293e8e436f06248b74adb625cd61d9ad7bbcd"],
+  "wubi86": ["wubi86", "LGPL-3.0", "rime/rime-wubi/152a0d3f3efe40cae216d1e3b338242446848d07/wubi86.dict.yaml", "f833d86b72341fe82e069a425b6625f29ef85f1bc0f34f6fb7975fe514888b5a"],
+  "wubi98": ["wubi98", "GPL-3.0", "lotem/rime-wubi98/0bc5b2b296f536d38ffe38381d37e5011da55e59/wubi98.dict.yaml", "3aa57de7f4457c0eada32447a2b38a8180863cc09ec3ce3160d4c07850c37037"],
+  "hot": ["hot", "review-required", "justjavac/weibo-trending-hot-search/faa353961fcbd314f472d482381f87f14fa481b3/raw/2025-01-01.json", "f65a97ef885c38ae8dbf00c747aac2f0e896b8f6e8062a2d1c237f50477ef089"]
+}

@@ -1,0 +1,86 @@
+//! Test-only read side. No OS handle, learning sink, runtime or default entry point.
+mod lattice;
+mod lexicon;
+mod phonetic;
+mod rank;
+mod tests;
+mod transaction_adapter;
+
+use crate::{config::ImeModelLayers, ime_pro::Scheme, ime_spatial::Point, ime_transaction::*};
+use lexicon::{Kind, Lexicon};
+use std::ops::Range;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Keys(Scheme),
+    Nine,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    scope: Scope,
+    revision: u64,
+    generation: u64,
+    mode: Mode,
+    policy: PrivacyPolicy,
+    layers: ImeModelLayers,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reject {
+    Stale,
+    Privacy,
+    Input,
+    Resource,
+}
+struct Request<'a> {
+    stamp: Stamp,
+    raw: &'a str,
+    touches: &'a [(usize, Point)],
+    previous: &'a str,
+    personal: &'a dyn Fn(&str, &str) -> i32,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Choice {
+    id: CandidateId,
+    text: String,
+    bytes: Range<usize>,
+    source: Kind,
+    score: i64,
+    completion: bool,
+}
+struct Reply {
+    stamp: Stamp,
+    raw: String,
+    choices: Vec<Choice>,
+}
+
+fn decode(
+    req: &Request<'_>,
+    lex: &impl Lexicon,
+    cache: &mut lattice::Cache,
+) -> Result<Reply, Reject> {
+    let stamp = req.stamp;
+    if !stamp.policy.permits(DataUse::LocalCandidates) {
+        *cache = Default::default();
+        return Err(Reject::Privacy);
+    }
+    if stamp.generation != lex.generation() {
+        return Err(Reject::Stale);
+    }
+    if req.raw.is_empty()
+        || req.raw.len() > 128
+        || req.raw.chars().any(char::is_control)
+        || req.touches.len() > 128
+        || req
+            .touches
+            .iter()
+            .any(|(i, _)| !req.raw.is_char_boundary(*i) || *i >= req.raw.len())
+    {
+        return Err(Reject::Input);
+    }
+    let choices = lattice::search(req, lex, cache);
+    Ok(Reply {
+        stamp,
+        raw: req.raw.into(),
+        choices,
+    })
+}
