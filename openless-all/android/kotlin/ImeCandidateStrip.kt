@@ -317,6 +317,30 @@ internal class ImeCandidateStrip(
         } else scheduleRender()
     }
 
+    private var expiryPending = false
+    private val expireRevoked = object : Runnable {
+        override fun run() {
+            if (displayLease.active) {
+                postDelayed(this, 32L)
+                return
+            }
+            expiryPending = false
+            items = items.filter { it.authorized }
+            exposure.clear()
+            exposure.offer(exposureKey, items) { it }
+            if (!composing && items.isEmpty()) singleCharOnly = false
+            scheduleRender()
+        }
+    }
+    private fun updateExpiry() {
+        if (items.none { !it.authorized }) {
+            removeCallbacks(expireRevoked)
+            expiryPending = false
+        } else if (!expiryPending && isAttachedToWindow) {
+            expiryPending = true
+            postDelayed(expireRevoked, 220L)
+        }
+    }
     private var renderPending = false
     private val renderFrame = Runnable {
         renderPending = false
@@ -335,6 +359,7 @@ internal class ImeCandidateStrip(
             }
             exposureKey = next.composition
             items = exposure.offer(next.composition,next.items) { it.copy(select={},forget=null,authorized=false) }
+            updateExpiry()
             preedit = next.preedit
             if (next.hint != null) emptyHintText = next.hint
             interactionDisabled = false
@@ -350,6 +375,8 @@ internal class ImeCandidateStrip(
         if (isAttachedToWindow) postOnAnimation(renderFrame) else renderFrame.run()
     }
     override fun onDetachedFromWindow() {
+        removeCallbacks(expireRevoked)
+        expiryPending = false
         removeCallbacks(renderFrame)
         renderPending = false
         queuedDisplay = null
@@ -363,6 +390,7 @@ internal class ImeCandidateStrip(
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        updateExpiry()
         scheduleRender()
     }
     private fun renderLatest() {

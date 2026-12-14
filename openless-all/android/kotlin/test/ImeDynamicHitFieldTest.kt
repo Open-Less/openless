@@ -10,6 +10,9 @@ class ImeDynamicHitFieldTest {
         ImeDynamicHitField.Cell("w",box(105f,5f,195f,95f),box(100f,0f,200f,100f),true),
         ImeDynamicHitField.Cell("del",box(205f,5f,295f,95f),box(200f,0f,300f,100f),false))
     private fun field(prior:Map<String,Float> = mapOf("q" to 1f,"w" to .00001f))=ImeDynamicHitField(1,2,cells,prior)
+    @Test fun strongPriorCannotStealFourPercentInsideNeighbour() {
+        assertEquals("w", field().hit(104f, 50f, ImeDynamicHitField.Mode.BOUNDED).resolved)
+    }
     @Test fun shadowRecordsProposalButReturnsRaw(){val h=field().hit(102f,50f,ImeDynamicHitField.Mode.SHADOW);assertEquals("w",h.raw);assertEquals("w",h.resolved);assertEquals("q",h.proposed)}
     @Test fun gapOnlyChangesGapButNeverVisualCap(){val f=field();assertEquals("q",f.hit(102f,50f,ImeDynamicHitField.Mode.GAP_ONLY).resolved);assertEquals("w",f.hit(106f,50f,ImeDynamicHitField.Mode.GAP_ONLY).resolved)}
     @Test fun boundedAllowsLimitedBorderChange(){assertEquals("q",field().hit(103f,50f,ImeDynamicHitField.Mode.BOUNDED).resolved);assertEquals("w",field().hit(105f,50f,ImeDynamicHitField.Mode.BOUNDED).resolved)}

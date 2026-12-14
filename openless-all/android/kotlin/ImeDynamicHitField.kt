@@ -25,7 +25,7 @@ internal class ImeDynamicHitField(
     }
     data class Cell(val id: String, val visual: Box, val base: Box, val letter: Boolean, val cluster: Int = 0)
     data class Hit(val raw: String?, val resolved: String?, val proposed: String?)
-    private companion object { const val MAX_SHIFT = .05f }
+    private companion object { const val MAX_SHIFT = .035f }
     private val cells = cells.toList()
     private val weights: Map<String, Float>
     val priorValid: Boolean

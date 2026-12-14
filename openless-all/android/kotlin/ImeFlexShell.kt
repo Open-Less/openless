@@ -83,11 +83,12 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         is ViewGroup -> (0 until view.childCount).any { choosingText(view.getChildAt(it)) }
         else -> false
     }
-    private fun extensionHeight(view: View = content): Int = when(view) {
-        is ImeTypingPanel -> view.toolExtensionHeightPx
-        is ViewGroup -> (0 until view.childCount).maxOfOrNull { extensionHeight(view.getChildAt(it)) } ?: 0
-        else -> 0
+    private fun View.findTypingPanel(): ImeTypingPanel? = when (this) {
+        is ImeTypingPanel -> this
+        is ViewGroup -> (0 until childCount).firstNotNullOfOrNull { getChildAt(it).findTypingPanel() }
+        else -> null
     }
+    private fun extensionHeight() = content.findTypingPanel()?.toolExtensionHeightPx ?: 0
     override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
         safeInsets = ImeGestureInsets.fourSides(insets)
         requestLayout()
@@ -187,7 +188,8 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         controls.rail.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(railHeight, MeasureSpec.EXACTLY))
         applyOpacity()
         val maxHeight = (safeFrame.height - if (floating) railReserve else overhang).coerceAtLeast(1)
-        val extension = extensionHeight()
+        val typingPanel = content.findTypingPanel()
+        val extension = typingPanel?.toolExtensionHeightPx ?: 0
         val chosenHeight = resizeBounds?.height() ?: if (floatingHeight > 0) dp(floatingHeight) + extension else 0
         val heightSpec = if (floating && chosenHeight > 0) MeasureSpec.makeMeasureSpec(chosenHeight.coerceIn(minOf(dp(260)+extension, maxHeight), minOf(dp(520)+extension, maxHeight)), MeasureSpec.EXACTLY) else MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         if (voiceMode) {
@@ -209,7 +211,13 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         }
         layer?.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(overhang, MeasureSpec.EXACTLY))
         val previewRoom = if (!floating && content.findViewWithTag<View>("ime-position-editor") != null) dp(320) else 0
-        val h = resolveSize(if (floating) available else content.measuredHeight + maxOf(overhang, previewRoom) + safeFrame.top + (available-safeFrame.bottom), heightMeasureSpec)
+        // Keep the dock window and key rows bottom-anchored. Opening an editor
+        // consumes transparent headroom without changing the window bounds.
+        // The service reuses this shell across typing and stroke renderers.
+        val reserveEditor = context is OpenLessImeService || typingPanel != null
+        val editorRoom = if (!floating && reserveEditor)
+            (dp(ImeToolEditor.HEIGHT_DP) - extension).coerceIn(0, (maxHeight - visualHeight).coerceAtLeast(0)) else 0
+        val h = resolveSize(if (floating) available else content.measuredHeight + maxOf(overhang + editorRoom, previewRoom) + safeFrame.top + (available-safeFrame.bottom), heightMeasureSpec)
         corners.forEach {
             it.visibility = if (floating && !voiceMode) VISIBLE else GONE
             it.setTextColor(palette.text)

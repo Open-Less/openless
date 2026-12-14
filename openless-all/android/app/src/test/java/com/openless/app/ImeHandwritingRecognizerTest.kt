@@ -11,6 +11,17 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], application = Application::class)
 class ImeHandwritingRecognizerTest {
+    @Test fun strokeV3EncodesPenLiftsAndLengthWeightedDeltas() {
+        val ink = listOf(listOf(0f to 0f, 1f to 0f), listOf(0f to 0f, 0f to 1f))
+        val encoded = ImeStrokeEncoder.encode(ink)!!
+        assertEquals(384, encoded.size)
+        assertArrayEquals(floatArrayOf(0f,0f,0f,1f), encoded.copyOfRange(0,4), 0f)
+        assertArrayEquals(floatArrayOf(1f/47,0f,1f,0f), encoded.copyOfRange(4,8), 1e-6f)
+        assertArrayEquals(floatArrayOf(-1f,0f,0f,1f), encoded.copyOfRange(192,196), 1e-6f)
+        assertArrayEquals(floatArrayOf(0f,1f/47,1f,0f), encoded.copyOfRange(380,384), 1e-6f)
+        assertNull(ImeStrokeEncoder.encode(listOf(listOf(0f to 0f))))
+        assertNull(ImeStrokeEncoder.encode(List(41) { ink.first() }))
+    }
     @Test fun realBundledCorpusRecognizesCommonCharactersAndRejectsInvalidInk() {
         val engine = ImeHandwritingRecognizer.get(RuntimeEnvironment.getApplication())
         for ((word, ink) in fixtures) {

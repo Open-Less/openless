@@ -1,3 +1,4 @@
+-keep class ai.onnxruntime.** { *; }
 # JNI exports and Rust->Kotlin lookups use stable fully-qualified class/method names.
 -keep,includedescriptorclasses class com.openless.app.OpenLessNative { *; }
 -keep,includedescriptorclasses class com.openless.app.mainui.core.NativeCoreEvents { *; }

@@ -175,6 +175,8 @@ android {
     }
     packaging {
         jniLibs.useLegacyPackaging = true
+        // Prefer the native stage's Sherpa runtime over the matching ORT Java AAR copy.
+        jniLibs.pickFirsts += "**/libonnxruntime.so"
     }
     testOptions.unitTests.isReturnDefaultValues = true
     testOptions.unitTests.isIncludeAndroidResources = true
@@ -183,6 +185,7 @@ android {
 kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_1_8) }
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
     implementation("androidx.core:core:1.13.1")
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.annotation:annotation:1.9.1")

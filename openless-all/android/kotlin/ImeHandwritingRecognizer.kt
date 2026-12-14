@@ -10,7 +10,8 @@ import kotlin.math.hypot
  * Templates and ink share aspect-preserving normalization and arc-length resampling.
  * A bounded alternate segmentation tolerates a joined pair or a stray pen lift.
  */
-internal class ImeHandwritingRecognizer(input: InputStream, frequencies: InputStream? = null) {
+internal class ImeHandwritingRecognizer(input: InputStream, frequencies: InputStream? = null, context: Context? = null) {
+    private val model by lazy { context?.let { ImeStrokeModel.load(it) } }
     data class Candidate(val text: String, val confidence: Float)
     private data class Shape(val points: FloatArray, val aspect: Float, val directions: FloatArray)
     private data class Template(val text: String, val shape: Shape, val prior: Float)
@@ -41,8 +42,16 @@ internal class ImeHandwritingRecognizer(input: InputStream, frequencies: InputSt
         check(templates.values.sumOf { it.size } > 9000) { "手写字库不完整，请重新安装应用" }
     }
     fun recognize(ink: List<List<Pair<Float, Float>>>): List<Candidate> {
-        if (ink.size !in 1..32 || ink.any { it.size !in 1..256 } || ink.sumOf { it.size } > 4096) return emptyList()
+        if (ink.size !in 1..40 || ink.any { it.size !in 1..256 } || ink.sumOf { it.size } > 4096) return emptyList()
         if (ink.flatten().any { it.first !in 0f..1f || it.second !in 0f..1f }) return emptyList()
+        try {
+            model?.predict(ink)?.let { return it }
+        } catch (_: Exception) {
+            // An incompatible model must not interrupt handwriting input.
+        } catch (_: LinkageError) {
+            // Native runtime unavailable for this ABI.
+        }
+        if (ink.size > 32) return emptyList()
         val original = normalize(ink) ?: return emptyList()
         val scores = mutableMapOf<String, Float>()
         fun match(shape: Shape, penalty: Float) {
@@ -152,7 +161,7 @@ internal class ImeHandwritingRecognizer(input: InputStream, frequencies: InputSt
         @Volatile private var instance: ImeHandwritingRecognizer? = null
         @Synchronized fun get(context: Context): ImeHandwritingRecognizer = instance ?: ImeHandwritingRecognizer(
             context.applicationContext.assets.open("handwriting/openless-ink-templates.bin"),
-            context.applicationContext.assets.open("stroke-frequency.tsv")
+            context.applicationContext.assets.open("stroke-frequency.tsv"), context.applicationContext
         ).also { instance = it }
     }
 }

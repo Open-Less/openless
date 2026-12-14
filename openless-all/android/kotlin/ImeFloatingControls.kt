@@ -162,9 +162,7 @@ internal class ImeFloatingControls(private val context: Context, private val col
     val voice = row().apply {
         tag = "ime-floating-voice"; orientation = LinearLayout.VERTICAL
         setPadding(dp(14), dp(8), dp(14), dp(12))
-        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(colors.surface, colors.candidateEnd)).apply {
-            cornerRadius = dp(32).toFloat()
-        }
+        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(colors.surface, colors.candidateEnd))
         addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(picker, -1, dp(44)); addView(actions, -1, dp(104))
     }

@@ -103,6 +103,75 @@ class ImeUiBatchTwoTest {
         override fun execute(grant:JSONObject,claim:(ImeLiveSnapshot)->Boolean)=CompletableFuture.completedFuture(ImeLiveReceipt("not_applied",null,""))
         override fun legacyBackspace()=CompletableFuture.completedFuture(Unit)
     },object:ImeLiveDecoder { override fun decode(raw:String)=CompletableFuture.completedFuture(emptyList<String>()) },{_,_,_->},{},proConfig="{\"ai_panel\":true,\"translation\":true,\"tool_editor\":true}")
+    @Test fun revokedRowsExpireEvenWhenSnapshotsKeepArriving() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val strip = ImeCandidateStrip(activity.get(), ImePalette.resolve(false), false)
+            activity.get().setContentView(strip)
+            val old = ImeCandidateStrip.Item("旧", { fail("revoked selection") })
+            var selected = false
+            val fresh = ImeCandidateStrip.Item("新", { selected = true })
+            fun offer(item: ImeCandidateStrip.Item) {
+                strip.submit(listOf(item), "x", displayFrame = true)
+                layout(strip)
+            }
+            fun chip(label: String) = views(strip).filterIsInstance<android.widget.TextView>()
+                .firstOrNull { it.text.toString() == label && it.visibility == View.VISIBLE }
+            val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            offer(old)
+            offer(fresh)
+            assertFalse(chip("旧")!!.isEnabled)
+            main.idleFor(150, java.util.concurrent.TimeUnit.MILLISECONDS)
+            offer(fresh)
+            main.idleFor(110, java.util.concurrent.TimeUnit.MILLISECONDS)
+            layout(strip)
+            assertNull(chip("旧"))
+            chip("新")!!.performClick()
+            assertTrue(selected)
+        } finally { activity.pause().stop().destroy() }
+    }
+
+    @Test fun dockHeightAndKeyPositionStayFixedAcrossToolToggles() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+        val owner = model()
+        try {
+            val c = activity.get()
+            val host = object : android.widget.FrameLayout(c) {
+                var extra = 0
+                override fun onMeasure(w: Int, h: Int) = super.onMeasure(w,
+                    View.MeasureSpec.makeMeasureSpec(350 + extra, View.MeasureSpec.EXACTLY))
+            }
+            val panel = ImeTypingPanel(c, ImePalette.resolve(false), View(c), {}, {}, {false}, {},
+                onRequestFeature = { owner }, onExtensionHeightChanged = { host.extra = it; host.requestLayout() })
+            panel.useFlexShell()
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"Enter",false)
+            host.addView(panel)
+            val shell = ImeFlexShell(c, host)
+            c.setContentView(shell)
+            fun geometry(): Pair<Int, Int> {
+                shell.measure(View.MeasureSpec.makeMeasureSpec(420, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.AT_MOST))
+                shell.layout(0, 0, 420, shell.measuredHeight)
+                val key = panel.findViewWithTag<View>("ime-key-space")
+                val rect = android.graphics.Rect()
+                key.getDrawingRect(rect)
+                shell.offsetDescendantRectToMyCoords(key, rect)
+                return shell.height to rect.top
+            }
+            val initial = geometry()
+            for (tool in listOf("translation", "polish")) {
+                panel.openTool(tool)
+                assertTrue(host.extra > 0)
+                assertEquals(initial, geometry())
+                panel.closeTransientUi()
+                assertEquals(0, host.extra)
+                assertEquals(initial, geometry())
+            }
+            val voice = shell.findViewWithTag<View>("ime-floating-voice")
+            assertEquals(0f, (voice.background as android.graphics.drawable.GradientDrawable).cornerRadius, 0f)
+        } finally { owner.close(); activity.pause().stop().destroy() }
+    }
+
     @Test fun bothExtensionsStayAboveVisibleKeyboardAndRestoreAfterRendererReplacement() {
         val a=Robolectric.buildActivity(Activity::class.java).setup(); val model=model()
         try {

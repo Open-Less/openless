@@ -112,7 +112,12 @@ internal class ImeTypingPanel(
     var onPresentationChanged:(()->Unit)?=null
     val isFloatingForm:Boolean get()=keyboardForm==ImeKeyboardForm.Floating
     fun floatingBounds():android.graphics.Rect=android.graphics.Rect(paddingLeft,if(!shellManaged && preeditBar.visibility==VISIBLE) preeditBar.bottom+dp(4) else paddingTop,width-paddingRight,height-paddingBottom)
-    override fun onDraw(canvas:Canvas){super.onDraw(canvas);if(isFloatingForm){val r=floatingBounds();canvas.drawRoundRect(RectF(r),dpf(12f),dpf(12f),Paint().apply{color=palette.surface})}}
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (!isFloatingForm) return
+        val radius = if (shellManaged) 0f else dpf(12f)
+        canvas.drawRoundRect(RectF(floatingBounds()), radius, radius, Paint().apply { color = palette.surface })
+    }
     fun setLiveSuggestionChips(chips:List<Candidate>) {
         liveSuggestionStrip.removeAllViews()
         liveSuggestionStrip.visibility=if(chips.isEmpty() || quickChipVisible)GONE else VISIBLE
@@ -997,7 +1002,7 @@ internal class ImeTypingPanel(
             gravity = Gravity.CENTER_VERTICAL
             tag = "ime-preedit-pill"
             minimumHeight = 0
-            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setPadding(0, 0, 0, 0)
             background = GradientDrawable().apply { cornerRadius = dp(6).toFloat(); setColor(palette.key) }
             elevation = dp(2).toFloat()
             isClickable = true
@@ -1853,7 +1858,8 @@ internal class ImeTypingPanel(
             cancelTouch()
             accessibleChoiceOwner = key
             pressed = key
-            choices = ImeLetterTouchPolicy.alternatives(spec.action.value, ImeKeyLabels.secondary(spec, uxPrefs.getBoolean("ime_number_row", false)))
+            // A dedicated number row only suppresses the duplicate keycap hint.
+            choices = ImeLetterTouchPolicy.alternatives(spec.action.value, spec.secondary)
             showChoicesBubble()
             choiceBubble.getChildAt(0)?.let {
                 it.requestFocus()
@@ -1979,7 +1985,7 @@ internal class ImeTypingPanel(
                 ImeTouchArbiter.Action.SECONDARY -> completeKey(spec, true, null, emptyList())
                 ImeTouchArbiter.Action.POPUP -> {
                     visualOwner = capture; pressed = key
-                    choices = ImeLetterTouchPolicy.alternatives((spec.action as? ImeKeyAction.Text)?.value ?: spec.label, ImeKeyLabels.secondary(spec, uxPrefs.getBoolean("ime_number_row", false)))
+                    choices = ImeLetterTouchPolicy.alternatives((spec.action as? ImeKeyAction.Text)?.value ?: spec.label, spec.secondary)
                     choiceIndex = 0; showChoicesBubble(); onSemanticFeedback(ImeFeedbackIntent.LOCK)
                     arbiter.session(effect.pointer)?.choice = choiceIndex
                 }
@@ -2079,6 +2085,7 @@ internal class ImeTypingPanel(
         private fun isNumeric() = rows.flatten().any { it.id == "number_0" }
         private fun rowDesignHeights(): List<Int> = if (rows.size == 4) listOf(156, 158, 158, 156) else List(rows.size) { 156 }
         private fun edgeInset(w: Int) = maxOf(dp(5),w/24).coerceAtMost(w/8)
+        private fun horizontalGap(w: Int) = if (currentLayer == ImeKeyboardLayer.LETTERS) dpf(3.5f).coerceAtMost(w/40f) else keyGap(w)
         private fun keyGap(w: Int) = dpf(3f).coerceAtMost(w/40f)
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val width = MeasureSpec.getSize(widthMeasureSpec)
@@ -2102,7 +2109,7 @@ internal class ImeTypingPanel(
                 val keyHeight = ImeKeyGeometry.rowHeight(heights.take(rowIndex).sum(), heights[rowIndex], verticalScale).coerceAtLeast(1)
                 row.forEach { spec ->
                     val key = getChildAt(index++)
-                    val keyWidth = (unit * spec.weight - keyGap(width)).toInt().coerceAtLeast(1)
+                    val keyWidth = (unit * spec.weight - horizontalGap(width)).toInt().coerceAtLeast(1)
                     key.measure(
                         MeasureSpec.makeMeasureSpec(keyWidth, MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(keyHeight, MeasureSpec.EXACTLY),
@@ -2150,7 +2157,7 @@ internal class ImeTypingPanel(
                 row.forEachIndexed { column,spec ->
                     if(column==row.size/2)x+=splitGap
                     val key = getChildAt(index++)
-                    val keyLeft = (x + keyGap(width)/2f).toInt()
+                    val keyLeft = (x + horizontalGap(width)/2f).toInt()
                     key.layout(keyLeft, keyTop, keyLeft + key.measuredWidth, keyTop + key.measuredHeight)
                     x += unit * spec.weight
                 }
