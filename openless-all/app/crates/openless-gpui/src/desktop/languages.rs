@@ -91,7 +91,12 @@ impl Desktop {
                     .child(self.search_field(&self.input)),
             )
             .child(self.pill(
-                if working.len() == 1 && self.language() == "en" {
+                if working.len() == 1
+                    && !matches!(
+                        self.language().as_str(),
+                        "zh" | "ja" | "ko" | "es" | "fr" | "de"
+                    )
+                {
                     "1 language selected".into()
                 } else {
                     self.t("translation.selectedLanguages")
@@ -345,17 +350,22 @@ impl Desktop {
                             .child(title("translation.style.title"))
                             .child(self.label(self.t("translation.style.desc")).mt_1()),
                     )
-                    .child(self.pill(style, PillTone::Default, PillSize::Md)),
+                    .child(self.pill(style, PillTone::Blue, PillSize::Md)),
             )
             .when(redundant, |node| {
                 node.child(
-                    self.label(
-                        self.t("translation.target.sameAsWorking")
-                            .replace("{{shortcut}}", &shortcut),
-                    )
-                    .p(px(12. * s))
-                    .rounded(px(RADIUS_CONTROL * s))
-                    .bg(colors.surface_2),
+                    div()
+                        .p(px(12. * s))
+                        .rounded(px(RADIUS_CONTROL * s))
+                        .bg(colors.warn_soft)
+                        .border_1()
+                        .border_color(colors.warn.opacity(0.32))
+                        .text_size(px(13. * s))
+                        .text_color(colors.warn)
+                        .child(
+                            self.t("translation.target.sameAsWorking")
+                                .replace("{{shortcut}}", &shortcut),
+                        ),
                 )
             });
         let mut steps = self.card().child(title("translation.howto.title"));

@@ -1,43 +1,113 @@
-use super::components::{ButtonSize, ButtonVariant};
+use super::components::{ButtonSize, ButtonVariant, PillSize, PillTone};
 use super::{Desktop, Page};
-use gpui::{Context, Div, Entity, Window, div, prelude::*, px};
-use gpui_component::input::InputState;
+use crate::app_service;
+use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*, px};
+use gpui_component::input::{InputEvent, InputState};
 use openless_core::{
-    ChannelKind, SecretValue,
-    credential_accounts::credential_key,
-    deepseek_suite::{CONFIG_ACCOUNT, DeepSeekSuiteConfig},
-    siwc::SiwcStatus,
+    ChannelKind, SecretValue, credential_accounts::credential_key, siwc::SiwcStatus,
 };
 
 pub(super) struct Accounts {
     secret: Entity<InputState>,
+    loaded_key: Option<String>,
+    dirty: bool,
     voice: Option<&'static str>,
     pub(super) loading: Option<String>,
     pub(super) models: Vec<openless_core::siwc::SiwcModel>,
     channel: Option<String>,
+    _sub: Subscription,
 }
 
 impl Accounts {
     pub fn new(window: &mut Window, cx: &mut Context<Desktop>) -> Self {
+        let secret = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let sub = cx.subscribe_in(&secret, window, |view, _, event, window, cx| match event {
+            InputEvent::Change => {
+                view.accounts.dirty = true;
+                cx.notify();
+            }
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            InputEvent::PressEnter { .. } => {
+                if view.page == Page::Services {
+                    view.save_deepseek(window, cx);
+                }
+            }
+            _ => {}
+        });
         Self {
-            secret: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            secret,
+            loaded_key: None,
+            dirty: false,
             voice: None,
             loading: None,
             models: Vec::new(),
             channel: None,
+            _sub: sub,
         }
     }
 }
 
 impl Desktop {
+    pub(super) fn sync_suite_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(suite) = self.data.suite.as_ref() else {
+            return;
+        };
+        if self.accounts.dirty {
+            return;
+        }
+        if self.accounts.loaded_key.as_deref() == Some(suite.api_key.as_str()) {
+            return;
+        }
+        let key = suite.api_key.clone();
+        self.accounts.loaded_key = Some(key.clone());
+        self.accounts
+            .secret
+            .update(cx, |field, cx| field.set_value(key, window, cx));
+        self.accounts.dirty = false;
+    }
+
+    pub(super) fn save_deepseek(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        let key = self.accounts.secret.read(cx).value().trim().to_owned();
+        let voice = self
+            .accounts
+            .voice
+            .or_else(|| self.data.suite.as_ref().map(|s| s.voice.as_str()))
+            .unwrap_or("stella")
+            .to_owned();
+        let backend = self.backend.clone();
+        let sender = self.sender.clone();
+        let id = self.accounts.secret.entity_id();
+        self.pending_toast = Some(self.t(if key.is_empty() {
+            "common.saved"
+        } else {
+            "common.apiKeySaved"
+        }));
+        self.perform(cx, async move {
+            app_service::save_deepseek_suite(&backend, key, voice).await?;
+            let _ = sender.send(crate::Message::SuiteSaved(id)).await;
+            Ok(())
+        });
+    }
+
     pub(super) fn deepseek_settings(&self, cx: &Context<Self>) -> Div {
         let s = self.scale();
+        let c = self.colors;
+        let suite_configured = self
+            .data
+            .suite
+            .as_ref()
+            .is_some_and(app_service::DeepSeekSuiteSnapshot::configured);
         let selected = self
             .accounts
             .voice
-            .or(self.data.suite_voice.as_deref())
+            .or_else(|| self.data.suite.as_ref().map(|st| st.voice.as_str()))
             .unwrap_or("stella");
-        let mut voices = self.segmented_track();
+        let current_key = self.accounts.secret.read(cx).value().to_string();
+
+        let mut voices = self.segmented_track().flex_nowrap();
         for voice in ["stella", "tide"] {
             voices = voices.child(self.segmented_option(
                 voice,
@@ -52,24 +122,75 @@ impl Desktop {
                 },
             ));
         }
+
+        let status_pill = self.pill(
+            self.t(if suite_configured {
+                "common.apiKeySaved"
+            } else {
+                "settings.providers.apiKeyMissing"
+            }),
+            if suite_configured {
+                PillTone::Ok
+            } else {
+                PillTone::Warn
+            },
+            PillSize::Sm,
+        );
+
+        let key_row = self
+            .row()
+            .w_full()
+            .max_w(px(400. * s))
+            .gap(px(6. * s))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        self.text_field(&self.accounts.secret)
+                            .mask_toggle()
+                            .cleanable(true)
+                            .mono(),
+                    ),
+            )
+            .when(!current_key.is_empty(), |row| {
+                let value = current_key.clone();
+                row.child(self.ol_icon_button(
+                    "copy-deepseek-key",
+                    "copy",
+                    self.t("common.copy"),
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, _, cx| view.copy(value.clone(), cx),
+                ))
+            });
+
         self.settings_section()
-            .child(self.section_title(self.t("modal.serviceViews.deepseek")))
+            .child(
+                self.row()
+                    .justify_between()
+                    .pb(px(10. * s))
+                    .mb(px(4. * s))
+                    .border_b_1()
+                    .border_color(c.line)
+                    .child(
+                        div()
+                            .text_size(px(14.5 * s))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c.ink_2)
+                            .child(self.t("modal.serviceViews.deepseek")),
+                    )
+                    .child(status_pill),
+            )
             .child(
                 div()
                     .pb(px(10. * s))
-                    .text_size(px(12.5 * s))
-                    .text_color(self.colors.ink_3)
+                    .text_size(px(13. * s))
+                    .text_color(c.ink_3)
                     .child(self.t("deepseek.notice")),
             )
-            .child(self.setting_row_2col(
-                "DeepSeek API Key",
-                None,
-                true,
-                div()
-                    .w_full()
-                    .max_w(px(360. * s))
-                    .child(self.text_field(&self.accounts.secret).mask_toggle()),
-            ))
+            .child(self.setting_row_2col("DeepSeek API Key", None, true, key_row))
             .child(self.setting_row_2col(self.t("deepseek.voice"), None, false, voices))
             .child(
                 div().pt(px(12. * s)).child(self.ol_button(
@@ -78,34 +199,7 @@ impl Desktop {
                     ButtonVariant::Primary,
                     ButtonSize::Sm,
                     cx,
-                    |view, _, cx| {
-                        let key = view.accounts.secret.read(cx).value().trim().to_owned();
-                        let voice = view.accounts.voice;
-                        let backend = view.backend.clone();
-                        let sender = view.sender.clone();
-                        let id = view.accounts.secret.entity_id();
-                        view.perform(cx, async move {
-                            let account = credential_key(CONFIG_ACCOUNT, None)?;
-                            let mut cfg = match backend.read_credential(account.clone()).await? {
-                                Some(raw) => DeepSeekSuiteConfig::parse(raw.expose_secret())?,
-                                None => DeepSeekSuiteConfig::default(),
-                            };
-                            if !key.is_empty() {
-                                cfg.api_key = key;
-                            }
-                            if let Some(voice) = voice {
-                                cfg.voice = voice.to_string();
-                            }
-                            backend
-                                .set_credential(
-                                    account,
-                                    SecretValue::new(serde_json::to_string(&cfg)?),
-                                )
-                                .await?;
-                            let _ = sender.send(crate::Message::SuiteSaved(id)).await;
-                            Ok(())
-                        });
-                    },
+                    |view, window, cx| view.save_deepseek(window, cx),
                 )),
             )
     }
@@ -113,20 +207,19 @@ impl Desktop {
     pub(super) fn suite_saved(
         &mut self,
         id: gpui::EntityId,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.accounts.secret.entity_id() == id {
-            if !self.accounts.secret.read(cx).value().is_empty() {
-                self.accounts
-                    .secret
-                    .update(cx, |field, cx| field.set_value("", window, cx));
-            }
+            let saved = self.accounts.secret.read(cx).value().trim().to_owned();
+            self.accounts.loaded_key = Some(saved);
+            self.accounts.dirty = false;
             self.accounts.voice = None;
         }
     }
 
     pub(super) fn account_panel(&self, id: &str, status: &SiwcStatus, cx: &Context<Self>) -> Div {
+        let active_model = self.data.channel_models.get(id).map(String::as_str);
         let mut card = div()
             .flex()
             .flex_col()
@@ -166,15 +259,17 @@ impl Desktop {
                 },
             ));
         }
-        let actions: &[&str] = match status.state.as_str() {
-            "authorizing" => &["cancel"],
-            "signed_out" => &["addAccount"],
-            "connected" => &["refreshModels", "addAccount", "disconnect"],
-            "usage_disabled" => &["enableUsage", "disconnect"],
-            "usage_limited" => &["retry", "addAccount", "disconnect"],
-            _ => &["reauthorize", "disconnect"],
+        let has_account = status.account.is_some() || !status.accounts.is_empty();
+        let actions: Vec<&str> = match status.state.as_str() {
+            "authorizing" => vec!["cancel"],
+            "signed_out" => vec!["signIn"],
+            "connected" => vec!["refreshModels", "addAccount", "disconnect"],
+            "usage_disabled" => vec!["enableUsage", "disconnect"],
+            "usage_limited" => vec!["retry", "addAccount", "disconnect"],
+            _ if has_account => vec!["reauthorize", "disconnect"],
+            _ => vec!["reauthorize"],
         };
-        for &action in actions {
+        for action in actions {
             let id = id.to_owned();
             let variant = if action == "disconnect" {
                 ButtonVariant::DangerGhost
@@ -198,16 +293,22 @@ impl Desktop {
             for (index, model) in self.accounts.models.iter().enumerate() {
                 let id = id.to_owned();
                 let slug = model.slug.clone();
+                let is_current = active_model == Some(slug.as_str());
                 models = models.child(self.ol_button(
                     ("account-model", index),
                     model.display_name.clone(),
-                    ButtonVariant::Secondary,
+                    if is_current {
+                        ButtonVariant::Blue
+                    } else {
+                        ButtonVariant::Secondary
+                    },
                     ButtonSize::Sm,
                     cx,
                     move |view, _, cx| {
                         let backend = view.backend.clone();
                         let id = id.clone();
                         let slug = slug.clone();
+                        view.pending_toast = Some(view.t("common.saved"));
                         view.perform(cx, async move {
                             backend
                                 .set_credential(
@@ -323,8 +424,7 @@ impl Desktop {
                         view.reload(cx);
                     }
                     Err(error) => {
-                        view.notice = Some(error.to_string());
-                        cx.notify();
+                        view.show_toast(error.to_string(), true, cx);
                     }
                 }
             });

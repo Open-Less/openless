@@ -268,6 +268,10 @@ impl Default for Records {
 }
 
 impl Records {
+    pub fn show_repolish(&mut self) {
+        self.tab = ContentTab::Repolish;
+    }
+
     pub fn reset_search(&mut self) {
         self.menu = None;
         self.list.reset(0);
@@ -346,7 +350,14 @@ impl Desktop {
         let mut matches = Vec::new();
         let mut originals = Vec::new();
         for (index, entry) in self.data.history.iter().enumerate() {
+            let matches_refs = entry.references.iter().any(|r| {
+                [r.text.as_deref(), r.url.as_deref(), r.name.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| text.to_lowercase().contains(&query))
+            });
             if !query.is_empty()
+                && !matches_refs
                 && ![
                     entry.final_text.as_str(),
                     entry.raw_transcript.as_str(),
@@ -402,7 +413,7 @@ impl Desktop {
             .overflow_hidden()
             .child(self.search_field(&self.input).radius(RADIUS_PANEL));
 
-        if !originals.is_empty() || self.records.selecting {
+        if self.page != Page::QuickNote && (!originals.is_empty() || self.records.selecting) {
             let mut sel_bar = self.row().flex_wrap().gap(px(6. * s));
             sel_bar = sel_bar.child(self.ol_button(
                 "select-originals",
@@ -906,25 +917,29 @@ impl Desktop {
                         .text_color(c.ink)
                         .child(self.history_display_text(entry)),
                 );
-                if let Some(
-                    code @ ("recordingFailed" | "emptyTranscript" | "transcribeFailed"
-                    | "polishFailed" | "insertFailed"),
-                ) = entry.error_code.as_deref()
-                {
-                    let hint = if entry.has_audio_recording == Some(true) {
-                        "history.audioRetranscribeHint"
-                    } else {
-                        "history.audioUnavailableHint"
+                if let Some(code) = entry.error_code.as_deref() {
+                    let status_key = match code {
+                        "recordingFailed" | "emptyTranscript" | "transcribeFailed"
+                        | "polishFailed" | "insertFailed" => {
+                            Some(format!("history.failedStatus.{code}"))
+                        }
+                        "insertTargetChanged" | "insertOutcomeUnknown" => {
+                            Some("history.failedStatus.insertFailed".into())
+                        }
+                        _ => None,
                     };
-                    content_body = content_body.child(self.empty_state_row(
-                        EmptyStateKind::Failed,
-                        format!(
-                            "{} · {}",
-                            self.t(&format!("history.failedStatus.{code}")),
-                            self.t(hint)
-                        ),
-                        None,
-                    ));
+                    if let Some(status_key) = status_key {
+                        let hint = if entry.has_audio_recording == Some(true) {
+                            "history.audioRetranscribeHint"
+                        } else {
+                            "history.audioUnavailableHint"
+                        };
+                        content_body = content_body.child(self.empty_state_row(
+                            EmptyStateKind::Failed,
+                            format!("{} · {}", self.t(&status_key), self.t(hint)),
+                            None,
+                        ));
+                    }
                 }
             }
             ContentTab::Raw => {
@@ -1269,7 +1284,7 @@ impl Desktop {
             bar = bar
                 .child(self.ol_icon_button(
                     "audio-toggle",
-                    if paused { "play" } else { "volume" },
+                    if paused { "play" } else { "pause" },
                     self.t(if paused {
                         "history.playRecording"
                     } else {
@@ -1440,6 +1455,7 @@ impl Desktop {
         if entry.source == HistorySource::Voice
             && !entry.translation_active
             && entry.error_code.is_none()
+            && (!entry.final_text.trim().is_empty() || !entry.raw_transcript.trim().is_empty())
         {
             let prefs = self.backend.get_preferences();
             if prefs.vocabulary_learning_enabled || prefs.expression_learning_enabled {
@@ -1600,6 +1616,7 @@ impl Desktop {
                 let backend = self.backend.clone();
                 let sender = self.sender.clone();
                 let id = id.to_owned();
+                self.selected = Some(id.clone());
                 self.preview = None;
                 self.records.pack = None;
                 self.perform(cx, async move {
@@ -1617,6 +1634,7 @@ impl Desktop {
                     Ok(())
                 });
                 self.notice = Some(self.t("history.retranscribing"));
+                self.notice_error = false;
             }
             _ => {}
         }
@@ -1709,7 +1727,8 @@ impl Desktop {
             let mut source = std::fs::File::open(path)?;
             let mut target = std::fs::OpenOptions::new()
                 .write(true)
-                .create_new(true)
+                .create(true)
+                .truncate(true)
                 .open(&output)?;
             if let Err(error) =
                 std::io::copy(&mut source, &mut target).and_then(|_| target.sync_all())
@@ -1734,7 +1753,8 @@ impl Desktop {
                     token: source.token,
                     original: source.original_text,
                     vocabulary: prefs.vocabulary_learning_enabled,
-                    expression: prefs.expression_learning_enabled,
+                    expression: !prefs.vocabulary_learning_enabled
+                        && prefs.expression_learning_enabled,
                     candidates: None,
                     accepted: HashSet::new(),
                     recorded: false,

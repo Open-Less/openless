@@ -150,6 +150,8 @@ pub(super) struct OlTextField {
     mask_toggle: bool,
     invalid: bool,
     multiline: bool,
+    mono: bool,
+    text_size_override: Option<f32>,
     bg_override: Option<Hsla>,
 }
 
@@ -166,6 +168,8 @@ impl OlTextField {
             mask_toggle: false,
             invalid: false,
             multiline: false,
+            mono: false,
+            text_size_override: None,
             bg_override: None,
         }
     }
@@ -206,6 +210,16 @@ impl OlTextField {
         self
     }
 
+    pub fn mono(mut self) -> Self {
+        self.mono = true;
+        self
+    }
+
+    pub fn text_size(mut self, size: f32) -> Self {
+        self.text_size_override = Some(size);
+        self
+    }
+
     pub fn bg_color(mut self, color: Hsla) -> Self {
         self.bg_override = Some(color);
         self
@@ -230,8 +244,9 @@ impl RenderOnce for OlTextField {
             .cleanable(self.cleanable)
             .w_full()
             .p_0()
-            .text_size(px(15. * s))
-            .text_color(self.colors.ink);
+            .text_size(px(self.text_size_override.unwrap_or(15.) * s))
+            .text_color(self.colors.ink)
+            .when(self.mono, |i| i.font_family("monospace"));
         if self.mask_toggle {
             input = input.mask_toggle();
         }
@@ -348,6 +363,7 @@ impl RenderOnce for SelectTrigger {
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .text_ellipsis()
                     .child(self.label),
             )
             .child(
@@ -850,6 +866,7 @@ impl Desktop {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .child(opt.label.clone()),
                             );
                         if is_selected {
@@ -990,6 +1007,7 @@ impl Desktop {
                                     div()
                                         .overflow_hidden()
                                         .whitespace_nowrap()
+                                        .text_ellipsis()
                                         .child(item.label.clone()),
                                 )
                                 .when_some(item.detail.clone(), |el, detail| {
@@ -998,6 +1016,7 @@ impl Desktop {
                                             .mt(px(2. * s))
                                             .overflow_hidden()
                                             .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .text_size(px(11.5 * s))
                                             .text_color(c.ink_4)
                                             .child(detail),
@@ -1475,15 +1494,24 @@ impl Desktop {
     }
 
     /// 1:1 translation of `ToastPanel` (`toast.css`).
-    pub(super) fn render_toast(&self, text: String, cx: &gpui::Context<Self>) -> Div {
+    pub(super) fn render_toast(
+        &self,
+        text: String,
+        is_error: bool,
+        cx: &gpui::Context<Self>,
+    ) -> Div {
         let s = self.scale();
         let c = self.colors;
-        let is_success = text == self.t("common.copied")
-            || text == self.t("style.pack.saveSuccess")
-            || text.contains("Saved")
-            || text.contains("已保存")
-            || text.contains("已复制");
-        let badge_bg = if is_success {
+        let is_success = !is_error
+            && (text == self.t("common.copied")
+                || text == self.t("common.saved")
+                || text == self.t("style.pack.saveSuccess")
+                || text.contains("Saved")
+                || text.contains("已保存")
+                || text.contains("已复制"));
+        let badge_bg = if is_error {
+            c.err
+        } else if is_success {
             if c.is_dark {
                 gpui::rgb(0x30d158)
             } else {
@@ -1494,7 +1522,13 @@ impl Desktop {
         } else {
             gpui::rgb(0x007aff)
         };
-        let badge_icon = if is_success { "check" } else { "info" };
+        let badge_icon = if is_error {
+            "close"
+        } else if is_success {
+            "check"
+        } else {
+            "info"
+        };
 
         let toast_anim_id = ElementId::Name(SharedString::from(format!("toast:{text}")));
         div()
@@ -1512,7 +1546,11 @@ impl Desktop {
                     .rounded(px(24. * s))
                     .bg(c.toast_bg)
                     .border_1()
-                    .border_color(c.toast_line)
+                    .border_color(if is_error {
+                        c.err.opacity(0.32)
+                    } else {
+                        c.toast_line
+                    })
                     .shadow(c.shadow_toast())
                     .flex()
                     .items_center()
@@ -1550,6 +1588,8 @@ impl Desktop {
                         cx,
                         |view, _, cx| {
                             view.notice = None;
+                            view.notice_error = false;
+                            view.notice_timer = None;
                             cx.notify();
                         },
                     ))

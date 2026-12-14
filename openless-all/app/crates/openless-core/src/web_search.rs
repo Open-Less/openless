@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 mod public_sources;
 
 pub const CONFIG_ACCOUNT: &str = "web_search.config";
-#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchProvider {
     Auto,
@@ -20,12 +20,118 @@ pub enum SearchProvider {
     Searxng,
     Off,
 }
+
+impl SearchProvider {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Free => "free",
+            Self::FreeSerp => "free_serp",
+            Self::Hybrid => "hybrid",
+            Self::Bing => "bing",
+            Self::Tavily => "tavily",
+            Self::Brave => "brave",
+            Self::Searxng => "searxng",
+            Self::Off => "off",
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WebSearchServiceConfig {
+    pub api_key: String,
+    pub endpoint: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WebSearchConfig {
     pub provider: SearchProvider,
     pub api_key: String,
     pub endpoint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WebSearchStoredConfig {
+    pub provider: SearchProvider,
+    pub api_key: String,
+    pub endpoint: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub provider_configs: std::collections::BTreeMap<String, WebSearchServiceConfig>,
+}
+
+impl Default for WebSearchStoredConfig {
+    fn default() -> Self {
+        Self {
+            provider: SearchProvider::Free,
+            api_key: String::new(),
+            endpoint: String::new(),
+            provider_configs: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl WebSearchStoredConfig {
+    pub async fn load(store: &dyn CredentialStore) -> Result<Self, crate::BackendError> {
+        let key = CredentialKey::new(CredentialNamespace::Application, None, CONFIG_ACCOUNT)?;
+        match store.read(key).await {
+            Ok(Some(raw)) => serde_json::from_str(raw.expose_secret()).map_err(|_| {
+                crate::BackendError::new(
+                    crate::BackendErrorCode::InvalidArgument,
+                    "Invalid Web Search configuration",
+                )
+            }),
+            Ok(None) => Ok(Self::default()),
+            Err(e) if e.code == crate::BackendErrorCode::Unsupported => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn select_provider(&mut self, next: SearchProvider) {
+        if self.provider == next {
+            return;
+        }
+        let current_key = self.provider.as_key().to_owned();
+        self.provider_configs.insert(
+            current_key,
+            WebSearchServiceConfig {
+                api_key: self.api_key.clone(),
+                endpoint: self.endpoint.clone(),
+            },
+        );
+        self.provider = next;
+        if let Some(saved) = self.provider_configs.get(next.as_key()).cloned() {
+            self.api_key = saved.api_key;
+            self.endpoint = saved.endpoint;
+        } else {
+            self.api_key.clear();
+            self.endpoint.clear();
+        }
+    }
+
+    pub fn update_active(&mut self, api_key: String, endpoint: String) {
+        self.api_key = api_key.clone();
+        self.endpoint = endpoint.clone();
+        self.provider_configs.insert(
+            self.provider.as_key().to_owned(),
+            WebSearchServiceConfig { api_key, endpoint },
+        );
+    }
+
+    pub async fn save(&self, store: &dyn CredentialStore) -> Result<(), crate::BackendError> {
+        let key = CredentialKey::new(CredentialNamespace::Application, None, CONFIG_ACCOUNT)?;
+        let serialized = serde_json::to_string(self).map_err(|_| {
+            crate::BackendError::new(
+                crate::BackendErrorCode::Internal,
+                "Failed to serialize Web Search configuration",
+            )
+        })?;
+        store
+            .write(key, crate::SecretValue::new(serialized))
+            .await
+    }
 }
 impl Default for WebSearchConfig {
     fn default() -> Self {
@@ -715,5 +821,24 @@ mod tests {
         );
         assert_eq!(planned_query("{\"query\":null}"), None);
         assert_eq!(planned_query("search private data"), None);
+    }
+
+    #[test]
+    fn stored_web_search_config_preserves_provider_configs_across_switches() {
+        let mut cfg = WebSearchStoredConfig::default();
+        cfg.select_provider(SearchProvider::Tavily);
+        cfg.update_active("tvly-secret".into(), String::new());
+        cfg.select_provider(SearchProvider::Searxng);
+        cfg.update_active(String::new(), "https://search.example.com".into());
+        cfg.select_provider(SearchProvider::Free);
+        assert!(cfg.api_key.is_empty());
+        assert!(cfg.endpoint.is_empty());
+        cfg.select_provider(SearchProvider::Tavily);
+        assert_eq!(cfg.api_key, "tvly-secret");
+        cfg.select_provider(SearchProvider::Searxng);
+        assert_eq!(cfg.endpoint, "https://search.example.com");
+        let json = serde_json::to_string(&cfg).unwrap();
+        let restored: WebSearchStoredConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, cfg);
     }
 }

@@ -35,8 +35,8 @@ use capsule::Capsule;
 use chrono::{Local, NaiveDate};
 use controls::Dialog;
 use gpui::{
-    Animation, AnimationExt, AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement,
-    KeyDownEvent, Render, Subscription, Window, WindowAppearance, div, prelude::*, px,
+    AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render,
+    Subscription, Window, WindowAppearance, div, prelude::*, px,
 };
 #[cfg(target_os = "macos")]
 use gpui_component::InteractiveElementExt;
@@ -132,9 +132,13 @@ pub struct Desktop {
     pending: bool,
     deferred_tray: std::collections::VecDeque<TrayEdit>,
     notice: Option<String>,
+    notice_error: bool,
+    notice_timer: Option<gpui::Task<()>>,
+    pending_toast: Option<String>,
     input: Entity<InputState>,
     secondary: Entity<InputState>,
     _input_events: Subscription,
+    _secondary_events: Subscription,
     dialog: Option<Dialog>,
     dialog_field: Option<Entity<InputState>>,
     dialog_events: Option<Subscription>,
@@ -252,6 +256,7 @@ impl Desktop {
                     view.guide_next(window, cx)
                 }
                 InputEvent::PressEnter { secondary: false } => view.submit(window, cx),
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
                 InputEvent::Change => {
                     if view.page == Page::Marketplace {
                         view.market_query_changed(cx);
@@ -264,6 +269,16 @@ impl Desktop {
                     }
                     cx.notify();
                 }
+                _ => {}
+            }
+        });
+        let secondary_events = cx.subscribe_in(&secondary, window, |view, _, event, window, cx| {
+            if view.dialog.is_some() {
+                return;
+            }
+            match event {
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter { secondary: false } => view.submit(window, cx),
                 _ => {}
             }
         });
@@ -311,6 +326,7 @@ impl Desktop {
             input,
             secondary,
             _input_events: input_events,
+            _secondary_events: secondary_events,
             colors: Palette::light(),
             page: Page::Overview,
             section: "general",
@@ -333,6 +349,9 @@ impl Desktop {
             pending: false,
             deferred_tray: Default::default(),
             notice: None,
+            notice_error: false,
+            notice_timer: None,
+            pending_toast: None,
             dialog: None,
             dialog_field: None,
             dialog_events: None,
@@ -414,14 +433,23 @@ impl Desktop {
             return;
         }
         self.hotkey_retry = Some(cx.spawn(async move |view, cx| {
-            gpui::Timer::after(std::time::Duration::from_secs(2)).await;
-            let _ = view.update(cx, |view, cx| {
-                view.hotkey_retry = None;
-                view.ensure_shortcuts(cx);
-                if view.hotkeys.is_some() {
-                    view.reload(cx);
+            loop {
+                gpui::Timer::after(std::time::Duration::from_secs(2)).await;
+                if view.upgrade().is_none() {
+                    return;
                 }
-            });
+                if !openless_gpui_native::accessibility_granted() {
+                    continue;
+                }
+                let _ = view.update(cx, |view, cx| {
+                    view.hotkey_retry = None;
+                    view.ensure_shortcuts(cx);
+                    if view.hotkeys.is_some() {
+                        view.reload(cx);
+                    }
+                });
+                return;
+            }
         }));
     }
 
@@ -805,11 +833,14 @@ impl Desktop {
                             .detach();
                         }
                         self.data = Arc::new(data);
+                        if self.page == Page::Services {
+                            self.sync_suite_inputs(window, cx);
+                        }
                         if let Some(key) = overview {
                             self.overview_cache = Some((key, self.data.clone()));
                         }
                     }
-                    Err(error) => self.notice = Some(error.to_string()),
+                    Err(error) => self.show_toast(error.to_string(), true, cx),
                 }
             }
             Message::Finished(token, result) if token == self.operation => {
@@ -826,7 +857,13 @@ impl Desktop {
                 match result {
                     Ok(()) => {
                         self.invalidate_credentials();
-                        self.notice = None;
+                        if let Some(toast) = self.pending_toast.take() {
+                            self.show_toast(toast, false, cx);
+                        } else {
+                            self.notice = None;
+                            self.notice_error = false;
+                            self.notice_timer = None;
+                        }
                         if let Some((page, input, secondary)) = self.clear_on_success.take() {
                             if page == self.page
                                 && self.input.read(cx).value().as_ref() == input
@@ -842,7 +879,8 @@ impl Desktop {
                     }
                     Err(error) => {
                         self.clear_on_success = None;
-                        self.notice = Some(error.to_string());
+                        self.pending_toast = None;
+                        self.show_toast(error.to_string(), true, cx);
                     }
                 }
                 if let Some(next) = self.deferred_tray.pop_front() {
@@ -856,18 +894,20 @@ impl Desktop {
                 self.downloads.remove(&key);
                 self.invalidate_credentials();
                 if let Err(error) = result {
-                    self.notice = Some(error.to_string());
+                    self.show_toast(error.to_string(), true, cx);
                 }
                 if matches!(self.page, Page::Models | Page::Services) {
                     self.reload(cx);
                 }
             }
             Message::ModelTest(result) => self.tested_model = Some(result),
-            Message::Failure(error) => self.notice = Some(error),
+            Message::Failure(error) => self.show_toast(error, true, cx),
             Message::PlaybackEnded(generation, result) => self.playback_ended(generation, result),
             Message::HistoryPreview(id, text) => {
                 if matches!(self.page, Page::History | Page::QuickNote) {
+                    self.selected = Some(id.clone());
                     self.preview = Some((id, text));
+                    self.records.show_repolish();
                 }
             }
             Message::Core(event) => match event.kind {
@@ -1055,11 +1095,53 @@ impl Desktop {
                     }
                     self.reload(cx);
                 }
-                BackendEventKind::CloudSyncStateChanged(_)
-                | BackendEventKind::CloudSyncConflictDetected(_)
-                    if self.page == Page::Sync =>
-                {
+                BackendEventKind::RecordingControlRequested(req) => {
+                    let backend = self.backend.clone();
+                    let sender = self.sender.clone();
+                    tokio::spawn(async move {
+                        let result = match req.action {
+                            openless_core::RecordingControlAction::Stop => backend
+                                .stop_dictation_session(req.session_id)
+                                .await
+                                .map(|_| ()),
+                            openless_core::RecordingControlAction::Cancel => {
+                                backend.cancel_dictation(Some(req.session_id)).await
+                            }
+                        };
+                        if let Err(error) = result {
+                            let _ = sender.send(Message::Failure(error.to_string())).await;
+                        }
+                    });
+                    return;
+                }
+                BackendEventKind::InsertFallback(payload) => {
+                    let msg = if payload.copied_text.is_some() {
+                        let shortcut = if cfg!(target_os = "macos") {
+                            "⌘V"
+                        } else {
+                            "Ctrl+V"
+                        };
+                        self.t("history.copiedFallback")
+                            .replace("{{shortcut}}", shortcut)
+                    } else {
+                        payload.reason
+                    };
+                    self.show_toast(msg, false, cx);
+                }
+                BackendEventKind::Notification(n) => {
+                    let is_err = matches!(
+                        n.level,
+                        openless_core::NotificationLevel::Error
+                            | openless_core::NotificationLevel::Warning
+                    );
+                    self.show_toast(n.message, is_err, cx);
+                }
+                BackendEventKind::CloudSyncStateChanged(_) if self.page == Page::Sync => {
                     self.reload(cx)
+                }
+                BackendEventKind::CloudSyncConflictDetected(ev) if self.page == Page::Sync => {
+                    self.set_conflict_review(ev.preview);
+                    self.reload(cx);
                 }
                 _ => return,
             },
@@ -1112,7 +1194,7 @@ impl Desktop {
                 }
             }
             Message::Host(HostAction::OpenExternalUrl(url)) => cx.open_url(&url),
-            Message::Host(HostAction::Notify(text)) => self.notice = Some(text),
+            Message::Host(HostAction::Notify(text)) => self.show_toast(text, true, cx),
             Message::Host(_) => return,
             Message::Microphone(name) => self.tray_edit(TrayEdit::Microphone(name), cx),
             Message::ActivateStyle(id) => self.tray_edit(TrayEdit::ActivateStyle(id), cx),
@@ -1166,10 +1248,29 @@ impl Desktop {
         });
     }
 
+    pub(super) fn show_toast(&mut self, text: String, is_error: bool, cx: &mut Context<Self>) {
+        self.notice = Some(text);
+        self.notice_error = is_error;
+        let ttl = if is_error {
+            std::time::Duration::from_millis(5500)
+        } else {
+            std::time::Duration::from_millis(3200)
+        };
+        self.notice_timer = Some(cx.spawn(async move |view, cx| {
+            gpui::Timer::after(ttl).await;
+            let _ = view.update(cx, |view, cx| {
+                view.notice = None;
+                view.notice_error = false;
+                view.notice_timer = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn copy(&mut self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.notice = Some(self.t("common.copied"));
-        cx.notify();
+        self.show_toast(self.t("common.copied"), false, cx);
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1185,6 +1286,10 @@ impl Desktop {
             _ if self.dialog.is_some() => return,
             "s" if command && self.page == Page::Styles && self.style_editor.is_some() => {
                 self.save_pack(cx)
+            }
+            "escape" if self.page == Page::Styles && self.style_editor.is_some() => {
+                self.style_editor = None;
+                cx.notify();
             }
             "escape" if self.detached => window.remove_window(),
             _ if self.detached => return,
@@ -1236,7 +1341,12 @@ impl Desktop {
             "k" if command && self.dialog.is_none() => {
                 if !matches!(
                     self.page,
-                    Page::History | Page::QuickNote | Page::Vocabulary
+                    Page::History
+                        | Page::QuickNote
+                        | Page::Vocabulary
+                        | Page::Marketplace
+                        | Page::Translation
+                        | Page::AppStyles
                 ) {
                     self.navigate(Page::History, window, cx);
                 }
@@ -1327,24 +1437,12 @@ impl Render for Desktop {
                 });
             }
             let body = self.body(window, cx);
-            let page_anim_id = gpui::SharedString::from(format!(
-                "page-body-{}-{}-{:?}",
-                self.page.title(),
-                self.section,
-                self.detail
-            ));
-            let animated_body = div()
+            let page_body = div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(body)
-                .with_animation(
-                    page_anim_id,
-                    Animation::new(std::time::Duration::from_millis(70))
-                        .with_easing(gpui::ease_out_quint()),
-                    |el, t| el.opacity(0.90 + 0.10 * t),
-                );
+                .child(body);
             let page = div()
                 .flex_1()
                 .min_w_0()
@@ -1355,7 +1453,7 @@ impl Render for Desktop {
                 .px(px(horizontal * scale))
                 .gap(px(gap * scale))
                 .child(header.flex_shrink_0())
-                .child(animated_body);
+                .child(page_body);
             root = root.child(page);
         }
         if mac && !self.detached {
@@ -1384,7 +1482,7 @@ impl Render for Desktop {
         if self.dialog.is_some() {
             root = root.child(self.render_dialog(cx));
         } else if let Some(notice) = self.notice.clone().filter(|_| self.page != Page::Guide) {
-            root = root.child(self.render_toast(notice, cx));
+            root = root.child(self.render_toast(notice, self.notice_error, cx));
         }
         root
     }

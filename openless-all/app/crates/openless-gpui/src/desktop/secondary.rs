@@ -275,6 +275,20 @@ impl Desktop {
         if self.pending {
             return;
         }
+        let pack_display_name = self
+            .data
+            .packs
+            .iter()
+            .find(|pack| pack.id == id)
+            .map(|pack| self.pack_name(pack))
+            .unwrap_or_else(|| id.clone());
+        let scope_text = self
+            .t(if builtin {
+                "style.pack.resetBuiltinScope"
+            } else {
+                "style.pack.deleteLocalScope"
+            })
+            .replace("{{name}}", &pack_display_name);
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             &self.t(if builtin {
@@ -282,11 +296,7 @@ impl Desktop {
             } else {
                 "style.pack.deleteImported"
             }),
-            Some(&self.t(if builtin {
-                "style.pack.resetBuiltinScope"
-            } else {
-                "style.pack.deleteLocalScope"
-            })),
+            Some(&scope_text),
             &[
                 gpui::PromptButton::ok(self.t("common.confirmAction")),
                 gpui::PromptButton::cancel(self.t("common.cancel")),
@@ -301,16 +311,7 @@ impl Desktop {
             } else {
                 "style.pack.deleteSuccess"
             })
-            .replace(
-                "{{name}}",
-                &self
-                    .data
-                    .packs
-                    .iter()
-                    .find(|pack| pack.id == id)
-                    .map(|pack| self.pack_name(pack))
-                    .unwrap_or_else(|| id.clone()),
-            );
+            .replace("{{name}}", &pack_display_name);
         cx.spawn_in(window, async move |view, cx| {
             if !matches!(answer.await, Ok(0)) {
                 return;
@@ -499,11 +500,15 @@ impl Desktop {
                             .min_w_0()
                             .child(
                                 self.row()
-                                    .flex_wrap()
+                                    .flex_nowrap()
                                     .gap(px(6. * s))
                                     .child(
                                         div()
-                                            .text_size(px(16. * s))
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_size(px(15.5 * s))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c.ink)
                                             .child(name),
@@ -520,16 +525,10 @@ impl Desktop {
                                         row.child(self.pill(label, PillTone::Ok, PillSize::Sm))
                                     })
                                     .when(current, |row| {
-                                        row.child(
-                                            self.row()
-                                                .gap(px(4. * s))
-                                                .text_color(c.blue)
-                                                .child(crate::assets::icon("check").size(px(13. * s)))
-                                                .child(self.pack_chip(
-                                                    self.t("style.pack.current"),
-                                                    true,
-                                                )),
-                                        )
+                                        row.child(self.pack_chip(
+                                            format!("✓ {}", self.t("style.pack.current")),
+                                            true,
+                                        ))
                                     }),
                             )
                             .child(

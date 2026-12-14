@@ -8,6 +8,24 @@ use openless_core::shared_types::{
 };
 
 impl Desktop {
+    pub(super) fn load_pairing_pin(&mut self, cx: &mut Context<Self>) {
+        let backend = self.backend.clone();
+        let read = tokio::spawn(async move {
+            backend.services().remote_input.read_pairing_pin().await
+        });
+        cx.spawn(async move |view, cx| {
+            if let Ok(Ok(pin)) = read.await {
+                let _ = view.update(cx, |view, cx| {
+                    if view.detail == Some("phone") {
+                        view.settings_ui.pairing_pin = Some(pin.into_exposed());
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn configure_remote(&mut self, enabled: bool, port: u16, cx: &mut Context<Self>) {
         let backend = self.backend.clone();
         self.perform(cx, async move {
@@ -135,14 +153,12 @@ impl Desktop {
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
-                                .items_center()
+                                .items_start()
                                 .gap(px(8. * s))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
                                         .text_size(px(12. * s))
                                         .text_color(c.ink_2)
                                         .font_family("monospace")
@@ -160,8 +176,12 @@ impl Desktop {
                         ),
                 );
             }
+            let pin_display = self.settings_ui.pairing_pin.clone();
             panel = panel.child(
                 self.setting_row("settings.remoteInput.pinLabel")
+                    .when_some(pin_display, |row, pin| {
+                        row.child(self.kbd_badge(pin))
+                    })
                     .child(self.ol_button_icon(
                         "copy-pin",
                         "copy",
@@ -181,10 +201,17 @@ impl Desktop {
                                         return;
                                     }
                                     match result {
-                                        Ok(Ok(pin)) => view.copy(pin.into_exposed(), cx),
+                                        Ok(Ok(pin)) => {
+                                            let exposed = pin.into_exposed();
+                                            view.settings_ui.pairing_pin = Some(exposed.clone());
+                                            view.copy(exposed, cx);
+                                        }
                                         _ => {
-                                            view.notice = Some(view.t("common.operationFailed"));
-                                            cx.notify();
+                                            view.show_toast(
+                                                view.t("common.operationFailed"),
+                                                true,
+                                                cx,
+                                            );
                                         }
                                     }
                                 });
@@ -200,6 +227,7 @@ impl Desktop {
                         cx,
                         |view, _, cx| {
                             let backend = view.backend.clone();
+                            view.settings_ui.pairing_pin = None;
                             view.perform(cx, async move {
                                 backend
                                     .services()
@@ -208,6 +236,7 @@ impl Desktop {
                                     .await?;
                                 Ok(())
                             });
+                            view.load_pairing_pin(cx);
                         },
                     )),
             );
@@ -230,7 +259,14 @@ impl Desktop {
                 false,
                 cx,
                 move |view, window, cx| {
-                    view.preference(window, cx, |prefs| prefs.theme = theme.into());
+                    if view.preference(window, cx, |prefs| prefs.theme = theme.into()) {
+                        let mode = match theme {
+                            "light" => openless_core::shared_types::ThemeMode::Light,
+                            "dark" => openless_core::shared_types::ThemeMode::Dark,
+                            _ => openless_core::shared_types::ThemeMode::System,
+                        };
+                        view.update_setting(cx, move |p| p.theme_mode = mode);
+                    }
                 },
             ));
         }
@@ -287,7 +323,7 @@ impl Desktop {
             font_options,
             Corner::TopLeft,
             Some(c.surface_2),
-            240.0,
+            280.0,
             cx,
             |view, val, window, cx| {
                 view.preference(window, cx, |settings| {
@@ -321,7 +357,7 @@ impl Desktop {
                 .collect(),
             Corner::TopLeft,
             Some(c.surface_2),
-            240.0,
+            280.0,
             cx,
             |view, val, window, cx| {
                 view.preference(window, cx, |prefs| prefs.font_scale = val);
@@ -340,7 +376,7 @@ impl Desktop {
                 .collect(),
             Corner::TopLeft,
             Some(c.surface_2),
-            240.0,
+            280.0,
             cx,
             |view, val, window, cx| {
                 view.preference(window, cx, |settings| settings.typography.width = val);
@@ -389,7 +425,7 @@ impl Desktop {
             locale_options,
             Corner::TopLeft,
             Some(c.surface_2),
-            240.0,
+            280.0,
             cx,
             |view, val, window, cx| {
                 view.preference(window, cx, |prefs| prefs.locale = val);
@@ -479,33 +515,49 @@ impl Desktop {
                         cx,
                         |p, v| p.capsule_style = v,
                     ))
-                    .child(self.choices(
-                        "settings.recording.capsuleDisplayModeLabel",
-                        p.capsule_display_mode_v2.unwrap_or(p.capsule_display_mode),
-                        &[
-                            (
-                                CapsuleDisplayMode::CursorScreen,
-                                "settings.recording.capsuleDisplayCursorScreen",
-                            ),
-                            (
-                                CapsuleDisplayMode::PrimaryScreen,
-                                "settings.recording.capsuleDisplayPrimaryScreen",
-                            ),
-                            (
-                                CapsuleDisplayMode::ForegroundWindowScreen,
-                                "settings.recording.capsuleDisplayForegroundWindowScreen",
-                            ),
-                            (
-                                CapsuleDisplayMode::AllScreens,
-                                "settings.recording.capsuleDisplayAllScreens",
-                            ),
-                        ],
-                        cx,
-                        |p, v| {
-                            p.capsule_display_mode = v;
-                            p.capsule_display_mode_v2 = Some(v);
-                        },
-                    ))
+                    .child({
+                        let modes: &[(CapsuleDisplayMode, &str)] = if cfg!(target_os = "macos") {
+                            &[
+                                (
+                                    CapsuleDisplayMode::CursorScreen,
+                                    "settings.recording.capsuleDisplayCursorScreen",
+                                ),
+                                (
+                                    CapsuleDisplayMode::AllScreens,
+                                    "settings.recording.capsuleDisplayAllScreens",
+                                ),
+                            ]
+                        } else {
+                            &[
+                                (
+                                    CapsuleDisplayMode::CursorScreen,
+                                    "settings.recording.capsuleDisplayCursorScreen",
+                                ),
+                                (
+                                    CapsuleDisplayMode::PrimaryScreen,
+                                    "settings.recording.capsuleDisplayPrimaryScreen",
+                                ),
+                                (
+                                    CapsuleDisplayMode::ForegroundWindowScreen,
+                                    "settings.recording.capsuleDisplayForegroundWindowScreen",
+                                ),
+                                (
+                                    CapsuleDisplayMode::AllScreens,
+                                    "settings.recording.capsuleDisplayAllScreens",
+                                ),
+                            ]
+                        };
+                        self.choices(
+                            "settings.recording.capsuleDisplayModeLabel",
+                            p.capsule_display_mode_v2.unwrap_or(p.capsule_display_mode),
+                            modes,
+                            cx,
+                            |p, v| {
+                                p.capsule_display_mode = v;
+                                p.capsule_display_mode_v2 = Some(v);
+                            },
+                        )
+                    })
                     .child(self.switch(
                         "settings.recording.capsuleTranscriptLabel",
                         p.capsule_transcript_enabled,
@@ -552,7 +604,7 @@ impl Desktop {
                 mic_options,
                 Corner::TopLeft,
                 Some(c.surface_2),
-                240.0,
+                280.0,
                 cx,
                 |view, device, _, cx| {
                     view.update_control("settings.recording.microphoneLabel", cx, move |p| {
@@ -591,27 +643,29 @@ impl Desktop {
                 cx,
                 |p, v| p.mute_during_recording = v,
             ))
-            .child(self.switch(
-                "settings.recording.silenceAutoStopLabel",
-                p.silence_auto_stop_enabled,
-                cx,
-                |p, v| p.silence_auto_stop_enabled = v,
-            ))
-            .when(p.silence_auto_stop_enabled, |card| {
-                card.child(self.choices(
-                    "settings.recording.silenceAutoStopSecondsLabel",
-                    p.silence_auto_stop_seconds,
-                    &[
-                        (1., "1 s"),
-                        (1.5, "1.5 s"),
-                        (2., "2 s"),
-                        (3., "3 s"),
-                        (4., "4 s"),
-                        (5., "5 s"),
-                    ],
+            .when(p.hotkey.mode == openless_core::HotkeyMode::Toggle, |card| {
+                card.child(self.switch(
+                    "settings.recording.silenceAutoStopLabel",
+                    p.silence_auto_stop_enabled,
                     cx,
-                    |p, v| p.silence_auto_stop_seconds = v,
+                    |p, v| p.silence_auto_stop_enabled = v,
                 ))
+                .when(p.silence_auto_stop_enabled, |card| {
+                    card.child(self.choices(
+                        "settings.recording.silenceAutoStopSecondsLabel",
+                        p.silence_auto_stop_seconds,
+                        &[
+                            (1., "1 s"),
+                            (1.5, "1.5 s"),
+                            (2., "2 s"),
+                            (3., "3 s"),
+                            (4., "4 s"),
+                            (5., "5 s"),
+                        ],
+                        cx,
+                        |p, v| p.silence_auto_stop_seconds = v,
+                    ))
+                })
             })
             .child(self.switch(
                 "settings.recording.stableTranscriptionLabel",
@@ -708,7 +762,7 @@ impl Desktop {
             .flex_col()
             .gap(px(8. * s))
             .child(basic)
-            .child(activation)
+            .when(cfg!(windows), |col| col.child(activation))
     }
 
     fn text_input(&self, p: &UserPreferences, cx: &Context<Self>) -> Div {
@@ -736,7 +790,7 @@ impl Desktop {
                         p.selection_voice_intent_mode = if v {
                             openless_core::SelectionVoiceIntentMode::Auto
                         } else {
-                            openless_core::SelectionVoiceIntentMode::Prompt
+                            openless_core::SelectionVoiceIntentMode::Heuristic
                         }
                     },
                 ))
@@ -751,6 +805,20 @@ impl Desktop {
                 cx,
                 |p, v| p.insert_at_current_cursor = v,
             ))
+            .child(self.switch(
+                "settings.advanced.streamingInsertLabel",
+                p.streaming_insert,
+                cx,
+                |p, v| p.streaming_insert = v,
+            ))
+            .when(p.streaming_insert, |card| {
+                card.child(self.switch(
+                    "settings.advanced.streamingInsertSaveClipboardLabel",
+                    p.streaming_insert_save_clipboard,
+                    cx,
+                    |p, v| p.streaming_insert_save_clipboard = v,
+                ))
+            })
             .child(self.switch(
                 "settings.recording.restoreClipboardLabel",
                 p.restore_clipboard_after_paste,
@@ -972,25 +1040,28 @@ impl Desktop {
                         .gap(px(2. * s))
                         .child(
                             div()
-                                .text_size(px(18.5 * s))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c.ink)
-                                .child("OpenLess"),
-                        )
-                        .child(
-                            div()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_x(px(6. * s))
-                                .text_size(px(13. * s))
-                                .text_color(c.ink_3)
-                                .child(self.t("modal.about.tagline"))
+                                .gap(px(8. * s))
                                 .child(
                                     div()
-                                        .whitespace_nowrap()
-                                        .child(format!("· v{}", env!("CARGO_PKG_VERSION"))),
-                                ),
+                                        .text_size(px(18.5 * s))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c.ink)
+                                        .child("OpenLess"),
+                                )
+                                .child(self.pill(
+                                    format!("v{}", env!("CARGO_PKG_VERSION")),
+                                    crate::desktop::components::PillTone::Default,
+                                    crate::desktop::components::PillSize::Sm,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13. * s))
+                                .text_color(c.ink_3)
+                                .child(self.t("modal.about.tagline")),
                         ),
                 )
                 .child(self.update_controls(cx)),
@@ -1023,7 +1094,14 @@ impl Desktop {
                     ButtonVariant::Secondary,
                     ButtonSize::Sm,
                     cx,
-                    |_, _, cx| cx.open_url("https://openless.top/en/docs/installation/"),
+                    |view, _, cx| {
+                        let url = if view.catalog.language().starts_with("zh") {
+                            "https://openless.top/zh/docs/installation/"
+                        } else {
+                            "https://openless.top/en/docs/installation/"
+                        };
+                        cx.open_url(url);
+                    },
                 )
                 .into_any_element(),
             ))

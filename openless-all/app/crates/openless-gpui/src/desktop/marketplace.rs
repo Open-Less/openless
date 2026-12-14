@@ -92,13 +92,15 @@ impl Desktop {
                 view.market.login_task = None;
                 match login {
                     Ok(login) => {
-                        view.notice = Some(
+                        view.show_toast(
                             view.t("marketplace.oauth.successAs")
                                 .replace("{{login}}", &login),
+                            false,
+                            cx,
                         );
                         view.reload(cx);
                     }
-                    Err(error) => view.notice = Some(error.to_string()),
+                    Err(error) => view.show_toast(error.to_string(), true, cx),
                 }
                 cx.notify();
             });
@@ -147,6 +149,19 @@ impl Desktop {
         let s = self.scale();
         let mut bar = self.row().gap(px(8. * s));
         if self.data.market_auth {
+            let login = self
+                .backend
+                .get_preferences()
+                .marketplace_dev_login
+                .trim()
+                .to_owned();
+            if !login.is_empty() {
+                bar = bar.child(self.pill(
+                    format!("@{login}"),
+                    PillTone::Default,
+                    PillSize::Md,
+                ));
+            }
             bar = bar
                 .child(self.ol_button_icon(
                     "market-mine-btn",
@@ -358,6 +373,9 @@ impl Desktop {
                             ButtonSize::Sm,
                             cx,
                             move |view, window, cx| {
+                                if view.pending {
+                                    return;
+                                }
                                 let answer = window.prompt(
                                     PromptLevel::Warning,
                                     &view.t("marketplace.uploadTitle"),
@@ -371,12 +389,26 @@ impl Desktop {
                                 let backend = view.backend.clone();
                                 let id = id.clone();
                                 let origin = origin.clone();
-                                view.perform(cx, async move {
-                                    if answer.await? == 0 {
-                                        backend.services().marketplace.upload(id, origin).await?;
+                                cx.spawn_in(window, async move |view, cx| {
+                                    if !matches!(answer.await, Ok(0)) {
+                                        return;
                                     }
-                                    Ok(())
-                                });
+                                    let _ = view.update_in(cx, |view, _, cx| {
+                                        if view.pending {
+                                            return;
+                                        }
+                                        view.market.uploading = false;
+                                        view.pending_toast = Some(view.t("marketplace.uploaded"));
+                                        let backend = backend.clone();
+                                        let id = id.clone();
+                                        let origin = origin.clone();
+                                        view.perform(cx, async move {
+                                            backend.services().marketplace.upload(id, origin).await?;
+                                            Ok(())
+                                        });
+                                    });
+                                })
+                                .detach();
                             },
                         )),
                 );
@@ -467,6 +499,9 @@ impl Desktop {
                         ButtonSize::Sm,
                         cx,
                         move |view, window, cx| {
+                            if view.pending {
+                                return;
+                            }
                             let answer = window.prompt(
                                 PromptLevel::Warning,
                                 &view
@@ -546,6 +581,26 @@ impl Desktop {
                                             view.market_detail(detail.clone(), cx);
                                         })),
                                 )
+                                .when(mine, |row| {
+                                    let state = self
+                                        .data
+                                        .marketplace_states
+                                        .get(&item.id)
+                                        .map(String::as_str)
+                                        .unwrap_or("unknown");
+                                    let tone = match state {
+                                        "approved" => PillTone::Ok,
+                                        "pending" | "rejected" => PillTone::Warn,
+                                        _ => PillTone::Default,
+                                    };
+                                    let key = format!("marketplace.state.{state}");
+                                    let text = self.t(&key);
+                                    row.child(self.pill(
+                                        if text == key { state.to_owned() } else { text },
+                                        tone,
+                                        PillSize::Sm,
+                                    ))
+                                })
                                 .child(self.pill(
                                     format!("v{}", item.version),
                                     PillTone::Outline,

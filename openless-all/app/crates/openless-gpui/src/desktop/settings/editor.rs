@@ -1,5 +1,5 @@
 use super::*;
-use gpui_component::input::InputState;
+use gpui_component::input::{InputEvent, InputState};
 use openless_core::web_search::SearchProvider;
 
 #[derive(Clone)]
@@ -26,6 +26,7 @@ pub(super) struct Editor {
     value: gpui::Entity<InputState>,
     secret: Option<gpui::Entity<InputState>>,
     operation: Option<u64>,
+    _subs: Vec<gpui::Subscription>,
 }
 
 impl Field {
@@ -87,11 +88,44 @@ impl Desktop {
             Field::Server => p.sync_custom_server_origin.unwrap_or_default(),
             Field::Search(SearchProvider::Searxng) => self
                 .data
-                .search_provider
+                .search_config
                 .as_ref()
-                .filter(|(kind, _, _)| *kind == SearchProvider::Searxng)
-                .map(|(_, url, _)| url.clone())
+                .map(|cfg| {
+                    if cfg.provider == SearchProvider::Searxng && !cfg.endpoint.is_empty() {
+                        cfg.endpoint.clone()
+                    } else {
+                        cfg.provider_configs
+                            .get(SearchProvider::Searxng.as_key())
+                            .map(|c| c.endpoint.clone())
+                            .unwrap_or_default()
+                    }
+                })
                 .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let initial_secret = match &field {
+            Field::Server => self.data.custom_sync_token.clone().unwrap_or_default(),
+            Field::Search(provider)
+                if matches!(
+                    provider,
+                    SearchProvider::Brave | SearchProvider::Tavily | SearchProvider::Hybrid
+                ) =>
+            {
+                self.data
+                    .search_config
+                    .as_ref()
+                    .map(|cfg| {
+                        if cfg.provider == *provider && !cfg.api_key.is_empty() {
+                            cfg.api_key.clone()
+                        } else {
+                            cfg.provider_configs
+                                .get(provider.as_key())
+                                .map(|c| c.api_key.clone())
+                                .unwrap_or_default()
+                        }
+                    })
+                    .unwrap_or_default()
+            }
             _ => String::new(),
         };
         let multiline = matches!(field, Field::Script | Field::Prompt | Field::Keywords);
@@ -102,9 +136,31 @@ impl Desktop {
                     SearchProvider::Brave | SearchProvider::Tavily | SearchProvider::Hybrid
                 )
         )
-        .then(|| cx.new(|cx| InputState::new(window, cx).masked(true)));
+        .then(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).masked(true));
+            if !initial_secret.is_empty() {
+                input.update(cx, |state, cx| state.set_value(initial_secret, window, cx));
+            }
+            input
+        });
         let value = cx.new(|cx| InputState::new(window, cx).multi_line(multiline));
         value.update(cx, |input, cx| input.set_value(text, window, cx));
+        let mut _subs = vec![cx.subscribe(&value, move |view, _, event: &InputEvent, cx| {
+            match event {
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter { .. } if !multiline => view.save_settings_editor(cx),
+                _ => {}
+            }
+        })];
+        if let Some(sec) = &secret {
+            _subs.push(cx.subscribe(sec, |view, _, event: &InputEvent, cx| {
+                match event {
+                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                    InputEvent::PressEnter { .. } => view.save_settings_editor(cx),
+                    _ => {}
+                }
+            }));
+        }
         if !matches!(field, Field::ForgetExpression) {
             let focus = if matches!(field, Field::Search(_)) {
                 secret.as_ref().unwrap_or(&value)
@@ -118,6 +174,7 @@ impl Desktop {
             value,
             secret,
             operation: None,
+            _subs,
         });
         cx.notify();
     }
@@ -182,12 +239,12 @@ impl Desktop {
             Field::Server => {
                 panel = panel
                     .child(self.label(self.t("cloudSyncE2ee.customServerHint")))
-                    .child(self.text_field(&editor.value).cleanable(true))
+                    .child(self.text_field(&editor.value).mono().cleanable(true))
             }
             Field::Search(SearchProvider::Searxng) => {
                 panel = panel
                     .child(self.label("SearXNG · https://…/search"))
-                    .child(self.text_field(&editor.value))
+                    .child(self.text_field(&editor.value).mono().cleanable(true))
             }
             Field::Search(provider) => {
                 panel = panel.child(self.label(super::advanced::provider_name(provider)))
@@ -203,9 +260,22 @@ impl Desktop {
             } else {
                 "API Key".to_owned()
             };
+            let current_secret = secret.read(cx).value().trim().to_owned();
+            let mut label_row = self.row().justify_between().child(self.label(label));
+            if !current_secret.is_empty() {
+                label_row = label_row.child(self.ol_button_icon(
+                    "copy-editor-secret",
+                    "copy",
+                    self.t("common.copy"),
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, _, cx| view.copy(current_secret.clone(), cx),
+                ));
+            }
             panel = panel
-                .child(self.label(label))
-                .child(self.text_field(secret).mask_toggle());
+                .child(label_row)
+                .child(self.text_field(secret).mask_toggle().mono().cleanable(true));
         }
         let is_clear = matches!(editor.field, Field::ForgetExpression);
         panel.child(
@@ -262,16 +332,14 @@ impl Desktop {
         match field {
             Field::Number { range, apply, .. } => {
                 let Some(number) = value.parse::<i32>().ok().filter(|n| range.contains(n)) else {
-                    self.notice = Some(format!("{} – {}", range.start(), range.end()));
-                    cx.notify();
+                    self.show_toast(format!("{} – {}", range.start(), range.end()), true, cx);
                     return;
                 };
                 self.update_control(key, cx, move |p| apply(p, number));
             }
             Field::Port => {
                 let Some(port) = value.parse::<u16>().ok().filter(|n| *n >= 1024) else {
-                    self.notice = Some("1024 – 65535".into());
-                    cx.notify();
+                    self.show_toast("1024 – 65535".into(), true, cx);
                     return;
                 };
                 self.configure_remote(
@@ -280,50 +348,51 @@ impl Desktop {
                     cx,
                 );
             }
-            Field::Server => self.perform(cx, async move {
-                backend
-                    .cloud_sync_e2ee_configure_server((!value.is_empty()).then_some(value), secret)
-                    .await?;
-                Ok(())
-            }),
-            Field::Search(provider) => self.perform(cx, async move {
-                let mut config = crate::service::search_config(&backend).await?;
-                if config.provider != provider {
-                    config.api_key.clear();
-                    config.endpoint.clear();
-                }
+            Field::Server => {
+                self.pending_toast = Some(self.t("common.saved"));
+                self.perform(cx, async move {
+                    crate::app_service::configure_custom_sync_server(
+                        &backend,
+                        (!value.is_empty()).then_some(value),
+                        secret,
+                    )
+                    .await
+                });
+            }
+            Field::Search(provider) => {
                 if matches!(
                     provider,
                     SearchProvider::Brave | SearchProvider::Tavily | SearchProvider::Hybrid
-                ) {
-                    if !secret.is_empty() {
-                        config.api_key = secret;
-                    }
-                    anyhow::ensure!(!config.api_key.trim().is_empty(), "API Key");
+                ) && secret.is_empty()
+                {
+                    self.show_toast(self.t("settings.providers.apiKeyMissing"), true, cx);
+                    return;
                 }
-                if provider == SearchProvider::Searxng {
-                    anyhow::ensure!(
-                        value.starts_with("https://") || value.starts_with("http://"),
-                        "SearXNG URL"
-                    );
-                    config.endpoint = value;
+                if provider == SearchProvider::Searxng
+                    && !(value.starts_with("https://") || value.starts_with("http://"))
+                {
+                    self.show_toast(self.t("settings.providers.endpointInvalid"), true, cx);
+                    return;
                 }
-                config.provider = provider;
-                backend
-                    .set_credential(
-                        crate::service::search_key()?,
-                        openless_core::SecretValue::new(serde_json::to_string(&config)?),
-                    )
-                    .await?;
-                Ok(())
-            }),
-            Field::ForgetExpression => self.perform(cx, async move {
-                backend.clear_expression_profile()?;
-                Ok(())
-            }),
+                self.pending_toast = Some(self.t("common.saved"));
+                self.perform(cx, async move {
+                    crate::app_service::save_web_search(&backend, provider, secret, value).await?;
+                    Ok(())
+                });
+            }
+            Field::ForgetExpression => {
+                self.pending_toast = Some(self.t("common.saved"));
+                self.perform(cx, async move {
+                    backend.clear_expression_profile()?;
+                    Ok(())
+                });
+            }
             Field::Script if value.len() > openless_core::polish_strategy::MAX_SCRIPT_BYTES => {
-                self.notice = Some(self.t("settings.recording.polishStrategyScriptDesc"));
-                cx.notify();
+                self.show_toast(
+                    self.t("settings.recording.polishStrategyScriptDesc"),
+                    true,
+                    cx,
+                );
                 return;
             }
             field => self.update_control(key, cx, move |p| match field {

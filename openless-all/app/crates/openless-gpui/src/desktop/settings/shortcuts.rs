@@ -234,7 +234,8 @@ impl Desktop {
                 .map_err(|error| error.to_string())
                 .and_then(|_| match target.as_str() {
                     "dictation" => openless_core::reject_bare_shift_dictation_shortcut(key),
-                    "translation" | "skip" => Ok(()),
+                    "translation" => Ok(()),
+                    "skip" if !cfg!(windows) => Ok(()),
                     _ => openless_core::reject_modifier_only_action_shortcut(key),
                 });
             if let Err(error) = valid {
@@ -287,7 +288,12 @@ impl Desktop {
             "space" => "Space".into(),
             "enter" => "Enter".into(),
             "backspace" => "Backspace".into(),
-            key if key.len() == 1 || key.starts_with('f') => key.to_ascii_uppercase(),
+            key if key.len() == 1
+                || (key.starts_with('f')
+                    && key[1..].parse::<u8>().is_ok_and(|n| (1..=24).contains(&n))) =>
+            {
+                key.to_ascii_uppercase()
+            }
             other => other.to_owned(),
         };
         self.store_binding(target, Some(ShortcutBinding { primary, modifiers }), cx);
@@ -426,6 +432,7 @@ impl Desktop {
                 ],
                 "dictation" if cfg!(target_os = "macos") => &[
                     "Fn",
+                    "MacDictationKey",
                     "RightOption",
                     "LeftOption",
                     "RightControl",
@@ -587,12 +594,41 @@ impl Desktop {
             }
             results = results.child(self.shortcut_row(id, title, prefs, cx));
             if id == "skip" {
-                results = results.child(self.switch(
-                    "settings.shortcuts.skipAutoStylePicker",
-                    prefs.skip_auto_style_picker_enabled,
-                    cx,
-                    |p, v| p.skip_auto_style_picker_enabled = v,
-                ));
+                results = results.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12. * s))
+                        .min_h(px(58. * s))
+                        .py(px(10. * s))
+                        .border_b(px(0.5))
+                        .border_color(c.line_soft)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(140. * s))
+                                .text_size(px(13.5 * s))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c.ink)
+                                .child(self.t("settings.shortcuts.skipAutoStylePicker")),
+                        )
+                        .child(self.ol_switch(
+                            "settings.shortcuts.skipAutoStylePicker",
+                            prefs.skip_auto_style_picker_enabled,
+                            false,
+                            self.pending,
+                            cx,
+                            |view, next, _, cx| {
+                                view.update_control(
+                                    "settings.shortcuts.skipAutoStylePicker",
+                                    cx,
+                                    move |p| p.skip_auto_style_picker_enabled = next,
+                                );
+                            },
+                        )),
+                );
             }
             shown += 1;
         }

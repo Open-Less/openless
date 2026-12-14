@@ -49,6 +49,99 @@ impl DeepSeekSuiteConfig {
     pub fn configured(&self) -> bool {
         !self.api_key.trim().is_empty()
     }
+
+    pub fn validate(&self) -> Result<(), BackendError> {
+        if !matches!(self.voice.as_str(), "stella" | "tide") {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "Unknown DeepSeek voice",
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn save(&self, store: &dyn CredentialStore) -> Result<(), BackendError> {
+        self.validate()?;
+        let key = CredentialKey::new(CredentialNamespace::Application, None, CONFIG_ACCOUNT)?;
+        let serialized = serde_json::to_string(self).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::Internal,
+                "Failed to serialize DeepSeek suite configuration",
+            )
+        })?;
+        store.write(key, crate::SecretValue::new(serialized)).await
+    }
+
+    /// Loads `deepseek_suite.config`, or migrates an active official DeepSeek LLM channel key
+    /// on first access (matching React `ensureDeepSeekSuiteConfig`). Returns `(config, migrated)`.
+    pub async fn load_or_migrate(
+        store: &dyn CredentialStore,
+    ) -> Result<(Self, bool), BackendError> {
+        let key = CredentialKey::new(CredentialNamespace::Application, None, CONFIG_ACCOUNT)?;
+        if let Some(raw) = store.read(key.clone()).await? {
+            return Ok((Self::parse(raw.expose_secret())?, false));
+        }
+        let mut channels = store.list_channels(crate::ChannelKind::Llm).await?;
+        channels.retain(|c| c.enabled && c.provider_type == "deepseek");
+        channels.sort_by_key(|c| c.order);
+        for channel in channels {
+            let endpoint_key = CredentialKey::new(
+                CredentialNamespace::Llm,
+                Some(channel.id.clone()),
+                "ark.endpoint",
+            )?;
+            let endpoint = store
+                .read(endpoint_key.clone())
+                .await?
+                .map(|v| v.into_exposed())
+                .unwrap_or_default();
+            if !is_official_endpoint(&endpoint) {
+                continue;
+            }
+            let api_key_key = CredentialKey::new(
+                CredentialNamespace::Llm,
+                Some(channel.id.clone()),
+                "ark.api_key",
+            )?;
+            let Some(secret) = store.read(api_key_key).await? else {
+                continue;
+            };
+            let trimmed = secret.expose_secret().trim().to_owned();
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Re-check before persisting in case another caller saved concurrently.
+            if let Some(existing) = store.read(key.clone()).await? {
+                return Ok((Self::parse(existing.expose_secret())?, false));
+            }
+            let migrated = Self {
+                api_key: trimmed,
+                ..Self::default()
+            };
+            migrated.save(store).await?;
+            return Ok((migrated, true));
+        }
+        Ok((Self::default(), false))
+    }
+}
+
+pub fn is_official_endpoint(endpoint: &str) -> bool {
+    let raw = if endpoint.trim().is_empty() {
+        ENDPOINT
+    } else {
+        endpoint.trim()
+    };
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.host_str() == Some("api.deepseek.com")
+        && url.port_or_known_default() == Some(443)
+        && matches!(url.path().trim_end_matches('/'), "" | "/v1")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
 }
 pub fn invocation(asr: bool) -> ProviderInvocation {
     let mut provider = ProviderInvocation::new(CHANNEL_ID, "deepseek");

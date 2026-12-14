@@ -960,17 +960,11 @@ impl Desktop {
             );
         }
 
-        let query = self.input.read(cx).value().trim().to_lowercase();
         let rules: Vec<&CorrectionRule> = self
             .data
             .rules
             .iter()
-            .filter(|rule| {
-                (!only_learned || learned_rule(rule))
-                    && (query.is_empty()
-                        || rule.pattern.to_lowercase().contains(&query)
-                        || rule.replacement.to_lowercase().contains(&query))
-            })
+            .filter(|rule| !only_learned || learned_rule(rule))
             .collect();
 
         if rules.is_empty() {
@@ -1519,7 +1513,8 @@ impl Desktop {
             };
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
-                .create_new(true)
+                .create(true)
+                .truncate(true)
                 .open(&path)?;
             if let Err(error) = file
                 .write_all(content.as_bytes())
@@ -1556,6 +1551,8 @@ impl Desktop {
             value.trim().to_owned()
         };
         let mut phrases = Vec::new();
+        let reenable_existing =
+            matches!(editor, Editor::Add(None)) && !self.vocab.templates.is_empty();
         match &editor {
             Editor::Add(_) => {
                 if !value.is_empty() {
@@ -1585,9 +1582,23 @@ impl Desktop {
             return;
         }
         let failure = self.t("common.operationFailed");
+        if !editor.deleting() {
+            self.pending_toast = Some(self.t("common.saved"));
+        }
         self.perform(cx, async move {
             match editor {
                 Editor::Add(group) | Editor::Import(group) => {
+                    if group.is_none() && reenable_existing {
+                        let targets: HashSet<String> =
+                            phrases.iter().map(|p| p.trim().to_lowercase()).collect();
+                        for item in backend.list_vocabulary()? {
+                            if !item.enabled
+                                && targets.contains(&item.phrase.trim().to_lowercase())
+                            {
+                                backend.set_vocabulary_enabled(&item.id, true)?;
+                            }
+                        }
+                    }
                     backend.append_vocabulary_phrases(group.as_deref(), phrases)?;
                 }
                 Editor::Word(None, id, _) => backend.update_vocabulary_phrase(&id, value)?,

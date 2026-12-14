@@ -482,10 +482,23 @@ impl Model {
         } else if phase == Phase::Cancelled || self.pending == Some(Action::Cancel) {
             self.catalog.text("capsule.cancelled")
         } else if phase == Phase::Failed {
-            self.state
-                .message
-                .clone()
-                .unwrap_or_else(|| self.catalog.text("capsule.error"))
+            match self.state.message.as_deref() {
+                Some("empty_transcript")
+                | Some("transcription provider returned an empty transcript") => {
+                    self.catalog.text("capsule.emptyTranscript")
+                }
+                Some("input_target_changed") => self.catalog.text("history.insertFailed"),
+                Some("CredentialMissing") => self.catalog.text("settings.providers.apiKeyMissing"),
+                Some("PermissionDenied") => format!(
+                    "{} · {}",
+                    self.catalog.text("settings.permissions.micLabel"),
+                    self.catalog.text("settings.permissions.denied")
+                ),
+                Some("Timeout") => self.catalog.text("settings.providers.requestTimeout"),
+                Some("Network") => self.catalog.text("common.networkError"),
+                Some(msg) if !msg.trim().is_empty() => msg.to_owned(),
+                _ => self.catalog.text("capsule.error"),
+            }
         } else if phase == Phase::Completed {
             self.receipt.clone().unwrap_or_else(|| "✓".into())
         } else if elapsed > 4.2 && processing(phase) {

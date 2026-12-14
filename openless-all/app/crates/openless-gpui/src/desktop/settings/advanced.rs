@@ -217,7 +217,12 @@ impl Desktop {
                     "settings.recording.recordAudioForDebugLabel",
                     p.record_audio_for_debug,
                     cx,
-                    |p, v| p.record_audio_for_debug = v,
+                    |p, v| {
+                        p.record_audio_for_debug = v;
+                        if v && !p.debug_archive_processed && !p.debug_archive_raw {
+                            p.debug_archive_processed = true;
+                        }
+                    },
                 ))
                 .when(p.record_audio_for_debug, |card| {
                     card.child(self.switch(
@@ -289,8 +294,24 @@ impl Desktop {
                 } else {
                     "askEntrySettings.loadFailed"
                 }),
-                None,
-                None,
+                (!self.loading).then(|| self.t("askEntrySettings.restoreDefaultsHint")),
+                (!self.loading).then(|| {
+                    self.ol_button(
+                        "restore-ask-defaults",
+                        self.t("askEntrySettings.restoreDefaults"),
+                        ButtonVariant::Primary,
+                        ButtonSize::Sm,
+                        cx,
+                        |view, _, cx| {
+                            let root = view.backend.data_dir().to_owned();
+                            view.pending_toast = Some(view.t("common.saved"));
+                            view.perform(cx, async move {
+                                crate::app_service::reset_entry_settings(&root)
+                            });
+                        },
+                    )
+                    .into_any_element()
+                }),
             ));
         };
         let mut panel = self.settings_section().gap(px(8. * s));
@@ -357,27 +378,9 @@ impl Desktop {
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         let root = view.backend.data_dir().to_owned();
+                        view.pending_toast = Some(view.t("common.saved"));
                         view.perform(cx, async move {
-                            use std::io::Write;
-                            let mut value = crate::service::load_entry_settings(&root)?;
-                            value["intentMode"] = serde_json::json!(mode);
-                            let path = root.join("ask-entry-settings.json");
-                            let temp = root.join(format!(".ask-{}.tmp", uuid::Uuid::new_v4()));
-                            let mut file = std::fs::OpenOptions::new()
-                                .create_new(true)
-                                .write(true)
-                                .open(&temp)?;
-                            let result = file
-                                .write_all(&serde_json::to_vec(&value)?)
-                                .and_then(|_| file.sync_all());
-                            drop(file);
-                            if let Err(error) =
-                                result.and_then(|_| std::fs::rename(&temp, &path))
-                            {
-                                let _ = std::fs::remove_file(temp);
-                                return Err(error.into());
-                            }
-                            Ok(())
+                            crate::app_service::save_entry_intent_mode(&root, mode)
                         });
                     })),
             );
@@ -389,7 +392,7 @@ impl Desktop {
         use SearchProvider::*;
         let s = self.scale();
         let c = self.colors;
-        let Some((selected, endpoint, configured)) = &self.data.search_provider else {
+        let Some(cfg) = &self.data.search_config else {
             return self.settings_section().child(self.empty_state_card(
                 "search",
                 if self.loading {
@@ -417,16 +420,33 @@ impl Desktop {
             ));
         };
         let mut panel = self.settings_section().gap(px(8. * s));
-        for provider in [Free, Hybrid, Tavily, Brave, Searxng, Off] {
-            let current = selected == &provider || (*selected == Auto && provider == Free);
+        for provider in [Free, FreeSerp, Hybrid, Bing, Tavily, Brave, Searxng, Off] {
+            let current = cfg.provider == provider || (cfg.provider == Auto && provider == Free);
             let title = provider_name(&provider);
+            let needs_config = matches!(provider, Hybrid | Tavily | Brave | Searxng);
+            let saved_entry = cfg.provider_configs.get(provider.as_key());
+            let has_key = if current {
+                !cfg.api_key.trim().is_empty()
+            } else {
+                saved_entry.is_some_and(|e| !e.api_key.trim().is_empty())
+            };
+            let has_endpoint = if current {
+                !cfg.endpoint.trim().is_empty()
+            } else {
+                saved_entry.is_some_and(|e| !e.endpoint.trim().is_empty())
+            };
+            let configured = match provider {
+                Searxng => has_endpoint,
+                Hybrid | Tavily | Brave => has_key,
+                _ => false,
+            };
             panel = panel.child(
                 div()
                     .id(title)
                     .tab_index(0)
                     .w_full()
                     .px(px(14. * s))
-                    .py(px(12. * s))
+                    .py(px(11. * s))
                     .rounded(px(RADIUS_PANEL * s))
                     .bg(if current {
                         c.blue_soft
@@ -444,54 +464,111 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8. * s))
                     .child(
                         div()
-                            .text_size(px(13.5 * s))
-                            .font_weight(if current {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(if current { c.blue } else { c.ink })
-                            .child(title),
+                            .flex()
+                            .items_center()
+                            .gap(px(8. * s))
+                            .child(
+                                div()
+                                    .text_size(px(13.5 * s))
+                                    .font_weight(if current {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(if current { c.blue } else { c.ink })
+                                    .child(title),
+                            )
+                            .when(configured, |r| {
+                                r.child(self.pill(
+                                    self.t("common.apiKeySaved"),
+                                    PillTone::Ok,
+                                    PillSize::Sm,
+                                ))
+                            }),
                     )
-                    .when(current, |row| {
-                        row.child(
-                            crate::assets::icon("check")
-                                .size(px(14. * s))
-                                .text_color(c.blue),
-                        )
-                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6. * s))
+                            .when(needs_config, |r| {
+                                r.child(
+                                    crate::assets::icon("pencil")
+                                        .size(px(13. * s))
+                                        .text_color(c.ink_4),
+                                )
+                            })
+                            .when(current, |r| {
+                                r.child(
+                                    crate::assets::icon("check")
+                                        .size(px(14. * s))
+                                        .text_color(c.blue),
+                                )
+                            }),
+                    )
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        view.begin_settings_editor(Field::Search(provider.clone()), window, cx);
+                        if needs_config {
+                            view.begin_settings_editor(Field::Search(provider), window, cx);
+                        } else {
+                            let backend = view.backend.clone();
+                            view.pending_toast = Some(view.t("common.saved"));
+                            view.perform(cx, async move {
+                                crate::app_service::save_web_search(
+                                    &backend,
+                                    provider,
+                                    String::new(),
+                                    String::new(),
+                                )
+                                .await?;
+                                Ok(())
+                            });
+                        }
                     })),
             );
         }
-        panel
-            .when(*configured, |card| {
-                card.child(div().pt(px(4. * s)).child(self.pill(
-                    self.t("common.apiKeySaved"),
-                    PillTone::Ok,
-                    PillSize::Md,
-                )))
-            })
-            .when(!endpoint.is_empty(), |card| {
-                card.child(self.label(endpoint.clone()))
-            })
+        panel.when(!cfg.endpoint.trim().is_empty(), |card| {
+            card.child(
+                div()
+                    .pt(px(4. * s))
+                    .px(px(12. * s))
+                    .py(px(6. * s))
+                    .rounded(px(RADIUS_CONTROL * s))
+                    .bg(c.surface_raised)
+                    .text_size(px(12. * s))
+                    .font_family("monospace")
+                    .text_color(c.ink_2)
+                    .child(cfg.endpoint.clone()),
+            )
+        })
     }
 
     fn diagnostics(&self, cx: &Context<Self>) -> Div {
         let s = self.scale();
         let mut panel = self.settings_section().child(self.permission_controls(cx));
         if let Some(status) = &self.data.hotkey_status {
-            panel = panel.child(
-                self.setting_row("settings.shortcuts.title")
-                    .child(self.pill(
-                        format!("{:?} · {:?}", status.adapter, status.state),
-                        PillTone::Default,
-                        PillSize::Md,
-                    )),
-            );
+            let adapter = match status.adapter {
+                openless_core::HotkeyAdapterKind::MacEventTap => "macOS Event Tap",
+                openless_core::HotkeyAdapterKind::WindowsLowLevel => "Windows Hook",
+                openless_core::HotkeyAdapterKind::Fcitx5 => "fcitx5",
+                openless_core::HotkeyAdapterKind::Unavailable => "Unavailable",
+            };
+            let (state_text, tone) = match status.state {
+                openless_core::HotkeyStatusState::Installed => {
+                    (self.t("settings.permissions.hotkeyInstalled"), PillTone::Ok)
+                }
+                openless_core::HotkeyStatusState::Starting => {
+                    (self.t("settings.permissions.hotkeyStarting"), PillTone::Blue)
+                }
+                openless_core::HotkeyStatusState::Failed => {
+                    (self.t("settings.permissions.hotkeyFailed"), PillTone::Warn)
+                }
+            };
+            panel = panel.child(self.setting_row("settings.shortcuts.title").child(
+                self.pill(format!("{adapter} · {state_text}"), tone, PillSize::Md),
+            ));
             if let Some(message) = &status.message {
                 panel = panel.child(self.label(message.clone()));
             }

@@ -15,6 +15,14 @@ pub struct WindowActions(pub Sender<Message>);
 
 impl openless_core::HostActions for WindowActions {
     fn request(&self, action: HostAction) -> Result<(), openless_core::BackendError> {
+        // The GPUI capsule is driven directly by DictationStateChanged snapshots;
+        // never let a full UI inbox abort Core's dictation startup on feedback actions.
+        if matches!(
+            action,
+            HostAction::ShowDictationFeedback | HostAction::HideDictationFeedback
+        ) {
+            return Ok(());
+        }
         self.0.try_send(Message::Host(action)).map_err(|_| {
             openless_core::BackendError::new(
                 openless_core::BackendErrorCode::Busy,

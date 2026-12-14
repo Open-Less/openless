@@ -1,6 +1,6 @@
 use super::{Desktop, Dialog, Page, UiPreferences};
 use gpui::{Context, Window};
-use openless_core::{SettingsUpdateOptions, UserPreferences, settings::NoopSettingsRuntime};
+use openless_core::UserPreferences;
 
 impl Desktop {
     pub(super) fn item_label(&self, page: Page, id: &str) -> String {
@@ -38,10 +38,9 @@ impl Desktop {
         }
         let raw = self.input.read(cx).value().to_string();
         let text = raw.trim().to_owned();
-        let secondary = self.secondary.read(cx).value().to_string();
-        if text.is_empty()
-            || !matches!(self.page, Page::Corrections | Page::Translation | Page::Ask)
-        {
+        let secondary_raw = self.secondary.read(cx).value().to_string();
+        let secondary = secondary_raw.trim().to_owned();
+        if text.is_empty() || !matches!(self.page, Page::Corrections | Page::Ask) {
             return;
         }
         let backend = self.backend.clone();
@@ -50,17 +49,14 @@ impl Desktop {
             self.submit_ask(raw, cx);
             return;
         }
-        self.clear_on_success = Some((page, raw, secondary.clone()));
+        if text.matches("{num}").count() > 1 || secondary.matches("{num}").count() > 1 {
+            self.show_toast(self.t("vocab.corrections.invalid"), true, cx);
+            return;
+        }
+        self.clear_on_success = Some((page, raw, secondary_raw));
+        self.pending_toast = Some(self.t("common.saved"));
         self.perform(cx, async move {
-            match page {
-                Page::Corrections => {
-                    backend.add_correction_rule(text, secondary)?;
-                }
-                Page::Translation => {
-                    backend.add_translation_target(text)?;
-                }
-                _ => unreachable!(),
-            }
+            backend.add_correction_rule(text, secondary)?;
             Ok(())
         });
     }
@@ -92,11 +88,7 @@ impl Desktop {
             Dialog::Delete(page, id) => self.perform(cx, async move {
                 match page {
                     Page::History | Page::QuickNote => {
-                        backend.delete_history(&id)?;
-                        openless_core::history_retranscription::remove_recording_files(
-                            backend.data_dir(),
-                            &id,
-                        )?;
+                        crate::app_service::delete_history_entry(&backend, &id)?;
                     }
                     Page::Vocabulary => backend.remove_vocabulary(&id)?,
                     Page::Corrections => backend.remove_correction_rule(&id)?,
@@ -105,12 +97,7 @@ impl Desktop {
                 Ok(())
             }),
             Dialog::ClearHistory => self.perform(cx, async move {
-                for id in backend.clear_history_with_removed_ids()? {
-                    openless_core::history_retranscription::remove_recording_files(
-                        backend.data_dir(),
-                        &id,
-                    )?;
-                }
+                crate::app_service::clear_history_entries(&backend)?;
                 Ok(())
             }),
             Dialog::DeleteImage(id, sequence, _) => self.perform(cx, async move {
@@ -191,21 +178,7 @@ impl Desktop {
     ) {
         let backend = self.backend.clone();
         self.perform(cx, async move {
-            let (mut preferences, revision) = backend.settings_snapshot();
-            edit(&mut preferences);
-            let options = SettingsUpdateOptions::STRICT.at_revision(revision);
-            let proxy = preferences.use_system_proxy;
-            #[cfg(target_os = "linux")]
-            if openless_linux_host::fcitx5_available() {
-                let runtime = openless_linux_host::LinuxSettingsRuntime::hotkeys_only();
-                backend.update_settings(preferences, options, &runtime)?;
-            } else {
-                backend.update_settings(preferences, options, &NoopSettingsRuntime)?;
-            }
-            #[cfg(not(target_os = "linux"))]
-            backend.update_settings(preferences, options, &NoopSettingsRuntime)?;
-            openless_core::net::set_use_system_proxy(proxy);
-            Ok(())
+            crate::app_service::update_preferences(&backend, edit).await
         });
     }
 }

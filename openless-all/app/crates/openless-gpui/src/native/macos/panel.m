@@ -3,9 +3,24 @@
 
 void openless_panel_show(void *rawView) {
     NSWindow *window = [(__bridge NSView *)rawView window];
+    if (!window) return;
+    NSWindowStyleMask mask = (window.styleMask & ~NSWindowStyleMaskTitled) | NSWindowStyleMaskBorderless;
+    if ([window isKindOfClass:[NSPanel class]]) {
+        mask |= NSWindowStyleMaskNonactivatingPanel;
+        NSPanel *panel = (NSPanel *)window;
+        panel.floatingPanel = YES;
+        panel.becomesKeyOnlyIfNeeded = YES;
+    }
+    if (window.styleMask != mask) {
+        window.styleMask = mask;
+    }
+    window.backgroundColor = [NSColor clearColor];
+    window.animationBehavior = NSWindowAnimationBehaviorNone;
     window.hidesOnDeactivate = NO;
     window.canHide = NO;
-    window.ignoresMouseEvents = YES;
+    if (!window.isVisible) {
+        window.ignoresMouseEvents = YES;
+    }
     window.level = NSStatusWindowLevel;
     window.hasShadow = NO;
     window.opaque = NO;

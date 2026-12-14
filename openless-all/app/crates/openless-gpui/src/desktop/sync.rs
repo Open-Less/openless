@@ -2,10 +2,11 @@ use super::components::{ButtonSize, ButtonVariant, EmptyStateKind, PillSize, Pil
 use super::theme::{RADIUS_CONTROL, RADIUS_PANEL};
 use super::{Desktop, Message, Page};
 use gpui::{Context, Div, Entity, FontWeight, Window, div, prelude::*, px};
-use gpui_component::input::InputState;
+use gpui_component::input::{InputEvent, InputState};
 use openless_core::cloud_sync_e2ee::{
     AuthState, CONSENT_VERSION, ConflictSide, ConsentScope, EnableStep, EncryptedSyncSignIn,
     EncryptedSyncSignInResult, KeyState, RestoreMode, RestorePreview, SyncConflictChoice,
+    SyncState,
 };
 use std::{collections::BTreeMap, time::Duration};
 
@@ -31,10 +32,24 @@ pub(super) struct SyncUi {
     current: Entity<InputState>,
     password: Entity<InputState>,
     confirm: Entity<InputState>,
+    _subs: Vec<gpui::Subscription>,
 }
 
 impl SyncUi {
     pub fn new(window: &mut Window, cx: &mut Context<Desktop>) -> Self {
+        let current = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let confirm = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let _subs = [&current, &password, &confirm]
+            .into_iter()
+            .map(|input| {
+                cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                        cx.notify();
+                    }
+                })
+            })
+            .collect();
         Self {
             epoch: 0,
             login: None,
@@ -46,14 +61,22 @@ impl SyncUi {
             remember: true,
             enable_after: false,
             changing: false,
-            current: cx.new(|cx| InputState::new(window, cx).masked(true)),
-            password: cx.new(|cx| InputState::new(window, cx).masked(true)),
-            confirm: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            current,
+            password,
+            confirm,
+            _subs,
         }
     }
 }
 
 impl Desktop {
+    pub(super) fn set_conflict_review(&mut self, preview: RestorePreview) {
+        self.sync.enable_after = false;
+        self.sync.acknowledged = false;
+        self.sync.review = Some(preview);
+        self.sync.choices.clear();
+        self.sync.mode = None;
+    }
     pub(super) fn leave_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(flow) = self.sync.login.take() {
             let backend = self.backend.clone();
@@ -388,7 +411,9 @@ impl Desktop {
                 ),
             );
         }
-        if status.auth_state != AuthState::SignedIn {
+        if status.auth_state != AuthState::SignedIn
+            || status.sync_state == SyncState::SignInRequired
+        {
             return outer.child(panel.child(self.empty_state_card(
                 "cloud",
                 EmptyStateKind::Normal,
@@ -468,9 +493,9 @@ impl Desktop {
         let key = serde_json::to_value(status.sync_state).unwrap_or_default();
         let state_str = key.as_str().unwrap_or("failed");
         let state_tone = match state_str {
-            "synced" | "idle" => PillTone::Ok,
-            "syncing" => PillTone::Blue,
-            "failed" | "conflict" => PillTone::Warn,
+            "ready" => PillTone::Ok,
+            "pending" | "syncing" => PillTone::Blue,
+            "failed" | "conflict" | "outcome_unknown" | "recovery_required" => PillTone::Warn,
             _ => PillTone::Default,
         };
         panel = panel.child(
@@ -503,7 +528,8 @@ impl Desktop {
                 panel.child(self.label(self.t("cloudSyncE2ee.lastSync").replace("{{time}}", at)));
         }
         if let Some(error) = &status.last_error {
-            let key = format!("cloudSyncE2ee.errors.{}", error.code);
+            let mapped = crate::app_service::sync_error_key(&error.code);
+            let key = format!("cloudSyncE2ee.errors.{mapped}");
             let message = self.t(&key);
             panel = panel.child(
                 div()
@@ -668,7 +694,7 @@ impl Desktop {
                     self.row()
                         .flex_wrap()
                         .pt(px(4. * s))
-                        .when(changing, |r| {
+                        .when(create || changing, |r| {
                             r.child(self.ol_button(
                                 "cancel-password",
                                 self.t("common.cancel"),
@@ -693,6 +719,24 @@ impl Desktop {
                                 let enable = view.sync.prepare.is_some();
                                 let password = view.sync.password.read(cx).value().to_string();
                                 let confirmation = view.sync.confirm.read(cx).value().to_string();
+                                if create || changing {
+                                    if password != confirmation {
+                                        view.show_toast(
+                                            view.t("cloudSyncE2ee.errors.passwordMismatch"),
+                                            true,
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    if !crate::app_service::sync_password_valid(&password) {
+                                        view.show_toast(
+                                            view.t("cloudSyncE2ee.errors.weakPassword"),
+                                            true,
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                }
                                 let revision = revision.clone();
                                 let backend = backend.clone();
                                 let sender = sender.clone();
@@ -753,20 +797,25 @@ impl Desktop {
         }
 
         let mut actions = self.row().flex_wrap().gap(px(8. * s));
-        actions = actions.child(self.ol_button(
-            "sync-now",
-            self.t("cloudSyncE2ee.syncNow"),
-            ButtonVariant::Primary,
-            ButtonSize::Sm,
-            cx,
-            |view, _, cx| {
-                let backend = view.backend.clone();
-                view.perform(cx, async move {
-                    backend.cloud_sync_e2ee_sync_now().await?;
-                    Ok(())
-                });
-            },
-        ));
+        if status.enabled
+            && !status.recovery_required
+            && status.sync_state != SyncState::Conflict
+        {
+            actions = actions.child(self.ol_button(
+                "sync-now",
+                self.t("cloudSyncE2ee.syncNow"),
+                ButtonVariant::Primary,
+                ButtonSize::Sm,
+                cx,
+                |view, _, cx| {
+                    let backend = view.backend.clone();
+                    view.perform(cx, async move {
+                        backend.cloud_sync_e2ee_sync_now().await?;
+                        Ok(())
+                    });
+                },
+            ));
+        }
         if let Some(revision) = status.remote_revision.clone() {
             actions = actions.child(self.ol_button(
                 "review",

@@ -66,6 +66,7 @@ pub(super) struct Workspace {
     shortcut_query: gpui::Entity<gpui_component::input::InputState>,
     _events: gpui::Subscription,
     picking_pack: bool,
+    pub(super) pairing_pin: Option<String>,
     pub(super) viewport: gpui::Size<gpui::Pixels>,
 }
 
@@ -89,6 +90,7 @@ impl Workspace {
             shortcut_query,
             _events: events,
             picking_pack: false,
+            pairing_pin: None,
             viewport: window.viewport_size(),
         }
     }
@@ -102,6 +104,7 @@ impl Workspace {
         self.modifier = None;
         self.dsp = false;
         self.picking_pack = false;
+        self.pairing_pin = None;
     }
 }
 
@@ -204,7 +207,7 @@ fn destinations() -> Vec<Destination> {
                     "modal.advancedPages.voiceEnhancement",
                     "settings.recording.dsp.title settings.recording.dsp.noise settings.recording.echoCancellationLabel settings.recording.dsp.equalizer",
                 ),
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(windows)]
                 (
                     "liveInput",
                     "keyboard",
@@ -364,6 +367,9 @@ impl Desktop {
         }
         self.section = item.section;
         self.detail = item.id;
+        if item.id == Some("phone") && self.backend.get_preferences().remote_input_enabled {
+            self.load_pairing_pin(cx);
+        }
         self.switch_gen.clear();
         self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
         if changed || page == Page::Settings {
@@ -524,13 +530,13 @@ impl Desktop {
                     .tab_index(0)
                     .flex()
                     .items_center()
-                    .gap(px(10. * s))
+                    .gap(px(8. * s))
                     .flex_shrink_0()
                     .cursor_pointer()
-                    .px(px(12. * s))
+                    .px(px(9. * s))
                     .py(px(7.5 * s))
                     .rounded(px(RADIUS_CONTROL * s))
-                    .text_size(px(15. * s))
+                    .text_size(px(if cfg!(target_os = "linux") { 14. } else { 14.5 } * s))
                     .line_height(px(20. * s))
                     .when(active, |row| {
                         row.bg(colors.choice_active_bg)
@@ -556,6 +562,7 @@ impl Desktop {
                             .flex_1()
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .text_ellipsis()
                             .child(title),
                     )
                     .when(item.id.is_some(), |row| {
@@ -580,13 +587,13 @@ impl Desktop {
             .mt(px(2. * s))
             .border_t_1()
             .border_color(colors.line);
+        let docs_url = if self.catalog.language().starts_with("zh") {
+            "https://openless.top/zh/docs/installation/"
+        } else {
+            "https://openless.top/en/docs/installation/"
+        };
         for (id, icon, key, url) in [
-            (
-                "help",
-                "help",
-                "modal.sections.helpCenter",
-                "https://openless.top/en/docs/installation/",
-            ),
+            ("help", "help", "modal.sections.helpCenter", docs_url),
             (
                 "release-notes",
                 "doc",
@@ -646,7 +653,11 @@ impl Desktop {
             .border_r_1()
             .border_color(colors.line)
             .child(back)
-            .child(div().flex_shrink_0().child(self.search_field(&self.input)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(self.search_field(&self.input).text_size(13.5)),
+            )
             .child(
                 div()
                     .relative()

@@ -486,7 +486,7 @@ impl Desktop {
                     .justify_end()
                     .hover(|node| node.opacity(0.72))
                     .tooltip(move |win, cx| Tooltip::new(tooltip.clone()).build(win, cx))
-                    .when(!dense || value > 0, |col| {
+                    .when(!dense, |col| {
                         col.child(
                             self.label(value.to_string())
                                 .text_size(px(10. * s))
@@ -530,12 +530,14 @@ impl Desktop {
                         ),
                     )
                     .child(div().flex_1())
-                    .child(
-                        self.usage_badge(
-                            self.t("desktopUsage.dailyPeak")
-                                .replace("{{count}}", &peak.to_string()),
-                        ),
-                    ),
+                    .when(sum > 0, |row| {
+                        row.child(
+                            self.usage_badge(
+                                self.t("desktopUsage.dailyPeak")
+                                    .replace("{{count}}", &peak.to_string()),
+                            ),
+                        )
+                    }),
             )
             .child(bars.border_b(px(0.5)).border_color(self.colors.line_soft).pb(px(4. * s)))
             .child(labels)
@@ -618,6 +620,11 @@ impl Desktop {
                 )
         };
         let meter = |ratio: f32| {
+            let clamped = if ratio > 0. {
+                ratio.clamp(0.04, 1.)
+            } else {
+                0.
+            };
             div()
                 .rounded_full()
                 .w_full()
@@ -627,7 +634,7 @@ impl Desktop {
                     div()
                         .rounded_full()
                         .h_full()
-                        .w(relative(ratio.clamp(0., 1.)))
+                        .w(relative(clamped))
                         .bg(self.colors.blue),
                 )
         };
@@ -651,11 +658,9 @@ impl Desktop {
             if let Some(channel) = model.channel {
                 labels.push(channel.to_owned());
             }
-            if let Some(protocol) = model.protocol {
-                labels.push(translated("protocols", protocol));
-            }
             labels.dedup();
             labels.retain(|label| label != &title && !label.is_empty());
+            let protocol_pill = model.protocol.map(|p| translated("protocols", p));
             models = models.child(
                 self.row()
                     .py_3()
@@ -665,7 +670,15 @@ impl Desktop {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                            .child(
+                                self.row()
+                                    .flex_wrap()
+                                    .gap(px(6. * s))
+                                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                                    .when_some(protocol_pill, |r, p| {
+                                        r.child(self.pill(p, PillTone::Outline, PillSize::Sm))
+                                    }),
+                            )
                             .child(self.label(labels.join(" · "))),
                     )
                     .child(
@@ -697,6 +710,11 @@ impl Desktop {
                 Some(model) if model != provider => format!("{provider} · {model}"),
                 _ => provider.to_string(),
             };
+            let badge_tone = match *key {
+                "desktopUsage.kinds.asr" => PillTone::Blue,
+                "desktopUsage.kinds.multimodal" => PillTone::Ok,
+                _ => PillTone::Outline,
+            };
             services = services.child(
                 div()
                     .flex()
@@ -708,7 +726,7 @@ impl Desktop {
                     .child(
                         self.row()
                             .flex_wrap()
-                            .child(self.usage_badge(self.t(key)))
+                            .child(self.pill(self.t(key), badge_tone, PillSize::Sm))
                             .child(
                                 div()
                                     .flex_1()

@@ -60,6 +60,10 @@ impl Catalog {
         }
     }
 
+    pub fn language(&self) -> &str {
+        &self.1
+    }
+
     pub fn text(&self, key: &str) -> String {
         let value = key
             .split('.')

@@ -138,21 +138,34 @@ impl Desktop {
                 if model.session != result.session_id {
                     return;
                 }
-                if matches!(
-                    result.inserted,
-                    DictationInsertStatus::Inserted | DictationInsertStatus::PasteSent
-                ) {
-                    let text = if result.polished_text.is_empty() {
-                        &result.raw_text
-                    } else {
-                        &result.polished_text
-                    };
-                    model.receipt = Some(
-                        model
-                            .catalog
-                            .text("capsule.inserted")
-                            .replace("{{count}}", &text.chars().count().to_string()),
-                    );
+                match result.inserted {
+                    DictationInsertStatus::Inserted | DictationInsertStatus::PasteSent => {
+                        let text = if result.polished_text.is_empty() {
+                            &result.raw_text
+                        } else {
+                            &result.polished_text
+                        };
+                        model.receipt = Some(
+                            model
+                                .catalog
+                                .text("capsule.inserted")
+                                .replace("{{count}}", &text.chars().count().to_string()),
+                        );
+                    }
+                    DictationInsertStatus::CopiedFallback => {
+                        let shortcut = if cfg!(target_os = "macos") {
+                            "⌘V"
+                        } else {
+                            "Ctrl+V"
+                        };
+                        model.receipt = Some(
+                            model
+                                .catalog
+                                .text("history.copiedFallback")
+                                .replace("{{shortcut}}", shortcut),
+                        );
+                    }
+                    _ => {}
                 }
                 let mut state = model.state.clone();
                 state.phase = Phase::Completed;
@@ -210,6 +223,16 @@ impl Desktop {
         self.capsules.retain(|panel| {
             panel
                 .update(cx, |view, window, cx| {
+                    let keep_receipt = prefs.show_capsule
+                        && state.phase == Phase::Idle
+                        && view.mode == mode
+                        && {
+                            let model = view.model.borrow();
+                            terminal(model.state.phase) && model.next_frame_delay().is_some()
+                        };
+                    if keep_receipt {
+                        return true;
+                    }
                     if !visible
                         || Some(view.model.borrow().session) != state.session_id
                         || view.mode != mode
@@ -231,7 +254,7 @@ impl Desktop {
         }
         let Some(session) = state
             .session_id
-            .filter(|_| visible && !terminal(state.phase))
+            .filter(|_| visible && (!terminal(state.phase) || state.phase == Phase::Failed))
         else {
             return;
         };

@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 mod app_menu;
+mod app_service;
 mod assets;
 #[path = "../../../hosts/ask_attachments.rs"]
 mod attachments;

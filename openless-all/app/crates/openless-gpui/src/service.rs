@@ -72,9 +72,11 @@ pub struct Data {
     pub routing: Option<AppStyleRouting>,
     pub marketplace: Vec<MarketplaceListItem>,
     pub account_status: BTreeMap<String, openless_core::siwc::SiwcStatus>,
-    pub suite_voice: Option<String>,
+    pub suite: Option<crate::app_service::DeepSeekSuiteSnapshot>,
+    pub channel_models: std::collections::HashMap<String, String>,
     pub market_auth: bool,
     pub liked: std::collections::HashSet<String>,
+    pub marketplace_states: std::collections::HashMap<String, String>,
     pub languages: Vec<String>,
     pub selected_language: String,
     pub credentials: Option<CredentialsStatus>,
@@ -87,7 +89,8 @@ pub struct Data {
     pub hotkey_status: Option<openless_core::HotkeyStatus>,
     pub settings_latency: Vec<(&'static str, u128)>,
     pub expression_directions: Option<Vec<String>>,
-    pub search_provider: Option<(openless_core::web_search::SearchProvider, String, bool)>,
+    pub search_config: Option<openless_core::web_search::WebSearchStoredConfig>,
+    pub custom_sync_token: Option<String>,
     pub intent: Option<String>,
 }
 
@@ -259,7 +262,7 @@ impl Data {
                                 })
                                 .collect()
                         });
-                data.intent = load_entry_settings(backend.data_dir())
+                data.intent = crate::app_service::load_entry_settings(backend.data_dir())
                     .ok()
                     .and_then(|value| value.get("intentMode")?.as_str().map(str::to_owned));
                 data.settings_latency
@@ -310,16 +313,27 @@ impl Data {
                 }
                 if sort == "mine" {
                     let search = query.to_lowercase();
-                    data.marketplace = market
-                        .my_packs()
-                        .await?
-                        .into_iter()
-                        .map(|item| item.summary)
-                        .filter(|s| {
-                            s.name.to_lowercase().contains(&search)
-                                || s.tags.iter().any(|t| t.to_lowercase().contains(&search))
-                        })
-                        .collect();
+                    let mine = market.my_packs().await?;
+                    let mut summaries = Vec::new();
+                    for item in mine {
+                        let state = serde_json::to_value(item.state)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .unwrap_or_default();
+                        if matches!(state.as_str(), "withdrawn" | "superseded") {
+                            continue;
+                        }
+                        let s = item.summary;
+                        let matches_query = search.is_empty()
+                            || s.name.to_lowercase().contains(&search)
+                            || s.description.to_lowercase().contains(&search)
+                            || s.tags.iter().any(|t| t.to_lowercase().contains(&search));
+                        if matches_query {
+                            data.marketplace_states.insert(s.id.clone(), state);
+                            summaries.push(s);
+                        }
+                    }
+                    data.marketplace = summaries;
                 } else {
                     data.marketplace = market
                         .list(MarketplaceQuery {
@@ -340,18 +354,7 @@ impl Data {
                     .active_provider(openless_core::ProviderSlot::Omni)
                     .await
                     .unwrap_or_default();
-                let suite_key = openless_core::credential_accounts::credential_key(
-                    openless_core::deepseek_suite::CONFIG_ACCOUNT,
-                    None,
-                )?;
-                if let Some(value) = backend.read_credential(suite_key).await? {
-                    data.suite_voice = Some(
-                        openless_core::deepseek_suite::DeepSeekSuiteConfig::parse(
-                            value.expose_secret(),
-                        )?
-                        .voice,
-                    );
-                }
+                data.suite = crate::app_service::load_deepseek_suite(backend).await.ok();
                 for kind in [ChannelKind::Asr, ChannelKind::Llm] {
                     let channels = backend.list_channels(kind).await?;
                     for channel in channels
@@ -367,6 +370,8 @@ impl Data {
                     data.channels
                         .extend(channels.into_iter().map(|channel| (kind, channel)));
                 }
+                data.channel_models =
+                    crate::app_service::read_channel_models(backend, &data.channels).await;
             }
             Page::Settings => {
                 let started = std::time::Instant::now();
@@ -377,12 +382,20 @@ impl Data {
                 if matches!(settings_target, "webSearch" | "startupDiagnostics")
                     && let Ok(Ok(config)) = tokio::time::timeout(
                         std::time::Duration::from_secs(5),
-                        search_config(backend),
+                        crate::app_service::load_web_search(backend),
                     )
                     .await
                 {
-                    data.search_provider =
-                        Some((config.provider, config.endpoint, !config.api_key.is_empty()));
+                    data.search_config = Some(config);
+                }
+                if settings_target == "customSyncServer"
+                    && let Ok(Ok(token)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        crate::app_service::load_custom_sync_token(backend),
+                    )
+                    .await
+                {
+                    data.custom_sync_token = Some(token);
                 }
                 data.settings_latency.push((
                     "settings.advancedPages.webSearchTitle",
@@ -452,39 +465,4 @@ fn cached_icon(root: &std::path::Path, name: &str) -> Option<std::path::PathBuf>
     let file = root.join("activity-app-icons").join(format!("{key}.png"));
     let meta = file.symlink_metadata().ok()?;
     (meta.is_file() && meta.len() <= 128 * 1024).then_some(file)
-}
-
-pub(crate) fn search_key() -> Result<openless_core::CredentialKey> {
-    Ok(openless_core::CredentialKey::new(
-        openless_core::CredentialNamespace::Application,
-        None,
-        openless_core::web_search::CONFIG_ACCOUNT,
-    )?)
-}
-
-pub(crate) async fn search_config(
-    backend: &OpenLessBackend,
-) -> Result<openless_core::web_search::WebSearchConfig> {
-    match backend.read_credential(search_key()?).await? {
-        None => Ok(Default::default()),
-        Some(value) => Ok(serde_json::from_str(value.expose_secret())?),
-    }
-}
-
-pub(crate) fn load_entry_settings(root: &std::path::Path) -> Result<serde_json::Value> {
-    let mut value = match std::fs::read(root.join("ask-entry-settings.json")) {
-        Ok(data) => serde_json::from_slice::<serde_json::Value>(&data)?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-        Err(err) => return Err(err.into()),
-    };
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| anyhow::anyhow!("Invalid Ask settings"))?;
-    object
-        .entry("intentMode")
-        .or_insert(serde_json::json!("semanticHybrid"));
-    object
-        .entry("autoVoiceOnOpen")
-        .or_insert(serde_json::json!(true));
-    Ok(value)
 }

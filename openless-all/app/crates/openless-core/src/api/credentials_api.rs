@@ -838,6 +838,43 @@ impl OpenLessBackend {
         }
     }
 
+    pub async fn load_deepseek_suite_config(
+        &self,
+    ) -> Result<crate::deepseek_suite::DeepSeekSuiteConfig, BackendError> {
+        let (config, migrated) =
+            crate::deepseek_suite::DeepSeekSuiteConfig::load_or_migrate(
+                self.deps.credential_store.as_ref(),
+            )
+            .await?;
+        if migrated {
+            let _ = self.refresh_and_publish_credentials().await;
+        }
+        Ok(config)
+    }
+
+    pub async fn save_deepseek_suite_config(
+        &self,
+        mut config: crate::deepseek_suite::DeepSeekSuiteConfig,
+    ) -> Result<CredentialsStatus, BackendError> {
+        config.api_key = config.api_key.trim().to_owned();
+        config.save(self.deps.credential_store.as_ref()).await?;
+        self.refresh_and_publish_credentials().await
+    }
+
+    pub async fn load_web_search_config(
+        &self,
+    ) -> Result<crate::web_search::WebSearchStoredConfig, BackendError> {
+        crate::web_search::WebSearchStoredConfig::load(self.deps.credential_store.as_ref()).await
+    }
+
+    pub async fn save_web_search_config(
+        &self,
+        config: &crate::web_search::WebSearchStoredConfig,
+    ) -> Result<CredentialsStatus, BackendError> {
+        config.save(self.deps.credential_store.as_ref()).await?;
+        self.refresh_and_publish_credentials().await
+    }
+
     pub async fn refresh_and_publish_credentials(&self) -> Result<CredentialsStatus, BackendError> {
         self.provider_credentials_revision
             .fetch_add(1, Ordering::AcqRel);

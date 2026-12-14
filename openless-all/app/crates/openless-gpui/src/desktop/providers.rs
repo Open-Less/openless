@@ -12,8 +12,11 @@ impl Desktop {
         let s = self.scale();
         let c = self.colors;
         let prefs = self.backend.get_preferences();
-        let current = prefs.pipeline_mode;
-        let mut mode_track = self.segmented_track();
+        let current = openless_core::shared_types::effective_pipeline_mode(
+            prefs.multimodal_pipeline_enabled,
+            prefs.pipeline_mode,
+        );
+        let mut mode_track = self.segmented_track().flex_nowrap();
         for (name, mode) in [
             ("pipelineModeTraditional", PipelineMode::Traditional),
             ("pipelineModeMultimodal", PipelineMode::Multimodal),
@@ -34,9 +37,10 @@ impl Desktop {
                     } else {
                         "asr"
                     });
-                    view.update_setting(cx, move |p| {
-                        p.pipeline_mode = mode;
-                        p.multimodal_pipeline_enabled = mode == PipelineMode::Multimodal;
+                    let backend = view.backend.clone();
+                    view.pending_toast = Some(view.t("common.saved"));
+                    view.perform(cx, async move {
+                        crate::app_service::set_pipeline_mode(&backend, mode).await
                     });
                 },
             ));
@@ -55,7 +59,7 @@ impl Desktop {
                 |col, notice| {
                     col.child(
                         div()
-                            .text_size(px(12. * s))
+                            .text_size(px(12.5 * s))
                             .text_color(c.ink_3)
                             .child(notice),
                     )
@@ -68,16 +72,16 @@ impl Desktop {
             PipelineMode::Multimodal => "omni",
         });
 
-        let llm_configured = self
-            .data
-            .channels
-            .iter()
-            .any(|(k, ch)| *k == ChannelKind::Llm && ch.enabled);
         let asr_configured = self
             .data
-            .channels
-            .iter()
-            .any(|(k, ch)| *k == ChannelKind::Asr && ch.enabled);
+            .credentials
+            .as_ref()
+            .is_some_and(|st| st.asr_configured);
+        let llm_configured = self
+            .data
+            .credentials
+            .as_ref()
+            .is_some_and(|st| st.llm_configured);
 
         let mut toolbar = div()
             .w_full()
@@ -85,10 +89,15 @@ impl Desktop {
             .flex_wrap()
             .items_center()
             .gap(px(4. * s))
-            .border_b(px(0.5))
+            .border_b_1()
             .border_color(c.line_soft);
         for key in ["deepseek", "asr", "llm", "omni", "models"] {
             let active = section == key;
+            let inactive_for_mode = match current {
+                PipelineMode::Traditional => key == "omni" || key == "deepseek",
+                PipelineMode::Multimodal => matches!(key, "asr" | "llm" | "deepseek"),
+                PipelineMode::Deepseek => key != "deepseek",
+            };
             let missing_dot = match key {
                 "asr" if current == PipelineMode::Traditional => !asr_configured,
                 "llm" if current == PipelineMode::Traditional => !llm_configured,
@@ -104,12 +113,13 @@ impl Desktop {
                     .flex_col()
                     .items_center()
                     .justify_end()
-                    .px(px(9. * s))
+                    .px(px(10. * s))
                     .pt(px(10. * s))
                     .pb(px(9. * s))
                     .cursor_pointer()
-                    .text_size(px(12.5 * s))
+                    .text_size(px(13.5 * s))
                     .whitespace_nowrap()
+                    .when(inactive_for_mode && !active, |el| el.opacity(0.55))
                     .when(active, |el| {
                         el.text_color(c.ink)
                             .font_weight(FontWeight::SEMIBOLD)
@@ -262,25 +272,32 @@ impl Desktop {
                             cx,
                             move |view, window, cx| {
                                 view.present(
-                                    Dialog::Channel(ChannelKind::Asr, edit.clone()),
+                                    Dialog::Channel(ProviderKind::Omni, edit.clone()),
                                     window,
                                     cx,
                                 );
                             },
                         ))
                         .when(!selected, |r| {
+                            let descriptor = item.clone();
                             r.child(self.ol_button(
                                 ("omni-enable", i),
-                                self.t("settings.channels.enabled"),
+                                self.t("style.pack.activate"),
                                 ButtonVariant::Blue,
                                 ButtonSize::Sm,
                                 cx,
                                 move |view, _, cx| {
                                     let id = id.clone();
+                                    let descriptor = descriptor.clone();
                                     let backend = view.backend.clone();
+                                    view.pending_toast = Some(view.t("common.saved"));
                                     view.perform(cx, async move {
-                                        backend.set_active_provider(ProviderSlot::Omni, id).await?;
-                                        Ok(())
+                                        crate::app_service::switch_omni_provider(
+                                            &backend,
+                                            id,
+                                            &descriptor,
+                                        )
+                                        .await
                                     });
                                 },
                             ))
@@ -339,7 +356,12 @@ impl Desktop {
                     ButtonSize::Sm,
                     cx,
                     move |view, window, cx| {
-                        view.present(Dialog::Channel(kind, String::new()), window, cx);
+                        let pkind = if kind == ChannelKind::Llm {
+                            ProviderKind::Llm
+                        } else {
+                            ProviderKind::Asr
+                        };
+                        view.present(Dialog::Channel(pkind, String::new()), window, cx);
                     },
                 )),
         );
@@ -368,20 +390,33 @@ impl Desktop {
                 ),
                 Some(test) => (
                     test.error
-                        .clone()
+                        .as_deref()
                         .filter(|error| !error.is_empty())
+                        .map(|err| self.localize_provider_error(err))
                         .unwrap_or_else(|| self.t("settings.channels.failedPlain")),
                     PillTone::Warn,
                 ),
                 None => (self.t("settings.channels.notVerified"), PillTone::Default),
             };
             let enabled = channel.enabled;
-            let name = channel.name.clone();
             let provider = providers
                 .iter()
                 .find(|p| p.provider_type.as_str() == channel.provider_type)
                 .map(|p| self.t(&format!("settings.providers.presets.{}", p.label_key)))
                 .unwrap_or_else(|| channel.provider_type.clone());
+            let name = if channel.name.trim().is_empty() {
+                provider.clone()
+            } else {
+                channel.name.clone()
+            };
+            let configured_model = self.data.channel_models.get(&channel.id).cloned();
+            let is_local_asr = kind == ChannelKind::Asr
+                && openless_core::dictation_context::is_local_asr_provider(&channel.provider_type);
+            let pkind = if kind == ChannelKind::Llm {
+                ProviderKind::Llm
+            } else {
+                ProviderKind::Asr
+            };
             let mut row = div()
                 .w_full()
                 .px(px(14. * s))
@@ -398,7 +433,7 @@ impl Desktop {
                         .min_w(px(140. * s))
                         .flex()
                         .flex_col()
-                        .gap(px(2. * s))
+                        .gap(px(3. * s))
                         .child(
                             div()
                                 .flex()
@@ -408,7 +443,8 @@ impl Desktop {
                                     div()
                                         .overflow_hidden()
                                         .whitespace_nowrap()
-                                        .text_size(px(13.5 * s))
+                                        .text_ellipsis()
+                                        .text_size(px(14.5 * s))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(c.ink)
                                         .child(name.clone()),
@@ -422,27 +458,41 @@ impl Desktop {
                                 }),
                         )
                         .child(
-                            div()
-                                .text_size(px(11.5 * s))
-                                .text_color(c.ink_3)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(provider),
+                            self.row()
+                                .flex_wrap()
+                                .gap(px(6. * s))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5 * s))
+                                        .text_color(c.ink_3)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(provider),
+                                )
+                                .when_some(configured_model, |r, model| {
+                                    r.child(
+                                        self.pill(model, PillTone::Outline, PillSize::Sm)
+                                            .font_family("monospace"),
+                                    )
+                                }),
                         ),
                 )
                 .child(
                     div()
-                        .max_w(px(180. * s))
+                        .max_w(px(200. * s))
                         .child(self.pill(status_text, status_tone, PillSize::Sm)),
                 )
-                .child(self.ol_button(
-                    ("verify", i),
-                    self.t("settings.channels.verify"),
-                    ButtonVariant::Secondary,
-                    ButtonSize::Sm,
-                    cx,
-                    move |view, _, cx| view.validate_channel(kind, id.clone(), cx),
-                ))
+                .when(!is_local_asr, |r| {
+                    r.child(self.ol_button(
+                        ("verify", i),
+                        self.t("settings.channels.verify"),
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        cx,
+                        move |view, _, cx| view.validate_channel(kind, id.clone(), cx),
+                    ))
+                })
                 .when(enabled && !is_primary, |r| {
                     let slot = if kind == ChannelKind::Asr {
                         ProviderSlot::Asr
@@ -451,13 +501,14 @@ impl Desktop {
                     };
                     r.child(self.ol_button(
                         ("use-now", i),
-                        self.t("settings.channels.current"),
+                        self.t("style.pack.activate"),
                         ButtonVariant::Blue,
                         ButtonSize::Sm,
                         cx,
                         move |view, _, cx| {
                             let backend = view.backend.clone();
                             let id = promote.clone();
+                            view.pending_toast = Some(view.t("common.saved"));
                             view.perform(cx, async move {
                                 backend.set_active_provider(slot, id).await?;
                                 Ok(())
@@ -488,7 +539,7 @@ impl Desktop {
                     ButtonSize::Sm,
                     cx,
                     move |view, window, cx| {
-                        view.present(Dialog::Channel(kind, edit.clone()), window, cx)
+                        view.present(Dialog::Channel(pkind, edit.clone()), window, cx)
                     },
                 ));
             if i > 0 {
@@ -497,6 +548,25 @@ impl Desktop {
                 row = row.child(self.ol_button(
                     ("raise", i),
                     "↑",
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
+                    cx,
+                    move |view, _, cx| {
+                        let ids = ids.clone();
+                        let backend = view.backend.clone();
+                        view.perform(cx, async move {
+                            backend.reorder_channels(kind, ids).await?;
+                            Ok(())
+                        });
+                    },
+                ));
+            }
+            if i + 1 < channels.len() {
+                let mut ids: Vec<_> = channels.iter().map(|channel| channel.id.clone()).collect();
+                ids.swap(i, i + 1);
+                row = row.child(self.ol_button(
+                    ("lower", i),
+                    "↓",
                     ButtonVariant::Ghost,
                     ButtonSize::Sm,
                     cx,

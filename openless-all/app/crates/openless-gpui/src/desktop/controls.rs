@@ -4,7 +4,7 @@ use gpui::{
 };
 use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollableElement;
-use openless_core::{ChannelKind, DictationPhase};
+use openless_core::{DictationPhase, ProviderKind};
 
 use super::components::{ButtonSize, ButtonVariant, PageHeaderSpec};
 use super::theme::{RADIUS_CARD, RADIUS_DIALOG, RADIUS_SIDEBAR_ITEM};
@@ -20,7 +20,7 @@ pub(super) enum Dialog {
     Learn,
     Dictionary(super::vocabulary::Editor),
     EditStyle(String),
-    Channel(ChannelKind, String),
+    Channel(ProviderKind, String),
 }
 
 impl Desktop {
@@ -695,7 +695,7 @@ impl Desktop {
         }
         if !matches!(
             dialog,
-            Dialog::Delete(..) | Dialog::ClearHistory | Dialog::DeleteImage(..)
+            Dialog::Delete(..) | Dialog::ClearHistory | Dialog::DeleteImage(..) | Dialog::Channel(..)
         ) && !matches!(&dialog, Dialog::Dictionary(editor) if editor.deleting())
         {
             field.update(cx, |state, cx| state.focus(window, cx));
@@ -704,7 +704,9 @@ impl Desktop {
             &field,
             window,
             move |view, _, event, window, cx| match event {
-                gpui_component::input::InputEvent::Change => cx.notify(),
+                gpui_component::input::InputEvent::Change
+                | gpui_component::input::InputEvent::Focus
+                | gpui_component::input::InputEvent::Blur => cx.notify(),
                 gpui_component::input::InputEvent::PressEnter { secondary }
                     if !multiline || *secondary =>
                 {
@@ -870,7 +872,7 @@ impl Desktop {
             Dialog::ClearHistory | Dialog::Delete(..) | Dialog::DeleteImage(..) => "common.delete",
             Dialog::Dictionary(editor) if editor.deleting() => "common.delete",
             Dialog::Dictionary(super::vocabulary::Editor::Import(_)) => "vocabGroups.confirmImport",
-            Dialog::Dictionary(_) | Dialog::EditRecord(_) => "vocab.editSave",
+            Dialog::Dictionary(_) | Dialog::EditRecord(_) | Dialog::Channel(..) => "vocab.editSave",
             Dialog::Learn
                 if self
                     .records
@@ -952,8 +954,13 @@ impl Desktop {
             .when_some(error_line, |panel, err| panel.child(err))
             .child(footer);
 
+        let dialog_width = if matches!(dialog, Dialog::Channel(..)) {
+            540.
+        } else {
+            500.
+        };
         let container = div()
-            .w(px(500. * s))
+            .w(px(dialog_width * s))
             .max_w(gpui::relative(0.94))
             .max_h(gpui::relative(0.9))
             .child(card);

@@ -112,7 +112,11 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let copied = self.copied_row.as_ref() == Some(&entry.id);
-        let text = entry.final_text.clone();
+        let text = if entry.final_text.trim().is_empty() {
+            entry.raw_transcript.clone()
+        } else {
+            entry.final_text.clone()
+        };
         let id = entry.id.clone();
         self.icon_button(
             "copy",
@@ -146,7 +150,7 @@ impl Desktop {
         let s = self.scale();
         let today = Local::now().date_naive();
         let width = f32::from(window.viewport_size().width) / s;
-        let content = width - if width < 800. { 60. } else { 226. } - 48.;
+        let content = width - if width < 720. { 60. } else { 226. } - 48.;
         let height = f32::from(window.viewport_size().height) / s
             - if cfg!(target_os = "macos") { 62. } else { 32. };
         let narrow = content < 480.;
@@ -240,33 +244,38 @@ impl Desktop {
                 row = row.child(
                     self.card()
                         .flex_1()
-                        .h(px(if compact { 94. } else { 110. } * s))
-                        .when(compact, |card| card.py(px(8. * s)).px(px(12. * s)))
+                        .h(px(if compact { 104. } else { 114. } * s))
+                        .when(compact, |card| card.py(px(9. * s)).px(px(12. * s)))
                         .gap_0()
                         .justify_between()
                         .child(
                             self.row()
                                 .gap(px(6. * s))
                                 .text_color(self.colors.subtle)
-                                .text_size(px(14. * s))
-                                .line_height(px(20. * s))
-                                .child(crate::assets::icon(icon).size(px(14. * s)))
+                                .text_size(px(if compact { 13. } else { 14. } * s))
+                                .line_height(px(if compact { 17. } else { 20. } * s))
+                                .child(
+                                    crate::assets::icon(icon)
+                                        .size(px(14. * s))
+                                        .flex_shrink_0(),
+                                )
                                 .child(div().flex_1().min_w_0().line_clamp(2).child(self.t(label))),
                         )
                         .child(
                             div()
-                                .text_size(px(24. * s))
-                                .line_height(px(28. * s))
+                                .text_size(px(if compact { 22. } else { 24. } * s))
+                                .line_height(px(if compact { 25. } else { 28. } * s))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .whitespace_nowrap()
                                 .child(value.clone()),
                         )
                         .child(
                             self.label(trend.clone())
-                                .text_size(px(12.5 * s))
-                                .line_height(px(18. * s))
+                                .text_size(px(11.5 * s))
+                                .line_height(px(15. * s))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_color(self.colors.ink_4),
                         ),
                 );
@@ -509,8 +518,9 @@ impl Desktop {
                 ButtonSize::Sm,
                 cx,
                 |view, window, cx| {
-                    view.navigate(Page::Settings, window, cx);
                     view.section = "shortcuts";
+                    view.detail = None;
+                    view.navigate(Page::Settings, window, cx);
                 },
             );
             return panel.child(
@@ -521,26 +531,26 @@ impl Desktop {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(10. * s))
+                    .gap(px(8. * s))
                     .px(px(16. * s))
-                    .py(px(18. * s))
+                    .py(px(10. * s))
                     .child(
                         div()
-                            .size(px(36. * s))
-                            .rounded(px(12. * s))
+                            .size(px(32. * s))
+                            .rounded(px(10. * s))
                             .bg(self.colors.blue_soft)
                             .flex()
                             .items_center()
                             .justify_center()
                             .child(
                                 crate::assets::icon("mic")
-                                    .size(px(16. * s))
+                                    .size(px(15. * s))
                                     .text_color(self.colors.blue),
                             ),
                     )
                     .child(
                         div()
-                            .text_size(px(14.5 * s))
+                            .text_size(px(14. * s))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.colors.ink_2)
                             .text_center()
@@ -599,14 +609,14 @@ impl Desktop {
                                             .text_color(view.colors.secondary)
                                             .text_size(px(14. * s))
                                             .line_height(px(21.7 * s))
-                                            .child(
-                                                entry
-                                                    .final_text
-                                                    .lines()
-                                                    .next()
-                                                    .unwrap_or_default()
-                                                    .to_owned(),
-                                            ),
+                                            .child({
+                                                let body = if entry.final_text.trim().is_empty() {
+                                                    entry.raw_transcript.as_str()
+                                                } else {
+                                                    entry.final_text.as_str()
+                                                };
+                                                body.replace(['\r', '\n'], " ")
+                                            }),
                                     )
                                     .child(
                                         div()

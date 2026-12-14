@@ -75,7 +75,11 @@ impl Drop for ShortcutCapture {
         LISTENER.with(|slot| {
             if let Some(listener) = slot.borrow_mut().as_mut() {
                 if let Err(error) = listener.rebind() {
-                    failed(&error);
+                    if listener.binding.is_some() {
+                        partial_warning(listener.monitor.kind(), &error);
+                    } else {
+                        failed(&error);
+                    }
                     log::warn!("restore shortcuts after recording: {error}");
                 }
                 listener.press.lock().valid_from = Instant::now();
@@ -229,6 +233,18 @@ impl Drop for Hotkeys {
     }
 }
 
+fn partial_warning(adapter: crate::types::HotkeyAdapterKind, error: &anyhow::Error) {
+    *STATUS.lock() = Some(HotkeyStatus {
+        adapter,
+        state: HotkeyStatusState::Installed,
+        message: Some(error.to_string()),
+        last_error: Some(HotkeyInstallError {
+            code: "secondaryRegistrationFailed".into(),
+            message: error.to_string(),
+        }),
+    });
+}
+
 fn failed(error: &anyhow::Error) {
     let mut status = HotkeyStatus::for_profile(&build_identity::platform_profile());
     status.state = HotkeyStatusState::Failed;
@@ -250,7 +266,11 @@ fn refresh() {
         };
         if let Some(listener) = slot.as_mut() {
             if let Err(error) = listener.rebind() {
-                failed(&error);
+                if listener.binding.is_some() {
+                    partial_warning(listener.monitor.kind(), &error);
+                } else {
+                    failed(&error);
+                }
                 log::warn!("hotkey registration failed: {error}");
             }
         }
@@ -355,7 +375,7 @@ impl Listener {
             if listener.binding.is_none() {
                 return Err(error);
             }
-            failed(&error);
+            partial_warning(listener.monitor.kind(), &error);
             log::warn!("secondary shortcut unavailable: {error}");
         }
         Ok(listener)
@@ -634,6 +654,15 @@ fn dispatch(core: &Arc<OpenLessBackend>, edge: Edge) {
         let mut operation = Box::pin(async move {
             if let Err(error) = backend.dispatch_dictation_hotkey_edge(edge).await {
                 log::warn!("dictation hotkey: {error}");
+                if backend.snapshot().dictation.phase != DictationPhase::Failed
+                    && !matches!(
+                        error.code,
+                        openless_core::BackendErrorCode::Busy
+                            | openless_core::BackendErrorCode::Cancelled
+                    )
+                {
+                    show_panel(&backend, openless_core::HostAction::Notify(error.message));
+                }
             }
         });
         // Admit each Hold edge in native FIFO order before the next edge can
