@@ -167,12 +167,18 @@ sealed interface SettingsSecondaryOverlay {
     data class ProviderConfiguration(val draft: ProviderDraft) : SettingsSecondaryOverlay
 }
 
+/**
+ * Persisted settings snapshot. Restore it through [restoreSettingsSecondary] so the monotonic
+ * request counters survive and a pre-restore asynchronous completion cannot match a new request.
+ */
 @Immutable
 data class SettingsSecondaryPersistedState(
     val voice: VoiceSettingsState,
     val keyboard: KeyboardSettingsState,
     val pipeline: PipelineMode,
     val providers: List<ProviderUi>,
+    val nextModelCheckRequestId: Long = 0,
+    val nextCredentialValidationRequestId: Long = 0,
 ) {
     init {
         require(providers.map { it.id }.distinct().size == providers.size) {
@@ -223,8 +229,27 @@ data class SettingsSecondaryUiState(
         keyboard = keyboard,
         pipeline = pipeline,
         providers = providers.toList(),
+        nextModelCheckRequestId = nextModelCheckRequestId,
+        nextCredentialValidationRequestId = nextCredentialValidationRequestId,
     )
 }
+
+/**
+ * Rehydrates a UI state from persisted settings while carrying forward the monotonic request
+ * counters, so a completion from an earlier in-flight request cannot collide with a newly issued
+ * request identity after restoration.
+ */
+fun restoreSettingsSecondary(persisted: SettingsSecondaryPersistedState): SettingsSecondaryUiState =
+    SettingsSecondaryUiState(
+        // Persisted snapshots sanitize the in-flight flag; clear it defensively for externally
+        // supplied or legacy snapshots so restoration cannot strand the screen in a busy state.
+        voice = persisted.voice.copy(model = persisted.voice.model.copy(checking = false)),
+        keyboard = persisted.keyboard,
+        pipeline = persisted.pipeline,
+        providers = persisted.providers.toList(),
+        nextModelCheckRequestId = persisted.nextModelCheckRequestId,
+        nextCredentialValidationRequestId = persisted.nextCredentialValidationRequestId,
+    )
 
 sealed interface SettingsSecondaryPlatformIntent {
     data object RequestMicrophonePermission : SettingsSecondaryPlatformIntent

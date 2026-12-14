@@ -186,7 +186,8 @@ class SettingsSecondaryModelsTest {
         assertFalse(checking.state.persisted().voice.model.checking)
         assertTrue(checking.state.voice.model.checking)
 
-        val restored = SettingsSecondaryUiState(voice = checking.state.persisted().voice)
+        val restored = restoreSettingsSecondary(checking.state.persisted())
+        assertFalse(restored.voice.model.checking)
         val retried = reduceSettingsSecondary(restored, SettingsSecondaryIntent.CheckVoiceModel)
         val retryRequest = (retried.effect as SettingsSecondaryEffect.CheckVoiceModel).request
         assertTrue(retried.state.voice.model.checking)
@@ -204,6 +205,92 @@ class SettingsSecondaryModelsTest {
         assertTrue(persisted.checked)
         assertTrue(persisted.available)
         assertEquals("Whisper ready", persisted.message)
+    }
+
+    @Test
+    fun restoredSettingsKeepModelRequestIdsMonotonicAndRejectStalePreRestoreCompletion() {
+        val checking = reduceSettingsSecondary(SettingsSecondaryUiState(), SettingsSecondaryIntent.CheckVoiceModel)
+        val staleRequest = (checking.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        val persisted = checking.state.persisted()
+        assertEquals(staleRequest.requestId, persisted.nextModelCheckRequestId)
+        assertFalse(persisted.voice.model.checking)
+
+        val restored = restoreSettingsSecondary(persisted)
+        assertEquals(staleRequest.requestId, restored.nextModelCheckRequestId)
+        val retried = reduceSettingsSecondary(restored, SettingsSecondaryIntent.CheckVoiceModel)
+        val retryRequest = (retried.effect as SettingsSecondaryEffect.CheckVoiceModel).request
+        assertEquals(staleRequest.engine, retryRequest.engine)
+        assertEquals(staleRequest.requestId + 1, retryRequest.requestId)
+
+        val stale = reduceSettingsSecondary(
+            retried.state,
+            SettingsSecondaryIntent.ModelCheckCompleted(
+                requestId = staleRequest.requestId,
+                engine = staleRequest.engine,
+                outcome = SettingsSecondaryModelCheckOutcome.Completed(true, "stale"),
+            ),
+        )
+        assertEquals(retried.state, stale.state)
+        assertNull(stale.effect)
+        assertTrue(stale.state.voice.model.checking)
+        assertFalse(stale.state.voice.model.checked)
+
+        val completed = reduceSettingsSecondary(
+            retried.state,
+            SettingsSecondaryIntent.ModelCheckCompleted(
+                requestId = retryRequest.requestId,
+                engine = retryRequest.engine,
+                outcome = SettingsSecondaryModelCheckOutcome.Completed(true, "fresh"),
+            ),
+        )
+        assertTrue(completed.state.voice.model.available)
+        assertEquals("fresh", completed.state.voice.model.message)
+        assertNull(completed.state.pendingModelCheckRequestId)
+    }
+
+    @Test
+    fun restoredSettingsKeepCredentialRequestIdsMonotonicAndRejectStalePreRestoreCompletion() {
+        val (pendingState, staleRequest) = pendingCredentialValidation()
+        val persisted = pendingState.persisted()
+        assertEquals(staleRequest.requestId, persisted.nextCredentialValidationRequestId)
+
+        val restored = restoreSettingsSecondary(persisted)
+        assertEquals(staleRequest.requestId, restored.nextCredentialValidationRequestId)
+        assertFalse(restored.saving)
+        assertNull(restored.pendingCredentialValidation)
+
+        val reopened = reduceSettingsSecondary(restored, SettingsSecondaryIntent.OpenProviderConfiguration(null))
+        val named = reduceSettingsSecondary(reopened.state, SettingsSecondaryIntent.SetProviderName("Cloud"))
+        val keyed = reduceSettingsSecondary(named.state, SettingsSecondaryIntent.SetProviderApiKey(ProviderApiKey.fromInput("secret-value")))
+        val retried = reduceSettingsSecondary(keyed.state, SettingsSecondaryIntent.ValidateProvider)
+        val retryRequest = (retried.effect as SettingsSecondaryEffect.Platform).intent as SettingsSecondaryPlatformIntent.ValidateProviderCredential
+        assertEquals(staleRequest.draft, retryRequest.draft)
+        assertEquals(staleRequest.requestId + 1, retryRequest.requestId)
+
+        val stale = reduceSettingsSecondary(
+            retried.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = staleRequest.requestId,
+                draft = staleRequest.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Accepted("asr:stale"),
+            ),
+        )
+        assertEquals(retried.state, stale.state)
+        assertNull(stale.effect)
+        assertTrue(stale.state.saving)
+        assertTrue(stale.state.providers.isEmpty())
+        assertEquals(retryRequest.requestId, stale.state.pendingCredentialValidation?.requestId)
+
+        val accepted = reduceSettingsSecondary(
+            retried.state,
+            SettingsSecondaryIntent.CredentialValidationCompleted(
+                requestId = retryRequest.requestId,
+                draft = retryRequest.draft,
+                outcome = SettingsSecondaryCredentialOutcome.Accepted("asr:cloud"),
+            ),
+        )
+        assertEquals("asr:cloud", accepted.state.providers.single().id)
+        assertTrue(accepted.effect is SettingsSecondaryEffect.AutoSave)
     }
 
     @Test
@@ -585,8 +672,17 @@ class SettingsSecondaryModelsTest {
             "voice",
             "engine",
             "model",
+            "check model",
+            "checking model",
+            "model ready",
+            "model unavailable",
             "microphone",
+            "microphone permission",
             "capture",
+            "capture method",
+            "hold to speak",
+            "tap to toggle",
+            "automatic",
             "system",
             "system voice",
             "dictus",
@@ -600,6 +696,15 @@ class SettingsSecondaryModelsTest {
         assertTrue(settingsSecondarySectionMatches("sys", voice))
         assertTrue(settingsSecondarySectionMatches("dictusengine", voice))
         assertTrue(settingsSecondarySectionMatches("whis", voice))
+        assertTrue(settingsSecondarySectionMatches("check mod", voice))
+        assertTrue(settingsSecondarySectionMatches("check model", voice))
+        assertTrue(settingsSecondarySectionMatches("permission", voice))
+        assertTrue(settingsSecondarySectionMatches("hold to speak", voice))
+        assertTrue(settingsSecondarySectionMatches("hold", voice))
+        assertTrue(settingsSecondarySectionMatches("tap to toggle", voice))
+        assertTrue(settingsSecondarySectionMatches("toggle", voice))
+        assertTrue(settingsSecondarySectionMatches("automatic", voice))
+        assertTrue(settingsSecondarySectionMatches("auto", voice))
         assertFalse(settingsSecondarySectionMatches("voi", keyboard))
         assertTrue(settingsSecondarySectionMatches("key", keyboard))
         assertTrue(settingsSecondarySectionMatches("dev", developer))

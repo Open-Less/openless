@@ -65,6 +65,63 @@ class SettingsSecondaryStaticContractTest {
         assertFalse(screen.contains("tokens.spacing.control"))
     }
 
+    @Test
+    fun restoredSettingsPersistAndRestoreMonotonicRequestIdentity() {
+        val models = locateSettingsRoot().resolve("SettingsSecondaryModels.kt").readText()
+
+        assertTrue(models.contains("val nextModelCheckRequestId: Long = 0"))
+        assertTrue(models.contains("val nextCredentialValidationRequestId: Long = 0"))
+        assertTrue(models.contains("fun restoreSettingsSecondary(persisted: SettingsSecondaryPersistedState)"))
+        assertTrue(models.contains("nextModelCheckRequestId = persisted.nextModelCheckRequestId"))
+        assertTrue(models.contains("nextCredentialValidationRequestId = persisted.nextCredentialValidationRequestId"))
+        assertTrue(models.contains("nextModelCheckRequestId = nextModelCheckRequestId"))
+        assertTrue(models.contains("nextCredentialValidationRequestId = nextCredentialValidationRequestId"))
+    }
+
+    @Test
+    fun voiceSearchKeywordsCoverVisibleControlsWithoutChangingProviderFiltering() {
+        val screen = locateSettingsRoot().resolve("SettingsSecondaryScreen.kt").readText()
+
+        val voiceSource = screen
+            .substringAfter("val voiceMatches = settingsSecondarySectionMatches(", "")
+            .substringBefore("val keyboardMatches = settingsSecondarySectionMatches(", "")
+        val keywords = Regex("\"([^\"]+)\"").findAll(
+            voiceSource.substringAfter("listOf(").substringBefore(")"),
+        ).map { it.groupValues[1] }.toList()
+        listOf(
+            "voice",
+            "engine",
+            "model",
+            "system",
+            "system voice",
+            "dictus",
+            "dictusengine",
+            "whisper",
+            "microphone",
+            "capture",
+            "check model",
+            "microphone permission",
+            "hold to speak",
+            "tap to toggle",
+            "automatic",
+        ).forEach { keyword ->
+            assertTrue("Voice search must include visible term: $keyword", keywords.contains(keyword))
+        }
+        assertTrue(settingsSecondarySectionMatches(settingsSecondaryNormalizedQuery("check mod"), keywords))
+        assertTrue(settingsSecondarySectionMatches(settingsSecondaryNormalizedQuery("permission"), keywords))
+        assertTrue(settingsSecondarySectionMatches(settingsSecondaryNormalizedQuery("hold"), keywords))
+        assertTrue(settingsSecondarySectionMatches(settingsSecondaryNormalizedQuery("tap"), keywords))
+        assertTrue(settingsSecondarySectionMatches(settingsSecondaryNormalizedQuery("automatic"), keywords))
+
+        val sectionQuery = settingsSecondaryNormalizedQuery("check model")
+        assertTrue(settingsSecondarySectionMatches(sectionQuery, keywords))
+        assertFalse(settingsSecondaryProviderMatches("Cloud", sectionQuery))
+        assertTrue(settingsSecondaryProviderMatches("Check Model Cloud", sectionQuery))
+        assertTrue(screen.contains("val visibleProviders = if (normalizedQuery.isBlank())"))
+        assertTrue(screen.contains("settingsSecondaryProviderMatches(it.name, normalizedQuery)"))
+        assertTrue(screen.contains("if (developerMatches || visibleProviders.isNotEmpty())"))
+    }
+
     private fun locateSettingsRoot(): Path {
         val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
         return generateSequence(cwd) { it.parent }

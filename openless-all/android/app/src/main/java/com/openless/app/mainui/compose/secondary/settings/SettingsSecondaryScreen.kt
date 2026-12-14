@@ -63,7 +63,27 @@ fun SettingsSecondaryScreen(
     val normalizedQuery = settingsSecondaryNormalizedQuery(query)
     val voiceMatches = settingsSecondarySectionMatches(
         normalizedQuery,
-        listOf("voice", "engine", "model", "microphone", "capture", "system", "system voice", "dictus", "dictusengine", "whisper"),
+        listOf(
+            "voice",
+            "engine",
+            "model",
+            "check model",
+            "checking model",
+            "model ready",
+            "model unavailable",
+            "microphone",
+            "microphone permission",
+            "capture",
+            "capture method",
+            "hold to speak",
+            "tap to toggle",
+            "automatic",
+            "system",
+            "system voice",
+            "dictus",
+            "dictusengine",
+            "whisper",
+        ),
     )
     val keyboardMatches = settingsSecondarySectionMatches(
         normalizedQuery,
