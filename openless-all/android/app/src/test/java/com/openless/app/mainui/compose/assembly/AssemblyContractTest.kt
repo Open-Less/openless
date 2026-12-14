@@ -200,6 +200,62 @@ class AssemblyContractTest {
         assertTrue(closed)
     }
 
+    @Test fun queueBindingFailureAllowsReloadButCannotAcknowledgeWrites() {
+        fun delivered(error: Throwable) = vocabularyDelivery(Result.failure<VocabularyResult>(error))
+        val missing = delivered(UnsatisfiedLinkError())
+        val failure = assertThrows(IllegalStateException::class.java) { missing.getOrThrow() }
+        assertTrue(dictionaryLoadFailure(failure).retryable)
+        assertEquals(VocabularyResult.Unknown, vocabularyWrite { missing.getOrThrow() })
+
+        val batch = pendingBatch()
+        val request = batch.pending as VocabularyEffect.Delete
+        assertSame(Unit, vocabularyDelivery(Result.success(Unit)).getOrThrow())
+        val partial = vocabularyWrite {
+            vocabularyDelivery(Result.success(Unit)).getOrThrow()
+            delivered(NoClassDefFoundError()).getOrThrow()
+        }
+        assertEquals(VocabularyResult.Unknown, partial)
+        assertTrue(batch.reduce(VocabularyEvent.Reply(request, partial)).state.uncertain)
+        val rejected = DictionaryRejected()
+        assertSame(rejected, delivered(rejected).exceptionOrNull())
+        val ordinary = java.io.IOException()
+        assertSame(ordinary, delivered(ordinary).exceptionOrNull())
+        val cancelled = CancellationException("cancelled")
+        assertSame(cancelled, assertThrows(CancellationException::class.java) {
+            vocabularyWrite { delivered(cancelled).getOrThrow() }
+        })
+        val fatal = AssertionError()
+        assertSame(fatal, assertThrows(AssertionError::class.java) {
+            vocabularyWrite { delivered(fatal).getOrThrow() }
+        })
+        assertThrows(UnsatisfiedLinkError::class.java) { vocabularyWrite { throw UnsatisfiedLinkError() } }
+    }
+
+    @Test fun dictionaryAndAddRequireUncoercedFields() {
+        val filter = VocabularyFilter.ALL
+        fun row() = JSONObject().put("id", "1").put("phrase", "fixture").put("enabled", false)
+        fun reject(raw: JSONObject) {
+            val error = assertThrows(DictionaryRejected::class.java) { decodeDictionary(JSONArray().put(raw), filter) }
+            assertFalse(dictionaryLoadFailure(error).retryable)
+            assertEquals(VocabularyResult.Unknown, vocabularyWrite { decodeAddedWord(raw, filter) })
+        }
+        for (key in listOf("id", "phrase", "enabled")) {
+            reject(row().apply { remove(key) })
+            reject(row().put(key, JSONObject.NULL))
+        }
+        reject(row().put("id", 1))
+        reject(row().put("phrase", true))
+        reject(row().put("enabled", "true"))
+        reject(row().put("note", 0))
+        reject(row().put("note", JSONArray()))
+        reject(row().put("note", "x".repeat(4097)))
+        for (raw in listOf(row(), row().put("note", JSONObject.NULL), row().put("note", "manual"))) {
+            val word = VocabularyWord("1", "fixture")
+            assertEquals(word, decodeDictionary(JSONArray().put(raw), filter).words.single())
+            assertEquals(VocabularyResult.Added(word), vocabularyWrite { decodeAddedWord(raw, filter) })
+        }
+    }
+
     @Test fun addedRowsUseNativeNoteVisibilityBeforeSelectionAndAfterReload() {
         val manual = NativeVocabulary("1", "first", "manual", true)
         val added = NativeVocabulary("2", "second", "", true)
@@ -251,6 +307,11 @@ class AssemblyContractTest {
         assertTrue(source("assembly/VocabularyPage").contains("VocabularyEvent.Reply(pending, result)"))
         val page = source("assembly/VocabularyPage")
         val port = source("assembly/VocabularyPort")
+        assertTrue(port.contains("gateway.invoke(scope, command, args, decode) { continuation.resumeWith(vocabularyDelivery(it)) }"))
+        assertTrue(port.contains("decodeVocabularyRow(array.getJSONObject(it))"))
+        val writes = port.substringAfter("return vocabularyWrite {")
+        assertTrue(writes.contains("decodeAddedWord(raw, filter)"))
+        assertTrue(writes.substringAfter("for (id in request.ids)").contains("invoke(command, JSONObject().put(\"id\", id))"))
         assertTrue(port.substringAfter("invoke(\"list_vocab\", JSONObject()) { raw ->").trimStart()
             .startsWith("decodeDictionary(raw, filter)"))
         val load = page.substringAfter("active.load()").substringBefore("fun accept(")

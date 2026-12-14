@@ -5,7 +5,6 @@ import com.openless.app.mainui.compose.routes.vocab.VocabularyFilter
 import com.openless.app.mainui.compose.routes.vocab.filterVocabularyRows
 import com.openless.app.mainui.compose.secondary.vocabulary.*
 import com.openless.app.mainui.core.NativeUiGateway
-import com.openless.app.mainui.screens.NativeScreenData
 import com.openless.app.mainui.screens.NativeVocabulary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -21,11 +20,41 @@ internal fun projectWords(rows: List<NativeVocabulary>, filter: VocabularyFilter
 
 internal class DictionaryRejected : Exception()
 
+// Only normalize the binding failure explicitly delivered by NativeCommandQueue.
+internal fun <T> vocabularyDelivery(result: Result<T>): Result<T> =
+    if (result.exceptionOrNull() is LinkageError) Result.failure(IllegalStateException("Native binding unavailable"))
+    else result
+
+private fun decodeVocabularyRow(raw: Any): NativeVocabulary {
+    require(raw is JSONObject)
+    // Android's getString/getBoolean coerce non-string identities and textual booleans.
+    val id = raw.opt("id")
+    val phrase = raw.opt("phrase")
+    val enabled = raw.opt("enabled")
+    val note = raw.opt("note")
+    require(id is String && phrase is String && enabled is Boolean)
+    require(note == null || note === JSONObject.NULL || note is String)
+    return NativeVocabulary(id, phrase, note as? String ?: "", enabled)
+}
+
+internal fun decodeAddedWord(raw: Any, filter: VocabularyFilter): VocabularyResult.Added {
+    val row = decodeVocabularyRow(raw)
+    return VocabularyResult.Added(projectWords(listOf(row), filter).single())
+}
+
+internal inline fun vocabularyWrite(block: () -> VocabularyResult): VocabularyResult = try {
+    block()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    VocabularyResult.Unknown
+}
+
 // Only the value inside a successful native envelope is dictionary data.
 internal fun decodeDictionary(raw: Any, filter: VocabularyFilter): VocabularySecondaryState = try {
     val array = raw as JSONArray
     require(array.length() <= 4096)
-    val rows = List(array.length()) { NativeScreenData.createdVocabulary(array.getJSONObject(it)) }
+    val rows = List(array.length()) { decodeVocabularyRow(array.getJSONObject(it)) }
     VocabularySecondaryState.open(projectWords(rows, filter), array.length())
 } catch (cancelled: CancellationException) {
     throw cancelled
@@ -47,7 +76,7 @@ internal class VocabularyPort(
     private suspend fun <T> invoke(command: String, args: JSONObject, decode: (Any) -> T): T {
         check(!scope.isClosed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && command in commands)
         return suspendCancellableCoroutine { continuation ->
-            val call = gateway.invoke(scope, command, args, decode) { continuation.resumeWith(it) }
+            val call = gateway.invoke(scope, command, args, decode) { continuation.resumeWith(vocabularyDelivery(it)) }
             call.addTerminalListener { continuation.resumeWithException(IllegalStateException("Delivery interrupted")) }
             continuation.invokeOnCancellation { call.cancel() }
         }
@@ -72,11 +101,10 @@ internal class VocabularyPort(
                 return VocabularyResult.RejectedBeforeDispatch
         }
         if (command !in commands || scope.isClosed) return VocabularyResult.RejectedBeforeDispatch
-        return try {
+        return vocabularyWrite {
             when (request) {
                 is VocabularyEffect.Add -> invoke(command, JSONObject().put("phrase", request.phrase)) { raw ->
-                    val row = NativeScreenData.createdVocabulary(raw)
-                    VocabularyResult.Added(projectWords(listOf(row), filter).single())
+                    decodeAddedWord(raw, filter)
                 }
                 is VocabularyEffect.Delete -> {
                     // No bulk endpoint. A partial batch must reconcile, never acknowledge the set.
@@ -87,10 +115,6 @@ internal class VocabularyPort(
                 }
                 else -> VocabularyResult.RejectedBeforeDispatch
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            VocabularyResult.Unknown
         }
     }
 }
