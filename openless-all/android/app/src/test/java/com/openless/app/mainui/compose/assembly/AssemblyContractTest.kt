@@ -1,5 +1,6 @@
 package com.openless.app.mainui.compose.assembly
 
+import androidx.compose.runtime.saveable.SaverScope
 import com.openless.app.mainui.compose.secondary.market.*
 import com.openless.app.mainui.compose.secondary.settings.*
 import com.openless.app.mainui.compose.secondary.vocabulary.*
@@ -58,6 +59,55 @@ class AssemblyContractTest {
     }
 
     private fun VocabularySecondaryState.actOn(action: VocabularyAction) = reduce(input(action)).state
+
+    private fun VocabularyWriteNotice.recreate(): VocabularyWriteNotice {
+        val scope = object : SaverScope {
+            override fun canBeSaved(value: Any) = value is Boolean
+        }
+        val saved: Boolean = with(VocabularyWriteNotice.saver) { checkNotNull(scope.save(this@recreate)) }
+        return checkNotNull(VocabularyWriteNotice.saver.restore(saved))
+    }
+
+    private fun pendingBatch() = VocabularySecondaryState.open(
+        listOf(VocabularyWord("1", "first"), VocabularyWord("2", "second")), 2,
+    ).enter(WordEntry.Selection).actOn(VocabularyAction.SelectAll)
+        .actOn(VocabularyAction.Delete).actOn(VocabularyAction.Confirm)
+
+    @Test fun partialBatchRestoresOnlyWarningWhetherSavedBeforeOrAfterStop() {
+        val notice = VocabularyWriteNotice()
+        assertFalse(notice.recreate().interrupted) // Initial read.
+        val request = pendingBatch().pending as VocabularyEffect.Delete
+        assertEquals(2, request.ids.size)
+        notice.begin(request)
+        val beforeStop = notice.recreate()
+        assertFalse(notice.interrupted) // Saving must not disturb the live batch.
+        notice.stop()
+        val afterStop = notice.recreate()
+        val refreshed = VocabularySecondaryState.open(listOf(VocabularyWord("2", "second")), 1)
+        assertNull(refreshed.pending)
+        for (restored in listOf(beforeStop, afterStop)) {
+            assertTrue(restored.interrupted)
+            restored.stop() // No successful read yet.
+            assertTrue(restored.recreate().interrupted)
+            restored.settle(refreshed)
+            assertFalse(restored.recreate().interrupted)
+        }
+    }
+
+    @Test fun onlyUnknownBatchOutcomeRetainsWarningAfterReply() {
+        val pending = pendingBatch()
+        val request = pending.pending as VocabularyEffect.Delete
+        for (result in listOf(VocabularyResult.Applied, VocabularyResult.RejectedBeforeDispatch, VocabularyResult.Unknown)) {
+            val notice = VocabularyWriteNotice()
+            notice.begin(request)
+            val settled = pending.reduce(VocabularyEvent.Reply(request, result)).state
+            assertNull(settled.pending)
+            notice.settle(settled)
+            assertEquals(result == VocabularyResult.Unknown, notice.recreate().interrupted)
+            notice.stop()
+            assertEquals(result == VocabularyResult.Unknown, notice.recreate().interrupted)
+        }
+    }
 
     @Test fun confirmedBatchConsumesBackUntilSettledAndStaleRepliesCannotCompleteAnotherBatch() {
         val rows = listOf(VocabularyWord("1", "first"), VocabularyWord("2", "second"))
@@ -137,10 +187,15 @@ class AssemblyContractTest {
         assertTrue(page.contains("Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> release()"))
         assertTrue(page.substringAfter("onDispose {").substringBefore("}").contains("release()"))
         val release = page.substringAfter("fun release() {").substringBefore("old.close()")
+        assertTrue(release.contains("notice.stop()"))
+        assertTrue(page.substringBefore("if (!ready").contains("rememberSaveable(saver = VocabularyWriteNotice.saver)"))
+        assertTrue(page.substringAfter("page = snapshot.enter(mode)").substringBefore("catch (").contains("notice.settle(snapshot)"))
+        assertTrue(page.contains("event is VocabularyEvent.Reply && next.pending == null) notice.settle(next)"))
         assertTrue(release.contains("port = null") && release.contains("page = null"))
         assertTrue(page.substringAfter("active.load()").substringBefore("page = snapshot").contains("port !== active"))
         val dispatch = page.substringAfter("LaunchedEffect(active, pending)").substringBefore("accept(VocabularyEvent.Reply")
         val guard = "port !== active || page?.pending !== pending"
+        assertTrue(dispatch.substringAfter(guard).substringBefore("active.perform(pending)").contains("notice.begin(pending)"))
         assertTrue(dispatch.substringBefore("active.perform(pending)").contains(guard))
         assertTrue(dispatch.substringAfter("active.perform(pending)").contains(guard))
         assertEquals(1, page.split("active.perform(pending)").size - 1)

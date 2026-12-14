@@ -3,6 +3,7 @@ package com.openless.app.mainui.compose.assembly
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
@@ -17,6 +18,34 @@ import com.openless.app.mainui.core.NativeUiGatewayOwner
 import kotlinx.coroutines.CancellationException
 
 internal enum class WordEntry { Add, Menu, Selection, Gallery }
+
+internal class VocabularyWriteNotice(restored: Boolean = false) {
+    private var writing = false
+    var interrupted by mutableStateOf(restored)
+        private set
+
+    fun begin(request: VocabularyEffect) {
+        writing = request is VocabularyEffect.Add || request is VocabularyEffect.Delete
+    }
+
+    fun settle(state: VocabularySecondaryState) {
+        writing = false
+        interrupted = state.uncertain
+    }
+
+    fun stop() {
+        if (writing) interrupted = true
+        writing = false
+    }
+
+    companion object {
+        // Android may snapshot before STOP. Restore a warning, never a running request.
+        val saver = Saver<VocabularyWriteNotice, Boolean>(
+            save = { it.writing || it.interrupted },
+            restore = { VocabularyWriteNotice(it) },
+        )
+    }
+}
 
 internal fun vocabularyBack(state: VocabularySecondaryState?, close: () -> Unit): (() -> Unit)? = when {
     state?.pending != null -> ({ Unit }) // null delegates to the Activity; consume until settlement.
@@ -41,12 +70,12 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
     val lifecycle = view.findViewTreeOnBackPressedDispatcherOwner()?.lifecycle
     val bridge = host.bridge
     val commands = bridge.capabilities?.commands.orEmpty()
-    var interrupted by remember { mutableStateOf(false) }
+    val notice = rememberSaveable(saver = VocabularyWriteNotice.saver) { VocabularyWriteNotice() }
     val ready = bridge.lifecycle == LifecycleState.STARTED && bridge.connection == ConnectionState.READY &&
         bridge.mutation == MutationState.IDLE && !bridge.uncertainMutation && "list_vocab" in commands
     if (!ready || gateway == null || lifecycle == null) {
         ChildPage(onBack = close) {
-            if (interrupted) Feedback("Write interrupted. Some changes may have been applied.")
+            if (notice.interrupted) Feedback("Write interrupted. Some changes may have been applied.")
             Feedback("Vocabulary is not ready. Return to the list to reconnect or reload.")
             OpenLessSemanticButton(label = "Return to list", onClick = close)
         }
@@ -62,7 +91,7 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
         DisposableEffect(lifecycle) {
             fun release() {
                 val old = port ?: return
-                if (page?.pending != null || page?.uncertain == true) interrupted = true
+                notice.stop()
                 // Cancellation may resume a suspended call inline. Fence it before closing.
                 port = null
                 page = null
@@ -92,9 +121,9 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
                 val snapshot = active.load()
                 if (port !== active) return@LaunchedEffect
                 page = snapshot.enter(mode)
-                if (interrupted) {
+                if (notice.interrupted) {
                     failure = "Write interrupted. Changes may be partial. Dictionary reloaded; check before retrying."
-                    interrupted = false
+                    notice.settle(snapshot)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -107,6 +136,7 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
             val current = page ?: return
             if (event is VocabularyEvent.Input) failure = null
             val next = current.reduce(event).state
+            if (event is VocabularyEvent.Reply && next.pending == null) notice.settle(next)
             page = next
             mode = when {
                 next.selecting -> WordEntry.Selection
@@ -122,6 +152,7 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
         val pending = current?.pending
         LaunchedEffect(active, pending) {
             if (active == null || pending == null || port !== active || page?.pending !== pending) return@LaunchedEffect
+            notice.begin(pending)
             val result = active.perform(pending)
             if (port !== active || page?.pending !== pending) return@LaunchedEffect
             accept(VocabularyEvent.Reply(pending, result))
@@ -132,7 +163,7 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
             }
         }
         ChildPage(onBack = vocabularyBack(current) { if (page?.pending == null) close() }) {
-            if (interrupted) Feedback("Write interrupted. Some changes may have been applied.")
+            if (current == null && notice.interrupted) Feedback("Write interrupted. Some changes may have been applied.")
             if (pending is VocabularyEffect.Delete) Feedback("Deleting words. Please wait…")
             if (current?.uncertain == true || (current == null && failure != null)) {
                 Feedback(if (current == null) failure.orEmpty() else "Result unknown. Changes may be partial. Reload before making changes.")
