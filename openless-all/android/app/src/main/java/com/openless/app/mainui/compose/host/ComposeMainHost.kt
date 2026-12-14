@@ -329,6 +329,10 @@ class ComposeMainHost(
     /** External NativeEntryPoints replace the route without creating navigation history. */
     fun replaceRoute(route: String, section: String) {
         if (closed) return
+        if (state.historySecondary != null) {
+            stateHolder.value = stateHolder.value.copy(historySecondary = null)
+            historyHolder.dispatch(HistoryIntent.Stop)
+        }
         val current = state.bridge
         val replacement = Issue14Restoration(
             route = route,
@@ -339,6 +343,9 @@ class ComposeMainHost(
         )
         if (started) {
             adapter.dispatch(Issue14UiIntent.Restore(replacement))
+            if (route.equals("history", ignoreCase = true)) {
+                historyHolder.dispatch(HistoryIntent.Start)
+            }
         } else {
             restorationLedger.capture(replacement)
         }
