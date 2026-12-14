@@ -5,17 +5,25 @@ import com.openless.app.mainui.compose.bridge.Issue14UiError
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.history.HistoryIntent
+import com.openless.app.mainui.compose.history.HistoryListPhase
+import com.openless.app.mainui.compose.history.HistoryUiState
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
+import com.openless.app.mainui.compose.navigation.PrimaryRouteId
+import com.openless.app.mainui.compose.navigation.ScrollPositionPx
+import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
 import com.openless.app.mainui.compose.overview.OverviewBackendState
 import com.openless.app.mainui.compose.overview.OverviewCapabilityState
 import com.openless.app.mainui.compose.overview.OverviewDistributionState
+import com.openless.app.mainui.compose.overview.MAX_HISTORY_COUNT
 import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.overview.OverviewHistoryState
 import com.openless.app.mainui.compose.overview.OverviewUiState
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
-import com.openless.app.mainui.compose.navigation.PrimaryRouteId
-import com.openless.app.mainui.compose.navigation.ScrollPositionPx
+import com.openless.app.mainui.components.StyleSection
 import java.util.Locale
 
-/** The M6 root routes owned by the Compose host. Other destinations stay on the shell fallback. */
+/** Root routes that are rendered by the production Compose host. */
 data class ComposeHostRouteRegistration(
     val id: PrimaryRouteId,
     val bridgeRoute: String,
@@ -24,36 +32,14 @@ data class ComposeHostRouteRegistration(
 object ComposeHostRouteRegistry {
     val registrations: List<ComposeHostRouteRegistration> = listOf(
         ComposeHostRouteRegistration(PrimaryRouteId.HOME, "overview"),
+        ComposeHostRouteRegistration(PrimaryRouteId.HISTORY, "history"),
         ComposeHostRouteRegistration(PrimaryRouteId.VOCABULARY, "vocabulary"),
+        ComposeHostRouteRegistration(PrimaryRouteId.SETTINGS, "settings"),
+        ComposeHostRouteRegistration(PrimaryRouteId.STYLES, "style"),
     )
 
     fun registrationFor(route: String): ComposeHostRouteRegistration? =
         registrations.firstOrNull { it.bridgeRoute == route.trim().lowercase(Locale.ROOT) }
-}
-
-internal fun bridgeIntentForOverviewIntent(
-    intent: OverviewIntent,
-    section: String = "my-styles",
-): Issue14UiIntent? = when (intent) {
-    OverviewIntent.RetryStartup -> Issue14UiIntent.RetryStartup
-    OverviewIntent.OpenHistory -> Issue14UiIntent.Navigate(route = "history", section = section)
-    OverviewIntent.OpenSettings -> Issue14UiIntent.Navigate(route = "settings", section = section)
-    OverviewIntent.RetryHistory,
-    OverviewIntent.RetryActivity,
-    OverviewIntent.RequestMicrophonePermission,
-    OverviewIntent.StartRecording,
-    OverviewIntent.StopRecording,
-    OverviewIntent.CancelRecording,
-    is OverviewIntent.CopyResult -> null
-}
-
-internal fun bridgeIntentForVocabularyIntent(intent: VocabularyRouteIntent): Issue14UiIntent? = when (intent) {
-    VocabularyRouteIntent.Refresh -> Issue14UiIntent.RefreshVocabulary
-    is VocabularyRouteIntent.ToggleEnabled ->
-        Issue14UiIntent.SetVocabularyEnabled(intent.row.id, intent.row.enabled.not())
-    VocabularyRouteIntent.Add,
-    VocabularyRouteIntent.Menu,
-    is VocabularyRouteIntent.SetFilter -> null
 }
 
 internal fun scrollPositionForRoute(state: Issue14UiState): ScrollPositionPx =
@@ -74,7 +60,28 @@ internal fun scrollPositionRestoreIntent(
     ),
 )
 
-/** Maps the bridge's typed state into the HomeRoute's independent typed state. */
+internal fun historyIntentForOverviewIntent(intent: OverviewIntent): HistoryIntent? = when (intent) {
+    OverviewIntent.RetryHistory -> HistoryIntent.Retry
+    else -> null
+}
+
+internal fun bridgeIntentForOverviewIntent(
+    intent: OverviewIntent,
+    section: String = "my-styles",
+): Issue14UiIntent? = when (intent) {
+    OverviewIntent.RetryStartup -> Issue14UiIntent.RetryStartup
+    OverviewIntent.OpenSettings -> Issue14UiIntent.Navigate(route = "settings", section = section)
+    OverviewIntent.RetryHistory,
+    OverviewIntent.RetryActivity,
+    OverviewIntent.RequestMicrophonePermission,
+    OverviewIntent.StartRecording,
+    OverviewIntent.StopRecording,
+    OverviewIntent.CancelRecording,
+    is OverviewIntent.CopyResult,
+    OverviewIntent.OpenHistory -> null
+}
+
+
 internal fun overviewUiStateForBridge(state: Issue14UiState): OverviewUiState {
     val backend = when (state.connection) {
         ConnectionState.READY -> state.capabilities?.let { OverviewBackendState.Ready(it) }
@@ -96,6 +103,90 @@ internal fun overviewUiStateForBridge(state: Issue14UiState): OverviewUiState {
         capability = capability,
         distribution = distribution,
     )
+}
+
+internal fun overviewUiStateForHost(
+    bridge: Issue14UiState,
+    history: HistoryUiState,
+): OverviewUiState = overviewUiStateForBridge(bridge).copy(
+    history = when (val phase = history.listPhase) {
+        HistoryListPhase.InitialLoading,
+        is HistoryListPhase.PageLoading,
+        is HistoryListPhase.Retrying -> com.openless.app.mainui.compose.overview.OverviewHistoryState.Loading
+        HistoryListPhase.Empty,
+        HistoryListPhase.Ready -> overviewHistoryStateForHostTotal(history.total)
+        is HistoryListPhase.Error -> com.openless.app.mainui.compose.overview.OverviewHistoryState.Error(
+            message = phase.message,
+            canRetry = phase.retryable,
+        )
+    },
+)
+
+internal fun overviewHistoryStateForHostTotal(total: Int): OverviewHistoryState {
+    val count = total.toLong()
+    return if (count in 0..MAX_HISTORY_COUNT) {
+        OverviewHistoryState.Loaded(count)
+    } else {
+        OverviewHistoryState.Error("Retained record count is unavailable.", canRetry = false)
+    }
+}
+
+internal fun primaryNavigationRouteForBridge(state: Issue14UiState): PrimaryNavigationRoute = when {
+    state.route.equals("overview", ignoreCase = true) -> PrimaryNavigationRoute.Home
+    state.route.equals("history", ignoreCase = true) -> PrimaryNavigationRoute.History(
+        section = styleSectionForBridge(state.section),
+    )
+    state.route.equals("vocabulary", ignoreCase = true) -> PrimaryNavigationRoute.Vocabulary
+    state.route.equals("settings", ignoreCase = true) -> PrimaryNavigationRoute.Settings
+    state.route.equals("style", ignoreCase = true) -> PrimaryNavigationRoute.Styles(
+        section = styleSectionForBridge(state.section),
+    )
+    else -> PrimaryNavigationRoute.Home
+}
+
+internal fun primaryNavigationStateForBridge(
+    bridge: Issue14UiState,
+    current: com.openless.app.mainui.compose.navigation.PrimaryNavigationState,
+): com.openless.app.mainui.compose.navigation.PrimaryNavigationState {
+    val route = primaryNavigationRouteForBridge(bridge)
+    return current.copy(
+        route = route,
+        activeFabRoute = route.toFabRouteOrNull(),
+        fabMenuOpen = current.fabMenuOpen,
+        backStack = bridge.backStack.mapNotNull(::primaryNavigationRouteForBridgeKey),
+    )
+}
+
+private fun primaryNavigationRouteForBridgeKey(key: String): PrimaryNavigationRoute? {
+    val parts = key.split(':', limit = 2)
+    val route = parts.firstOrNull()?.trim()?.lowercase(Locale.ROOT) ?: return null
+    if (route !in setOf("overview", "history", "vocabulary", "settings", "style")) return null
+    return primaryNavigationRouteForBridge(
+        Issue14UiState(
+            route = route,
+            section = parts.getOrNull(1)?.trim()?.lowercase(Locale.ROOT) ?: "my-styles",
+        ),
+    )
+}
+
+internal fun bridgeIntentForPrimaryRoute(route: PrimaryNavigationRoute): Issue14UiIntent? = when (route) {
+    PrimaryNavigationRoute.Home -> Issue14UiIntent.Navigate("overview")
+    is PrimaryNavigationRoute.History -> Issue14UiIntent.Navigate("history", route.section.bridgeValue())
+    PrimaryNavigationRoute.Vocabulary -> Issue14UiIntent.Navigate("vocabulary")
+    PrimaryNavigationRoute.Settings -> Issue14UiIntent.Navigate("settings")
+    is PrimaryNavigationRoute.Styles -> Issue14UiIntent.Navigate("style", route.section.bridgeValue())
+}
+
+private fun styleSectionForBridge(value: String): StyleSection = when (value.lowercase(Locale.ROOT)) {
+    "marketplace" -> StyleSection.MARKETPLACE
+    "translation" -> StyleSection.TRANSLATION
+    else -> StyleSection.MY_STYLES
+}
+
+private fun StyleSection.bridgeValue(): String = when (this) {
+    StyleSection.MY_STYLES -> "my-styles"
+    StyleSection.MARKETPLACE -> "marketplace"
+    StyleSection.TRANSLATION -> "translation"
 }
 
 private fun issue14ErrorMessage(error: Issue14UiError?): String = when (error) {

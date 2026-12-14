@@ -62,6 +62,19 @@ class HistorySecondaryContractTest {
     }
 
     @Test
+    fun queryChangeClearsSelectionsOutsideTheNewVisibleSlice() {
+        val state = HistorySecondaryUiState(
+            query = "needle",
+            selection = HistorySelectionState(setOf("visible", "hidden"), isSelecting = true),
+        )
+        val visible = com.openless.app.mainui.compose.host.constrainHistorySecondaryToVisibleRecords(
+            state,
+            listOf(fakeRecord("visible", "needle"), fakeRecord("hidden", "other")),
+        )
+        assertEquals(setOf("visible"), visible.selection.selectedIds)
+    }
+
+    @Test
     fun peelLongPressProducesTypedEffectAndClearsLiftedSurface() {
         val lifted = reduceHistorySecondary(
             HistorySecondaryUiState(),
@@ -128,6 +141,12 @@ class HistorySecondaryContractTest {
         val detail = HistorySecondaryRouteContract.detail(HistorySecondaryEntry.STATISTIC_CARD, "known")
         assertEquals("known", detail.recordId)
         assertTrue(HistorySecondaryRouteContract.AVOIDS_WHITE_FLASH_DURING_REFLOW)
+    }
+
+    @Test
+    fun statusAndRetrySemanticsAreStableForHostProjectedHistoryState() {
+        assertEquals("openless.history.secondary.status", HistorySecondarySemantics.STATUS)
+        assertEquals("openless.history.secondary.retry", HistorySecondarySemantics.RETRY)
     }
 
     private fun fakeRecord(id: String, finalText: String = "final") = com.openless.app.mainui.compose.history.HistoryRecordUi(

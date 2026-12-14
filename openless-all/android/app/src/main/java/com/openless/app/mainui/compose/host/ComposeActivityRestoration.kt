@@ -1,6 +1,19 @@
 package com.openless.app.mainui.compose.host
 
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
+import com.openless.app.mainui.compose.history.HistoryRestoration
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryRestoration
+
+/** Complete Compose presentation snapshot carried by the existing Activity seam. */
+data class ComposeHostRestoration(
+    val bridge: Issue14Restoration,
+    val history: HistoryRestoration = HistoryRestoration("history", 0L, null),
+    val historySecondary: HistorySecondaryRestoration? = null,
+    val primaryFabMenuOpen: Boolean = false,
+    val historySecondaryMenuOpen: Boolean = false,
+    val historySecondaryLiftedRecordId: String? = null,
+    val historySecondarySelectionMode: Boolean = false,
+)
 
 /** Exact conversion to the existing Activity/View restoration representation. */
 data class ComposeActivityRestoration(
