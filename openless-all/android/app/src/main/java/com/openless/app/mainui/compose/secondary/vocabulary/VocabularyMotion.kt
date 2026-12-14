@@ -34,6 +34,9 @@ internal class WordMotion(val reduced: Boolean) {
         else -> 0f
     }
 
+    fun selectionProgress(selecting: Boolean, animated: Float): Float =
+        overlayProgress(open = selecting, animated = animated)
+
     fun duration(ms: Int) = if (reduced) 0 else ms
     val menuIn = duration(380)
     val menuOut = duration(270)

@@ -1,6 +1,7 @@
 package com.openless.app.mainui.compose.secondary.vocabulary
 
 import androidx.compose.ui.unit.dp
+import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -157,6 +158,39 @@ class VocabularySecondaryTest {
         assertEquals(VocabularyNotice.Uncertain, unknown.toast?.notice)
         assertNull(unknown.act(VocabularyAction.Undo).effect)
         assertSame(unknown, unknown.reduce(rejection).state)
+    }
+
+    @Test fun selectionSnapsInBothDirectionsBeforeTheAnimationUpdates() {
+        val reduced = WordMotion(true)
+        val normal = WordMotion(false)
+        val entered = gallery()
+        val exited = entered.go(VocabularyAction.Cancel)
+        for (sample in listOf(0f, .25f, .75f, 1f)) {
+            assertEquals(1f, reduced.selectionProgress(entered.selecting, sample), 0f)
+            assertEquals(0f, reduced.selectionProgress(exited.selecting, sample), 0f)
+            assertEquals(sample, normal.selectionProgress(entered.selecting, sample), 0f)
+            assertEquals(sample, normal.selectionProgress(exited.selecting, sample), 0f)
+        }
+    }
+
+    @Test fun gallerySharesResolvedSelectionProgressAcrossBarAndCheckRail() {
+        val path = "app/src/main/java/com/openless/app/mainui/compose/secondary/vocabulary/VocabularyGallery.kt"
+        val source = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+            .map { it.resolve(path) }.first { it.isFile }.readText()
+        assertTrue(source.contains("tween(motion.selection, easing = WordGeometry.settle)"))
+        assertTrue(source.contains("val slide = motion.selectionProgress(state.selecting, animatedSlide)"))
+        // The raw sample is only declared and passed to the resolver, never consumed by a control.
+        assertEquals(2, Regex("\\banimatedSlide\\b").findAll(source).count())
+        val screen = source.substringBefore("private fun GalleryRows(")
+        val rail = source.substringAfter("private fun GalleryRows(")
+        assertTrue(screen.contains("if (slide > 0f || state.selecting)"))
+        assertTrue(screen.contains("alpha = slide"))
+        assertTrue(screen.contains("translationY = (1f - slide)"))
+        assertTrue(screen.contains("GalleryRows(state, motion, slide,"))
+        assertTrue(rail.contains("if (slide > 0f)"))
+        assertTrue(rail.contains("WordGeometry.ring * slide"))
+        assertTrue(rail.contains("WordGeometry.gap * slide"))
+        assertTrue(rail.contains("alpha = slide"))
     }
 
     @Test fun reducedPanelAndScrimIgnorePreviousFrameWhileNormalMotionInterpolates() {

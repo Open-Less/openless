@@ -49,8 +49,9 @@ fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEve
     val send: (VocabularyAction) -> Unit = { dispatch(state.input(it)) }
     val modal = state.panel != VocabularyPanel.None
     val enabled = !state.locked && !modal
-    val slide by animateFloatAsState(if (state.selecting) 1f else 0f,
+    val animatedSlide by animateFloatAsState(if (state.selecting) 1f else 0f,
         tween(motion.selection, easing = WordGeometry.settle), label = "selection")
+    val slide = motion.selectionProgress(state.selecting, animatedSlide)
     Box(Modifier.fillMaxSize().background(t.colors.canvas)) {
         Box(Modifier.fillMaxSize().then(if (modal) Modifier.semantics(mergeDescendants = true) {
             invisibleToUser()
