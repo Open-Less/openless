@@ -39,7 +39,8 @@ internal class ImeLocalChineseSession(
         panel()?.apply {
             showLocalChinese(mode, strokes, ::ink)
             setCandidatePagination(null)
-            submitCandidates(words.map { text -> ImeTypingPanel.Candidate(text, {
+            val annotate = mode == "handwriting" && ImeInkOptions.read(app.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)).pinyin
+            submitCandidates(words.map { text -> ImeTypingPanel.Candidate(if (annotate) ImeInkReader.label(text) else text, {
                 if (generation == ticket && active() == mode &&
                     (mode != "handwriting" || acceptsLocalInk(strokes))) choose(text)
             }) }, code.ifEmpty { null }, error ?: mode, composition = ticket, displayFrame = true, formatted = spelling)
@@ -72,7 +73,7 @@ internal class ImeLocalChineseSession(
         if (active() != "handwriting") return
         if (value.isEmpty()) { clear(); return }
         strokes = value
-        query("handwriting") { ImeChineseIndex.Result(ImeHandwritingRecognizer.get(app).recognize(value).map { it.text }, null) }
+        query("handwriting") { ImeChineseIndex.Result(ImeInkReader.recognize(app, value).map { it.text }, null) }
     }
     fun handle(action: ImeKeyAction): Boolean {
         val mode = active() ?: return false

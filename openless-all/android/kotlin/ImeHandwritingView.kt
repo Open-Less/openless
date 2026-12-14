@@ -22,7 +22,9 @@ internal class ImeHandwritingView(context:Context, private val overlay:Boolean=f
     private var waiting = false
     // The preceding recognition may finish while the next stroke is still in flight.
     fun acceptsCandidatesFor(ink: List<List<Pair<Float, Float>>>) = !drawing && !waiting && strokes == ink
-    private val recognize = Runnable { waiting = false; changed(strokes.map { it.toList() }) }
+    private val pauses = mutableSetOf<Int>()
+    private fun snapshot() = TimedInk(strokes.map { it.toList() }, pauses.filterTo(mutableSetOf()) { it < strokes.size })
+    private val recognize = Runnable { waiting = false; changed(snapshot()) }
     private fun stopTimer() { removeCallbacks(recognize); waiting = false }
     fun flushRecognition() { if (waiting) { stopTimer(); recognize.run() } }
     private fun penUp() {
@@ -46,14 +48,15 @@ internal class ImeHandwritingView(context:Context, private val overlay:Boolean=f
     fun setInk(ink:List<List<Pair<Float,Float>>>){if(drawing||waiting||ink==strokes)return;
         // An earlier recognition can finish after more pen-up events. Its shorter
         // prefix is an acknowledgement, never permission to erase newer strokes.
-        if(ink.isNotEmpty() && ink.size<strokes.size && ink.indices.all{ink[it]==strokes[it]})return;strokes=ink.map{it.toMutableList()}.toMutableList();display.clear();val now=android.os.SystemClock.uptimeMillis();ink.forEach{s->display.add(s.map{Ink(it.first,it.second,now,baseWidth())}.toMutableList())};invalidate()}
-    fun reset(){stopTimer();drawing=false;pointer=-1;strokes.clear();display.clear();invalidate()}
+        if(ink.isNotEmpty() && ink.size<strokes.size && ink.indices.all{ink[it]==strokes[it]})return;pauses.clear();pauses.addAll((ink as? TimedInk)?.breaks.orEmpty());strokes=ink.map{it.toMutableList()}.toMutableList();display.clear();val now=android.os.SystemClock.uptimeMillis();ink.forEach{s->display.add(s.map{Ink(it.first,it.second,now,baseWidth())}.toMutableList())};invalidate()}
+    fun reset(){stopTimer();drawing=false;pointer=-1;pauses.clear();strokes.clear();display.clear();invalidate()}
     fun clear(){reset();changed(emptyList())}
-    fun backstroke():Boolean{if(strokes.isEmpty())return false;stopTimer();drawing=false;pointer=-1;strokes.removeAt(strokes.lastIndex);if(display.isNotEmpty())display.removeAt(display.lastIndex);invalidate();changed(strokes.map{it.toList()});return true}
+    fun backstroke():Boolean{if(strokes.isEmpty())return false;stopTimer();drawing=false;pointer=-1;strokes.removeAt(strokes.lastIndex);if(display.isNotEmpty())display.removeAt(display.lastIndex);pauses.remove(strokes.size);invalidate();changed(snapshot());return true}
     override fun onDraw(canvas:Canvas){super.onDraw(canvas);if(!overlay){canvas.drawLine(width/2f,0f,width/2f,height.toFloat(),guide);canvas.drawLine(0f,height/2f,width.toFloat(),height/2f,guide)}
         pen.color=prefs.getInt("ime_ink_color",0xff2865ba.toInt());val now=android.os.SystemClock.uptimeMillis();val fade=prefs.getBoolean("ime_ink_fade",true);var animate=false
+        val visibleFrom = pauses.filter { it < display.size }.maxOrNull() ?: 0
         display.forEachIndexed{index,s->
-            if(s.isEmpty())return@forEachIndexed
+            if(index < visibleFrom || s.isEmpty())return@forEachIndexed
             val age=(now-s.last().time).coerceAtLeast(0);val active=drawing&&index==display.lastIndex
             pen.alpha=if(!fade||active)255 else (255-(age-700).coerceAtLeast(0)*170/600).coerceIn(85,255).toInt()
             if(fade&&!active&&age<1300)animate=true
@@ -69,7 +72,11 @@ internal class ImeHandwritingView(context:Context, private val overlay:Boolean=f
     fun feed(event:MotionEvent):Boolean{
         if(!isEnabled||width==0||height==0)return false
         when(event.actionMasked){
-            MotionEvent.ACTION_DOWN->{if(strokes.size>=32||strokes.sumOf{it.size}>=4096)return false;stopTimer();drawing=true;pointer=event.getPointerId(0);strokes.add(mutableListOf());display.add(mutableListOf());parent?.requestDisallowInterceptTouchEvent(true);point(event)}
+            MotionEvent.ACTION_DOWN->{if(strokes.size>=32||strokes.sumOf{it.size}>=4096)return false
+                pauses.remove(strokes.size)
+                val last = display.lastOrNull()?.lastOrNull()
+                if (last != null && event.eventTime - last.time >= 700 && prefs.getBoolean(ImeInkOptions.STACK, false)) pauses.add(strokes.size)
+                stopTimer();drawing=true;pointer=event.getPointerId(0);strokes.add(mutableListOf());display.add(mutableListOf());parent?.requestDisallowInterceptTouchEvent(true);point(event)}
             MotionEvent.ACTION_POINTER_DOWN,MotionEvent.ACTION_CANCEL->{cancelStroke()}
             MotionEvent.ACTION_MOVE->{if(drawing)point(event)}
             MotionEvent.ACTION_UP->{if(drawing){point(event);drawing=false;pointer=-1;penUp();performClick();invalidate()};parent?.requestDisallowInterceptTouchEvent(false)}

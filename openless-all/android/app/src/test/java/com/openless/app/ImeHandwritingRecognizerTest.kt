@@ -25,6 +25,25 @@ class ImeHandwritingRecognizerTest {
         assertTrue(engine.recognize(listOf(listOf(Float.NaN to 0f))).isEmpty())
         assertTrue(engine.recognize(List(33) { listOf(0f to 0f) }).isEmpty())
     }
+    @Test fun stackedAndHorizontalInkUseTheSameTemplatesAndLabelsStaySeparate() {
+        val context = RuntimeEnvironment.getApplication()
+        val first = fixtures[0].second
+        val last = fixtures[1].second
+        val prefix = ImeHandwritingRecognizer.get(context).recognize(first).first().text
+        context.imeOptions().edit().putBoolean(ImeInkOptions.STACK, true)
+            .putBoolean(ImeInkOptions.PINYIN, true).apply()
+        val stacked = ImeInkReader.recognize(context, TimedInk(first + last, setOf(first.size)))
+        assertTrue(stacked.any { it.text == prefix + "好" })
+        assertEquals("爨(cuàn)好", ImeInkReader.label("爨好"))
+        context.imeOptions().edit().putBoolean(ImeInkOptions.STACK, false)
+            .putBoolean(ImeInkOptions.HORIZONTAL, true).apply()
+        fun position(ink: InkStrokes, left: Float) = ink.map { stroke ->
+            stroke.map { (x, y) -> left + x * .4f to y * .4f }
+        }
+        val horizontal = ImeInkReader.recognize(context, position(first, 0f) + position(last, .6f))
+        assertTrue(horizontal.any { it.text == prefix + "好" })
+    }
+
     companion object {
         // Human-like simplified pen trajectories, not an exact resampled corpus record.
         val fixtures = listOf(

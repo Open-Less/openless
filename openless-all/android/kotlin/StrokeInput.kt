@@ -38,7 +38,9 @@ internal class StrokeInputRepository(context: Context) {
             if (epoch != queryEpoch.get()) return@execute
             val result = if (pattern.isEmpty()) emptyList() else runCatching {
                 val candidates = fallbackCandidates(pattern)
-                rankWithUserPicks(pattern, RimePrediction.rank(candidates, predictionContext))
+                val ranked = if (ImeModelLayers.read(appContext.imeOptions()).l2)
+                    RimePrediction.rank(candidates, predictionContext) else candidates
+                rankWithUserPicks(pattern, ranked)
             }.getOrElse { failure ->
                 android.util.Log.w("OpenLessStroke", "stroke query failed: ${failure.javaClass.simpleName}")
                 emptyList()

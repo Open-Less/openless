@@ -41,6 +41,68 @@ class NativeImeSettingsViewTest {
         row(v, title).performClick(); val picker = sheet()
         picker.listView.performItemClick(picker.listView.adapter.getView(index, null, picker.listView), index, index.toLong())
     }
+    @Test fun handwritingOptionsAreIndependentAndPreserveRawInk() = fixture { a ->
+        val view = mount(a, Page.IME_FEEDBACK)
+        val data = TimedInk(listOf(listOf(.1f to .1f), listOf(.1f to .2f), listOf(.7f to .2f)), setOf(1))
+        fun options() = ImeInkOptions.read(prefs(a))
+        assertEquals(1, options().groups(data).size)
+        switch(view, ImeInkOptions.STACK).performClick()
+        assertEquals(listOf(1, 2), options().groups(data).map { it.size })
+        switch(view, ImeInkOptions.HORIZONTAL).performClick()
+        assertEquals(listOf(1, 1, 1), options().groups(data).map { it.size })
+        switch(view, ImeInkOptions.STACK).performClick()
+        assertEquals(listOf(2, 1), options().groups(data).map { it.size })
+        assertEquals(data, options().groups(data).flatten())
+        assertFalse(options().pinyin)
+        switch(view, ImeInkOptions.PINYIN).performClick()
+        assertTrue(options().pinyin)
+        assertEquals("爨(cuàn)字", ImeInkReader.label("爨字", mapOf("爨" to "cuàn")))
+    }
+
+    @Test fun languageLayersControlInferenceIndependently() = fixture { a ->
+        val view = mount(a, Page.IME_SCHEMES)
+        val calls = mutableListOf<String>()
+        fun predict() = ImeModelLayers.read(prefs(a)).predict("今天") {
+            calls.add(it)
+            if (it == "今天") listOf("天气") else listOf("很好")
+        }
+        assertEquals(listOf("天气"), predict())
+        switch(view, ImeModelLayers.LIGHT).performClick()
+        assertTrue(predict().isEmpty())
+        assertEquals(listOf("今天"), calls)
+        switch(view, ImeModelLayers.GENERATE).performClick()
+        assertEquals(listOf("天气很好"), predict())
+        assertEquals("今天天气", calls.last())
+        switch(view, ImeModelLayers.LIGHT).performClick()
+        assertEquals(listOf("天气", "天气很好"), predict())
+    }
+
+    @Test fun localTermsAreOptInAndHotListReplacementDoesNotChangeCustomTerms() = fixture { a ->
+        val view = mount(a, Page.IME_SCHEMES)
+        fun lookup(code: String) = ImeLocalTerms.merge(prefs(a), code, listOf("首选"))
+        for (pack in ImeLocalTerms.packs) {
+            val (code, term) = pack.words.entries.first()
+            assertFalse(term in lookup(code))
+            switch(view, pack.key).performClick()
+            assertEquals(listOf("首选", term), lookup(code))
+            switch(view, pack.key).performClick()
+            assertFalse(term in lookup(code))
+        }
+        fun replace(title: String, content: String) {
+            row(view, title).performClick()
+            val dialog = sheet()
+            all(dialog.window!!.decorView).filterIsInstance<android.widget.EditText>().single().setText(content)
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        }
+        replace("Import local terms", "ceshi 测试\nceshi 测试")
+        replace("Update hot words", "ceshi 策试")
+        assertEquals(setOf("首选", "测试", "策试"), lookup("ce'shi").toSet())
+        replace("Update hot words", "invalid")
+        assertTrue("策试" in lookup("ceshi"))
+        replace("Update hot words", "")
+        assertEquals(listOf("首选", "测试"), lookup("ceshi"))
+    }
+
     @Test fun floatingOpacityIsAnIndependentPersistentAppearanceControl() = fixture { a ->
         val key = "ime_floating_opacity"
         prefs(a).edit().putInt(key, 74).apply()

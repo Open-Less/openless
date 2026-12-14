@@ -169,7 +169,11 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
     private fun ink() {
         val ink = group("手写笔迹", "Handwriting ink")
         toggle(ink, "handwriting", "启用本地汉字手写识别", "Offline Chinese handwriting", professional = true)
-        ink.footer(t("本地 9573 字形，按笔顺每次写一个字；无需联网。字形数据 Copyright © 1999 Arphic Technology Co., Ltd.，按 Arphic Public License 可自由再分发，不提供担保。", "9573 offline glyphs. Write one character at a time in stroke order. Glyph data © 1999 Arphic Technology Co., Ltd., freely redistributable under the Arphic Public License; no warranty."))
+        toggle(ink, ImeInkOptions.STACK, "多字叠写", "Stack characters")
+        toggle(ink, ImeInkOptions.HORIZONTAL, "横着连写", "Write left to right")
+        toggle(ink, ImeInkOptions.PINYIN, "生僻字显示拼音", "Show Pinyin for rare characters")
+        ink.footer(t("叠写时字间停顿 0.7 秒，横写时字间留出画板宽度的 10% 以上。最多 6 字，前字取首选。", "Pause 0.7 s between stacked characters or leave over 10% of the canvas width between horizontal characters. Up to six; earlier characters use the top match."))
+        ink.footer(t("本地 9573 字形，无需联网。字形数据 Copyright © 1999 Arphic Technology Co., Ltd.，按 Arphic Public License 可自由再分发，不提供担保。", "9573 offline glyphs. Glyph data © 1999 Arphic Technology Co., Ltd., freely redistributable under the Arphic Public License; no warranty."))
         row(ink, t("手写字库许可与来源", "Handwriting data license and source"), "Arphic Public License · Make Me a Hanzi") {
             val license = activity.assets.open("handwriting/ARPHICPL.TXT").bufferedReader().use { it.readText() }
             show(NativeSheetDialog.Builder(activity, theme).setTitle(t("手写字库许可", "Handwriting data license"))
@@ -199,7 +203,29 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         row(remote, t("LAN 远程麦克风配对", "Pair LAN remote microphone"), t("扫码配对电脑，配对页确认后采集", "Scan computer pairing code; confirm before capture")) { launch(RemoteMicrophoneActivity::class.java) }
         clearData()
     }
+    private fun editTerms(key: String, title: String) {
+        val input = android.widget.EditText(activity).apply {
+            hint = "shujuku 数据库\nyunjisuan 云计算"
+            minLines = 4
+            maxLines = 10
+            setTextColor(theme.text)
+            setText(prefs.getStringSet(key, emptySet()).orEmpty().sorted().joinToString("\n"))
+        }
+        show(NativeSheetDialog.Builder(activity, theme).setTitle(title)
+            .setMessage(t("每行：小写全拼 空格 汉字。最多 500 条，保存替换当前列表，留空清除。", "One lowercase Pinyin code and Chinese term per line, separated by a space. Up to 500. Save replaces this list; empty clears it."))
+            .setView(input).setNegativeButton(t("取消", "Cancel"), null)
+            .setPositiveButton(t("保存到本机", "Save locally")) { _, _ ->
+                val rows = runCatching { ImeLocalTerms.parse(input.text.toString()) }.getOrNull()
+                if (rows == null) android.widget.Toast.makeText(activity, t("格式或数量有误，原词表未修改", "Invalid list; previous terms unchanged"), android.widget.Toast.LENGTH_LONG).show()
+                else save { prefs.edit().putStringSet(key, rows).apply() }
+            })
+    }
+
     private fun schemes() {
+        val layers = group("键盘语言模型", "Keyboard language models")
+        toggle(layers, ImeModelLayers.LIGHT, "L2 轻量异步语言模型", "L2 Lightweight asynchronous language model", true)
+        toggle(layers, ImeModelLayers.GENERATE, "L3 端侧生成模型", "L3 On-device generative model")
+        layers.footer(t("L2 默认开启，预测下一词。L3 默认关闭，使用本机词预测连续生成两步，仅显示候选，不自动上屏。", "L2 predicts the next word (on by default). L3 generates two steps locally (off by default). Suggestions only; never auto-inserted."))
         val defaults = group("默认输入", "Default input")
         toggle(defaults, "traditional", "繁体输出（关：简体）", "Traditional output (off: simplified)", professional = true)
         toggle(defaults, "t9", "九宫格 T9", "T9", professional = true)
@@ -216,6 +242,15 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         asset(t("五笔 98 词库", "Wubi 98 dictionary"), "wubi98.dict.yaml")
         schemes.footer(t("资产状态只表示 APK 是否携带，不表示已部署。五笔四码后须显式选择。", "Asset presence is not deployment readiness. Wubi requires explicit selection after four codes."))
         modelCard()
+        val terms = group("专业词库与热词", "Specialized dictionaries and hot words")
+        ImeLocalTerms.packs.forEach { toggle(terms, it.key, it.zh + "词库", it.en + " dictionary") }
+        row(terms, t("导入本地词表", "Import local terms"), t("粘贴或编辑", "Paste or edit")) {
+            editTerms(ImeLocalTerms.CUSTOM, t("导入本地词表", "Import local terms"))
+        }
+        row(terms, t("更新热词", "Update hot words"), t("本地热词表", "Local hot list")) {
+            editTerms(ImeLocalTerms.HOT, t("更新热词", "Update hot words"))
+        }
+        terms.footer(t("勾选启用内置小词表，仅用于全拼候选。热词手动更新，不上传。", "Select built-in mini dictionaries for full Pinyin. Hot words are updated manually and stay local."))
         val public = group("基础拼音词库", "Base Pinyin dictionaries")
         toggle(public, "public_dictionary_updates", "每周更新公共词库（学习词留在本机）", "Weekly public dictionary updates (learning stays local)", true)
         toggle(public, "cloud_pinyin_enabled", "Google 云候选（发送当前拼音）", "Google cloud candidates (sends current Pinyin)")

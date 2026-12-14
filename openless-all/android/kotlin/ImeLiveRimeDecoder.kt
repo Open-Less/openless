@@ -114,9 +114,13 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
         try { executor.execute {
             if(closed.get()){result.complete(emptyList());return@execute}
             try {
-                OpenLessRime.initialize(app)
-                val values=OpenLessRime.request("predict","",RimePrediction.append("", before)).optJSONArray("candidates")
-                result.complete(if(values==null)emptyList() else (0 until minOf(values.length(),16)).map{values.getString(it)}.filter{it.isNotEmpty()}.distinct())
+                val layers = ImeModelLayers.read(app.imeOptions())
+                if (layers.l2 || layers.l3) initialize(app)
+                result.complete(layers.predict(RimePrediction.append("", before)) { prefix ->
+                    val values = request("predict", "", prefix).optJSONArray("candidates")
+                    if (values == null) emptyList() else List(minOf(values.length(), 16)) { values.getString(it) }
+                        .filter { it.isNotEmpty() }.distinct()
+                })
             } catch(_:Exception){result.complete(emptyList())}
         } } catch (_: RejectedExecutionException) { result.complete(emptyList()) }
         return result
@@ -216,8 +220,11 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             }
                         }
                         if (superseded()) continue
-                        val result = if (job.onPage != null || job.prefixOnly || job.glide || job.correction) valid else ImeContactNames.complete(job.raw,valid,
-                            (ImeContactNames.names(app) + contextCompletions()).distinct())
+                        val result = if (job.onPage != null || job.prefixOnly || job.glide || job.correction) valid else {
+                            val local = if (fullPinyinRecall && allowSavedPhrases) ImeLocalTerms.merge(app.imeOptions(), job.raw, valid) else valid
+                            if (local !== valid) whole.addAll(local - valid.toSet())
+                            ImeContactNames.complete(job.raw, local, (ImeContactNames.names(app) + contextCompletions()).distinct())
+                        }
                         if (superseded()) continue
                         check(generation() == currentGeneration)
                         val next = rows?.length()?.takeIf { it > 0 && state.optBoolean("candidateHasNext") }?.plus(job.offset)

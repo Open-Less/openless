@@ -231,7 +231,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 typingPanel?.setExperimentalT9(model.t9Enabled,rows.filter{it.id.startsWith("t9:")}.map{row->ImeTypingPanel.Candidate(row.text,{model.selectT9(row)})})
                 val candidateRevision = rows.firstOrNull()?.revision
                 typingPanel?.setRetryableCandidatePagination(model.retryablePageLoader(candidateRevision), model to candidateRevision)
-                typingPanel?.submitCandidates(rows.filterNot { it.id.startsWith("suggestion:") || it.id.startsWith("t9:") || it.id.startsWith("clip") }.map { row -> ImeTypingPanel.Candidate(decoder.label(draft, row.text), {
+                typingPanel?.submitCandidates(rows.filterNot { it.id.startsWith("suggestion:") || it.id.startsWith("t9:") || it.id.startsWith("clip") }.map { row -> ImeTypingPanel.Candidate(
+                    if (row.handwriting && prefs.getBoolean(ImeInkOptions.PINYIN, false)) ImeInkReader.label(row.text)
+                    else decoder.label(draft, row.text), {
                     when { row.id=="clear_recall" -> model.clearField(true); row.id=="delete_recall" -> model.deleteGesture(0,true,true); row.id.startsWith("clip") -> model.clipboardAction(row); row.id.startsWith("t9:") -> model.selectT9(row); row.id.startsWith("suggestion:") -> model.chooseSuggestion(row); row.id=="glide" -> model.chooseGlide(row); row.id=="prediction" -> model.choosePrediction(row); else -> model.choose(row) }
                 }, if(row.id.toLongOrNull()?.let{it>0}==true) ({ showLiveCandidateActions(model,row) }) else null,
                     ImeCandidateIdentity(row.text,"actor:${row.id.substringBefore(':')}","${row.id}:${row.text}",Triple(model,row.id,row.revision))) },
@@ -260,7 +262,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show()
             } },
             writerOwner = liveWriterOwner,
-            recognizeHandwriting = { strokes -> ImeHandwritingRecognizer.get(this).recognize(strokes).map { it.text to it.confidence } },
+            recognizeHandwriting = { strokes -> ImeInkReader.recognize(this, strokes).map { it.text to it.confidence } },
             scriptChanged = { value -> android.os.Handler(Looper.getMainLooper()).post {
                 traditionalOutput=value;ImeScriptPreference.write(this,value)
             } },

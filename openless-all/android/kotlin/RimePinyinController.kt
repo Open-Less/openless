@@ -282,14 +282,16 @@ internal class RimePinyinController(
                 val result = if (prefix != null) boundaryRows(session, state) { epoch == generation && revision == requestId }
                     else if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
                 val contextForPrediction = predictionContext
-                val ranked = if (input.isNotEmpty() && learning &&
+                val ranked = if (input.isNotEmpty() && learning && ImeModelLayers.read(context.imeOptions()).l2 &&
                     OpenLessAndroidPreferences.strokeAssociationEnabled(context)) {
                     RimePrediction.rank(result, contextForPrediction)
                 } else if (input.isEmpty() && operation != "backspace" &&
                     (previousLength > 0 || operation == "literal") && predictionContext.isNotEmpty()) {
                     val native = runCatching {
-                        val values = request("predict", "", contextForPrediction).optJSONArray("candidates")
-                        if (values == null) emptyList() else List(minOf(16, values.length())) { values.getString(it) }
+                        ImeModelLayers.read(context.imeOptions()).predict(contextForPrediction) { before ->
+                            val values = request("predict", "", before).optJSONArray("candidates")
+                            if (values == null) emptyList() else List(minOf(16, values.length())) { values.getString(it) }
+                        }
                     }.getOrDefault(emptyList())
                     val personal = if (learning && OpenLessAndroidPreferences.strokeAssociationEnabled(context))
                         RimePrediction.history(contextForPrediction) { associations.picksFor(it) } else emptyList()
@@ -297,7 +299,8 @@ internal class RimePinyinController(
                 } else result
                 val menu = if (input.isNotEmpty() && preedit.firstOrNull()?.let(::isPinyinHan) != true)
                     probeMenu(input, ranked, prefix) { epoch == generation && revision == requestId }.let {
-                        if (learning && prefix == null) savedPhrases.rank(input, it) else it
+                        val ordered = if (learning && prefix == null) savedPhrases.rank(input, it) else it
+                        if (learning && prefix == null) ImeLocalTerms.merge(context.imeOptions(), input, ordered) else ordered
                     }
                 else ranked
                 main.post {

@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicLong
 /** UI-independent integration model. NativeWrite never leaves this model/real editor port. */
 data class ImeLiveSnapshot(val state: JSONObject, val before: String, val after: String)
 data class ImeLiveReceipt(val outcome: String, val snapshot: ImeLiveSnapshot?, val replaced: String)
-data class ImeLiveRow(val id: String, val text: String, val revision: String)
+data class ImeLiveRow(val id: String, val text: String, val revision: String, val handwriting: Boolean = false)
 data class ImeStudioState(val raw:String,val source:String,val target:String,val preview:String?,val status:String,val ink:List<List<Pair<Float,Float>>>,val aiSource:String="",val aiPreview:String="",val aiStatus:String="",val aiSelection:Boolean=false,val aiBusy:Boolean=false)
 interface ImeLivePort {
     fun previewTranslation(text: String): CompletableFuture<Boolean> = CompletableFuture.completedFuture(false)
@@ -296,7 +296,7 @@ class ImeLiveSession(
     fun cancelTranslation(){sendTranslationWhenReady=false;port.clearTranslation();translationPaused=true;translationGeneration.incrementAndGet();translationJob?.cancel(false);translationPreview=null;translationTicket="";translationStatus="已取消，原文保留";paintStudio();enqueue{command(JSONObject().put("command","cancel_translation"),paint=false)}}
     fun commitTranslation(){if(blocked)return;enqueue{if(translationPreview==null)return@enqueue;if(toolEditor){ val preview=translationPreview ?: return@enqueue; val snapshot=capture(); if(snapshot.state.getString("document_revision")!=knownDocumentRevision){translationPreview=null;translationTicket="";translationStatus="输入框已变化，未发送";paintStudio();return@enqueue}; if(port.previewTranslation(preview).get(800,TimeUnit.MILLISECONDS) && port.finishTranslation().get(800,TimeUnit.MILLISECONDS)){raw="";lastRows=emptyList();translationPreview=null;translationTicket="";translationStatus="已发送";invalidate();translationGeneration.incrementAndGet();translationJob?.cancel(false);refresh(capture());render(raw,lastRows,"");paintStudio()}else{translationStatus="输入框已变化，未发送";paintStudio()};return@enqueue };call("state",capture().state.toString());val result=command(JSONObject().put("command","commit_translation").put("ticket",translationTicket),tolerate=true);if(events(result).none{it.optString("event")=="rejected"})drain(focus.get())}}
     private val inkGeneration = AtomicLong(0)
-    fun recognizeInk(value:List<List<Pair<Float,Float>>>){if(blocked||!handwritingEnabled||value.size>32||value.any{it.size>256}||value.sumOf{it.size}>4096)return;val copied=value.map{it.toList()};val generation=inkGeneration.incrementAndGet();invalidate();enqueue{
+    fun recognizeInk(value:List<List<Pair<Float,Float>>>){if(blocked||!handwritingEnabled||value.size>32||value.any{it.size>256}||value.sumOf{it.size}>4096)return;val copied=TimedInk(value.map{it.toList()}, (value as? TimedInk)?.breaks.orEmpty());val generation=inkGeneration.incrementAndGet();invalidate();enqueue{
         if(generation!=inkGeneration.get())return@enqueue
         val snapshot=capture();if(knownDocumentRevision!=snapshot.state.getString("document_revision")){raw="";ink=emptyList()}
         refresh(snapshot)
@@ -1459,7 +1459,7 @@ class ImeLiveSession(
                     val candidates = snapshot.getJSONArray("candidates")
                     val rows = mutableListOf<ImeLiveRow>()
                     val count = if (candidates.length() > 6) 6 else candidates.length()
-                    for (i in 0 until count) rows.add(ImeLiveRow(candidates.getJSONObject(i).getString("id"), candidates.getJSONObject(i).getString("text"), revision))
+                    for (i in 0 until count) rows.add(ImeLiveRow(candidates.getJSONObject(i).getString("id"), candidates.getJSONObject(i).getString("text"), revision, command.optString("command") == "publish_handwriting"))
                     val original = ImeLiveRow("0", raw, revision)
                     if (snapshot.getString("preferred") == "0") rows.add(0, original) else rows.add(original)
                     if (paint) {
