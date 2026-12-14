@@ -175,8 +175,19 @@ class ComposeMainHost(
                         "Settings save was interrupted before its outcome was delivered.",
                     ),
                 ),
-            )
-        )
+            ))
+        }
+    }
+
+    /**
+     * True while a dispatched settings save has no confirmed outcome: still saving, or
+     * already reconciled as uncertain. A host switch must not read this boundary as
+     * "nothing was ever written".
+     */
+    fun hasUnresolvedSettingsSave(): Boolean {
+        val settings = state.settings
+        return settings.pendingSave != null ||
+            settings.feedback is com.openless.app.mainui.compose.routes.settings.SettingsRouteFeedback.Uncertain
     }
 
     fun dispatch(intent: ComposeHostIntent) {

@@ -283,6 +283,18 @@ class ComposeHostRouteContractTest {
         assertTrue(!shell.contains("get_native_capabilities"))
     }
 
+    @Test
+    fun hostExposesTheUnresolvedSettingsSaveFence() {
+        val host = locateComposeRoot().resolve("host/ComposeMainHost.kt").readText()
+        assertTrue(host.contains("fun hasUnresolvedSettingsSave(): Boolean"))
+        assertTrue(host.contains("settings.pendingSave != null ||"))
+        assertTrue(host.contains("SettingsRouteFeedback.Uncertain"))
+        assertTrue(
+            host.indexOf("fun reconcileStoppedSettingsSave()") <
+                host.indexOf("fun hasUnresolvedSettingsSave(): Boolean"),
+        )
+    }
+
     private fun locateComposeRoot(): Path {
         val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
         return generateSequence(cwd) { it.parent }

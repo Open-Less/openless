@@ -14,7 +14,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.Locale
+import kotlin.io.path.readText
 
 class HostModeTest {
     @Test fun settingsSaveFailureMappingKeepsTypedOutcomeClasses() {
@@ -266,5 +269,51 @@ class HostModeTest {
         assertEquals("my-styles", mapped.section)
         assertEquals(listOf("overview:my-styles", "history:my-styles"), mapped.backStack)
         assertEquals(mapOf("settings:my-styles" to 7), mapped.scrollPositions)
+    }
+
+    @Test fun interruptedSettingsSaveIsReconciledBeforeTheViewsSwitch() {
+        val source = locateAppSource().resolve("MainActivity.kt").readText()
+        val switch = source.substringAfter("private fun returnToViews()")
+            .substringBefore("private fun applyComposeRestoration")
+
+        assertEquals(true, switch.contains("host.reconcileStoppedSettingsSave()"))
+        assertEquals(true, switch.contains("host.hasUnresolvedSettingsSave()"))
+        assertEquals(true, switch.contains("restoration.copy(uncertainMutation = true)"))
+        assertEquals(true, switch.contains("settingsSaveReconciliationPending = true"))
+        assertEquals(true, switch.indexOf("reconcileStoppedSettingsSave()") < switch.indexOf("host.close()"))
+        assertEquals(true, switch.indexOf("settingsSaveReconciliationPending = true") < switch.indexOf("host.close()"))
+    }
+
+    @Test fun fencedSettingsSaveSurvivesRecreationAndBlocksTheEditableFallback() {
+        val source = locateAppSource().resolve("MainActivity.kt").readText()
+        assertEquals(
+            true,
+            source.contains("outState.putBoolean(KEY_SETTINGS_SAVE_RECONCILIATION, settingsSaveReconciliationPending)"),
+        )
+        assertEquals(
+            true,
+            source.contains("savedInstanceState?.getBoolean(KEY_SETTINGS_SAVE_RECONCILIATION, false)"),
+        )
+
+        val route = source.substringAfter("private fun showRoute(resetScroll: Boolean)")
+            .substringBefore("private fun showSettingsReconciliation(")
+        assertEquals(true, route.contains("destination == MainDestination.SETTINGS && settingsSaveReconciliationPending"))
+        assertEquals(true, route.contains("showSettingsReconciliation(resetScroll)"))
+
+        val reconcile = source.substringAfter("private fun showSettingsReconciliation(")
+            .substringBefore("private fun showSettingsReconciliationFailure")
+        assertEquals(true, reconcile.contains("\"get_settings_snapshot\""))
+        assertEquals(
+            true,
+            reconcile.indexOf("get_settings_snapshot") < reconcile.indexOf("settingsSaveReconciliationPending = false"),
+        )
+    }
+
+    private fun locateAppSource(): Path {
+        val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+        return generateSequence(cwd) { it.parent }
+            .map { it.resolve("app/src/main/java/com/openless/app") }
+            .firstOrNull { Files.isDirectory(it) }
+            ?: error("Cannot locate app source root from $cwd")
     }
 }
