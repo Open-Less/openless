@@ -1787,6 +1787,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             },
             editorActionLabel(),
             englishUi,
+            keyboardChoice = selectedKeyboardChoice(),
         )
     }
 

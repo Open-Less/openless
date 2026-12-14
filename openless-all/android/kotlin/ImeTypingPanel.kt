@@ -144,7 +144,7 @@ internal class ImeTypingPanel(
         // Keep the overhang within its fixed 52dp host even at large font scales.
         val metrics = preeditLabel.paint.fontMetricsInt
         val glyphHeight = maxOf(metrics.descent - metrics.ascent, preeditLabel.textSize.toInt())
-        pillParams.height = (glyphHeight + if (preeditExpanded) dp(2) else 0).coerceAtMost(dp(48))
+        pillParams.height = (glyphHeight + if (preeditExpanded) dp(1) else 0).coerceAtMost(dp(48))
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         // Header logo ends at 158/1080. Keep overlaid rows outside its hit area.
@@ -416,6 +416,9 @@ internal class ImeTypingPanel(
     fun showLocalChinese(mode: String, ink: List<List<Pair<Float, Float>>>, changed: (List<List<Pair<Float, Float>>>) -> Unit) {
         if (localMode != mode) {
             localMode = mode
+            // Local sessions can switch without a service layout pass. Never let a
+            // late session paint roots over a different picker selection.
+            hintMode = mode.takeIf { (it == "double" || it == "wubi") && uxPrefs.getString("ime_keyboard_choice", null) == it }
             grid.refreshKeyVisuals()
             setExperimentalT9(mode == "pinyin9", emptyList())
             studioInkFrame.removeAllViews()
@@ -492,7 +495,13 @@ internal class ImeTypingPanel(
         items.forEach{item->list.addView(label(item.label,16f).apply{setPadding(dp(12),dp(8),dp(12),dp(8));setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))}
         experimentHistory.addView(list)
     }
-    fun clearExperiment(preservePresentation:Boolean=false, preserveTouch:Boolean=false) { localMode=null; cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;studioOwner=null;toolEditor=null;sidebarSymbols=listOf("，","。","？","！","、","；","：","…");pageSymbols=sidebarSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
+    fun clearExperiment(preservePresentation:Boolean=false, preserveTouch:Boolean=false) {
+        localMode = null
+        if (hintMode != null) {
+            hintMode = null
+            grid.refreshKeyVisuals()
+        }
+        cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;studioOwner=null;toolEditor=null;sidebarSymbols=listOf("，","。","？","！","、","；","：","…");pageSymbols=sidebarSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
     fun submitExperimentActions(model:ImeLiveSession, empty:Boolean, history:()->Unit, systemCode:(()->Unit)?=null) {
         // Legacy experimental actions are not an extension toolbar. Their visibility
         // must never depend on opening translation/polish (or alter the key height).
@@ -654,7 +663,7 @@ internal class ImeTypingPanel(
     private val liveSuggestionStrip = HorizontalScrollView(context).apply { visibility=GONE; isHorizontalScrollBarEnabled=false; setBackgroundColor(palette.surface) }
     private val preeditBar = LinearLayout(context)
     private val preeditScroll = HorizontalScrollView(context)
-    private val preeditLabel = label("", 16f)
+    private val preeditLabel = label("", ImeKeyGeometry.PREEDIT_SP)
     private val preeditClear = label("✕", 18f)
     private var spelling = ImePinyinDisplay.from("", null)
     private val preview = PreviewBubble(context)
@@ -763,7 +772,7 @@ internal class ImeTypingPanel(
     private fun updatePreeditEditing() {
         // Editing owns the entire row: no trailing tools, including clear.
         preeditClear.visibility = if (preeditExpanded) GONE else VISIBLE
-        preeditLabel.textSize = if (preeditExpanded) 20f else 16f
+        preeditLabel.textSize = if (preeditExpanded) ImeKeyGeometry.EXPANDED_SP else ImeKeyGeometry.PREEDIT_SP
         compactHeader?.visibility = if (preeditExpanded) INVISIBLE else VISIBLE
         preeditBar.requestLayout()
     }
@@ -1029,17 +1038,24 @@ internal class ImeTypingPanel(
         this.policy = policy
     }
 
+    // A reused 26-key layout has identical specs across full pinyin, Flypy and Wubi.
+    // Use the active selection, not the last local session, for legends.
+    private var hintMode: String? = null
+
     fun renderKeyboard(
         layer: ImeKeyboardLayer,
         language: ImeTypingLanguage,
         letterCase: ImeLetterCase,
         enterLabel: String,
         englishUi: Boolean,
+        keyboardChoice: String? = null,
     ) {
         if(layer != currentLayer || language != currentLanguage) cancelInteractions()
         val nextStyle = StyleStamp(palette, localFont.family, resources.configuration.fontScale,
             language, letterCase, enterLabel, englishUi)
-        val styleChanged = styleStamp != nextStyle
+        val nextHintMode = keyboardChoice?.takeIf { language == ImeTypingLanguage.PINYIN && (it == "double" || it == "wubi") }
+        val styleChanged = styleStamp != nextStyle || hintMode != nextHintMode
+        hintMode = nextHintMode
         styleStamp = nextStyle
         english = englishUi
         val desiredForm=ImeKeyboardForm.entries.firstOrNull{it.name==uxPrefs.getString("ime_keyboard_form","Normal")} ?: ImeKeyboardForm.Normal
@@ -1151,7 +1167,7 @@ internal class ImeTypingPanel(
         )
         if (hasPreedit && quickChipVisible) setClipboardSuggestion(null, {}, {})
         syncCandidateVisibility()
-        renderKeyboard(currentLayer, currentLanguage, currentLetterCase, lastEnterLabel, english)
+        renderKeyboard(currentLayer, currentLanguage, currentLetterCase, lastEnterLabel, english, hintMode)
         candidateStrip.setBlocked(listening || processing)
     }
 
@@ -1440,10 +1456,7 @@ internal class ImeTypingPanel(
 
         private fun codeHint(): String? {
             if (spec.id.startsWith("t9-")) return spec.secondary
-            val mode = localMode ?: return null
-            if (currentLayer != ImeKeyboardLayer.LETTERS) return null
-            val key = (spec.action as? ImeKeyAction.Text)?.value?.singleOrNull() ?: return null
-            return ImeChineseCodes.hint(mode, key.lowercaseChar())
+            return ImeKeyLabels.codeHint(spec, currentLanguage, currentLayer, hintMode)
         }
 
         fun syncMetadata() {
@@ -1491,6 +1504,7 @@ internal class ImeTypingPanel(
                     canvas.drawCircle(w/2f, h/2f, minOf(w,h)*.46f, fillPaint)
                 }
                 primaryPaint.color = palette.secondaryText
+                primaryPaint.textAlign = Paint.Align.CENTER
                 if (needsFit(spec.label)) {
                     primaryPaint.typeface = displayTypeface()
                     primaryPaint.textSize = minOf(w*.48f, h*.48f)
@@ -1580,7 +1594,7 @@ internal class ImeTypingPanel(
             if (secondary != null && h >= dpf(28f)) {
                 secondaryPaint.color = palette.secondaryLabel
                 secondaryPaint.textSize = 28f * designScale
-                if (localMode != null && secondary.length > 2) {
+                if (secondary.length > 2) {
                     val available = (w - dpf(6f)).coerceAtLeast(1f)
                     val measured = secondaryPaint.measureText(secondary)
                     if (measured > available) secondaryPaint.textSize *= available / measured
@@ -1617,17 +1631,19 @@ internal class ImeTypingPanel(
             }
 
             primaryPaint.getFontMetrics(metrics)
+            primaryPaint.textAlign = Paint.Align.CENTER
             val opticalShift = if (secondary != null) dpf(2.2f) else 0f
             primaryBaseline = cy + opticalShift - (metrics.ascent + metrics.descent) / 2f
             primaryXOffset = 0f
             if (displayText == "，" || displayText == "。") {
                 // CJK punctuation is drawn in one corner of its full-width advance.
                 // Align the visible ink, not the advance or the common font baseline.
+                primaryPaint.textAlign = Paint.Align.LEFT
                 primaryPaint.getTextBounds(displayText, 0, displayText.length, glyphBounds)
                 if (!glyphBounds.isEmpty) {
-                    primaryXOffset = primaryPaint.measureText(displayText) / 2f - glyphBounds.exactCenterX()
-                    primaryBaseline = cy - glyphBounds.exactCenterY()
-                }
+                    primaryXOffset = ImeKeyGeometry.inkOrigin(width, glyphBounds.left, glyphBounds.right) - cx
+                    primaryBaseline = ImeKeyGeometry.inkOrigin(height, glyphBounds.top, glyphBounds.bottom)
+                } else primaryPaint.textAlign = Paint.Align.CENTER
             }
             markFit(displayText, secondary)
             }
@@ -1998,10 +2014,10 @@ internal class ImeTypingPanel(
             var index = 0
             rows.forEachIndexed { rowIndex, row ->
                 val unit = usableWidth.toFloat() / (row.sumOf { it.weight.toDouble() }.toFloat() + if (isInsetRow(rowIndex)) 1f else 0f)
+                val keyHeight = ImeKeyGeometry.rowHeight(heights.take(rowIndex).sum(), heights[rowIndex], verticalScale).coerceAtLeast(1)
                 row.forEach { spec ->
                     val key = getChildAt(index++)
                     val keyWidth = (unit * spec.weight - keyGap(width)).toInt().coerceAtLeast(1)
-                    val keyHeight = ((heights[rowIndex] - 28f) * verticalScale).toInt().coerceAtLeast(1)
                     key.measure(
                         MeasureSpec.makeMeasureSpec(keyWidth, MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(keyHeight, MeasureSpec.EXACTLY),
@@ -2045,11 +2061,11 @@ internal class ImeTypingPanel(
                 val inset = isInsetRow(rowIndex)
                 val unit = usableWidth.toFloat() / (row.sumOf { it.weight.toDouble() }.toFloat() + if (inset) 1f else 0f)
                 var x = edgeInset + if (inset) unit / 2 else 0f
+                val keyTop = ImeKeyGeometry.rowTop(heights.take(rowIndex).sum(), verticalScale)
                 row.forEachIndexed { column,spec ->
                     if(column==row.size/2)x+=splitGap
                     val key = getChildAt(index++)
                     val keyLeft = (x + keyGap(width)/2f).toInt()
-                    val keyTop = ((heights.take(rowIndex).sum() + if (rowIndex == 0) 12 else 14) * verticalScale).toInt()
                     key.layout(keyLeft, keyTop, keyLeft + key.measuredWidth, keyTop + key.measuredHeight)
                     x += unit * spec.weight
                 }
@@ -2228,7 +2244,7 @@ internal class ImeTypingPanel(
                 if (listening || processing) return
                 val index = spec.id.removePrefix("symbol_category_").toIntOrNull() ?: return
                 symbolCategory = ImeKeyboardLayouts.symbolCategories.getOrNull(index) ?: return
-                renderKeyboard(ImeKeyboardLayer.SYMBOLS, currentLanguage, currentLetterCase, lastEnterLabel, english)
+                renderKeyboard(ImeKeyboardLayer.SYMBOLS, currentLanguage, currentLetterCase, lastEnterLabel, english, hintMode)
                 onFeedback()
                 return
             }

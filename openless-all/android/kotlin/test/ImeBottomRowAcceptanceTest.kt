@@ -25,6 +25,41 @@ class ImeBottomRowAcceptanceTest {
     private fun descendants(view: View): List<View> = listOf(view) +
         if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
 
+    @Test fun reusedChineseGridRefreshesLegendsAndCentersRenderedInk() {
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {}, {}, { false }, {})
+        fun render(mode: String) {
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false, mode)
+            panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(840, View.MeasureSpec.EXACTLY))
+            panel.layout(0, 0, 1080, 840)
+        }
+        render("wubi")
+        val q = panel.findViewWithTag<View>("ime-key-letters_r1_c1")
+        assertTrue(q.contentDescription.endsWith("金儿"))
+        render("pinyin26")
+        assertSame(q, panel.findViewWithTag<View>("ime-key-letters_r1_c1"))
+        assertFalse(q.contentDescription.contains("金儿"))
+        context.getSharedPreferences("openless_ime_ui", 0).edit().putString("ime_keyboard_choice", "pinyin26").commit()
+        panel.showLocalChinese("wubi", emptyList()) {}
+        val cap = android.graphics.Bitmap.createBitmap(q.width, q.height, android.graphics.Bitmap.Config.ARGB_8888)
+        q.draw(android.graphics.Canvas(cap))
+        assertEquals("1", q.javaClass.getDeclaredField("fittedSecondary").apply { isAccessible = true }.get(q))
+        val a = panel.findViewWithTag<View>("ime-key-letters_r2_c1")
+        assertEquals(16f * (q.parent as View).height / 628f, (a.top - q.bottom).toFloat(), 1f)
+        for (id in listOf("bottom_comma", "bottom_period")) {
+            val key = panel.findViewWithTag<View>("ime-key-$id")
+            val pixels = android.graphics.Bitmap.createBitmap(key.width, key.height, android.graphics.Bitmap.Config.ARGB_8888)
+            key.draw(android.graphics.Canvas(pixels))
+            val ink = Rect()
+            for (y in key.height / 5 until key.height * 4 / 5) for (x in key.width / 6 until key.width * 5 / 6) {
+                if (android.graphics.Color.red(pixels.getPixel(x, y)) < 128) ink.union(x, y, x + 1, y + 1)
+            }
+            assertFalse("$id has no ink", ink.isEmpty)
+            assertEquals("$id x $ink", key.width / 2f, ink.exactCenterX(), 1f)
+            assertEquals("$id y $ink", key.height / 2f, ink.exactCenterY(), 1f)
+        }
+    }
+
     @Test fun everyKeyIncludingLowerEdgesOfBottomRowIsTouchableWithOffsetWindowAndSpacer() {
         for (language in ImeTypingLanguage.entries) {
             context.resources.displayMetrics.apply { widthPixels = 1080; heightPixels = 2340 }

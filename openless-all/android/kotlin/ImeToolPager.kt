@@ -131,9 +131,9 @@ internal class ImeToolPager(
                         val item = index * 8 + rowIndex * 4 + column
                         if (item < itemCount) addView(createItem(item),
                             android.widget.FrameLayout.LayoutParams(dp(IME_TILE_DP), dp(IME_TILE_DP), Gravity.CENTER))
-                    }, LayoutParams(dp(IME_TILE_DP + 8), LayoutParams.MATCH_PARENT))
+                    }, LayoutParams(dp(IME_TILE_DP + ImeKeyGeometry.TILE_GAP_DP), LayoutParams.MATCH_PARENT))
                 }
-            }, LayoutParams(LayoutParams.MATCH_PARENT, dp(IME_TILE_DP + 8)))
+            }, LayoutParams(LayoutParams.MATCH_PARENT, dp(IME_TILE_DP + ImeKeyGeometry.TILE_GAP_DP)))
         }
         fun viewCount(view: View): Long = 1L + if (view is android.view.ViewGroup)
             (0 until view.childCount).sumOf { viewCount(view.getChildAt(it)) } else 0L
@@ -142,9 +142,10 @@ internal class ImeToolPager(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val pageWidth = View.MeasureSpec.getSize(widthMeasureSpec)
-        val pitch = minOf(dp(IME_TILE_DP + 8), (pageWidth - dp(20)) / 4,
-            (View.MeasureSpec.getSize(heightMeasureSpec) - dp(32)) / 2).coerceAtLeast(1)
-        val side = (pitch - dp(8)).coerceAtLeast(1)
+        val gap = dp(ImeKeyGeometry.TILE_GAP_DP)
+        val pitch = ImeKeyGeometry.tilePitch(pageWidth - 2 * dp(10),
+            View.MeasureSpec.getSize(heightMeasureSpec) - dp(24) - 2 * dp(4), dp(IME_TILE_DP), gap)
+        val side = (pitch - gap).coerceAtLeast(1)
         for (index in 0 until pages.childCount) {
             val viewport = pages.getChildAt(index) as android.widget.FrameLayout
             viewport.layoutParams.width = pageWidth

@@ -46,8 +46,9 @@ class ImeA3FocusedTest {
                     val bounds = Rect().also { paint.getTextBounds(glyph,0,1,it) }
                     val x = key.width/2f + (field("primaryXOffset") as Float)
                     val baseline = field("primaryBaseline") as Float
-                    assertEquals(key.width/2f, x - paint.measureText(glyph)/2f + bounds.exactCenterX(), .6f)
-                    assertEquals((key.height-3f)/2f, baseline + bounds.exactCenterY(), .6f)
+                    assertEquals(Paint.Align.LEFT, paint.textAlign)
+                    assertEquals(key.width/2f, x + bounds.exactCenterX(), .6f)
+                    assertEquals(key.height/2f, baseline + bounds.exactCenterY(), .6f)
                 }
             }
         }

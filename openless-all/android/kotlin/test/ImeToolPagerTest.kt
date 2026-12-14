@@ -47,6 +47,28 @@ class ImeToolPagerTest {
         }
     }
 
+    @Test fun tilesSharePixelGridOnFullAndPartialPages() {
+        val pager = pager(14)
+        val gap = (12 * context.resources.displayMetrics.density).toInt()
+        for (width in listOf(400, 283)) {
+            layout(pager, width)
+            for (start in listOf(0, 8)) {
+                val page = pager.findViewWithTag<LinearLayout>("ime-tool-page-${start / 8}")
+                val boxes = (start until minOf(start + 8, 14)).map { index ->
+                    val tile = page.findViewWithTag<View>("tool-$index")
+                    android.graphics.Rect(0, 0, tile.width, tile.height).also { page.offsetDescendantRectToMyCoords(tile, it) }
+                }
+                val side = boxes.first().width()
+                boxes.forEachIndexed { i, box ->
+                    assertEquals(side, box.width())
+                    assertEquals(side, box.height())
+                    assertEquals(boxes.first().left + i % 4 * (side + gap), box.left)
+                    assertEquals(boxes.first().top + i / 4 * (side + gap), box.top)
+                }
+            }
+        }
+    }
+
     @Test fun pagesAlwaysHaveTwoRowsFourColumnsAndViewportWidth() {
         for (count in listOf(1, 8, 9, 16, 17)) {
             val pager = pager(count)
