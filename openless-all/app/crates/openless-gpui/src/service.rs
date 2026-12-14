@@ -413,7 +413,7 @@ impl Data {
             || (page == Page::Settings
                 && matches!(
                     settings_target,
-                    "privacy" | "recording" | "startupDiagnostics"
+                    "privacy" | "recording" | "shortcuts" | "startupDiagnostics"
                 ))
         {
             let platform = &backend.services().platform;

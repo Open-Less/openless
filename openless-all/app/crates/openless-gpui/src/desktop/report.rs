@@ -464,7 +464,7 @@ impl Desktop {
         let mut bars = div()
             .flex()
             .items_end()
-            .h(px(88. * s))
+            .h(px(64. * s))
             .gap(px(if dense { 4. } else { 10. } * s));
         let mut labels = self.row().justify_between();
         for (i, &value) in report.daily.iter().enumerate() {
@@ -473,7 +473,7 @@ impl Desktop {
             let height = if value == 0 {
                 4.
             } else {
-                (value as f32 / peak.max(1) as f32 * 64.).max(8.)
+                (value as f32 / peak.max(1) as f32 * 46.).max(8.)
             };
             bars = bars.child(
                 div()
@@ -517,7 +517,7 @@ impl Desktop {
                     .flex_wrap()
                     .child(
                         div()
-                            .text_size(px(14. * s))
+                            .text_size(px(15.5 * s))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.colors.ink)
                             .child(self.t("desktopUsage.daily")),

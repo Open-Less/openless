@@ -35,8 +35,8 @@ use capsule::Capsule;
 use chrono::{Local, NaiveDate};
 use controls::Dialog;
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render,
-    Subscription, Window, WindowAppearance, div, prelude::*, px,
+    Animation, AnimationExt, AppContext, ClipboardItem, Context, Entity, FocusHandle, IntoElement,
+    KeyDownEvent, Render, Subscription, Window, WindowAppearance, div, prelude::*, px,
 };
 #[cfg(target_os = "macos")]
 use gpui_component::InteractiveElementExt;
@@ -101,6 +101,8 @@ pub struct Desktop {
     pub(crate) shortcut_portal: Option<Arc<openless_linux_host::GlobalShortcuts>>,
     #[cfg(target_os = "macos")]
     startup_activate_pending: bool,
+    #[cfg(target_os = "macos")]
+    hotkey_retry: Option<gpui::Task<()>>,
     #[cfg(not(target_os = "linux"))]
     hotkeys: Option<openless_gpui_native::Hotkeys>,
     backend: Arc<OpenLessBackend>,
@@ -166,6 +168,11 @@ pub struct Desktop {
     model_ops: HashSet<ModelKey>,
     downloads: HashMap<ModelKey, openless_core::LocalAsrDownloadProgress>,
     tested_model: Option<Box<openless_core::LocalAsrTestResult>>,
+    switch_gen: HashMap<gpui::SharedString, u64>,
+    page_scroll: gpui::ScrollHandle,
+    nav_scroll: gpui::ScrollHandle,
+    settings_nav_scroll: gpui::ScrollHandle,
+    dialog_scroll: gpui::ScrollHandle,
     #[cfg(not(target_os = "linux"))]
     capsules: Vec<gpui::WindowHandle<Capsule>>,
     #[cfg(not(target_os = "linux"))]
@@ -217,7 +224,7 @@ impl Desktop {
                 return;
             }
             #[cfg(not(target_os = "linux"))]
-            view.ensure_shortcuts();
+            view.ensure_shortcuts(cx);
             if view.page == Page::Guide
                 || (view.page == Page::Settings && view.section == "privacy")
             {
@@ -292,6 +299,8 @@ impl Desktop {
             shortcut_portal: None,
             #[cfg(target_os = "macos")]
             startup_activate_pending: false,
+            #[cfg(target_os = "macos")]
+            hotkey_retry: None,
             #[cfg(not(target_os = "linux"))]
             hotkeys: None,
             backend,
@@ -357,6 +366,11 @@ impl Desktop {
             model_ops: HashSet::new(),
             downloads: HashMap::new(),
             tested_model: None,
+            switch_gen: HashMap::new(),
+            page_scroll: gpui::ScrollHandle::new(),
+            nav_scroll: gpui::ScrollHandle::new(),
+            settings_nav_scroll: gpui::ScrollHandle::new(),
+            dialog_scroll: gpui::ScrollHandle::new(),
             #[cfg(not(target_os = "linux"))]
             capsules: Vec::new(),
             #[cfg(not(target_os = "linux"))]
@@ -366,7 +380,7 @@ impl Desktop {
         };
         view.apply_theme(window, cx);
         #[cfg(not(target_os = "linux"))]
-        view.ensure_shortcuts();
+        view.ensure_shortcuts(cx);
         if !view.settings.onboarding_completed {
             view.page = Page::Guide;
             view.setup_name(window, cx);
@@ -394,18 +408,53 @@ impl Desktop {
         });
     }
 
+    #[cfg(target_os = "macos")]
+    fn schedule_hotkey_retry(&mut self, cx: &mut Context<Self>) {
+        if self.hotkey_retry.is_some() || self.detached || self.hotkeys.is_some() {
+            return;
+        }
+        self.hotkey_retry = Some(cx.spawn(async move |view, cx| {
+            gpui::Timer::after(std::time::Duration::from_secs(2)).await;
+            let _ = view.update(cx, |view, cx| {
+                view.hotkey_retry = None;
+                view.ensure_shortcuts(cx);
+                if view.hotkeys.is_some() {
+                    view.reload(cx);
+                }
+            });
+        }));
+    }
+
     #[cfg(not(target_os = "linux"))]
-    fn ensure_shortcuts(&mut self) {
-        if self.detached || self.hotkeys.is_some() || self.binding_shortcut {
+    fn ensure_shortcuts(&mut self, cx: &mut Context<Self>) {
+        if self.detached || self.hotkeys.is_some() {
+            return;
+        }
+        if self.binding_shortcut {
+            #[cfg(target_os = "macos")]
+            self.schedule_hotkey_retry(cx);
             return;
         }
         #[cfg(target_os = "macos")]
         if !openless_gpui_native::accessibility_granted() {
+            self.schedule_hotkey_retry(cx);
             return;
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
         match openless_gpui_native::start_hotkeys(self.backend.clone()) {
-            Ok(handle) => self.hotkeys = Some(handle),
-            Err(error) => eprintln!("OpenLess hotkey registration: {error}"),
+            Ok(handle) => {
+                self.hotkeys = Some(handle);
+                #[cfg(target_os = "macos")]
+                {
+                    self.hotkey_retry = None;
+                }
+            }
+            Err(error) => {
+                eprintln!("OpenLess hotkey registration: {error}");
+                #[cfg(target_os = "macos")]
+                self.schedule_hotkey_retry(cx);
+            }
         }
     }
 
@@ -478,6 +527,8 @@ impl Desktop {
             }
             self.records = history::Records::default();
             self.vocab = vocabulary::Workspace::default();
+            self.switch_gen.clear();
+            self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
             self.search_open = false;
             self.copied_row = None;
             self.cancel_capture(cx);
@@ -701,7 +752,7 @@ impl Desktop {
                     Ok(data) => {
                         #[cfg(not(target_os = "linux"))]
                         if data.accessibility == Some(openless_core::PermissionState::Granted) {
-                            self.ensure_shortcuts();
+                            self.ensure_shortcuts(cx);
                         }
                         if self.loaded_once && data.active_group != self.data.active_group {
                             if matches!(self.dialog, Some(Dialog::Dictionary(_))) && !self.pending {
@@ -1235,7 +1286,7 @@ impl Render for Desktop {
             }))
             .capture_key_up(cx.listener(Self::shortcut_key_up))
             .on_key_down(cx.listener(Self::key))
-            .text_size(px(14. * scale))
+            .text_size(px(15.5 * scale))
             .when_some(self.font_family("ui"), |root, family| {
                 root.font_family(family)
             })
@@ -1250,15 +1301,14 @@ impl Render for Desktop {
         if self.page == Page::Guide {
             root = root.child(self.guide(cx));
         } else {
-            let (top, horizontal, bottom, gap) = if settings {
-                (if mac { 44. } else { 22. }, 28., 16., 14.)
+            let (top, horizontal, gap) = if settings {
+                (if mac { 44. } else { 22. }, 28., 14.)
             } else if self.detached {
-                (14., 16., 16., 10.)
+                (14., 16., 10.)
             } else {
                 (
                     if mac { 38. } else { 20. },
                     24.,
-                    if overview { 24. } else { 32. },
                     if overview { 10. } else { 16. },
                 )
             };
@@ -1277,6 +1327,24 @@ impl Render for Desktop {
                 });
             }
             let body = self.body(window, cx);
+            let page_anim_id = gpui::SharedString::from(format!(
+                "page-body-{}-{}-{:?}",
+                self.page.title(),
+                self.section,
+                self.detail
+            ));
+            let animated_body = div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(body)
+                .with_animation(
+                    page_anim_id,
+                    Animation::new(std::time::Duration::from_millis(70))
+                        .with_easing(gpui::ease_out_quint()),
+                    |el, t| el.opacity(0.90 + 0.10 * t),
+                );
             let page = div()
                 .flex_1()
                 .min_w_0()
@@ -1285,10 +1353,9 @@ impl Render for Desktop {
                 .flex_col()
                 .pt(px(top * scale))
                 .px(px(horizontal * scale))
-                .pb(px(bottom * scale))
                 .gap(px(gap * scale))
                 .child(header.flex_shrink_0())
-                .child(div().flex_1().min_h_0().flex().flex_col().child(body));
+                .child(animated_body);
             root = root.child(page);
         }
         if mac && !self.detached {

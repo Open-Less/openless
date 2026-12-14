@@ -1,5 +1,5 @@
 use super::*;
-use crate::desktop::components::{ButtonSize, ButtonVariant};
+use crate::desktop::components::{ButtonSize, ButtonVariant, EmptyStateKind};
 use crate::desktop::theme::RADIUS_CONTROL;
 use openless_core::{HotkeyMode, ShortcutBinding, shared_types::StylePackHotkey};
 
@@ -727,7 +727,7 @@ impl Desktop {
                 .px(px(10. * s))
                 .py(px(8. * s))
                 .rounded(px(RADIUS_CONTROL * s))
-                .text_size(px(13. * s))
+                .text_size(px(14. * s))
                 .cursor_pointer()
                 .when(active, |d| {
                     d.bg(c.surface_2)
@@ -807,7 +807,7 @@ impl Desktop {
                     .child(
                         div()
                             .px(px(10. * s))
-                            .text_size(px(11. * s))
+                            .text_size(px(12. * s))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c.ink_3)
                             .child(self.t("uiRefinement.category")),
@@ -822,7 +822,7 @@ impl Desktop {
                     .child(
                         div()
                             .px(px(10. * s))
-                            .text_size(px(11. * s))
+                            .text_size(px(12. * s))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c.ink_3)
                             .child(self.t("uiRefinement.status")),
@@ -838,7 +838,7 @@ impl Desktop {
             .child(
                 div()
                     .pb(px(8. * s))
-                    .text_size(px(12. * s))
+                    .text_size(px(13. * s))
                     .text_color(c.ink_3)
                     .child(self.t("uiRefinement.shortcutHint")),
             )
@@ -853,10 +853,42 @@ impl Desktop {
             .child(filters)
             .child(right_col);
 
+        let accessibility_banner = if cfg!(target_os = "macos")
+            && matches!(
+                self.data.accessibility,
+                Some(
+                    openless_core::PermissionState::Denied
+                        | openless_core::PermissionState::Restricted
+                )
+            ) {
+            Some(
+                div().pb(px(14. * s)).child(self.empty_state_card(
+                    "lock",
+                    EmptyStateKind::Failed,
+                    self.t("onboarding.accessibilityTitle"),
+                    Some(self.t("desktopGuide.accessibilityHint").into()),
+                    Some(
+                        self.ol_button(
+                            "shortcuts-grant-accessibility",
+                            self.t("onboarding.actionGrant"),
+                            ButtonVariant::Blue,
+                            ButtonSize::Sm,
+                            cx,
+                            |view, _, cx| view.permission_action(false, cx),
+                        )
+                        .into_any_element(),
+                    ),
+                )),
+            )
+        } else {
+            None
+        };
+
         div()
             .w_full()
             .flex()
             .flex_col()
+            .when_some(accessibility_banner, |col, banner| col.child(banner))
             .child(toolbar)
             .child(layout)
     }

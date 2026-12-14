@@ -101,7 +101,7 @@ pub(super) struct Palette {
 impl Palette {
     pub fn light() -> Self {
         let surface: Hsla = rgb(0xffffff).into();
-        let surface_raised: Hsla = rgb(0xf7f7f8).into();
+        let surface_raised: Hsla = rgb(0xf8f8f8).into();
         let surface_2: Hsla = rgb(0xf4f4f5).into();
         let sidebar_active: Hsla = rgb(0xdededf).into();
         let ink_2: Hsla = rgb(0x3f3f46).into();
@@ -177,7 +177,7 @@ impl Palette {
             control_muted_strong: rgba(0x09090b17).into(),
             control_border: rgb(0xe4e4e7).into(),
             bar: rgb(0xa1a1aa).into(),
-            heat: [0xe9e9eb, 0xc5dafa, 0x91baff, 0x5995ef, 0x2563eb],
+            heat: [0xe5e5e5, 0xc5dafa, 0x91baff, 0x5995ef, 0x2563eb],
         }
     }
 
@@ -403,5 +403,17 @@ pub(super) fn sync_gpui_theme(palette: Palette, window: &mut Window, cx: &mut Ap
     theme.colors.sidebar_accent = palette.sidebar_active;
     theme.colors.sidebar_accent_foreground = palette.ink;
     theme.colors.overlay = palette.overlay_bg;
+    theme.scrollbar_show = gpui_component::scroll::ScrollbarShow::Hover;
+    theme.colors.scrollbar = gpui::transparent_black();
+    theme.colors.scrollbar_thumb = if palette.is_dark {
+        rgba(0xffffff2e).into()
+    } else {
+        rgba(0x0000002e).into()
+    };
+    theme.colors.scrollbar_thumb_hover = if palette.is_dark {
+        rgba(0xffffff47).into()
+    } else {
+        rgba(0x00000047).into()
+    };
     window.refresh();
 }

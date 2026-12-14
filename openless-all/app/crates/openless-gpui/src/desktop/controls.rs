@@ -3,6 +3,7 @@ use gpui::{
     SharedString, Stateful, Window, div, prelude::*, px,
 };
 use gpui_component::input::InputState;
+use gpui_component::scroll::ScrollableElement;
 use openless_core::{ChannelKind, DictationPhase};
 
 use super::components::{ButtonSize, ButtonVariant, PageHeaderSpec};
@@ -54,7 +55,7 @@ impl Desktop {
 
     pub(super) fn label(&self, text: impl Into<SharedString>) -> Div {
         div()
-            .text_size(px(12. * self.scale()))
+            .text_size(px(13.5 * self.scale()))
             .text_color(self.colors.ink_3)
             .child(text.into())
     }
@@ -126,12 +127,12 @@ impl Desktop {
             .min_w_0()
             .flex_shrink_0()
             .gap(px(10. * s))
-            .py(px(if subitem { 5. } else { 6. } * s))
+            .py(px(if subitem { 5.5 } else { 6.5 } * s))
             .pr(px(10. * s))
             .pl(px(if subitem && !compact { 30. } else { 10. } * s))
             .rounded(px(RADIUS_SIDEBAR_ITEM * s))
-            .text_size(px(if subitem { 13.5 } else { 14. } * s))
-            .line_height(px(if subitem { 18. } else { 19. } * s))
+            .text_size(px(if subitem { 15. } else { 16. } * s))
+            .line_height(px(if subitem { 20. } else { 21. } * s))
             .cursor_pointer()
             .when(compact, |r| r.justify_center().px(px(8. * s)))
             .when(active, |r| {
@@ -187,8 +188,8 @@ impl Desktop {
             .px(px(if compact { 8. } else { 12. } * s))
             .py(px(6.5 * s))
             .rounded(px(RADIUS_SIDEBAR_ITEM * s))
-            .text_size(px(13.5 * s))
-            .line_height(px(18. * s))
+            .text_size(px(15.5 * s))
+            .line_height(px(20. * s))
             .whitespace_nowrap()
             .cursor_pointer()
             .when(active, |r| {
@@ -239,7 +240,7 @@ impl Desktop {
             .when(compact, |r| r.justify_center().px_0())
             .child(
                 div()
-                    .text_size(px(15. * s))
+                    .text_size(px(16.5 * s))
                     .font_weight(FontWeight::BOLD)
                     .text_color(c.ink)
                     .child(if compact { "O" } else { "OpenLess" }),
@@ -252,10 +253,10 @@ impl Desktop {
                             .px(px(7. * s))
                             .py(px(1.5 * s))
                             .rounded_full()
-                            .bg(c.pill_blue_bg)
+                            .bg(c.blue_soft)
                             .border_1()
                             .border_color(c.pill_blue_border)
-                            .text_size(px(10. * s))
+                            .text_size(px(10.5 * s))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c.blue)
                             .child(self.t_opt("shell.betaTag").unwrap_or_else(|| "BETA".into())),
@@ -268,9 +269,9 @@ impl Desktop {
 
         let mut nav = div()
             .id("navigation")
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.nav_scroll)
             .flex()
             .flex_col()
             .gap(px(1. * s))
@@ -298,10 +299,10 @@ impl Desktop {
                 .flex_shrink_0()
                 .gap(px(10. * s))
                 .px(px(10. * s))
-                .py(px(6. * s))
+                .py(px(6.5 * s))
                 .rounded(px(RADIUS_SIDEBAR_ITEM * s))
-                .text_size(px(14. * s))
-                .line_height(px(19. * s))
+                .text_size(px(16. * s))
+                .line_height(px(21. * s))
                 .cursor_pointer()
                 .when(compact, |r| r.justify_center().px(px(8. * s)))
                 .when(group_active, |r| {
@@ -357,7 +358,12 @@ impl Desktop {
                         cx,
                     ));
                 }
-                nav = nav.child(sub);
+                nav = nav.child(sub.with_animation(
+                    ElementId::Name(SharedString::from(format!("nav-sub:{key}"))),
+                    Animation::new(std::time::Duration::from_millis(160))
+                        .with_easing(gpui::ease_out_quint()),
+                    move |el, t| el.opacity(0.35 + 0.65 * t).mt(px((1.0 - t) * -4.0 * s)),
+                ));
             }
         }
 
@@ -406,10 +412,18 @@ impl Desktop {
             }))
             .pb(px(12. * s))
             .bg(c.sidebar)
-            .border_r(px(0.5))
+            .border_r_1()
             .border_color(c.line)
             .child(brand)
-            .child(nav)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(nav)
+                    .vertical_scrollbar(&self.nav_scroll),
+            )
             .child(footer)
     }
 
@@ -703,6 +717,7 @@ impl Desktop {
         ));
         self.dialog = Some(dialog);
         self.dialog_field = Some(field);
+        self.dialog_scroll.set_offset(gpui::point(px(0.), px(0.)));
         cx.notify();
         receiver
     }
@@ -775,7 +790,7 @@ impl Desktop {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(17. * s))
+                    .text_size(px(18. * s))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.ink)
                     .child(title),
@@ -798,7 +813,7 @@ impl Desktop {
             .gap(px(12. * s))
             .px(px(24. * s))
             .pb(px(18. * s))
-            .text_size(px(13.5 * s))
+            .text_size(px(15. * s))
             .text_color(c.ink_2);
 
         match dialog {
@@ -916,16 +931,23 @@ impl Desktop {
             .child(header)
             .child(
                 div()
-                    .id("modal-scroll")
+                    .relative()
                     .w_full()
                     .min_w_0()
                     .flex_1()
                     .min_h_0()
                     .max_h(px(520. * s))
-                    .flex()
-                    .flex_col()
-                    .overflow_y_scroll()
-                    .child(body),
+                    .child(
+                        div()
+                            .id("modal-scroll")
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.dialog_scroll)
+                            .child(body),
+                    )
+                    .vertical_scrollbar(&self.dialog_scroll),
             )
             .when_some(error_line, |panel, err| panel.child(err))
             .child(footer);
@@ -948,9 +970,12 @@ impl Desktop {
             .on_click(cx.listener(|view, _, window, cx| view.dismiss(window, cx)))
             .child(container.with_animation(
                 "dialog-enter",
-                Animation::new(std::time::Duration::from_millis(200))
+                Animation::new(std::time::Duration::from_millis(240))
                     .with_easing(gpui::ease_out_quint()),
-                |el, progress| el.opacity(0.65 + 0.35 * progress),
+                move |el, progress| {
+                    el.opacity(progress)
+                        .mt(px((1.0 - progress) * 10.0 * s))
+                },
             ))
     }
 }

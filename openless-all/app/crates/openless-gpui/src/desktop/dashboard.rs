@@ -5,6 +5,7 @@ use gpui::{
     Animation, AnimationExt, ClipboardItem, Context, Div, FontWeight, Stateful, Window, div,
     prelude::*, px, relative, rgb, uniform_list,
 };
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::tooltip::Tooltip;
 use openless_core::{DictationSession, PolishMode};
 
@@ -172,23 +173,30 @@ impl Desktop {
             (content + 16.) * (12. - columns) / 12. - 16.
         };
         lower = lower.child(chart).child(self.recent(recent_width * s, cx));
-        div().size_full().min_h_0().child(
-            div()
-                .id("overview-scroll")
-                .size_full()
-                .flex()
-                .flex_col()
-                .overflow_y_scroll()
-                .gap(px(8. * s))
-                .child(self.today_metrics(narrow, compact))
-                .child(lower)
-                .when(
-                    self.backend
-                        .get_preferences()
-                        .show_overview_activity_heatmap,
-                    |column| column.child(self.heatmap(today, content, side_stats, compact, cx)),
-                ),
-        )
+        div()
+            .relative()
+            .size_full()
+            .min_h_0()
+            .child(
+                div()
+                    .id("overview-scroll")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.page_scroll)
+                    .pb(px(24. * s))
+                    .gap(px(8. * s))
+                    .child(self.today_metrics(narrow, compact))
+                    .child(lower)
+                    .when(
+                        self.backend
+                            .get_preferences()
+                            .show_overview_activity_heatmap,
+                        |column| column.child(self.heatmap(today, content, side_stats, compact, cx)),
+                    ),
+            )
+            .vertical_scrollbar(&self.page_scroll)
     }
 
     fn today_metrics(&self, narrow: bool, compact: bool) -> Div {
@@ -240,23 +248,23 @@ impl Desktop {
                             self.row()
                                 .gap(px(6. * s))
                                 .text_color(self.colors.subtle)
-                                .text_size(px(13. * s))
+                                .text_size(px(14. * s))
                                 .line_height(px(20. * s))
-                                .child(crate::assets::icon(icon).size(px(13. * s)))
+                                .child(crate::assets::icon(icon).size(px(14. * s)))
                                 .child(div().flex_1().min_w_0().line_clamp(2).child(self.t(label))),
                         )
                         .child(
                             div()
-                                .text_size(px(22. * s))
-                                .line_height(px(26.4 * s))
+                                .text_size(px(24. * s))
+                                .line_height(px(28. * s))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .whitespace_nowrap()
                                 .child(value.clone()),
                         )
                         .child(
                             self.label(trend.clone())
-                                .text_size(px(11.5 * s))
-                                .line_height(px(17. * s))
+                                .text_size(px(12.5 * s))
+                                .line_height(px(18. * s))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_color(self.colors.ink_4),
@@ -476,7 +484,7 @@ impl Desktop {
             .h(px(51. * s))
             .flex_shrink_0()
             .text_color(self.colors.secondary)
-            .text_size(px(13. * s))
+            .text_size(px(14.5 * s))
             .font_weight(FontWeight::MEDIUM)
             .border_b_1()
             .border_color(self.colors.line)
@@ -532,7 +540,7 @@ impl Desktop {
                     )
                     .child(
                         div()
-                            .text_size(px(13. * s))
+                            .text_size(px(14.5 * s))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.colors.ink_2)
                             .text_center()
@@ -761,7 +769,7 @@ impl Desktop {
         );
         let heading = div()
             .pl(px(4. * s))
-            .text_size(px(16. * s))
+            .text_size(px(17. * s))
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .flex_shrink_0()
@@ -770,7 +778,7 @@ impl Desktop {
         let mut panel = self
             .card()
             .border_1()
-            .border_color(self.colors.line_soft)
+            .border_color(self.colors.line)
             .flex_row()
             .flex_shrink_0()
             .h(px(if side_stats {

@@ -262,6 +262,14 @@ impl Desktop {
             let display_id = display.id();
             let area = display.bounds();
             let dimensions = size(px(WIDTH as f32), px(HEIGHT as f32));
+            // GPUI's macOS backend adds screen_frame.origin internally when
+            // display_id is supplied, so bounds.origin must be display-local.
+            #[cfg(target_os = "macos")]
+            let origin = point(
+                (area.size.width - dimensions.width) / 2.,
+                area.size.height - dimensions.height - px(54.),
+            );
+            #[cfg(not(target_os = "macos"))]
             let origin = point(
                 area.origin.x + (area.size.width - dimensions.width) / 2.,
                 area.origin.y + area.size.height - dimensions.height - px(54.),
@@ -293,6 +301,9 @@ impl Desktop {
             };
             match cx.open_window(options, move |window, cx| {
                 native::show_panel_at(window, display_id, panel_bounds);
+                window.on_next_frame(move |window, _| {
+                    native::show_panel_at(window, display_id, panel_bounds);
+                });
                 cx.new(|_| panel)
             }) {
                 Ok(handle) => self.capsules.push(handle),

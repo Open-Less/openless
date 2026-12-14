@@ -88,10 +88,21 @@ impl Drop for ShortcutCapture {
 }
 
 pub(crate) fn status() -> HotkeyStatus {
-    STATUS
-        .lock()
-        .clone()
-        .unwrap_or_else(|| HotkeyStatus::for_profile(&build_identity::platform_profile()))
+    if let Some(status) = STATUS.lock().clone() {
+        return status;
+    }
+    #[cfg(target_os = "macos")]
+    if !crate::accessibility_granted() {
+        let mut status = HotkeyStatus::for_profile(&build_identity::platform_profile());
+        status.state = HotkeyStatusState::Failed;
+        status.message = Some("Accessibility permission is not granted".into());
+        status.last_error = Some(HotkeyInstallError {
+            code: "accessibility_denied".into(),
+            message: "Accessibility permission is not granted".into(),
+        });
+        return status;
+    }
+    HotkeyStatus::for_profile(&build_identity::platform_profile())
 }
 
 #[must_use = "keep this guard on the application thread while shortcuts are enabled"]

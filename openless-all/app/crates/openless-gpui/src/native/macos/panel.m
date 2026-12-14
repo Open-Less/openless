@@ -8,7 +8,9 @@ void openless_panel_show(void *rawView) {
     window.ignoresMouseEvents = YES;
     window.level = NSStatusWindowLevel;
     window.hasShadow = NO;
+    window.opaque = NO;
     window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                NSWindowCollectionBehaviorStationary |
                                 NSWindowCollectionBehaviorFullScreenAuxiliary;
     [window orderFrontRegardless];
 }

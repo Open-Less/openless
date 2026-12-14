@@ -176,7 +176,7 @@ impl Desktop {
         self.leave_guide(false, window, cx);
     }
 
-    fn permission_action(&mut self, mic: bool, cx: &mut Context<Self>) {
+    pub(super) fn permission_action(&mut self, mic: bool, cx: &mut Context<Self>) {
         let state = if mic {
             self.data.mic
         } else {
@@ -187,15 +187,15 @@ impl Desktop {
             return;
         }
         #[cfg(target_os = "macos")]
-        if matches!(
-            state,
-            Some(PermissionState::Denied | PermissionState::Restricted)
-        ) {
-            cx.open_url(if mic {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-            } else {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-            });
+        if mic
+            && matches!(
+                state,
+                Some(PermissionState::Denied | PermissionState::Restricted)
+            )
+        {
+            cx.open_url(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+            );
             return;
         }
         #[cfg(windows)]
@@ -203,6 +203,12 @@ impl Desktop {
             cx.open_url("ms-settings:privacy-microphone");
             return;
         }
+        let open_accessibility_pane = cfg!(target_os = "macos")
+            && !mic
+            && matches!(
+                state,
+                Some(PermissionState::Denied | PermissionState::Restricted)
+            );
         let backend = self.backend.clone();
         self.perform(cx, async move {
             let platform = &backend.services().platform;
@@ -213,6 +219,11 @@ impl Desktop {
             }
             Ok(())
         });
+        if open_accessibility_pane {
+            cx.open_url(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            );
+        }
     }
 
     pub(super) fn permission_controls(&self, cx: &Context<Self>) -> Div {

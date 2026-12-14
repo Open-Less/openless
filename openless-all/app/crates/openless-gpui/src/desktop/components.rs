@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Corner, Div, ElementId, Entity, Focusable, FontWeight, Hsla,
-    IntoElement, RenderOnce, SharedString, Stateful, Window, div, prelude::*, px,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Corner, Div, ElementId, Entity,
+    Focusable, FontWeight, Hsla, IntoElement, RenderOnce, SharedString, Stateful, Window, div,
+    prelude::*, px,
 };
 use gpui_component::{
     Selectable,
@@ -229,7 +230,7 @@ impl RenderOnce for OlTextField {
             .cleanable(self.cleanable)
             .w_full()
             .p_0()
-            .text_size(px(13.5 * s))
+            .text_size(px(15. * s))
             .text_color(self.colors.ink);
         if self.mask_toggle {
             input = input.mask_toggle();
@@ -252,7 +253,7 @@ impl RenderOnce for OlTextField {
                 .child(div().flex_1().min_w_0().w_full().child(input));
         }
 
-        let h = self.height.unwrap_or(36.0);
+        let h = self.height.unwrap_or(38.0);
         div()
             .w_full()
             .min_w_0()
@@ -321,7 +322,7 @@ impl RenderOnce for SelectTrigger {
             .items_center()
             .justify_between()
             .gap(px(8. * s))
-            .h(px(32. * s))
+            .h(px(34. * s))
             .min_w(px(self.min_w * s))
             .w_full()
             .px(px(12. * s))
@@ -333,12 +334,13 @@ impl RenderOnce for SelectTrigger {
             } else {
                 gpui::transparent_black()
             })
-            .text_size(px(12.5 * s))
+            .text_size(px(14. * s))
             .text_color(colors.ink)
             .when(self.disabled, |d| d.opacity(0.5))
             .when(!self.disabled, |d| {
                 d.cursor_pointer()
                     .hover(move |st| st.bg(colors.choice_active_bg))
+                    .focus(move |st| st.border_color(colors.blue))
             })
             .child(
                 div()
@@ -418,9 +420,9 @@ impl Desktop {
         let s = self.scale();
         let c = self.colors;
         let (min_h, px_val, py_val, font_size) = match size {
-            ButtonSize::Sm => (28., 12., 4., 13.),
-            ButtonSize::Md => (40., 18., 6., 14.),
-            ButtonSize::Lg => (44., 22., 8., 16.),
+            ButtonSize::Sm => (30., 12., 4., 14.),
+            ButtonSize::Md => (40., 18., 6., 15.5),
+            ButtonSize::Lg => (44., 22., 8., 17.),
         };
         let (bg, edge, ink, hover_bg, press_bg, hover_ink) = match variant {
             ButtonVariant::Primary => (
@@ -517,7 +519,12 @@ impl Desktop {
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
             .hover(move |st| st.bg(hover_bg).text_color(hover_ink))
-            .active(move |st| st.bg(press_bg))
+            .active(move |st| {
+                st.bg(press_bg)
+                    .pt(px((py_val + 1.) * s))
+                    .pb(px((py_val - 1.).max(0.) * s))
+            })
+            .focus(move |st| st.border_color(c.blue))
             .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 action(view, window, cx);
@@ -607,8 +614,8 @@ impl Desktop {
             PillTone::Dark => (c.pill_selected_bg, c.pill_selected_ink),
         };
         let (px_val, py_val, font_size) = match size {
-            PillSize::Sm => (8.0, 3.0, 10.5),
-            PillSize::Md => (12.0, 4.0, 11.5),
+            PillSize::Sm => (8.5, 3.0, 11.5),
+            PillSize::Md => (12.0, 4.0, 12.5),
         };
         div()
             .flex()
@@ -661,10 +668,10 @@ impl Desktop {
             .items_center()
             .justify_center()
             .gap(px(4. * s))
-            .px(px((if compact { 9.0 } else { 12.0 }) * s))
+            .px(px((if compact { 8.5 } else { 12.0 }) * s))
             .py(px(4. * s))
             .rounded(px(RADIUS_SEGMENTED_INNER * s))
-            .text_size(px(12. * s))
+            .text_size(px(13. * s))
             .whitespace_nowrap()
             .cursor_pointer()
             .when(active, |el| {
@@ -804,7 +811,7 @@ impl Desktop {
                         div()
                             .px(px(10. * s))
                             .py(px(16. * s))
-                            .text_size(px(12. * s))
+                            .text_size(px(13. * s))
                             .text_color(c.ink_4)
                             .text_center()
                             .child(empty_text.clone()),
@@ -825,7 +832,7 @@ impl Desktop {
                             .px(px(12. * s))
                             .py(px(8. * s))
                             .rounded(px(RADIUS_CONTROL * s))
-                            .text_size(px(12.5 * s))
+                            .text_size(px(14. * s))
                             .text_color(if is_selected {
                                 c.choice_active_ink
                             } else {
@@ -879,6 +886,15 @@ impl Desktop {
                     .border_color(c.select_popover_border)
                     .shadow(c.shadow_popover())
                     .child(list)
+                    .with_animation(
+                        "select-pop-in",
+                        Animation::new(std::time::Duration::from_millis(150))
+                            .with_easing(gpui::ease_out_quint()),
+                        move |el, t| {
+                            el.opacity(0.25 + 0.75 * t)
+                                .mt(px((1.0 - t) * -4.0 * s))
+                        },
+                    )
             })
             .into_any_element()
     }
@@ -952,7 +968,7 @@ impl Desktop {
                         .px(px(10. * s))
                         .py(px(7. * s))
                         .rounded(px(RADIUS_CONTROL * s))
-                        .text_size(px(12.5 * s))
+                        .text_size(px(14. * s))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ink)
                         .when(item.disabled, |el| el.opacity(0.45))
@@ -982,7 +998,7 @@ impl Desktop {
                                             .mt(px(2. * s))
                                             .overflow_hidden()
                                             .whitespace_nowrap()
-                                            .text_size(px(10.5 * s))
+                                            .text_size(px(11.5 * s))
                                             .text_color(c.ink_4)
                                             .child(detail),
                                     )
@@ -1001,7 +1017,15 @@ impl Desktop {
                     }
                     col = col.child(row);
                 }
-                col
+                col.with_animation(
+                    "menu-pop-in",
+                    Animation::new(std::time::Duration::from_millis(150))
+                        .with_easing(gpui::ease_out_quint()),
+                    move |el, t| {
+                        el.opacity(0.25 + 0.75 * t)
+                            .mt(px((1.0 - t) * -4.0 * s))
+                    },
+                )
             })
             .into_any_element()
     }
@@ -1018,37 +1042,63 @@ impl Desktop {
     ) -> Stateful<Div> {
         let s = self.scale();
         let c = self.colors;
+        let id: ElementId = id.into();
+        let sw_key: SharedString = format!("{id:?}").into();
+        let anim_gen = self.switch_gen.get(&sw_key).copied();
         let (w, h, knob) = if small {
             (24.0, 14.0, 10.0)
         } else {
             (36.0, 20.0, 16.0)
         };
+        let travel = (w - knob - 4.0) * s;
+        let knob_base = div()
+            .absolute()
+            .top(px(2. * s))
+            .size(px(knob * s))
+            .rounded_full()
+            .bg(c.toggle_knob)
+            .when(!small, |k| k.shadow(c.shadow_knob()));
+        let knob_el: AnyElement = if let Some(gen_id) = anim_gen {
+            let anim_id = ElementId::Name(SharedString::from(format!("sw:{sw_key}:{gen_id}")));
+            knob_base
+                .with_animation(
+                    anim_id,
+                    Animation::new(std::time::Duration::from_millis(160))
+                        .with_easing(gpui::ease_out_quint()),
+                    move |el, t| {
+                        let offset = if checked {
+                            2. * s + travel * t
+                        } else {
+                            2. * s + travel * (1.0 - t)
+                        };
+                        el.left(px(offset))
+                    },
+                )
+                .into_any_element()
+        } else {
+            knob_base
+                .left(px(if checked { 2. * s + travel } else { 2. * s }))
+                .into_any_element()
+        };
         let mut sw = div()
             .id(id)
             .tab_index(0)
-            .flex()
-            .items_center()
+            .relative()
             .flex_shrink_0()
             .w(px(w * s))
             .h(px(h * s))
-            .p(px(2. * s))
             .rounded_full()
             .bg(if checked { c.blue } else { c.toggle_off_bg })
-            .when(checked, |d| d.justify_end())
             .when(disabled, |d| d.opacity(0.45))
-            .child(
-                div()
-                    .size(px(knob * s))
-                    .rounded_full()
-                    .bg(c.toggle_knob)
-                    .when(!small, |k| k.shadow(c.shadow_knob())),
-            );
+            .child(knob_el);
         if !disabled {
             sw = sw
                 .cursor_pointer()
                 .hover(|d| d.opacity(0.9))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     cx.stop_propagation();
+                    let next_gen = view.switch_gen.get(&sw_key).copied().unwrap_or(0) + 1;
+                    view.switch_gen.insert(sw_key.clone(), next_gen);
                     on_toggle(view, !checked, window, cx);
                 }));
         }
@@ -1123,7 +1173,7 @@ impl Desktop {
                     .gap(px(2. * s))
                     .child(
                         div()
-                            .text_size(px(13. * s))
+                            .text_size(px(15. * s))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c.ink)
                             .child(title.into()),
@@ -1131,7 +1181,7 @@ impl Desktop {
                     .when_some(desc, |col, d| {
                         col.child(
                             div()
-                                .text_size(px(12. * s))
+                                .text_size(px(13.5 * s))
                                 .text_color(c.ink_3)
                                 .child(d),
                         )
@@ -1189,7 +1239,7 @@ impl Desktop {
                 div()
                     .max_w(px(360. * s))
                     .text_center()
-                    .text_size(px(14. * s))
+                    .text_size(px(16. * s))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.ink)
                     .child(title.into()),
@@ -1199,7 +1249,7 @@ impl Desktop {
                     div()
                         .max_w(px(360. * s))
                         .text_center()
-                        .text_size(px(12.5 * s))
+                        .text_size(px(14. * s))
                         .text_color(c.ink_3)
                         .child(d),
                 )
@@ -1247,7 +1297,7 @@ impl Desktop {
                 div()
                     .flex_1()
                     .min_w(px(140. * s))
-                    .text_size(px(12.5 * s))
+                    .text_size(px(14. * s))
                     .text_color(if failed { c.ink_2 } else { c.ink_3 })
                     .child(title.into()),
             )
@@ -1264,9 +1314,9 @@ impl Desktop {
             .gap(px(6. * s))
             .pb(px(10. * s))
             .mb(px(4. * s))
-            .border_b(px(0.5))
+            .border_b_1()
             .border_color(self.colors.line)
-            .text_size(px(13. * s))
+            .text_size(px(14.5 * s))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.colors.ink_2)
             .child(title.into())
@@ -1289,7 +1339,7 @@ impl Desktop {
             .gap(px(16. * s))
             .py(px(16. * s))
             .when(!first, |row| {
-                row.border_t(px(0.5)).border_color(c.line_soft)
+                row.border_t_1().border_color(c.line_soft)
             })
             .child(
                 div()
@@ -1300,7 +1350,7 @@ impl Desktop {
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(14. * s))
+                            .text_size(px(15.5 * s))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c.ink)
                             .child(label.into()),
@@ -1309,7 +1359,7 @@ impl Desktop {
                         col.child(
                             div()
                                 .mt(px(4. * s))
-                                .text_size(px(11.5 * s))
+                                .text_size(px(13. * s))
                                 .text_color(c.ink_4)
                                 .child(d),
                         )
@@ -1353,7 +1403,7 @@ impl Desktop {
             .bg(c.surface_2)
             .border_1()
             .border_color(c.line_strong)
-            .text_size(px(12. * s))
+            .text_size(px(13. * s))
             .font_weight(FontWeight::MEDIUM)
             .text_color(c.ink)
             .child(text.into())
@@ -1384,7 +1434,7 @@ impl Desktop {
                     .when_some(spec.kicker, |col, kicker| {
                         col.child(
                             div()
-                                .text_size(px(11. * s))
+                                .text_size(px(12. * s))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c.ink_4)
                                 .mb(px(6. * s))
@@ -1394,8 +1444,8 @@ impl Desktop {
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(26. * s))
-                            .line_height(px(32.5 * s))
+                            .text_size(px(28. * s))
+                            .line_height(px(35. * s))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c.ink)
                             .when_some(self.font_family("title"), |t, f| t.font_family(f))
@@ -1406,7 +1456,7 @@ impl Desktop {
                             div()
                                 .mt(px(6. * s))
                                 .max_w(px(640. * s))
-                                .text_size(px(13. * s))
+                                .text_size(px(14.5 * s))
                                 .text_color(c.ink_3)
                                 .child(desc),
                         )
@@ -1446,6 +1496,7 @@ impl Desktop {
         };
         let badge_icon = if is_success { "check" } else { "info" };
 
+        let toast_anim_id = ElementId::Name(SharedString::from(format!("toast:{text}")));
         div()
             .absolute()
             .top(px(if cfg!(target_os = "macos") { 36. } else { 14. } * s))
@@ -1485,7 +1536,7 @@ impl Desktop {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.5 * s))
+                            .text_size(px(14.5 * s))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c.ink)
                             .child(text),
@@ -1501,7 +1552,13 @@ impl Desktop {
                             view.notice = None;
                             cx.notify();
                         },
-                    )),
+                    ))
+                    .with_animation(
+                        toast_anim_id,
+                        Animation::new(std::time::Duration::from_millis(200))
+                            .with_easing(gpui::ease_out_quint()),
+                        move |el, t| el.opacity(t).mt(px((1.0 - t) * -10.0 * s)),
+                    ),
             )
     }
 }

@@ -506,6 +506,16 @@ class Journeys(WindowControls):
                 point = locate(self.read(image, region, psm, invert), labels)
                 if point:
                     return point
+        crop = image.crop(region)
+        enlarged = crop.resize((crop.width * 2, crop.height * 2))
+        left, top, right, bottom = region
+        w, h = image.size
+        for candidate in (ImageOps.invert(enlarged.convert('RGB')), enlarged.convert('RGB')):
+            for psm in (6, 11, 7):
+                point = locate(ocr(candidate, self.run.lang, psm), labels)
+                if point:
+                    return ((left + point[0] * (right - left)) / w,
+                            (top + point[1] * (bottom - top)) / h)
         raise RuntimeError(f'Button not found: {labels[0]}')
 
     def sidebar(self, image, labels, top=0):
@@ -657,7 +667,7 @@ class Journeys(WindowControls):
             ('addword', '添加词条', 'newword', '新词'),
             (self.divider, 70, w, h),
         ))
-        dialog = (w//2-290, h//2-240, w//2+290, h//2+240)
+        dialog = (max(0, w//2-300), max(0, h//2-290), min(w, w//2+300), min(h, h//2+300))
         self.find(self.snapshot('-dialog'), ('addnewwords', '添加新词'), dialog)
         self.run.check_window()
         self.desktop.type_word(self.word)

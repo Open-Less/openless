@@ -138,18 +138,18 @@ impl Desktop {
                         .gap(px(8. * s))
                         .rounded(px(RADIUS_PANEL * s))
                         .bg(if selected {
-                            colors.surface
-                        } else {
                             colors.surface_2
+                        } else {
+                            colors.surface
                         })
                         .border_1()
                         .border_color(if selected {
                             colors.line_strong
                         } else {
-                            gpui::transparent_black()
+                            colors.line
                         })
                         .hover(move |style| {
-                            style.bg(colors.surface).border_color(colors.line_strong)
+                            style.bg(colors.surface_2).border_color(colors.line_strong)
                         })
                         .focus(move |style| style.border_color(colors.blue))
                         .tooltip(move |win, cx| {
@@ -161,9 +161,9 @@ impl Desktop {
                                 .flex_1()
                                 .child(
                                     div()
-                                        .text_size(px(12.5 * s))
+                                        .text_size(px(14. * s))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .line_height(px(17. * s))
+                                        .line_height(px(18.5 * s))
                                         .text_color(colors.ink)
                                         .line_clamp(2)
                                         .child(language.label.clone()),
@@ -172,8 +172,8 @@ impl Desktop {
                                     node.child(
                                         self.label(name.clone())
                                             .mt(px(2. * s))
-                                            .line_height(px(14. * s))
-                                            .text_size(px(11. * s))
+                                            .line_height(px(15. * s))
+                                            .text_size(px(12. * s))
                                             .line_clamp(2),
                                     )
                                 }),

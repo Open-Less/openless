@@ -7,6 +7,7 @@ use super::theme::RADIUS_PANEL;
 use super::Desktop;
 pub(super) use editor::StyleEditor;
 use gpui::{AnyElement, Context, Corner, Div, ElementId, FontWeight, Window, div, prelude::*, px};
+use gpui_component::scroll::ScrollableElement;
 use openless_core::style_packs::{BUILTIN_STYLE_PACK_RAW_ID, StylePack, StylePackKind};
 
 const NEW_PROMPT: &str = r##"# 角色
@@ -436,7 +437,6 @@ impl Desktop {
             .gap(px(6. * s))
             .flex_wrap()
             .child(activate_el)
-            .child(div().flex_1())
             .child(self.ol_button_icon(
                 ("export-pack", index),
                 "archive",
@@ -471,13 +471,21 @@ impl Desktop {
             ));
         }
         let description = self.pack_description(pack);
+        let derived_badge = pack
+            .origin_author_login
+            .as_deref()
+            .filter(|login| !login.trim().is_empty())
+            .map(|login| {
+                self.t("style.pack.derivativeBadge")
+                    .replace("{{login}}", login)
+            });
         div()
             .id(("style-card", index))
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(12. * s))
+            .gap(px(10. * s))
             .p(px(16. * s))
             .rounded(px(RADIUS_PANEL * s))
             .bg(if current { c.blue_soft } else { c.surface })
@@ -495,7 +503,7 @@ impl Desktop {
                                     .gap(px(6. * s))
                                     .child(
                                         div()
-                                            .text_size(px(15. * s))
+                                            .text_size(px(16. * s))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c.ink)
                                             .child(name),
@@ -508,24 +516,33 @@ impl Desktop {
                                         }),
                                         false,
                                     ))
+                                    .when_some(derived_badge, |row, label| {
+                                        row.child(self.pill(label, PillTone::Ok, PillSize::Sm))
+                                    })
                                     .when(current, |row| {
                                         row.child(
-                                            self.pack_chip(self.t("style.pack.current"), true),
+                                            self.row()
+                                                .gap(px(4. * s))
+                                                .text_color(c.blue)
+                                                .child(crate::assets::icon("check").size(px(13. * s)))
+                                                .child(self.pack_chip(
+                                                    self.t("style.pack.current"),
+                                                    true,
+                                                )),
                                         )
                                     }),
                             )
                             .child(
                                 div()
-                                    .mt(px(8. * s))
-                                    .text_size(px(12.5 * s))
-                                    .line_height(px(19.5 * s))
+                                    .mt(px(6. * s))
+                                    .text_size(px(13.5 * s))
+                                    .line_height(px(20. * s))
                                     .text_color(c.ink_3)
                                     .child(description),
                             ),
                     )
                     .child(self.pack_icon(pack, index + 1, cx)),
             )
-            .child(div().flex_1())
             .child(tags)
             .child(toolbar)
             .into_any_element()
@@ -731,13 +748,20 @@ impl Desktop {
             grid = grid.child(line);
         }
         let unified_card = self.card().p_0().gap_0().child(top_bar).child(grid);
-        let mut body = div().size_full().min_h_0().relative().child(
-            div()
-                .id("style-list")
-                .size_full()
-                .overflow_y_scroll()
-                .child(unified_card),
-        );
+        let mut body = div()
+            .size_full()
+            .min_h_0()
+            .relative()
+            .child(
+                div()
+                    .id("style-list")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.page_scroll)
+                    .pb(px(28. * s))
+                    .child(unified_card),
+            )
+            .vertical_scrollbar(&self.page_scroll);
         if let Some(editor) = &self.style_editor {
             body = body.child(self.pack_editor(editor, window, cx));
         }

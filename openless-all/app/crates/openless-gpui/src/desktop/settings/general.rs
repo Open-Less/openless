@@ -942,7 +942,7 @@ impl Desktop {
                     div()
                         .min_w_0()
                         .flex_1()
-                        .text_size(px(13. * s))
+                        .text_size(px(14.5 * s))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c.ink)
                         .child(label),
@@ -972,20 +972,25 @@ impl Desktop {
                         .gap(px(2. * s))
                         .child(
                             div()
-                                .text_size(px(17. * s))
+                                .text_size(px(18.5 * s))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c.ink)
                                 .child("OpenLess"),
                         )
                         .child(
                             div()
-                                .text_size(px(12. * s))
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_x(px(6. * s))
+                                .text_size(px(13. * s))
                                 .text_color(c.ink_3)
-                                .child(format!(
-                                    "{} · v{}",
-                                    self.t("modal.about.tagline"),
-                                    env!("CARGO_PKG_VERSION")
-                                )),
+                                .child(self.t("modal.about.tagline"))
+                                .child(
+                                    div()
+                                        .whitespace_nowrap()
+                                        .child(format!("· v{}", env!("CARGO_PKG_VERSION"))),
+                                ),
                         ),
                 )
                 .child(self.update_controls(cx)),
@@ -1120,7 +1125,7 @@ impl Desktop {
                         div()
                             .min_w_0()
                             .flex_1()
-                            .text_size(px(12. * s))
+                            .text_size(px(13. * s))
                             .text_color(c.ink_3)
                             .child(self.t("desktopGuide.reopenHint")),
                     )

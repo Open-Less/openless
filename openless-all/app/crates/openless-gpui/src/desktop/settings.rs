@@ -3,6 +3,7 @@ use super::theme::{RADIUS_CARD, RADIUS_CONTROL};
 use super::{Desktop, Page};
 use crate::locale::LANGUAGES;
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px};
+use gpui_component::scroll::ScrollableElement;
 use openless_core::UserPreferences;
 
 mod advanced;
@@ -363,6 +364,8 @@ impl Desktop {
         }
         self.section = item.section;
         self.detail = item.id;
+        self.switch_gen.clear();
+        self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
         if changed || page == Page::Settings {
             self.reload(cx);
         }
@@ -424,8 +427,8 @@ impl Desktop {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(21. * s))
-                    .line_height(px(27. * s))
+                    .text_size(px(23. * s))
+                    .line_height(px(29. * s))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.ink)
                     .when_some(self.font_family("title"), |el, f| el.font_family(f))
@@ -438,7 +441,7 @@ impl Desktop {
             header = header.child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(12. * s))
+                    .text_size(px(13. * s))
                     .text_color(c.ink_3)
                     .child(self.t(if self.pending {
                         "common.saving"
@@ -458,8 +461,8 @@ impl Desktop {
             .when(!detail.is_empty(), |column| {
                 column.child(
                     div()
-                        .text_size(px(13. * s))
-                        .line_height(px(20. * s))
+                        .text_size(px(14. * s))
+                        .line_height(px(21. * s))
                         .text_color(c.ink_3)
                         .child(detail),
                 )
@@ -480,9 +483,9 @@ impl Desktop {
             .cursor_pointer()
             .px(px(10. * s))
             .py(px(5. * s))
-            .min_h(px(32. * s))
+            .min_h(px(34. * s))
             .rounded(px(RADIUS_CONTROL * s))
-            .text_size(px(13. * s))
+            .text_size(px(14.5 * s))
             .font_weight(FontWeight::MEDIUM)
             .text_color(colors.inactive)
             .hover(move |row| {
@@ -498,9 +501,9 @@ impl Desktop {
         let items = self.settings_matches(&query);
         let mut nav = div()
             .id("settings-nav")
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.settings_nav_scroll)
             .flex()
             .flex_col()
             .gap(px(2. * s));
@@ -525,10 +528,10 @@ impl Desktop {
                     .flex_shrink_0()
                     .cursor_pointer()
                     .px(px(12. * s))
-                    .py(px(7. * s))
+                    .py(px(7.5 * s))
                     .rounded(px(RADIUS_CONTROL * s))
-                    .text_size(px(13.5 * s))
-                    .line_height(px(18.5 * s))
+                    .text_size(px(15. * s))
+                    .line_height(px(20. * s))
                     .when(active, |row| {
                         row.bg(colors.choice_active_bg)
                             .text_color(colors.ink)
@@ -575,8 +578,8 @@ impl Desktop {
             .gap(px(2. * s))
             .pt(px(8. * s))
             .mt(px(2. * s))
-            .border_t(px(0.5))
-            .border_color(colors.line_soft);
+            .border_t_1()
+            .border_color(colors.line);
         for (id, icon, key, url) in [
             (
                 "help",
@@ -602,8 +605,8 @@ impl Desktop {
                     .py(px(6. * s))
                     .rounded(px(RADIUS_CONTROL * s))
                     .cursor_pointer()
-                    .text_size(px(13. * s))
-                    .line_height(px(18. * s))
+                    .text_size(px(14. * s))
+                    .line_height(px(19. * s))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colors.inactive)
                     .hover(move |row| {
@@ -640,11 +643,19 @@ impl Desktop {
             .pb(px(12. * s))
             .gap(px(8. * s))
             .bg(colors.sidebar)
-            .border_r(px(0.5))
-            .border_color(colors.line_soft)
+            .border_r_1()
+            .border_color(colors.line)
             .child(back)
             .child(div().flex_shrink_0().child(self.search_field(&self.input)))
-            .child(nav)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(nav)
+                    .vertical_scrollbar(&self.settings_nav_scroll),
+            )
             .child(footer)
     }
 
@@ -708,7 +719,7 @@ impl Desktop {
                             .gap(px(3. * s))
                             .child(
                                 div()
-                                    .text_size(px(14. * s))
+                                    .text_size(px(15.5 * s))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(colors.ink)
                                     .child(title),
@@ -716,8 +727,8 @@ impl Desktop {
                             .when(!description.is_empty(), |row| {
                                 row.child(
                                     div()
-                                        .text_size(px(12. * s))
-                                        .line_height(px(18. * s))
+                                        .text_size(px(13.5 * s))
+                                        .line_height(px(19.5 * s))
                                         .text_color(colors.ink_3)
                                         .child(description),
                                 )
@@ -755,7 +766,7 @@ impl Desktop {
             .items_center()
             .gap(px(16. * s))
             .py(px(14. * s))
-            .border_t(px(0.5))
+            .border_t_1()
             .border_color(c.line_soft)
             .child(
                 div()
@@ -766,7 +777,7 @@ impl Desktop {
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(14. * s))
+                            .text_size(px(15.5 * s))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c.ink)
                             .child(self.t(key)),
@@ -775,7 +786,7 @@ impl Desktop {
                         row.child(
                             div()
                                 .mt(px(4. * s))
-                                .text_size(px(11.5 * s))
+                                .text_size(px(13. * s))
                                 .text_color(c.ink_4)
                                 .child(desc),
                         )

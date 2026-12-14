@@ -319,12 +319,10 @@ impl Desktop {
                 },
             ));
 
-        let mut toolbar = self
+        let mut right_controls = self
             .row()
             .flex_wrap()
-            .justify_between()
             .gap(px(10. * s))
-            .child(left_actions)
             .child(self.group_strip(cx));
 
         if self.data.active_group.is_none() {
@@ -348,8 +346,16 @@ impl Desktop {
                     },
                 ));
             }
-            toolbar = toolbar.child(filters);
+            right_controls = right_controls.child(filters);
         }
+
+        let toolbar = self
+            .row()
+            .flex_wrap()
+            .justify_between()
+            .gap(px(10. * s))
+            .child(left_actions)
+            .child(right_controls);
 
         let mut page = div()
             .size_full()
@@ -1076,6 +1082,7 @@ impl Desktop {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .pb(px(28. * s))
                     .flex()
                     .flex_col()
                     .child(card),
