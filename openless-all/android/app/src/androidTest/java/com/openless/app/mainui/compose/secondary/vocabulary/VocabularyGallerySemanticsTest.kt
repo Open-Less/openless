@@ -1,15 +1,19 @@
 package com.openless.app.mainui.compose.secondary.vocabulary
 
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
 class VocabularyGallerySemanticsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val state = mutableStateOf(VocabularySecondaryState.open(listOf(
         VocabularyWord("first", "Alpha"), VocabularyWord("second", "Beta"),
     ), total = 2))
@@ -20,6 +24,84 @@ class VocabularyGallerySemanticsTest {
                 VocabularySecondary(state.value) { state.value = state.value.reduce(it).state }
             }
         }
+    }
+
+    @Test fun rapidReopenRestoresFocusButDraftChangesDoNotStealIt() {
+        lateinit var focus: FocusManager
+        compose.setContent {
+            focus = LocalFocusManager.current
+            OpenLessTheme {
+                VocabularySecondary(state.value) { state.value = state.value.reduce(it).state }
+            }
+        }
+        val add = compose.onNodeWithContentDescription("Add word")
+        val field = compose.onNodeWithTag("vocabulary.input")
+        add.performClick()
+        field.assertIsFocused()
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithContentDescription("Close").performClick()
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithTag("vocabulary.input", useUnmergedTree = true)
+                .assertIsNotEnabled()
+            add.performClick()
+            compose.mainClock.advanceTimeByFrame()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        field.assertIsFocused().performTextInput("New")
+        compose.runOnIdle {
+            focus.clearFocus(force = true)
+            state.value = state.value.reduce(state.value.input(VocabularyAction.Edit("Newer"))).state
+        }
+        field.assertIsNotFocused()
+    }
+
+    @Test fun backUsesLatestScopeAndHandlerAndYieldsWhenLockedIdleOrDisposed() {
+        val mounted = mutableStateOf(true)
+        val generation = mutableStateOf(0)
+        val handled = mutableListOf<Int>()
+        var hostBacks = 0
+        val activity = compose.activity
+        val dispatcher = activity.onBackPressedDispatcher
+        compose.runOnUiThread {
+            dispatcher.addCallback(activity, object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() { hostBacks++ }
+            })
+        }
+        compose.setContent {
+            val current = generation.value
+            if (mounted.value) OpenLessTheme {
+                VocabularySecondary(state.value) {
+                    if (it is VocabularyEvent.Input && it.action == VocabularyAction.Cancel) handled.add(current)
+                    state.value = state.value.reduce(it).state
+                }
+            }
+        }
+        fun back() = compose.runOnIdle { dispatcher.onBackPressed() }
+        back()
+        compose.onNodeWithContentDescription("Vocabulary menu").performClick()
+        compose.onNodeWithText("Select words").performClick()
+        compose.onNodeWithContentDescription("Select all").performClick()
+        compose.onNodeWithContentDescription("Delete selected").performClick()
+        compose.runOnIdle { generation.value = 1 }
+        back()
+        compose.onNodeWithTag("vocabulary.gallery.first").assertIsOn()
+        compose.onNodeWithContentDescription("Exit selection").assertIsEnabled()
+        back()
+        compose.onNodeWithContentDescription("Vocabulary menu").performClick()
+        compose.onNodeWithText("Sync to keyboard").performClick()
+        back()
+        compose.runOnIdle {
+            assertEquals(2, hostBacks)
+            assertEquals(listOf(1, 1), handled)
+            val request = state.value.pending as VocabularyEffect.Sync
+            state.value = state.value.reduce(VocabularyEvent.Reply(request, VocabularyResult.RejectedBeforeDispatch)).state
+        }
+        compose.onNodeWithText("Cancel").assertIsEnabled()
+        compose.runOnIdle { mounted.value = false }
+        back()
+        compose.runOnIdle { assertEquals(3, hostBacks) }
     }
 
     @Test fun emptyMenuHasAccessibleCancelWhileBackgroundIsDisabled() {

@@ -1,5 +1,7 @@
 package com.openless.app.mainui.compose.secondary.vocabulary
 
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -31,6 +33,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
@@ -40,6 +43,25 @@ import androidx.compose.ui.zIndex
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import kotlin.math.roundToInt
 
+@Composable
+private fun VocabularyBack(enabled: Boolean, cancel: () -> Unit) {
+    if (!enabled) return
+    val owner = LocalView.current.findViewTreeOnBackPressedDispatcherOwner() ?: return
+    val currentCancel by rememberUpdatedState(cancel)
+    DisposableEffect(owner) {
+        val callback = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (isEnabled) currentCancel()
+            }
+        }
+        owner.onBackPressedDispatcher.addCallback(owner, callback)
+        onDispose {
+            callback.isEnabled = false
+            callback.remove()
+        }
+    }
+}
+
 /** Standalone full viewport; back is a scoped Cancel, not a navigation command. */
 @Composable
 fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEvent) -> Unit) {
@@ -48,6 +70,7 @@ fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEve
     val dispatch by rememberUpdatedState(onEvent)
     val send: (VocabularyAction) -> Unit = { dispatch(state.input(it)) }
     val modal = state.panel != VocabularyPanel.None
+    VocabularyBack(!state.locked && (modal || state.selecting)) { send(VocabularyAction.Cancel) }
     val enabled = !state.locked && !modal
     val animatedSlide by animateFloatAsState(if (state.selecting) 1f else 0f,
         tween(motion.selection, easing = WordGeometry.settle), label = "selection")

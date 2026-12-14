@@ -187,7 +187,8 @@ private fun Option(label: String, enabled: Boolean, danger: Boolean = false, cli
 private fun AddSheet(state: VocabularySecondaryState, enabled: Boolean, send: (VocabularyAction) -> Unit) {
     val t = OpenLessTheme.tokens
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { if (enabled) focus.requestFocus() }
+    // Exit retains this composition. A new Add scope can also arrive within one frame.
+    LaunchedEffect(enabled, state.scope) { if (enabled) focus.requestFocus() }
     Column(Modifier.fillMaxWidth().background(t.colors.surfaceMuted,
         RoundedCornerShape(topStart = WordGeometry.sheetRadius, topEnd = WordGeometry.sheetRadius))
         .verticalScroll(rememberScrollState()).padding(horizontal = WordGeometry.sheetSide)

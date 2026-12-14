@@ -24,6 +24,19 @@ class VocabularySecondaryTest {
         assertThrows(IllegalArgumentException::class.java) { VocabularySecondaryState.open(rows + rows.first(), rows.size + 1) }
     }
 
+    @Test fun focusScopeSurvivesTypingButOldBackCannotCancelAReopenedSheet() {
+        val sheet = fresh().go(VocabularyAction.Add)
+        val edited = sheet.go(VocabularyAction.Edit("Delta"))
+        assertSame(sheet.scope, edited.scope)
+        val back = edited.input(VocabularyAction.Cancel)
+        val reopened = edited.reduce(back).state.go(VocabularyAction.Add)
+        assertNotSame(edited.scope, reopened.scope)
+        assertSame(reopened, reopened.reduce(back).state)
+        val saving = edited.go(VocabularyAction.Submit)
+        assertTrue(saving.locked)
+        assertSame(saving, saving.go(VocabularyAction.Cancel))
+    }
+
     @Test fun duplicateAcrossFiltersAndCancelInvalidateOldSheetAndTimer() {
         val sheet = fresh().go(VocabularyAction.Add)
         assertFalse(sheet.go(VocabularyAction.Edit(" ")).canSubmit)
