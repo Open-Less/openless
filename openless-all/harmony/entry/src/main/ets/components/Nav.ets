@@ -108,6 +108,14 @@ export class Nav {
     return !wide || (id !== 'settings-keyboard' && !id.startsWith('settings-ime-'));
   }
 
+  // An explicit deep link may display the keyboard detail on a wide window.
+  // Keep it out of wide menus and saved tab paths after leaving that detail.
+  private static linkedKeyboard: boolean = false;
+
+  static canDisplay(id: string, wide: boolean): boolean {
+    return Nav.available(id, wide) || (Nav.linkedKeyboard && Nav.settingsPage(id)?.groups.includes('keyboard') === true);
+  }
+
   private static wideLayout(): boolean {
     const bp: string | undefined = AppStorage.get<string>('bp');
     return typeof bp === 'string' && Layout.isWide(bp);
@@ -123,7 +131,7 @@ export class Nav {
     if (!wide) return;
     Nav.settingsTrail = Nav.settingsTrail.filter((id: string) => Nav.available(id, wide));
     const current: string = AppStorage.get<string>('route') ?? Nav.OVERVIEW;
-    if (!Nav.available(current, wide) && !Nav.blocked()) Nav.go(Nav.SETTINGS);
+    if (!Nav.canDisplay(current, wide) && !Nav.blocked()) Nav.go(Nav.SETTINGS);
   }
 
   static settingsPage(id: string): SettingsDestination | undefined {
@@ -248,7 +256,8 @@ export class Nav {
   static dockSwitchRoute: string = '';
 
   static go(id: string, returning: boolean = false, userTabSwitch: boolean = false): void {
-    if (Nav.blocked() || !Nav.known(id) || !Nav.available(id, Nav.wideLayout())) return;
+    if (Nav.blocked() || !Nav.known(id) || !Nav.canDisplay(id, Nav.wideLayout())) return;
+    if (Nav.available(id, true)) Nav.linkedKeyboard = false;
     const current: string = AppStorage.get<string>('route') ?? Nav.OVERVIEW;
     if (id === current) return;
     if (!returning) {
@@ -292,12 +301,15 @@ export class Nav {
   /** A modal is a temporary deferral, not a rejection of the Want. */
   static openDeepLink(route: string): boolean {
     if (Nav.blocked()) return false;
-    const id = Nav.deepLinkTarget(route);
+    const requested = route.trim();
+    Nav.linkedKeyboard = Nav.settingsPage(requested)?.groups.includes('keyboard') === true;
+    const id = Nav.linkedKeyboard ? requested : Nav.deepLinkTarget(requested);
     Nav.go(id);
     return AppStorage.get<string>('route') === id;
   }
 
   static start(route: string): void {
+    Nav.linkedKeyboard = false;
     const id = Nav.deepLinkTarget(route);
     Nav.initializeDestination(id);
     Store.put<string>('detailId', '');

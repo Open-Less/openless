@@ -1,5 +1,6 @@
 import { InsightIntentExecutor, insightIntent } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { Boot } from '../common/Boot';
 import { Store } from '../common/Store';
 import { Nav } from '../components/Nav';
 import { Api, Runtime } from '../data/Api';
@@ -23,6 +24,7 @@ export default class OpenLessIntentExecutor extends InsightIntentExecutor {
         const route = param['route'];
         const target = typeof route === 'string' && (Nav.isSettings(route) || route === Nav.STYLE ||
           route === Nav.CREDENTIALS) ? route : Nav.SETTINGS;
+        if (!Boot.mainWindow) Boot.pendingRoute = target;
         Store.put<string>('deepLinkRoute', target);
         return { code: 0 };
       }

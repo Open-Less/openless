@@ -9,8 +9,9 @@ const intents = require(`${main}/resources/base/profile/insight_intent.json`).in
 const calls = [];
 const modules = {
   '@kit.AbilityKit': { InsightIntentExecutor: class {} },
-  '../common/Theme': {},
-  '../common/Store': { Store: { put: (...args) => calls.push(args) } },
+  '../common/Boot': { Boot: {} },
+  '../common/Theme': { Layout: { isWide: bp => bp === 'lg' } },
+  '../common/Store': { Store: { put: (key, value) => { state.set(key, value); calls.push([key, value]); } } },
   '../data/Api': {
     Runtime: { ensureBackend() {} },
     Api: {
@@ -27,9 +28,10 @@ function load(file) {
   const exports = {};
   const compilerOptions = { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 };
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions }).outputText,
-    { exports, require: id => modules[id] });
+    { exports, require: id => modules[id], AppStorage: { get: key => state.get(key) } });
   return exports;
 }
+const state = new Map([['bp', 'lg']]);
 modules['../components/Nav'] = load('ets/components/Nav.ets');
 const executor = new (load(intents[0].srcEntry).default)();
 async function testStartup() {
@@ -66,6 +68,14 @@ async function test() {
     assert.equal((await fg(open.intentName, { route })).code, 0);
     assert.deepEqual(calls.pop(), ['deepLinkRoute', !route || route === 'history' ? 'settings' : route]);
   }
+  const { Nav } = modules['../components/Nav'];
+  await fg(open.intentName, { route: 'settings-ime-feedback' });
+  assert.ok(Nav.openDeepLink(state.get('deepLinkRoute')));
+  Nav.reconcileLayout();
+  assert.equal(state.get('route'), 'settings-ime-feedback');
+  Nav.go('settings');
+  assert.equal(Nav.canDisplay('settings-ime-feedback', true), false);
+  calls.length = 0;
   assert.notEqual((await bg(open.intentName, {})).code, 0);
   for (const run of [fg, bg]) {
     for (const [params, expected] of [

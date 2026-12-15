@@ -1184,7 +1184,7 @@ export struct SettingsPage {
   /** L2 search is strictly scoped to its route; it cannot leak other groups. */
   private visibleIds(): string[] {
     const selected: SettingsDestination | undefined = Nav.settingsPage(this.route);
-    if (selected === undefined || !Nav.available(this.route, this.isWide())) return [];
+    if (selected === undefined || !Nav.canDisplay(this.route, this.isWide())) return [];
     const needle: string = this.detailQuery.trim().toLowerCase();
     if (needle.length === 0 || selected.title.toLowerCase().indexOf(needle) >= 0) return selected.groups;
     const out: string[] = [];

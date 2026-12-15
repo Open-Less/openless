@@ -23,7 +23,9 @@ export default class EntryAbility extends UIAbility {
 
   private queueRoute(want?: Want): void {
     const route = EntryAbility.routeOf(want).trim();
-    if (route.length > 0) Store.put<string>('deepLinkRoute', route);
+    if (route.length === 0) return;
+    if (!Boot.mainWindow) Boot.pendingRoute = route;
+    Store.put<string>('deepLinkRoute', route);
   }
 
   onCreate(want?: Want): void {

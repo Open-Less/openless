@@ -7,4 +7,5 @@ import { window } from '@kit.ArkUI';
  */
 export class Boot {
   static mainWindow?: window.Window;
+  static pendingRoute: string = '';
 }

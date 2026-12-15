@@ -73,6 +73,8 @@ struct Index {
     AppStorage.setOrCreate<number>('micLevel', 0);
     AppStorage.setOrCreate<boolean>('reduceMotion', false);
     this.watchWindow();
+    if (!this.deepLinkRoute && Boot.pendingRoute) this.deepLinkRoute = Boot.pendingRoute;
+    Boot.pendingRoute = '';
     this.deepLinkActive = true;
     this.onDeepLink();
     this.boot();
