@@ -1,4 +1,5 @@
 import { curves } from '@kit.ArkUI';
+import { image } from '@kit.ImageKit';
 import { I18n } from '../common/I18n';
 import { PcActions } from '../common/PcActions';
 import { LoginSession } from '../data/LoginSession';
@@ -17,6 +18,12 @@ import { QaPage, TranslationPage } from '../pages/ToolPages';
 
 import { LocalAsrPage } from '../pages/ModelsPage';
 
+// MotionV2.cachedSettle: critically damped k=420*0.9, settled at 440ms.
+function tabSettle(t: number): number {
+  const x = Math.sqrt(378) * 0.44 * t;
+  return t >= 1 ? 1 : 1 - Math.exp(-x) * (1 + x);
+}
+
 /**
  * Routing and window chrome only. ProductNavigation owns the persistent dock;
  * pages own data; AdaptiveLayout owns reusable content reflow. Breakpoints refer
@@ -30,19 +37,60 @@ export struct AppShell {
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @StorageLink('appearanceOpacity') appearanceOpacity: number = 1;
   @StorageLink('bp') bp: string = 'sm';
-  @StorageLink('route') @Watch('enterTool') route: string = 'overview';
-  @State private toolOffset: number = 0;
+  @StorageLink('route') @Watch('changePage') route: string = 'overview';
+  private previousRoute: string = Nav.OVERVIEW;
+  private generation: number = 0;
+  @State private pageX: string | number = 0;
+  @State private pageAlpha: number = 1;
+  @State private pageLight: number = 1;
+  @State private previousPage: image.PixelMap | undefined = undefined;
+  @State private previousX: number = 0;
+  @State private previousLight: number = 1;
+  @State private popping: boolean = false;
 
-  private enterTool(): void {
+  aboutToAppear(): void { this.previousRoute = this.route; }
+
+  private changePage(): void {
     this.dockMoreOpen = false;
-    if (this.reduceMotion || (this.route !== Nav.MARKET && this.route !== Nav.TRANSLATION &&
-      this.route !== Nav.HISTORY && this.route !== Nav.SELECTION)) {
-      this.toolOffset = 0;
+    const from = Nav.DOCK_MAIN.indexOf(this.previousRoute);
+    const to = Nav.DOCK_MAIN.indexOf(this.route);
+    this.previousRoute = this.route;
+    const token = ++this.generation;
+    const ui = this.getUIContext();
+    this.previousPage = undefined;
+    this.pageX = 0;
+    this.pageAlpha = 1;
+    this.pageLight = 1;
+    if (this.reduceMotion || this.usesRail()) return;
+    if (from >= 0 && to >= 0) {
+      this.pageX = to > from ? 14 : -14;
+      this.pageAlpha = 0.45;
+      ui.animateTo({ duration: 200, curve: curves.customCurve(tabSettle) }, () => { this.pageX = 0; });
+      ui.animateTo({ duration: 200, curve: curves.customCurve((t: number) => Math.min(1, 2 * tabSettle(t))) },
+        () => { this.pageAlpha = 1; });
       return;
     }
-    this.toolOffset = 100;
-    this.getUIContext().animateTo({ duration: 360, curve: curves.cubicBezierCurve(0.2, 0.8, 0.2, 1) }, () => {
-      this.toolOffset = 0;
+    // Capture the outgoing viewport before ArkUI reconciles the new route. Never
+    // mount a second settings page or run its subscriptions during a transition.
+    try {
+      this.previousPage = ui.getComponentSnapshot().getSync('shell-content-viewport');
+    } catch {
+      this.previousPage = undefined;
+    }
+    const back = Nav.returningRoute === this.route || to >= 0;
+    this.popping = back;
+    this.previousX = 0;
+    this.previousLight = 1;
+    this.pageX = back ? '-22%' : '100%';
+    this.pageLight = back ? 0.94 : 1;
+    ui.animateTo({ duration: back ? 320 : 380,
+      curve: back ? curves.cubicBezierCurve(0.28, 0.08, 0.22, 1) : curves.cubicBezierCurve(0.22, 1, 0.36, 1),
+      onFinish: () => { if (this.generation === token) this.previousPage = undefined; }
+    }, () => {
+      this.pageX = '0%';
+      this.pageLight = 1;
+      this.previousX = back ? 100 : -22;
+      this.previousLight = back ? 1 : 0.94;
     });
   }
   @StorageLink('detailId') detailId: string = '';
@@ -66,6 +114,9 @@ export struct AppShell {
   }
 
   private dockHidden(): boolean {
+    // The native vocabulary bindSheet already owns the modal layer, including
+    // keyboard avoidance. Keep the dock underneath through its dismissal.
+    if (this.route === Nav.VOCAB && !this.vocabSelecting && Nav.ownsOverlay('library-sheet')) return this.usesRail();
     return this.usesRail() || this.overlayOpen || this.keyboardVisible || Nav.isSecondary(this.route) ||
       (this.route === Nav.VOCAB && this.vocabSelecting);
   }
@@ -97,6 +148,12 @@ export struct AppShell {
       // The dock is a persistent sibling, not a rebuilt native TabBar builder.
       // A delayed TabBar update must never dismiss a newly opened + menu.
       Stack({ alignContent: Alignment.Bottom }) {
+        if (this.previousPage) {
+          Image(this.previousPage).width('100%').height('100%').objectFit(ImageFit.Fill)
+            .backgroundColor(Palette.bg()).brightness(this.previousLight)
+            .translate({ x: `${this.previousX}%` }).zIndex(this.popping ? 2 : -1)
+            .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+        }
           Column() {
             if (Nav.isSecondary(this.route) && this.route !== Nav.MARKET) {
               Stack({ alignContent: Alignment.Center }) {
@@ -141,7 +198,8 @@ export struct AppShell {
           .height('100%')
           .padding({ bottom: this.dockHidden() ? this.bottomInset : 0 })
           .id('shell-content-viewport')
-          .translate({ x: `${this.toolOffset}%` })
+          .backgroundColor(this.previousPage && !this.popping ? Palette.bg() : Color.Transparent)
+          .translate({ x: this.pageX }).opacity(this.pageAlpha).brightness(this.pageLight)
         if (this.dockMoreOpen && !this.dockHidden()) {
           Stack() {}
             .width('100%').height('100%')
@@ -191,8 +249,8 @@ export struct AppShell {
     .margin({ bottom: Space.md + this.bottomInset })
     .id('shell-floating-dock')
     .visibility(this.dockHidden() ? Visibility.Hidden : Visibility.Visible)
-    .hitTestBehavior(this.dockHidden() ? HitTestMode.None : HitTestMode.Default)
-    .enabled(!this.dockHidden())
+    .hitTestBehavior(this.dockHidden() || this.overlayOpen ? HitTestMode.None : HitTestMode.Default)
+    .enabled(!this.dockHidden() && !this.overlayOpen)
   }
 
   /** App-local key handling. A held key cannot start and then stop dictation by repeat. */

@@ -319,7 +319,7 @@ export class Layout {
 
   static readonly DOCK_CLEARANCE: number = 108;
   static readonly DOCK_MAX: number = 520;
-  static readonly DOCK_HEIGHT: number = 62;
+  static readonly DOCK_HEIGHT: number = 56;
   static readonly RAIL_WIDTH: number = 76;
 
   static dockBarHeight(navBarBottomVp: number = 0): number {

@@ -172,14 +172,13 @@ export struct OverviewPage {
   @Builder
   heroIllustration(index: number) {
     Column() {
-      // Original vector resources follow the final prototype's real-kb-shell:
-      // individual keycaps, toolbar, nested voice halo and blue return key.
+      // Full 359 × 224 CSS stage captured at 3x, with theme-specific sky and shadows.
       if (index === 0) {
-        Image($r('app.media.home_hero_0')).width('94%').height('100%').objectFit(ImageFit.Contain)
+        Image($r('app.media.home_hero_0')).width('100%').height('100%').objectFit(ImageFit.Cover)
       } else if (index === 1) {
-        Image($r('app.media.home_hero_1')).width('94%').height('100%').objectFit(ImageFit.Contain)
+        Image($r('app.media.home_hero_1')).width('100%').height('100%').objectFit(ImageFit.Cover)
       } else {
-        Image($r('app.media.home_hero_2')).width('94%').height('100%').objectFit(ImageFit.Contain)
+        Image($r('app.media.home_hero_2')).width('100%').height('100%').objectFit(ImageFit.Cover)
       }
     }
     .width('100%').height(HomeDesign.heroStage).justifyContent(FlexAlign.Center)

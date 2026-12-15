@@ -254,6 +254,7 @@ export class Nav {
 
   /** Preserve each destination's selected detail when changing tabs or layout. */
   static dockSwitchRoute: string = '';
+  static returningRoute: string = '';
 
   static go(id: string, returning: boolean = false, userTabSwitch: boolean = false): void {
     if (Nav.blocked() || !Nav.known(id) || !Nav.canDisplay(id, Nav.wideLayout())) return;
@@ -279,6 +280,7 @@ export class Nav {
     // Credentials is a transient setup flow, not a sticky Settings tab path.
     if (current !== Nav.CREDENTIALS) Store.put<string>('navPath-' + Nav.rootOf(current), current);
     Store.put<string>('detailId', AppStorage.get<string>('navDetail-' + id) ?? '');
+    Nav.returningRoute = returning && !userTabSwitch ? id : '';
     Nav.dockSwitchRoute = userTabSwitch ? id : '';
     Store.put<string>('route', id);
     if (id !== Nav.CREDENTIALS) Store.put<string>('navPath-' + Nav.rootOf(id), id);
@@ -312,6 +314,8 @@ export class Nav {
     Nav.linkedKeyboard = false;
     const id = Nav.deepLinkTarget(route);
     Nav.initializeDestination(id);
+    Nav.returningRoute = '';
+    Nav.dockSwitchRoute = '';
     Store.put<string>('detailId', '');
     Store.put<string>('route', id);
   }

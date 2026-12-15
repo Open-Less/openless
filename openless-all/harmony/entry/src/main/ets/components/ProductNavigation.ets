@@ -1,3 +1,4 @@
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { curves } from '@kit.ArkUI';
 import { I18n } from '../common/I18n';
 import { Layout, Leading, Palette, Radius, Size, Space, Type, dockShadow, floatShadow } from '../common/Theme';
@@ -43,11 +44,30 @@ export struct ProductDock {
     return Nav.rootOf(this.route) === id;
   }
 
+  private dark(): boolean {
+    return (this.getUIContext().getHostContext() as common.UIAbilityContext).config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+  }
+
+  @Styles
+  glass() {
+    .backgroundColor(Color.Transparent)
+    .backgroundEffect({ radius: this.dark() ? 20 : 18, saturation: this.dark() ? 1.4 : 1.8,
+      brightness: this.dark() ? 1 : 1.06, color: this.dark() ? '#E6222224' : '#A8FFFFFF' })
+    .radialGradient({ center: ['14%', '8%'], radius: '70%', colors: [
+      [this.dark() ? '#00FFFFFF' : '#61FFFFFF', 0], ['#00FFFFFF', 1]] })
+    .borderRadius(Radius.pill)
+    .borderWidth(0.75).borderColor({ top: this.dark() ? '#1FFFFFFF' : '#F2FFFFFF',
+      left: this.dark() ? '#1FFFFFFF' : '#F2FFFFFF', right: this.dark() ? '#1FFFFFFF' : '#B8FFFFFF',
+      bottom: this.dark() ? '#1FFFFFFF' : '#8CFFFFFF' })
+    .outline({ width: 0.5, color: this.dark() ? Color.Transparent : '#0F000000', radius: Radius.pill })
+    .shadow(this.dark() ? { radius: 0, color: Color.Transparent } : dockShadow())
+  }
+
   build() {
     Row({ space: DOCK_GAP }) {
       Stack({ alignContent: Alignment.Start }) {
         SlidingSelection({ count: Nav.DOCK_MAIN.length, selected: this.activeIndex(),
-          heightVp: 54, accent: true, selectionKey: this.route })
+          heightVp: 48, accent: true, selectionKey: this.route })
         Row() {
           ForEach(Nav.DOCK_MAIN, (id: string) => {
             this.item(id, Nav.label(id), id)
@@ -57,18 +77,14 @@ export struct ProductDock {
       .id('dock-primary-platter')
       .layoutWeight(1)
       .height(DOCK_HEIGHT)
-      .padding(Space.xxs)
-      .backgroundColor(Color.Transparent)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
-      .borderRadius(Radius.pill)
-      .borderWidth(0.5).borderColor(Palette.glassEdge())
-      .shadow(dockShadow())
+      .padding(4)
+      .glass()
       .clip(false)
 
       Button({ type: ButtonType.Circle }) {
         Stack() {
-          Stack() {}.width(18).height(2.3).borderRadius(2).backgroundColor(Palette.text1())
-          Stack() {}.height(18).width(2.3).borderRadius(2).backgroundColor(Palette.text1())
+          // Kubai's pointer-down quarter turn is independent of the CSS open state.
+          DockIcon({ tab: 'plus', tap: $tap, ink: Palette.text1() })
         }.width(22).height(22)
           .rotate({ angle: this.moreOpen ? 45 : 0, centerX: '50%', centerY: '50%', z: 1 })
           .animation({ duration: this.reduceMotion ? 0 : 340, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
@@ -80,27 +96,26 @@ export struct ProductDock {
       .stateEffect(false)
       .hoverEffect(HoverEffect.Highlight)
       .scale({ x: this.press.value('more'), y: this.press.value('more') })
-      .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'more', 0.92))
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down && !this.reduceMotion) this.tap = `plus:${++this.sequence}`;
+        this.press.touch(this.getUIContext(), event, 'more', 0.92);
+      })
       .onClick(() => {
         this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 200, curve: Curve.Friction }, () => {
           this.moreOpen = !this.moreOpen;
         });
       })
-      .backgroundColor(Color.Transparent)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
-      .borderRadius(Radius.pill)
-      .borderWidth(0.5).borderColor(Palette.glassEdge())
-      .shadow(dockShadow())
+      .glass()
     }
     .width('100%').constraintSize({ maxWidth: Layout.DOCK_MAX })
-    .padding({ left: Space.md, right: Space.md, top: 0, bottom: 0 })
+    .padding({ left: 14, right: 14, top: 0, bottom: 0 })
   }
 
   @Builder
   item(id: string, label: string, key: string) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 2 }) {
-        DockIcon({ tab: id, tap: this.tap,
+        DockIcon({ tab: id, tap: $tap, active: this.primaryActive(id),
           ink: this.primaryActive(id) ? Palette.accent(this.accentIndex) : Palette.text1() })
         Text(I18n.t(label, this.uiLanguage)).fontSize(Type.caption2).lineHeight(Leading.caption2)
           .fontColor(this.primaryActive(id) ? Palette.accent(this.accentIndex) : Palette.text2())
@@ -111,7 +126,7 @@ export struct ProductDock {
     }
     .id('dock-' + key)
     .layoutWeight(1)
-    .height(54)
+    .height(48)
     .borderRadius(Radius.pill)
     .backgroundColor(Color.Transparent)
     // HTML .nav2-tab: scale feedback only; never a native pressed dark layer.
@@ -134,38 +149,49 @@ export struct ProductDock {
 @Component
 export struct DockMoreMenu {
   @Link moreOpen: boolean;
+  @State private tap: string = '';
+  private sequence: number = 0;
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
 
   build() {
     Stack() {
       Scroll() {
-        Column() {
-          this.action('风格市场', Nav.MARKET, 1)
-          this.action('翻译', Nav.TRANSLATION, 2)
+        Column({ space: 2 }) {
+          this.action('翻译', Nav.TRANSLATION, 1)
+          this.action('风格市场', Nav.MARKET, 2)
           this.action('历史', Nav.HISTORY, 3)
-          this.action('选取助手（应用内）', Nav.SELECTION, 4)
         }.width('100%')
       }
-      .constraintSize({ maxHeight: Size.touch * 4 + Space.xs * 2 + 1 })
+      .constraintSize({ maxHeight: 48 * 3 + 4 + 16 })
       .id('dock-more-menu')
       .width('100%').padding(Space.xs)
       .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
       .borderRadius(Radius.card).clip(true)
       .borderWidth(0.5).borderColor(Palette.glassEdge())
-    }.width(224).constraintSize({ maxWidth: '100%' }).borderRadius(Radius.card).clip(false).shadow(floatShadow())
+    }.width(202).constraintSize({ maxWidth: '100%' }).borderRadius(Radius.card).clip(false).shadow(floatShadow())
   }
 
   @Builder
   action(label: string, route: string, order: number) {
-    Button(label, { type: ButtonType.Normal })
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        DockIcon({ tab: route, ink: Palette.text1(), tap: $tap, delay: 95 + order * 24 })
+        Text(label).fontSize(16).fontWeight(500).fontColor(Palette.text1())
+      }.width('100%').padding({ left: 14, right: 14 })
+        .scale({ x: this.tap.startsWith(route + ':') ? 0.96 : 1, y: this.tap.startsWith(route + ':') ? 0.94 : 1 })
+        .animation({ duration: this.reduceMotion ? 0 : 80, curve: Curve.EaseOut })
+    }
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) this.tap = `${route}:${++this.sequence}`;
+        if (event.type === TouchType.Cancel || event.type === TouchType.Up) this.tap = '';
+      })
       .transition(TransitionEffect.asymmetric(
         TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 6 }))
-          .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }))
-          .animation({ duration: this.reduceMotion ? 0 : 270, delay: this.reduceMotion ? 0 : order * 42,
-            curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) }),
+          .animation({ duration: this.reduceMotion ? 0 : 216, delay: this.reduceMotion ? 0 : order * 24,
+            curve: curves.cubicBezierCurve(0.22, 1, 0.36, 1) }),
         TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : 110 })))
-      .width('100%').height(Size.touch).borderRadius(Radius.control).hoverEffect(HoverEffect.Highlight)
-      .fontSize(Type.label).fontColor(Palette.text1()).backgroundColor(Color.Transparent)
+      .width('100%').height(48).borderRadius(20).hoverEffect(HoverEffect.Highlight)
+      .padding(0).accessibilityText(label).backgroundColor(Color.Transparent)
       .onClick(() => {
         this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 180, curve: Curve.Friction }, () => {
           this.moreOpen = false;

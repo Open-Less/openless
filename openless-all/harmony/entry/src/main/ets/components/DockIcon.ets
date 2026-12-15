@@ -1,114 +1,92 @@
+import { AnimatorResult } from '@ohos.animator';
+import { ColorMetrics } from '@kit.ArkUI';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { Nav } from './Nav';
 
-/** Wireframe Kubai layers, in a 24-unit viewport. Each tap replays only its own parts. */
+// generate-home-illustrations.mjs samples the wireframe's Kubai controllers.
+// Keep the texture mounted and move its viewport on the display clock. Frame 0
+// is the unmodified SVG, including the complete lettering of the translate icon.
 @Component
 export struct DockIcon {
   @Prop tab: string;
-  @Prop ink: Resource;
-  @Prop @Watch('play') tap: string;
-  @State private first: number = 0;
-  @State private second: number = 0;
-  @State private third: number = 0;
+  @Prop ink: ResourceColor;
+  @Prop active: boolean = false;
+  @Link @Watch('replay') tap: string;
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
+  delay: number = 0;
+  @State private frame: number = 0;
+  private clock?: AnimatorResult;
 
-  private play(): void {
-    if (!this.tap.startsWith(this.tab + ':')) return;
-    if (this.tab === Nav.OVERVIEW) {
-      this.bar(0);
-      this.bar(1);
-      this.bar(2);
-    } else if (this.tab === Nav.VOCAB) {
-      this.leaf(0);
-      this.leaf(1);
-    } else if (this.tab === Nav.STYLE) {
-      this.getUIContext().keyframeAnimateTo({}, [
-        { duration: 120, event: () => { this.first = -0.18; this.second = 0.3; } },
-        { duration: 140, event: () => { this.first = 0.05; this.second = -0.4; } },
-        { duration: 120, event: () => { this.first = 0; this.second = 0; } }
-      ]);
-    } else {
-      this.getUIContext().keyframeAnimateTo({}, [
-        { duration: 170, event: () => { this.first = 7.7; } },
-        { duration: 90, event: () => { this.first = 7.7; } },
-        { duration: 210, event: () => { this.first = 0; } }
-      ]);
+  private texture(): Resource {
+    switch (this.tab) {
+      case Nav.OVERVIEW: return $r('app.media.dock_chart');
+      case Nav.VOCAB: return $r('app.media.dock_book');
+      case Nav.STYLE: return $r('app.media.dock_sparkles');
+      case Nav.SETTINGS: return $r('app.media.dock_sliders');
+      case Nav.MARKET: return $r('app.media.dock_grid');
+      case Nav.TRANSLATION: return $r('app.media.dock_translate');
+      case 'plus': return $r('app.media.dock_plus');
+      default: return $r('app.media.dock_clock');
     }
   }
 
-  private setPart(index: number, value: number): void {
-    if (index === 0) this.first = value;
-    else if (index === 1) this.second = value;
-    else this.third = value;
-  }
-
-  private bar(index: number): void {
-    this.getUIContext().keyframeAnimateTo({ delay: index * 70 }, [
-      { duration: 110, event: () => this.setPart(index, -0.85) },
-      { duration: 180, event: () => this.setPart(index, 0.06) },
-      { duration: 130, event: () => this.setPart(index, 0) }
+  private tint(): ColorFilter {
+    const ink = ColorMetrics.resourceColor(this.ink);
+    const dark = (this.getUIContext().getHostContext() as common.UIAbilityContext).config.colorMode ===
+      ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    const light = this.active && this.tab === Nav.OVERVIEW ?
+      ColorMetrics.resourceColor(dark ? '#7AAAFF' : '#70A0F5') : ink;
+    return new ColorFilter([
+      ink.red / 255, 0, light.red / 255, 0, 0,
+      ink.green / 255, 0, light.green / 255, 0, 0,
+      ink.blue / 255, 0, light.blue / 255, 0, 0,
+      0, 0, 0, 1, 0
     ]);
   }
 
-  private leaf(index: number): void {
-    this.getUIContext().keyframeAnimateTo({ delay: index * 220 }, [
-      { duration: 280, event: () => this.setPart(index, 1) },
-      { duration: 280, event: () => this.setPart(index, 2) },
-      { duration: 0, event: () => this.setPart(index, 0) }
-    ]);
+  private duration(): number {
+    switch (this.tab) {
+      case Nav.VOCAB: return 780;
+      case Nav.STYLE: return 800;
+      case Nav.SETTINGS: return 910;
+      case Nav.TRANSLATION: return 860;
+      case Nav.HISTORY: return 1050;
+      case 'plus': return 820;
+      default: return 830;
+    }
   }
 
-  @Builder
-  line(commands: string) {
-    Shape() {
-      Path().commands(commands).fill(Color.Transparent).stroke(this.ink).strokeWidth(1.85)
-        .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round)
-    }.width(24).height(24).viewPort({ x: 0, y: 0, width: 24, height: 24 })
+  private replay(): void {
+    if (this.tap.startsWith(this.tab + ':')) this.play(0);
   }
 
-  @Builder
-  page(progress: number) {
-    Stack() {
-      this.line('M12 9Q13 6 16 6H21V17H16Q13 17 12 20Z')
-    }.scale({ x: 1 - progress, y: 1 + 0.32 * (1 - Math.abs(1 - progress)) })
-      .opacity(progress === 0 ? 0 : 1)
+  private play(delay: number): void {
+    this.clock?.cancel();
+    this.frame = 0;
+    if (this.reduceMotion) return;
+    const clock = this.getUIContext().createAnimator({ duration: this.duration(), delay, easing: 'linear', fill: 'none',
+      direction: 'normal', iterations: 1, begin: 0, end: 63 });
+    this.clock = clock;
+    clock.onFrame = (value: number) => {
+      if (this.clock === clock) this.frame = Math.min(63, 1 + Math.floor(value));
+    };
+    clock.onFinish = () => { if (this.clock === clock) this.frame = 0; };
+    clock.play();
   }
 
-  @Builder
-  columnBar(x: number, height: number, delta: number) {
-    Stack() {}.width(2).height(height).backgroundColor(this.ink)
-      .position({ x: x - 1, y: 17 - height }).scale({ x: 1, y: 1 + delta, centerY: '100%' })
-  }
-
-  @Builder
-  slider(x: number, y: number) {
-    Row({ space: 1 }) {
-      Stack() {}.height(1.85).width(x - 7.5).backgroundColor(this.ink)
-      Stack() {}.width(7).height(7).borderRadius(3.5).borderWidth(1.85).borderColor(this.ink)
-      Stack() {}.height(1.85).layoutWeight(1).backgroundColor(this.ink)
-    }.width(18).position({ x: 3, y: y - 3.5 })
+  aboutToDisappear(): void {
+    this.clock?.cancel();
+    this.clock = undefined;
   }
 
   build() {
-    Stack() {
-      if (this.tab === Nav.OVERVIEW) {
-        this.line('M4 20H20')
-        this.columnBar(7, 4, this.first)
-        this.columnBar(12, 9, this.second)
-        this.columnBar(17, 14, this.third)
-      } else if (this.tab === Nav.VOCAB) {
-        this.line('M12 9Q11 6 8 6H3V17H8Q11 17 12 20V9Q13 6 16 6H21V17H16Q13 17 12 20')
-        this.page(this.first)
-        this.page(this.second)
-      } else if (this.tab === Nav.STYLE) {
-        Stack() {
-          this.line('M11 5Q12.5 11.5 19 13Q12.5 14.5 11 21Q9.5 14.5 3 13Q9.5 11.5 11 5Z')
-        }.scale({ x: 1 + this.first, y: 1 + this.first, centerX: 11, centerY: 13 })
-        Stack() {
-          this.line('M19 2V8M16 5H22')
-        }.scale({ x: 1 + this.second, y: 1 + this.second, centerX: 19, centerY: 5 })
-      } else {
-        this.slider(16 - this.first, 7)
-        this.slider(8 + this.first, 17)
-      }
-    }.width(24).height(24).accessibilityLevel('no-hide-descendants')
+    Stack({ alignContent: Alignment.TopStart }) {
+      Image(this.texture()).width(20).height(1280).objectFit(ImageFit.Fill)
+        .colorFilter(this.tint())
+        .translate({ y: -20 * this.frame })
+    }
+    .width(20).height(20).clip(true).accessibilityLevel('no')
+    .scale({ x: this.tab === 'plus' ? 1.1 : 1, y: this.tab === 'plus' ? 1.1 : 1 })
+    .onAppear(() => { if (this.delay > 0) this.play(this.delay); })
   }
 }
