@@ -95,4 +95,32 @@ class MochiAdapterBoundaryContractTest {
         assertTrue(impl.contains("MochiLucideIcon("))
         assertTrue(impl.contains("MochiTheme.colorScheme.onPrimary"))
     }
+
+    @Test
+    fun fabGlyphUsesCurrentStateBeforeAndAfterPreload() {
+        val glyph = repoRoot.resolve("mochi-adapter/src/main/java/com/openless/app/mainui/compose/designsystem/mochi/OpenLessMochi.kt")
+            .readText().substringAfter("fun MochiFabGlyph(").substringBefore("\n}")
+        val setup = glyph.substringBefore("if (ready) {")
+        assertTrue(setup.contains("produceState(initialValue = false, key1 = context)"))
+        assertTrue(setup.substringAfter("MochiLucide.preload(context)", "").contains("value = true"))
+        assertTrue(setup.contains("val tint = if (enabled) MochiTheme.colorScheme.onPrimary else disabledTint"))
+        assertTrue(setup.contains("val iconSize = MochiLucideDefaults.Size"))
+
+        val branches = glyph.substringAfter("if (ready) {", "")
+        val ready = branches.substringBefore("} else {")
+        val waiting = branches.substringAfter("} else {", "")
+        assertTrue(ready.contains("MochiLucideIcon("))
+        assertTrue(ready.contains("name = if (expanded) \"x\" else \"plus\""))
+        assertTrue(ready.contains("tint = tint") && ready.contains("size = iconSize"))
+        assertTrue(ready.contains("contentDescription = null"))
+
+        // Read expanded on every draw, not from a snapshot taken when preloading started.
+        assertTrue(waiting.contains("Canvas(Modifier.size(iconSize))"))
+        assertTrue(waiting.contains("val arm = if (expanded) Offset(6f * unit, 6f * unit) else Offset(7f * unit, 0f)"))
+        assertTrue(waiting.contains("val cross = Offset(-arm.y, arm.x)"))
+        assertTrue(waiting.contains("drawLine(tint, center - arm, center + arm"))
+        assertTrue(waiting.contains("drawLine(tint, center - cross, center + cross"))
+        assertFalse(waiting.contains("MochiLucide") || waiting.contains("contentDescription"))
+        assertFalse(glyph.contains("clickable") || glyph.contains(".semantics") || glyph.contains(".pointerInput"))
+    }
 }
