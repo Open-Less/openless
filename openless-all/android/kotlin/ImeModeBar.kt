@@ -18,6 +18,10 @@ internal class ImeModeBar(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
 ) : LinearLayout(context) {
+    private val controls = ImeSurfaceHost.controls(context, palette)
+
+    fun cancelInteractions() { controls?.cancelInteractions() }
+
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -28,7 +32,13 @@ internal class ImeModeBar(
             cornerRadius = 18 * density
             setColor(palette.auxiliary)
         }
-        labels.forEachIndexed { index, label ->
+        val slot = controls
+        if (slot != null) {
+            slot.render(ImeControlContent.Modes(labels.toList(), selectedIndex) { index ->
+                if (index in labels.indices && index != selectedIndex) onSelect(index)
+            })
+            addView(slot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        } else labels.forEachIndexed { index, label ->
             val selected = index == selectedIndex
             addView(TextView(context).apply {
                 text = label
