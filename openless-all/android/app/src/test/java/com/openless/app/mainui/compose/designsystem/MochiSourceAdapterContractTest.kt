@@ -13,6 +13,8 @@ class MochiSourceAdapterContractTest {
     private val design = compose.resolve("designsystem")
     private val api = design.resolve("OpenLessDesignSystem.kt").readText()
     private val controls = design.resolve("mochi/MochiControls.kt").readText()
+    private val adapter = root.resolve("mochi-adapter/src/main/java/com/openless/app/mainui/compose/designsystem/mochi")
+    private val actionsSource = adapter.resolve("ActionControls.kt").readText()
     private val text = design.resolve("mochi/MochiMeasuredText.kt").readText()
 
     private fun String.requireParts(vararg parts: String) {
@@ -31,10 +33,27 @@ class MochiSourceAdapterContractTest {
         )
         val button = api.substringAfter("fun OpenLessSemanticButton(").substringBefore("fun OpenLessSearchField(")
         button.requireParts("RowScope.()", "MochiButtonContent(label, state, content)", "tokens.spacing.touchTarget",
-            "state.focused", "state.error", "state.stateDescription", ".mochiAction(state, tokens.shapes.control, onClick)")
+            "MochiTextAction(", "modifier.actionTarget(", "enabled = state.interactive", "onClick = onClick",
+            "state.contentDescription", "MochiIconAction(", "if (state.busy && content == null)", "MochiProgress(")
+        assertFalse(button.contains(".mochiAction("))
+        val target = api.substringAfter("fun Modifier.actionTarget(").substringBefore("fun OpenLessSemanticButton(")
+        target.requireParts("state.focused", "state.error", "state.stateDescription", "selected = state.selected",
+            "mergeDescendants = true", "ProgressBarRangeInfo.Indeterminate", ".focusable(enabled = enabled)",
+            "if (!enabled || !focused)", "KeyEventType.KeyUp && armed == event.key", "if (!focused) armed = null")
+        assertFalse(target.contains(".clickable(") || target.contains(".pointerInput(") || target.contains(".mochiAction("))
+        api.requireParts("OpenLessComponentState.interactive: Boolean get() = enabled && !busy",
+            "if (state.selected) colors.accentContainer", "disabledInk = colors.disabledContent")
+        actionsSource.requireParts("MochiButton(", "MochiIconButton(", "MochiProgressRing(", "yieldToScroll = true")
+        for (name in listOf("MochiTextAction", "MochiIconAction")) {
+            val implementation = actionsSource.substringAfter("fun $name(").substringBefore("\n}")
+            implementation.requireParts("enabled = enabled", "onClick = onClick", "content = content")
+            assertEquals(1, implementation.split("onClick = onClick").size - 1)
+        }
+        assertFalse(actionsSource.contains(".clickable(") || actionsSource.contains(".pointerInput("))
         val label = controls.substringAfter("fun MochiButtonContent(").substringBefore("fun MochiSearchDecoration(")
         label.substringBefore("MochiMeasuredText(").requireParts("if (content != null)", "Row(content = content)", "return")
-        label.requireParts("MochiMeasuredText(", "text = label", "tokens.colors.disabledContent")
+        label.requireParts("MochiMeasuredText(", "text = label", "tokens.colors.disabledContent",
+            "state.selected -> tokens.colors.onAccentContainer", "LocalDensity.current.fontScale <= 1f")
         val editor = api.substringAfter("fun OpenLessSearchField(").substringBefore("fun OpenLessFloatingActionButton(")
         editor.requireParts("BasicTextField(", "value = query", "enabled = enabled", "onValueChange = onQueryChange",
             "modifier = modifier", "tokens.spacing.searchBar", "this.contentDescription = contentDescription",
@@ -62,6 +81,39 @@ class MochiSourceAdapterContractTest {
             "!tokens.motion.reduced", "!tokens.colors.isFlat", "Role.Button", "selected = state.selected",
             "if (!enabled) disabled()", "ProgressBarRangeInfo.Indeterminate")
         assertFalse(controls.contains("rememberInfiniteTransition"))
+    }
+
+    @Test
+    fun persistentSceneRecordsOnlyTheBackgroundAndPageBeforeFloatingChrome() {
+        val shell = compose.resolve("host/ComposeMochiShell.kt").readText()
+        val rootCall = shell.substringAfter("fun ComposeMochiShell(").substringBefore("fun ComposeHostFallbackNotice(")
+        rootCall.requireParts("OpenLessCanvas(", "shellAppearance(state.settings, lightCanvas)",
+            "LocalView.current.isHardwareAccelerated", "receded = detail", "HistoryDetailPhase.Closed",
+            "floating = { if (primary) FloatingChrome(state, onIntent) }", "key(state.bridge.route", "safeDrawingPadding()")
+        assertTrue(rootCall.indexOf("OpenLessCanvas(") < rootCall.indexOf("key(state.bridge.route"))
+        assertTrue(rootCall.indexOf("key(state.bridge.route") < rootCall.indexOf("safeDrawingPadding()"))
+        assertFalse(rootCall.contains("fabMenuOpen") || rootCall.contains("graphicsLayer") || rootCall.contains("220.dp"))
+        shell.substringAfter("private fun FloatingChrome(").requireParts("GlobalDockAndFab(", "FabPortal(")
+        compose.resolve("components/dock/GlobalDock.kt").readText().requireParts("OpenLessGlassSurface(")
+        compose.resolve("assembly/PrimaryAssembly.kt").readText().requireParts("OpenLessGlassSurface(",
+            "OpenLessFloatingRole.MENU", "inherited.motion.reducedTransparency", "lightCanvas = lightCanvas")
+        val canvas = design.resolve("OpenLessCanvas.kt").readText()
+        canvas.requireParts("OpenLessTheme(tokens)", "MochiBackdropLayers(", "CanvasBackground(tokens, receded)",
+            "LocalCanvasBody provides true", "LocalOpenLessTokens provides body", "floating = floating",
+            "Brush.radialGradient(", "drawRect(Color.Black, alpha = mask)", "motion.backdropMillis",
+            "motion.skyExitMillis", "motion.skyMillis", "if (motion.reduced) blackTarget", "if (motion.reduced) skyTarget")
+        assertFalse(canvas.contains("safeDrawingPadding") || canvas.contains("panelMillis"))
+        val layers = adapter.resolve("BackdropLayers.kt").readText()
+        layers.requireParts("MochiGraphics.blur", "MochiGraphicsLevel.High", "rememberMochiBackdrop(background = canvas)",
+            "mochiBackdropSource(backdrop)", "LocalMochiBackdrop provides null, content = source",
+            "LocalMochiBackdrop provides backdrop, content = floating", "MochiGlassSurface(",
+            "backdrop = LocalMochiBackdrop.current")
+        assertEquals(1, layers.split(".mochiBackdropSource(").size - 1)
+        assertTrue(layers.contains("content = source)\n        }\n        CompositionLocalProvider(LocalMochiBackdrop provides backdrop"))
+        api.requireParts("!body && tokens.glass.enabled && hasBackdropSource()", "MochiFloatingMaterial(",
+            "background(tokens.colors.surface, shape)")
+        adapter.resolve("OpenLessMochi.kt").readText().requireParts("MochiTheme(", "mochiGlassMaterials(",
+            "MochiGlassStyle.Frosted", "MochiNoGlassShadow", "LocalMochiReduceMotion", "scrollEdge = null")
     }
 
     @Test

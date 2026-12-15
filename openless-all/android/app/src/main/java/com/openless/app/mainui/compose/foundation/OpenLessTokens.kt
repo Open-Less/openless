@@ -84,13 +84,15 @@ data class OpenLessSpacing(
 data class OpenLessShapes(
     val card: RoundedCornerShape = RoundedCornerShape(26.dp),
     val control: RoundedCornerShape = RoundedCornerShape(12.dp),
-    val row: RoundedCornerShape = RoundedCornerShape(12.dp)
+    val row: RoundedCornerShape = RoundedCornerShape(12.dp),
+    val sheet: RoundedCornerShape = RoundedCornerShape(32.dp),
 )
 
 @Immutable
 data class OpenLessMotionPolicy(
     val reducedMotion: Boolean = false,
-    val reducedTransparency: Boolean = false
+    val reducedTransparency: Boolean = false,
+    val forcedColors: Boolean = false,
 )
 
 @Immutable
@@ -119,12 +121,14 @@ data class OpenLessTokens(
                     card = tokens.shapes.card,
                     control = tokens.shapes.control,
                     row = tokens.shapes.control,
+                    sheet = tokens.shapes.sheet,
                 ),
                 // Keep implementation fallback separate from the accessibility
                 // preference represented by the foundation motion policy.
                 motion = OpenLessMotionPolicy(
                     reducedMotion = tokens.motion.reduced,
                     reducedTransparency = tokens.motion.reducedTransparency,
+                    forcedColors = tokens.appearance.accessibility.forcedColors,
                 ),
             )
         }

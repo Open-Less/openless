@@ -1,6 +1,5 @@
 package com.openless.app.mainui.compose.host
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,51 +7,52 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import com.openless.app.mainui.compose.assembly.*
-import com.openless.app.mainui.compose.navigation.FabRoute
-import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
-import com.openless.app.mainui.compose.overview.OverviewIntent
-import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
+import com.openless.app.mainui.components.DockLabels
+import com.openless.app.mainui.compose.assembly.*
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.components.dock.GlobalDockAndFab
+import com.openless.app.mainui.compose.designsystem.OpenLessCanvas
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
-import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
+import com.openless.app.mainui.compose.designsystem.OpenLessLightCanvas
+import com.openless.app.mainui.compose.designsystem.OpenLessPageLayer
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.history.HistoryDetailPhase
 import com.openless.app.mainui.compose.history.HistoryIntent
 import com.openless.app.mainui.compose.history.HistoryListPhase
 import com.openless.app.mainui.compose.history.HistoryScreen
+import com.openless.app.mainui.compose.navigation.FabRoute
 import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
+import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
+import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.routes.home.HomeRoute
 import com.openless.app.mainui.compose.routes.settings.SettingsRoute
 import com.openless.app.mainui.compose.routes.styles.StyleRoute
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRoute
+import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryScreen
-import com.openless.app.mainui.components.DockLabels
 
 internal object ComposeHostGlobalNavigationContract {
     val labels = DockLabels(
@@ -85,23 +85,33 @@ fun ComposeMochiShell(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
     modifier: Modifier = Modifier,
+    lightCanvas: OpenLessLightCanvas = OpenLessTheme.tokens.appearance.lightCanvas,
 ) {
-    OpenLessTheme(tokens = OpenLessMochiAdapter.tokens(shellAppearance(state.settings))) {
-        val tokens = OpenLessTheme.tokens
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .background(tokens.colors.canvas),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .alpha(if (tokens.colors.isFlat) 0f else 0.72f)
-                    .background(tokens.colors.accentContainer),
-            )
+    // Share the page's visibility decision with the sibling chrome, not its transform.
+    val words = rememberSaveable(state.bridge.route, state.bridge.section, state.historySecondary != null) {
+        mutableStateOf<WordEntry?>(null)
+    }
+    val preferences = rememberSaveable(state.bridge.route, state.bridge.section, state.historySecondary != null) {
+        mutableStateOf<SettingsEntry?>(null)
+    }
+    val route = state.primaryNavigation.route
+    val wordPage = route.id == PrimaryRouteId.VOCABULARY && words.value != null
+    val settingsPage = preferences.value != null && (route.id == PrimaryRouteId.SETTINGS || route.id == PrimaryRouteId.HOME)
+    val primary = state.historySecondary == null && !wordPage && !settingsPage &&
+        route.toFabRouteOrNull() != FabRoute.MARKET && route.toFabRouteOrNull() != FabRoute.TRANSLATION
+    // HistoryDetailSheet is a real 82%-height sheet. The FAB flyout is not.
+    val detail = state.history.detail != HistoryDetailPhase.Closed && (state.historySecondary != null ||
+        (primary && ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id == PrimaryRouteId.HISTORY))
+    OpenLessCanvas(
+        appearance = shellAppearance(state.settings, lightCanvas),
+        hardwareAccelerated = LocalView.current.isHardwareAccelerated,
+        modifier = modifier,
+        receded = detail,
+        floating = { if (primary) FloatingChrome(state, onIntent) },
+    ) {
+        OpenLessPageLayer(transparent = !wordPage && !detail) {
             key(state.bridge.route, state.bridge.section, state.historySecondary != null) {
-                ComposeMochiShellContent(state, onIntent, Modifier.fillMaxSize().safeDrawingPadding())
+                ComposeMochiShellContent(state, onIntent, Modifier.fillMaxSize().safeDrawingPadding(), words, preferences)
             }
         }
     }
@@ -134,6 +144,8 @@ private fun ComposeMochiShellContent(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
     modifier: Modifier,
+    wordState: MutableState<WordEntry?>,
+    preferencesState: MutableState<SettingsEntry?>,
 ) {
     Box(modifier = modifier) {
         if (state.historySecondary != null) {
@@ -185,8 +197,8 @@ private fun ComposeMochiShellContent(
             ComposeHostFallbackNotice(state, onIntent)
             return@Box
         }
-        var words by rememberSaveable { mutableStateOf<WordEntry?>(null) }
-        var preferences by rememberSaveable { mutableStateOf<SettingsEntry?>(null) }
+        var words by wordState
+        var preferences by preferencesState
         val section = preferences
         val entry = words
         val route = state.primaryNavigation.route
@@ -203,11 +215,6 @@ private fun ComposeMochiShellContent(
             else -> {
                 PrimaryBack(state, onIntent)
                 PrimaryContent(state, onIntent, { words = it }, { preferences = it }, wordList)
-                if (state.primaryNavigation.fabMenuOpen) {
-                    FabPortal(ComposeHostGlobalNavigationContract.labels) { value ->
-                        onIntent(ComposeHostIntent.PrimaryNavigation(value))
-                    }
-                }
             }
         }
     }
@@ -365,20 +372,33 @@ private fun PrimaryContent(
                 ComposeHostChrome(state = state, onIntent = onIntent)
             }
         }
+    }
+}
 
-        GlobalDockAndFab(
-            state = state.primaryNavigation.copy(fabMenuOpen = false),
-            labels = ComposeHostGlobalNavigationContract.labels,
-            accessibilityLabels = ComposeHostGlobalNavigationContract.accessibilityLabels,
-            onIntent = { value -> onIntent(ComposeHostIntent.PrimaryNavigation(value)) },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(
-                    start = tokens.spacing.page,
-                    end = tokens.spacing.page,
-                    bottom = tokens.spacing.page,
-                ),
-        )
+@Composable
+private fun FloatingChrome(state: ComposeHostState, onIntent: (ComposeHostIntent) -> Unit) {
+    val tokens = OpenLessTheme.tokens
+    Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Box(primaryLayer(state.primaryNavigation.fabMenuOpen)) {
+            GlobalDockAndFab(
+                state = state.primaryNavigation.copy(fabMenuOpen = false),
+                labels = ComposeHostGlobalNavigationContract.labels,
+                accessibilityLabels = ComposeHostGlobalNavigationContract.accessibilityLabels,
+                onIntent = { value -> onIntent(ComposeHostIntent.PrimaryNavigation(value)) },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        start = tokens.spacing.page,
+                        end = tokens.spacing.page,
+                        bottom = tokens.spacing.page,
+                    ),
+            )
+        }
+        if (state.primaryNavigation.fabMenuOpen) {
+            FabPortal(ComposeHostGlobalNavigationContract.labels) { value ->
+                onIntent(ComposeHostIntent.PrimaryNavigation(value))
+            }
+        }
     }
 }
 
