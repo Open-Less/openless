@@ -173,6 +173,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             savedInstanceState?.getBoolean(KEY_SETTINGS_SAVE_RECONCILIATION, false) ?: false
         if (savedInstanceState == null) readEntryIntent(intent)
         hostMode = HostModeResolver.resolve(intent, BuildConfig.DEBUG)
+        // Process-local opt-in only. Never retain the Activity or issue a recording command.
+        ImeVoicePanel.controlFactory = if (hostMode == HostMode.COMPOSE) ::ComposeImeVoiceControls else null
         if (hostMode == HostMode.COMPOSE) {
             installComposeHost(composeRestoration)
             installComposeBackHandler()
