@@ -8,7 +8,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -53,6 +58,7 @@ import com.openless.app.mainui.compose.routes.settings.SettingsRoute
 import com.openless.app.mainui.compose.routes.styles.StyleRoute
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRoute
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
+import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEntry
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryScreen
 
 internal object ComposeHostGlobalNavigationContract {
@@ -107,8 +113,18 @@ fun ComposeMochiShell(
         floating = { if (primary) FloatingChrome(state, onIntent) },
     ) {
         OpenLessPageLayer(transparent = !wordPage) {
-            key(state.bridge.route, state.bridge.section, state.historySecondary != null) {
-                ComposeMochiShellContent(state, onIntent, Modifier.fillMaxSize().safeDrawingPadding(), words, preferences)
+            ShellStage {
+                key(state.bridge.route, state.bridge.section) {
+                    // The title scaffold owns the status bar. The shell still protects cutouts,
+                    // horizontal bars and IME, and all other pages retain their full safe area.
+                    val safe = Modifier.fillMaxSize().safeDrawingPadding()
+                    val source = if (route.id == PrimaryRouteId.SETTINGS) {
+                        Modifier.fillMaxSize().windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                        )
+                    } else safe
+                    ComposeMochiShellContent(state, onIntent, safe, source, words, preferences, primary, detail)
+                }
             }
         }
     }
@@ -157,79 +173,100 @@ private fun ComposeMochiShellContent(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
     modifier: Modifier,
+    sourceModifier: Modifier,
     wordState: MutableState<WordEntry?>,
     preferencesState: MutableState<SettingsEntry?>,
+    primary: Boolean,
+    detail: Boolean,
 ) {
-    Box(modifier = modifier) {
-        if (state.historySecondary != null) {
-            val tokens = OpenLessTheme.tokens
-            HistoryFrame(
-                state = state.historySecondary,
-                items = state.history.items,
-                clearQuery = { onIntent(ComposeHostIntent.HistoryQueryChanged("")) },
-                dispatch = { onIntent(ComposeHostIntent.HistorySecondary(it)) },
-            ) { records, dispatch ->
-                val secondaryDetailOpen = state.historySecondary.detailOpen
-                val detailMounted = state.history.detail != HistoryDetailPhase.Closed
-                HistorySecondaryScreen(
-                    state = state.historySecondary,
-                    history = state.history,
-                    records = records,
-                    onQueryChange = { value -> onIntent(ComposeHostIntent.HistoryQueryChanged(value)) },
-                    onRetry = { onIntent(ComposeHostIntent.History(HistoryIntent.Retry)) },
-                    onIntent = dispatch,
-                    onOpenRecord = { value -> onIntent(ComposeHostIntent.HistoryRecordOpened(value)) },
-                    modifier = when {
-                        // Keep the filtered list and scroll position mounted. Only the later
-                        // HistoryScreen draws a list; its full-size scrim owns dismissal.
-                        detailMounted -> primaryLayer(masked = true).alpha(0f)
-                        secondaryDetailOpen -> Modifier.fillMaxSize()
-                            .semantics(mergeDescendants = true) { invisibleToUser() }
-                        else -> Modifier.fillMaxSize()
-                    },
-                )
-                if (state.history.listPhase == HistoryListPhase.Ready && state.history.hasMore &&
-                    !detailMounted && !secondaryDetailOpen && !state.historySecondary.menuOpen &&
-                    state.historySecondary.liftedRecordId == null && !state.historySecondary.selection.isSelecting
-                ) {
-                    OpenLessSemanticButton(
-                        label = "Load more",
-                        state = OpenLessComponentState(),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = tokens.spacing.dockClearance),
-                        onClick = { onIntent(ComposeHostIntent.History(HistoryIntent.LoadMore)) },
-                    )
-                }
-                if (detailMounted) {
-                    HistoryScreen(
-                        state = state.history,
-                        onIntent = { onIntent(ComposeHostIntent.History(it)) },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-            ComposeHostFallbackNotice(state, onIntent)
-            return@Box
-        }
-        var words by wordState
-        var preferences by preferencesState
-        val section = preferences
-        val entry = words
-        val route = state.primaryNavigation.route
-        val wordList = rememberSaveableStateHolder()
-        when {
-            route.id == PrimaryRouteId.VOCABULARY && entry != null -> {
-                val refresh = { onIntent(ComposeHostIntent.Vocabulary(VocabularyRouteIntent.Refresh)) }
-                VocabularyPage(state, entry, refresh) { words = null; refresh() }
-            }
-            section != null && (route.id == PrimaryRouteId.SETTINGS || route.id == PrimaryRouteId.HOME) ->
-                SecondarySettings(section) { preferences = null }
-            route.toFabRouteOrNull() == FabRoute.MARKET -> MarketPage()
-            route.toFabRouteOrNull() == FabRoute.TRANSLATION -> TranslationPage()
-            else -> {
-                PrimaryBack(state, onIntent)
+    var words by wordState
+    var preferences by preferencesState
+    val section = preferences
+    val entry = words
+    val route = state.primaryNavigation.route
+    val wordList = rememberSaveableStateHolder()
+    val history = state.historySecondary != null
+    val settings = route.id == PrimaryRouteId.SETTINGS
+    // A statistic card, dictionary overlay or detail sheet owns its own transform.
+    // Only an actual hierarchy is allowed to translate both layers.
+    val fromFab = state.historySecondary?.route?.entry == HistorySecondaryEntry.GLOBAL_FAB
+    val stylePage = route.toFabRouteOrNull() == FabRoute.MARKET || route.toFabRouteOrNull() == FabRoute.TRANSLATION
+    val hierarchy = !detail && (settings || fromFab || stylePage || (route.id == PrimaryRouteId.HOME && section != null))
+    ShellLevel(open = !primary, push = hierarchy, source = {
+        // Keep the exact settings scroll/focus subtree, not a second copy of its business state.
+        // Other host destinations own their own saveable list/route restoration.
+        if (primary || settings || (route.id == PrimaryRouteId.HOME && (section != null || fromFab))) {
+            Box(sourceModifier) {
+                if (primary) PrimaryBack(state, onIntent)
                 PrimaryContent(state, onIntent, { words = it }, { preferences = it }, wordList)
+            }
+        }
+    }) {
+        key(state.bridge.route, state.bridge.section, history, section, entry) {
+            Box(modifier = modifier) {
+                if (state.historySecondary != null) {
+                    val tokens = OpenLessTheme.tokens
+                    HistoryFrame(
+                        state = state.historySecondary,
+                        items = state.history.items,
+                        detailMounted = detail,
+                        clearQuery = { onIntent(ComposeHostIntent.HistoryQueryChanged("")) },
+                        dispatch = { onIntent(ComposeHostIntent.HistorySecondary(it)) },
+                    ) { records, dispatch ->
+                        val secondaryDetailOpen = state.historySecondary.detailOpen
+                        val detailMounted = state.history.detail != HistoryDetailPhase.Closed
+                        HistorySecondaryScreen(
+                            state = state.historySecondary,
+                            history = state.history,
+                            records = records,
+                            onQueryChange = { value -> onIntent(ComposeHostIntent.HistoryQueryChanged(value)) },
+                            onRetry = { onIntent(ComposeHostIntent.History(HistoryIntent.Retry)) },
+                            onIntent = dispatch,
+                            onOpenRecord = { value -> onIntent(ComposeHostIntent.HistoryRecordOpened(value)) },
+                            modifier = when {
+                                // Keep the filtered list and scroll position mounted. Only the later
+                                // HistoryScreen draws a list; its full-size scrim owns dismissal.
+                                detailMounted -> primaryLayer(masked = true).alpha(0f)
+                                secondaryDetailOpen -> Modifier.fillMaxSize()
+                                    .semantics(mergeDescendants = true) { invisibleToUser() }
+                                else -> Modifier.fillMaxSize()
+                            },
+                        )
+                        if (state.history.listPhase == HistoryListPhase.Ready && state.history.hasMore &&
+                            !detailMounted && !secondaryDetailOpen && !state.historySecondary.menuOpen &&
+                            state.historySecondary.liftedRecordId == null && !state.historySecondary.selection.isSelecting
+                        ) {
+                            OpenLessSemanticButton(
+                                label = "Load more",
+                                state = OpenLessComponentState(),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = tokens.spacing.dockClearance),
+                                onClick = { onIntent(ComposeHostIntent.History(HistoryIntent.LoadMore)) },
+                            )
+                        }
+                        if (detailMounted) {
+                            HistoryScreen(
+                                state = state.history,
+                                onIntent = { onIntent(ComposeHostIntent.History(it)) },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    ComposeHostFallbackNotice(state, onIntent)
+                    return@Box
+                }
+                when {
+                    route.id == PrimaryRouteId.VOCABULARY && entry != null -> {
+                        val refresh = { onIntent(ComposeHostIntent.Vocabulary(VocabularyRouteIntent.Refresh)) }
+                        VocabularyPage(state, entry, refresh) { words = null; refresh() }
+                    }
+                    section != null && (route.id == PrimaryRouteId.SETTINGS || route.id == PrimaryRouteId.HOME) ->
+                        SecondarySettings(section, { onIntent(ComposeHostIntent.ReturnToViews) }) { preferences = null }
+                    route.toFabRouteOrNull() == FabRoute.MARKET -> MarketPage()
+                    route.toFabRouteOrNull() == FabRoute.TRANSLATION -> TranslationPage()
+                    else -> Unit
+                }
             }
         }
     }
@@ -470,11 +507,13 @@ private fun ComposeHostChrome(
                 onClick = { onIntent(ComposeHostIntent.Retry) },
             )
         }
-        OpenLessSemanticButton(
-            label = "Return to Views",
-            state = OpenLessComponentState(),
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
-        )
+        if (state.hostError != null || state.migrationNotice != null || state.bridge.error != null) {
+            OpenLessSemanticButton(
+                label = "Return to Views",
+                state = OpenLessComponentState(),
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
+            )
+        }
     }
 }

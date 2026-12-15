@@ -1,5 +1,4 @@
 package com.openless.app.mainui.compose.routes.settings
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -10,20 +9,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
+import com.openless.app.mainui.compose.designsystem.OpenLessLargeTitlePage
 import com.openless.app.mainui.compose.designsystem.OpenLessSearchField
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
@@ -55,19 +51,10 @@ fun SettingsRoute(
     modifier: Modifier = Modifier,
 ) {
     val tokens = OpenLessTheme.tokens
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(tokens.colors.canvas)
-            .testTag(SettingsRouteSemantics.ROOT)
-            .padding(tokens.spacing.page),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+    OpenLessLargeTitlePage(
+        title = "Settings",
+        modifier = modifier.fillMaxSize().testTag(SettingsRouteSemantics.ROOT),
     ) {
-        BasicText(
-            text = "Settings",
-            modifier = Modifier.semantics { heading() },
-            style = tokens.typography.largeTitle,
-        )
         OpenLessSearchField(
             query = state.query,
             onQueryChange = { onIntent(SettingsRouteIntent.SearchChanged(it)) },
@@ -75,7 +62,7 @@ fun SettingsRoute(
             contentDescription = "Search settings",
             modifier = Modifier.testTag(SettingsRouteSemantics.SEARCH),
         )
-        SettingsRouteContent(state, onIntent, Modifier.weight(1f))
+        SettingsRouteContent(state, onIntent, Modifier.fillMaxWidth())
         Spacer(
             modifier = Modifier
                 .height(tokens.spacing.dockClearance)
@@ -130,9 +117,7 @@ private fun SettingsReadyContent(
     val matchedSections = settingsRouteSearchSections(snapshot, query, draft)
 
     Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
     ) {
         if (matchedSections.input.isNotEmpty()) SettingsSection("input", "Input & voice", matchedSections.input)

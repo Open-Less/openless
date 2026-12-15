@@ -24,6 +24,7 @@ import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiProgressRing
 import ui.feice.mochi.haptic.MochiHapticScope
 import ui.feice.mochi.haptic.MochiHapticSpec
+import ui.feice.mochi.navigation.MochiBackButton
 import ui.feice.mochi.theme.MochiTheme
 
 @Immutable
@@ -147,6 +148,16 @@ fun MochiIconAction(
             content = content,
         )
     }
+}
+
+/** The fork supplies the localized label, icon and click semantics. The host owns navigation. */
+@Composable
+fun NavigationBackAction(modifier: Modifier, onClick: () -> Unit) {
+    val gate = remember { ReleaseGate() }
+    MochiBackButton(
+        modifier = modifier.then(ObserveRelease(gate)),
+        onClick = { if (gate.allowed) onClick() },
+    )
 }
 
 @Composable

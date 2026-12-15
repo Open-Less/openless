@@ -22,6 +22,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -178,13 +179,52 @@ class OpenLessDesignSystemSemanticsTest {
         var host = ComposeHostState(Issue14UiState(route = "settings"), PrimaryNavigationState(PrimaryNavigationRoute.Settings))
         tester.setContent { ComposeMochiShell(host, {}) }
         composeTestRule.onNodeWithText("Voice").performSemanticsAction(SemanticsActions.OnClick)
-        composeTestRule.onNodeWithText("Back").assertExists()
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK).assertHasClickAction()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription))
         tester.emulateSavedInstanceStateRestore()
-        composeTestRule.onNodeWithText("Back").assertExists()
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK).assertHasClickAction()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription))
         composeTestRule.runOnIdle { host = ComposeHostState() }
         tester.emulateSavedInstanceStateRestore()
         composeTestRule.onNodeWithText("Voice settings").assertExists()
-        composeTestRule.onNodeWithText("Back").assertDoesNotExist()
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK).assertDoesNotExist()
+    }
+
+    @Test fun canceledEdgeAndCanceledKeyKeepNestedRendererThenBackPopsOnlyOneLevel() {
+        lateinit var view: View
+        val host = ComposeHostState(Issue14UiState(route = "settings"), PrimaryNavigationState(PrimaryNavigationRoute.Settings))
+        val intents = mutableListOf<ComposeHostIntent>()
+        composeTestRule.setContent {
+            view = LocalView.current
+            ComposeMochiShell(host, { intents.add(it) })
+        }
+        composeTestRule.onNodeWithText("Return to Views").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Developer").performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.onNodeWithText("Debug renderer").performClick()
+        composeTestRule.onNodeWithText("Return to Views").assertHasClickAction()
+        composeTestRule.onRoot().performTouchInput {
+            down(Offset(1f, height * .6f))
+            moveTo(Offset(width * .7f, height * .6f), delayMillis = 300L)
+            cancel()
+        }
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK).requestFocus()
+        composeTestRule.runOnIdle {
+            val up = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)
+            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            view.dispatchKeyEvent(KeyEvent.changeFlags(up, KeyEvent.FLAG_CANCELED))
+            view.dispatchKeyEvent(up)
+        }
+        composeTestRule.onNodeWithText("Return to Views").assertExists()
+        composeTestRule.onRoot().performTouchInput {
+            down(Offset(1f, height * .6f))
+            moveTo(Offset(width * .65f, height * .6f), delayMillis = 350L)
+            up()
+        }
+        composeTestRule.onNodeWithText("Debug renderer").assertExists()
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK).performClick()
+        composeTestRule.onNodeWithText("Developer").assertExists()
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK).assertDoesNotExist()
+        composeTestRule.runOnIdle { assertEquals(false, ComposeHostIntent.ReturnToViews in intents) }
     }
 
     @Test fun bothHistoryHostsKeepOneDismissibleSheet() {

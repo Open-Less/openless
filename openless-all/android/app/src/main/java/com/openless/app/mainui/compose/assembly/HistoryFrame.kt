@@ -23,6 +23,7 @@ internal fun day(value: String): LocalDate? = try {
 internal fun HistoryFrame(
     state: HistorySecondaryUiState,
     items: List<HistoryRecordUi>,
+    detailMounted: Boolean,
     clearQuery: () -> Unit,
     dispatch: (HistorySecondaryIntent) -> Unit,
     content: @Composable (List<HistoryRecordUi>, (HistorySecondaryIntent) -> Unit) -> Unit,
@@ -43,36 +44,25 @@ internal fun HistoryFrame(
             day(row.createdAt)?.toString()?.let { it in start..end } == true
         }
     }
-    val idle = !state.menuOpen && !state.detailOpen && state.liftedRecordId == null && !state.selection.isSelecting
+    val idle = !detailMounted && !state.menuOpen && !state.detailOpen && state.liftedRecordId == null && !state.selection.isSelecting
     val back: (() -> Unit)? = when {
         !idle -> null
         editing -> ({ editing = false })
-        filtered -> ({ start = ""; end = "" })
+        filtered -> ({ finishDates("", "") })
         state.query.isNotEmpty() -> clearQuery
         else -> null
     }
-    ChildPage(onBack = back, actions = {
-        if ((idle || state.menuOpen) && !editing && !state.selection.isSelecting && !state.detailOpen && state.liftedRecordId == null) {
-            OpenLessSemanticButton(label = if (filtered) "Edit dates" else "Dates", onClick = {
-                if (state.menuOpen) dispatch(HistorySecondaryIntent.ToggleMenu)
-                editing = true
-            })
-        }
-    }) {
-        if (editing && idle) {
-            var from by rememberSaveable { mutableStateOf(start) }
-            var to by rememberSaveable { mutableStateOf(end) }
-            val valid = day(from) != null && day(to) != null && from <= to
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Feedback("Filter loaded records by recorded date (YYYY-MM-DD). End must not precede start.")
-                OpenLessSearchField(from, { from = it.take(10) }, "Start date")
-                OpenLessSearchField(to, { to = it.take(10) }, "End date")
-                OpenLessSemanticButton("Apply", state = OpenLessComponentState(enabled = valid), onClick = {
-                    if (valid) finishDates(from, to)
+    ShellLevel(open = editing && idle, push = true, source = {
+        ChildPage(onBack = back, popsPage = idle && back == null, actions = {
+            if (!detailMounted && (idle || state.menuOpen) && !state.selection.isSelecting &&
+                !state.detailOpen && state.liftedRecordId == null
+            ) {
+                OpenLessSemanticButton(label = if (filtered) "Edit dates" else "Dates", onClick = {
+                    if (state.menuOpen) dispatch(HistorySecondaryIntent.ToggleMenu)
+                    editing = true
                 })
-                OpenLessSemanticButton("Clear dates", onClick = { finishDates("", "") })
             }
-        } else {
+        }) {
             if (filtered) Feedback("$start – $end · ${records.size} loaded records")
             Box(Modifier.weight(1f)) {
                 val send: (HistorySecondaryIntent) -> Unit = { intent ->
@@ -85,7 +75,24 @@ internal fun HistoryFrame(
                         }
                     } else dispatch(intent)
                 }
-                historyList.SaveableStateProvider("history") { content(records, send) }
+                key(start, end) {
+                    historyList.SaveableStateProvider("history") { content(records, send) }
+                }
+            }
+        }
+    }) {
+        ChildPage(onBack = back, popsPage = true) {
+            var from by rememberSaveable { mutableStateOf(start) }
+            var to by rememberSaveable { mutableStateOf(end) }
+            val valid = day(from) != null && day(to) != null && from <= to
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Feedback("Filter loaded records by recorded date (YYYY-MM-DD). End must not precede start.")
+                OpenLessSearchField(from, { from = it.take(10) }, "Start date")
+                OpenLessSearchField(to, { to = it.take(10) }, "End date")
+                OpenLessSemanticButton("Apply", state = OpenLessComponentState(enabled = valid), onClick = {
+                    if (valid) finishDates(from, to)
+                })
+                OpenLessSemanticButton("Clear dates", onClick = { finishDates("", "") })
             }
         }
     }
