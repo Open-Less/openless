@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Modified by OpenLess: solid-only action feedback and content from
 // MochiFloatingActionButton.kt, MochiButton.kt and MochiSearchBar.kt.
-// Product tokens and one Foundation click owner replace the library control stack.
+// Only the FAB retains the Foundation click owner; text actions use the fork's ButtonCore.
 package com.openless.app.mainui.compose.designsystem.mochi
 
 import androidx.compose.foundation.LocalIndication
@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -81,12 +82,16 @@ internal fun MochiButtonContent(
         return
     }
     val tokens = OpenLessTheme.tokens
-    val color = if (state.enabled && !state.busy) tokens.colors.onAccent else tokens.colors.disabledContent
+    val color = when {
+        !state.enabled || state.busy -> tokens.colors.disabledContent
+        state.selected -> tokens.colors.onAccentContainer
+        else -> tokens.colors.onAccent
+    }
     Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         MochiMeasuredText(
             text = label,
             style = tokens.typography.headline.copy(color = color),
-            singleLine = '\n' !in label,
+            singleLine = LocalDensity.current.fontScale <= 1f && '\n' !in label,
         )
     }
 }

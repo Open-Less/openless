@@ -3,6 +3,7 @@ package com.openless.app.mainui.compose.designsystem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -19,16 +21,27 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.error
-import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -39,20 +52,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openless.app.mainui.compose.designsystem.mochi.ActionPalette
 import com.openless.app.mainui.compose.designsystem.mochi.MochiButtonContent
 import com.openless.app.mainui.compose.designsystem.mochi.MochiFabGlyph
+import com.openless.app.mainui.compose.designsystem.mochi.MochiFloatingMaterial
+import com.openless.app.mainui.compose.designsystem.mochi.MochiIconAction
+import com.openless.app.mainui.compose.designsystem.mochi.MochiProgress
 import com.openless.app.mainui.compose.designsystem.mochi.MochiRoot
 import com.openless.app.mainui.compose.designsystem.mochi.MochiSearchDecoration
+import com.openless.app.mainui.compose.designsystem.mochi.MochiTextAction
+import com.openless.app.mainui.compose.designsystem.mochi.hasBackdropSource
 import com.openless.app.mainui.compose.designsystem.mochi.mochiAction
 
 /**
  * Product-owned semantic appearance input. It is deliberately independent of
  * Android framework, Material, and Mochi implementation types.
  */
+enum class OpenLessLightCanvas { SKY, PLAIN }
+
 @Immutable
 data class OpenLessAppearance(
     val dark: Boolean = false,
     val accessibility: OpenLessAccessibilityPreferences = OpenLessAccessibilityPreferences(),
+    val lightCanvas: OpenLessLightCanvas = OpenLessLightCanvas.SKY,
 )
 
 @Immutable
@@ -90,8 +112,14 @@ data class OpenLessColors(
     val glassBorder: Color,
     val dockSelection: Color,
     val isDark: Boolean = false,
+    val isFlat: Boolean = isDark,
 ) {
-    val isFlat: Boolean get() = glassContainer == surface
+
+    internal fun solid() = copy(
+        glassContainer = surface,
+        glassPressed = surfaceMuted,
+        glassBorder = outline,
+    )
 
     companion object {
         private val Light = OpenLessColors(
@@ -99,7 +127,7 @@ data class OpenLessColors(
             surface = Color(0xFFF8F9FB),
             surfaceElevated = Color.White,
             surfaceMuted = Color(0xFFE3E6EC),
-            contentPrimary = Color(0xFF17191F),
+            contentPrimary = Color(0xFF111827),
             contentSecondary = Color(0xFF5E6572),
             contentTertiary = Color(0xFF8A919D),
             accent = Color(0xFF2B5EED),
@@ -113,10 +141,10 @@ data class OpenLessColors(
             error = Color(0xFFD92D20),
             onError = Color.White,
             focusIndicator = Color(0xFF0B3CE8),
-            disabledContent = Color(0x665E6572),
-            disabledContainer = Color(0x1A5E6572),
-            glassContainer = Color(0xB3FFFFFF),
-            glassPressed = Color(0xD9FFFFFF),
+            disabledContent = Color(0xFF626976),
+            disabledContainer = Color(0xFFE3E6EC),
+            glassContainer = Color(0xA8FFFFFF),
+            glassPressed = Color(0xCCFFFFFF),
             glassBorder = Color(0xB8FFFFFF),
             dockSelection = Color(0x24787880),
         )
@@ -131,7 +159,7 @@ data class OpenLessColors(
             contentSecondary = Color(0x99EBEBF5),
             contentTertiary = Color(0x4DEBEBF5),
             accent = Color(0xFF0A84FF),
-            onAccent = Color.White,
+            onAccent = Color.Black,
             accentContainer = Color(0x332B84FF),
             onAccentContainer = Color(0xFFB7D6FF),
             outline = Color(0x14FFFFFF),
@@ -141,15 +169,19 @@ data class OpenLessColors(
             error = Color(0xFFFF453A),
             onError = Color.White,
             focusIndicator = Color(0xFF64B5FF),
-            disabledContent = Color(0x5CEBEBF5),
-            disabledContainer = Color(0x1AEBEBF5),
+            disabledContent = Color(0xFFA6A6AE),
+            disabledContainer = Color(0xFF303034),
             glassContainer = Color(0xDB222224),
             glassPressed = Color(0xF02F2F34),
             glassBorder = Color(0x1FFFFFFF),
             dockSelection = Color(0x24FFFFFF),
         )
 
+        private val Sky = Light.copy(canvas = Color(0xFFEFF4FA))
+        private val Plain = Light.copy(isFlat = true)
+
         private val ForcedLight = Light.copy(
+            isFlat = true,
             canvas = Color.White,
             surface = Color.White,
             surfaceElevated = Color.White,
@@ -198,14 +230,12 @@ data class OpenLessColors(
             val preferences = appearance.accessibility
             val dark = appearance.dark || preferences.flatDark
             if (preferences.forcedColors) return if (dark) ForcedDark else ForcedLight
-            if (preferences.reduceTransparency) {
-                return (if (dark) Dark else Light).copy(
-                    glassContainer = if (dark) Dark.surface else Light.surface,
-                    glassPressed = if (dark) Dark.surfaceMuted else Light.surfaceMuted,
-                    glassBorder = if (dark) Dark.outline else Light.outline,
-                )
+            val palette = when {
+                dark -> Dark
+                appearance.lightCanvas == OpenLessLightCanvas.PLAIN -> Plain
+                else -> Sky
             }
-            return if (dark) Dark else Light
+            return if (preferences.reduceTransparency) palette.solid() else palette
         }
     }
 }
@@ -222,6 +252,7 @@ data class OpenLessTypography(
     val footnote: TextStyle,
     val caption: TextStyle,
     val captionSmall: TextStyle,
+    val titleSmall: TextStyle,
 ) {
     companion object {
         fun from(colors: OpenLessColors): OpenLessTypography {
@@ -236,6 +267,7 @@ data class OpenLessTypography(
             return OpenLessTypography(
                 largeTitle = style(34, 41, FontWeight.Bold),
                 title = style(22, 28),
+                titleSmall = style(20, 25, FontWeight.SemiBold),
                 navTitle = style(17, 22, FontWeight.SemiBold),
                 headline = style(17, 22, FontWeight.SemiBold),
                 callout = style(16, 21),
@@ -261,6 +293,8 @@ data class OpenLessSpacing(
     val tabBar: Dp = 62.dp,
     val fab: Dp = 56.dp,
     val searchBar: Dp = 48.dp,
+    val icon: Dp = 22.dp,
+    val progress: Dp = 20.dp,
 )
 
 @Immutable
@@ -268,8 +302,13 @@ data class OpenLessShapes(
     val card: RoundedCornerShape = RoundedCornerShape(26.dp),
     val pill: RoundedCornerShape = RoundedCornerShape(50),
     val iconTile: RoundedCornerShape = RoundedCornerShape(12.dp),
-    val sheet: RoundedCornerShape = RoundedCornerShape(32.dp),
-    val control: RoundedCornerShape = RoundedCornerShape(12.dp),
+    val sheetRadius: Dp = 32.dp,
+    val sheet: RoundedCornerShape = RoundedCornerShape(sheetRadius),
+    val controlRadius: Dp = 12.dp,
+    val control: RoundedCornerShape = RoundedCornerShape(controlRadius),
+    val menuRadius: Dp = 26.dp,
+    val compactCard: RoundedCornerShape = RoundedCornerShape(24.dp),
+    val compactSheet: RoundedCornerShape = RoundedCornerShape(28.dp),
 )
 
 @Immutable
@@ -281,6 +320,9 @@ data class OpenLessMotion(
     val screenMillis: Int = if (reduced) 0 else 440,
     val panelMillis: Int = if (reduced) 0 else 340,
     val indicatorMillis: Int = if (reduced) 0 else 360,
+    val backdropMillis: Int = if (reduced) 0 else 280,
+    val skyMillis: Int = if (reduced) 0 else 220,
+    val skyExitMillis: Int = if (reduced) 0 else 110,
 )
 
 @Immutable
@@ -289,9 +331,19 @@ data class OpenLessGlass(
     val container: Color,
     val pressedContainer: Color,
     val border: Color,
-    val blurRadius: Dp = 20.dp,
 ) {
+    // The library selects the optical recipe by style, API and actual surface size.
+    val blurRadius: Dp get() = if (enabled) Dp.Unspecified else 0.dp
     val usesSolidFallback: Boolean get() = !enabled
+
+    companion object {
+        fun from(colors: OpenLessColors, enabled: Boolean) = OpenLessGlass(
+            enabled = enabled,
+            container = if (enabled) colors.glassContainer else colors.surface,
+            pressedContainer = if (enabled) colors.glassPressed else colors.surfaceElevated,
+            border = if (enabled) colors.glassBorder else colors.outline,
+        )
+    }
 }
 
 @Immutable
@@ -304,10 +356,14 @@ data class OpenLessTokens(
     val glass: OpenLessGlass,
     val baselineWidth: Int = 393,
     val baselineHeight: Int = 852,
+    val appearance: OpenLessAppearance = OpenLessAppearance(),
 ) {
     companion object {
-        fun from(appearance: OpenLessAppearance): OpenLessTokens {
-            val colors = OpenLessColors.forAppearance(appearance)
+        fun from(appearance: OpenLessAppearance, backdropAvailable: Boolean = false): OpenLessTokens {
+            val preferences = appearance.accessibility
+            val sampled = backdropAvailable && !preferences.reduceTransparency && !preferences.forcedColors
+            val palette = OpenLessColors.forAppearance(appearance)
+            val colors = if (sampled) palette else palette.solid()
             return OpenLessTokens(
                 colors = colors,
                 typography = OpenLessTypography.from(colors),
@@ -317,15 +373,8 @@ data class OpenLessTokens(
                     reduced = appearance.accessibility.reduceMotion,
                     reducedTransparency = appearance.accessibility.reduceTransparency,
                 ),
-                // The current owned seam has no backdrop sampler or blur modifier.
-                // Keep the contract honest until an implementation is added.
-                glass = OpenLessGlass(
-                    enabled = false,
-                    container = colors.surface,
-                    pressedContainer = colors.surfaceElevated,
-                    border = colors.outline,
-                    blurRadius = 0.dp,
-                ),
+                glass = OpenLessGlass.from(colors, sampled),
+                appearance = appearance,
             )
         }
     }
@@ -338,13 +387,15 @@ interface OpenLessVisualAdapter {
 
 /**
  * Mochi mapping seam. No Mochi class, enum, or Compose implementation type is
- * exposed here. Shared controls consume the internal source subset alongside these tokens.
+ * exposed here. Sampling is opt-in at a real composition root, never inferred from a preference.
  */
 object OpenLessMochiAdapter : OpenLessVisualAdapter {
     const val PINNED_SOURCE_REVISION = "ab16d1a2b8e2c348c0196e7762ce9e39e2694ad3"
 
-    override fun tokens(appearance: OpenLessAppearance): OpenLessTokens =
-        OpenLessTokens.from(appearance)
+    override fun tokens(appearance: OpenLessAppearance): OpenLessTokens = OpenLessTokens.from(appearance)
+
+    fun tokens(appearance: OpenLessAppearance, backdropAvailable: Boolean): OpenLessTokens =
+        OpenLessTokens.from(appearance, backdropAvailable)
 }
 
 internal val LocalOpenLessTokens = staticCompositionLocalOf { OpenLessMochiAdapter.tokens() }
@@ -368,6 +419,9 @@ object OpenLessTheme {
             onAccent = colors.onAccent,
             surface = colors.surface,
             onSurface = colors.contentPrimary,
+            sampled = tokens.glass.enabled,
+            flat = colors.isFlat,
+            reducedMotion = tokens.motion.reduced,
         ) {
             androidx.compose.runtime.CompositionLocalProvider(LocalOpenLessTokens provides tokens, content = content)
         }
@@ -393,6 +447,66 @@ object OpenLessSemantics {
     const val GLASS = "openless.designsystem.glass"
 }
 
+private val OpenLessComponentState.interactive: Boolean get() = enabled && !busy
+
+private fun OpenLessTokens.palette(state: OpenLessComponentState) = ActionPalette(
+    fill = if (state.selected) colors.accentContainer else colors.accent,
+    ink = if (state.selected) colors.onAccentContainer else colors.onAccent,
+    disabledFill = colors.disabledContainer,
+    disabledInk = colors.disabledContent,
+    pressed = colors.contentPrimary.copy(alpha = 0.16f),
+    flat = colors.isFlat || motion.reduced,
+)
+
+/** ButtonCore handles touch and semantics, but does not install a keyboard focus target. */
+@Composable
+private fun Modifier.actionTarget(
+    state: OpenLessComponentState,
+    description: String?,
+    shape: RoundedCornerShape,
+    onClick: () -> Unit,
+): Modifier {
+    val tokens = OpenLessTheme.tokens
+    val enabled = state.interactive
+    var focused by remember { mutableStateOf(false) }
+    var armed by remember(enabled) { mutableStateOf<Key?>(null) }
+    val outline = when {
+        focused || state.focused -> tokens.colors.focusIndicator
+        state.error != null -> tokens.colors.error
+        state.selected -> tokens.colors.accent
+        else -> Color.Transparent
+    }
+    return this
+        .defaultMinSize(tokens.spacing.touchTarget, tokens.spacing.touchTarget)
+        .border(if (focused || state.focused) 2.dp else 1.dp, outline, shape)
+        .semantics(mergeDescendants = true) {
+            selected = state.selected
+            description?.let { contentDescription = it }
+            state.stateDescription?.let { stateDescription = it }
+            state.error?.let { error(it) }
+            if (state.busy) progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+        }
+        .onFocusChanged {
+            focused = it.isFocused
+            if (!focused) armed = null
+        }
+        .onKeyEvent { event ->
+            if (!enabled || !focused) return@onKeyEvent false
+            when (event.key) {
+                Key.Enter, Key.NumPadEnter, Key.Spacebar, Key.DirectionCenter -> {
+                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) armed = event.key
+                    if (event.type == KeyEventType.KeyUp && armed == event.key) {
+                        armed = null
+                        if (!event.nativeKeyEvent.isCanceled) onClick()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        .focusable(enabled = enabled)
+}
+
 @Composable
 fun OpenLessSemanticButton(
     label: String,
@@ -402,24 +516,58 @@ fun OpenLessSemanticButton(
     content: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val tokens = OpenLessTheme.tokens
-    Box(
-        modifier = modifier
-            .defaultMinSize(tokens.spacing.touchTarget, tokens.spacing.touchTarget)
-            .mochiAction(state, tokens.shapes.control, onClick)
-            .border(
-                width = if (state.focused) 2.dp else 1.dp,
-                color = if (state.focused) tokens.colors.focusIndicator else Color.Transparent,
-                shape = tokens.shapes.control,
-            )
-            .semantics {
-                state.contentDescription?.let { contentDescription = it }
-                state.stateDescription?.let { stateDescription = it }
-                state.error?.let { error(it) }
-            }
-            .padding(horizontal = tokens.spacing.card, vertical = 10.dp),
+    val description = state.contentDescription ?: label.takeIf { content != null }
+    MochiTextAction(
+        modifier = modifier.actionTarget(state, description, tokens.shapes.control, onClick),
+        palette = tokens.palette(state),
+        enabled = state.interactive,
+        target = tokens.spacing.touchTarget,
+        radius = tokens.shapes.controlRadius,
+        onClick = onClick,
     ) {
+        if (state.busy && content == null) {
+            MochiProgress(null, Modifier.clearAndSetSemantics { }, tokens.spacing.progress,
+                tokens.colors.disabledContent, tokens.motion.reduced)
+        }
         MochiButtonContent(label, state, content)
     }
+}
+
+/** A single named action. The icon is decorative and receives the resolved ink. */
+@Composable
+fun OpenLessIconButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    state: OpenLessComponentState = OpenLessComponentState(),
+    icon: @Composable (Color) -> Unit,
+) {
+    val tokens = OpenLessTheme.tokens
+    val palette = tokens.palette(state)
+    MochiIconAction(
+        modifier = modifier.actionTarget(state, state.contentDescription ?: label, tokens.shapes.pill, onClick),
+        palette = palette,
+        enabled = state.interactive,
+        target = tokens.spacing.touchTarget,
+        onClick = onClick,
+    ) {
+        Box(Modifier.size(tokens.spacing.icon).clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
+            icon(if (state.interactive) palette.ink else palette.disabledInk)
+        }
+    }
+}
+
+/** Null is indeterminate. Do not announce a malformed reading as completion. */
+@Composable
+fun OpenLessProgress(label: String, value: Float?, modifier: Modifier = Modifier) {
+    val tokens = OpenLessTheme.tokens
+    MochiProgress(
+        value = value?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
+        modifier = modifier.semantics { contentDescription = label },
+        size = tokens.spacing.progress,
+        color = tokens.colors.accent,
+        reduced = tokens.motion.reduced,
+    )
 }
 
 @Composable
@@ -439,7 +587,7 @@ fun OpenLessSearchField(
         singleLine = true,
         textStyle = tokens.typography.body.copy(color = tokens.colors.contentPrimary),
         modifier = modifier
-            .height(tokens.spacing.searchBar)
+            .heightIn(min = tokens.spacing.searchBar)
             .fillMaxWidth()
             .background(tokens.colors.surfaceMuted, tokens.shapes.pill)
             .semantics {
@@ -475,22 +623,44 @@ fun OpenLessFloatingActionButton(
     )
 }
 
+enum class OpenLessFloatingRole { BAR, MENU, SHEET }
+
+/** Legacy content cards live in the source subtree and must stay opaque. */
 @Composable
 fun OpenLessGlassSurface(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
+    role: OpenLessFloatingRole = OpenLessFloatingRole.BAR,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val tokens = OpenLessTheme.tokens
-    Box(
-        modifier = modifier
-            .background(tokens.glass.container, tokens.shapes.control)
-            .border(1.dp, tokens.glass.border, tokens.shapes.control)
-            .semantics {
-                contentDescription?.let { this.contentDescription = it }
-            },
-        content = content,
-    )
+    val body = LocalCanvasBody.current
+    val sampled = !body && tokens.glass.enabled && hasBackdropSource()
+    val shape = when {
+        body -> tokens.shapes.card
+        role == OpenLessFloatingRole.SHEET -> tokens.shapes.sheet
+        role == OpenLessFloatingRole.MENU -> tokens.shapes.card
+        else -> tokens.shapes.pill
+    }
+    val border = if (sampled) tokens.glass.border else tokens.colors.outline
+    Box(modifier.border(1.dp, border, shape).semantics {
+        contentDescription?.let { this.contentDescription = it }
+    }) {
+        if (sampled) {
+            MochiFloatingMaterial(
+                modifier = Modifier.matchParentSize(),
+                menu = role == OpenLessFloatingRole.MENU,
+                radius = when (role) {
+                    OpenLessFloatingRole.BAR -> null
+                    OpenLessFloatingRole.MENU -> tokens.shapes.menuRadius
+                    OpenLessFloatingRole.SHEET -> tokens.shapes.sheetRadius
+                },
+            )
+        } else {
+            Box(Modifier.matchParentSize().background(tokens.colors.surface, shape))
+        }
+        content()
+    }
 }
 
 @Composable

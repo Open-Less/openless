@@ -3,6 +3,7 @@ package com.openless.app.mainui.compose.designsystem.mochi
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -11,13 +12,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import ui.feice.mochi.anim.LocalMochiReduceMotion
+import ui.feice.mochi.effect.glass.LocalMochiGlassShadow
+import ui.feice.mochi.effect.glass.MochiNoGlassShadow
 import ui.feice.mochi.icons.MochiLucide
 import ui.feice.mochi.icons.MochiLucideDefaults
 import ui.feice.mochi.icons.MochiLucideIcon
+import ui.feice.mochi.theme.MochiGlass
+import ui.feice.mochi.theme.MochiGlassStyle
 import ui.feice.mochi.theme.MochiMaterials
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.darkColorScheme
 import ui.feice.mochi.theme.lightColorScheme
+import ui.feice.mochi.theme.mochiGlassMaterials
 
 /** Non-inline boundary: the app sees Compose values, never the fork's types. */
 @Composable
@@ -27,18 +34,42 @@ fun MochiRoot(
     onAccent: Color,
     surface: Color,
     onSurface: Color,
+    sampled: Boolean,
+    flat: Boolean,
+    reducedMotion: Boolean,
     content: @Composable () -> Unit,
 ) {
     val colors = remember(dark, accent, onAccent, surface, onSurface) {
         val base = if (dark) darkColorScheme(keyColor = accent) else lightColorScheme(keyColor = accent)
         base.copy(primary = accent, onPrimary = onAccent, surface = surface, onSurface = onSurface)
     }
+    val materials = remember(sampled, flat, surface) {
+        if (!sampled) {
+            MochiMaterials(scrollEdge = null)
+        } else {
+            val bar = MochiGlass(
+                style = if (flat) MochiGlassStyle.Frosted else MochiGlassStyle.Regular,
+                adaptive = false,
+                fallback = surface,
+            )
+            mochiGlassMaterials(
+                glass = bar,
+                menu = if (flat) bar else bar.copy(style = MochiGlassStyle.Thick),
+                scrollEdge = null,
+            )
+        }
+    }
     MochiTheme(
         colors = colors,
         systemBarAppearance = false, // System bars and insets still belong to the existing host.
-        materials = remember { MochiMaterials(scrollEdge = null) },
-        content = content,
-    )
+        materials = materials,
+    ) {
+        CompositionLocalProvider(
+            LocalMochiReduceMotion provides if (reducedMotion) true else null,
+            LocalMochiGlassShadow provides if (flat) MochiNoGlassShadow else LocalMochiGlassShadow.current,
+            content = content,
+        )
+    }
 }
 
 /** The parent button owns the localized action name, focus, click and selected state. */

@@ -36,17 +36,24 @@ import com.openless.app.mainui.compose.routes.settings.*
 import com.openless.app.mainui.compose.routes.styles.StyleRouteIntent
 
 @Composable
-internal fun shellAppearance(settings: SettingsRouteState): OpenLessAppearance {
-    val inherited = OpenLessTheme.tokens.motion
+internal fun shellAppearance(
+    settings: SettingsRouteState,
+    lightCanvas: OpenLessLightCanvas,
+): OpenLessAppearance {
+    val inherited = OpenLessTheme.tokens
     val dark = when (settings.draft?.theme ?: (settings.load as? SettingsRouteLoad.Ready)?.snapshot?.theme) {
         SettingsRouteTheme.LIGHT -> false
         SettingsRouteTheme.DARK -> true
         else -> isSystemInDarkTheme()
     }
-    return OpenLessAppearance(dark, OpenLessAccessibilityPreferences(
-        reduceMotion = inherited.reduced || !ValueAnimator.areAnimatorsEnabled(),
-        reduceTransparency = inherited.reducedTransparency,
-    ))
+    return OpenLessAppearance(
+        dark = dark,
+        lightCanvas = lightCanvas,
+        accessibility = inherited.appearance.accessibility.copy(
+            reduceMotion = inherited.motion.reduced || !ValueAnimator.areAnimatorsEnabled(),
+            reduceTransparency = inherited.motion.reducedTransparency,
+        ),
+    )
 }
 
 @Composable
@@ -115,6 +122,7 @@ internal fun FabPortal(labels: DockLabels, send: (PrimaryNavigationIntent) -> Un
                 translationY = (1f - progress.value) * tokens.spacing.fab.toPx()
             },
             contentDescription = "Navigation actions",
+            role = OpenLessFloatingRole.MENU,
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(tokens.spacing.card),
                 verticalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
