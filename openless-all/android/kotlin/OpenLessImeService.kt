@@ -906,9 +906,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     /** View components render state; this adapter alone owns native operations. */
     private fun buildVoiceInputView(): View {
-        val palette = ImePalette.resolve(isDarkTheme)
+        val dark = isDarkTheme
+        val palette = ImePalette.resolve(dark)
         return ImeVoicePanel(
             this, palette, buildVoiceHeader(), englishUi,
+            dark = dark,
             onVoiceGesture = ::handleVoiceGesture,
             onUndo = ::toggleUndoRedoDictation,
             onEdit = { openDictationEditDraft(requireSelection = false) },
@@ -2688,23 +2690,27 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         voiceRawHint?.text = rawModeHintText()
         voiceRawHint?.setTextColor(rawModeHintColor())
         voiceRawHint?.visibility = if (!foreign && rawModeHintVisible()) View.VISIBLE else View.GONE
-        voiceButton?.isEnabled = snapshot.canStart || (ownsImeRequest() && recording)
+        val canFinish = ownsImeRequest() && recording
+        voiceButton?.isEnabled = snapshot.canStart || canFinish
         voiceButton?.isRecording = capture
         voiceButton?.isProcessing = busy
         voiceButton?.rawModeActive = snapshot.mode == ImeVoiceMode.RAW
         voiceButton?.quickNoteActive = snapshot.mode == ImeVoiceMode.QUICK_NOTE
         voiceButton?.cloudNoteActive = snapshot.mode == ImeVoiceMode.CLOUD_NOTE
         if (pushAudio) voiceButton?.audioLevel = snapshot.audioLevel
-        voicePanel?.renderAvailability(capture, busy, snapshot.canCancel, snapshot.canStart || (ownsImeRequest() && recording))
+        voicePanel?.renderAvailability(capture, busy, snapshot.canCancel, snapshot.canStart || canFinish)
         clipboardPanel?.setBlocked(snapshot.editorLocked)
         strokeController.setInteractionBlocked(snapshot.editorLocked)
-        voiceButton?.contentDescription = when {
+        val voiceLabel = when {
             foreign -> ui("其他入口正在听写", "Another entry is dictating")
             snapshot.phase == ImeVoicePhase.STARTING -> ui("正在准备录音，点击结束", "Preparing recording; tap to finish")
-            ownsImeRequest() && recording -> ui("结束听写", "Finish dictation")
+            canFinish -> ui("结束听写", "Finish dictation")
             snapshot.canStart -> ui("开始听写", "Start dictation")
             else -> caption
         }
+        voiceButton?.contentDescription = voiceLabel
+        voicePanel?.renderControls(sessionEpoch, imeRequestId, snapshot, canFinish,
+            processingLabel = caption.takeIf { busy }, capture = capture, label = voiceLabel)
         typingPanel?.renderVoice(
             caption, capture, busy, if (pushAudio) snapshot.audioLevel else null,
             snapshot.canCancel && typingVoiceOwner?.matches(sessionEpoch, imeRequestId) == true,
