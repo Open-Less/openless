@@ -120,6 +120,7 @@ fun VocabularyRoute(
     initialScrollPosition: ScrollPositionPx = ScrollPositionPx(0),
     onScrollPositionChanged: (ScrollPositionPx) -> Unit = {},
     modifier: Modifier = Modifier,
+    reserveDockClearance: Boolean = true,
 ) {
     val tokens = OpenLessTheme.tokens
     var activeFilter by remember(filter) { mutableStateOf(filter) }
@@ -233,7 +234,9 @@ fun VocabularyRoute(
                 .testTag(VocabularyRouteSemantics.LIST)
                 .nestedScroll(scrollConnection),
             verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = tokens.spacing.dockClearance),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                bottom = if (reserveDockClearance) tokens.spacing.dockClearance else 0.dp,
+            ),
         ) {
             item {
                 BasicText(

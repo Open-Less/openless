@@ -53,6 +53,7 @@ fun SettingsRoute(
     state: SettingsRouteState,
     onIntent: (SettingsRouteIntent) -> Unit,
     modifier: Modifier = Modifier,
+    reserveDockClearance: Boolean = true,
 ) {
     val tokens = OpenLessTheme.tokens
     Column(
@@ -76,7 +77,7 @@ fun SettingsRoute(
             modifier = Modifier.testTag(SettingsRouteSemantics.SEARCH),
         )
         SettingsRouteContent(state, onIntent, Modifier.weight(1f))
-        Spacer(
+        if (reserveDockClearance) Spacer(
             modifier = Modifier
                 .height(tokens.spacing.dockClearance)
                 .testTag(SettingsRouteSemantics.DOCK_CLEARANCE),

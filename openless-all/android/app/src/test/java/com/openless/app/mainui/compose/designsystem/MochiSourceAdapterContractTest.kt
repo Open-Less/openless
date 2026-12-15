@@ -108,7 +108,20 @@ class MochiSourceAdapterContractTest {
         assertTrue(rootCall.indexOf("key(state.bridge.route") < rootCall.indexOf("safeDrawingPadding()"))
         assertFalse(rootCall.contains("fabMenuOpen") || rootCall.contains("graphicsLayer") || rootCall.contains("220.dp"))
         shell.substringAfter("private fun FloatingChrome(").requireParts("GlobalDockAndFab(", "FabPortal(")
-        compose.resolve("components/dock/GlobalDock.kt").readText().requireParts("OpenLessGlassSurface(")
+        compose.resolve("components/dock/GlobalDock.kt").readText().requireParts("OpenLessPrimaryDock(",
+            "GlobalDockContract.label", "GlobalDockSemantics.item", "if (action.enabled) onClick")
+        design.resolve("OpenLessPrimaryDock.kt").readText().requireParts("MochiDockBar(",
+            "height = PrimaryDockLayout.height", "sampled = tokens.glass.enabled", "itemWidth = maxWidth / labels.size")
+        val bar = adapter.resolve("DockBar.kt").readText()
+        bar.requireParts("MochiTabBar(", "MochiTabItem(label = label)", "MochiLucideIcon(",
+            "items = items", "selectedIndex = selectedIndex ?: 0", "onSelect = select", "enabled = enabled",
+            "indicator = if (selectedIndex == null) Color.Transparent else selection", "showLabels = true",
+            "windowInsets = WindowInsets(0, 0, 0, 0)", "sampled && hasBackdropSource()", "MochiTheme.materials.bar",
+            "enabled && release.allowed", "change.id == release.owner && change.changedToUp()",
+            "PointerEventPass.Initial", "PointerEventPass.Final", "onCancelPointerInput()")
+        assertFalse(bar.contains("rememberMochiTabScaffoldState") || bar.contains(".clickable("))
+        shell.substringAfter("private fun FloatingChrome(").requireParts("start = PrimaryDockLayout.side",
+            "end = PrimaryDockLayout.side", "bottom = PrimaryDockLayout.bottom")
         compose.resolve("assembly/PrimaryAssembly.kt").readText().requireParts("OpenLessGlassSurface(",
             "OpenLessFloatingRole.MENU", "inherited.motion.reducedTransparency", "lightCanvas = lightCanvas")
         val canvas = design.resolve("OpenLessCanvas.kt").readText()

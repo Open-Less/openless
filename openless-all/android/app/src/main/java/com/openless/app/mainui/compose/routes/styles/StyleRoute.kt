@@ -55,6 +55,7 @@ fun StyleRoute(
     state: StyleRouteState,
     onIntent: (StyleRouteIntent) -> Unit,
     modifier: Modifier = Modifier,
+    reserveDockClearance: Boolean = true,
 ) {
     val tokens = OpenLessTheme.tokens
     Column(
@@ -108,7 +109,7 @@ fun StyleRoute(
         StyleRouteContent(state, onIntent, Modifier.weight(1f))
         // The dock is an overlay owner. Keep this reserved tail in every content state
         // so route entry and loading/error transitions cannot jump under the dock.
-        Spacer(
+        if (reserveDockClearance) Spacer(
             modifier = Modifier
                 .height(tokens.spacing.dockClearance)
                 .testTag(StyleRouteSemantics.DOCK_CLEARANCE),
