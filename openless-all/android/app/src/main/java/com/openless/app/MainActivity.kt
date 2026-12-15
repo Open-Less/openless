@@ -173,6 +173,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             savedInstanceState?.getBoolean(KEY_SETTINGS_SAVE_RECONCILIATION, false) ?: false
         if (savedInstanceState == null) readEntryIntent(intent)
         hostMode = HostModeResolver.resolve(intent, BuildConfig.DEBUG)
+        // Future service windows only. Never replace a live recording root or retain this Activity.
+        OverlayBallWindow.candidate = if (hostMode == HostMode.COMPOSE) ::ComposeOverlayBall else null
         if (hostMode == HostMode.COMPOSE) {
             installComposeHost(composeRestoration)
             installComposeBackHandler()
