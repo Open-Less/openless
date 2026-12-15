@@ -83,17 +83,30 @@ impl Vocabulary {
                     view.t("vocabGroups.import"),
                     false,
                 );
-                egui::Popup::menu(&more).show(|ui| {
-                    ui.set_min_width(170.0);
+                crate::ui::overflow_menu(ui, &more).show(|ui| {
+                    ui.set_min_width(168.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let action = |name: &'static str, label: &str| {
+                        let icon = egui::Atom::paint(vec2(16.0, 16.0), move |ui, args| {
+                            icons::paint(ui, name, args.rect.center(), 16.0, design::secondary(ui));
+                        });
+                        egui::Button::new((
+                            icon,
+                            RichText::new(label.to_owned()).font(design::medium(13.0)),
+                        ))
+                        .gap(10.0)
+                        .min_size(vec2(168.0, 34.0))
+                        .frame(false)
+                    };
                     if ui
-                        .add(egui::Button::new(view.t("vocabGroups.import")).frame(false))
+                        .add(action("line-import", view.t("vocabGroups.import")))
                         .clicked()
                     {
                         self.import = Some(batch::Import::default());
                         ui.close();
                     }
                     if ui
-                        .add(egui::Button::new(view.t("vocabGroups.create")).frame(false))
+                        .add(action("line-plus", view.t("vocabGroups.create")))
                         .clicked()
                     {
                         self.group = Some(Group {
@@ -964,11 +977,7 @@ fn paint_empty_vocab_grid(ui: &mut Ui) {
 
     for row in 0..2 {
         for col in 0..2 {
-            let min = rect.min
-                + vec2(
-                    col as f32 * (tile.x + gap),
-                    row as f32 * (tile.y + gap),
-                );
+            let min = rect.min + vec2(col as f32 * (tile.x + gap), row as f32 * (tile.y + gap));
             let cell = Rect::from_min_size(min, tile);
             if row == 1 && col == 1 {
                 // Dashed blue "+" tile

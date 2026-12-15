@@ -43,7 +43,7 @@ impl Styles {
                     view.t("common.refresh"),
                     false,
                 );
-                egui::Popup::menu(&more).show(|ui| {
+                crate::ui::overflow_menu(ui, &more).show(|ui| {
                     ui.set_min_width(210.0);
                     if ui
                         .add_enabled(
@@ -123,8 +123,22 @@ impl Styles {
         if ui.available_width() >= 2.0 * 260.0 + gap {
             ui.spacing_mut().item_spacing.x = gap;
             ui.columns(2, |columns| {
-                self.categories(&mut columns[0], view, routing, packs, categories, min_card_h);
-                self.apps(&mut columns[1], view, routing, packs, categories, min_card_h);
+                self.categories(
+                    &mut columns[0],
+                    view,
+                    routing,
+                    packs,
+                    categories,
+                    min_card_h,
+                );
+                self.apps(
+                    &mut columns[1],
+                    view,
+                    routing,
+                    packs,
+                    categories,
+                    min_card_h,
+                );
             });
         } else {
             self.categories(ui, view, routing, packs, categories, 0.0);

@@ -1,4 +1,3 @@
-use crate::Page;
 use egui::{emath::TSTransform, pos2, vec2, Color32, Context, Id, Pos2, Rect, Stroke, Ui, Vec2};
 
 // ── Semantic Motion Tokens (`vibedesign.tips` No. 011 Easing Curves) ────────
@@ -24,14 +23,6 @@ pub(crate) const DURATION_MD: f32 = 0.24;
 
 pub(crate) fn ease_out(t: f32) -> f32 {
     bezier(t, EASE_OUT)
-}
-
-pub(crate) fn ease_out_strong(t: f32) -> f32 {
-    bezier(t, EASE_OUT_STRONG)
-}
-
-pub(crate) fn ease_in(t: f32) -> f32 {
-    bezier(t, EASE_IN)
 }
 
 pub(crate) fn ease_in_out(t: f32) -> f32 {
@@ -109,9 +100,7 @@ struct EnterMotion {
 }
 
 /// Modal entrance (`vibedesign.tips` No. 011 & 027):
-/// Large containers (>64px) MUST NOT overshoot — use `EASE_OUT_STRONG` over 240ms
-/// (`0.96 -> 1.0` scale, `10px -> 0` rise) with opacity finishing early (`110ms EASE_OUT`,
-/// starting at `0.32` so frame 0 is crisp and visible).
+/// Keep the initial frame legible and avoid large shifts under the pointer.
 pub(crate) fn paint_modal_enter(ui: &mut Ui, id: Id, draw: impl FnOnce(&mut Ui)) {
     if ui.style().animation_time == 0.0 {
         draw(ui);
@@ -139,7 +128,7 @@ pub(crate) fn paint_modal_enter(ui: &mut Ui, id: Id, draw: impl FnOnce(&mut Ui))
     }
     ui.ctx().request_repaint();
     let t = bezier((elapsed / DURATION_MD).clamp(0.0, 1.0), EASE_OUT_STRONG);
-    let opacity = 0.32 + 0.68 * bezier((elapsed / 0.11).clamp(0.0, 1.0), EASE_OUT);
+    let opacity = 0.82 + 0.18 * bezier((elapsed / 0.11).clamp(0.0, 1.0), EASE_OUT);
     let layer = ui.layer_id();
     let start = ui
         .ctx()
@@ -148,8 +137,8 @@ pub(crate) fn paint_modal_enter(ui: &mut Ui, id: Id, draw: impl FnOnce(&mut Ui))
     draw(ui);
     let rect = ui.min_rect();
     let pivot = rect.center();
-    let scaling = 0.96 + 0.04 * t;
-    let translation = pivot.to_vec2() * (1.0 - scaling) + vec2(0.0, 10.0 * (1.0 - t));
+    let scaling = 0.992 + 0.008 * t;
+    let translation = pivot.to_vec2() * (1.0 - scaling) + vec2(0.0, 4.0 * (1.0 - t));
     ui.ctx().graphics_mut(|graphics| {
         let shapes = graphics.entry(layer);
         let end = shapes.next_idx();
@@ -240,109 +229,6 @@ pub(crate) fn selection_rect(ui: &Ui, selected: Id, rect: Rect) -> Rect {
         ui.ctx().request_repaint();
     }
     painted.translate(origin)
-}
-
-#[derive(Default)]
-pub(crate) struct PageTransition {
-    current: Page,
-    target: Page,
-    started: Option<f64>,
-}
-
-/// Full-page transition (`vibedesign.tips` No. 011 & 027):
-/// Crisp `EASE_IN` exit (`60ms`) followed by `EASE_OUT_STRONG` enter (`150ms`) with zero overshoot
-/// and early opacity completion.
-impl PageTransition {
-    pub(crate) fn frame(&mut self, ui: &Ui, target: Page, reduced: bool) -> (Page, Pose) {
-        let now = ui.ctx().time();
-        if reduced {
-            self.current = target;
-            self.started = None;
-        } else if target != self.target {
-            self.started = (self.current != target).then_some(now);
-        }
-        self.target = target;
-        let Some(started) = self.started else {
-            return (target, Pose::default());
-        };
-        const EXIT_SECS: f32 = 0.06;
-        const ENTER_SECS: f32 = 0.15;
-        let elapsed = (now - started) as f32;
-        if elapsed >= EXIT_SECS + ENTER_SECS {
-            self.started = None;
-            self.current = target;
-            return (target, Pose::default());
-        }
-        ui.ctx().request_repaint();
-        if elapsed < EXIT_SECS {
-            let p = (elapsed / EXIT_SECS).clamp(0.0, 1.0);
-            let exit = bezier(p, EASE_IN);
-            (
-                self.current,
-                Pose {
-                    offset: -exit,
-                    opacity: (1.0 - exit).max(0.0),
-                },
-            )
-        } else {
-            self.current = target;
-            let p = ((elapsed - EXIT_SECS) / ENTER_SECS).clamp(0.0, 1.0);
-            let enter = bezier(p, EASE_OUT_STRONG);
-            let fade = bezier((p / 0.65).clamp(0.0, 1.0), EASE_OUT);
-            (
-                target,
-                Pose {
-                    offset: 1.0 - enter,
-                    opacity: fade,
-                },
-            )
-        }
-    }
-}
-
-pub(crate) struct Pose {
-    offset: f32,
-    opacity: f32,
-}
-
-impl Default for Pose {
-    fn default() -> Self {
-        Self {
-            offset: 0.0,
-            opacity: 1.0,
-        }
-    }
-}
-
-impl Pose {
-    pub(crate) fn paint(self, ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
-        if self.offset == 0.0 && self.opacity >= 1.0 {
-            draw(ui);
-            return;
-        }
-        let amount = self.offset.abs();
-        let layer = ui.layer_id();
-        let pivot = ui.max_rect().center();
-        let start = ui
-            .ctx()
-            .graphics_mut(|graphics| graphics.entry(layer).next_idx());
-        ui.multiply_opacity(self.opacity.clamp(0.0, 1.0));
-        draw(ui);
-        let scaling = 1.0 - amount * 0.006;
-        let translation = pivot.to_vec2() * (1.0 - scaling) + vec2(0.0, 6.0 * self.offset);
-        ui.ctx().graphics_mut(|graphics| {
-            let shapes = graphics.entry(layer);
-            let end = shapes.next_idx();
-            shapes.transform_after_rounding_range(
-                start,
-                end,
-                TSTransform {
-                    scaling,
-                    translation,
-                },
-            );
-        });
-    }
 }
 
 // ── Intent-Aware Hover Group Warm-Up (`vibedesign.tips` No. 025) ────────────
@@ -467,8 +353,14 @@ pub(crate) fn cursor_tip(ui: &Ui, id: Id, pointer: Pos2, primary: &str, secondar
     if y + size.y > viewport.bottom() {
         y = pointer.y - CURSOR_GAP - size.y;
     }
-    x = x.clamp(viewport.left(), (viewport.right() - size.x).max(viewport.left()));
-    y = y.clamp(viewport.top(), (viewport.bottom() - size.y).max(viewport.top()));
+    x = x.clamp(
+        viewport.left(),
+        (viewport.right() - size.x).max(viewport.left()),
+    );
+    y = y.clamp(
+        viewport.top(),
+        (viewport.bottom() - size.y).max(viewport.top()),
+    );
 
     let rect = Rect::from_min_size(pos2(x, y), size);
     // Subtle drop shadow + hairline rim
@@ -478,7 +370,12 @@ pub(crate) fn cursor_tip(ui: &Ui, id: Id, pointer: Pos2, primary: &str, secondar
         Color32::from_rgba_unmultiplied(0, 0, 0, 56),
     );
     painter.rect_filled(rect, 9.0, bg);
-    painter.rect_stroke(rect, 9.0, Stroke::new(0.8, border), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        9.0,
+        Stroke::new(0.8, border),
+        egui::StrokeKind::Inside,
+    );
 
     let text_origin = rect.min + pad;
     painter.galley(text_origin, g_primary, fg);
@@ -606,15 +503,18 @@ pub(crate) fn paint_toasts(ui: &Ui) {
         }
         let enter_t = bezier(enter_p, EASE_OUT_STRONG);
         let exit_t = bezier(exit_p, EASE_IN);
-        let alpha = (bezier((enter_p / 0.55).clamp(0.0, 1.0), EASE_OUT) * (1.0 - exit_t))
-            .clamp(0.0, 1.0);
+        let alpha =
+            (bezier((enter_p / 0.55).clamp(0.0, 1.0), EASE_OUT) * (1.0 - exit_t)).clamp(0.0, 1.0);
         let y_shift = 10.0 * (1.0 - enter_t) + 6.0 * exit_t;
 
         let galley = painter.layout_no_wrap(entry.message.clone(), crate::ui::medium(13.0), fg);
         let pill_w = (galley.size().x + 48.0).min(viewport.width() - 40.0);
         let pill_h = 36.0;
         let rect = Rect::from_min_size(
-            pos2(viewport.center().x - pill_w / 2.0, bottom_y - pill_h + y_shift),
+            pos2(
+                viewport.center().x - pill_w / 2.0,
+                bottom_y - pill_h + y_shift,
+            ),
             vec2(pill_w, pill_h),
         );
         if pointer.is_some_and(|p| rect.contains(p)) && exit_p == 0.0 {
@@ -638,7 +538,14 @@ pub(crate) fn paint_toasts(ui: &Ui) {
         };
         let icon_center = rect.left_center() + vec2(18.0, 0.0);
         // Paint icon via overlay child painter at foreground layer
-        paint_icon_on_layer(ui, &painter, icon_name, icon_center, 14.0, icon_color.gamma_multiply(alpha));
+        paint_icon_on_layer(
+            ui,
+            &painter,
+            icon_name,
+            icon_center,
+            14.0,
+            icon_color.gamma_multiply(alpha),
+        );
         painter.galley(
             pos2(rect.min.x + 32.0, rect.center().y - galley.size().y / 2.0),
             galley,

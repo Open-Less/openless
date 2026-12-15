@@ -371,7 +371,11 @@ impl openless_desktop_tauri::hooks::DesktopHostHooks for MacosDesktopHostHooks {
     }
 
     fn before_request_accessibility(&self) {
-        reset_tcc_service_for_restart("Accessibility", "guided authorization retry");
+        // The native helper may still display a cached denial just after the
+        // user approved the host. Never revoke that live grant on a retry.
+        if matches!(permissions::check_accessibility(), permissions::PermissionStatus::Denied) {
+            reset_tcc_service_for_restart("Accessibility", "guided authorization retry");
+        }
     }
 
     fn open_system_settings(&self, pane: &str) -> Result<(), String> {

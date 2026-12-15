@@ -219,12 +219,9 @@ impl Settings {
             } else {
                 let hint = view.t("settings.recording.comboRecordBtn");
                 let key = Button::new(RichText::new(&display).font(design::medium(12.0)))
-                    .fill(ui.visuals().widgets.inactive.weak_bg_fill)
-                    .stroke(egui::Stroke::new(
-                        0.8,
-                        ui.visuals().widgets.hovered.weak_bg_fill,
-                    ))
-                    .corner_radius(9);
+                    .fill(ui.visuals().panel_fill)
+                    .stroke(egui::Stroke::new(1.0, ui.visuals().window_stroke.color))
+                    .corner_radius(7);
                 let response = ui.add_enabled(can_record, key).on_hover_text(hint);
                 #[cfg(feature = "desktop-qa")]
                 crate::qa::button(ui.ctx(), hint, &response);
@@ -419,80 +416,75 @@ impl Settings {
 
     pub(super) fn shortcuts(&mut self, ui: &mut Ui, view: &mut View<'_>) {
         view.read("list_style_packs");
-        let wide = ui.available_width() >= 560.0;
-        let width = ui.available_width();
-        let counter = ui
-            .horizontal(|ui| {
-                let response = egui::Frame::new()
-                    .fill(ui.visuals().window_fill())
-                    .corner_radius(12)
-                    .inner_margin(egui::Margin::symmetric(12, 4))
-                    .show(ui, |ui| {
-                        ui.set_width((width - 130.0).clamp(100.0, 650.0));
-                        ui.horizontal(|ui| {
-                            icons::icon(ui, "search", 15.0, ui.visuals().weak_text_color());
-                            ui.add_enabled(
-                                !self.capturing(),
-                                egui::TextEdit::singleline(&mut self.shortcuts.query)
-                                    .hint_text(view.t("uiRefinement.shortcutsSearch"))
-                                    .frame(egui::Frame::NONE)
-                                    .align(egui::Align2::LEFT_CENTER)
-                                    .desired_width(f32::INFINITY),
-                            );
-                        });
-                    });
-                response.response.rect.right_center() + vec2(12.0, 0.0)
-            })
-            .inner;
         let mut count = 0;
         let mut total = 0;
-        let layout = if wide {
-            Layout::left_to_right(Align::Min)
-        } else {
-            Layout::top_down(Align::Min)
-        };
-        ui.with_layout(layout, |ui| {
-            ui.vertical(|ui| {
-                if wide {
-                    ui.set_width(144.0);
-                }
-                ui.add_enabled_ui(!self.capturing(), |ui| {
-                    filter(
-                        ui,
-                        view,
-                        wide,
-                        &mut self.shortcuts.category,
-                        "uiRefinement.category",
-                        &[
-                            "uiRefinement.all",
-                            "uiRefinement.recording",
-                            "uiRefinement.styles",
-                            "uiRefinement.system",
-                        ],
-                    );
-                    if wide {
-                        ui.add_space(13.0);
-                    }
-                    filter(
-                        ui,
-                        view,
-                        wide,
-                        &mut self.shortcuts.status,
-                        "uiRefinement.status",
-                        &[
-                            "uiRefinement.all",
-                            "uiRefinement.assigned",
-                            "uiRefinement.unassigned",
-                        ],
-                    );
-                });
+        let width = ui.available_width();
+        let mut counter = ui.min_rect().min;
+        ui.add_enabled_ui(!self.capturing(), |ui| {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    vec2((width - 72.0).max(120.0), 36.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        design::search(
+                            ui,
+                            &mut self.shortcuts.query,
+                            view.t("uiRefinement.shortcutsSearch"),
+                            view.t("modal.clearSearch"),
+                            false,
+                        );
+                    },
+                );
+                counter = ui.next_widget_position() + vec2(4.0, 0.0);
             });
-            if wide {
-                ui.add_space(8.0);
-            }
-            ui.vertical(|ui| {
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                design::segments(ui, |ui| {
+                    for (index, key) in [
+                        "uiRefinement.all",
+                        "uiRefinement.recording",
+                        "uiRefinement.styles",
+                        "uiRefinement.system",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        if design::segment(ui, self.shortcuts.category == index, view.t(key))
+                            .clicked()
+                        {
+                            self.shortcuts.category = index;
+                        }
+                    }
+                });
+                let statuses = [
+                    "uiRefinement.all",
+                    "uiRefinement.assigned",
+                    "uiRefinement.unassigned",
+                ];
+                egui::ComboBox::from_id_salt("shortcut-status")
+                    .selected_text(format!(
+                        "{} · {}",
+                        view.t("uiRefinement.status"),
+                        view.t(statuses[self.shortcuts.status])
+                    ))
+                    .show_ui(ui, |ui| {
+                        for (index, key) in statuses.iter().enumerate() {
+                            ui.selectable_value(&mut self.shortcuts.status, index, view.t(key));
+                        }
+                    });
+            });
+        });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(view.t("uiRefinement.shortcutHint"))
+                .size(12.0)
+                .weak(),
+        );
+        design::panel(ui)
+            .inner_margin(egui::Margin::symmetric(16, 10))
+            .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.weak(view.t("uiRefinement.shortcutHint"));
+                ui.spacing_mut().item_spacing.y = 4.0;
                 for (field, label, command, group) in [
                     (
                         "dictationHotkey",
@@ -562,7 +554,9 @@ impl Settings {
                     }
                     count += 1;
                     ui.push_id(field, |ui| {
-                        ui.separator();
+                        if count > 1 {
+                            ui.separator();
+                        }
                         let width = ui.available_width();
                         let key_width = ui
                             .painter()
@@ -581,7 +575,7 @@ impl Settings {
                         } else {
                             controls_width
                         };
-                        let single_line = width - controls_width > 152.0;
+                        let single_line = width - controls_width > 184.0;
                         let row = if single_line {
                             Layout::left_to_right(Align::Center)
                         } else {
@@ -593,7 +587,24 @@ impl Settings {
                                 if single_line {
                                     ui.set_width(label_width);
                                 }
-                                ui.label(RichText::new(title).font(design::medium(13.0)));
+                                ui.horizontal(|ui| {
+                                    icons::icon(
+                                        ui,
+                                        match field {
+                                            "dictationHotkey" => "mic",
+                                            "translationHotkey" => "translate",
+                                            "skipAutoStyleHotkey" => "feather",
+                                            "quickNoteHotkey" => "pencil",
+                                            "selectionPolishHotkey" => "sparkle",
+                                            "switchStyleHotkey" => "style",
+                                            "openAppHotkey" => "layout",
+                                            _ => "keyboard",
+                                        },
+                                        16.0,
+                                        ui.visuals().hyperlink_color,
+                                    );
+                                    ui.label(RichText::new(title).font(design::medium(13.5)));
+                                });
                                 if field == "dictationHotkey" {
                                     let suffix = match view.prefs()["hotkey"]["mode"].as_str() {
                                         Some("hold") => "hotkey.modeHoldSuffix",
@@ -601,7 +612,10 @@ impl Settings {
                                         Some("doubleClick") => "hotkey.modeDoubleClickSuffix",
                                         _ => "hotkey.modeToggleSuffix",
                                     };
-                                    ui.label(RichText::new(view.t(suffix)).size(12.0).weak());
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(24.0);
+                                        ui.label(RichText::new(view.t(suffix)).size(12.0).weak());
+                                    });
                                 }
                             });
                             ui.vertical_centered(|ui| {
@@ -658,7 +672,6 @@ impl Settings {
                     }
                 }
             });
-        });
         ui.painter().text(
             counter,
             egui::Align2::LEFT_CENTER,
@@ -784,34 +797,4 @@ impl Settings {
         }
         count
     }
-}
-
-fn filter(
-    ui: &mut Ui,
-    view: &View<'_>,
-    wide: bool,
-    selection: &mut usize,
-    title: &'static str,
-    labels: &[&'static str],
-) {
-    ui.small(view.t(title));
-    let layout = if wide {
-        Layout::top_down(Align::Min)
-    } else {
-        Layout::left_to_right(Align::Center).with_main_wrap(true)
-    };
-    ui.with_layout(layout, |ui| {
-        for (index, key) in labels.iter().enumerate() {
-            let selected = index == *selection;
-            let mut choice = Button::new(RichText::new(view.t(key)).size(13.0))
-                .frame(selected)
-                .corner_radius(16);
-            if wide {
-                choice = choice.min_size(vec2(144.0, 34.0));
-            }
-            if ui.add(choice).clicked() {
-                *selection = index;
-            }
-        }
-    });
 }

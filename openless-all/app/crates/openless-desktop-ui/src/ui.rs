@@ -14,10 +14,35 @@ pub(crate) fn semibold(size: f32) -> FontId {
 
 pub(crate) fn sidebar(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
-        Color32::from_rgb(20, 20, 23)
+        Color32::from_rgb(22, 25, 31)
     } else {
-        Color32::from_rgb(240, 240, 241)
+        Color32::from_rgb(245, 247, 250)
     }
+}
+
+pub(crate) fn selection_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(39, 59, 87)
+    } else {
+        Color32::from_rgb(224, 235, 253)
+    }
+}
+
+pub(crate) fn overflow_menu(ui: &Ui, button: &Response) -> egui::Popup<'static> {
+    let frame = Frame::popup(ui.style())
+        .fill(ui.visuals().panel_fill)
+        .corner_radius(13)
+        .inner_margin(6)
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 5],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(if ui.visuals().dark_mode { 82 } else { 32 }),
+        });
+    egui::Popup::menu(button)
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(6.0)
+        .frame(frame)
 }
 
 pub(crate) fn primary_fill(ui: &Ui) -> Color32 {
@@ -49,11 +74,11 @@ pub(crate) fn install_style(context: &Context, reduce_motion: bool) {
         let dark = style.visuals.dark_mode;
         let pair = |light, night| if dark { night } else { light };
         let rgb = Color32::from_rgb;
-        let ink = pair(rgb(9, 9, 11), rgb(250, 250, 250));
-        let border = pair(rgb(228, 228, 231), rgb(39, 39, 42));
-        let field = pair(rgb(244, 244, 245), rgb(38, 38, 42));
-        let active = pair(rgb(222, 222, 223), rgb(44, 44, 46));
-        let blue = pair(rgb(37, 99, 235), rgb(116, 183, 255));
+        let ink = pair(rgb(24, 33, 48), rgb(250, 250, 250));
+        let border = pair(rgb(215, 222, 232), rgb(56, 63, 74));
+        let field = pair(rgb(241, 244, 248), rgb(38, 38, 42));
+        let active = pair(rgb(233, 238, 245), rgb(44, 44, 46));
+        let blue = pair(rgb(36, 92, 196), rgb(116, 183, 255));
         style.animation_time = if reduce_motion { 0.0 } else { 0.14 };
         // Auto-hiding thin floating scrollbars (`vibedesign.tips`: zero layout shift, no harsh white bar).
         let mut scroll = egui::style::ScrollStyle::floating();
@@ -82,12 +107,12 @@ pub(crate) fn install_style(context: &Context, reduce_motion: bool) {
             .text_styles
             .insert(TextStyle::Small, FontId::proportional(12.0));
         let visuals = &mut style.visuals;
-        visuals.panel_fill = pair(Color32::WHITE, rgb(29, 29, 32));
-        visuals.window_fill = pair(rgb(248, 248, 250), rgb(35, 35, 38));
-        visuals.faint_bg_color = pair(rgb(235, 235, 238), rgb(42, 42, 46));
+        visuals.panel_fill = pair(Color32::WHITE, rgb(28, 31, 38));
+        visuals.window_fill = pair(rgb(247, 249, 252), rgb(35, 39, 47));
+        visuals.faint_bg_color = pair(rgb(229, 235, 244), rgb(42, 42, 46));
         visuals.extreme_bg_color = field;
         visuals.text_edit_bg_color = Some(field);
-        visuals.weak_text_color = Some(pair(rgb(82, 82, 91), rgb(161, 161, 170)));
+        visuals.weak_text_color = Some(pair(rgb(92, 105, 125), rgb(161, 161, 170)));
         visuals.selection.bg_fill = pair(rgb(219, 234, 254), rgb(47, 67, 92));
         visuals.selection.stroke = Stroke::new(1.0, blue);
         visuals.window_stroke = Stroke::new(0.5, border);
@@ -100,11 +125,11 @@ pub(crate) fn install_style(context: &Context, reduce_motion: bool) {
             (&mut visuals.widgets.inactive, active),
             (
                 &mut visuals.widgets.hovered,
-                pair(rgb(213, 213, 217), rgb(54, 54, 59)),
+                pair(rgb(220, 229, 242), rgb(54, 54, 59)),
             ),
             (
                 &mut visuals.widgets.active,
-                pair(rgb(207, 207, 212), rgb(63, 63, 70)),
+                pair(rgb(207, 220, 238), rgb(63, 63, 70)),
             ),
             (&mut visuals.widgets.open, active),
         ] {
@@ -143,7 +168,7 @@ pub(crate) fn panel(ui: &Ui) -> Frame {
     Frame::new()
         .fill(ui.visuals().window_fill())
         .inner_margin(16)
-        .corner_radius(23)
+        .corner_radius(16)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -212,7 +237,7 @@ pub(crate) fn icon_tile(ui: &mut Ui, name: &str, tinted: bool) {
             if dark {
                 Color32::from_rgb(42, 42, 46)
             } else {
-                Color32::from_rgb(244, 244, 245)
+                Color32::from_rgb(241, 244, 248)
             },
             ui.visuals().window_stroke.color,
             secondary(ui),
@@ -244,7 +269,7 @@ pub(crate) fn dialog(
         if dark {
             Color32::from_rgb(52, 53, 58)
         } else {
-            Color32::from_rgb(228, 228, 231)
+            Color32::from_rgb(215, 222, 232)
         },
     );
     let result = egui::Modal::new(id)
@@ -278,7 +303,13 @@ pub(crate) fn dialog(
                     .max_height((ui.ctx().content_rect().height() - 160.0).max(120.0))
                     .show(ui, content);
                 inner_close = scroll_out.inner;
-                scroll_header_divider_at(ui, divider_slot, divider_x, divider_y, scroll_out.state.clamped_offset().y);
+                scroll_header_divider_at(
+                    ui,
+                    divider_slot,
+                    divider_x,
+                    divider_y,
+                    scroll_out.state.clamped_offset().y,
+                );
                 scroll_fade_masks(ui, &scroll_out, card_fill, 20.0);
             });
             inner_close
@@ -334,7 +365,11 @@ pub(crate) fn paint_tactile_chrome(
             )
         } else {
             let hi_alpha = if is_primary {
-                if dark { 54 } else { 42 }
+                if dark {
+                    54
+                } else {
+                    42
+                }
             } else if dark {
                 26
             } else {
@@ -342,7 +377,12 @@ pub(crate) fn paint_tactile_chrome(
             };
             (
                 painted.top() + 1.0,
-                Color32::from_rgba_unmultiplied(255, 255, 255, ((1.0 - press) * hi_alpha as f32) as u8),
+                Color32::from_rgba_unmultiplied(
+                    255,
+                    255,
+                    255,
+                    ((1.0 - press) * hi_alpha as f32) as u8,
+                ),
             )
         };
         ui.painter().line_segment(
@@ -355,8 +395,12 @@ pub(crate) fn paint_tactile_chrome(
     }
 
     // 4. Crisp 1px outer key edge.
-    ui.painter()
-        .rect_stroke(painted, radius, Stroke::new(0.85, border), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        painted,
+        radius,
+        Stroke::new(0.85, border),
+        egui::StrokeKind::Inside,
+    );
     painted
 }
 
@@ -545,14 +589,10 @@ pub(crate) fn skeleton_rows(ui: &mut Ui, count: usize, row_height: f32, radius: 
 
 /// Intent-aware tooltip on a hover group (`vibedesign.tips` No. 025 & 029):
 /// waits 360ms on initial group hover, then switches in 0ms between siblings; resets after 400ms cooldown.
-pub(crate) fn group_tooltip(
-    ui: &Ui,
-    group: &'static str,
-    response: &Response,
-    text: &str,
-) {
+pub(crate) fn group_tooltip(ui: &Ui, group: &'static str, response: &Response, text: &str) {
     let group_id = egui::Id::unique(("hover-group", group));
-    let show = crate::motion::hover_group_ready(ui, group_id, response.id, response.hovered(), 0.36);
+    let show =
+        crate::motion::hover_group_ready(ui, group_id, response.id, response.hovered(), 0.36);
     if show && !text.is_empty() {
         let pos = response.rect.center_top() - vec2(0.0, 6.0);
         let layer = egui::LayerId::new(egui::Order::Tooltip, group_id.with("tip"));
@@ -598,19 +638,17 @@ pub(crate) fn secondary_button(
     enabled: bool,
 ) -> Response {
     let dark = ui.visuals().dark_mode;
-    let fg = if enabled {
-        secondary(ui)
-    } else {
-        dim(ui)
-    };
+    let fg = if enabled { secondary(ui) } else { dim(ui) };
     let font = medium(12.5);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, fg);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
     let icon_space = if icon_name.is_some() { 18.0 } else { 0.0 };
     let width = (galley.size().x + icon_space + 22.0).ceil();
     let height = 30.0;
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
 
@@ -869,7 +907,8 @@ pub(crate) fn inline_switch(ui: &mut Ui, label: &str, checked: &mut bool, compac
         knob_d / 2.0,
         Color32::from_rgba_unmultiplied(0, 0, 0, 38),
     );
-    ui.painter().rect_filled(knob_rect, knob_d / 2.0, Color32::WHITE);
+    ui.painter()
+        .rect_filled(knob_rect, knob_d / 2.0, Color32::WHITE);
     response.clicked()
 }
 
@@ -883,7 +922,11 @@ pub(crate) fn primary_pill_button(ui: &mut Ui, label: &str, enabled: bool) -> Re
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
     let width = (galley.size().x + 36.0).max(68.0).ceil();
     let height = 36.0;
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
 
@@ -943,7 +986,11 @@ pub(crate) fn danger_outline_button(
     let icon_space = if icon_name.is_some() { 20.0 } else { 0.0 };
     let width = (galley.size().x + icon_space + 28.0).ceil();
     let height = 34.0;
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
 
@@ -972,8 +1019,12 @@ pub(crate) fn danger_outline_button(
     let painted = rect.translate(vec2(0.0, press));
     let bg = fill.lerp_to_gamma(fg.gamma_multiply(0.18), hover_t);
     ui.painter().rect_filled(painted, 17.0, bg);
-    ui.painter()
-        .rect_stroke(painted, 17.0, Stroke::new(0.85, border), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        painted,
+        17.0,
+        Stroke::new(0.85, border),
+        egui::StrokeKind::Inside,
+    );
 
     let total_w = galley.size().x + icon_space;
     let mut x = painted.center().x - total_w * 0.5;
@@ -1145,7 +1196,9 @@ pub(crate) fn hover(ui: &Ui, response: &Response, selected: bool, radius: u8) {
         crate::motion::DURATION_HOVER,
         crate::motion::ease_out,
     );
-    let fill = if selected || response.is_pointer_button_down_on() {
+    let fill = if selected {
+        selection_fill(ui)
+    } else if response.is_pointer_button_down_on() {
         bg
     } else {
         ui.visuals().faint_bg_color.gamma_multiply(hover)

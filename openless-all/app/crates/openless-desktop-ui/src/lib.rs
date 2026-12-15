@@ -3,6 +3,8 @@ mod cloud;
 mod downloads;
 mod guide;
 mod history;
+#[cfg(target_os = "macos")]
+mod hotkey_health;
 mod icons;
 mod motion;
 mod navigation;
@@ -138,7 +140,6 @@ pub fn run_window(
                 interface_revision: 0,
                 workspace,
                 confirm: None,
-                reduce_motion,
                 ready: false,
                 #[cfg(feature = "desktop-qa")]
                 journey: qa::Journey::start(),
@@ -215,7 +216,6 @@ struct Desktop {
     interface_revision: u64,
     workspace: Workspace,
     confirm: Option<state::Confirmation>,
-    reduce_motion: bool,
     ready: bool,
     #[cfg(feature = "desktop-qa")]
     journey: Option<qa::Journey>,
@@ -223,6 +223,8 @@ struct Desktop {
 
 #[derive(Default)]
 struct Workspace {
+    #[cfg(target_os = "macos")]
+    health: hotkey_health::Monitor,
     guide: guide::Guide,
     navigation: Navigation,
     overview: overview::Overview,
@@ -239,7 +241,6 @@ struct Workspace {
     usage: usage::Usage,
     settings_open: bool,
     provider_prompt_handled: bool,
-    transition: motion::PageTransition,
     settings_visible: bool,
 }
 
@@ -350,7 +351,7 @@ impl eframe::App for Desktop {
         self.workspace
             .settings
             .apply_typography(ui.ctx(), &mut view);
-        self.workspace.show(ui, &mut view, self.reduce_motion);
+        self.workspace.show(ui, &mut view);
         self.workspace.settings.finish_edits(&mut view);
         if !self.ready {
             self.workspace
@@ -475,7 +476,9 @@ impl Desktop {
                 .show(context, |ui| {
                     motion::paint_modal_enter(ui, id, |ui| {
                         modal_frame(ui).show(ui, |ui| {
-                            let width = 380.0_f32.min(context.content_rect().width() - 64.0).max(240.0);
+                            let width = 380.0_f32
+                                .min(context.content_rect().width() - 64.0)
+                                .max(240.0);
                             ui.set_width(width);
                             ui.horizontal(|ui| {
                                 icons::icon(ui, "alert", 18.0, ui.visuals().error_fg_color);
@@ -499,20 +502,23 @@ impl Desktop {
                                 .wrap(),
                             );
                             ui.add_space(18.0);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                if self.store.can_retry()
-                                    && ui::primary_pill_button(ui, label("common.retry"), true)
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    if self.store.can_retry()
+                                        && ui::primary_pill_button(ui, label("common.retry"), true)
+                                            .clicked()
+                                    {
+                                        retry = true;
+                                    }
+                                    if ui::secondary_button(ui, None, label("common.close"), true)
                                         .clicked()
-                                {
-                                    retry = true;
-                                }
-                                if ui::secondary_button(ui, None, label("common.close"), true)
-                                    .clicked()
-                                {
-                                    close = true;
-                                }
-                            });
+                                    {
+                                        close = true;
+                                    }
+                                },
+                            );
                         });
                     });
                 });
@@ -534,7 +540,9 @@ impl Desktop {
                 .show(context, |ui| {
                     motion::paint_modal_enter(ui, id, |ui| {
                         modal_frame(ui).show(ui, |ui| {
-                            let width = 420.0_f32.min(context.content_rect().width() - 64.0).max(260.0);
+                            let width = 420.0_f32
+                                .min(context.content_rect().width() - 64.0)
+                                .max(260.0);
                             ui.set_width(width);
                             ui.add(
                                 egui::Label::new(
@@ -555,29 +563,35 @@ impl Desktop {
                                     .wrap(),
                                 );
                                 ui.add_space(10.0);
-                                ui.checkbox(&mut confirmation.acknowledged, acknowledgment.as_str());
+                                ui.checkbox(
+                                    &mut confirmation.acknowledged,
+                                    acknowledgment.as_str(),
+                                );
                             }
                             ui.add_space(20.0);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                let enabled =
-                                    confirmation.disclosure.is_none() || confirmation.acknowledged;
-                                if ui::danger_outline_button(
-                                    ui,
-                                    None,
-                                    label("common.confirmAction"),
-                                    enabled,
-                                )
-                                .clicked()
-                                {
-                                    confirm = true;
-                                }
-                                if ui::secondary_button(ui, None, label("common.cancel"), true)
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    let enabled = confirmation.disclosure.is_none()
+                                        || confirmation.acknowledged;
+                                    if ui::danger_outline_button(
+                                        ui,
+                                        None,
+                                        label("common.confirmAction"),
+                                        enabled,
+                                    )
                                     .clicked()
-                                {
-                                    cancel = true;
-                                }
-                            });
+                                    {
+                                        confirm = true;
+                                    }
+                                    if ui::secondary_button(ui, None, label("common.cancel"), true)
+                                        .clicked()
+                                    {
+                                        cancel = true;
+                                    }
+                                },
+                            );
                         });
                     });
                 });
@@ -659,31 +673,17 @@ impl Workspace {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, view: &mut View<'_>, reduce_motion: bool) {
+    fn show(&mut self, ui: &mut Ui, view: &mut View<'_>) {
         ui::title_bar(ui);
         let guiding = self.guide.active(view);
+        #[cfg(target_os = "macos")]
+        if !guiding {
+            self.health.show(ui, view);
+        }
         let opening = self.settings_open && !guiding;
-        let amount = if reduce_motion {
-            if opening {
-                1.0
-            } else {
-                0.0
-            }
-        } else {
-            ui.ctx().animate_bool_with_time_and_easing(
-                Id::unique("settings-workspace"),
-                opening,
-                if opening { 0.24 } else { 0.14 },
-                if opening {
-                    motion::ease_out_strong
-                } else {
-                    motion::ease_in
-                },
-            )
-        };
-        if opening || (amount > 0.0 && !guiding) {
+        // Switch the interactive surface atomically. The rail animates independently.
+        if opening {
             self.settings_visible = true;
-            ui.multiply_opacity(amount);
             let close = self.settings.show_workspace(ui, view);
             let reopen = self.settings.take_reopen_guide();
             if close || reopen {
@@ -731,46 +731,39 @@ impl Workspace {
                 self.guide.show(ui, view, &mut self.settings);
                 return;
             }
-            let (page, pose) = self
-                .transition
-                .frame(ui, self.navigation.page, reduce_motion);
+            let page = self.navigation.page;
             if matches!(page, Page::History | Page::QuickNote | Page::Overview) {
                 view.read("history");
             }
-            pose.paint(ui, |ui| {
-                ui.push_id(page, |ui| match page {
-                    Page::Overview => self.overview.show(ui, view),
-                    Page::History => self.history.show(ui, view, false),
-                    Page::QuickNote => self.notes.show(ui, view, true),
-                    Page::Vocab => self.vocabulary.show(ui, view, false),
-                    Page::Corrections => self.corrections.show(ui, view, true),
-                    Page::Style | Page::AppStyles | Page::Marketplace => {
-                        self.styles.show(ui, view, page)
-                    }
-                    Page::Translation => self.settings.translation(ui, view),
-                    Page::Usage => self.usage.show(ui, view),
-                    Page::Ask => {
-                        let title = view.t("selectionAsk.title");
-                        ui.heading(title);
-                        ui.add_space(12.0);
-                        ui::panel(ui).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            if ui
-                                .add_enabled(
-                                    !view.busy("ask_window_open"),
-                                    egui::Button::new(title),
-                                )
-                                .clicked()
-                            {
-                                view.run("ask_window_open", Value::Null, &[]);
-                            }
-                            if let Some(error) = view.data("ask_window_open").as_str() {
-                                ui.colored_label(ui.visuals().error_fg_color, error);
-                            }
-                        });
-                    }
-                    Page::Settings => {}
-                });
+            ui.push_id(page, |ui| match page {
+                Page::Overview => self.overview.show(ui, view),
+                Page::History => self.history.show(ui, view, false),
+                Page::QuickNote => self.notes.show(ui, view, true),
+                Page::Vocab => self.vocabulary.show(ui, view, false),
+                Page::Corrections => self.corrections.show(ui, view, true),
+                Page::Style | Page::AppStyles | Page::Marketplace => {
+                    self.styles.show(ui, view, page)
+                }
+                Page::Translation => self.settings.translation(ui, view),
+                Page::Usage => self.usage.show(ui, view),
+                Page::Ask => {
+                    let title = view.t("selectionAsk.title");
+                    ui.heading(title);
+                    ui.add_space(12.0);
+                    ui::panel(ui).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if ui
+                            .add_enabled(!view.busy("ask_window_open"), egui::Button::new(title))
+                            .clicked()
+                        {
+                            view.run("ask_window_open", Value::Null, &[]);
+                        }
+                        if let Some(error) = view.data("ask_window_open").as_str() {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
+                    });
+                }
+                Page::Settings => {}
             });
         });
         if !guiding {

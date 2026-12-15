@@ -38,7 +38,7 @@ const FOOTER: &[(Page, &str, &str)] = &[
     (Page::Settings, "shell.footer.settings", "settings"),
     (Page::Usage, "shell.footer.usage", "overview"),
 ];
-const ROW: f32 = 33.0;
+const ROW: f32 = 37.0;
 
 #[derive(Default)]
 pub(crate) struct Navigation {
@@ -148,7 +148,7 @@ impl Navigation {
                                     egui::Shape::rect_filled(
                                         animated,
                                         8,
-                                        ui.visuals().widgets.inactive.weak_bg_fill,
+                                        design::selection_fill(ui),
                                     ),
                                 );
                             }
@@ -295,10 +295,12 @@ fn row(
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
     design::hover(ui, &response, active && paint_selected, 8);
-    let ink = if active || response.hovered() {
+    let ink = if active {
+        ui.visuals().hyperlink_color
+    } else if response.hovered() {
         ui.visuals().text_color()
     } else {
-        design::dim(ui)
+        design::secondary(ui)
     };
     let mut title = rect;
     title.min.x += if icon.is_empty() { 30.0 } else { 36.0 };

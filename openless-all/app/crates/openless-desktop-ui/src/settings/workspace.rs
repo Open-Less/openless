@@ -16,59 +16,6 @@ struct Entry {
 
 include!(concat!(env!("OUT_DIR"), "/settings.rs"));
 
-type Route = (&'static str, Option<&'static str>);
-
-#[derive(Default)]
-struct Transition {
-    painted: Option<Route>,
-    target: Option<Route>,
-    started: Option<f64>,
-}
-
-impl Transition {
-    fn frame(&mut self, ui: &Ui, target: Route, searching: bool) -> (Route, f32) {
-        let now = ui.ctx().time();
-        if searching || ui.style().animation_time == 0.0 || self.painted.is_none() {
-            self.painted = (!searching).then_some(target);
-            self.target = self.painted;
-            self.started = None;
-            return (target, 0.0);
-        }
-        if self.target != Some(target) {
-            self.target = Some(target);
-            self.started = (self.painted != Some(target)).then_some(now);
-        }
-        let Some(start) = self.started else {
-            return (target, 0.0);
-        };
-        // Only one page owns input, focus and draft updates at any point in the transition.
-        // Uses `EASE_IN` exit (60ms) + `EASE_OUT_STRONG` enter (150ms) with zero overshoot (`vibedesign.tips` No. 011).
-        const EXIT_SECS: f32 = 0.06;
-        const ENTER_SECS: f32 = 0.15;
-        let elapsed = (now - start) as f32;
-        if elapsed >= EXIT_SECS + ENTER_SECS {
-            self.started = None;
-            self.painted = Some(target);
-            return (target, 0.0);
-        }
-        ui.ctx().request_repaint();
-        if elapsed < EXIT_SECS {
-            let p = (elapsed / EXIT_SECS).clamp(0.0, 1.0);
-            (
-                self.painted.unwrap_or(target),
-                -crate::motion::bezier(p, crate::motion::EASE_IN),
-            )
-        } else {
-            self.painted = Some(target);
-            let p = ((elapsed - EXIT_SECS) / ENTER_SECS).clamp(0.0, 1.0);
-            (
-                target,
-                1.0 - crate::motion::bezier(p, crate::motion::EASE_OUT_STRONG),
-            )
-        }
-    }
-}
-
 pub(super) struct Navigation {
     section: &'static str,
     page: Option<&'static str>,
@@ -76,7 +23,6 @@ pub(super) struct Navigation {
     focus_search: bool,
     return_to: Option<&'static str>,
     cursor: usize,
-    transition: Transition,
     pub(super) selection_open: bool,
 }
 
@@ -89,7 +35,6 @@ impl Default for Navigation {
             focus_search: true,
             return_to: None,
             cursor: 0,
-            transition: Transition::default(),
             selection_open: false,
         }
     }
@@ -193,7 +138,7 @@ impl Navigation {
                 ui.add_space(4.0);
             }
             let selected = self.section == entry.id && self.query.trim().is_empty();
-            let height = if menu { 36.0 } else { 43.0 };
+            let height = if menu { 36.0 } else { 37.0 };
             let resp = rail_row(
                 ui,
                 view.t(entry.title),
@@ -220,11 +165,7 @@ impl Navigation {
             let animated = crate::motion::selection_rect(ui, id, rect);
             ui.painter().set(
                 slot,
-                egui::Shape::rect_filled(
-                    animated,
-                    12,
-                    ui.visuals().widgets.inactive.weak_bg_fill,
-                ),
+                egui::Shape::rect_filled(animated, 9, design::selection_fill(ui)),
             );
         }
     }
@@ -309,16 +250,18 @@ fn rail_row(
         egui::Color32::PLACEHOLDER,
         (width - start - end).max(1.0),
     );
-    let height = height.max(galley.size().y + if large { 22.0 } else { 14.0 });
+    let height = height.max(galley.size().y + if large { 17.0 } else { 14.0 });
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
     });
     design::hover(ui, &response, selected && paint_selected, 12);
-    let ink = if selected || response.hovered() {
+    let ink = if selected {
+        ui.visuals().hyperlink_color
+    } else if response.hovered() {
         ui.visuals().text_color()
     } else {
-        design::dim(ui)
+        design::secondary(ui)
     };
     icons::paint(
         ui,
@@ -438,9 +381,7 @@ impl Settings {
             return true;
         }
         let searching = !self.navigation.query.trim().is_empty();
-        let requested = (self.navigation.section, self.navigation.page);
-        let ((section, page), offset) = self.navigation.transition.frame(ui, requested, searching);
-        let leaving = (section, page) != requested;
+        let (section, page) = (self.navigation.section, self.navigation.page);
         #[cfg(target_os = "linux")]
         if section != "privacy" || searching {
             self.linux_permissions.leave();
@@ -513,17 +454,6 @@ impl Settings {
             }
             let ui = &mut design::child(ui, area, ("settings-page", section, page, searching));
             ui.spacing_mut().item_spacing.y = 6.0;
-            if leaving {
-                ui.disable();
-            }
-            let layer = ui.layer_id();
-            let first = (offset != 0.0).then(|| {
-                ui.ctx()
-                    .graphics_mut(|graphics| graphics.entry(layer).next_idx())
-            });
-            if offset != 0.0 {
-                ui.multiply_opacity((1.0 - offset.abs()).max(0.0));
-            }
             let title = if searching {
                 view.t("modal.searchResults")
             } else {
@@ -549,14 +479,14 @@ impl Settings {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if !entries.is_empty() {
-                        let focus = if leaving || searching {
+                        let focus = if searching {
                             None
                         } else {
                             self.navigation.return_to.take()
                         };
                         Frame::new()
                             .fill(ui.visuals().window_fill())
-                            .corner_radius(28)
+                            .corner_radius(16)
                             .inner_margin(4)
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -590,23 +520,6 @@ impl Settings {
                 content_scroll.state.clamped_offset().y,
             );
             design::scroll_fade_masks(ui, &content_scroll, panel_bg, 22.0);
-            if let Some(first) = first {
-                let scaling = 1.0 - offset.abs() * 0.008;
-                let translation =
-                    area.center().to_vec2() * (1.0 - scaling) + vec2(0.0, 5.0 * offset);
-                ui.ctx().graphics_mut(|graphics| {
-                    let list = graphics.entry(layer);
-                    let end = list.next_idx();
-                    list.transform_after_rounding_range(
-                        first,
-                        end,
-                        egui::emath::TSTransform {
-                            scaling,
-                            translation,
-                        },
-                    );
-                });
-            }
         });
         if let Some(entry) = chosen {
             self.navigation.query.clear();
