@@ -216,6 +216,6 @@ impl Overview {
                     }
                 }
             });
-        design::scroll_fade_masks(ui, &recent_scroll, card_bg, 20.0);
+        design::scroll_fade_masks_rounded(ui, &recent_scroll, card_bg, 20.0, 28.0);
     }
 }

@@ -369,6 +369,18 @@ pub(crate) fn scroll_fade_masks<R>(
     bg: Color32,
     fade_height: f32,
 ) {
+    scroll_fade_masks_rounded(ui, output, bg, fade_height, 0.0);
+}
+
+/// Like `scroll_fade_masks`, but horizontally insets the bottom gradient bands along a circular
+/// corner arc of radius `bottom_radius` so masks inside rounded cards never overhang the corner.
+pub(crate) fn scroll_fade_masks_rounded<R>(
+    ui: &Ui,
+    output: &egui::scroll_area::ScrollAreaOutput<R>,
+    bg: Color32,
+    fade_height: f32,
+    bottom_radius: f32,
+) {
     let viewport = output.inner_rect;
     let content_h = output.content_size.y;
     let view_h = viewport.height();
@@ -410,10 +422,23 @@ pub(crate) fn scroll_fade_masks<R>(
             if alpha == 0 {
                 continue;
             }
-            let y0 = viewport.bottom() - fade_height + i as f32 * band_h;
+            let y0 = (viewport.bottom() - fade_height + i as f32 * band_h).max(viewport.top());
+            let y1 = (y0 + band_h + 0.6).min(viewport.bottom());
+            let x_inset = if bottom_radius > 0.0 {
+                let dist_from_bottom = (viewport.bottom() - y1).max(0.0);
+                if dist_from_bottom < bottom_radius {
+                    let dy = bottom_radius - dist_from_bottom;
+                    (bottom_radius - (bottom_radius * bottom_radius - dy * dy).max(0.0).sqrt())
+                        .min(viewport.width() * 0.4)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
             let band = Rect::from_min_max(
-                egui::pos2(viewport.left(), y0.max(viewport.top())),
-                egui::pos2(viewport.right(), (y0 + band_h + 0.6).min(viewport.bottom())),
+                egui::pos2(viewport.left() + x_inset, y0),
+                egui::pos2(viewport.right() - x_inset, y1),
             );
             painter.rect_filled(band, 0.0, Color32::from_rgba_unmultiplied(r, g, b, alpha));
         }
