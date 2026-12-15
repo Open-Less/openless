@@ -55,7 +55,8 @@ internal fun decodeDictionary(raw: Any, filter: VocabularyFilter): VocabularySec
     val array = raw as JSONArray
     require(array.length() <= 4096)
     val rows = List(array.length()) { decodeVocabularyRow(array.getJSONObject(it)) }
-    VocabularySecondaryState.open(projectWords(rows, filter), array.length())
+    // remove_vocab has no inverse that preserves the original identity.
+    VocabularySecondaryState.open(projectWords(rows, filter), array.length(), supportsUndo = false)
 } catch (cancelled: CancellationException) {
     throw cancelled
 } catch (_: Exception) {
