@@ -1,5 +1,5 @@
 import { I18n } from '../../common/I18n';
-import { Palette, Type } from '../../common/Theme';
+import { Palette, Radius, Type } from '../../common/Theme';
 import { stopButtonKeyBubbling } from '../Kit';
 import { symbolOf } from '../Icons';
 
@@ -26,7 +26,7 @@ export struct SettingsEntryRow {
         }
         .width(this.featured ? 52 : 32).height(this.featured ? 52 : 32)
         .backgroundColor(this.featured ? Palette.accentSoft() : Color.Transparent)
-        .borderRadius(16)
+        .borderRadius(Radius.smallCard)
         Column({ space: 3 }) {
           Text(I18n.t(this.title, this.uiLanguage)).fontSize(this.featured ? 20 : 16)
             .fontWeight(this.featured ? FontWeight.Medium : FontWeight.Normal)

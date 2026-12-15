@@ -193,13 +193,14 @@ export class Space {
 
 /** Corner radii (vp). */
 export class Radius {
-  /** One product radius (React `--ol-radius: 16`) plus a tighter control step. */
+  /** Shared controls, cards and modal surfaces. */
   static readonly control: number = 12;
   static readonly icon: number = 10;
-  static readonly card: number = 16;
+  static readonly smallCard: number = 16;
+  static readonly card: number = 20;
   static readonly sheet: number = 32;
-  /** Mobile settings selectors and account surfaces use the prototype's 24vp tier. */
-  static readonly settingsSheet: number = 24;
+  /** Mobile settings selectors and account surfaces use the prototype's 28vp tier. */
+  static readonly settingsSheet: number = 28;
   static readonly pill: number = 999;
 }
 
@@ -318,6 +319,7 @@ export class Layout {
     return 880;
   }
 
+  static readonly DOCK_MAX: number = 520;
   static readonly DOCK_HEIGHT: number = 56;
   static readonly RAIL_WIDTH: number = 76;
 
@@ -347,7 +349,8 @@ export class Layout {
     if (route === 'credentials' || route === 'selection' || route === 'qa') {
       return Layout.contentMax(bp);
     }
-    return 10000;
+    if (route === 'overview') return Layout.contentMax(bp);
+    return Layout.isWide(bp) ? Layout.wideMax(bp) : 10000;
   }
 
   static columnGap(bp: string): number {
@@ -359,8 +362,8 @@ export class Layout {
 export class HomeDesign {
   static readonly heroStage: number = 224;
   static readonly heroHeight: number = 352;
-  static readonly heroRadius: number = 26;
-  static readonly surfaceRadius: number = 22;
+  static readonly heroRadius: number = Radius.card;
+  static readonly surfaceRadius: number = Radius.card;
   static readonly heroTitle: number = 18;
   static readonly caption: number = 13;
   static readonly statLabel: number = 12.5;
@@ -369,27 +372,22 @@ export class HomeDesign {
   static readonly shortcutHeight: number = 112;
 }
 
-/** Shared restrained elevation. Dark resources resolve to fully transparent. */
-export function cardShadow(): ShadowOptions {
-  return { radius: 14, color: $r('app.color.c_card_shadow'), offsetX: 0, offsetY: 4 };
+/** ArkUI resolves elevation for the current color mode. */
+export function cardShadow(): ShadowStyle {
+  return ShadowStyle.OUTER_DEFAULT_SM;
 }
 
-/** Prototype blue emphasis: filled actions and active style cards. */
+/** Prototype blue emphasis: filled actions. */
 export function accentShadow(): ShadowOptions {
   return { radius: 16, color: $r('app.color.c_accent_shadow'), offsetX: 0, offsetY: 6 };
 }
 
 /** Stable glass elevation, painted from frame one without a material handoff. */
-export function dockShadow(): ShadowOptions {
-  return { radius: 20, color: $r('app.color.c_dock_shadow'), offsetX: 0, offsetY: 6 };
+export function dockShadow(): ShadowStyle {
+  return ShadowStyle.OUTER_FLOATING_SM;
 }
 
 /** Level 2 elevation: floating layers only (sheets, dialogs, floating keys). */
-export function floatShadow(): ShadowOptions {
-  return {
-    radius: 24,
-    color: $r('app.color.c_float_shadow'),
-    offsetX: 0,
-    offsetY: 8
-  };
+export function floatShadow(): ShadowStyle {
+  return ShadowStyle.OUTER_FLOATING_MD;
 }

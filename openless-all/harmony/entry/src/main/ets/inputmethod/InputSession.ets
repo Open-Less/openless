@@ -1,3 +1,5 @@
+import { abilityAccessCtrl } from '@kit.AbilityKit';
+import { imeGroupDir, openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, structuredClipboard, tunedFeedbackDuration, feedbackGain, clipboardNeedsPreview } from './FrontendPolicy';
@@ -153,7 +155,7 @@ class InputSession {
     }
     const predecessor=this.queue;const generation=this.generation;const client=this.client;const context=this.context;
     predecessor.then(async ()=>{
-      const assetDir = await prepareNativeLexicon(context.filesDir, context.resourceManager);
+      const assetDir = await prepareNativeLexicon(await imeGroupDir(context), context.resourceManager);
       if(this.actorSettingsPending||this.actorSuspended||this.liveQuarantined||this.privacyRestricted()||this.queue!==predecessor||generation!==this.generation||client!==this.client||this.live||this.encoding||!imeStorage.get<boolean>('actorEnabled')||imeStorage.get<string>('voicePhase')!=='idle')return;
       const contactsLease=HarmonyContactNames.lease(context);
       const port=new HarmonyImeLivePort(client,String(generation),()=>this.client===client&&this.generation===generation&&contactsLease.valid(),()=>imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.privacyRestricted(),()=>({begin:this.selectionBegin,end:this.selectionEnd,text:this.observedText}));
@@ -764,8 +766,7 @@ class InputSession {
       // Main App and extension can live in different processes. Drain all old
       // writes before opening the authoritative on-disk settings for this editor.
       if (generation !== this.generation || this.client !== client) throw new Error('editor changed');
-      await preferences.removePreferencesFromCache(context, 'ime_cloud_candidates');
-      return preferences.getPreferences(context, { name: 'ime_cloud_candidates' });
+      return openImePreferences(context, 'ime_cloud_candidates');
     }).then(async (settings: preferences.Preferences) => {
       if (generation !== this.generation || this.client !== client || this.context !== context) return;
       const enabled = await settings.get('enabled', false);
@@ -1516,9 +1517,22 @@ class InputSession {
     });
   }
 
+  private clipboardGranted(): boolean {
+    if (!this.context) return false;
+    try {
+      return abilityAccessCtrl.createAtManager().checkAccessTokenSync(this.context.applicationInfo.accessTokenId,
+        'ohos.permission.READ_PASTEBOARD') === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+    } catch (_) { return false; }
+  }
+
   private watchClipboard(): void {
     if (!this.fullAccess()) { this.stopClipboardWatch(); return; }
     if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
+    if (!this.clipboardGranted()) {
+      this.stopClipboardWatch();
+      imeStorage.setOrCreate('clipboardStatus', '请先授权读取剪贴板，再返回输入框');
+      return;
+    }
     if (!this.clipboardBoard) {
       try {
         this.clipboardBoard = pasteboard.getSystemPasteboard();
@@ -1529,7 +1543,7 @@ class InputSession {
   }
 
   refreshClipboard(): void {
-    if (!this.fullAccess()) return;
+    if (!this.fullAccess() || !this.clipboardGranted()) return;
     if (!imeStorage.get<boolean>('clipboardAutoRead') || !this.client || !this.clipboard || !imeStorage.get<boolean>('editorVerified') ||
       imeStorage.get<boolean>('password')) return;
     if (!this.clipboardLoaded) {
@@ -1553,13 +1567,14 @@ class InputSession {
         read !== this.clipboardRead) return;
       imeStorage.setOrCreate('clipboardStatus', error.code === 201 ?
         '请先授权读取剪贴板，再返回输入框' : '暂时无法读取系统剪贴板，请刷新重试');
-      console.warn('[OpenLess IME] clipboard read failed code=' + error.code);
+      if (error.code === 201) this.stopClipboardWatch();
     });
   }
 
   authorizeClipboard(): void {
     if (!this.requireFullAccess('剪贴板授权')) return;
     if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
+    if (this.clipboardGranted()) { this.watchClipboard(); return; }
     this.context?.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility',
       parameters: { requestClipboardPermission: true } }).catch(() => {
       imeStorage.setOrCreate('clipboardStatus', '无法打开授权页面，请打开 OpenLess 应用重试');

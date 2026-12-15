@@ -1,5 +1,5 @@
 import { cardShadow, HomeDesign, Layout, Leading, Palette, Size, Space, Type } from '../common/Theme';
-import { PressFeedback, ErrorNote } from '../components/Kit';
+import { PressFeedback, ErrorNote, SectionTitle } from '../components/Kit';
 import { symbolOf } from '../components/Icons';
 import { Nav } from '../components/Nav';
 import { Api } from '../data/Api';
@@ -20,6 +20,12 @@ const HOME_HEROES: HomeHero[] = [
   { illustration: 0, title: '按住说话，松手即写', subtitle: '在任意应用唤起键盘，自动识别并整理为自然表达', route: 'settings-keyboard' },
   { illustration: 1, title: '按场景切换表达风格', subtitle: '口语精简、正式书信与技术文档一键切换', route: 'style' },
   { illustration: 2, title: '端到端加密云同步', subtitle: '个人词典与自定义风格在多设备间安全流转', route: 'settings-account' }
+];
+const WIDE_SHORTCUTS: HomeShortcut[] = [
+  { title: '语音设置', symbol: 'mic', route: 'settings-models' },
+  { title: '风格市场', symbol: 'style', route: Nav.MARKET },
+  { title: '翻译', symbol: 'translation', route: Nav.TRANSLATION },
+  { title: '历史', symbol: 'history', route: Nav.HISTORY }
 ];
 const HOME_SHORTCUTS: HomeShortcut[] = [
   { title: '语音设置', symbol: 'mic', route: 'settings-models' },
@@ -108,9 +114,9 @@ export struct OverviewPage {
           if (this.error.length > 0) {
             ErrorNote({ message: this.error, onRetry: () => this.reload() })
           }
+          SectionTitle({ title: '输入统计' })
           this.statistics()
-          Text('设置').fontSize(Type.label).fontColor(Palette.text2()).width('100%')
-            .padding({ left: Space.xxs })
+          SectionTitle({ title: Layout.isWide(this.bp) ? '快捷入口' : '设置' })
           this.shortcuts()
         }
         .width('100%')
@@ -144,13 +150,14 @@ export struct OverviewPage {
         .id('home-hero-' + hero.illustration.toString())
         .width('100%').height('100%').padding(0).borderRadius(HomeDesign.heroRadius)
         .backgroundColor(Palette.card()).border({ width: '1px', color: Palette.surfaceEdge() })
-        .clip(true).shadow(cardShadow())
+        .clip(true)
         .scale({ x: this.press.value(hero.title), y: this.press.value(hero.title) })
         .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, hero.title, 0.985))
         .accessibilityText(hero.title + '，打开' + Nav.label(hero.route))
         .onClick(() => Nav.go(hero.route))
       }, (hero: HomeHero) => hero.title)
     }
+    .borderRadius(HomeDesign.heroRadius).shadow(cardShadow())
     .id('home-hero-carousel')
     .width('100%').height(HomeDesign.heroHeight)
     .autoPlay(false).loop(false)
@@ -186,7 +193,7 @@ export struct OverviewPage {
         Row({ space: 3 }) {
           Text(this.loading ? '—' : value.toLocaleString()).fontSize(HomeDesign.statValue)
             .fontWeight(FontWeight.Bold).fontColor(Palette.text1()).maxLines(1)
-            .minFontSize(16).maxFontSize(HomeDesign.statValue).heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST)
+            .minFontSize(16).maxFontSize(HomeDesign.statValue).flexShrink(1).heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST)
           Text(unit).fontSize(HomeDesign.statLabel).fontColor(Palette.text2())
         }.justifyContent(FlexAlign.Center)
       }.width('100%')
@@ -198,7 +205,7 @@ export struct OverviewPage {
 
   @Builder
   statistics() {
-    Column({ space: Space.xs }) {
+    Stack() {
       Row({ space: Space.xs }) {
         this.statistic('输入总字数', this.totalChars, '字')
         this.statistic('累计记录', this.totalRecords, '条')
@@ -206,8 +213,8 @@ export struct OverviewPage {
       }
       .width('100%').padding({ left: 14, right: 14, top: 18, bottom: 18 })
       .backgroundColor(Palette.card()).borderRadius(HomeDesign.surfaceRadius)
-      .border({ width: '1px', color: Palette.surfaceEdge() }).shadow(cardShadow())
-    }.width('100%')
+      .border({ width: '1px', color: Palette.surfaceEdge() }).clip(true)
+    }.width('100%').borderRadius(HomeDesign.surfaceRadius).clip(false).shadow(cardShadow())
   }
 
   @Builder
@@ -218,8 +225,8 @@ export struct OverviewPage {
 
   @Builder
   shortcuts() {
-    GridRow({ columns: Layout.isWide(this.bp) ? 1 : 2, gutter: 12 }) {
-      ForEach(HOME_SHORTCUTS.filter((shortcut: HomeShortcut) => Nav.available(shortcut.route, Layout.isWide(this.bp))),
+    GridRow({ columns: this.bp === Layout.SM ? 2 : 4, gutter: Layout.columnGap(this.bp) }) {
+      ForEach(Layout.isWide(this.bp) ? WIDE_SHORTCUTS : HOME_SHORTCUTS,
         (shortcut: HomeShortcut) => {
         GridCol() {
           Button({ type: ButtonType.Normal }) {
@@ -230,16 +237,16 @@ export struct OverviewPage {
                   .layoutWeight(1).maxLines(1)
                 SymbolGlyph(symbolOf('chevron_right')).fontSize(Size.iconSmall).fontColor([Palette.text3()])
               }.width('100%')
-            }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
+            }.width('100%').alignItems(HorizontalAlign.Start).padding(this.bp === Layout.MD ? 12 : 18)
           }
           .id('home-shortcut-' + shortcut.title)
           .width('100%').constraintSize({ minHeight: HomeDesign.shortcutHeight }).padding(0)
           .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card())
-          .border({ width: '1px', color: Palette.surfaceEdge() }).shadow(cardShadow())
+          .border({ width: '1px', color: Palette.surfaceEdge() }).clip(true).hoverEffect(HoverEffect.Highlight)
           .scale({ x: this.press.value(shortcut.title), y: this.press.value(shortcut.title) })
           .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, shortcut.title, 0.985))
           .accessibilityText(shortcut.title).onClick(() => Nav.go(shortcut.route))
-        }
+        }.borderRadius(HomeDesign.surfaceRadius).clip(false).shadow(cardShadow())
       }, (shortcut: HomeShortcut) => shortcut.title)
     }.width('100%')
   }

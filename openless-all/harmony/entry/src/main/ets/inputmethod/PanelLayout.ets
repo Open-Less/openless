@@ -1,3 +1,4 @@
+import { openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -61,7 +62,7 @@ class PanelLayout {
       fallbackHeight = this.resolveDefaultHeight(screen.width / screen.densityPixels, screen.height / screen.densityPixels);
       // Read into locals: preference IO can finish after a newer panel attaches.
       // An old attach must not publish its settings or apply to that new owner.
-      const settings = await preferences.getPreferences(context, { name: 'ime_panel_layout' });
+      const settings = await openImePreferences(context, 'ime_panel_layout');
       const saved = await settings.get('mode', 'standard');
       const scale = this.clamp(Number(await settings.get('scale', 1)), 0.8, 1.2);
       const savedHeight = Number(await settings.get('height', fallbackHeight));

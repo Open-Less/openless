@@ -30,7 +30,7 @@
     { "name": "c_settings_switch_off", "value": "#47787880" },
     { "name": "c_settings_switch_thumb_shadow", "value": "#33000000" },
     { "name": "c_float_shadow", "value": "#1F000000" },
-    { "name": "c_accent_shadow", "value": "#572B5EED" },
+    { "name": "c_accent_shadow", "value": "#2E2B5EED" },
     { "name": "c_dock_shadow", "value": "#24204480" },
     { "name": "c_home_hero_0", "value": "#7AB8FF" },
     { "name": "c_home_hero_1", "value": "#86A8FF" },

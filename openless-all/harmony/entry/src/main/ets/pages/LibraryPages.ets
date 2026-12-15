@@ -587,7 +587,7 @@ export struct VocabPage {
         usable: !this.busy && this.selectedIds.length > 0, onTap: () => this.confirmBatchDelete() })
     }
     .width('100%').constraintSize({ minHeight: 48 }).padding({ left: Space.md, right: Space.xs })
-    .backgroundColor(Palette.card()).borderRadius(22)
+    .backgroundColor(Palette.card()).borderRadius(Radius.card).clip(true)
     .margin({ bottom: 0 })
   }
 
@@ -620,7 +620,7 @@ export struct VocabPage {
       } else if (this.filtered().length === 0) {
         EmptyHint({ symbol: 'vocab', title: '没有匹配的词条', hint: '试试其他来源或搜索词。' })
       } else {
-        Group({ radius: 22 }) {
+        Group() {
           Column() {
             ForEach(this.filtered(), (entry: DictionaryEntry, index: number) => {
               Column() {
@@ -730,7 +730,7 @@ export struct VocabPage {
     Scroll() {
       Column({ space: Space.sm }) {
         this.detailSectionTitle('词条')
-        Group({ radius: 12 }) {
+        Group({ radius: Radius.control }) {
           Column({ space: Space.xs }) {
             if (this.editingPhrase) {
               Column({ space: Space.sm }) {
@@ -796,7 +796,7 @@ export struct VocabPage {
         }
 
         this.detailSectionTitle('详细信息')
-        Group({ radius: 12 }) {
+        Group({ radius: Radius.control }) {
           RowItem({ title: '添加方式', value: this.detailSource(), showDivider: true })
           RowItem({ title: '状态', value: this.detailEnabled() ? '已启用' : '已停用', showDivider: true })
           RowItem({ title: '使用次数', value: this.detailHits(), showDivider: true })
@@ -950,7 +950,7 @@ export struct VocabPage {
           .onChange((value: string) => { if (this.sheetMode === SHEET_DETAIL) this.editDraft = value; else this.draft = value; })
         Text(this.formValue().length.toString() + '/20').fontSize(Type.caption2).fontColor(Palette.text3())
           .margin({ right: Space.md })
-      }.width('100%').backgroundColor(Palette.control()).borderRadius(26)
+      }.width('100%').backgroundColor(Palette.control()).borderRadius(Radius.card).clip(true)
       if (this.formValue().trim().length > 0 && this.formError().length > 0) {
         Text(this.formError()).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
       }
@@ -2710,7 +2710,7 @@ export struct StylePage {
                 Column() {
                   SymbolGlyph(symbolOf('style')).fontSize(Size.icon).fontColor([Palette.accent()])
                 }.width(36).height(36).justifyContent(FlexAlign.Center)
-                  .backgroundColor(Palette.accentSoft()).borderRadius(12)
+                  .backgroundColor(Palette.accentSoft()).borderRadius(Radius.control)
                 Column({ space: Space.xxs }) {
                   Text(this.marketDetailName()).fontSize(Size.toolbarIcon).fontWeight(FontWeight.Bold).fontColor(Palette.text1()).width('100%')
                   Text(this.marketDetailDescription()).fontSize(Type.label).lineHeight(Leading.label).fontColor(Palette.text2()).width('100%')

@@ -1,3 +1,4 @@
+import { openImePreferences } from '../../common/ImeSharing';
 import { Nav } from '../Nav';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -63,10 +64,8 @@ export struct ImeSettings {
     this.failed = false;
     this.status = '加载输入法本机设置…';
     try {
-      await preferences.removePreferencesFromCache(this.context(), 'ime_cloud_candidates');
-      await preferences.removePreferencesFromCache(this.context(), 'ime_panel_layout');
-      const store = await preferences.getPreferences(this.context(), { name: 'ime_cloud_candidates' });
-      const layout = await preferences.getPreferences(this.context(), { name: 'ime_panel_layout' });
+      const store = await openImePreferences(this.context(), 'ime_cloud_candidates');
+      const layout = await openImePreferences(this.context(), 'ime_panel_layout');
       const all = await store.getAll() as Record<string, preferences.ValueType>;
       const values: Map<string, preferences.ValueType> = new Map();
       Object.keys(all).forEach((key: string) => { values.set(key, all[key]); });

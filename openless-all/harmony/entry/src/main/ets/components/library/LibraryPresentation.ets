@@ -237,86 +237,89 @@ export struct StyleSummaryCard {
   }
 
   build() {
-    Column({ space: Space.sm }) {
-      Row({ space: Space.sm }) {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph(symbolOf('sparkles'))
-            .fontSize(Size.icon)
-            .fontColor([Palette.accent()])
-        }
-        .width(TILE)
-        .height(TILE)
-        .backgroundColor(Palette.accentSoft())
-        .borderRadius(Radius.control)
+    Stack() {
+      Column({ space: Space.sm }) {
+        Row({ space: Space.sm }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph(symbolOf('sparkles'))
+              .fontSize(Size.icon)
+              .fontColor([Palette.accent()])
+          }
+          .width(TILE)
+          .height(TILE)
+          .backgroundColor(Palette.accentSoft())
+          .borderRadius(Radius.control)
 
-        Column({ space: Space.xxs }) {
-          Row({ space: Space.xs }) {
-            Text(this.name)
-              .fontSize(Type.cardTitle)
-              .lineHeight(Leading.cardTitle)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Palette.text1())
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-            if (this.badge.length > 0) {
-              Tag({ text: this.badge, tone: this.badgeTone })
+          Column({ space: Space.xxs }) {
+            Row({ space: Space.xs }) {
+              Text(this.name)
+                .fontSize(Type.cardTitle)
+                .lineHeight(Leading.cardTitle)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Palette.text1())
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+              if (this.badge.length > 0) {
+                Tag({ text: this.badge, tone: this.badgeTone })
+              }
+              if (this.primaryLabel.length > 0) {
+                this.capsule()
+              }
             }
-            if (this.primaryLabel.length > 0) {
-              this.capsule()
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            if (this.summary.length > 0) {
+              Text(this.summary)
+                .fontSize(Type.label)
+                .lineHeight(Leading.label)
+                .fontColor(Palette.text2())
+                .maxLines(3)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
             }
+            if (this.metadata.length > 0) {
+              Text(this.metadata)
+                .fontSize(Type.caption)
+                .lineHeight(Leading.caption)
+                .fontColor(Palette.text3())
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+
+        if (this.secondaryLabel.length > 0) {
+          Row({ space: Space.sm }) {
+            TextButton({ label: this.secondaryLabel, tone: 'quiet', onTap: () => this.onSecondary() })
+            Blank()
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
-
-          if (this.summary.length > 0) {
-            Text(this.summary)
-              .fontSize(Type.label)
-              .lineHeight(Leading.label)
-              .fontColor(Palette.text2())
-              .maxLines(3)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
-          }
-          if (this.metadata.length > 0) {
-            Text(this.metadata)
-              .fontSize(Type.caption)
-              .lineHeight(Leading.caption)
-              .fontColor(Palette.text3())
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
-          }
         }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
       }
       .width('100%')
-      .alignItems(VerticalAlign.Top)
+      .alignItems(HorizontalAlign.Start)
+      .padding(Space.md)
+      .backgroundColor(Palette.card())
+      .borderRadius(Radius.card).clip(true)
 
-      if (this.secondaryLabel.length > 0) {
-        Row({ space: Space.sm }) {
-          TextButton({ label: this.secondaryLabel, tone: 'quiet', onTap: () => this.onSecondary() })
-          Blank()
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-      }
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding(Space.md)
-    .backgroundColor(Palette.card())
-    .borderRadius(Radius.card)
-    .shadow(cardShadow())
-    .border({ width: this.selected || this.badge === '使用中' ? 1.5 : 0.5, color: this.edgeColor() })
-    .opacity(this.muted ? 0.55 : 1)
-    .attributeModifier(new CardPressModifier(this.muted ? 0.55 : 1))
-    .hoverEffect(HoverEffect.Highlight)
-    .focusable(true)
-    .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onOpen()))
-    .onClick(() => this.onOpen())
-    .accessibilityGroup(true)
-    .accessibilityText(this.name + '，' + this.summary + '，' + this.badge)
+      .border({ width: this.selected || this.badge === '使用中' ? 1.5 : 0.5, color: this.edgeColor() })
+      .opacity(this.muted ? 0.55 : 1)
+      .attributeModifier(new CardPressModifier(this.muted ? 0.55 : 1))
+      .hoverEffect(HoverEffect.Highlight)
+      .focusable(true)
+      .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onOpen()))
+      .onClick(() => this.onOpen())
+      .accessibilityGroup(true)
+      .accessibilityText(this.name + '，' + this.summary + '，' + this.badge)
+    }.width('100%').borderRadius(Radius.card).clip(false)
+      .shadow(cardShadow())
   }
 }

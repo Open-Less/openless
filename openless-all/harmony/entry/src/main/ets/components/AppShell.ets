@@ -79,7 +79,7 @@ export struct AppShell {
       }
       // The dock is a persistent sibling, not a rebuilt native TabBar builder.
       // A delayed TabBar update must never dismiss a newly opened + menu.
-      Stack({ alignContent: Alignment.BottomEnd }) {
+      Stack({ alignContent: Alignment.Bottom }) {
           Column() {
             if (Nav.isSecondary(this.route) && this.route !== Nav.MARKET) {
               Stack({ alignContent: Alignment.Center }) {
@@ -125,8 +125,11 @@ export struct AppShell {
           .id('shell-content-viewport')
         this.floatingDock()
         if (this.dockMoreOpen && !this.dockHidden()) {
-          DockMoreMenu({ moreOpen: $dockMoreOpen })
-            .margin({ right: Space.md, bottom: Layout.DOCK_HEIGHT + Space.xs })
+          Row() {
+            DockMoreMenu({ moreOpen: $dockMoreOpen })
+          }.width('100%').constraintSize({ maxWidth: Layout.DOCK_MAX }).justifyContent(FlexAlign.End)
+            .padding({ right: Space.md, left: Space.md })
+            .margin({ bottom: Layout.DOCK_HEIGHT + Space.xs })
             .transition(TransitionEffect.OPACITY.combine(
               TransitionEffect.translate({ y: this.reduceMotion ? 0 : 10 }))
               .animation({ duration: this.reduceMotion ? 0 : 200, curve: Curve.Friction }))

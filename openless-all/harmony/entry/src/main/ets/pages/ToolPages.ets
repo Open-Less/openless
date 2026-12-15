@@ -4,7 +4,7 @@ import { DictationInbox } from '../common/DictationInbox';
 import { TranslationTargets } from '../common/TranslationTargets';
 import { Fmt } from '../common/Format';
 import { Labels } from '../common/Labels';
-import { Layout, Leading, Palette, Size, Space, Type } from '../common/Theme';
+import { Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import {
   Banner,
   CardPressModifier,
@@ -285,7 +285,7 @@ export struct TranslationPage {
         Column({ space: 14 }) {
           Column({ space: 8 }) {
           this.translationHeading('输出语言')
-          Group({ radius: 24 }) {
+          Group() {
             Column() {
               Button({ type: ButtonType.Normal }) {
                 Row() {
@@ -295,7 +295,7 @@ export struct TranslationPage {
                 SymbolGlyph(symbolOf('chevron_down')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
                 }.width('100%')
               }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
-                .backgroundColor(Color.Transparent).borderRadius(24)
+                .backgroundColor(Color.Transparent).borderRadius(Radius.pill)
                 .id('translation-default-language').accessibilityText('默认输出语言：' + this.targetName())
                 .enabled(!this.busy && this.loaded && this.config.writable)
                 .onClick(() => { if (this.targets.length === 0) this.openPicker(); else this.outputOpen = !this.outputOpen; })
@@ -307,7 +307,7 @@ export struct TranslationPage {
           }.width('100%')
           Column({ space: 8 }) {
           this.translationHeading('目标语言')
-          Group({ radius: 24 }) {
+          Group() {
             Column() {
               ForEach(this.visibleLanguages(), (language: string, index: number) => {
                 Row({ space: Space.sm }) {
@@ -350,7 +350,7 @@ export struct TranslationPage {
           }
           Column({ space: 8 }) {
           this.translationHeading('模型')
-          Group({ radius: 24 }) {
+          Group() {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 6 }) {
                 Text('翻译模型').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
@@ -373,7 +373,7 @@ export struct TranslationPage {
         .bindSheet($$this.pickerOpen, this.languagePicker, {
           height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false,
           preferType: this.widePicker() ? SheetType.CENTER : SheetType.BOTTOM, width: this.widePicker() ? 568 : '100%',
-          radius: LengthMetrics.vp(28), backgroundColor: Palette.card(),
+          radius: LengthMetrics.vp(Radius.settingsSheet), backgroundColor: Palette.card(),
           onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) action.dismiss(); },
           onDisappear: () => this.onPickerDisappear()
         })
@@ -448,21 +448,21 @@ export struct TranslationPage {
                   .border({ width: 1, radius: 11, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
                   .clip(true)
               }.width('100%')
-            }.width('100%').height(54).padding({ left: 12, right: 12 }).borderRadius(16)
+            }.width('100%').height(54).padding({ left: 12, right: 12 }).borderRadius(Radius.smallCard)
               .backgroundColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accentSoft() : Palette.cardAlt())
               .border({ width: 1, radius: 16, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
               .clip(true)
               .attributeModifier(new CardPressModifier(1, false, 0.95, 0.95)).stateEffect(false)
               .enabled(!this.busy).accessibilityText(language.nativeName + (this.targets.indexOf(language.nativeName) >= 0 ? '，已勾选' : '，未勾选'))
               .onClick(() => this.toggleLanguage(language.nativeName))
-          }.borderRadius(16).clip(true)
+          }.borderRadius(Radius.smallCard).clip(true)
         }, (language: TranslationLanguage) => language.code)
       }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
         .height(Math.min(Math.ceil(this.visibleCatalog().length / 2) * 64, 320)).width('100%')
       if (this.pickerError.length > 0) {
         Text(this.pickerError).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
       }
-    }.width('100%').padding(16).borderRadius(28).clip(true)
+    }.width('100%').padding(16).borderRadius(Radius.settingsSheet).clip(true)
   }
 }
 

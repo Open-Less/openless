@@ -1,4 +1,4 @@
-import { accentShadow, Palette, Type } from '../../common/Theme';
+import { accentShadow, cardShadow, Palette, Radius, Type } from '../../common/Theme';
 import { Group } from '../Kit';
 import { symbolOf } from '../Icons';
 
@@ -31,44 +31,44 @@ export struct SettingsAccountEntry {
   onTap: () => void = () => {};
 
   build() {
-    if (this.loggedIn) {
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: 14 }) {
-          AccountMark({ markSize: 58, loggedIn: true })
-          Column({ space: 3 }) {
-            Text(this.name).fontSize(20).fontWeight(650).fontColor(Palette.text1())
-            Text('GitHub 已登录 · ' + this.syncLabel).fontSize(13.5).fontColor(Palette.text2())
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          SymbolGlyph(symbolOf('chevron')).fontSize(12).fontColor([Palette.text3()])
-        }.width('100%')
-      }.width('100%').constraintSize({ minHeight: 88 })
-        .padding({ left: 16, right: 16, top: 14, bottom: 14 })
-        .backgroundColor(Palette.card()).borderRadius(24)
-        .border({ width: 1, color: Palette.line() })
-        .shadow({ radius: 10, color: $r('app.color.c_card_shadow'), offsetY: 2 })
-        .accessibilityText(this.name + '，账户与云同步，' + this.syncLabel)
-        .onClick(() => this.onTap())
-    } else {
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: 12 }) {
-          Stack() {
-            SymbolGlyph(symbolOf('person')).fontSize(28).fontColor([Palette.accent()]).accessibilityLevel('no')
-          }.width(40).height(40).borderRadius(12).backgroundColor($r('app.color.c_account_empty_tile'))
-          Text('未登录 GitHub，仅在本机保存词典与风格')
-            .fontSize(Type.label).fontWeight(600).fontColor(Palette.text1()).layoutWeight(1)
-          Text('前往登录').fontSize(Type.caption).fontColor(Palette.accent()).fontWeight(600)
-        }.width('100%')
-      }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
-        .backgroundColor($r('app.color.c_account_empty_surface')).borderRadius(22)
-        .border({ width: 1, color: $r('app.color.c_account_empty_border') })
-        .shadow({ radius: 16, color: $r('app.color.c_card_shadow'), offsetY: 4 })
-        .accessibilityText('未登录，账户与云同步，前往登录')
-        .onClick(() => this.onTap())
-    }
+    Stack() {
+      if (this.loggedIn) {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 14 }) {
+            AccountMark({ markSize: 58, loggedIn: true })
+            Column({ space: 3 }) {
+              Text(this.name).fontSize(20).fontWeight(650).fontColor(Palette.text1())
+              Text('GitHub 已登录 · ' + this.syncLabel).fontSize(13.5).fontColor(Palette.text2())
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+            SymbolGlyph(symbolOf('chevron')).fontSize(12).fontColor([Palette.text3()])
+          }.width('100%')
+        }.width('100%').constraintSize({ minHeight: 88 })
+          .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+          .backgroundColor(Palette.card()).borderRadius(Radius.card).clip(true)
+          .border({ width: 1, color: Palette.line() })
+          .accessibilityText(this.name + '，账户与云同步，' + this.syncLabel)
+          .onClick(() => this.onTap())
+      } else {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 12 }) {
+            Stack() {
+              SymbolGlyph(symbolOf('person')).fontSize(28).fontColor([Palette.accent()]).accessibilityLevel('no')
+            }.width(40).height(40).borderRadius(Radius.control).backgroundColor($r('app.color.c_account_empty_tile'))
+            Text('未登录 GitHub，仅在本机保存词典与风格')
+              .fontSize(Type.label).fontWeight(600).fontColor(Palette.text1()).layoutWeight(1)
+            Text('前往登录').fontSize(Type.caption).fontColor(Palette.accent()).fontWeight(600)
+          }.width('100%')
+        }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .backgroundColor($r('app.color.c_account_empty_surface')).borderRadius(Radius.card).clip(true)
+          .border({ width: 1, color: $r('app.color.c_account_empty_border') })
+          .accessibilityText('未登录，账户与云同步，前往登录')
+          .onClick(() => this.onTap())
+      }
+    }.width('100%').borderRadius(Radius.card).clip(false).shadow(cardShadow())
   }
 }
 
-/** renderAccountScreen inset-group: 8vp header gap, 16vp label inset, 24vp group radius. */
+/** renderAccountScreen inset-group: 8vp header gap, 16vp label inset, shared card radius. */
 @Component
 export struct AccountSection {
   @Prop title: string = '';
@@ -81,7 +81,7 @@ export struct AccountSection {
         Text(this.title).fontSize(Type.caption).fontWeight(500).fontColor(Palette.text2())
           .width('100%').padding({ left: 16 })
       }
-      Group({ radius: 24 }) { this.content() }
+      Group() { this.content() }
       if (this.footer.length > 0) {
         Text(this.footer).fontSize(Type.caption).fontColor(Palette.text3()).width('100%').padding({ left: 16 })
       }
@@ -140,16 +140,17 @@ export struct AccountHero {
   @Prop name: string = '';
 
   build() {
-    Column() {
-      AccountMark({ markSize: 84, loggedIn: this.loggedIn }).margin({ bottom: 12 })
-        .shadow(this.loggedIn ? accentShadow() : { radius: 0, color: Color.Transparent })
-      Text(this.loggedIn ? this.name : '欢迎使用 OpenLess')
-        .fontSize(22).fontWeight(600).fontColor(Palette.text1()).textAlign(TextAlign.Center)
-      Text(this.loggedIn ? 'GitHub 已验证 · 重启保持登录' : '登录 GitHub 开启跨设备云同步')
-        .fontSize(Type.label).fontColor(Palette.text2()).textAlign(TextAlign.Center).margin({ top: 4 })
-    }.width('100%').padding({ left: 16, right: 16, top: 24, bottom: 24 }).borderRadius(24)
-      .linearGradient({ angle: 135, colors: [[Palette.accentSoft(), 0], [Palette.card(), 1]] })
-      .border({ width: 1, color: Palette.line() })
-      .shadow({ radius: 10, color: $r('app.color.c_card_shadow'), offsetY: 2 })
+    Stack() {
+      Column() {
+        AccountMark({ markSize: 84, loggedIn: this.loggedIn }).margin({ bottom: 12 })
+          .shadow(this.loggedIn ? accentShadow() : { radius: 0, color: Color.Transparent })
+        Text(this.loggedIn ? this.name : '欢迎使用 OpenLess')
+          .fontSize(22).fontWeight(600).fontColor(Palette.text1()).textAlign(TextAlign.Center)
+        Text(this.loggedIn ? 'GitHub 已验证 · 重启保持登录' : '登录 GitHub 开启跨设备云同步')
+          .fontSize(Type.label).fontColor(Palette.text2()).textAlign(TextAlign.Center).margin({ top: 4 })
+      }.width('100%').padding({ left: 16, right: 16, top: 24, bottom: 24 }).borderRadius(Radius.card).clip(true)
+        .linearGradient({ angle: 135, colors: [[Palette.accentSoft(), 0], [Palette.card(), 1]] })
+        .border({ width: 1, color: Palette.line() })
+    }.width('100%').borderRadius(Radius.card).clip(false).shadow(cardShadow())
   }
 }

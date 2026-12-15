@@ -1,4 +1,3 @@
-import { AlertDialog as SystemAlertDialog } from '@kit.ArkUI';
 import { Palette, Type } from '../../common/Theme';
 import { IconButton } from '../Kit';
 import { I18n } from '../../common/I18n';
@@ -30,10 +29,7 @@ export struct SettingsSheetHeader {
   }
 }
 
-/** Official dialog content hosted by the existing native sheet. The sheet
- * owner alone dismisses after a mutation succeeds; no nested controller is
- * created and no optimistic deletion or automatic close is introduced.
- */
+/** The sheet owner dismisses only after a successful mutation. */
 @Component
 export struct SettingsActionSheet {
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
@@ -41,7 +37,6 @@ export struct SettingsActionSheet {
   @Prop message: string = '';
   @Prop label: string = '删除';
   @Prop busy: boolean = false;
-  private controller?: CustomDialogController;
   onConfirm: () => void = () => {};
   onCancel: () => void = () => {};
 
@@ -54,15 +49,17 @@ export struct SettingsActionSheet {
   }
 
   build() {
-    Column() {
-      SystemAlertDialog({ controller: this.controller,
-        primaryTitle: I18n.t(this.title, this.uiLanguage),
-        content: I18n.t(this.message, this.uiLanguage),
-        primaryButton: { value: I18n.t('取消', this.uiLanguage), defaultFocus: true,
-          action: () => this.cancelAction() },
-        secondaryButton: { value: I18n.t(this.label, this.uiLanguage), role: ButtonRole.ERROR,
-          action: () => this.confirmAction() }
-      })
-    }.width('100%').enabled(!this.busy)
+    Column({ space: 12 }) {
+      Text(I18n.t(this.title, this.uiLanguage)).fontSize(Type.navTitle).fontWeight(600)
+        .fontColor(Palette.text1()).textAlign(TextAlign.Center)
+      Text(I18n.t(this.message, this.uiLanguage)).fontSize(Type.body)
+        .fontColor(Palette.text2()).textAlign(TextAlign.Center)
+      Row({ space: 12 }) {
+        Button(I18n.t('取消', this.uiLanguage)).layoutWeight(1).height(44).defaultFocus(true)
+          .backgroundColor(Palette.control()).fontColor(Palette.text1()).onClick(() => this.cancelAction())
+        Button(I18n.t(this.label, this.uiLanguage), { role: ButtonRole.ERROR }).layoutWeight(1).height(44)
+          .onClick(() => this.confirmAction())
+      }.width('100%')
+    }.width('100%').padding(20).enabled(!this.busy)
   }
 }

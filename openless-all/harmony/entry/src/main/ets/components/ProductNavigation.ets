@@ -1,5 +1,5 @@
 import { I18n } from '../common/I18n';
-import { Layout, Leading, Palette, Radius, Size, Space, Type, dockShadow } from '../common/Theme';
+import { Layout, Leading, Palette, Radius, Size, Space, Type, dockShadow, floatShadow } from '../common/Theme';
 import { symbolOf } from './Icons';
 import { Nav, NavItem } from './Nav';
 import { PressFeedback, SlidingSelection } from './Kit';
@@ -13,7 +13,6 @@ const DOCK_GAP: number = 10;
  * https://developer.huawei.com/consumer/cn/doc/best-practices-V14/bpta-multi-interaction-V14
  */
 /** Final mobile DESIGN_SPEC.navV2: 概览 / 词典 / 风格 / 设置 + more actions.
- * API 23 native painted surface, with no asynchronous backdrop handoff.
  */
 @Component
 export struct ProductDock {
@@ -24,12 +23,6 @@ export struct ProductDock {
   @Link moreOpen: boolean;
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
   @StorageLink('styleSection') section: number = 0;
-  /** Opaque stops are deterministic from the first composition frame. */
-  private pillGradient(): LinearGradientOptions {
-    return { angle: 180, colors: [[$r('app.color.c_dock_surface_hi'), 0],
-      [$r('app.color.c_dock_surface_lo'), 1]] };
-  }
-
   /** Secondary routes must map to their owning root instead of index -1,
    * otherwise the single indicator hides/jumps when opening a settings child.
    */
@@ -60,8 +53,8 @@ export struct ProductDock {
       .layoutWeight(1)
       .constraintSize({ minHeight: DOCK_HEIGHT })
       .padding(Space.xxs)
-      .linearGradient(this.pillGradient())
-      .backgroundColor($r('app.color.c_dock_surface_lo'))
+      .backgroundColor(Color.Transparent)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
       .borderRadius(Radius.pill)
       .border({ width: 0.5, color: Palette.glassEdge() })
       .shadow(dockShadow())
@@ -76,7 +69,7 @@ export struct ProductDock {
       .height(DOCK_HEIGHT)
       .accessibilityText(this.moreOpen ? '收起更多操作' : '展开更多操作')
       .stateEffect(false)
-      .hoverEffect(HoverEffect.None)
+      .hoverEffect(HoverEffect.Highlight)
       .scale({ x: this.press.value('more'), y: this.press.value('more') })
       .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'more', 0.92))
       .onClick(() => {
@@ -84,13 +77,13 @@ export struct ProductDock {
           this.moreOpen = !this.moreOpen;
         });
       })
-      .linearGradient(this.pillGradient())
-      .backgroundColor($r('app.color.c_dock_surface_lo'))
+      .backgroundColor(Color.Transparent)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
       .borderRadius(Radius.pill)
       .border({ width: 0.5, color: Palette.glassEdge() })
       .shadow(dockShadow())
     }
-    .width('100%')
+    .width('100%').constraintSize({ maxWidth: Layout.DOCK_MAX })
     .padding({ left: Space.md, right: Space.md, top: 0, bottom: 0 })
   }
 
@@ -115,7 +108,7 @@ export struct ProductDock {
     .stateEffect(false)
     .scale({ x: this.press.value(id), y: this.press.value(id) })
     .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, id, 0.93))
-    .hoverEffect(HoverEffect.None)
+    .hoverEffect(HoverEffect.Highlight)
     .accessibilityText(label)
     .accessibilitySelected(this.primaryActive(id))
     .onClick(() => {
@@ -134,22 +127,28 @@ export struct DockMoreMenu {
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
 
   build() {
-    Column() {
-      this.action('风格市场', Nav.MARKET)
-      this.action('翻译', Nav.TRANSLATION)
-      this.action('历史', Nav.HISTORY)
-      this.action('选取助手（应用内）', Nav.SELECTION)
-    }
-    .id('dock-more-menu')
-    .width(224).padding(Space.xs)
-    .backgroundColor(Palette.card()).borderRadius(Radius.card)
-    .border({ width: 0.5, color: Palette.line() }).shadow(dockShadow())
+    Stack() {
+      Scroll() {
+        Column() {
+          this.action('风格市场', Nav.MARKET)
+          this.action('翻译', Nav.TRANSLATION)
+          this.action('历史', Nav.HISTORY)
+          this.action('选取助手（应用内）', Nav.SELECTION)
+        }.width('100%')
+      }
+      .constraintSize({ maxHeight: Size.touch * 4 + Space.xs * 2 + 1 })
+      .id('dock-more-menu')
+      .width('100%').padding(Space.xs)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
+      .borderRadius(Radius.card).clip(true)
+      .border({ width: 0.5, color: Palette.glassEdge() })
+    }.width(224).constraintSize({ maxWidth: '100%' }).borderRadius(Radius.card).clip(false).shadow(floatShadow())
   }
 
   @Builder
   action(label: string, route: string) {
     Button(label, { type: ButtonType.Normal })
-      .width('100%').height(Size.touch).borderRadius(Radius.control)
+      .width('100%').height(Size.touch).borderRadius(Radius.control).hoverEffect(HoverEffect.Highlight)
       .fontSize(Type.label).fontColor(Palette.text1()).backgroundColor(Color.Transparent)
       .onClick(() => {
         this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 180, curve: Curve.Friction }, () => {

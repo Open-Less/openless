@@ -1,6 +1,6 @@
 import { I18n } from '../common/I18n';
 import { KeyCode } from '@kit.InputKit';
-import { ChipGroup, ChipGroupItemOptions, ComposeListItem, OperationType, SubHeader, promptAction, UIContext } from '@kit.ArkUI';
+import { OperationType, SubHeader, promptAction, UIContext } from '@kit.ArkUI';
 import { accentShadow, cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
 import { Nav } from './Nav';
@@ -130,16 +130,18 @@ export struct Surface {
   }
 
   build() {
-    Column() {
-      this.content()
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding(this.inset)
-    .backgroundColor(this.fill())
-    .borderRadius(Radius.card)
-    .border({ width: '1px', color: Palette.surfaceEdge() })
-    .shadow(cardShadow())
+    Stack() {
+      Column() {
+        this.content()
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(this.inset)
+      .backgroundColor(this.fill())
+      .borderRadius(Radius.card).clip(true)
+      .border({ width: '1px', color: Palette.surfaceEdge() })
+    }.width('100%').borderRadius(Radius.card).clip(false)
+      .shadow(cardShadow())
   }
 }
 
@@ -147,22 +149,22 @@ export struct Surface {
 @Component
 export struct Group {
   @Prop fill: string = 'card';
-  /** iOS inset-grouped default is tighter than the 18vp product card. */
   @Prop radius: number = Radius.card;
   @Prop flat: boolean = false;
   @BuilderParam content: () => void;
 
   build() {
-    Column() {
-      this.content()
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .backgroundColor(this.fill === 'alt' ? Palette.cardAlt() : Palette.card())
-    .borderRadius(this.radius)
-    .border({ width: '1px', color: Palette.surfaceEdge() })
-    .clip(true)
-    .shadow(this.flat ? { radius: 0, color: Color.Transparent } : cardShadow())
+    Stack() {
+      Column() {
+        this.content()
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .backgroundColor(this.fill === 'alt' ? Palette.cardAlt() : Palette.card())
+      .borderRadius(this.radius).clip(true)
+      .border({ width: '1px', color: Palette.surfaceEdge() })
+    }.width('100%').borderRadius(this.radius).clip(false)
+      .shadow(this.flat ? { radius: 0, color: Color.Transparent } : cardShadow())
   }
 }
 
@@ -207,13 +209,14 @@ export struct RowItem {
           .borderRadius(Radius.icon)
         }
 
-        Row() {
-          ComposeListItem({ contentItem: {
-            primaryText: this.localize ? I18n.t(this.title, this.uiLanguage) : this.title,
-            secondaryText: this.subtitle.length > 0 ?
-              (this.localize ? I18n.t(this.subtitle, this.uiLanguage) : this.subtitle) : undefined
-          } })
-        }.layoutWeight(1)
+        Column({ space: 3 }) {
+          Text(this.localize ? I18n.t(this.title, this.uiLanguage) : this.title)
+            .fontSize(Type.body).fontColor(Palette.text1()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.subtitle.length > 0) {
+            Text(this.localize ? I18n.t(this.subtitle, this.uiLanguage) : this.subtitle)
+              .fontSize(Type.caption).fontColor(Palette.text2())
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
 
         if (this.value.length > 0) {
           Text(this.localize ? I18n.t(this.value, this.uiLanguage) : this.value)
@@ -223,7 +226,7 @@ export struct RowItem {
             .textAlign(TextAlign.End)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ maxWidth: 180 })
+            .constraintSize({ maxWidth: '42%' })
         }
         if (this.showChevron) {
           SymbolGlyph(symbolOf('chevron'))
@@ -476,7 +479,7 @@ export struct Segmented {
         }, (item: string) => item)
       }
       .width('100%').padding(Space.xxs)
-      .backgroundColor(Palette.control()).borderRadius(Radius.pill)
+      .backgroundColor(Palette.control()).borderRadius(Radius.smallCard).clip(true)
     }
   }
 }
@@ -532,7 +535,7 @@ export struct SearchField {
       .fontColor(Palette.text1()).placeholderColor(Palette.text2())
       .searchIcon({ color: Palette.text2(), size: 20 })
       .cancelButton({ style: CancelButtonStyle.INPUT, icon: { size: 20, color: Palette.text2() } })
-      .backgroundColor(Palette.cardAlt()).borderRadius(24)
+      .backgroundColor(Palette.cardAlt()).borderRadius(Radius.pill)
       .accessibilityText(this.placeholder)
       .onChange((text: string) => this.onInput(text))
   }
@@ -1056,21 +1059,28 @@ export struct CapsuleTrack {
   onSelect: (index: number) => void = (index: number) => {
   };
 
-  private chipItems(): ChipGroupItemOptions[] {
-    return this.chips.map((chip: CapsuleChip): ChipGroupItemOptions => ({
-      label: { text: chip.label }, allowClose: false
-    }));
-  }
-
-  private choose(indexes: number[]): void {
-    if (indexes.length !== 1) return;
-    const index: number = indexes[0];
-    if (Number.isInteger(index) && index >= 0 && index < this.chips.length && index !== this.selected) this.onSelect(index);
-  }
-
   build() {
-    ChipGroup({ items: this.chipItems(), selectedIndexes: [this.selected], multiple: false,
-      onChange: (indexes: number[]) => this.choose(indexes) })
+    Row({ space: 2 }) {
+      ForEach(this.chips, (chip: CapsuleChip, index: number) => {
+        Button({ type: ButtonType.Capsule }) {
+          Row({ space: 4 }) {
+            if (chip.symbol.length > 0) {
+              SymbolGlyph(symbolOf(chip.symbol)).fontSize(15)
+                .fontColor([index === this.selected ? Palette.accent() : Palette.text2()])
+            }
+            Text(chip.label).fontSize(Type.label).maxLines(1).minFontSize(11).maxFontSize(Type.label)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontColor(index === this.selected ? Palette.accent() : Palette.text2())
+          }.justifyContent(FlexAlign.Center).width('100%')
+        }.layoutWeight(1).height(Size.touch).padding(2)
+          .backgroundColor(index === this.selected ? Palette.card() : Color.Transparent)
+          .shadow(index === this.selected ? cardShadow() : { radius: 0, color: Color.Transparent })
+          .hoverEffect(HoverEffect.Highlight).accessibilitySelected(index === this.selected)
+          .accessibilityText(chip.label).onClick(() => {
+            if (index !== this.selected) this.onSelect(index);
+          })
+      }, (chip: CapsuleChip) => chip.label)
+    }.width('100%').padding(4).backgroundColor(Palette.control()).borderRadius(Radius.pill)
   }
 }
 

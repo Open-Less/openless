@@ -1,7 +1,7 @@
 import { Configuration, UIAbility, Want, abilityAccessCtrl } from '@kit.AbilityKit';
 import { ColorMetrics, window } from '@kit.ArkUI';
 import { Boot } from '../common/Boot';
-import { BundledOfflineModelState, prepareBundledOfflineModel } from '../common/BundledOfflineModel';
+import { BundledOfflineModelState, prepareSharedOfflineModel } from '../common/BundledOfflineModel';
 import { Store } from '../common/Store';
 
 export default class EntryAbility extends UIAbility {
@@ -28,13 +28,14 @@ export default class EntryAbility extends UIAbility {
   onCreate(want?: Want): void {
     this.clipboardRequested = want?.parameters?.requestClipboardPermission === true;
     this.queueRoute(want);
-    prepareBundledOfflineModel(this.context.filesDir, this.context.resourceManager)
+    prepareSharedOfflineModel(this.context)
       .then((state: BundledOfflineModelState): void => { Store.put<string>('bundledOfflineModelState', state); });
   }
 
   onNewWant(want?: Want): void {
     this.clipboardRequested = want?.parameters?.requestClipboardPermission === true;
     this.queueRoute(want);
+    if (this.clipboardRequested && this.pageLoaded && AppStorage.get<boolean>('appForeground')) this.requestClipboard();
   }
 
   onWindowStageDestroy(): void {

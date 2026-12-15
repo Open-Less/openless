@@ -1,3 +1,5 @@
+import { common } from '@kit.AbilityKit';
+import { imeGroupDir } from './ImeSharing';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
@@ -22,17 +24,56 @@ const ENOENT = 13900002;
 const RAWFILE_NOT_FOUND = 9001005;
 
 export type BundledOfflineModelState = 'ready' | 'missing' | 'invalid' | 'conflict' | 'io-error';
-let inFlight: Promise<BundledOfflineModelState> | undefined;
+let inFlight: Map<string, Promise<BundledOfflineModelState>> = new Map();
+
+// Keep native ModelStore's existing path. Only the packaged model is shared,
+// never the backend database, user-installed models or provider credentials.
+export async function prepareSharedOfflineModel(context: common.Context): Promise<BundledOfflineModelState> {
+  const group = await imeGroupDir(context);
+  if (group !== context.filesDir) {
+    const parent = context.filesDir + '/openless/models/' + CHANNEL;
+    const local = parent + '/' + MODEL_ID;
+    const target = group + '/openless/' + RAW_MODEL;
+    try {
+      const existing = await statIfPresent(local);
+      if (!existing || existing.isSymbolicLink()) {
+        const state = await prepareBundledOfflineModel(group, context.resourceManager);
+        if (state === 'ready') {
+          if (!existing) {
+            try {
+              await fs.mkdir(parent, true);
+            } catch (_) {
+              if (!(await statIfPresent(parent))?.isDirectory()) throw new Error('model directory unavailable');
+            }
+            try {
+              await fs.symlink(target, local);
+            } catch (_) {
+              if (!(await statIfPresent(local))?.isSymbolicLink()) throw new Error('model link unavailable');
+            }
+          }
+          const source = await fs.stat(target);
+          const resolved = await fs.stat(local);
+          return resolved.isDirectory() && resolved.ino === source.ino &&
+            (await fs.stat(local + '/' + READY)).ino === (await fs.stat(target + '/' + READY)).ino ? 'ready' : 'conflict';
+        }
+      }
+    } catch (_) {
+      // A filesystem may disallow cross-directory links. Never replace a local install.
+    }
+  }
+  return prepareBundledOfflineModel(context.filesDir, context.resourceManager);
+}
 
 export function prepareBundledOfflineModel(filesDir: string,
   resources: resourceManager.ResourceManager): Promise<BundledOfflineModelState> {
-  if (inFlight === undefined) {
-    inFlight = install(filesDir, resources).catch((): BundledOfflineModelState => {
-      console.warn('[OpenLess Model] bundled model I/O failed');
-      return 'io-error';
-    }).finally((): void => { inFlight = undefined; });
-  }
-  return inFlight;
+  const pending = inFlight.get(filesDir);
+  if (pending) return pending;
+  const task = install(filesDir, resources).catch((): BundledOfflineModelState => {
+    console.warn('[OpenLess Model] bundled model I/O failed');
+    return 'io-error';
+  }).finally((): void => { inFlight.delete(filesDir); });
+  inFlight.set(filesDir, task);
+  return task;
 }
 
 async function statIfPresent(path: string): Promise<fs.Stat | undefined> {

@@ -1,7 +1,7 @@
 import { InputMethodExtensionAbility, inputMethodEngine } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
 import { AbilityConstant } from '@kit.AbilityKit';
-import { preferences } from '@kit.ArkData';
+import { prepareSharedOfflineModel } from '../common/BundledOfflineModel';
 import { panelLayout } from './PanelLayout';
 import { imeStorage, inputSession } from './InputSession';
 import { initializeRime } from './RimeClient';
@@ -88,12 +88,9 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private async reloadAppLayout(): Promise<void> {
     const panel = this.panel;
     const creation = this.creation;
-    const request = this.showGeneration;
-    if (!panel || !creation || !this.ownsCreation(creation) || currentPanelCreation !== creation) return;
+    if (!this.active || !this.visible || !panel || !creation || !this.ownsCreation(creation) ||
+      currentPanelCreation !== creation) return;
     try {
-      await preferences.removePreferencesFromCache(this.context, 'ime_panel_layout');
-      if (!this.active || !this.visible || request !== this.showGeneration || this.panel !== panel ||
-        currentPanelCreation !== creation || !this.ownsCreation(creation)) return;
       await panelLayout.attach(panel, this.context);
     } catch (_) { console.warn('[OpenLess IME] app layout reload unavailable'); }
   }
@@ -136,6 +133,8 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     this.engine.on('keyboardShow', this.onShow);
     this.engine.on('keyboardHide', this.onHide);
     display.on('change', this.onDisplayChange);
+    // The extension can start before EntryAbility in its own sandbox.
+    prepareSharedOfflineModel(this.context);
     initializeRime(this.context.filesDir, this.context.resourceManager, 'rime-user', this.context.cacheDir).catch(() => {
       console.warn('[OpenLess IME] dictionary prewarm failed; retry on input');
     });

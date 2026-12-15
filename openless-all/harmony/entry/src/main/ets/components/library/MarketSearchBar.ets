@@ -1,4 +1,4 @@
-import { cardShadow, Palette, Space, Type } from '../../common/Theme';
+import { cardShadow, Palette, Radius, Space, Type } from '../../common/Theme';
 import { symbolOf } from '../Icons';
 
 /** Native editor and a separate, full-size clear/close target. */
@@ -24,7 +24,7 @@ export struct MarketSearchBar {
         .searchIcon({ size: 20, color: Palette.text2() })
         .cancelButton({ style: CancelButtonStyle.INVISIBLE })
         .enableKeyboardOnFocus(true)
-        .backgroundColor(Palette.card()).borderRadius(24).shadow(cardShadow())
+        .backgroundColor(Palette.card()).borderRadius(Radius.pill).shadow(cardShadow())
         .accessibilityText(this.placeholder)
         .onFocus(() => {
           this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 180, curve: Curve.Friction }, () => {
