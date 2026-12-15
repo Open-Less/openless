@@ -44,22 +44,6 @@ data class HistorySecondaryUiState(
     val searchClearanceDp: Int get() = HistorySecondaryRouteContract.SEARCH_CLEARANCE_DP
     val reflowKeepsListMounted: Boolean
         get() = HistorySecondaryRouteContract.KEEPS_LIST_MOUNTED_DURING_REFLOW
-
-    fun copy(
-        route: HistorySecondaryRoute = this.route,
-        query: String = this.query,
-        menuOpen: Boolean = this.menuOpen,
-        selection: HistorySelectionState = this.selection,
-        liftedRecordId: String? = this.liftedRecordId,
-        detailOpen: Boolean = this.detailOpen,
-    ): HistorySecondaryUiState = HistorySecondaryUiState(
-        route = route,
-        query = query,
-        menuOpen = menuOpen,
-        selection = selection,
-        liftedRecordId = liftedRecordId,
-        detailOpen = detailOpen,
-    )
 }
 
 const val QUERY_CODE_POINT_LIMIT: Int = 200

@@ -63,12 +63,12 @@ fun StyleRoute(
             .background(tokens.colors.canvas)
             .testTag(StyleRouteSemantics.ROOT)
             .padding(tokens.spacing.page),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         ) {
             BasicText(
                 text = state.route.title,
@@ -133,7 +133,7 @@ private fun StyleRouteContent(
         )
         is StyleRouteContent.Error -> Column(
             modifier = modifier.testTag(StyleRouteSemantics.ERROR),
-            verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+            verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         ) {
             BasicText(
                 text = "Could not load styles: ${content.message}",
@@ -168,7 +168,7 @@ private fun StyleRouteContent(
                     modifier = modifier
                         .fillMaxWidth()
                         .testTag(StyleRouteSemantics.LIST),
-                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
                 ) {
                     items(items, key = { it.id }) { item ->
                         StyleCard(item, state, onIntent)
@@ -212,7 +212,7 @@ private fun StyleCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 BasicText(text = item.name, style = tokens.typography.headline)

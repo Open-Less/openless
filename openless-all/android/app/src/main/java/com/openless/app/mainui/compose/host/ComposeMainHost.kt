@@ -396,9 +396,10 @@ class ComposeMainHost(
             is ComposeHostIntent.History -> {
                 historyHolder.dispatch(intent.value)
                 if (intent.value == HistoryIntent.CloseDetail || intent.value == HistoryIntent.Back) {
+                    val current = state.historySecondary ?: return
                     stateHolder.value = stateHolder.value.copy(
-                        historySecondary = state.historySecondary?.copy(
-                            route = HistorySecondaryRoute.List(state.historySecondary.route.entry),
+                        historySecondary = current.copy(
+                            route = HistorySecondaryRoute.List(current.route.entry),
                             detailOpen = false,
                         ),
                     )

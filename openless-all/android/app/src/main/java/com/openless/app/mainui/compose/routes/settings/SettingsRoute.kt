@@ -61,7 +61,7 @@ fun SettingsRoute(
             .background(tokens.colors.canvas)
             .testTag(SettingsRouteSemantics.ROOT)
             .padding(tokens.spacing.page),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
         BasicText(
             text = "Settings",
@@ -99,7 +99,7 @@ private fun SettingsRouteContent(
         )
         is SettingsRouteLoad.Error -> Column(
             modifier = modifier.testTag(SettingsRouteSemantics.ERROR),
-            verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+            verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         ) {
             BasicText(text = "Could not load settings: ${load.message}", style = tokens.typography.footnote)
             OpenLessSemanticButton(
@@ -153,7 +153,7 @@ private fun SettingsReadyContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(SettingsRouteSemantics.VERSION)
-                    .padding(vertical = tokens.spacing.control),
+                    .padding(vertical = tokens.spacing.card),
                 style = tokens.typography.caption.copy(color = tokens.colors.contentSecondary),
             )
         }
@@ -174,13 +174,13 @@ private fun SettingsRetentionSection(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(SettingsRouteSemantics.section("retention")),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
         BasicText(text = "History & audio", style = tokens.typography.subhead)
         OpenLessGlassSurface(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(tokens.spacing.card),
-                verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+                verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
             ) {
                 BasicText(text = "History retention days", style = tokens.typography.body)
                 BasicTextField(
@@ -195,7 +195,7 @@ private fun SettingsRetentionSection(
                         .background(tokens.colors.surfaceMuted, tokens.shapes.control)
                         .border(1.dp, tokens.colors.outline, tokens.shapes.control)
                         .testTag(SettingsRouteSemantics.row("retention-input"))
-                        .padding(tokens.spacing.control),
+                        .padding(tokens.spacing.card),
                 )
                 draft.validationMessage?.let {
                     BasicText(text = it, style = tokens.typography.footnote.copy(color = tokens.colors.error))
@@ -242,16 +242,16 @@ private fun SettingsAppearanceSection(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(SettingsRouteSemantics.section("appearance")),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
         BasicText(text = "Appearance", style = tokens.typography.subhead)
         OpenLessGlassSurface(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(tokens.spacing.card),
-                verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+                verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
             ) {
                 BasicText(text = "Theme", style = tokens.typography.body)
-                Row(horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
                     SettingsRouteTheme.values().forEach { theme ->
                         OpenLessSemanticButton(
                             label = theme.label,
@@ -283,7 +283,7 @@ private fun SettingsSection(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(SettingsRouteSemantics.section(id)),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
         BasicText(text = title, style = tokens.typography.subhead)
         OpenLessGlassSurface(modifier = Modifier.fillMaxWidth()) {
@@ -294,7 +294,7 @@ private fun SettingsSection(
                             .fillMaxWidth()
                             .testTag(SettingsRouteSemantics.row(row.id))
                             .padding(tokens.spacing.card),
-                        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+                        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
                     ) {
                         BasicText(row.title, modifier = Modifier.weight(1f), style = tokens.typography.body)
                         row.value?.let { BasicText(it, style = tokens.typography.footnote) }
@@ -331,7 +331,7 @@ private fun SettingsFeedback(state: SettingsRouteState, onIntent: (SettingsRoute
     }
     Column(
         modifier = Modifier.testTag(SettingsRouteSemantics.FEEDBACK),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.control),
+        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
         BasicText(
             text = message,
