@@ -256,7 +256,10 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             it.setOnTouchListener(null)
             it.isClickable = false
             it.isEnabled = false
-            (it as? OverlayBallWindow)?.disposeFace()
+            // Do not dispose a still-attached Compose ball here. bindNativeRoot()
+            // may be retrying the same WindowManager root after a bridge failure;
+            // disposal is terminal and would leave that root blank/unresponsive.
+            // removeOverlayRoot()/onDetachedFromWindow owns final face teardown.
         }
         nativeMirrorSession = null
         nativeObserver?.let { runCatching { it.close() } }
