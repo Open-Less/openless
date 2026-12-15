@@ -494,10 +494,10 @@ private fun Modifier.actionTarget(
             if (!enabled || !focused) return@onKeyEvent false
             when (event.key) {
                 Key.Enter, Key.NumPadEnter, Key.Spacebar, Key.DirectionCenter -> {
-                    if (event.type == KeyEventType.KeyDown) armed = event.key
+                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) armed = event.key
                     if (event.type == KeyEventType.KeyUp && armed == event.key) {
                         armed = null
-                        onClick()
+                        if (!event.nativeKeyEvent.isCanceled) onClick()
                     }
                     true
                 }

@@ -22,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.invisibleToUser
@@ -88,12 +89,8 @@ fun ComposeMochiShell(
     lightCanvas: OpenLessLightCanvas = OpenLessTheme.tokens.appearance.lightCanvas,
 ) {
     // Share the page's visibility decision with the sibling chrome, not its transform.
-    val words = rememberSaveable(state.bridge.route, state.bridge.section, state.historySecondary != null) {
-        mutableStateOf<WordEntry?>(null)
-    }
-    val preferences = rememberSaveable(state.bridge.route, state.bridge.section, state.historySecondary != null) {
-        mutableStateOf<SettingsEntry?>(null)
-    }
+    val words = rememberPageEntry(state, WordEntry.entries)
+    val preferences = rememberPageEntry(state, SettingsEntry.entries)
     val route = state.primaryNavigation.route
     val wordPage = route.id == PrimaryRouteId.VOCABULARY && words.value != null
     val settingsPage = preferences.value != null && (route.id == PrimaryRouteId.SETTINGS || route.id == PrimaryRouteId.HOME)
@@ -109,12 +106,28 @@ fun ComposeMochiShell(
         receded = detail,
         floating = { if (primary) FloatingChrome(state, onIntent) },
     ) {
-        OpenLessPageLayer(transparent = !wordPage && !detail) {
+        OpenLessPageLayer(transparent = !wordPage) {
             key(state.bridge.route, state.bridge.section, state.historySecondary != null) {
                 ComposeMochiShellContent(state, onIntent, Modifier.fillMaxSize().safeDrawingPadding(), words, preferences)
             }
         }
     }
+}
+
+// rememberSaveable inputs invalidate live state, but do not validate a restored
+// value. Save the owning route alongside the enum, never an editor draft.
+@Composable
+private fun <T : Enum<T>> rememberPageEntry(state: ComposeHostState, entries: List<T>): MutableState<T?> {
+    val owner = listOf(state.bridge.route, state.bridge.section, (state.historySecondary != null).toString())
+    val saver = Saver<MutableState<T?>, Any>(
+        save = { page -> page.value?.let { ArrayList(owner + it.name) } },
+        restore = { saved ->
+            val fields = saved as? List<*>
+            if (fields == null || fields.size != owner.size + 1 || fields.dropLast(1) != owner) null
+            else mutableStateOf<T?>(entries.firstOrNull { it.name == fields.last() })
+        },
+    )
+    return rememberSaveable(owner, saver = saver) { mutableStateOf<T?>(null) }
 }
 
 @Composable
@@ -157,6 +170,7 @@ private fun ComposeMochiShellContent(
                 dispatch = { onIntent(ComposeHostIntent.HistorySecondary(it)) },
             ) { records, dispatch ->
                 val secondaryDetailOpen = state.historySecondary.detailOpen
+                val detailMounted = state.history.detail != HistoryDetailPhase.Closed
                 HistorySecondaryScreen(
                     state = state.historySecondary,
                     history = state.history,
@@ -165,16 +179,17 @@ private fun ComposeMochiShellContent(
                     onRetry = { onIntent(ComposeHostIntent.History(HistoryIntent.Retry)) },
                     onIntent = dispatch,
                     onOpenRecord = { value -> onIntent(ComposeHostIntent.HistoryRecordOpened(value)) },
-                    modifier = if (secondaryDetailOpen || state.history.detail != HistoryDetailPhase.Closed) {
-                        Modifier
-                            .fillMaxSize()
+                    modifier = when {
+                        // Keep the filtered list and scroll position mounted. Only the later
+                        // HistoryScreen draws a list; its full-size scrim owns dismissal.
+                        detailMounted -> primaryLayer(masked = true).alpha(0f)
+                        secondaryDetailOpen -> Modifier.fillMaxSize()
                             .semantics(mergeDescendants = true) { invisibleToUser() }
-                    } else {
-                        Modifier.fillMaxSize()
+                        else -> Modifier.fillMaxSize()
                     },
                 )
                 if (state.history.listPhase == HistoryListPhase.Ready && state.history.hasMore &&
-                    !secondaryDetailOpen && !state.historySecondary.menuOpen &&
+                    !detailMounted && !secondaryDetailOpen && !state.historySecondary.menuOpen &&
                     state.historySecondary.liftedRecordId == null && !state.historySecondary.selection.isSelecting
                 ) {
                     OpenLessSemanticButton(
@@ -186,7 +201,7 @@ private fun ComposeMochiShellContent(
                         onClick = { onIntent(ComposeHostIntent.History(HistoryIntent.LoadMore)) },
                     )
                 }
-                if (state.history.detail != HistoryDetailPhase.Closed) {
+                if (detailMounted) {
                     HistoryScreen(
                         state = state.history,
                         onIntent = { onIntent(ComposeHostIntent.History(it)) },

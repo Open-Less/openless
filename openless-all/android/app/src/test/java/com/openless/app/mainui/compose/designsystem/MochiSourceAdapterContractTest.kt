@@ -46,10 +46,24 @@ class MochiSourceAdapterContractTest {
         actionsSource.requireParts("MochiButton(", "MochiIconButton(", "MochiProgressRing(", "yieldToScroll = true")
         for (name in listOf("MochiTextAction", "MochiIconAction")) {
             val implementation = actionsSource.substringAfter("fun $name(").substringBefore("\n}")
-            implementation.requireParts("enabled = enabled", "onClick = onClick", "content = content")
-            assertEquals(1, implementation.split("onClick = onClick").size - 1)
+            implementation.requireParts("enabled = enabled", "content = content", "yieldToScroll = true",
+                "remember { ReleaseGate() }", "modifier.then(ObserveRelease(gate))", "MochiHapticSpec.Off",
+                "onClick = {", "if (enabled && gate.allowed)", "feedback.tap()")
+            assertEquals(1, implementation.split("onClick =").size - 1)
+            assertEquals(1, implementation.split("onClick()").size - 1)
+            assertFalse(implementation.contains("onClick = onClick"))
         }
         assertFalse(actionsSource.contains(".clickable(") || actionsSource.contains(".pointerInput("))
+        val observer = actionsSource.substringAfter("private class ReleaseObserver").substringBefore("@Composable")
+        observer.requireParts("PointerEventPass.Initial", "it.id == owner", "!yielded && change.changedToUp()",
+            "PointerEventPass.Final", "if (!change.pressed) reset()", "change.previousPressed && change.isConsumed",
+            "onCancelPointerInput() = reset()", "owner = null", "gate.allowed = true")
+        assertFalse(actionsSource.contains(".consume(") || actionsSource.contains(".semantics {") ||
+            actionsSource.contains("detectTapGestures") || observer.contains("onClick"))
+        target.requireParts("remember(enabled)", "event.nativeKeyEvent.repeatCount == 0",
+            "if (!event.nativeKeyEvent.isCanceled) onClick()")
+        val release = target.substringAfter("KeyEventType.KeyUp && armed == event.key")
+        assertTrue(release.indexOf("armed = null") in 0 until release.indexOf("onClick()"))
         val label = controls.substringAfter("fun MochiButtonContent(").substringBefore("fun MochiSearchDecoration(")
         label.substringBefore("MochiMeasuredText(").requireParts("if (content != null)", "Row(content = content)", "return")
         label.requireParts("MochiMeasuredText(", "text = label", "tokens.colors.disabledContent",
@@ -102,6 +116,19 @@ class MochiSourceAdapterContractTest {
             "LocalCanvasBody provides true", "LocalOpenLessTokens provides body", "floating = floating",
             "Brush.radialGradient(", "drawRect(Color.Black, alpha = mask)", "motion.backdropMillis",
             "motion.skyExitMillis", "motion.skyMillis", "if (motion.reduced) blackTarget", "if (motion.reduced) skyTarget")
+        rootCall.requireParts("rememberPageEntry(state, WordEntry.entries)", "rememberPageEntry(state, SettingsEntry.entries)",
+            "listOf(state.bridge.route, state.bridge.section, (state.historySecondary != null).toString())",
+            "ArrayList(owner + it.name)", "fields.dropLast(1) != owner", "rememberSaveable(owner, saver = saver)",
+            "OpenLessPageLayer(transparent = !wordPage)", "PrimaryRouteId.HISTORY")
+        assertFalse(rootCall.contains("!wordPage && !detail"))
+        canvas.requireParts("canvas = tokens.colors.canvas.copy(alpha = 0f)", "if (receded) 1f else 0f")
+        shell.requireParts("val detailMounted = state.history.detail != HistoryDetailPhase.Closed",
+            "detailMounted -> primaryLayer(masked = true).alpha(0f)", "!detailMounted && !secondaryDetailOpen",
+            "if (detailMounted) {", "else -> Modifier.fillMaxSize()")
+        assertTrue(shell.indexOf("HistorySecondaryScreen(") in 0 until shell.indexOf("if (detailMounted) {"))
+        compose.resolve("history/HistoryScreen.kt").readText().requireParts(".background(tokens.colors.canvas)",
+            "blocked = state.detail != HistoryDetailPhase.Closed", ".matchParentSize()", "HistoryIntent.CloseDetail",
+            ".background(tokens.colors.surface, tokens.shapes.card)", ".verticalScroll(rememberScrollState())")
         assertFalse(canvas.contains("safeDrawingPadding") || canvas.contains("panelMillis"))
         val layers = adapter.resolve("BackdropLayers.kt").readText()
         layers.requireParts("MochiGraphics.blur", "MochiGraphicsLevel.High", "rememberMochiBackdrop(background = canvas)",
