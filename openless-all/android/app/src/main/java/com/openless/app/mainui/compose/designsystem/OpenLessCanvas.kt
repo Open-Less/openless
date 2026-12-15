@@ -41,20 +41,22 @@ fun OpenLessCanvas(
         OpenLessMochiAdapter.tokens(appearance, backdropAvailable = available)
     }
     val body = remember(appearance) { OpenLessMochiAdapter.tokens(appearance) }
+    val portal = remember { OpenLessPortalHost() }
     OpenLessTheme(tokens) {
         MochiBackdropLayers(
             canvas = tokens.colors.canvas,
             sampled = tokens.glass.enabled,
             modifier = modifier,
             source = {
-                CanvasBackground(tokens, receded)
+                CanvasBackground(tokens, receded || portal.recessed)
                 CompositionLocalProvider(
                     LocalCanvasBody provides true,
                     LocalOpenLessTokens provides body,
+                    LocalOpenLessPortal provides portal,
                     content = content,
                 )
             },
-            floating = floating,
+            floating = { portal.Render(floating = floating) },
         )
     }
 }

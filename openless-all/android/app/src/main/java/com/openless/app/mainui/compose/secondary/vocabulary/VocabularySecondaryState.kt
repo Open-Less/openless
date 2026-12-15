@@ -101,11 +101,14 @@ private data class Frame(
 )
 
 /** Replace with a fresh instance on route/filter changes or authoritative reload. Never restore pending work. */
-class VocabularySecondaryState private constructor(private val frame: Frame) {
+class VocabularySecondaryState private constructor(
+    private val frame: Frame,
+    private val supportsUndo: Boolean,
+) {
     companion object {
-        fun open(words: List<VocabularyWord>, total: Int): VocabularySecondaryState {
+        fun open(words: List<VocabularyWord>, total: Int, supportsUndo: Boolean = false): VocabularySecondaryState {
             require(total == words.size) // Never treat a bounded preview as the full dictionary.
-            return VocabularySecondaryState(Frame(words.snapshot()))
+            return VocabularySecondaryState(Frame(words.snapshot()), supportsUndo)
         }
     }
 
@@ -118,6 +121,7 @@ class VocabularySecondaryState private constructor(private val frame: Frame) {
     val pending get() = frame.pending
     val removal get() = frame.removal
     val toast get() = frame.toast
+    val canUndo get() = supportsUndo && frame.undo != null && !locked
     val uncertain get() = frame.uncertain
     internal val scope get() = frame.scope
     val visible = words.filter { it.visible }.let { Collections.unmodifiableList(it) }
@@ -131,7 +135,7 @@ class VocabularySecondaryState private constructor(private val frame: Frame) {
     private fun stay() = VocabularyStep(this)
     private fun next(value: Frame, effect: VocabularyEffect? = null): VocabularyStep {
         val reset = value.panel != panel || value.selecting != selecting || value.pending !== pending || value.removal !== removal
-        return VocabularyStep(VocabularySecondaryState(if (reset) value.copy(scope = Any()) else value), effect)
+        return VocabularyStep(VocabularySecondaryState(if (reset) value.copy(scope = Any()) else value, supportsUndo), effect)
     }
 
     private fun send(effect: VocabularyEffect) = next(frame.copy(pending = effect, toast = null, undo = null), effect)
@@ -145,7 +149,7 @@ class VocabularySecondaryState private constructor(private val frame: Frame) {
         is VocabularyEvent.Reply -> if (event.request !== pending) stay() else complete(event.request, event.result)
         is VocabularyEvent.Expire -> if (event.toast !== toast) stay() else next(frame.copy(toast = null, undo = null))
         is VocabularyEvent.Settled -> if (event.removal !== removal) stay() else next(frame.copy(
-            removal = null, undo = event.removal, toast = notice(VocabularyNotice.Deleted),
+            removal = null, undo = event.removal.takeIf { supportsUndo }, toast = notice(VocabularyNotice.Deleted),
         ))
     }
 
