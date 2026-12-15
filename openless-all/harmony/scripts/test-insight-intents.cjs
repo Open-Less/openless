@@ -32,7 +32,30 @@ function load(file) {
 }
 modules['../components/Nav'] = load('ets/components/Nav.ets');
 const executor = new (load(intents[0].srcEntry).default)();
+async function testStartup() {
+  let starts = 0;
+  let restores = 0;
+  modules['libopenless_harmony.so'] = { default: { initBackend() {
+    starts++;
+    return '{"ok":true}';
+  } } };
+  modules['../HarmonyApi'] = { HarmonyApi: class {
+    configure() {}
+    async restoreCredentials() {
+      if (++restores === 1) throw new Error('vault unavailable');
+    }
+  } };
+  const { Runtime } = load('ets/data/Api.ets');
+  Runtime.attach({ filesDir: '/files', cacheDir: '/cache' });
+  const failed = await Promise.allSettled([Runtime.ensureBackend(), Runtime.ensureBackend()]);
+  assert.ok(failed.every(result => result.status === 'rejected'));
+  assert.deepEqual([starts, restores], [1, 1]);
+  await Promise.all([Runtime.ensureBackend(), Runtime.ensureBackend()]);
+  await Runtime.ensureBackend();
+  assert.deepEqual([starts, restores], [2, 2]);
+}
 async function test() {
+  await testStartup();
   const [open, update] = intents;
   assert.equal(update.srcEntry, open.srcEntry);
   assert.deepEqual(open.uiAbility.executeMode, ['foreground']);

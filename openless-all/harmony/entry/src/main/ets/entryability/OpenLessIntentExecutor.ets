@@ -39,25 +39,25 @@ export default class OpenLessIntentExecutor extends InsightIntentExecutor {
       const id = param['id'];
       const enabled = param['enabled'];
       if (typeof id !== 'string' || !id || (action === 'set_style_enabled' && typeof enabled !== 'boolean')) return false;
-      Runtime.ensureBackend();
+      await Runtime.ensureBackend();
       if (!(await Api.stylePacks()).some((pack: StylePack) => pack.id === id)) return false;
       if (action === 'activate_style') await Api.activateStylePack(id);
       else await Api.setStylePackEnabled(id, enabled as boolean);
     } else if (action === 'set_pipeline') {
       const mode = param['mode'];
       if (mode !== 'traditional' && mode !== 'multimodal') return false;
-      Runtime.ensureBackend();
+      await Runtime.ensureBackend();
       await Api.writePipelineMode(mode as string);
     } else if (action === 'set_bool') {
       const pointer = param['pointer'];
       const value = param['value'];
       if (typeof pointer !== 'string' || !AUDIO_SWITCHES.includes(pointer) || typeof value !== 'boolean') return false;
-      Runtime.ensureBackend();
+      await Runtime.ensureBackend();
       await Api.writeBool(pointer, value, (await Api.settings()).revision);
     } else if (action === 'set_translation_target') {
       const target = param['target'];
       if (typeof target !== 'string') return false;
-      Runtime.ensureBackend();
+      await Runtime.ensureBackend();
       const config = await Api.translationConfig();
       if (!config.writable || (target !== '' && !config.catalog.some((item: TranslationLanguage) => item.nativeName === target))) {
         return false;

@@ -173,7 +173,7 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       Runtime.attach(context);
-      Runtime.ensureBackend();
+      await Runtime.ensureBackend();
       try {
         const info = bundleManager.getBundleInfoForSelfSync(
           bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
@@ -181,7 +181,6 @@ struct Index {
       } catch (error) {
         console.warn('[OpenLess Boot] version unavailable');
       }
-      await Api.bridgeOf().restoreCredentials();
       // Hydration must precede pending-flow restoration; do not block first paint.
       LoginSession.resume();
       try { await PcShortcuts.load(context); } catch (error) {

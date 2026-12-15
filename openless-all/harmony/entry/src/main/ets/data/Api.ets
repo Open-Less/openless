@@ -703,7 +703,7 @@ export interface NetworkState {
 
 /** Convenience wrapper: the app context is needed by the capability layer only. */
 export class Runtime {
-  private static ready: boolean = false;
+  private static startup?: Promise<void>;
   private static filesDir: string = '';
   private static cacheDir: string = '';
 
@@ -714,12 +714,24 @@ export class Runtime {
   }
 
   // UIAbility background execution can precede creation of the Index page.
-  static ensureBackend(): void {
-    if (Runtime.ready) return;
+  static async ensureBackend(): Promise<void> {
+    if (!Runtime.startup) Runtime.startup = Runtime.startBackend();
+    const startup = Runtime.startup;
+    try {
+      await startup;
+    } catch (error) {
+      if (Runtime.startup === startup) Runtime.startup = undefined;
+      if (error instanceof Error) throw error;
+      throw new Error('后端启动失败');
+    }
+  }
+
+  private static async startBackend(): Promise<void> {
     if (!Runtime.filesDir || !Runtime.cacheDir) throw new Error('应用目录尚未就绪');
     const wire = nativeHost.initBackend(Runtime.filesDir + '/openless', Runtime.cacheDir + '/openless');
     const reply = JSON.parse(wire) as NativeReply;
     if (!reply.ok) throw new Error(reply.error || '后端启动失败');
-    Runtime.ready = true;
+    // Rust starts journal recovery only after the vault signals __credentials_ready.
+    await Api.bridgeOf().restoreCredentials();
   }
 }
