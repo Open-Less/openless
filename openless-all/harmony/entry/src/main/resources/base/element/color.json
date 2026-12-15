@@ -406,6 +406,10 @@
     {
       "name": "c_dock_tint",
       "value": "#26FFFFFF"
+    },
+    {
+      "name": "c_bg_transparent",
+      "value": "#00ECEEF2"
     }
   ]
 }

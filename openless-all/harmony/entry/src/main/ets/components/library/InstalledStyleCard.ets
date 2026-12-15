@@ -60,12 +60,20 @@ export struct InstalledStyleCard {
                 .backgroundColor(this.active ? Palette.accent() : Color.Transparent).borderRadius(Radius.pill)
                 .border({ width: 0.75, color: Palette.accent() })
             }.width(74).height(44).padding(0).backgroundColor(Color.Transparent)
-              .enabled(this.usable && !this.disabled && !this.active).stateEffect(false)
+              .enabled(this.usable && !this.disabled).stateEffect(false)
               .scale({ x: this.actionPress.scale, y: this.actionPress.scale })
-              .onTouch((event: TouchEvent) => this.actionPress.touch(this.getUIContext(), event, '', 0.95))
+              .onTouch((event: TouchEvent) => {
+                if (!this.active) {
+                  this.actionPress.touch(this.getUIContext(), event, '', 0.95)
+                }
+              })
               .accessibilityText(this.active ? this.name + '使用中' : '使用' + this.name)
               .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
-              .onClick(() => this.onUse())
+              .onClick(() => {
+                if (!this.active) {
+                  this.onUse()
+                }
+              })
           }
         }.width(74).height(44).justifyContent(FlexAlign.Center)
       }

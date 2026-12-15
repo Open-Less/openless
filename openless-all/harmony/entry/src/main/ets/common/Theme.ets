@@ -13,6 +13,10 @@
 /** Semantic color roles. Every getter resolves through the resource manager. */
 export class Palette {
   /** Canvas behind the content (system gray). */
+  static bgTransparent(): Resource {
+    return $r('app.color.c_bg_transparent');
+  }
+
   static bg(): Resource {
     return $r('app.color.c_bg');
   }

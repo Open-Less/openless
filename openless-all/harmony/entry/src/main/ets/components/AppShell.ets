@@ -125,7 +125,7 @@ export struct AppShell {
           .id('shell-content-viewport')
         if (!this.dockHidden()) {
           Stack() {}.width('100%').height(Layout.DOCK_FADE_HEIGHT)
-            .linearGradient({ angle: 180, colors: [[Color.Transparent, 0], [Palette.bg(), 1]] })
+            .linearGradient({ angle: 180, colors: [[Palette.bgTransparent(), 0], [Palette.bg(), 1]] })
             .hitTestBehavior(HitTestMode.None)
         }
         this.floatingDock()
