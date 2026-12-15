@@ -2,14 +2,16 @@ package com.openless.app.mainui.compose.host
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -94,10 +96,10 @@ fun ComposeMochiShell(
     val route = state.primaryNavigation.route
     val wordPage = route.id == PrimaryRouteId.VOCABULARY && words.value != null
     val settingsPage = preferences.value != null && (route.id == PrimaryRouteId.SETTINGS || route.id == PrimaryRouteId.HOME)
-    val primary = state.historySecondary == null && !wordPage && !settingsPage &&
+    val primary = !state.recoveryClosed && state.historySecondary == null && !wordPage && !settingsPage &&
         route.toFabRouteOrNull() != FabRoute.MARKET && route.toFabRouteOrNull() != FabRoute.TRANSLATION
     // HistoryDetailSheet is a real 82%-height sheet. The FAB flyout is not.
-    val detail = state.history.detail != HistoryDetailPhase.Closed && (state.historySecondary != null ||
+    val detail = !state.recoveryClosed && state.history.detail != HistoryDetailPhase.Closed && (state.historySecondary != null ||
         (primary && ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id == PrimaryRouteId.HISTORY))
     OpenLessCanvas(
         appearance = shellAppearance(state.settings, lightCanvas),
@@ -134,21 +136,28 @@ private fun <T : Enum<T>> rememberPageEntry(state: ComposeHostState, entries: Li
 private fun ComposeHostFallbackNotice(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
+    modifier: Modifier,
+    content: @Composable BoxScope.() -> Unit,
 ) {
-    val notice = state.migrationNotice ?: state.hostError ?: return
     val tokens = OpenLessTheme.tokens
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(tokens.spacing.page),
-        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-    ) {
-        BasicText(notice, style = tokens.typography.body)
-        OpenLessSemanticButton(
-            label = "Return to Views",
-            state = OpenLessComponentState(),
-            onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
-        )
+    // Reserve space instead of laying the recovery actions over the history header.
+    Column(modifier) {
+        Box(Modifier.weight(1f).fillMaxWidth(), content = content)
+        val history = state.historySecondary
+        val covered = state.history.detail != HistoryDetailPhase.Closed || history?.detailOpen == true ||
+            history?.menuOpen == true || history?.liftedRecordId != null
+        if (!covered && (state.migrationNotice != null || state.connectionNotice != null)) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(tokens.spacing.page),
+                verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+            ) {
+                HostRecovery(state, onIntent)
+                OpenLessSemanticButton(
+                    label = "Return to Views",
+                    onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
+                )
+            }
+        }
     }
 }
 
@@ -160,8 +169,15 @@ private fun ComposeMochiShellContent(
     wordState: MutableState<WordEntry?>,
     preferencesState: MutableState<SettingsEntry?>,
 ) {
-    Box(modifier = modifier) {
-        if (state.historySecondary != null) {
+    // A terminal host only accepts ReturnToViews. A restored sheet or FAB must not trap focus.
+    if (state.recoveryClosed) {
+        Box(modifier.padding(vertical = OpenLessTheme.tokens.spacing.section)) {
+            ComposeHostChrome(state = state, onIntent = onIntent)
+        }
+        return
+    }
+    if (state.historySecondary != null) {
+        ComposeHostFallbackNotice(state, onIntent, modifier) {
             val tokens = OpenLessTheme.tokens
             HistoryFrame(
                 state = state.historySecondary,
@@ -209,9 +225,10 @@ private fun ComposeMochiShellContent(
                     )
                 }
             }
-            ComposeHostFallbackNotice(state, onIntent)
-            return@Box
         }
+        return
+    }
+    Box(modifier = modifier) {
         var words by wordState
         var preferences by preferencesState
         val section = preferences
@@ -429,47 +446,11 @@ private fun ComposeHostChrome(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = tokens.spacing.page),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
-        state.hostError?.let { error ->
-            OpenLessGlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                contentDescription = "Compose host error",
-            ) {
-                BasicText(
-                    text = error,
-                    modifier = Modifier.padding(tokens.spacing.card),
-                    style = tokens.typography.body,
-                )
-            }
-        }
-        state.migrationNotice?.let { notice ->
-            OpenLessGlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                contentDescription = "Migration notice",
-            ) {
-                Column(
-                    modifier = Modifier.padding(tokens.spacing.card),
-                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-                ) {
-                    BasicText(notice, style = tokens.typography.body)
-                    OpenLessSemanticButton(
-                        label = "OK",
-                        state = OpenLessComponentState(),
-                        onClick = { onIntent(ComposeHostIntent.DismissMigrationNotice) },
-                    )
-                }
-            }
-        }
-        if (state.hostError != null || state.bridge.error != null) {
-            OpenLessSemanticButton(
-                label = "Retry",
-                state = OpenLessComponentState(),
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { onIntent(ComposeHostIntent.Retry) },
-            )
-        }
+        HostRecovery(state, onIntent)
         OpenLessSemanticButton(
             label = "Return to Views",
             state = OpenLessComponentState(),
