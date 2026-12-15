@@ -87,6 +87,7 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
+    androidResources { noCompress += "wav" } // Preserve the fork's sound asset policy in the final APK.
     packaging {
         // Match the compact baseline policy; stripping occurs only in isolated
         // staging, never by editing a shared native cache or source symlink.
@@ -98,6 +99,7 @@ android {
 kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_1_8) }
 
 dependencies {
+    implementation(project(":mochi-adapter"))
     implementation("androidx.core:core:1.13.1")
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.annotation:annotation:1.9.1")

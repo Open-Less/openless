@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openless.app.mainui.compose.designsystem.mochi.MochiButtonContent
+import com.openless.app.mainui.compose.designsystem.mochi.MochiFabGlyph
+import com.openless.app.mainui.compose.designsystem.mochi.MochiRoot
 import com.openless.app.mainui.compose.designsystem.mochi.MochiSearchDecoration
 import com.openless.app.mainui.compose.designsystem.mochi.mochiAction
 
@@ -87,6 +89,7 @@ data class OpenLessColors(
     val glassPressed: Color,
     val glassBorder: Color,
     val dockSelection: Color,
+    val isDark: Boolean = false,
 ) {
     val isFlat: Boolean get() = glassContainer == surface
 
@@ -119,6 +122,7 @@ data class OpenLessColors(
         )
 
         private val Dark = OpenLessColors(
+            isDark = true,
             canvas = Color.Black,
             surface = Color(0xFF1C1C1E),
             surfaceElevated = Color(0xFF2C2C2E),
@@ -357,10 +361,16 @@ object OpenLessTheme {
         tokens: OpenLessTokens = OpenLessMochiAdapter.tokens(),
         content: @Composable () -> Unit,
     ) {
-        androidx.compose.runtime.CompositionLocalProvider(
-            LocalOpenLessTokens provides tokens,
-            content = content,
-        )
+        val colors = tokens.colors
+        MochiRoot(
+            dark = colors.isDark,
+            accent = colors.accent,
+            onAccent = colors.onAccent,
+            surface = colors.surface,
+            onSurface = colors.contentPrimary,
+        ) {
+            androidx.compose.runtime.CompositionLocalProvider(LocalOpenLessTokens provides tokens, content = content)
+        }
     }
 }
 
@@ -439,6 +449,11 @@ fun OpenLessSearchField(
             .padding(horizontal = tokens.spacing.card, vertical = 8.dp),
         decorationBox = { field -> MochiSearchDecoration(query, placeholder, field) },
     )
+}
+
+@Composable
+fun OpenLessFabIcon(expanded: Boolean, enabled: Boolean) {
+    MochiFabGlyph(expanded, enabled, OpenLessTheme.tokens.colors.disabledContent)
 }
 
 @Composable

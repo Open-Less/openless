@@ -1,7 +1,6 @@
 # Mochi compatibility, licensing, and adapter boundary
 
-Status: compatibility ledger only. This Issue does not add Mochi to the product
-classpath and does not create a feature-facing API.
+Status: production source integration, not binary or distribution acceptance.
 
 ## Verified pins and compatibility
 
@@ -14,25 +13,20 @@ classpath and does not create a feature-facing API.
 - OpenLess minimum SDK: `26`
 - Mochi source declares Kotlin `2.3.0`, Compose BOM `2025.04.01`, compile SDK
   `36`, min SDK `23`, and JVM target `17` at the pinned revision.
-- The isolated adapter coordinates are
-  `com.github.HKLHaoBin.mochi-compose:mochi-compose:<SHA>` and
-  `com.github.HKLHaoBin.mochi-compose:mochi-icons:<SHA>` through JitPack. The
-  current Android settings do not enable JitPack, so these aliases are recorded
-  for the future adapter only and are not resolved by the application module.
-
-Compatibility conclusion: the Android API floor is compatible because OpenLess
-runs at min SDK 26, above Mochi's stated 23. The Kotlin 2.2.10 versus Mochi's
-2.3.0 and Compose 1.8.3 versus Mochi's pinned Compose BOM are compatibility
-risks, not verified build compatibility. Mochi is pre-1.0 and documents minor
-release source incompatibility. The adapter must therefore own all dependency
-translation and must not expose Mochi types to feature code.
-
-The current OpenLess module uses direct Compose 1.8.3 artifacts and does not
-currently resolve the ledger's Mochi coordinates. The version-catalog aliases
-are a source-pin record for the future adapter, not a hard M1 implementation
-dependency. Adding them to a production classpath is deferred until an
-OpenLess-owned adapter module and its isolated repository / resolution policy
-are reviewed.
+- The fork's main sets are compiled from source with the host Kotlin and Compose
+  plugins (2.2.10), not imported as 2.3.0 AARs. Both libraries and the isolated
+  adapter target JVM 17; the app remains at JVM 1.8 and calls non-inline wrappers.
+  The two fork projects need SDK 36 in addition to the app's 37. No metadata
+  suppression, force or downgrade. Source/API and binary compatibility remain
+  risks, not verified build compatibility.
+- Published Gradle metadata: Capsule 2.1.3 requests Compose 1.10.1 at runtime;
+  Backdrop 1.0.6 requests 1.10.3, Shapes 1.2.0 and Kotlin stdlib 2.3.10.
+  Immutable 0.5.2 and MaterialKolor 4.1.1 request stdlib 2.3.0. Direct app
+  declarations are not a resolved version report. Check both classpaths and
+  verify metadata, Compose test compatibility and D8/R8 before acceptance.
+- Complete sources and Lucide tables, WAVs, profiles and resources increase build
+  work and potential APK size. Icon preloading uses the library IO path. Measure
+  first display, window effects and size; no performance claim. Keep glass off.
 
 ## Adapter contract
 
@@ -41,7 +35,7 @@ OpenLess-owned components, semantic tokens, and typed state/intent contracts.
 They must not import `ui.feice.mochi`, `com.github.feice11`,
 `io.github.feice11`, or any other third-party UI package.
 
-A future adapter must:
+The :mochi-adapter module must:
 
 1. be the only production source set that imports Mochi;
 2. map Mochi behavior to OpenLess-owned components, tokens, states, and
@@ -87,5 +81,5 @@ legacy fallback remain unchanged.
 The source pin and compatibility values were checked against the local Mochi
 repository's GitHub commit/tree and build metadata at the exact SHA, and the
 OpenLess Android files at the Issue base SHA.
-This document is documentation/contract evidence only; no APK, emulator, ADB,
+This is source evidence only; no APK, emulator, ADB,
 device, or CI result is claimed.

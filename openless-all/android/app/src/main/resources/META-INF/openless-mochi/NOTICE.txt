@@ -5,7 +5,18 @@ https://github.com/HKLHaoBin/mochi-compose/commit/ab16d1a2b8e2c348c0196e7762ce9e
 Modified by OpenLess: MochiMeasuredText.kt adapts measurement and button
 sizing. MochiControls.kt adapts button content, search decoration and solid
 FAB press feedback to OpenLess styling, accessibility and Foundation input.
-Only these source portions are included. See LICENSE.txt for the terms.
+These modifications concern only the earlier source subset listed below.
+The same revision also supplies the complete mochi-compose and mochi-icons
+Android main source sets as build dependencies. See LICENSE.txt (Apache-2.0),
+META-INF/mochi-compose/THIRD_PARTY_NOTICES.md and its mochi-icons/ASSET_NOTICES.md.
+
+Lucide 1.86.0 (ISC) and Feather portions (MIT): see assets/mochi-icons/LICENSE-lucide.txt.
+Cresto / Glasense (Apache-2.0): see META-INF/mochi-compose/LICENSE-Cresto.txt
+and NOTICE-Cresto.txt. Kyant Capsule, Backdrop and Shapes, AndroidX,
+kotlinx.collections.immutable and Mochi's procedural sounds: Apache-2.0.
+MaterialKolor material-color-utilities 4.1.1: see LICENSE-MaterialKolor.txt (MIT).
+The liquid.refract.im WebGL original is proprietary; Mochi reports permission
+to port and publish it. This notice grants no additional rights.
 
 25ee6810336be2bab00d489fed078b41e8ddfd10  mochi-compose/src/main/java/ui/feice/mochi/basic/Text.kt
 b26c3566be26acdefbd373984537e714bd6406fd  mochi-compose/src/main/java/ui/feice/mochi/basic/MochiButtonDefaults.kt

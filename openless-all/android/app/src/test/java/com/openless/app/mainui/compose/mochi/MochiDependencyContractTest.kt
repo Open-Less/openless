@@ -26,10 +26,9 @@ class MochiDependencyContractTest {
         val violations = mutableListOf<String>()
         Files.walk(composeRoot).use { files ->
             files.filter { Files.isRegularFile(it) && it.toString().endsWith(".kt") }
-                .filter { !it.startsWith(composeRoot.resolve("designsystem")) }
                 .forEach { file ->
                     Files.readAllLines(file).forEachIndexed { index, line ->
-                        if (forbiddenImports.any { it.matches(line) }) {
+                        if (line.contains("ui.feice.mochi.") || forbiddenImports.any { it.matches(line) }) {
                             violations += "$file:${index + 1}: $line"
                         }
                     }
@@ -47,13 +46,15 @@ class MochiDependencyContractTest {
     fun compatibilityAndSourcePinAreRecordedInTheVersionCatalog() {
         val catalog = Files.readString(locateAndroidRoot().resolve("gradle/libs.versions.toml"))
         assertTrue(catalog.contains("mochiSourceSha = \"ab16d1a2b8e2c348c0196e7762ce9e39e2694ad3\""))
-        assertTrue(catalog.contains("mochi-compose"))
-        assertTrue(catalog.contains("mochi-icons"))
+        val stage = Files.readString(locateAndroidRoot().resolve("gradle/mochi-source.gradle.kts"))
+        assertTrue(stage.contains("https://github.com/HKLHaoBin/mochi-compose.git"))
+        assertTrue(stage.contains("findVersion(\"mochiSourceSha\")"))
+        assertTrue(stage.contains("mochi-compose/src/main"))
+        assertTrue(stage.contains("mochi-icons/src/main"))
         assertTrue(catalog.contains("kotlin = \"2.2.10\""))
         assertTrue(catalog.contains("compose = \"1.8.3\""))
         assertTrue(catalog.contains("compileSdk = \"37\""))
         assertTrue(catalog.contains("minSdk = \"26\""))
-        assertTrue(catalog.contains("group = \"com.github.HKLHaoBin.mochi-compose\""))
     }
 
     private fun locateAndroidRoot(): Path {

@@ -64,16 +64,27 @@ class MochiAdapterBoundaryContractTest {
     }
 
     @Test
-    fun versionCatalogPinsOnlyTheIsolatedAdapterCoordinates() {
-        val catalog = repoRoot.resolve("gradle/libs.versions.toml")
-        assertTrue("missing version catalog: $catalog", catalog.isRegularFile())
-        val text = catalog.readText()
-        assertTrue(text.contains("mochiSourceSha = \"ab16d1a2b8e2c348c0196e7762ce9e39e2694ad3\""))
-        assertTrue(text.contains("group = \"com.github.HKLHaoBin.mochi-compose\", name = \"mochi-compose\""))
-        assertTrue(text.contains("group = \"com.github.HKLHaoBin.mochi-compose\", name = \"mochi-icons\""))
-        assertTrue(text.contains("Reserved for the isolated OpenLess-owned adapter"))
-
-        val appBuild = repoRoot.resolve("app/build.gradle.kts").readText()
-        assertFalse("M1 must not add a hard Mochi implementation dependency", appBuild.contains("implementation(libs.mochi"))
+    fun forkIsAnImplementationDetailOfTheProductionAdapter() {
+        fun source(path: String) = repoRoot.resolve(path).readText()
+        val app = source("app/build.gradle.kts")
+        assertTrue(app.contains("implementation(project(\":mochi-adapter\"))"))
+        val adapter = source("mochi-adapter/build.gradle.kts")
+        for (module in listOf("mochi-compose", "mochi-icons")) {
+            assertFalse(app.contains(":$module"))
+            assertTrue(adapter.contains("implementation(project(\":$module\"))"))
+            assertFalse(adapter.contains("api(project(\":$module\"))"))
+            assertTrue(source("$module/build.gradle.kts").contains("setRoot(module.resolve(\"src/main\")"))
+        }
+        val compose = "app/src/main/java/com/openless/app/mainui/compose"
+        val design = source("$compose/designsystem/OpenLessDesignSystem.kt")
+        assertTrue(design.contains("MochiRoot("))
+        assertTrue(design.contains("MochiFabGlyph("))
+        assertTrue(source("$compose/components/fab/GlobalNavigationFab.kt").contains("OpenLessFabIcon("))
+        val impl = source("mochi-adapter/src/main/java/com/openless/app/mainui/compose/designsystem/mochi/OpenLessMochi.kt")
+        assertTrue(impl.contains("import ui.feice.mochi.theme.MochiTheme"))
+        assertTrue(impl.contains("MochiTheme("))
+        assertTrue(impl.contains("import ui.feice.mochi.icons.MochiLucideIcon"))
+        assertTrue(impl.contains("MochiLucideIcon("))
+        assertTrue(impl.contains("MochiTheme.colorScheme.onPrimary"))
     }
 }

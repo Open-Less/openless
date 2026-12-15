@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.components.DockLabels
 import com.openless.app.mainui.compose.accessibility.OpenLessAccessibilitySemantics
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
+import com.openless.app.mainui.compose.designsystem.OpenLessFabIcon
 import com.openless.app.mainui.compose.designsystem.OpenLessFloatingActionButton
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
@@ -122,10 +123,7 @@ fun GlobalNavigationFab(
                 .size(tokens.spacing.fab)
                 .semantics { contentDescription = fabSemantics.contentDescription },
         ) {
-            BasicText(
-                text = if (state.fabMenuOpen) "×" else "+",
-                style = tokens.typography.title.copy(color = tokens.colors.onAccent),
-            )
+            OpenLessFabIcon(expanded = state.fabMenuOpen, enabled = fabSemantics.enabled)
         }
     }
 }
