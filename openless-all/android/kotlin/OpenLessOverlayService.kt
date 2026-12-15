@@ -260,6 +260,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             // may be retrying the same WindowManager root after a bridge failure;
             // disposal is terminal and would leave that root blank/unresponsive.
             // removeOverlayRoot()/onDetachedFromWindow owns final face teardown.
+            (it as? OverlayBallWindow)?.render(OverlayVisualState.Idle, available = false, active = false)
         }
         nativeMirrorSession = null
         nativeObserver?.let { runCatching { it.close() } }
