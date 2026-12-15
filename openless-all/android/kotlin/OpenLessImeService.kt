@@ -1207,6 +1207,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     override fun onShowInputRequested(flags: Int, configChange: Boolean) =
         physicalKeyboard || physicalInput || super.onShowInputRequested(flags, configChange)
 
+    override fun onViewClicked(focusChanged: Boolean) {
+        super.onViewClicked(focusChanged)
+        resumeTouchTyping()
+    }
+
     private fun resumeTouchTyping() {
         if (!physicalInput) return
         physicalInput = false
@@ -4622,7 +4627,19 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 (bar.parent as? ViewGroup)?.removeView(bar)
                 val ime = context as OpenLessImeService
                 bar.onShowSoftKeyboard = ime::resumeTouchTyping
-                addView(bar, LayoutParams(-1, ime.dp(64)))
+                bar.onLanguage = { if (ime.canSwitchHardwareLanguage()) ime.toggleLatinInputMode() }
+                bar.onVoice = {
+                    if (!ime.isSensitiveField(ime.currentInputEditorInfo)) {
+                        ime.resumeTouchTyping()
+                        ime.startToolbarDictation()
+                    }
+                }
+                bar.onEmoji = {
+                    ime.resumeTouchTyping()
+                    ime.typingPanel?.openEmojiPanel()
+                }
+                bar.onDrag = { dx, dy -> ime.flexShell?.dragHardwareTools(dx, dy) }
+                addView(bar, LayoutParams(-1, -1))
             }
         }
         private var navigationColor: Int? = null
@@ -4633,7 +4650,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             if (childCount > 0) getChildAt(0).visibility = if (compact) View.GONE else View.VISIBLE
             if (compact) {
                 getChildAt(1).visibility = View.GONE
-                val height = resolveSize(ime!!.dp(64), heightMeasureSpec)
+                val height = resolveSize(ime!!.dp(hardware!!.heightDp), heightMeasureSpec)
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
                 return
             }

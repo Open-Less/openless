@@ -1127,7 +1127,7 @@ internal class ImeTypingPanel(
     }
 
 
-    private fun openEmojiPanel() {
+    internal fun openEmojiPanel() {
         if (listening || processing) return
         grid.cancelTouch(); candidateStrip.closeExpanded()
         body.findViewWithTag<View>("ime-kaomoji-panel")?.let { body.removeView(it) }
@@ -1174,6 +1174,7 @@ internal class ImeTypingPanel(
         val pageVisible=layer==ImeKeyboardLayer.SYMBOLS
         if(pageVisible!=symbolsVisible){symbolsVisible=pageVisible;if(pageVisible){val owner=studioOwner;owner?.symbolLayout("page"){rows->post{if(studioOwner===owner){pageSymbols=rows;paintPageSymbols()}}}};paintPageSymbols()}
         currentLanguage = language
+        hardwareBar.setLanguage(language == ImeTypingLanguage.PINYIN)
         currentLetterCase = letterCase
         preeditClear.contentDescription = if (english) "Clear pinyin" else "清除编码"
         currentLayer = layer
@@ -1195,7 +1196,7 @@ internal class ImeTypingPanel(
         }
     }
 
-    internal val hardwareBar by lazy { HardwareCandidateBar(context, palette) }
+    internal val hardwareBar by lazy { HardwareCandidateBar(context) }
     fun setCandidatePagination(loadMore: (() -> Unit)?, source: Any? = null) {
         hardwareBar.loadMore = loadMore?.let { load -> { _ -> load() } }
         candidateStrip.setPagination(loadMore, source)
@@ -1257,7 +1258,7 @@ internal class ImeTypingPanel(
         candidates = items
         candidatePreedit = preedit
         spelling = ImePinyinDisplay.from(preedit.orEmpty(), formatted)
-        hardwareBar.submit(spelling.text, items, composition)
+        hardwareBar.submit(if (preedit.isNullOrEmpty()) "" else spelling.text.ifEmpty { preedit }, items, composition)
         if (allowPinyinShadow() && !preedit.isNullOrEmpty()) grid.publishPinyin(preedit)
         val hasPreedit = !preedit.isNullOrEmpty()
         if (!hasPreedit) { preeditExpanded = false; updatePreeditEditing() }

@@ -66,6 +66,15 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     val hardwareOverlay get() = !voiceMode && (context as? OpenLessImeService)?.compactHardwarePanel() == true
     val floating get() = form == ImeKeyboardForm.Floating
     var onBoundsChanged: (() -> Unit)? = null
+    private var toolPosition: android.graphics.Point? = null
+    private var composing = false
+    fun dragHardwareTools(dx: Int, dy: Int) {
+        if (!hardwareOverlay || composing) return
+        val point = toolPosition ?: android.graphics.Point(visualBounds.left, visualBounds.top)
+        point.offset(dx, dy)
+        toolPosition = point
+        requestLayout()
+    }
     private var offsetX = prefs.getInt("ime_floating_x", 50) / 100f
     private var lift = prefs.getInt("ime_floating_y", 0) * density
     private var floatingWidth = prefs.getInt("ime_floating_width_dp", 0)
@@ -201,8 +210,10 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         val chosenHeight = resizeBounds?.height() ?: if (floatingHeight > 0) dp(floatingHeight) + extension else 0
         val heightSpec = if (floating && chosenHeight > 0) MeasureSpec.makeMeasureSpec(chosenHeight.coerceIn(minOf(dp(260)+extension, maxHeight), minOf(dp(520)+extension, maxHeight)), MeasureSpec.EXACTLY) else MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         if (hardware) {
-            visualWidth = minOf(dp(320), safeWidth)
-            visualHeight = minOf(dp(64), maxHeight)
+            val bar = typingPanel?.hardwareBar
+            composing = bar?.composing == true
+            visualWidth = minOf(dp(bar?.widthDp ?: 168), safeWidth)
+            visualHeight = minOf(dp(bar?.heightDp ?: 40), maxHeight)
             content.measure(MeasureSpec.makeMeasureSpec(visualWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(visualHeight, MeasureSpec.EXACTLY))
         } else if (voiceMode) {
             visualWidth = minOf(dp(210), safeWidth)
@@ -245,17 +256,19 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         if (hardwareOverlay) {
             val origin = IntArray(2)
             getLocationOnScreen(origin)
-            val cursor = (context as OpenLessImeService).hardwareCursor
+            val cursor = (context as OpenLessImeService).hardwareCursor.takeIf { composing }
+            val tools = toolPosition.takeUnless { composing }
             val left = safeFrame.left
             val top = safeFrame.top
             val maxX = left + gap
             val maxY = (safeFrame.bottom - visualHeight).coerceAtLeast(top)
-            val x = cursor?.let { (it.left.toInt() - origin[0]).coerceIn(left, maxX) } ?: (left + gap / 2)
+            val x = cursor?.let { (it.left.toInt() - origin[0]).coerceIn(left, maxX) } ?: tools?.x?.coerceIn(left, maxX) ?: (left + gap / 2)
             val y = cursor?.let {
                 val below = it.bottom.toInt() - origin[1] + dp(4)
                 val above = it.top.toInt() - origin[1] - dp(4) - visualHeight
                 (if (below <= maxY) below else above).coerceIn(top, maxY)
-            } ?: maxY
+            } ?: tools?.y?.coerceIn(top, maxY) ?: maxY
+            tools?.set(x, y)
             visualBounds.set(x, y, x + visualWidth, y + visualHeight)
             content.layout(x, y, visualBounds.right, visualBounds.bottom)
             gutter.setEmpty()

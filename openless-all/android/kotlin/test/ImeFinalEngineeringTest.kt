@@ -238,10 +238,10 @@ class ImeFinalEngineeringTest {
         val full = height()
         setField(ime, "physicalInput", true)
         shell.requestLayout()
-        assertEquals(ime.dp(64), height())
+        assertEquals(ime.dp(40), height())
         val bar = shell.findViewWithTag<HardwareCandidateBar>("ime-hardware-candidates")
         assertEquals(View.VISIBLE, bar.visibility)
-        assertEquals(ime.dp(64), bar.measuredHeight)
+        assertEquals(ime.dp(40), bar.measuredHeight)
         assertTrue(full > bar.measuredHeight)
         assertTrue(bar.findViewWithTag<View>("ime-show-soft-keyboard").performClick())
         assertEquals(full, height())
@@ -267,6 +267,14 @@ class ImeFinalEngineeringTest {
             layout(root, 1080, 960)
             return shell.touchBounds()
         }
+        val idle = position()
+        assertEquals(ime.dp(168), idle.width())
+        shell.dragHardwareTools(80, -90)
+        val moved = position()
+        assertEquals(idle.left + 80, moved.left)
+        assertEquals(idle.top - 90, moved.top)
+        val bar = shell.findViewWithTag<HardwareCandidateBar>("ime-hardware-candidates")
+        bar.submit("ni", emptyList(), null)
         val fallback = position()
         assertEquals(540, fallback.centerX())
         assertEquals(shell.height, fallback.bottom)
@@ -285,6 +293,10 @@ class ImeFinalEngineeringTest {
         assertEquals(shell.height - 40 - ime.dp(4), above.bottom)
         ime.onUpdateCursorAnchorInfo(android.view.inputmethod.CursorAnchorInfo.Builder().build())
         assertEquals(fallback, position())
+        bar.submit("", emptyList(), null)
+        assertEquals(moved, position())
+        ime.onViewClicked(false)
+        assertFalse(ime.compactHardwarePanel())
     }
 
     @Test fun voiceKeyDownRepeatAndReleaseBelongToOneShortcut() {
