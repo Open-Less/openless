@@ -156,7 +156,8 @@ impl History {
             (available - 38.0).max(1.0)
         };
         let mut text = String::new();
-        egui::ScrollArea::vertical()
+        let card_bg = ui.visuals().window_fill();
+        let detail_scroll = egui::ScrollArea::vertical()
             .id_salt(("text", id, self.tab))
             .max_height(height)
             .auto_shrink([false, false])
@@ -173,8 +174,21 @@ impl History {
                         )
                     }
                     Tab::Retranscription if pending => {
-                        ui.spinner();
-                        ui.weak(view.t("history.retranscribing"));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            crate::agent_loader::paint_loader(
+                                ui,
+                                ui.scope_id().with(("retranscribe", id)),
+                                crate::agent_loader::AgentState::Working,
+                                19.0,
+                                card_bg,
+                            );
+                            crate::agent_loader::status_shimmer_label(
+                                ui,
+                                view.t("history.retranscribing"),
+                                true,
+                            );
+                        });
                         return;
                     }
                     Tab::Retranscription if !transcribed => {
@@ -234,6 +248,7 @@ impl History {
                     self.materials.show(ui, view, item, notes);
                 }
             });
+        design::scroll_fade_masks(ui, &detail_scroll, card_bg, 20.0);
         if self.tab == Tab::Repolish {
             return;
         }
@@ -263,6 +278,11 @@ impl History {
             {
                 ui.ctx().copy_text(text);
                 self.copied = Some((self.tab, now + 1.5));
+                crate::motion::push_toast(
+                    ui.ctx(),
+                    view.t("common.copied"),
+                    crate::motion::ToastTone::Success,
+                );
                 ui.ctx().request_repaint_after_secs(1.5);
             }
         });

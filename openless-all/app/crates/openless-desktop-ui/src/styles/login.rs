@@ -65,50 +65,111 @@ impl Login {
             self.close(view);
             return;
         }
-        let dialog = egui::Modal::new(egui::Id::unique("github-sign-in")).show(context, |ui| {
-            ui.set_width((context.content_rect().width() - 60.0).clamp(180.0, 410.0));
-            ui.heading(view.t("marketplace.oauth.title"));
-            ui.add_space(8.0);
-            if let Some((login, _)) = &self.success {
-                ui.strong(
-                    view.t("marketplace.oauth.successAs")
-                        .replace("{{login}}", login),
-                );
-                return ui.button(view.t("common.close")).clicked();
-            }
-            if !view.busy(CANCEL) && self.error.is_none() && self.cancelled_start.is_none() {
-                if self.device.is_none() {
-                    self.start(ui, view, now);
-                }
-                if let Some(device) = &mut self.device {
-                    match device.tick(ui, view, now) {
-                        Ok(Some(login)) => {
-                            view.edit("marketplaceDevLogin", json!(login));
-                            view.actions.invalidate.extend_from_slice(ACCOUNT_DATA);
-                            self.success = Some((login, now + 1.2));
-                            self.device = None;
-                            context.request_repaint();
-                            context.request_repaint_after(Duration::from_millis(1200));
-                            return false;
-                        }
-                        Ok(None) => {}
-                        Err(error) => self.error = Some(error),
+        let modal_id = egui::Id::unique("github-sign-in");
+        let dark = context.theme() == egui::Theme::Dark;
+        let card_fill = if dark {
+            egui::Color32::from_rgb(30, 31, 35)
+        } else {
+            egui::Color32::WHITE
+        };
+        let card_stroke = egui::Stroke::new(
+            1.0,
+            if dark {
+                egui::Color32::from_rgb(52, 53, 58)
+            } else {
+                egui::Color32::from_rgb(228, 228, 231)
+            },
+        );
+        let dialog = egui::Modal::new(modal_id)
+            .backdrop_color(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 144))
+            .frame(
+                egui::Frame::new()
+                    .fill(card_fill)
+                    .stroke(card_stroke)
+                    .corner_radius(22)
+                    .inner_margin(24),
+            )
+            .show(context, |ui| {
+                let mut closed = false;
+                crate::motion::paint_modal_enter(ui, modal_id, |ui| {
+                    ui.set_width((context.content_rect().width() - 60.0).clamp(180.0, 410.0));
+                    ui.label(
+                        egui::RichText::new(view.t("marketplace.oauth.title"))
+                            .font(crate::ui::semibold(17.5)),
+                    );
+                    ui.add_space(10.0);
+                    if let Some((login, _)) = &self.success {
+                        ui.strong(
+                            view.t("marketplace.oauth.successAs")
+                                .replace("{{login}}", login),
+                        );
+                        ui.add_space(12.0);
+                        closed = crate::ui::primary_pill_button(ui, view.t("common.close"), true)
+                            .clicked();
+                        return;
                     }
-                }
-            }
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-                if ui.button(view.t("marketplace.oauth.retryBtn")).clicked() {
-                    self.close(view);
-                    self.open = true;
-                    context.request_repaint();
-                }
-            } else if self.device.is_none() {
-                ui.spinner();
-                ui.label(view.t("marketplace.oauth.generating"));
-            }
-            ui.button(view.t("marketplace.oauth.cancelBtn")).clicked()
-        });
+                    if !view.busy(CANCEL) && self.error.is_none() && self.cancelled_start.is_none()
+                    {
+                        if self.device.is_none() {
+                            self.start(ui, view, now);
+                        }
+                        if let Some(device) = &mut self.device {
+                            match device.tick(ui, view, now) {
+                                Ok(Some(login)) => {
+                                    view.edit("marketplaceDevLogin", json!(login));
+                                    view.actions.invalidate.extend_from_slice(ACCOUNT_DATA);
+                                    self.success = Some((login, now + 1.2));
+                                    self.device = None;
+                                    context.request_repaint();
+                                    context.request_repaint_after(Duration::from_millis(1200));
+                                    return;
+                                }
+                                Ok(None) => {}
+                                Err(error) => self.error = Some(error),
+                            }
+                        }
+                    }
+                    if let Some(error) = &self.error {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                        ui.add_space(8.0);
+                        if crate::ui::primary_pill_button(
+                            ui,
+                            view.t("marketplace.oauth.retryBtn"),
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.close(view);
+                            self.open = true;
+                            context.request_repaint();
+                        }
+                    } else if self.device.is_none() {
+                        ui.horizontal(|ui| {
+                            crate::agent_loader::paint_loader(
+                                ui,
+                                modal_id.with("oauth-loader"),
+                                crate::agent_loader::AgentState::Waiting,
+                                18.0,
+                                card_fill,
+                            );
+                            crate::agent_loader::status_shimmer_label(
+                                ui,
+                                view.t("marketplace.oauth.generating"),
+                                true,
+                            );
+                        });
+                    }
+                    ui.add_space(12.0);
+                    closed = crate::ui::secondary_button(
+                        ui,
+                        None,
+                        view.t("marketplace.oauth.cancelBtn"),
+                        true,
+                    )
+                    .clicked();
+                });
+                closed
+            });
         if dialog.inner || dialog.should_close() {
             self.close(view);
         }

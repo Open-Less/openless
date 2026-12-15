@@ -687,6 +687,11 @@ impl Editor {
                 if do_copy {
                     ui.ctx().copy_text(buf.clone());
                     self.copied_until.insert(account.to_owned(), now + 1.5);
+                    crate::motion::push_toast(
+                        ui.ctx(),
+                        view.t("common.copied"),
+                        crate::motion::ToastTone::Success,
+                    );
                 }
                 if commit && self.is_dirty(field) {
                     let trimmed = buf.trim().to_owned();
@@ -700,18 +705,13 @@ impl Editor {
                 let mut changed = false;
                 let mut commit = false;
                 let mut picked_choice: Option<String> = None;
-                let is_endpoint = account.ends_with(".endpoint");
+                // Reserve consistent trailing slot (`28px`) so dirty/saved toggling never shifts input width (`vibedesign.tips` No. 028).
                 let has_saved_check = !self.is_dirty(field) && !buf.trim().is_empty();
                 let validation_err = validate_field(account, &buf, &field.choices);
 
                 form_row(ui, label, None, false, |ui| {
                     let total_w = ui.available_width();
-                    let trailing_w = if is_endpoint || has_saved_check {
-                        28.0
-                    } else {
-                        0.0
-                    };
-                    let input_w = (total_w - trailing_w).max(120.0);
+                    let input_w = (total_w - 28.0).max(120.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let resp = styled_text_input(
@@ -731,15 +731,24 @@ impl Editor {
                         {
                             commit = true;
                         }
-                        if has_saved_check {
-                            let (check_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                        let (check_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                        let check_scale = crate::motion::spring_bool(
+                            ui,
+                            ui.scope_id().with(("saved-check", &self.provider, account)),
+                            has_saved_check,
+                            crate::motion::DURATION_SM,
+                            crate::motion::ease_overshoot,
+                        );
+                        if check_scale > 0.02 {
                             icons::paint(
                                 ui,
                                 "check",
                                 check_rect.center(),
-                                14.0,
-                                ui.visuals().weak_text_color(),
+                                (14.0 * check_scale).clamp(2.0, 16.0),
+                                ui.visuals()
+                                    .weak_text_color()
+                                    .gamma_multiply(check_scale.clamp(0.0, 1.0)),
                             );
                         }
                     });

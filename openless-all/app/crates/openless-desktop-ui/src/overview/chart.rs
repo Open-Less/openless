@@ -71,12 +71,28 @@ impl Overview {
                 }
 
                 if self.activity_cache.is_none() {
-                    let message = if view.loading("get_activity_stats") {
-                        Self::text(view, "common.loading")
-                    } else {
-                        Self::text(view, "overview.activityLoadError")
-                    };
-                    ui.label(message);
+                    if view.loading("get_activity_stats") {
+                        let sk_h = (content_height - 54.0).max(80.0);
+                        let (sk_rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), sk_h),
+                            egui::Sense::hover(),
+                        );
+                        let count = 7usize;
+                        let gap = 6.0;
+                        let bw = ((sk_rect.width() - gap * (count - 1) as f32) / count as f32).max(4.0);
+                        let heights = [0.35_f32, 0.55, 0.85, 0.65, 0.72, 0.48, 0.40];
+                        for i in 0..count {
+                            let h = (sk_rect.height() - 16.0) * heights[i];
+                            let x = sk_rect.left() + i as f32 * (bw + gap);
+                            let r = egui::Rect::from_min_max(
+                                egui::pos2(x, sk_rect.bottom() - 8.0 - h),
+                                egui::pos2(x + bw, sk_rect.bottom() - 8.0),
+                            );
+                            design::skeleton_rect(ui, r, 5.0);
+                        }
+                        return;
+                    }
+                    ui.label(Self::text(view, "overview.activityLoadError"));
                     retry(ui, view, "get_activity_stats");
                     return;
                 }
@@ -180,6 +196,7 @@ impl Overview {
                         ui.visuals().weak_text_color(),
                     );
                 }
+                let mut hovered_tip: Option<(egui::Pos2, String, String)> = None;
                 for (index, (date, value)) in bars.iter().enumerate() {
                     let height =
                         ((baseline - chart_top) * (*value as f32 / tallest as f32)).max(2.0);
@@ -188,23 +205,48 @@ impl Overview {
                         egui::pos2(left, baseline - height),
                         egui::pos2(left + bar_width, baseline),
                     );
+                    let hover_rect = egui::Rect::from_min_max(
+                        egui::pos2(left.max(rect.left()), rect.top()),
+                        egui::pos2(bar.right().min(rect.right()), baseline),
+                    );
+                    let bar_resp = ui.interact(
+                        hover_rect,
+                        ui.scope_id().with(("activity_day", date)),
+                        egui::Sense::hover(),
+                    );
+                    let hover_t = crate::motion::spring_bool(
+                        ui,
+                        bar_resp.id.with("bar-hover"),
+                        bar_resp.hovered(),
+                        crate::motion::DURATION_HOVER,
+                        crate::motion::ease_out,
+                    );
                     let today = index + 1 == bars.len();
-                    let color = if today {
+                    let base_color = if today {
                         ui.visuals().hyperlink_color
                     } else {
                         MUTED
                     };
                     let opacity = if *value == 0 {
-                        0.15
+                        0.15 + 0.18 * hover_t
                     } else if today {
                         1.0
                     } else {
-                        0.85
+                        0.82 + 0.18 * hover_t
                     };
+                    let bar_color = if hover_t > 0.01 && !today && *value > 0 {
+                        base_color.lerp_to_gamma(ui.visuals().hyperlink_color, hover_t * 0.45)
+                    } else {
+                        base_color
+                    };
+                    let lifted_bar = egui::Rect::from_min_max(
+                        egui::pos2(bar.left(), (bar.top() - 1.5 * hover_t).max(chart_top)),
+                        bar.max,
+                    );
                     painter.rect_filled(
-                        bar,
+                        lifted_bar,
                         if dense { 2.0 } else { 4.0 },
-                        color.gamma_multiply(opacity),
+                        bar_color.gamma_multiply(opacity),
                     );
                     if !dense {
                         let label = Self::period_value(view, *value, self.metric);
@@ -214,28 +256,21 @@ impl Overview {
                             egui::FontId::proportional(9.5)
                         };
                         let mut layout =
-                            egui::text::LayoutJob::simple_singleline(label, font, color);
+                            egui::text::LayoutJob::simple_singleline(label, font, bar_color);
                         layout.wrap.max_width = bar_width;
                         layout.wrap.max_rows = 1;
                         layout.wrap.break_anywhere = true;
                         let galley = painter.layout_job(layout);
                         let center = egui::pos2(bar.center().x, rect.top() + 7.0);
-                        painter.galley(center - galley.size() / 2.0, galley, color);
+                        painter.galley(center - galley.size() / 2.0, galley, bar_color);
                     }
-                    let hover_rect = egui::Rect::from_min_max(
-                        egui::pos2(left.max(rect.left()), rect.top()),
-                        egui::pos2(bar.right().min(rect.right()), baseline),
-                    );
-                    ui.interact(
-                        hover_rect,
-                        ui.scope_id().with(("activity_day", date)),
-                        egui::Sense::hover(),
-                    )
-                    .on_hover_text(format!(
-                        "{} · {}",
-                        local_date(date, view.locale, true),
-                        Self::period_value(view, *value, self.metric)
-                    ));
+                    if let Some(pos) = bar_resp.hover_pos() {
+                        hovered_tip = Some((
+                            pos,
+                            local_date(date, view.locale, true),
+                            Self::period_value(view, *value, self.metric),
+                        ));
+                    }
                     if self.period_days == 7
                         || index == 0
                         || index + 1 == bars.len()
@@ -276,6 +311,15 @@ impl Overview {
                             MUTED,
                         );
                     }
+                }
+                if let Some((pos, date_str, val_str)) = hovered_tip {
+                    crate::motion::cursor_tip(
+                        ui,
+                        ui.scope_id().with("overview-chart-tip"),
+                        pos,
+                        &date_str,
+                        Some(&val_str),
+                    );
                 }
             })
             .response

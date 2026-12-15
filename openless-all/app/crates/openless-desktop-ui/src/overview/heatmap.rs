@@ -192,22 +192,31 @@ impl Overview {
                         .min(4) as usize;
                     ui.painter().rect_filled(cell, 3.0, palette[level]);
                     if pointer.is_some_and(|point| cell.contains(point)) {
+                        ui.painter().rect_stroke(
+                            cell.expand(1.0),
+                            3.5,
+                            egui::Stroke::new(1.2, ui.visuals().text_color().gamma_multiply(0.7)),
+                            egui::StrokeKind::Outside,
+                        );
                         hovered = day
                             .filter(|day| *day < activity.year_dates.len())
                             .map(|day| (day, count));
                     }
                 }
-                if let Some((day, count)) = hovered {
+                if let (Some(pos), Some((day, count))) = (pointer, hovered) {
                     let label = Self::translated(
                         view,
                         "overview.activityCount",
                         "{{count}}",
                         &Self::number(view, count),
                     );
-                    response.on_hover_text(format!(
-                        "{} · {label}",
-                        local_date(&activity.year_dates[day], view.locale, true)
-                    ));
+                    crate::motion::cursor_tip(
+                        ui,
+                        ui.scope_id().with("overview-heatmap-tip"),
+                        pos,
+                        &local_date(&activity.year_dates[day], view.locale, true),
+                        Some(&label),
+                    );
                 }
             });
     }

@@ -101,16 +101,25 @@ impl Navigation {
                         view.navigate(Page::Overview);
                     }
                     let height = (ui.available_height() - ROW - 11.0).max(0.0);
-                    egui::ScrollArea::vertical()
+                    let rail_bg = design::sidebar(ui);
+                    let scroll_out = egui::ScrollArea::vertical()
+                        .id_salt("main-nav-scroll")
                         .max_height(height)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            let indicator = ui.painter().add(egui::Shape::Noop);
+                            let mut active_target = None;
                             for &(page, key, icon) in MAIN {
-                                if row(ui, view.t(key), icon, self.page == page, None).clicked() {
+                                let selected = self.page == page;
+                                let resp = row(ui, view.t(key), icon, selected, None, false);
+                                if selected {
+                                    active_target = Some((resp.id, resp.rect));
+                                }
+                                if resp.clicked() {
                                     view.navigate(page);
                                 }
                             }
-                            group(
+                            if let Some(target) = group(
                                 ui,
                                 view,
                                 "nav.group.style",
@@ -118,8 +127,10 @@ impl Navigation {
                                 STYLES,
                                 self.page,
                                 &mut self.styles,
-                            );
-                            group(
+                            ) {
+                                active_target = Some(target);
+                            }
+                            if let Some(target) = group(
                                 ui,
                                 view,
                                 "nav.group.tools",
@@ -127,8 +138,22 @@ impl Navigation {
                                 TOOLS,
                                 self.page,
                                 &mut self.tools,
-                            );
+                            ) {
+                                active_target = Some(target);
+                            }
+                            if let Some((id, rect)) = active_target {
+                                let animated = crate::motion::selection_rect(ui, id, rect);
+                                ui.painter().set(
+                                    indicator,
+                                    egui::Shape::rect_filled(
+                                        animated,
+                                        8,
+                                        ui.visuals().widgets.inactive.weak_bg_fill,
+                                    ),
+                                );
+                            }
                         });
+                    design::scroll_fade_masks(ui, &scroll_out, rail_bg, 20.0);
                     ui.add_space(10.0);
                     let (_, footer) = ui.allocate_space(vec2(ui.available_width(), ROW));
                     for &(page, key, icon) in FOOTER {
@@ -155,6 +180,7 @@ impl Navigation {
                             icon,
                             self.page == page,
                             None,
+                            true,
                         );
                         if page == Page::Settings && self.restore_focus {
                             item.request_focus();
@@ -212,27 +238,42 @@ fn group(
     children: &[(Page, &'static str)],
     current: Page,
     expanded: &mut bool,
-) {
+) -> Option<(egui::Id, Rect)> {
     let active = children.iter().any(|entry| entry.0 == current);
-    let header = row(ui, view.t(key), icon, active && !*expanded, Some(*expanded));
+    let header_active = active && !*expanded;
+    let header = row(ui, view.t(key), icon, header_active, Some(*expanded), false);
     if header.clicked() {
         *expanded = !*expanded;
     }
-    let progress = transition(ui, header.id.with("height"), *expanded, 0.26);
+    let mut active_target = header_active.then_some((header.id, header.rect));
+    let progress = transition(ui, header.id.with("height"), *expanded, 0.24);
     if progress > 0.0 {
         let height = (children.len() as f32 * (ROW + 1.0) + 2.0) * progress;
         let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
         let mut nested = design::child(ui, area, key);
-        nested.multiply_opacity(progress.clamp(0.0, 1.0));
         if !*expanded {
             nested.disable();
         }
-        for &(page, label) in children {
-            if row(&mut nested, view.t(label), "", page == current, None).clicked() {
+        for (idx, &(page, label)) in children.iter().enumerate() {
+            // Subtle staggered reveal per `vibedesign.tips` No. 027 (container opens, then items follow).
+            let stagger = (idx as f32 * 0.08).min(0.24);
+            let child_alpha = ((progress - stagger) / (1.0 - stagger)).clamp(0.0, 1.0);
+            let child_selected = page == current;
+            let resp = nested
+                .scope(|ui| {
+                    ui.multiply_opacity(child_alpha);
+                    row(ui, view.t(label), "", child_selected, None, false)
+                })
+                .inner;
+            if child_selected && *expanded {
+                active_target = Some((resp.id, resp.rect));
+            }
+            if resp.clicked() {
                 view.navigate(page);
             }
         }
     }
+    active_target
 }
 
 fn transition(ui: &Ui, id: egui::Id, expanded: bool, duration: f32) -> f32 {
@@ -240,15 +281,20 @@ fn transition(ui: &Ui, id: egui::Id, expanded: bool, duration: f32) -> f32 {
         return if expanded { 1.0 } else { 0.0 };
     }
     ui.ctx()
-        .animate_bool_with_time_and_easing(id, expanded, duration, |progress| {
-            crate::motion::bezier(progress, [0.42, 0.0, 0.58, 1.0])
-        })
+        .animate_bool_with_time_and_easing(id, expanded, duration, crate::motion::ease_in_out)
 }
 
-fn row(ui: &mut Ui, label: &str, icon: &str, active: bool, expanded: Option<bool>) -> Response {
+fn row(
+    ui: &mut Ui,
+    label: &str,
+    icon: &str,
+    active: bool,
+    expanded: Option<bool>,
+    paint_selected: bool,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
-    design::hover(ui, &response, active, 8);
+    design::hover(ui, &response, active && paint_selected, 8);
     let ink = if active || response.hovered() {
         ui.visuals().text_color()
     } else {
@@ -273,13 +319,12 @@ fn row(ui: &mut Ui, label: &str, icon: &str, active: bool, expanded: Option<bool
         );
     }
     let font = if active {
-        design::semibold(15.0)
+        design::semibold(14.5)
     } else {
-        design::medium(15.0)
+        design::medium(14.5)
     };
     if design::line(ui, title, label, font, ink) {
-        response.on_hover_text(label)
-    } else {
-        response
+        design::group_tooltip(ui, "main-nav", &response, label);
     }
+    response
 }

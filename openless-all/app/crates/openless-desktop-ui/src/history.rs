@@ -113,6 +113,11 @@ impl History {
                 if view.success("apply_quick_note_repolish") > before {
                     self.tab = Tab::Final;
                     self.notify(ui, "common.saved");
+                    crate::motion::push_toast(
+                        ui.ctx(),
+                        view.t("common.saved"),
+                        crate::motion::ToastTone::Success,
+                    );
                 }
             }
         }
@@ -123,6 +128,11 @@ impl History {
             self.last_delete = deletion;
             self.last_clear = clear;
             self.notify(ui, "common.deleted");
+            crate::motion::push_toast(
+                ui.ctx(),
+                view.t("common.deleted"),
+                crate::motion::ToastTone::Info,
+            );
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         self.header(ui, view, notes, has_more);

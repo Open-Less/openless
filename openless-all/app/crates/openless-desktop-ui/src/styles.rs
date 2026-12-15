@@ -51,7 +51,8 @@ impl Styles {
         if page == crate::Page::Style {
             self.images.sync(ui, view);
         }
-        egui::ScrollArea::vertical()
+        let panel_bg = ui.visuals().panel_fill;
+        let styles_scroll = egui::ScrollArea::vertical()
             .id_salt(match page {
                 crate::Page::Style => "styles.local.scroll",
                 crate::Page::AppStyles => "styles.routing.scroll",
@@ -68,6 +69,7 @@ impl Styles {
                     _ => {}
                 }
             });
+        crate::ui::scroll_fade_masks(ui, &styles_scroll, panel_bg, 22.0);
     }
 
     fn local(&mut self, ui: &mut egui::Ui, view: &mut crate::View<'_>) {
@@ -604,30 +606,66 @@ fn dialog(
     can_close: bool,
     content: impl FnOnce(&mut egui::Ui) -> bool,
 ) -> bool {
-    let modal = egui::Modal::new(egui::Id::unique(key))
-        .frame(crate::ui::panel(ui).inner_margin(20))
+    let id = egui::Id::unique(key);
+    let dark = ui.visuals().dark_mode;
+    let card_fill = if dark {
+        egui::Color32::from_rgb(30, 31, 35)
+    } else {
+        egui::Color32::WHITE
+    };
+    let card_stroke = egui::Stroke::new(
+        1.0,
+        if dark {
+            egui::Color32::from_rgb(52, 53, 58)
+        } else {
+            egui::Color32::from_rgb(228, 228, 231)
+        },
+    );
+    let modal = egui::Modal::new(id)
+        .backdrop_color(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 144))
+        .frame(
+            egui::Frame::new()
+                .fill(card_fill)
+                .stroke(card_stroke)
+                .corner_radius(22)
+                .inner_margin(24),
+        )
         .show(ui.ctx(), |ui| {
-            let viewport = ui.ctx().content_rect();
-            ui.set_width(width.min((viewport.width() - 72.0).max(180.0)));
-            ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
-            let close = ui
-                .horizontal(|ui| {
-                    let width = (ui.available_width() - 40.0).max(1.0);
-                    ui.add_sized(
-                        [width, 30.0],
-                        egui::Label::new(RichText::new(title).font(crate::ui::semibold(18.0)))
-                            .truncate(),
-                    )
-                    .on_hover_text(title);
-                    crate::ui::icon_button(ui, "close", close_label, 30.0, can_close).clicked()
-                })
-                .inner;
-            let done = egui::ScrollArea::vertical()
-                .id_salt("dialog-body")
-                .max_height((viewport.height() - 128.0).max(100.0))
-                .show(ui, content)
-                .inner;
-            close || done
+            let mut close_or_done = false;
+            crate::motion::paint_modal_enter(ui, id, |ui| {
+                let viewport = ui.ctx().content_rect();
+                ui.set_width(width.min((viewport.width() - 72.0).max(180.0)));
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                let close = ui
+                    .horizontal(|ui| {
+                        let width = (ui.available_width() - 40.0).max(1.0);
+                        ui.add_sized(
+                            [width, 30.0],
+                            egui::Label::new(RichText::new(title).font(crate::ui::semibold(17.5)))
+                                .truncate(),
+                        )
+                        .on_hover_text(title);
+                        crate::ui::icon_button(ui, "close", close_label, 30.0, can_close).clicked()
+                    })
+                    .inner;
+                let divider_slot = ui.painter().add(egui::Shape::Noop);
+                let divider_y = ui.next_widget_position().y - 4.0;
+                let divider_x = ui.available_rect_before_wrap().x_range();
+                let scroll_out = egui::ScrollArea::vertical()
+                    .id_salt((key, "dialog-body"))
+                    .max_height((viewport.height() - 140.0).max(100.0))
+                    .show(ui, content);
+                crate::ui::scroll_header_divider_at(
+                    ui,
+                    divider_slot,
+                    divider_x,
+                    divider_y,
+                    scroll_out.state.clamped_offset().y,
+                );
+                crate::ui::scroll_fade_masks(ui, &scroll_out, card_fill, 20.0);
+                close_or_done = close || scroll_out.inner;
+            });
+            close_or_done
         });
     can_close && (modal.inner || modal.should_close())
 }

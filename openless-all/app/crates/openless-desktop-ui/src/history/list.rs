@@ -45,7 +45,7 @@ impl History {
             ui.vertical_centered(|ui| {
                 ui.add_space(24.0);
                 if view.loading("history") {
-                    ui.spinner();
+                    design::skeleton_rows(ui, 4, 90.0, 12.0);
                 } else if !view.data("history").is_object() {
                     ui.weak(view.t("emptyStates.failed.historyTitle"));
                     if ui.button(view.t("emptyStates.tryAgain")).clicked() {
@@ -108,7 +108,8 @@ impl History {
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut clicked = None;
-        scroll.show_rows(ui, HEIGHT, total, |ui, rows| {
+        let card_bg = ui.visuals().window_fill();
+        let scroll_out = scroll.show_rows(ui, HEIGHT, total, |ui, rows| {
             if rows.end >= total.saturating_sub(2) {
                 view.more_history();
             }
@@ -131,6 +132,7 @@ impl History {
                 }
             }
         });
+        design::scroll_fade_masks(ui, &scroll_out, card_bg, 22.0);
         if let Some(item) = clicked {
             self.select(item);
             self.narrow_list_requested = false;
@@ -194,6 +196,11 @@ impl History {
         });
         if copied {
             self.notify(ui, "common.copied");
+            crate::motion::push_toast(
+                ui.ctx(),
+                view.t("common.copied"),
+                crate::motion::ToastTone::Success,
+            );
         }
     }
 }
@@ -225,11 +232,11 @@ fn record(ui: &mut Ui, view: &View<'_>, item: &Value, active: bool, check: Optio
         rect.right_top(),
         Align2::RIGHT_TOP,
         duration,
-        FontId::proportional(11.0),
+        FontId::monospace(11.0),
         design::dim(ui),
     );
     let time = Rect::from_min_size(rect.min, vec2(bounds.left() - rect.left() - 4.0, 15.0));
-    design::line(ui, time, &stamp, FontId::proportional(11.0), muted);
+    design::line(ui, time, &stamp, FontId::monospace(11.0), muted);
     let mut job =
         egui::text::LayoutJob::simple(title, FontId::proportional(12.0), ink, rect.width());
     job.wrap.max_rows = 2;

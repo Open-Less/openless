@@ -265,7 +265,8 @@ impl Vocabulary {
             .floor()
             .clamp(1.0, 8.0) as usize;
         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-        ScrollArea::vertical()
+        let panel_bg = ui.visuals().panel_fill;
+        let words_scroll = ScrollArea::vertical()
             .id_salt(("words", selected))
             .show_rows(
                 ui,
@@ -289,6 +290,7 @@ impl Vocabulary {
                     }
                 },
             );
+        design::scroll_fade_masks(ui, &words_scroll, panel_bg, 20.0);
     }
 
     fn toolbar(

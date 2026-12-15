@@ -77,7 +77,9 @@ impl Overview {
             12.0 + heading + 8.0 + grid_height + 8.0 + 44.0 + 12.0
         };
         let bottom = ui.next_widget_position().y + ui.available_height();
-        egui::ScrollArea::vertical()
+        let panel_bg = ui.visuals().panel_fill;
+        let overview_scroll = egui::ScrollArea::vertical()
+            .id_salt("overview-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -300,6 +302,7 @@ impl Overview {
                     self.heatmap(ui, view, today, vertical_year, year_height);
                 }
             });
+        design::scroll_fade_masks(ui, &overview_scroll, panel_bg, 22.0);
     }
 }
 

@@ -1,3 +1,4 @@
+mod agent_loader;
 mod cloud;
 mod downloads;
 mod guide;
@@ -416,6 +417,7 @@ impl eframe::App for Desktop {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
+        motion::paint_toasts(ui);
         self.dialogs(ui.ctx());
         #[cfg(feature = "desktop-qa")]
         if let Some(journey) = &mut self.journey {
@@ -442,60 +444,148 @@ impl eframe::App for Desktop {
 impl Desktop {
     fn dialogs(&mut self, context: &Context) {
         let label = |key: &str| self.strings[key].as_str().unwrap_or_default();
+        let modal_frame = |ui: &Ui| {
+            let dark = ui.visuals().dark_mode;
+            let fill = if dark {
+                egui::Color32::from_rgb(30, 31, 35)
+            } else {
+                egui::Color32::WHITE
+            };
+            let stroke = egui::Stroke::new(
+                1.0,
+                if dark {
+                    egui::Color32::from_rgb(52, 53, 58)
+                } else {
+                    egui::Color32::from_rgb(228, 228, 231)
+                },
+            );
+            Frame::new()
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(22)
+                .inner_margin(24)
+        };
         if let Some(error) = self.store.error.as_ref() {
-            let message = Modal::new(Id::unique("desktop-error")).show(context, |ui| {
-                ui.set_max_width(380.0_f32.min(context.content_rect().width() - 48.0));
-                ui.heading(label("common.operationFailed"));
-                ui.label(
-                    self.strings[error.as_str()]
-                        .as_str()
-                        .unwrap_or(error.as_str()),
-                );
-                ui.horizontal(|ui| {
-                    (
-                        ui.button(label("common.close")).clicked(),
-                        self.store.can_retry() && ui.button(label("common.retry")).clicked(),
-                    )
-                })
-                .inner
-            });
-            if message.inner.1 {
+            let id = Id::unique("desktop-error");
+            let mut close = false;
+            let mut retry = false;
+            let message = Modal::new(id)
+                .backdrop_color(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 148))
+                .frame(Frame::NONE)
+                .show(context, |ui| {
+                    motion::paint_modal_enter(ui, id, |ui| {
+                        modal_frame(ui).show(ui, |ui| {
+                            let width = 380.0_f32.min(context.content_rect().width() - 64.0).max(240.0);
+                            ui.set_width(width);
+                            ui.horizontal(|ui| {
+                                icons::icon(ui, "alert", 18.0, ui.visuals().error_fg_color);
+                                ui.add_space(2.0);
+                                ui.label(
+                                    egui::RichText::new(label("common.operationFailed"))
+                                        .font(ui::semibold(17.0)),
+                                );
+                            });
+                            ui.add_space(10.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        self.strings[error.as_str()]
+                                            .as_str()
+                                            .unwrap_or(error.as_str()),
+                                    )
+                                    .size(13.5)
+                                    .weak(),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(18.0);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                if self.store.can_retry()
+                                    && ui::primary_pill_button(ui, label("common.retry"), true)
+                                        .clicked()
+                                {
+                                    retry = true;
+                                }
+                                if ui::secondary_button(ui, None, label("common.close"), true)
+                                    .clicked()
+                                {
+                                    close = true;
+                                }
+                            });
+                        });
+                    });
+                });
+            if retry {
                 self.store.retry();
                 context.request_repaint();
-            } else if message.inner.0 || message.should_close() {
+            } else if close || message.should_close() {
                 self.store.error = None;
             }
             return;
         }
         if let Some(confirmation) = self.confirm.as_mut() {
-            let result = Modal::new(Id::unique("desktop-confirm")).show(context, |ui| {
-                ui.set_max_width(420.0_f32.min(context.content_rect().width() - 48.0));
-                ui.heading(confirmation.title.as_str());
-                if let Some((details, acknowledgment)) = &confirmation.disclosure {
-                    ui.label(details.as_str());
-                    ui.checkbox(&mut confirmation.acknowledged, acknowledgment.as_str());
-                }
-                ui.add_space(12.0);
-                ui.horizontal_wrapped(|ui| {
-                    let cancel = ui.button(label("common.cancel")).clicked();
-                    let confirm = ui
-                        .add_enabled(
-                            confirmation.disclosure.is_none() || confirmation.acknowledged,
-                            egui::Button::new(
-                                egui::RichText::new(label("common.confirmAction"))
-                                    .color(ui.visuals().error_fg_color),
-                            ),
-                        )
-                        .clicked();
-                    (cancel, confirm)
-                })
-                .inner
-            });
-            if result.inner.1 {
+            let id = Id::unique("desktop-confirm");
+            let mut cancel = false;
+            let mut confirm = false;
+            let result = Modal::new(id)
+                .backdrop_color(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 148))
+                .frame(Frame::NONE)
+                .show(context, |ui| {
+                    motion::paint_modal_enter(ui, id, |ui| {
+                        modal_frame(ui).show(ui, |ui| {
+                            let width = 420.0_f32.min(context.content_rect().width() - 64.0).max(260.0);
+                            ui.set_width(width);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(confirmation.title.as_str())
+                                        .font(ui::semibold(17.0)),
+                                )
+                                .wrap(),
+                            );
+                            if let Some((details, acknowledgment)) = &confirmation.disclosure {
+                                ui.add_space(10.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(details.as_str())
+                                            .size(13.0)
+                                            .line_height(Some(19.5))
+                                            .weak(),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(10.0);
+                                ui.checkbox(&mut confirmation.acknowledged, acknowledgment.as_str());
+                            }
+                            ui.add_space(20.0);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                let enabled =
+                                    confirmation.disclosure.is_none() || confirmation.acknowledged;
+                                if ui::danger_outline_button(
+                                    ui,
+                                    None,
+                                    label("common.confirmAction"),
+                                    enabled,
+                                )
+                                .clicked()
+                                {
+                                    confirm = true;
+                                }
+                                if ui::secondary_button(ui, None, label("common.cancel"), true)
+                                    .clicked()
+                                {
+                                    cancel = true;
+                                }
+                            });
+                        });
+                    });
+                });
+            if confirm {
                 if let Some(confirmation) = self.confirm.take() {
                     self.store.write(&self.requests, confirmation.mutation);
                 }
-            } else if result.inner.0 || result.should_close() {
+            } else if cancel || result.should_close() {
                 self.confirm = None;
             }
         }
@@ -583,11 +673,11 @@ impl Workspace {
             ui.ctx().animate_bool_with_time_and_easing(
                 Id::unique("settings-workspace"),
                 opening,
-                if opening { 0.24 } else { 0.15 },
+                if opening { 0.24 } else { 0.14 },
                 if opening {
-                    |p| motion::bezier(p, [0.22, 1.0, 0.36, 1.0])
+                    motion::ease_out_strong
                 } else {
-                    |p| motion::bezier(p, [0.42, 0.0, 1.0, 1.0])
+                    motion::ease_in
                 },
             )
         };

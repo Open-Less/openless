@@ -1,4 +1,4 @@
-use crate::{icons, ui as design};
+use crate::ui as design;
 use egui::{self, vec2, Align, Color32, Layout, RichText, Stroke, Vec2};
 use serde_json::{json, Value};
 
@@ -25,6 +25,17 @@ const INVALIDATE: &[&str] = &[
     "services.check",
 ];
 
+#[derive(Clone, Debug)]
+struct ChannelDrag {
+    from_index: usize,
+    channel_id: String,
+    label: String,
+    target_gap: usize,
+    gap_changed_at: f64,
+    pointer_offset: Vec2,
+    card_size: Vec2,
+}
+
 #[derive(Default)]
 pub(crate) struct Services {
     kind: usize,
@@ -39,6 +50,7 @@ pub(crate) struct Services {
     initialized: bool,
     models: models::Models,
     row_testing: Option<(String, f64, u64)>,
+    drag: Option<ChannelDrag>,
 }
 
 pub(crate) fn pipeline(prefs: &Value) -> &'static str {
@@ -71,6 +83,7 @@ impl Services {
         self.created_before = None;
         self.tools = tools::Tools::default();
         self.row_testing = None;
+        self.drag = None;
         self.kind = kind;
         self.initialized = true;
     }
@@ -156,7 +169,7 @@ impl Services {
                 json!({"kind":kind}),
             );
             if view.loading(DESCRIPTORS) {
-                ui.spinner();
+                design::skeleton_rows(ui, 3, 76.0, 16.0);
                 return;
             }
             if !view.data(DESCRIPTORS).is_array() {
@@ -203,6 +216,19 @@ impl Services {
                     let now = ui.input(|i| i.time);
                     let latency =
                         ((now - started_at).max(0.0) * 1000.0).min(u32::MAX as f64) as u32;
+                    crate::motion::push_toast(
+                        ui.ctx(),
+                        if passed {
+                            view.t("settings.providers.validateSuccess")
+                        } else {
+                            view.t("settings.providers.validateFailed")
+                        },
+                        if passed {
+                            crate::motion::ToastTone::Success
+                        } else {
+                            crate::motion::ToastTone::Error
+                        },
+                    );
                     view.run(
                         "record_channel_test",
                         json!({
@@ -257,7 +283,7 @@ impl Services {
         let channels = items(view.data(key));
         if channels.is_empty() {
             if view.loading(key) {
-                ui.spinner();
+                design::skeleton_rows(ui, 2, 76.0, 16.0);
             } else if channel_list::empty(ui, view, kind, can_add) {
                 self.start_create(view);
             }
@@ -269,191 +295,487 @@ impl Services {
         }]
         .as_str()
         .unwrap_or_default();
+        let now = ui.ctx().time();
+        let reduced = ui.style().animation_time == 0.0;
+        if self.drag.as_ref().is_some_and(|d| d.from_index >= channels.len()) {
+            self.drag = None;
+        }
+        let drag_snapshot = self.drag.clone();
+        let mut start_drag: Option<ChannelDrag> = None;
+        let mut reorder_swap: Option<(usize, usize)> = None;
+        let mut row_rects: Vec<egui::Rect> = Vec::with_capacity(channels.len());
+        let list_layer = ui.layer_id();
+
         for (index, channel) in channels.iter().enumerate() {
             let id = string(channel, "id");
             let is_active = id == active;
-            ui.push_id(id, |ui| {
-                channel_list::channel(ui, is_active, |ui| {
-                    let desc = descriptor(view.data(DESCRIPTORS), string(channel, "providerType"));
-                    let label = provider_label(desc, string(channel, "providerType"), view);
-                    let name = string(channel, "name").trim();
-                    let display = if name.is_empty() { &label } else { name };
-                    let mut enabled = boolean(channel, "enabled");
-                    let can_test = string(desc, "validationProbe") != "unsupported";
-                    let is_testing = self
-                        .row_testing
-                        .as_ref()
-                        .is_some_and(|(tid, _, _)| tid == id);
+            let is_dragged = drag_snapshot
+                .as_ref()
+                .is_some_and(|d| d.channel_id == id);
 
-                    ui.horizontal_top(|ui| {
-                        // Left: reorder affordance + channel title/badges/status
-                        let left_h = ui
-                            .vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0;
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 7.0;
-                                    // Subtle reorder grip arrows
+            // Compute ripple parting displacement (`vibedesign.tips` No. 005):
+            // A = 8px, decay = 0.7^n, stagger = 24ms * n away from the active drop gap.
+            let target_dy = if !reduced {
+                if let Some(drag) = &drag_snapshot {
+                    let over_own =
+                        drag.target_gap == drag.from_index || drag.target_gap == drag.from_index + 1;
+                    if is_dragged || over_own {
+                        0.0
+                    } else {
+                        let (dir, n) = if index < drag.target_gap {
+                            (-1.0_f32, drag.target_gap - 1 - index)
+                        } else {
+                            (1.0_f32, index - drag.target_gap)
+                        };
+                        let delay = 0.024 * n as f64;
+                        if now - drag.gap_changed_at >= delay {
+                            dir * 8.0 * 0.7_f32.powi(n as i32)
+                        } else {
+                            ui.ctx().request_repaint();
+                            0.0
+                        }
+                    }
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let ripple_dy = crate::motion::damp_value(
+                ui,
+                ui.scope_id().with(("channel-ripple", id)),
+                target_dy,
+                0.045,
+            );
+            let shape_start = ui
+                .ctx()
+                .graphics_mut(|g| g.entry(list_layer).next_idx());
+
+            let card_rect = ui
+                .push_id(id, |ui| {
+                    if is_dragged {
+                        ui.multiply_opacity(0.24);
+                    }
+                    let resp = ui
+                        .scope(|ui| {
+                            channel_list::channel(ui, is_active, |ui| {
+                                let desc = descriptor(
+                                    view.data(DESCRIPTORS),
+                                    string(channel, "providerType"),
+                                );
+                                let label =
+                                    provider_label(desc, string(channel, "providerType"), view);
+                                let name = string(channel, "name").trim();
+                                let display = if name.is_empty() { &label } else { name };
+                                let mut enabled = boolean(channel, "enabled");
+                                let can_test =
+                                    string(desc, "validationProbe") != "unsupported";
+                                let is_testing = self
+                                    .row_testing
+                                    .as_ref()
+                                    .is_some_and(|(tid, _, _)| tid == id);
+
+                                ui.horizontal_top(|ui| {
+                                    // 6-dot drag grip (`vibedesign.tips` No. 005 + Image #1)
+                                    let mut grip_rect = None;
                                     if channels.len() > 1 {
-                                        for (glyph, offset) in [("↑", -1_isize), ("↓", 1_isize)] {
-                                            let dest = index
-                                                .checked_add_signed(offset)
-                                                .filter(|d| *d < channels.len());
-                                            if ui
-                                                .add_enabled(
-                                                    dest.is_some()
-                                                        && !view.busy("reorder_channels"),
-                                                    egui::Button::new(
-                                                        RichText::new(glyph)
-                                                            .size(11.0)
-                                                            .color(ui.visuals().weak_text_color()),
-                                                    )
-                                                    .frame(false)
-                                                    .min_size(vec2(16.0, 18.0)),
-                                                )
-                                                .on_hover_text(view.t("settings.channels.orderHint"))
-                                                .clicked()
-                                            {
-                                                let mut ids: Vec<&str> = channels
-                                                    .iter()
-                                                    .map(|c| string(c, "id"))
-                                                    .collect();
-                                                if let Some(dest) = dest {
-                                                    ids.swap(index, dest);
-                                                }
-                                                view.run(
-                                                    "reorder_channels",
-                                                    json!({"kind":kind,"ids":ids}),
-                                                    INVALIDATE,
+                                        let (g_rect, g_resp) = ui.allocate_exact_size(
+                                            vec2(18.0, 44.0),
+                                            egui::Sense::click_and_drag(),
+                                        );
+                                        grip_rect = Some(g_rect);
+                                        let dot_color = if g_resp.hovered() || is_dragged {
+                                            design::secondary(ui)
+                                        } else {
+                                            design::dim(ui).gamma_multiply(0.75)
+                                        };
+                                        let cx = g_rect.center().x;
+                                        let cy = g_rect.center().y;
+                                        for dy in [-6.0_f32, 0.0, 6.0] {
+                                            for dx in [-2.6_f32, 2.6] {
+                                                ui.painter().circle_filled(
+                                                    egui::pos2(cx + dx, cy + dy),
+                                                    1.25,
+                                                    dot_color,
                                                 );
                                             }
                                         }
+                                        if g_resp.hovered() && drag_snapshot.is_none() {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                                        }
+                                        if g_resp.drag_started() && !view.busy("reorder_channels") {
+                                            let pointer = ui
+                                                .ctx()
+                                                .pointer_latest_pos()
+                                                .unwrap_or(g_rect.center());
+                                            start_drag = Some(ChannelDrag {
+                                                from_index: index,
+                                                channel_id: id.to_owned(),
+                                                label: display.to_owned(),
+                                                target_gap: index,
+                                                gap_changed_at: now,
+                                                pointer_offset: pointer - g_rect.left_top(),
+                                                card_size: vec2(ui.available_width() + 26.0, 74.0),
+                                            });
+                                        }
+                                        // Accessible keyboard / right-click fallback
+                                        g_resp.context_menu(|ui| {
+                                            if index > 0 && ui.button("↑").clicked() {
+                                                reorder_swap = Some((index, index - 1));
+                                                ui.close();
+                                            }
+                                            if index + 1 < channels.len()
+                                                && ui.button("↓").clicked()
+                                            {
+                                                reorder_swap = Some((index, index + 1));
+                                                ui.close();
+                                            }
+                                        });
+                                        if drag_snapshot.is_none() {
+                                            design::group_tooltip(
+                                                ui,
+                                                "channel-grip",
+                                                &g_resp,
+                                                view.t("settings.channels.orderHint"),
+                                            );
+                                        }
                                     }
-                                    ui.label(
-                                        RichText::new(display).font(design::semibold(14.0)),
-                                    );
-                                    if is_active {
-                                        design::pill_badge(
-                                            ui,
-                                            view.t("settings.channels.current"),
-                                            design::BadgeTone::Blue,
-                                        );
-                                    } else if !enabled {
-                                        design::pill_badge(
-                                            ui,
-                                            view.t("settings.channels.disabled"),
-                                            design::BadgeTone::Neutral,
-                                        );
-                                    }
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    if !name.is_empty() {
-                                        ui.label(RichText::new(&label).size(12.0).weak());
-                                        ui.label(RichText::new("·").size(12.0).weak());
-                                    }
-                                    let subtitle = if string(desc, "authRequirement") == "none" {
-                                        view.t("settings.channels.localModelManaged")
-                                    } else if !string(desc, "defaultModel").is_empty() {
-                                        string(desc, "defaultModel")
-                                    } else {
-                                        view.t("settings.channels.modelNotSet")
-                                    };
-                                    ui.label(RichText::new(subtitle).size(12.0).weak());
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    test_status(ui, view, &channel["lastTest"]);
-                                });
-                            })
-                            .response
-                            .rect
-                            .height();
+                                    let _ = grip_rect;
 
-                        // Right: Verify + Enabled switch + Edit button (bounded to left column height so card never stretches).
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width().max(120.0), left_h.max(36.0)),
-                            Layout::right_to_left(Align::Center),
-                            |ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            let edit_label = view.t("settings.channels.edit");
-                            let fg = design::secondary(ui);
-                            let pencil = egui::Atom::paint(Vec2::splat(13.0), move |ui, args| {
-                                icons::paint(ui, "line-pencil", args.rect.center(), 13.0, fg);
+                                    // Left: channel title / badges / status
+                                    let left_h = ui
+                                        .vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 7.0;
+                                                ui.label(
+                                                    RichText::new(display)
+                                                        .font(design::semibold(14.0)),
+                                                );
+                                                if is_active {
+                                                    design::pill_badge(
+                                                        ui,
+                                                        view.t("settings.channels.current"),
+                                                        design::BadgeTone::Blue,
+                                                    );
+                                                } else if !enabled {
+                                                    design::pill_badge(
+                                                        ui,
+                                                        view.t("settings.channels.disabled"),
+                                                        design::BadgeTone::Neutral,
+                                                    );
+                                                }
+                                            });
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                if !name.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(&label).size(12.0).weak(),
+                                                    );
+                                                    ui.label(RichText::new("·").size(12.0).weak());
+                                                }
+                                                let subtitle =
+                                                    if string(desc, "authRequirement") == "none" {
+                                                        view.t("settings.channels.localModelManaged")
+                                                    } else if !string(desc, "defaultModel")
+                                                        .is_empty()
+                                                    {
+                                                        string(desc, "defaultModel")
+                                                    } else {
+                                                        view.t("settings.channels.modelNotSet")
+                                                    };
+                                                ui.label(RichText::new(subtitle).size(12.0).weak());
+                                            });
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                test_status(ui, view, &channel["lastTest"]);
+                                            });
+                                        })
+                                        .response
+                                        .rect
+                                        .height();
+
+                                    // Right: Verify (zero-shift fixed width!) + Enabled switch + tactile Edit button.
+                                    ui.allocate_ui_with_layout(
+                                        vec2(ui.available_width().max(120.0), left_h.max(36.0)),
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 10.0;
+                                            let edit_label = view.t("settings.channels.edit");
+                                            if design::secondary_button(
+                                                ui,
+                                                Some("line-pencil"),
+                                                edit_label,
+                                                true,
+                                            )
+                                            .clicked()
+                                                && !desc.is_null()
+                                            {
+                                                self.editor = Some(credentials::Editor::channel(
+                                                    kind, channel, desc, false,
+                                                ));
+                                                self.tools = tools::Tools::default();
+                                            }
+
+                                            // Compact spring switch + "启用"
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.label(
+                                                    RichText::new(
+                                                        view.t("settings.channels.enabled"),
+                                                    )
+                                                    .size(12.5)
+                                                    .weak(),
+                                                );
+                                                let toggled = ui
+                                                    .add_enabled_ui(
+                                                        !view.busy("set_channel_enabled"),
+                                                        |ui| {
+                                                            design::inline_switch(
+                                                                ui,
+                                                                view.t("settings.channels.enabled"),
+                                                                &mut enabled,
+                                                                true,
+                                                            )
+                                                        },
+                                                    )
+                                                    .inner;
+                                                if toggled {
+                                                    view.run(
+                                                        "set_channel_enabled",
+                                                        json!({"kind":kind,"id":channel["id"],"enabled":enabled}),
+                                                        INVALIDATE,
+                                                    );
+                                                }
+                                            });
+
+                                            // Zero-layout-shift Verify action (`vibedesign.tips` No. 017 & 028):
+                                            // locks button width and paints an inline spinner centered in place.
+                                            if can_test {
+                                                let verify_text = view.t("settings.channels.verify");
+                                                let fg = design::secondary(ui);
+                                                let galley = ui.painter().layout_no_wrap(
+                                                    verify_text.to_owned(),
+                                                    design::medium(12.5),
+                                                    fg,
+                                                );
+                                                let btn_w = (galley.size().x + 14.0).max(44.0);
+                                                let can_click = !is_testing
+                                                    && !view.loading("services.row.check");
+                                                let (v_rect, v_resp) = ui.allocate_exact_size(
+                                                    vec2(btn_w, 28.0),
+                                                    if can_click {
+                                                        egui::Sense::click()
+                                                    } else {
+                                                        egui::Sense::hover()
+                                                    },
+                                                );
+                                                v_resp.widget_info(|| {
+                                                    egui::WidgetInfo::labeled(
+                                                        egui::Role::Button,
+                                                        can_click,
+                                                        verify_text,
+                                                    )
+                                                });
+                                                if can_click {
+                                                    design::hover(ui, &v_resp, false, 8);
+                                                }
+                                                if is_testing {
+                                                    design::paint_inline_spinner(
+                                                        ui,
+                                                        v_rect.center(),
+                                                        6.5,
+                                                        fg,
+                                                    );
+                                                } else {
+                                                    ui.painter().galley(
+                                                        v_rect.center() - galley.size() * 0.5,
+                                                        galley,
+                                                        if can_click {
+                                                            fg
+                                                        } else {
+                                                            design::dim(ui)
+                                                        },
+                                                    );
+                                                }
+                                                if v_resp.clicked() && can_click {
+                                                    let attempt = ui.ctx().cumulative_frame_nr();
+                                                    let started = ui.input(|i| i.time);
+                                                    self.row_testing =
+                                                        Some((id.to_owned(), started, attempt));
+                                                    view.query(
+                                                        "services.row.check",
+                                                        "validate_provider_credentials",
+                                                        json!({"kind":kind,"channelId":id,"attempt":attempt}),
+                                                    );
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
                             });
-                            let edit_btn = egui::Button::new((
-                                pencil,
-                                RichText::new(edit_label).font(design::medium(12.5)).color(fg),
-                            ))
-                            .gap(5.0)
-                            .corner_radius(10)
-                            .min_size(vec2(0.0, 30.0));
-                            if ui.add(edit_btn).clicked() && !desc.is_null() {
-                                self.editor = Some(credentials::Editor::channel(
-                                    kind, channel, desc, false,
-                                ));
-                                self.tools = tools::Tools::default();
-                            }
+                        })
+                        .response;
+                    resp.rect
+                })
+                .inner;
 
-                            // Compact spring switch + "启用"
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.label(
-                                    RichText::new(view.t("settings.channels.enabled"))
-                                        .size(12.5)
-                                        .weak(),
-                                );
-                                let toggled = ui
-                                    .add_enabled_ui(!view.busy("set_channel_enabled"), |ui| {
-                                        design::inline_switch(
-                                            ui,
-                                            view.t("settings.channels.enabled"),
-                                            &mut enabled,
-                                            true,
-                                        )
-                                    })
-                                    .inner;
-                                if toggled {
-                                    view.run(
-                                        "set_channel_enabled",
-                                        json!({"kind":kind,"id":channel["id"],"enabled":enabled}),
-                                        INVALIDATE,
-                                    );
-                                }
-                            });
-
-                            if can_test {
-                                let verify_label = view.t(if is_testing {
-                                    "settings.channels.verifying"
-                                } else {
-                                    "settings.channels.verify"
-                                });
-                                if ui
-                                    .add_enabled(
-                                        !is_testing && !view.loading("services.row.check"),
-                                        egui::Button::new(
-                                            RichText::new(verify_label)
-                                                .font(design::medium(12.5))
-                                                .color(design::secondary(ui)),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .clicked()
-                                {
-                                    let attempt = ui.ctx().cumulative_frame_nr();
-                                    let now = ui.input(|i| i.time);
-                                    self.row_testing = Some((id.to_owned(), now, attempt));
-                                    view.query(
-                                        "services.row.check",
-                                        "validate_provider_credentials",
-                                        json!({"kind":kind,"channelId":id,"attempt":attempt}),
-                                    );
-                                }
-                            }
-                        });
-                    });
+            if ripple_dy.abs() > 0.05 {
+                ui.ctx().graphics_mut(|g| {
+                    let shapes = g.entry(list_layer);
+                    let end = shapes.next_idx();
+                    shapes.transform_after_rounding_range(
+                        shape_start,
+                        end,
+                        egui::emath::TSTransform::from_translation(vec2(0.0, ripple_dy)),
+                    );
                 });
-            });
+            }
+            row_rects.push(card_rect);
             ui.add_space(6.0);
+        }
+
+        if let Some((a, b)) = reorder_swap {
+            let mut ids: Vec<&str> = channels.iter().map(|c| string(c, "id")).collect();
+            ids.swap(a, b);
+            view.run("reorder_channels", json!({"kind":kind,"ids":ids}), INVALIDATE);
+        }
+        if let Some(mut started) = start_drag {
+            if let Some(rect) = row_rects.get(started.from_index) {
+                started.card_size = rect.size();
+            }
+            self.drag = Some(started);
+        }
+
+        // Active Drag-to-Reorder Overlay (`vibedesign.tips` No. 005: hairline drop line + lifted ghost card)
+        if let Some(mut drag) = self.drag.take() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            let released = !ui.input(|i| i.pointer.primary_down());
+            let pointer = ui.ctx().pointer_latest_pos();
+
+            if let (Some(ptr), Some(first_rect), Some(last_rect)) =
+                (pointer, row_rects.first(), row_rects.last())
+            {
+                let list_bounds = first_rect.union(*last_rect);
+                let mut new_gap = channels.len();
+                for (i, r) in row_rects.iter().enumerate() {
+                    if ptr.y < r.center().y {
+                        new_gap = i;
+                        break;
+                    }
+                }
+                if new_gap != drag.target_gap {
+                    drag.target_gap = new_gap;
+                    drag.gap_changed_at = now;
+                }
+
+                // 1. Animated thin insertion hairline growing from center (never on item's own slot)
+                let over_own =
+                    drag.target_gap == drag.from_index || drag.target_gap == drag.from_index + 1;
+                if !over_own && list_bounds.expand(48.0).contains(ptr) {
+                    let gap_y = if drag.target_gap == 0 {
+                        first_rect.top() - 3.0
+                    } else if drag.target_gap >= row_rects.len() {
+                        last_rect.bottom() + 3.0
+                    } else {
+                        (row_rects[drag.target_gap - 1].bottom()
+                            + row_rects[drag.target_gap].top())
+                            * 0.5
+                    };
+                    let smooth_y = crate::motion::damp_value(
+                        ui,
+                        ui.scope_id().with("channel-drop-line-y"),
+                        gap_y,
+                        0.035,
+                    );
+                    let grow_p = if reduced {
+                        1.0
+                    } else {
+                        ((now - drag.gap_changed_at) / 0.16).clamp(0.0, 1.0) as f32
+                    };
+                    let grow = crate::motion::bezier(grow_p, crate::motion::EASE_OUT_STRONG);
+                    if grow_p < 1.0 {
+                        ui.ctx().request_repaint();
+                    }
+                    let half = (list_bounds.width() - 16.0) * 0.5 * grow;
+                    let cx = list_bounds.center().x;
+                    let line_color = ui.visuals().hyperlink_color.gamma_multiply(0.75);
+                    ui.painter().line_segment(
+                        [egui::pos2(cx - half, smooth_y), egui::pos2(cx + half, smooth_y)],
+                        Stroke::new(2.0, line_color),
+                    );
+                }
+
+                // 2. Lifted ghost card offset right (+12px) and shrunk to 92% width so drop gap stays unobstructed
+                let ghost_w = (drag.card_size.x * 0.92).max(200.0);
+                let ghost_h = 46.0;
+                let ghost_rect = egui::Rect::from_min_size(
+                    egui::pos2(
+                        (ptr.x - drag.pointer_offset.x + 12.0).clamp(
+                            list_bounds.left() + 8.0,
+                            (list_bounds.right() - ghost_w + 16.0).max(list_bounds.left() + 8.0),
+                        ),
+                        ptr.y - ghost_h * 0.5,
+                    ),
+                    vec2(ghost_w, ghost_h),
+                );
+                let ghost_layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("drag-ghost"));
+                let painter = ui.ctx().layer_painter(ghost_layer);
+                let dark = ui.visuals().dark_mode;
+                let ghost_bg = if dark {
+                    Color32::from_rgb(44, 45, 52)
+                } else {
+                    Color32::WHITE
+                };
+                painter.rect_filled(
+                    ghost_rect.translate(vec2(0.0, 6.0)),
+                    14.0,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 72),
+                );
+                painter.rect_filled(ghost_rect, 14.0, ghost_bg);
+                painter.rect_stroke(
+                    ghost_rect,
+                    14.0,
+                    Stroke::new(1.0, ui.visuals().hyperlink_color.gamma_multiply(0.55)),
+                    egui::StrokeKind::Inside,
+                );
+                let g_label = painter.layout_no_wrap(
+                    drag.label.clone(),
+                    design::semibold(13.5),
+                    ui.visuals().text_color(),
+                );
+                painter.galley(
+                    egui::pos2(
+                        ghost_rect.left() + 18.0,
+                        ghost_rect.center().y - g_label.size().y * 0.5,
+                    ),
+                    g_label,
+                    ui.visuals().text_color(),
+                );
+
+                if released && !cancelled {
+                    let inside = list_bounds.expand(48.0).contains(ptr);
+                    if inside && !over_own {
+                        let mut ids: Vec<&str> = channels.iter().map(|c| string(c, "id")).collect();
+                        let moved = ids.remove(drag.from_index);
+                        let insert_at = if drag.target_gap > drag.from_index {
+                            (drag.target_gap - 1).min(ids.len())
+                        } else {
+                            drag.target_gap.min(ids.len())
+                        };
+                        ids.insert(insert_at, moved);
+                        view.run(
+                            "reorder_channels",
+                            json!({"kind":kind,"ids":ids}),
+                            INVALIDATE,
+                        );
+                    }
+                } else if !cancelled {
+                    self.drag = Some(drag);
+                    ui.ctx().request_repaint();
+                }
+            }
         }
         self.channel_failover(ui, view, kind, &channels, active);
         ui.add_space(38.0);
@@ -565,11 +887,14 @@ impl Services {
                                     .weak(),
                             );
                         });
+                    let header_divider_slot = ui.painter().add(egui::Shape::Noop);
+                    let header_divider_y = ui.next_widget_position().y;
+                    let header_divider_x = ui.available_rect_before_wrap().x_range();
                     credentials::hairline(ui);
 
-                    // Scrollable Body
+                    // Scrollable Body with dynamic edge fade masks (`vibedesign.tips` No. 026 & 029)
                     let max_body_h = (screen.height() - 200.0).clamp(180.0, 580.0);
-                    egui::ScrollArea::vertical()
+                    let body_scroll = egui::ScrollArea::vertical()
                         .id_salt(("channel-modal-body", &channel_id))
                         .max_height(max_body_h)
                         .auto_shrink([false, true])
@@ -581,6 +906,14 @@ impl Services {
                                     self.render_editor_body(ui, view, kind, key, false);
                                 });
                         });
+                    design::scroll_header_divider_at(
+                        ui,
+                        header_divider_slot,
+                        header_divider_x,
+                        header_divider_y,
+                        body_scroll.state.clamped_offset().y,
+                    );
+                    design::scroll_fade_masks(ui, &body_scroll, card_fill, 24.0);
 
                     credentials::hairline(ui);
 

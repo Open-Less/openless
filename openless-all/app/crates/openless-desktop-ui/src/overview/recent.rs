@@ -62,16 +62,22 @@ impl Overview {
             ui.visuals().window_stroke,
         );
         if items.is_empty() {
+            if view.loading("history") {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        design::skeleton_rows(ui, 3, 66.0, 12.0);
+                    });
+                return;
+            }
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() / 2.0 - 36.0).max(0.0));
-                ui.weak(view.t(if view.loading("history") {
-                    "common.loading"
-                } else if history.is_object() {
+                ui.weak(view.t(if history.is_object() {
                     "emptyStates.firstUse.recentTitle"
                 } else {
                     "overview.recentLoadFailed"
                 }));
-                if history.is_object() && !view.loading("history") {
+                if history.is_object() {
                     shortcut_hint(ui, view, false);
                 } else {
                     retry(ui, view, "history");
@@ -80,7 +86,8 @@ impl Overview {
             return;
         }
         let row_height = 74.0;
-        egui::ScrollArea::vertical()
+        let card_bg = ui.visuals().window_fill();
+        let recent_scroll = egui::ScrollArea::vertical()
             .id_salt("overview-recent")
             .auto_shrink([false, false])
             .show_rows(ui, row_height, items.len(), |ui, rows| {
@@ -200,9 +207,15 @@ impl Overview {
                     {
                         ui.ctx().copy_text(text.to_owned());
                         self.copied_record = Some((id.to_owned(), ui.ctx().time() + 1.5));
+                        crate::motion::push_toast(
+                            ui.ctx(),
+                            view.t("common.copied"),
+                            crate::motion::ToastTone::Success,
+                        );
                         ui.ctx().request_repaint_after_secs(1.5);
                     }
                 }
             });
+        design::scroll_fade_masks(ui, &recent_scroll, card_bg, 20.0);
     }
 }

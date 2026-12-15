@@ -407,6 +407,7 @@ impl eframe::App for Window {
                 Content::Voice(voice) => voice.show(ui, &self.labels, connection, dismiss),
                 Content::Card(card) => card.show(ui, &self.labels, connection, dismiss),
             }
+            crate::motion::paint_toasts(ui);
         });
         if !self.ready {
             self.ready = connection

@@ -90,32 +90,81 @@ fn action_width(ui: &Ui, label: &str, primary: bool) -> f32 {
 
 fn add_button(ui: &mut Ui, label: &str, primary: bool, enabled: bool, width: f32) -> bool {
     let size = if primary { 16.0 } else { 14.0 };
-    let color = if primary {
-        Color32::WHITE
-    } else {
-        design::secondary(ui)
-    };
+    if primary {
+        let fg = if enabled {
+            Color32::WHITE
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 160)
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), design::semibold(14.0), fg);
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let (rect, response) = ui.allocate_exact_size(vec2(width, 40.0), sense);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        let press = if enabled {
+            crate::motion::spring_bool(
+                ui,
+                response.id.with("press"),
+                response.is_pointer_button_down_on(),
+                crate::motion::DURATION_HOVER,
+                crate::motion::ease_out,
+            )
+        } else {
+            0.0
+        };
+        let hover_t = if enabled {
+            crate::motion::spring_bool(
+                ui,
+                response.id.with("hover"),
+                response.hovered() || response.has_focus(),
+                crate::motion::DURATION_HOVER,
+                crate::motion::ease_out,
+            )
+        } else {
+            0.0
+        };
+        let base = if enabled {
+            design::primary_fill(ui)
+        } else {
+            design::primary_fill(ui).gamma_multiply(0.55)
+        };
+        let border = base.lerp_to_gamma(Color32::BLACK, 0.24);
+        let painted = design::paint_tactile_chrome(ui, rect, 20.0, base, border, press, hover_t, true);
+        let total_w = size + 6.0 + galley.size().x;
+        let start_x = painted.center().x - total_w * 0.5;
+        crate::icons::paint(
+            ui,
+            "line-plus",
+            egui::pos2(start_x + size * 0.5, painted.center().y),
+            size,
+            fg,
+        );
+        ui.painter().galley(
+            egui::pos2(start_x + size + 6.0, painted.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+        #[cfg(feature = "desktop-qa")]
+        crate::qa::button(ui.ctx(), label, &response);
+        return response.clicked();
+    }
+
+    let color = design::secondary(ui);
     let text = RichText::new(label)
-        .font(design::semibold(if primary { 14.0 } else { 13.0 }))
+        .font(design::semibold(13.0))
         .color(color);
     let plus = egui::Atom::paint(Vec2::splat(size), move |ui, args| {
         crate::icons::paint(ui, "line-plus", args.rect.center(), size, color);
     });
-    let mut button = Button::new((plus, text))
+    let button = Button::new((plus, text))
         .gap(4.0)
         .wrap()
-        .min_size(vec2(width, if primary { 40.0 } else { 26.0 }));
-    if primary {
-        button = button.fill(design::primary_fill(ui)).corner_radius(20);
-    } else {
-        button = button.frame(false);
-    }
+        .frame(false)
+        .min_size(vec2(width, 26.0));
     let response = ui
         .scope(|ui| {
-            ui.spacing_mut().button_padding = vec2(
-                if primary { 18.0 } else { 12.0 },
-                if primary { 6.0 } else { 4.0 },
-            );
+            ui.spacing_mut().button_padding = vec2(12.0, 4.0);
             ui.add_enabled(enabled, button)
         })
         .inner;

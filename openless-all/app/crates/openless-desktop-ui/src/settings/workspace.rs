@@ -42,23 +42,28 @@ impl Transition {
             return (target, 0.0);
         };
         // Only one page owns input, focus and draft updates at any point in the transition.
-        let elapsed = ((now - start) / 0.035) as f32;
-        if elapsed >= 2.0 {
+        // Uses `EASE_IN` exit (60ms) + `EASE_OUT_STRONG` enter (150ms) with zero overshoot (`vibedesign.tips` No. 011).
+        const EXIT_SECS: f32 = 0.06;
+        const ENTER_SECS: f32 = 0.15;
+        let elapsed = (now - start) as f32;
+        if elapsed >= EXIT_SECS + ENTER_SECS {
             self.started = None;
             self.painted = Some(target);
             return (target, 0.0);
         }
         ui.ctx().request_repaint();
-        if elapsed < 1.0 {
+        if elapsed < EXIT_SECS {
+            let p = (elapsed / EXIT_SECS).clamp(0.0, 1.0);
             (
                 self.painted.unwrap_or(target),
-                -crate::motion::bezier(elapsed, [0.32, 0.0, 0.67, 0.0]),
+                -crate::motion::bezier(p, crate::motion::EASE_IN),
             )
         } else {
             self.painted = Some(target);
+            let p = ((elapsed - EXIT_SECS) / ENTER_SECS).clamp(0.0, 1.0);
             (
                 target,
-                1.0 - crate::motion::bezier(elapsed - 1.0, [0.2, 1.32, 0.36, 1.0]),
+                1.0 - crate::motion::bezier(p, crate::motion::EASE_OUT_STRONG),
             )
         }
     }
@@ -144,8 +149,9 @@ impl Navigation {
                     if locked {
                         ui.disable();
                     }
-                    // Auto-hiding floating scrollbar from global style (no thick solid bar).
-                    egui::ScrollArea::vertical()
+                    // Auto-hiding floating scrollbar + dynamic edge fade masks (`vibedesign.tips` No. 008 & 029).
+                    let rail_bg = design::sidebar(ui);
+                    let rail_scroll = egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .id_salt("settings-rail-scroll")
                         .show(ui, |ui| {
@@ -168,6 +174,7 @@ impl Navigation {
                                 Self::links(ui, view);
                             });
                         });
+                    design::scroll_fade_masks(ui, &rail_scroll, rail_bg, 24.0);
                 });
         }
         close
@@ -290,10 +297,11 @@ fn rail_row(
     let start = inset + icon_size + 10.0;
     let end = if link { inset + 11.0 + 10.0 } else { inset };
     let width = ui.available_width();
+    // Uniform 14px font size eliminates vertical/horizontal layout shift on selection (`vibedesign.tips` No. 028).
     let font = if selected {
         design::semibold(14.0)
     } else {
-        design::medium(13.5)
+        design::medium(14.0)
     };
     let galley = ui.painter().layout(
         label.to_owned(),
@@ -532,7 +540,11 @@ impl Settings {
                 ui.ctx().request_repaint();
                 return;
             }
-            egui::ScrollArea::vertical()
+            let divider_slot = ui.painter().add(egui::Shape::Noop);
+            let divider_y = ui.next_widget_position().y - 6.0;
+            let divider_x = ui.available_rect_before_wrap().x_range();
+            let panel_bg = ui.visuals().panel_fill;
+            let content_scroll = egui::ScrollArea::vertical()
                 .id_salt(("settings-content", section, page, searching))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -565,11 +577,19 @@ impl Settings {
                     } else if searching {
                         ui.weak(view.t("modal.noResults"));
                     } else if !view.prefs().is_object() {
-                        ui.spinner();
+                        design::skeleton_rows(ui, 5, 68.0, 14.0);
                     } else {
                         self.content(ui, view, active.id);
                     }
                 });
+            design::scroll_header_divider_at(
+                ui,
+                divider_slot,
+                divider_x,
+                divider_y,
+                content_scroll.state.clamped_offset().y,
+            );
+            design::scroll_fade_masks(ui, &content_scroll, panel_bg, 22.0);
             if let Some(first) = first {
                 let scaling = 1.0 - offset.abs() * 0.008;
                 let translation =

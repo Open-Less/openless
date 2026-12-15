@@ -130,7 +130,8 @@ impl Usage {
             self.cache = Some(key);
         }
         ui.ctx().request_repaint_after_secs(60.0);
-        egui::ScrollArea::vertical()
+        let panel_bg = ui.visuals().panel_fill;
+        let usage_scroll = egui::ScrollArea::vertical()
             .id_salt(self.tab)
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -175,6 +176,7 @@ impl Usage {
                     UsageTab::Services => services(ui, view, data),
                 }
             });
+        design::scroll_fade_masks(ui, &usage_scroll, panel_bg, 22.0);
     }
 }
 

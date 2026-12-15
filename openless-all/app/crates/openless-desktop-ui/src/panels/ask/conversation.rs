@@ -33,11 +33,99 @@ fn status<'a>(labels: &'a Labels, value: &'a Value) -> &'a str {
 fn copy(ui: &mut Ui, labels: &Labels, text: &str) {
     if ui.small_button(labels.t("common.copy")).clicked() {
         ui.ctx().copy_text(text.to_owned());
+        crate::motion::push_toast(
+            ui.ctx(),
+            labels.t("common.copied"),
+            crate::motion::ToastTone::Success,
+        );
     }
 }
 
-fn message(ui: &mut Ui, labels: &Labels, user: bool, text: &str) {
+fn slice_chars(text: &str, count: usize) -> &str {
+    match text.char_indices().nth(count) {
+        Some((byte_idx, _)) => &text[..byte_idx],
+        None => text,
+    }
+}
+
+/// Paints prose with a gentle `vibedesign.tips` No. 030 "Soft edge" frontier tint on the last
+/// few newly-revealed characters during active streaming, without changing layout or wrapping.
+fn paint_prose(ui: &mut Ui, paragraph: &str, soft_edge: bool) {
+    let heading = paragraph.trim_start_matches('#');
+    let is_heading = heading.len() < paragraph.len() && heading.starts_with(' ');
+    let content = if is_heading {
+        heading.trim_start()
+    } else {
+        paragraph
+    };
+    if !soft_edge || ui.style().animation_time == 0.0 || content.is_empty() {
+        let rich = if is_heading {
+            RichText::new(content).strong()
+        } else {
+            RichText::new(content)
+        };
+        ui.add(egui::Label::new(rich).selectable(true).wrap());
+        return;
+    }
+
+    let chars: Vec<char> = content.chars().collect();
+    let frontier = 8usize.min(chars.len());
+    let settled_len = chars.len() - frontier;
+    let ink = ui.visuals().text_color();
+    let accent = ui.visuals().hyperlink_color;
+    let coral = egui::Color32::from_rgb(244, 114, 182);
+    let font = if is_heading {
+        design::semibold(14.0)
+    } else {
+        egui::FontId::proportional(14.0)
+    };
+
+    let mut job = egui::text::LayoutJob::default();
+    if settled_len > 0 {
+        let settled: String = chars[..settled_len].iter().collect();
+        job.append(
+            &settled,
+            0.0,
+            egui::TextFormat {
+                font_id: font.clone(),
+                color: ink,
+                ..Default::default()
+            },
+        );
+    }
+    for (idx, ch) in chars[settled_len..].iter().enumerate() {
+        let u = (idx + 1) as f32 / frontier.max(1) as f32; // 0 -> 1 toward leading edge
+        let tint = if u < 0.55 {
+            ink.lerp_to_gamma(accent, (u / 0.55) * 0.72)
+        } else {
+            accent.lerp_to_gamma(coral, ((u - 0.55) / 0.45) * 0.55)
+        };
+        let color = tint.gamma_multiply(1.0 - 0.35 * u * u);
+        job.append(
+            &ch.to_string(),
+            0.0,
+            egui::TextFormat {
+                font_id: font.clone(),
+                color,
+                ..Default::default()
+            },
+        );
+    }
+    ui.add(egui::Label::new(job).selectable(true).wrap());
+}
+
+fn message(ui: &mut Ui, labels: &Labels, id: egui::Id, user: bool, text: &str, streaming: bool) {
     if text.is_empty() {
+        return;
+    }
+    let total_chars = text.chars().count();
+    let (shown_chars, active_stream) = if user {
+        (total_chars, false)
+    } else {
+        crate::motion::stream_reveal_chars(ui, id, total_chars, streaming)
+    };
+    let visible = slice_chars(text, shown_chars);
+    if visible.is_empty() {
         return;
     }
     ui.horizontal(|ui| {
@@ -46,17 +134,21 @@ fn message(ui: &mut Ui, labels: &Labels, user: bool, text: &str) {
         } else {
             "OpenLess"
         });
-        copy(ui, labels, text);
+        if !streaming {
+            copy(ui, labels, text);
+        }
     });
     if user {
-        ui.add(egui::Label::new(text).selectable(true).wrap());
+        ui.add(egui::Label::new(visible).selectable(true).wrap());
         return;
     }
-    for (index, section) in text.split("```").enumerate() {
+    let sections: Vec<&str> = visible.split("```").collect();
+    let last_sec = sections.len().saturating_sub(1);
+    for (index, section) in sections.iter().enumerate() {
         if index % 2 == 1 {
             let code = section
                 .split_once('\n')
-                .map_or(section, |(_, body)| body)
+                .map_or(*section, |(_, body)| body)
                 .trim_end();
             design::panel(ui).show(ui, |ui| {
                 copy(ui, labels, code);
@@ -67,14 +159,14 @@ fn message(ui: &mut Ui, labels: &Labels, user: bool, text: &str) {
                 );
             });
         } else {
-            for paragraph in section.trim().split("\n\n") {
-                let heading = paragraph.trim_start_matches('#');
-                let rich = if heading.len() < paragraph.len() && heading.starts_with(' ') {
-                    RichText::new(heading.trim_start()).strong()
-                } else {
-                    RichText::new(paragraph)
-                };
-                ui.add(egui::Label::new(rich).selectable(true).wrap());
+            let paragraphs: Vec<&str> = section.trim().split("\n\n").collect();
+            let last_para = paragraphs.len().saturating_sub(1);
+            for (p_idx, paragraph) in paragraphs.iter().enumerate() {
+                if paragraph.is_empty() {
+                    continue;
+                }
+                let is_frontier = (active_stream || streaming) && index == last_sec && p_idx == last_para;
+                paint_prose(ui, paragraph, is_frontier);
             }
         }
     }
@@ -89,15 +181,42 @@ fn error(ui: &mut Ui, labels: &Labels, value: &Value) {
     }
 }
 
+fn map_agent_state(status_str: &str) -> crate::agent_loader::AgentState {
+    match status_str {
+        "thinking" | "compacting" => crate::agent_loader::AgentState::Thinking,
+        "searching" | "reading" | "writing" | "polishing" | "transcribing" | "recording"
+        | "running" => crate::agent_loader::AgentState::Working,
+        "queued" => crate::agent_loader::AgentState::Waiting,
+        "completed" | "done" => crate::agent_loader::AgentState::Done,
+        "failed" | "error" | "cancelled" => crate::agent_loader::AgentState::Error,
+        _ => crate::agent_loader::AgentState::Thinking,
+    }
+}
+
 fn activity(ui: &mut Ui, labels: &Labels, turn: &Value) {
-    if turn["status"] != "completed" {
+    let raw_status = turn["status"].as_str().unwrap_or_default();
+    if raw_status != "completed" && !raw_status.is_empty() {
+        let state = map_agent_state(raw_status);
+        let active = !matches!(
+            state,
+            crate::agent_loader::AgentState::Done | crate::agent_loader::AgentState::Error
+        );
         ui.horizontal_wrapped(|ui| {
-            if !matches!(turn["status"].as_str(), Some("cancelled" | "failed")) {
-                ui.spinner();
-            }
-            ui.weak(status(labels, &turn["status"]));
+            ui.spacing_mut().item_spacing.x = 7.0;
+            crate::agent_loader::paint_loader(
+                ui,
+                ui.scope_id().with(("turn-loader", turn["turnId"].as_str())),
+                state,
+                19.0,
+                ui.visuals().panel_fill,
+            );
+            crate::agent_loader::status_shimmer_label(ui, status(labels, &turn["status"]), active);
             if turn["deepThinking"] == true {
-                ui.weak(labels.text("深度思考", "Deep thinking"));
+                design::pill_badge(
+                    ui,
+                    labels.text("深度思考", "Deep thinking"),
+                    design::BadgeTone::Neutral,
+                );
             }
         });
     }
@@ -180,18 +299,40 @@ impl Ask {
     fn quick_result(&mut self, ui: &mut Ui, labels: &Labels, connection: &mut Connection) {
         let activity = &self.snapshot["activity"];
         if self.working() {
-            let hint = match activity["kind"].as_str() {
-                Some("searching_web") => labels.t("qa.activity.searchingWeb").to_owned(),
-                Some("reading_web") => labels.t("qa.activity.readingWeb").to_owned(),
-                Some("using_tool") => labels.t("qa.activity.usingTool").replace(
-                    "{{tool}}",
-                    activity["toolName"]
-                        .as_str()
-                        .unwrap_or(labels.t("qa.activity.tool")),
+            let (agent_state, hint) = match activity["kind"].as_str() {
+                Some("searching_web") => (
+                    crate::agent_loader::AgentState::Working,
+                    labels.t("qa.activity.searchingWeb").to_owned(),
                 ),
-                _ => status(labels, &self.snapshot["phase"]).to_owned(),
+                Some("reading_web") => (
+                    crate::agent_loader::AgentState::Working,
+                    labels.t("qa.activity.readingWeb").to_owned(),
+                ),
+                Some("using_tool") => (
+                    crate::agent_loader::AgentState::Working,
+                    labels.t("qa.activity.usingTool").replace(
+                        "{{tool}}",
+                        activity["toolName"]
+                            .as_str()
+                            .unwrap_or(labels.t("qa.activity.tool")),
+                    ),
+                ),
+                _ => {
+                    let phase = self.snapshot["phase"].as_str().unwrap_or("thinking");
+                    (map_agent_state(phase), status(labels, &self.snapshot["phase"]).to_owned())
+                }
             };
-            ui.weak(hint);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                crate::agent_loader::paint_loader(
+                    ui,
+                    ui.scope_id().with("quick-loader"),
+                    agent_state,
+                    19.0,
+                    ui.visuals().panel_fill,
+                );
+                crate::agent_loader::status_shimmer_label(ui, &hint, true);
+            });
             return;
         }
         if let Some(outcome) = self.qa_outcome.as_deref() {
@@ -332,15 +473,19 @@ impl Ask {
                     if messages.is_empty() && !self.working() {
                         ui.weak(labels.t("qa.emptyTitle"));
                     }
-                    for item in messages {
+                    let msg_count = messages.len();
+                    for (idx, item) in messages.iter().enumerate() {
                         if let Some(selection) = item["selectionText"].as_str() {
                             ui.weak(format!("{} {selection}", labels.t("qa.selectionPreview")));
                         }
+                        let is_streaming = self.working() && idx + 1 == msg_count && item["role"] != "user";
                         message(
                             ui,
                             labels,
+                            ui.scope_id().with(("quick-msg", idx)),
                             item["role"] == "user",
                             item["content"].as_str().unwrap_or_default(),
+                            is_streaming,
                         );
                     }
                     error(ui, labels, &self.snapshot["lastError"]);
@@ -359,12 +504,19 @@ impl Ask {
                         });
                     }
                     for turn in history {
-                        ui.push_id(turn["turnId"].as_str(), |ui| {
+                        let tid = turn["turnId"].as_str();
+                        let turn_streaming = matches!(
+                            turn["status"].as_str(),
+                            Some("writing" | "thinking" | "running" | "searching" | "reading" | "polishing")
+                        );
+                        ui.push_id(tid, |ui| {
                             message(
                                 ui,
                                 labels,
+                                ui.scope_id().with("user"),
                                 true,
                                 turn["userMessage"]["text"].as_str().unwrap_or_default(),
+                                false,
                             );
                             for item in rows(&turn["attachments"]) {
                                 ui.weak(item["displayName"].as_str().unwrap_or_default());
@@ -372,10 +524,12 @@ impl Ask {
                             message(
                                 ui,
                                 labels,
+                                ui.scope_id().with("assistant"),
                                 false,
                                 turn["assistantMessage"]["text"]
                                     .as_str()
                                     .unwrap_or_default(),
+                                turn_streaming,
                             );
                             activity(ui, labels, turn);
                             sources(
@@ -429,16 +583,16 @@ impl Ask {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
             });
+        design::scroll_fade_masks(ui, &output, ui.visuals().panel_fill, 20.0);
         if output.state.clamped_offset().y + output.inner_rect.height() + 8.0
             < output.content_size.y
         {
             let rect = egui::Rect::from_min_size(
-                output.inner_rect.right_bottom() - vec2(36.0, 30.0),
-                vec2(28.0, 26.0),
+                output.inner_rect.right_bottom() - vec2(40.0, 38.0),
+                vec2(30.0, 30.0),
             );
-            if ui
-                .put(rect, egui::Button::new("↓"))
-                .on_hover_text(labels.t("qa.jumpToLatest"))
+            let mut overlay = design::child(ui, rect, "ask-jump-bottom");
+            if design::icon_button(&mut overlay, "chevDown", labels.t("qa.jumpToLatest"), 30.0, true)
                 .clicked()
             {
                 self.jump = true;

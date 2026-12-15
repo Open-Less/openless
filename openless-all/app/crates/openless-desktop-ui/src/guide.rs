@@ -708,53 +708,81 @@ impl Guide {
             } else {
                 0
             };
-            let modal = egui::Modal::new(egui::Id::unique("guide-setup"))
-                .frame(design::panel(ui).inner_margin(24))
+            let modal_id = egui::Id::unique("guide-setup");
+            let dark = ui.visuals().dark_mode;
+            let card_fill = if dark {
+                egui::Color32::from_rgb(30, 31, 35)
+            } else {
+                egui::Color32::WHITE
+            };
+            let card_stroke = egui::Stroke::new(
+                1.0,
+                if dark {
+                    egui::Color32::from_rgb(52, 53, 58)
+                } else {
+                    egui::Color32::from_rgb(228, 228, 231)
+                },
+            );
+            let modal = egui::Modal::new(modal_id)
+                .backdrop_color(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 144))
+                .frame(
+                    egui::Frame::new()
+                        .fill(card_fill)
+                        .stroke(card_stroke)
+                        .corner_radius(22)
+                        .inner_margin(24),
+                )
                 .show(ui.ctx(), |ui| {
-                    let screen = ui.ctx().content_rect();
-                    ui.set_width((screen.width() - 96.0).clamp(200.0, 800.0));
-                    let close = ui
-                        .horizontal(|ui| {
-                            ui.label(RichText::new(&heading).font(design::semibold(20.0)));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                design::icon_button(
-                                    ui,
-                                    "x",
-                                    view.t("common.close"),
-                                    28.0,
-                                    !blocked(view, settings),
-                                )
-                                .clicked()
+                    let mut close_or_done = false;
+                    crate::motion::paint_modal_enter(ui, modal_id, |ui| {
+                        let screen = ui.ctx().content_rect();
+                        ui.set_width((screen.width() - 96.0).clamp(200.0, 800.0));
+                        let close = ui
+                            .horizontal(|ui| {
+                                ui.label(RichText::new(&heading).font(design::semibold(19.0)));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    design::icon_button(
+                                        ui,
+                                        "x",
+                                        view.t("common.close"),
+                                        28.0,
+                                        !blocked(view, settings),
+                                    )
+                                    .clicked()
+                                })
+                                .inner
                             })
-                            .inner
-                        })
-                        .inner;
-                    ui.weak(view.t("settings.channels.autoSaveHint"));
-                    ui.separator();
-                    // The channel list can grow after an async refresh. Keep the actions outside its scroll area.
-                    let height = (screen.height() - 248.0).clamp(90.0, 460.0);
-                    ScrollArea::vertical()
-                        .id_salt("setup-channels")
-                        .max_height(height)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            settings.services.setup(ui, view, kind);
-                        });
-                    ui.separator();
-                    let done = ui
-                        .horizontal(|ui| {
-                            ui.weak(view.t("modal.autoSaveHint"));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add_enabled(
-                                    !blocked(view, settings),
-                                    egui::Button::new(view.t("settings.channels.done")),
-                                )
-                                .clicked()
+                            .inner;
+                        ui.weak(view.t("settings.channels.autoSaveHint"));
+                        ui.separator();
+                        // The channel list can grow after an async refresh. Keep the actions outside its scroll area.
+                        let height = (screen.height() - 248.0).clamp(90.0, 460.0);
+                        let setup_scroll = ScrollArea::vertical()
+                            .id_salt("setup-channels")
+                            .max_height(height)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                settings.services.setup(ui, view, kind);
+                            });
+                        design::scroll_fade_masks(ui, &setup_scroll, card_fill, 22.0);
+                        ui.separator();
+                        let done = ui
+                            .horizontal(|ui| {
+                                ui.weak(view.t("modal.autoSaveHint"));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    design::primary_pill_button(
+                                        ui,
+                                        view.t("settings.channels.done"),
+                                        !blocked(view, settings),
+                                    )
+                                    .clicked()
+                                })
+                                .inner
                             })
-                            .inner
-                        })
-                        .inner;
-                    close || done
+                            .inner;
+                        close_or_done = close || done;
+                    });
+                    close_or_done
                 });
             if (modal.inner || modal.should_close()) && !blocked(view, settings) {
                 settings.services.select(kind);
