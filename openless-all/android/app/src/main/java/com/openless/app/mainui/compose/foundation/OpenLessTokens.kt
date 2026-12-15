@@ -1,14 +1,14 @@
 package com.openless.app.mainui.compose.foundation
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.openless.app.mainui.compose.designsystem.OpenLessAppearance
+import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
+import com.openless.app.mainui.compose.designsystem.OpenLessTokens as DesignSystemTokens
 
 @Immutable
 data class OpenLessColors(
@@ -23,28 +23,20 @@ data class OpenLessColors(
     val onAccent: Color
 ) {
     companion object {
-        fun light() = OpenLessColors(
-            canvas = Color(0xFFF9F9FC),
-            surface = Color.White,
-            text = Color(0xFF18181B),
-            secondaryText = Color(0xFF52525B),
-            accent = Color(0xFF2B5EED),
-            accentSoft = Color(0xFFE9EFFE),
-            outline = Color(0xFFE4E4E7),
-            danger = Color(0xFFB91C1C),
-            onAccent = Color.White
-        )
+        fun light() = from(OpenLessMochiAdapter.tokens(OpenLessAppearance(dark = false)))
 
-        fun dark() = OpenLessColors(
-            canvas = Color(0xFF131417),
-            surface = Color(0xFF1E1E22),
-            text = Color(0xFFF4F4F5),
-            secondaryText = Color(0xFFB4B4BD),
-            accent = Color(0xFF709EFF),
-            accentSoft = Color(0xFF25314B),
-            outline = Color(0xFF3F3F46),
-            danger = Color(0xFFFF8787),
-            onAccent = Color(0xFF131417)
+        fun dark() = from(OpenLessMochiAdapter.tokens(OpenLessAppearance(dark = true)))
+
+        fun from(tokens: DesignSystemTokens) = OpenLessColors(
+            canvas = tokens.colors.canvas,
+            surface = tokens.colors.surface,
+            text = tokens.colors.contentPrimary,
+            secondaryText = tokens.colors.contentSecondary,
+            accent = tokens.colors.accent,
+            accentSoft = tokens.colors.accentContainer,
+            outline = tokens.colors.outline,
+            danger = tokens.colors.error,
+            onAccent = tokens.colors.onAccent,
         )
     }
 }
@@ -58,46 +50,26 @@ data class OpenLessTypography(
     val action: TextStyle
 ) {
     companion object {
-        fun from(colors: OpenLessColors) = OpenLessTypography(
-            heading = TextStyle(
-                color = colors.text,
-                fontFamily = FontFamily.SansSerif,
-                fontSize = 28.sp,
-                lineHeight = 34.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            body = TextStyle(
-                color = colors.text,
-                fontFamily = FontFamily.SansSerif,
-                fontSize = 16.sp,
-                lineHeight = 22.sp
-            ),
-            secondary = TextStyle(
-                color = colors.secondaryText,
-                fontFamily = FontFamily.SansSerif,
-                fontSize = 13.sp,
-                lineHeight = 19.sp
-            ),
-            label = TextStyle(
-                color = colors.secondaryText,
-                fontFamily = FontFamily.SansSerif,
-                fontSize = 14.sp,
-                lineHeight = 20.sp
-            ),
-            action = TextStyle(
-                color = colors.onAccent,
-                fontFamily = FontFamily.SansSerif,
-                fontSize = 16.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.Medium
-            )
+        /** Keeps the legacy foundation factory while sourcing all style metrics from the design system. */
+        fun from(colors: OpenLessColors) = from(
+            tokens = OpenLessMochiAdapter.tokens(),
+            colors = colors,
         )
+
+        fun from(tokens: DesignSystemTokens, colors: OpenLessColors = OpenLessColors.from(tokens)) =
+            OpenLessTypography(
+                heading = tokens.typography.headline.copy(color = colors.text),
+                body = tokens.typography.body.copy(color = colors.text),
+                secondary = tokens.typography.footnote.copy(color = colors.secondaryText),
+                label = tokens.typography.subhead.copy(color = colors.secondaryText),
+                action = tokens.typography.callout.copy(color = colors.onAccent),
+            )
     }
 }
 
 @Immutable
 data class OpenLessSpacing(
-    val page: Dp = 20.dp,
+    val page: Dp = 16.dp,
     val section: Dp = 24.dp,
     val card: Dp = 16.dp,
     val control: Dp = 12.dp,
@@ -105,12 +77,12 @@ data class OpenLessSpacing(
     val rowMinHeight: Dp = 64.dp,
     val dockHeight: Dp = 62.dp,
     val dockGap: Dp = 10.dp,
-    val dockClearance: Dp = 78.dp
+    val dockClearance: Dp = 80.dp
 )
 
 @Immutable
 data class OpenLessShapes(
-    val card: RoundedCornerShape = RoundedCornerShape(18.dp),
+    val card: RoundedCornerShape = RoundedCornerShape(26.dp),
     val control: RoundedCornerShape = RoundedCornerShape(12.dp),
     val row: RoundedCornerShape = RoundedCornerShape(12.dp)
 )
@@ -130,15 +102,40 @@ data class OpenLessTokens(
     val motion: OpenLessMotionPolicy = OpenLessMotionPolicy()
 ) {
     companion object {
-        fun light(): OpenLessTokens {
-            val colors = OpenLessColors.light()
-            return OpenLessTokens(colors, OpenLessTypography.from(colors))
+        fun from(tokens: DesignSystemTokens): OpenLessTokens {
+            val colors = OpenLessColors.from(tokens)
+            return OpenLessTokens(
+                colors = colors,
+                typography = OpenLessTypography.from(tokens, colors),
+                spacing = OpenLessSpacing(
+                    page = tokens.spacing.page,
+                    section = tokens.spacing.section,
+                    card = tokens.spacing.card,
+                    touchTarget = tokens.spacing.touchTarget,
+                    dockHeight = tokens.spacing.tabBar,
+                    dockClearance = tokens.spacing.dockClearance,
+                ),
+                shapes = OpenLessShapes(
+                    card = tokens.shapes.card,
+                    control = tokens.shapes.control,
+                    row = tokens.shapes.control,
+                ),
+                // Keep implementation fallback separate from the accessibility
+                // preference represented by the foundation motion policy.
+                motion = OpenLessMotionPolicy(
+                    reducedMotion = tokens.motion.reduced,
+                    reducedTransparency = tokens.motion.reducedTransparency,
+                ),
+            )
         }
 
-        fun dark(): OpenLessTokens {
-            val colors = OpenLessColors.dark()
-            return OpenLessTokens(colors, OpenLessTypography.from(colors))
-        }
+        fun light(): OpenLessTokens = from(
+            OpenLessMochiAdapter.tokens(OpenLessAppearance(dark = false)),
+        )
+
+        fun dark(): OpenLessTokens = from(
+            OpenLessMochiAdapter.tokens(OpenLessAppearance(dark = true)),
+        )
     }
 }
 

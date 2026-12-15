@@ -39,6 +39,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openless.app.mainui.compose.designsystem.mochi.MochiButtonContent
+import com.openless.app.mainui.compose.designsystem.mochi.MochiSearchDecoration
+import com.openless.app.mainui.compose.designsystem.mochi.mochiAction
 
 /**
  * Product-owned semantic appearance input. It is deliberately independent of
@@ -254,6 +257,7 @@ data class OpenLessSpacing(
     val tabBar: Dp = 62.dp,
     val fab: Dp = 56.dp,
     val searchBar: Dp = 48.dp,
+    val control: Dp = 12.dp,
 )
 
 @Immutable
@@ -268,6 +272,7 @@ data class OpenLessShapes(
 @Immutable
 data class OpenLessMotion(
     val reduced: Boolean,
+    val reducedTransparency: Boolean = false,
     val pressMillis: Int = if (reduced) 0 else 180,
     val controlMillis: Int = if (reduced) 0 else 300,
     val screenMillis: Int = if (reduced) 0 else 440,
@@ -305,7 +310,10 @@ data class OpenLessTokens(
                 typography = OpenLessTypography.from(colors),
                 spacing = OpenLessSpacing(),
                 shapes = OpenLessShapes(),
-                motion = OpenLessMotion(appearance.accessibility.reduceMotion),
+                motion = OpenLessMotion(
+                    reduced = appearance.accessibility.reduceMotion,
+                    reducedTransparency = appearance.accessibility.reduceTransparency,
+                ),
                 // The current owned seam has no backdrop sampler or blur modifier.
                 // Keep the contract honest until an implementation is added.
                 glass = OpenLessGlass(
@@ -327,7 +335,7 @@ interface OpenLessVisualAdapter {
 
 /**
  * Mochi mapping seam. No Mochi class, enum, or Compose implementation type is
- * exposed here; a future isolated dependency adapter can replace this mapping.
+ * exposed here. Shared controls consume the internal source subset alongside these tokens.
  */
 object OpenLessMochiAdapter : OpenLessVisualAdapter {
     const val PINNED_SOURCE_REVISION = "ab16d1a2b8e2c348c0196e7762ce9e39e2694ad3"
@@ -336,7 +344,10 @@ object OpenLessMochiAdapter : OpenLessVisualAdapter {
         OpenLessTokens.from(appearance)
 }
 
-private val LocalOpenLessTokens = staticCompositionLocalOf { OpenLessMochiAdapter.tokens() }
+internal val LocalOpenLessTokens = staticCompositionLocalOf { OpenLessMochiAdapter.tokens() }
+
+@Composable
+internal fun currentOpenLessDesignTokens(): OpenLessTokens = LocalOpenLessTokens.current
 
 object OpenLessTheme {
     val tokens: OpenLessTokens
@@ -382,39 +393,23 @@ fun OpenLessSemanticButton(
     content: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val tokens = OpenLessTheme.tokens
-    val clickable = state.enabled && !state.busy
-    val resolvedContent = content ?: {
-        BasicText(
-            label,
-            style = tokens.typography.headline.copy(
-                color = if (clickable) tokens.colors.onAccent else tokens.colors.disabledContent,
-            ),
-        )
-    }
     Box(
         modifier = modifier
             .defaultMinSize(tokens.spacing.touchTarget, tokens.spacing.touchTarget)
-            .background(
-                if (clickable) tokens.colors.accent else tokens.colors.disabledContainer,
-                tokens.shapes.control,
-            )
+            .mochiAction(state, tokens.shapes.control, onClick)
             .border(
                 width = if (state.focused) 2.dp else 1.dp,
                 color = if (state.focused) tokens.colors.focusIndicator else Color.Transparent,
                 shape = tokens.shapes.control,
             )
-            .clickable(enabled = clickable, role = Role.Button, onClick = onClick)
             .semantics {
-                role = Role.Button
-                selected = state.selected
                 state.contentDescription?.let { contentDescription = it }
                 state.stateDescription?.let { stateDescription = it }
                 state.error?.let { error(it) }
-                if (!clickable) disabled()
             }
             .padding(horizontal = tokens.spacing.card, vertical = 10.dp),
     ) {
-        Row(content = resolvedContent)
+        MochiButtonContent(label, state, content)
     }
 }
 
@@ -443,12 +438,7 @@ fun OpenLessSearchField(
                 if (!enabled) disabled()
             }
             .padding(horizontal = tokens.spacing.card, vertical = 8.dp),
-        decorationBox = { field ->
-            if (query.isEmpty()) {
-                BasicText(placeholder, style = tokens.typography.subhead.copy(color = tokens.colors.contentSecondary))
-            }
-            field()
-        },
+        decorationBox = { field -> MochiSearchDecoration(query, placeholder, field) },
     )
 }
 
@@ -461,21 +451,11 @@ fun OpenLessFloatingActionButton(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val tokens = OpenLessTheme.tokens
-    val clickable = state.enabled && !state.busy
     Box(
         modifier = modifier
             .size(tokens.spacing.fab)
-            .background(
-                if (clickable) tokens.colors.accent else tokens.colors.disabledContainer,
-                CircleShape,
-            )
-            .semantics {
-                role = Role.Button
-                this.contentDescription = contentDescription
-                selected = state.selected
-                if (!clickable) disabled()
-            }
-            .clickable(enabled = clickable, role = Role.Button, onClick = onClick),
+            .mochiAction(state, CircleShape, onClick)
+            .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
         content = content,
     )

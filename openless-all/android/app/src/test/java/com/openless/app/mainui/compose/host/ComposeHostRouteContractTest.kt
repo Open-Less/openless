@@ -1,0 +1,359 @@
+package com.openless.app.mainui.compose.host
+
+import com.openless.app.mainui.compose.bridge.ConnectionState
+import com.openless.app.mainui.compose.bridge.Issue14UiIntent
+import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.bridge.LifecycleState
+import com.openless.app.mainui.compose.history.HistoryListPhase
+import com.openless.app.mainui.compose.history.HistoryUiState
+import com.openless.app.mainui.compose.navigation.PrimaryRouteId
+import com.openless.app.mainui.compose.navigation.ScrollPositionPx
+import com.openless.app.mainui.compose.overview.OverviewHistoryState
+import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.routes.vocab.accumulateRestoredScrollPosition
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.readText
+import com.openless.app.mainui.compose.navigation.GlobalDockItem
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
+import com.openless.app.mainui.compose.routes.settings.SettingsRouteEffect
+import com.openless.app.mainui.compose.routes.settings.SettingsRouteIntent
+import com.openless.app.mainui.compose.routes.settings.SettingsRouteSnapshot
+import com.openless.app.mainui.compose.routes.settings.SettingsRouteState
+import com.openless.app.mainui.compose.routes.settings.SettingsRouteTheme
+import com.openless.app.mainui.compose.routes.styles.StyleRouteEffect
+import com.openless.app.mainui.compose.routes.styles.StyleRouteIntent
+import com.openless.app.mainui.compose.routes.styles.StyleRouteState
+import com.openless.app.mainui.screens.NativeMainCapabilities
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ComposeHostRouteContractTest {
+    @Test
+    fun registryOwnsAllProductionComposeRootRoutes() {
+        assertEquals(
+            listOf(PrimaryRouteId.HOME, PrimaryRouteId.HISTORY, PrimaryRouteId.VOCABULARY, PrimaryRouteId.SETTINGS, PrimaryRouteId.STYLES),
+            ComposeHostRouteRegistry.registrations.map { it.id },
+        )
+        assertEquals(
+            listOf("overview", "history", "vocabulary", "settings", "style"),
+            ComposeHostRouteRegistry.registrations.map { it.bridgeRoute },
+        )
+        assertEquals(PrimaryRouteId.HOME, ComposeHostRouteRegistry.registrationFor(" OVERVIEW ")?.id)
+        assertEquals(PrimaryRouteId.HISTORY, ComposeHostRouteRegistry.registrationFor("history")?.id)
+        assertEquals(PrimaryRouteId.VOCABULARY, ComposeHostRouteRegistry.registrationFor("VOCABULARY")?.id)
+        assertEquals(PrimaryRouteId.SETTINGS, ComposeHostRouteRegistry.registrationFor("settings")?.id)
+        assertEquals(PrimaryRouteId.STYLES, ComposeHostRouteRegistry.registrationFor("style")?.id)
+        assertEquals(PrimaryRouteId.HOME, ComposeHostRouteRegistry.registrationFor(" overview ")?.id)
+    }
+
+    @Test
+    fun homeCallbacksKeepOverviewIntentTyped() {
+        assertEquals(Issue14UiIntent.RetryStartup, bridgeIntentForOverviewIntent(OverviewIntent.RetryStartup))
+        assertEquals(null, bridgeIntentForOverviewIntent(OverviewIntent.OpenHistory))
+    }
+
+    @Test
+    fun bridgeStateProjectsHomeStateWithoutChangingRouteIdentityOrCallingCapabilities() {
+        val state = overviewUiStateForBridge(Issue14UiState(connection = ConnectionState.CONNECTING))
+        assertTrue(state.backend is com.openless.app.mainui.compose.overview.OverviewBackendState.Connecting)
+        assertTrue(state.capability is com.openless.app.mainui.compose.overview.OverviewCapabilityState.Unknown)
+    }
+
+    @Test
+    fun hostOverviewHistoryStateRejectsHugeTotalsWithoutBreakingStateInvariants() {
+        assertEquals(
+            OverviewHistoryState.Error("Retained record count is unavailable.", canRetry = false),
+            overviewUiStateForHost(
+                Issue14UiState(connection = ConnectionState.CONNECTING),
+                HistoryUiState(listPhase = HistoryListPhase.Ready, total = Int.MAX_VALUE),
+            ).history,
+        )
+        assertEquals(
+            OverviewHistoryState.Loaded(7),
+            overviewUiStateForHost(
+                Issue14UiState(connection = ConnectionState.CONNECTING),
+                HistoryUiState(listPhase = HistoryListPhase.Ready, total = 7),
+            ).history,
+        )
+    }
+
+    @Test
+    fun routeScrollSnapshotsUseTheExistingIssue14RestorationMap() {
+        val state = Issue14UiState(
+            route = "overview",
+            section = "my-styles",
+            scrollPositions = mapOf("overview:my-styles" to 12, "vocabulary:my-styles" to 7),
+            backStack = listOf("overview:my-styles"),
+        )
+        assertEquals(ScrollPositionPx(12), scrollPositionForRoute(state))
+        val restored = scrollPositionRestoreIntent(state, ScrollPositionPx(19))
+        assertEquals(19, restored.value.scrollPositions["overview:my-styles"])
+        assertEquals(state.backStack, restored.value.backStack)
+    }
+
+    @Test
+    fun vocabularyRestorationUsesPixelOffsetsRatherThanItemIndexes() {
+        val restored = scrollPositionRestoreIntent(
+            Issue14UiState(route = "vocabulary", section = "my-styles"),
+            ScrollPositionPx(640),
+        )
+        assertEquals(640, restored.value.scrollPositions["vocabulary:my-styles"])
+    }
+
+    @Test
+    fun productionShellRendersThroughTheRegistryAndWiresParentScrollState() {
+        val source = locateComposeRoot().resolve("host/ComposeMochiShell.kt").readText()
+        assertTrue(source.contains("ComposeHostRouteRegistry.registrationFor(state.bridge.route)"))
+        assertTrue(source.contains("initialScrollPosition = scrollPositionForRoute(state.bridge)"))
+        assertTrue(source.contains("onScrollPositionChanged = { position ->"))
+        assertTrue(source.contains("scrollPositionRestoreIntent(state.bridge, position)"))
+        assertTrue(source.contains("PrimaryRouteId.HOME"))
+        assertTrue(source.contains("PrimaryRouteId.VOCABULARY"))
+        val routeBlock = source.substringAfter(
+            "when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id)",
+        ).substringBefore("ComposeHostChrome(state = state, onIntent = onIntent)")
+        assertTrue(routeBlock.contains("PrimaryRouteId.HOME"))
+        assertTrue(routeBlock.contains("PrimaryRouteId.VOCABULARY"))
+        assertTrue(!routeBlock.contains("ComposeHostIntent.ReturnToViews"))
+        assertTrue(!routeBlock.contains("ComposeHostIntent.DismissMigrationNotice"))
+        assertTrue(source.indexOf("ComposeHostChrome(state = state, onIntent = onIntent)") < source.indexOf("GlobalDockAndFab("))
+    }
+
+    @Test
+    fun styleAndSettingsBranchesReserveDockClearanceForHostChrome() {
+        val source = locateComposeRoot().resolve("host/ComposeMochiShell.kt").readText()
+        val stylesBranch = source.substringAfter(
+            "if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES)",
+        ).substringBefore(
+            "} else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS)",
+        )
+        val settingsBranch = source.substringAfter(
+            "} else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS)",
+        ).substringBefore("} else {")
+        listOf(
+            "StyleRoute(" to stylesBranch,
+            "SettingsRoute(" to settingsBranch,
+        ).forEach { (routeCall, branch) ->
+            assertTrue(branch.contains(routeCall))
+            assertTrue(branch.contains("ComposeHostChrome(state = state, onIntent = onIntent)"))
+            assertTrue(branch.contains(".padding(bottom = tokens.spacing.dockClearance)"))
+            assertTrue(
+                branch.indexOf("tokens.spacing.dockClearance") < branch.indexOf(routeCall),
+            )
+            assertTrue(
+                branch.indexOf("tokens.spacing.dockClearance") <
+                    branch.indexOf("ComposeHostChrome(state = state, onIntent = onIntent)"),
+            )
+        }
+    }
+
+    @Test
+    fun hostStopAndHistoryDispatchWiringPreservesTransientHistoryState() {
+        val source = locateComposeRoot().resolve("host/ComposeMainHost.kt").readText()
+        assertTrue(source.contains("composeHostRestorationForStop("))
+        assertTrue(source.contains("previousPrimaryRoute = state.primaryNavigation.route"))
+        assertTrue(source.contains("shouldRestartHistoryRoute(previousPrimaryRoute, reduction.state.route)"))
+        assertTrue(
+            Regex("""historySecondary\s*=\s*null[\s\S]{0,120}syncHistoryStateActivation\(\)""")
+                .containsMatchIn(source),
+        )
+    }
+
+    @Test
+    fun vocabularyScrollTrackingUsesSavedOffsetAndForwardConsumption() {
+        val source = locateComposeRoot().resolve("routes/vocab/VocabularyRoute.kt").readText()
+        assertTrue(source.contains("mutableIntStateOf(0)"))
+        assertTrue(source.contains("scrollPosition.intValue + consumed.y.roundToInt()"))
+        assertTrue(source.contains("scrollPosition.intValue + consumed"))
+    }
+
+    @Test
+    fun deferredVocabularyRestorationReportsActualOffsetAcrossShortListPasses() {
+        var reportedOffset = 0
+        var pendingOffset = 640
+        listOf(256, 384).forEach { consumed ->
+            reportedOffset = accumulateRestoredScrollPosition(reportedOffset, consumed)
+            pendingOffset = (pendingOffset - consumed).coerceAtLeast(0)
+        }
+        assertEquals(640, reportedOffset)
+        assertEquals(0, pendingOffset)
+        assertEquals(640, accumulateRestoredScrollPosition(0, 640))
+    }
+
+    @Test
+    fun registryRegistersStyleAndSettingsRootsWithoutReplacingSiblingRoutes() {
+        assertEquals(
+            listOf(PrimaryRouteId.HOME, PrimaryRouteId.HISTORY, PrimaryRouteId.VOCABULARY, PrimaryRouteId.SETTINGS, PrimaryRouteId.STYLES),
+            ComposeHostRouteRegistry.registrations.map { it.id },
+        )
+        assertEquals(
+            listOf("overview", "history", "vocabulary", "settings", "style"),
+            ComposeHostRouteRegistry.registrations.map { it.bridgeRoute },
+        )
+        assertEquals(PrimaryRouteId.HOME, ComposeHostRouteRegistry.registrationFor("overview")?.id)
+        assertEquals(PrimaryRouteId.HISTORY, ComposeHostRouteRegistry.registrationFor("history")?.id)
+        assertEquals(PrimaryRouteId.VOCABULARY, ComposeHostRouteRegistry.registrationFor("vocabulary")?.id)
+        assertEquals(PrimaryRouteId.STYLES, ComposeHostRouteRegistry.registrationFor(" STYLE ")?.id)
+        assertEquals(PrimaryRouteId.SETTINGS, ComposeHostRouteRegistry.registrationFor("SETTINGS")?.id)
+        assertNull(ComposeHostRouteRegistry.registrationFor("unknown"))
+    }
+
+    @Test
+    fun hostStateAndIntentKeepBothFeatureContractsTyped() {
+        val state = ComposeHostState()
+        assertEquals(StyleRouteState.initial(), state.style)
+        assertEquals(SettingsRouteState.initial(), state.settings)
+        assertTrue(ComposeHostIntent.Style(StyleRouteIntent.Refresh) is ComposeHostIntent.Style)
+        assertTrue(ComposeHostIntent.Settings(SettingsRouteIntent.RetryLoad) is ComposeHostIntent.Settings)
+    }
+
+    @Test
+    fun styleAndSettingsCallbacksPreserveReducerEffects() {
+        val style = StyleRouteState.initial()
+        val styleEffect = com.openless.app.mainui.compose.routes.styles.reduceStyleRoute(
+            style,
+            StyleRouteIntent.Refresh,
+        ).effect
+        assertEquals(StyleRouteEffect.Load(1L), styleEffect)
+
+        val settings = SettingsRouteState.ready(
+            SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L),
+        )
+        val edited = com.openless.app.mainui.compose.routes.settings.reduceSettingsRoute(
+            settings,
+            SettingsRouteIntent.SetTheme(SettingsRouteTheme.DARK),
+        ).state
+        val settingsEffect = com.openless.app.mainui.compose.routes.settings.reduceSettingsRoute(
+            edited,
+            SettingsRouteIntent.Save,
+        ).effect
+        assertTrue(settingsEffect is SettingsRouteEffect.Save)
+    }
+
+    @Test
+    fun primaryNavigationReachesBothRegisteredRootsAndPreservesSiblingRoutes() {
+        val style = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
+            PrimaryNavigationState.initial(),
+            PrimaryNavigationIntent.SelectDock(GlobalDockItem.STYLES),
+        ).state
+        assertEquals(PrimaryNavigationRoute.Styles(), style.route)
+
+        val settings = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
+            style,
+            PrimaryNavigationIntent.SelectDock(GlobalDockItem.SETTINGS),
+        ).state
+        assertEquals(PrimaryNavigationRoute.Settings, settings.route)
+        assertEquals(listOf(PrimaryNavigationRoute.Home, PrimaryNavigationRoute.Styles()), settings.backStack)
+
+        val back = com.openless.app.mainui.compose.navigation.reducePrimaryNavigation(
+            settings,
+            PrimaryNavigationIntent.Back,
+        )
+        assertTrue(back.consumed)
+        assertEquals(PrimaryNavigationRoute.Styles(), back.state.route)
+        assertEquals(listOf(PrimaryNavigationRoute.Home), back.state.backStack)
+    }
+
+    @Test
+    fun bridgeRouteAdapterKeepsTypedStyleSectionsAndSiblingIdentity() {
+        assertEquals(
+            PrimaryNavigationRoute.Styles(com.openless.app.mainui.components.StyleSection.TRANSLATION),
+            primaryNavigationRouteForBridge(
+                com.openless.app.mainui.compose.bridge.Issue14UiState(
+                    route = "style",
+                    section = "translation",
+                ),
+            ),
+        )
+        assertEquals(
+            com.openless.app.mainui.compose.bridge.Issue14UiIntent.Navigate("settings", "my-styles"),
+            bridgeIntentForPrimaryRoute(PrimaryNavigationRoute.Settings),
+        )
+        assertEquals(
+            PrimaryNavigationRoute.History(),
+            primaryNavigationRouteForBridge(
+                com.openless.app.mainui.compose.bridge.Issue14UiState(route = "history"),
+            ),
+        )
+    }
+
+    @Test
+    fun productionHostSourceRendersRegisteredRoutesAndForwardsTypedCallbacks() {
+        val root = locateComposeRoot()
+        val host = root.resolve("host/ComposeMainHost.kt").readText()
+        val shell = root.resolve("host/ComposeMochiShell.kt").readText()
+        assertTrue(host.contains("data class Style(val value: StyleRouteIntent)"))
+        assertTrue(host.contains("data class Settings(val value: SettingsRouteIntent)"))
+        assertTrue(host.contains("onStyleIntent(intent.value)"))
+        assertTrue(host.contains("onSettingsIntent(intent.value)"))
+        assertTrue(host.contains("onStyleEffect"))
+        assertTrue(host.contains("onSettingsEffect"))
+        assertTrue(host.contains("SettingsRouteSaveFailure.Uncertain("))
+        assertTrue(host.contains("Settings save was interrupted before its outcome was delivered."))
+        assertTrue(shell.contains("StyleRoute("))
+        assertTrue(shell.contains("SettingsRoute("))
+        assertTrue(shell.contains("ComposeHostIntent.Style(value)"))
+        assertTrue(shell.contains("ComposeHostIntent.Settings(value)"))
+        assertTrue(shell.contains("GlobalDockAndFab("))
+        assertTrue(shell.contains("ComposeHostIntent.PrimaryNavigation(value)"))
+        assertTrue(!shell.contains("get_native_capabilities"))
+    }
+
+    @Test
+    fun hostExposesTheUnresolvedSettingsSaveFence() {
+        val host = locateComposeRoot().resolve("host/ComposeMainHost.kt").readText()
+        assertTrue(host.contains("fun hasUnresolvedSettingsSave(): Boolean"))
+        assertTrue(host.contains("state.settings.hasUnresolvedSaveFence"))
+        assertTrue(
+            host.indexOf("fun reconcileStoppedSettingsSave()") <
+                host.indexOf("fun hasUnresolvedSettingsSave(): Boolean"),
+        )
+    }
+
+    @Test
+    fun restoredFeatureRoutesWaitForBridgeReadinessBeforeActivation() {
+        val connecting = Issue14UiState(
+            lifecycle = LifecycleState.STARTED,
+            connection = ConnectionState.CONNECTING,
+            route = "settings",
+        )
+        assertTrue(!shouldActivateRegisteredRoute(connecting, connecting))
+        assertTrue(!shouldActivateRegisteredRoute(connecting, connecting.copy(connection = ConnectionState.READY)))
+
+        val ready = connecting.copy(
+            connection = ConnectionState.READY,
+            capabilities = NativeMainCapabilities(
+                commands = setOf("list_vocab", "set_vocab_enabled"),
+                voice = false,
+                overlay = false,
+                readyForDistribution = false,
+            ),
+        )
+        assertTrue(shouldActivateRegisteredRoute(connecting, ready))
+        assertTrue(!shouldActivateRegisteredRoute(ready, ready))
+        assertTrue(shouldActivateRegisteredRoute(ready, ready.copy(route = "style")))
+    }
+
+    @Test
+    fun productionStartDoesNotActivateRestoredRouteBeforeTheReadyStateSink() {
+        val host = locateComposeRoot().resolve("host/ComposeMainHost.kt").readText()
+        val start = host.substringAfter("fun onStart()").substringBefore("fun onStop()")
+        assertTrue(start.contains("adapter.onStart()"))
+        assertTrue(start.contains("adapter.dispatch(Issue14UiIntent.Restore"))
+        assertTrue(!start.contains("activateRegisteredRoute("))
+        assertTrue(host.contains("shouldActivateRegisteredRoute(previousBridge, next)"))
+    }
+
+    private fun locateComposeRoot(): Path {
+        val cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+        return generateSequence(cwd) { it.parent }
+            .map { it.resolve("app/src/main/java/com/openless/app/mainui/compose") }
+            .firstOrNull { Files.isDirectory(it) }
+            ?: error("Cannot locate Compose source root from $cwd")
+    }
+}
