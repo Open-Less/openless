@@ -26,7 +26,9 @@ kotlin {
     compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
 }
 composeCompiler {
-    stabilityConfigurationFiles.add(fork.resolve("gradle/compose-stability.conf"))
+    stabilityConfigurationFiles.add(
+        rootProject.layout.buildDirectory.file("mochi-source/gradle/compose-stability.conf")
+    )
 }
 
 dependencies {

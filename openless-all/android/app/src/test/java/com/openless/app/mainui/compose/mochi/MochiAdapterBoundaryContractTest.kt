@@ -73,7 +73,15 @@ class MochiAdapterBoundaryContractTest {
             assertFalse(app.contains(":$module"))
             assertTrue(adapter.contains("implementation(project(\":$module\"))"))
             assertFalse(adapter.contains("api(project(\":$module\"))"))
-            assertTrue(source("$module/build.gradle.kts").contains("setRoot(module.resolve(\"src/main\")"))
+            val script = source("$module/build.gradle.kts")
+            assertTrue(script.contains("setRoot(module.resolve(\"src/main\")"))
+            val compiler = script.substringAfter("composeCompiler {", "").substringBefore("}")
+                .filterNot { it.isWhitespace() }
+            val provider = """rootProject.layout.buildDirectory.file("mochi-source/gradle/compose-stability.conf")"""
+            assertTrue("$module must use the staged RegularFile provider",
+                compiler.contains("stabilityConfigurationFiles.add($provider)"))
+            assertFalse("$module must not pass a java.io.File",
+                compiler.contains("stabilityConfigurationFiles.add(fork.resolve("))
         }
         val compose = "app/src/main/java/com/openless/app/mainui/compose"
         val design = source("$compose/designsystem/OpenLessDesignSystem.kt")
