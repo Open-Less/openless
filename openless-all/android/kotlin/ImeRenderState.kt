@@ -67,7 +67,8 @@ internal class ImeNaturalWidthCache(
 /** One displayed + one latest deferred snapshot. No timer is granted commit authority. */
 internal class ImeDisplayLease<T>(private val trace: ImeUiTrace? = null) {
     var active = false; private set
-    private var pending: T? = null
+    var pending: T? = null
+        private set
     fun begin() { active = true }
     fun offer(value: T): T? {
         if (active) {

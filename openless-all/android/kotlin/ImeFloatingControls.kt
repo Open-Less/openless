@@ -76,7 +76,8 @@ internal class ImeFloatingControls(private val context: Context, private val col
         addView(mode, dp(48), -1); cell(View(context)); addView(dockButton, dp(48), -1)
     }
     private val dragSpace = View(context).apply { isClickable = true }
-    val voiceDragHeight get() = dragSpace.bottom
+    fun canDragVoice(localY: Float) = picker.visibility != View.VISIBLE || localY !in picker.top.toFloat()..picker.bottom.toFloat()
+    val voiceHeight get() = dp(if (picker.visibility == View.VISIBLE) 148 else 104)
     private val voiceSurface = if (colors.dark) 0xFF121416.toInt() else android.graphics.Color.WHITE
     private val controlSurface = if (colors.dark) 0xFF24282B.toInt() else 0xFFF3F6F7.toInt()
     private val mic = ImeVoiceButton(context, colors.copy(key = voiceSurface, separator = colors.accent)) {
@@ -150,23 +151,24 @@ internal class ImeFloatingControls(private val context: Context, private val col
         for (button in listOf(first, second, selector)) {
             button.elevation = dp(2).toFloat()
             button.background = surface(controlSurface)
-            addView(button, LinearLayout.LayoutParams(if (button === selector) -1 else dp(44), dp(44)).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(3))
+            addView(button, LinearLayout.LayoutParams(if (button === selector) -1 else dp(40), dp(40)).apply {
+                setMargins(dp(2), dp(2), dp(2), dp(2))
             })
         }
         selector.visibility = View.GONE
     }
     private val actions = row().apply {
         clipChildren = false
-        cell(side(common, typing, polish)); addView(mic, dp(100), dp(100)); cell(side(erase, newline, translate))
+        cell(side(common, typing, polish)); addView(mic, dp(70), dp(70)); cell(side(erase, newline, translate))
     }
     val voice = row().apply {
         tag = "ime-floating-voice"; orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(8), dp(14), dp(12))
+        isClickable = true
+        setPadding(dp(4), dp(8), dp(4), dp(8))
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
         clipToPadding = false
         addView(dragSpace, LinearLayout.LayoutParams(-1, 0, 1f))
-        addView(picker, -1, dp(44)); addView(actions, -1, dp(104))
+        addView(picker, -1, dp(44)); addView(actions, -1, dp(88))
     }
     fun showVoice(active: Boolean) {
         mode.tag = if (active) "modes" else "voice"

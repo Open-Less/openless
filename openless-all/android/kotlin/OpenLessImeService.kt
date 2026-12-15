@@ -1225,6 +1225,39 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * Always wraps (raise may be 0) so later pref changes can grow the
      * spacer without rebuilding the whole IME view tree.
      */
+    internal var hardwareCursor: android.graphics.RectF? = null
+        private set
+
+    private fun monitorHardwareCursor() {
+        hardwareCursor = null
+        flexShell?.requestLayout()
+        if (!physicalKeyboard && !physicalInput) return
+        runCatching {
+            currentInputConnection?.requestCursorUpdates(
+                android.view.inputmethod.InputConnection.CURSOR_UPDATE_IMMEDIATE or
+                    android.view.inputmethod.InputConnection.CURSOR_UPDATE_MONITOR
+            )
+        }
+    }
+
+    override fun onUpdateCursorAnchorInfo(info: android.view.inputmethod.CursorAnchorInfo?) {
+        super.onUpdateCursorAnchorInfo(info)
+        if (!physicalKeyboard && !physicalInput) return
+        val anchor = info?.let {
+            val x = it.insertionMarkerHorizontal
+            val top = it.insertionMarkerTop
+            val bottom = it.insertionMarkerBottom
+            if (!x.isFinite() || !top.isFinite() || !bottom.isFinite() || bottom < top ||
+                it.insertionMarkerFlags and android.view.inputmethod.CursorAnchorInfo.FLAG_HAS_INVISIBLE_REGION != 0) return@let null
+            android.graphics.RectF(x, top, x, bottom).apply { it.matrix.mapRect(this) }
+                .takeIf { rect -> rect.left.isFinite() && rect.top.isFinite() && rect.bottom.isFinite() }
+        }
+        if (hardwareCursor != anchor) {
+            hardwareCursor = anchor
+            flexShell?.requestLayout()
+        }
+    }
+
     private var flexShell: ImeFlexShell? = null
     private fun applyKeyboardRaise(content: View): View {
         typingPanel?.useFlexShell()
@@ -1291,10 +1324,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val body = shell.touchBounds().apply { offset(location[0], location[1]) }
         // Docked editor space starts at the body, not at the transparent slot.
         // A floating keyboard does not resize the editor at all.
-        outInsets.contentTopInsets = if (shell.floating) location[1] + shell.height else body.top + (typingPanel?.toolExtensionHeightPx ?: 0)
+        val overlay = shell.floating || shell.hardwareOverlay
+        outInsets.contentTopInsets = if (overlay) location[1] + shell.height else body.top + (typingPanel?.toolExtensionHeightPx ?: 0)
         outInsets.visibleTopInsets = outInsets.contentTopInsets
         outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
-        outInsets.touchableRegion.set(if (shell.floating) body else android.graphics.Rect(
+        outInsets.touchableRegion.set(if (overlay) body else android.graphics.Rect(
             location[0], body.top, location[0] + shell.width, location[1] + shell.height,
         ))
         // getGlobalVisibleRect returns ROOT coordinates, not screen coordinates.
@@ -1322,8 +1356,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         presentationBeforeConfiguration=typingPanel?.presentation()
         typingPanel?.detachRenderer()
         changingPresentationConfiguration=true
-        try { super.onConfigurationChanged(newConfig) }
-        finally { changingPresentationConfiguration=false }
+        try {
+            super.onConfigurationChanged(newConfig)
+            monitorHardwareCursor()
+        } finally { changingPresentationConfiguration=false }
     }
 
     private var frameMetricsWindow: android.view.Window? = null
@@ -2958,6 +2994,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             oldState!=null && oldState==port.readNow()?.state?.toString()) {
             keyboardHeader?.cancelInteractions();typingPanel?.cancelInteractions()
             super.onStartInput(attribute,restarting)
+            monitorHardwareCursor()
             refreshLanguage();actor.repaint();return
         }
         temporaryFeature=null
@@ -2966,6 +3003,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         revokeProducerTarget()
         closeDraft()
         super.onStartInput(attribute, restarting)
+        monitorHardwareCursor()
         keyboardHeader?.cancelInteractions()
         typingPanel?.closeTransientUi()
         clipboardPanel?.cancelInteractions()
@@ -3153,7 +3191,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val physical = event.device?.isVirtual == false && event.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD)
         if (physical && !physicalInput && !event.isCtrlPressed && !other && event.isPrintingKey) {
             physicalInput = true
-            flexShell?.requestLayout()
+            monitorHardwareCursor()
             if (!isInputViewShown && currentInputConnection != null) requestShowSelf(0)
         }
         shiftTap.down(keyCode, !other && !event.isCtrlPressed && event.repeatCount == 0 && canSwitchHardwareLanguage())
@@ -3197,6 +3235,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         !liveQuarantined && pendingKeyboardChoice == null && draftEdit == null && !isSensitiveField(currentInputEditorInfo)
 
     override fun onFinishInput() {
+        hardwareCursor = null
         physicalInput = false
         shiftTap.reset()
         hardwareConsumed.clear()

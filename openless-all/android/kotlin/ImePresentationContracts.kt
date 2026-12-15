@@ -43,19 +43,19 @@ internal data class ImeCandidateIdentity(
 )
 
 /** Freeze exposed slots for a real composition. A new handle may replace authority only
- * when the provider explicitly retains presentation identity. Unknown/removed rows stay
- * visible but their callback is revoked by the caller; late sources append, never insert. */
-internal class ImeExposureLease<T>(private val identity: (T) -> ImeCandidateIdentity) {
+ * when the provider explicitly retains presentation identity. Return null from revoke
+ * to remove a withdrawn slot immediately. Late sources append, never insert. */
+internal class ImeExposureLease<T : Any>(private val identity: (T) -> ImeCandidateIdentity) {
     private var composition: Any? = null
     private var exposed = emptyList<T>()
-    fun offer(key: Any?, values: List<T>, revoke: (T) -> T): List<T> {
+    fun offer(key: Any?, values: List<T>, revoke: (T) -> T?): List<T> {
         if (key == null || key != composition) {
             composition = key
             exposed = values
             return values
         }
         val incoming = values.associateBy { identity(it).source to identity(it).presentationId }
-        val retained = exposed.map { old -> incoming[identity(old).source to identity(old).presentationId] ?: revoke(old) }
+        val retained = exposed.mapNotNull { old -> incoming[identity(old).source to identity(old).presentationId] ?: revoke(old) }
         val known = retained.mapTo(hashSetOf()) { identity(it).source to identity(it).presentationId }
         exposed = retained + values.filter { (identity(it).source to identity(it).presentationId) !in known }
         return exposed

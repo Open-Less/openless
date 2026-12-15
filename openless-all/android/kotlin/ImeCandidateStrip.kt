@@ -63,40 +63,36 @@ internal class ImeCandidateStrip(
     private val exposure = ImeExposureLease<Item> { it.identity }
     private var exposureKey: Any? = null
     private val displayLease = ImeDisplayLease<Display>(uiTrace)
-    private var touchActive = false
-    private var lastScrollX = -1
-    private var lastScrollY = -1
-    private var stableFrames = 0
-    private val settleLease = object : Runnable {
-        override fun run() {
-            if (touchActive || !displayLease.active) return
-            if (lastScrollX == scroll.scrollX && lastScrollY == expandedScroll.scrollY) stableFrames++ else stableFrames = 0
-            lastScrollX = scroll.scrollX; lastScrollY = expandedScroll.scrollY
-            if (stableFrames >= 2) {
-                displayLease.release()?.let { applyDisplay(it); uiTrace.record(ImeUiTrace.Event.LEASE_APPLY) }
-                loadNearEnd()
-            } else postOnAnimation(this)
+    private fun releaseDisplay() {
+        displayLease.release()?.let {
+            applyDisplay(it, displayFrame = true)
+            uiTrace.record(ImeUiTrace.Event.LEASE_APPLY)
         }
     }
-    private fun observeTouch(event: MotionEvent) {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                removeCallbacks(settleLease); touchActive = true; displayLease.begin()
-                // A queued pre-DOWN frame is older than any update arriving during the lease.
-                queuedDisplay?.let { displayLease.offer(it) }; queuedDisplay = null
-                removeCallbacks(renderFrame); renderPending = false
-                uiTrace.record(ImeUiTrace.Event.TOUCH_DOWN)
+
+    private inline fun dispatchLeased(event: MotionEvent, dispatch: () -> Boolean): Boolean {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            releaseDisplay()
+            if (queuedDisplay != null) {
+                removeCallbacks(renderFrame)
+                renderFrame.run()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                touchActive = false; stableFrames = 0
-                uiTrace.record(if (event.actionMasked == MotionEvent.ACTION_UP) ImeUiTrace.Event.TOUCH_UP else ImeUiTrace.Event.TOUCH_CANCEL)
-                removeCallbacks(settleLease); postOnAnimation(settleLease)
-            }
+            displayLease.begin()
+            uiTrace.record(ImeUiTrace.Event.TOUCH_DOWN)
         }
+        val handled = dispatch()
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
+            (action == MotionEvent.ACTION_DOWN && !handled)) {
+            uiTrace.record(if (action == MotionEvent.ACTION_UP) ImeUiTrace.Event.TOUCH_UP else ImeUiTrace.Event.TOUCH_CANCEL)
+            releaseDisplay()
+            loadNearEnd()
+        }
+        return handled
     }
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        observeTouch(event)
-        return super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+        return dispatchLeased(event) { super.dispatchTouchEvent(event) }
     }
     fun trimRenderCaches() {
         widthCache.clear()
@@ -142,8 +138,7 @@ internal class ImeCandidateStrip(
     private var boundIndices: IntArray? = null
     private val expandedScroll = object : ScrollView(context) {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            observeTouch(event)
-            return super.dispatchTouchEvent(event)
+            return dispatchLeased(event) { super.dispatchTouchEvent(event) }
         }
     }
 
@@ -176,7 +171,7 @@ internal class ImeCandidateStrip(
         expandedPageOnly = expandedOnly
         if (paginationSource != source) {
             paginationSource = source
-            if (displayLease.active) interactionDisabled = true else {
+            if (!displayLease.active) {
                 scroll.scrollTo(0, 0)
                 expandedScroll.scrollTo(0, 0)
             }
@@ -317,30 +312,6 @@ internal class ImeCandidateStrip(
         } else scheduleRender()
     }
 
-    private var expiryPending = false
-    private val expireRevoked = object : Runnable {
-        override fun run() {
-            if (displayLease.active) {
-                postDelayed(this, 32L)
-                return
-            }
-            expiryPending = false
-            items = items.filter { it.authorized }
-            exposure.clear()
-            exposure.offer(exposureKey, items) { it }
-            if (!composing && items.isEmpty()) singleCharOnly = false
-            scheduleRender()
-        }
-    }
-    private fun updateExpiry() {
-        if (items.none { !it.authorized }) {
-            removeCallbacks(expireRevoked)
-            expiryPending = false
-        } else if (!expiryPending && isAttachedToWindow) {
-            expiryPending = true
-            postDelayed(expireRevoked, 220L)
-        }
-    }
     private var renderPending = false
     private val renderFrame = Runnable {
         renderPending = false
@@ -358,8 +329,7 @@ internal class ImeCandidateStrip(
                 if (expandedCreated) expandedScroll.scrollTo(0, 0)
             }
             exposureKey = next.composition
-            items = exposure.offer(next.composition,next.items) { it.copy(select={},forget=null,authorized=false) }
-            updateExpiry()
+            items = exposure.offer(next.composition, next.items.filter { it.authorized }) { null }
             preedit = next.preedit
             if (next.hint != null) emptyHintText = next.hint
             interactionDisabled = false
@@ -375,8 +345,6 @@ internal class ImeCandidateStrip(
         if (isAttachedToWindow) postOnAnimation(renderFrame) else renderFrame.run()
     }
     override fun onDetachedFromWindow() {
-        removeCallbacks(expireRevoked)
-        expiryPending = false
         removeCallbacks(renderFrame)
         renderPending = false
         queuedDisplay = null
@@ -390,7 +358,6 @@ internal class ImeCandidateStrip(
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        updateExpiry()
         scheduleRender()
     }
     private fun renderLatest() {
@@ -441,11 +408,9 @@ internal class ImeCandidateStrip(
 
     fun cancelInteractions(reason: ImeUiTrace.CancelReason = ImeUiTrace.CancelReason.EXPLICIT) {
         uiTrace.cancel(reason)
-        removeCallbacks(settleLease)
-        touchActive = false
-        displayLease.cancel()
+        if (reason == ImeUiTrace.CancelReason.GEOMETRY) releaseDisplay() else displayLease.cancel()
         setExpanded(false)
-        interactionDisabled = true
+        if (reason != ImeUiTrace.CancelReason.GEOMETRY) interactionDisabled = true
         row.isPressed = false
         expand.isPressed = false
         cancelPendingInputEvents()
@@ -713,7 +678,17 @@ internal class ImeCandidateStrip(
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> pressedItem = slot.item
                 MotionEvent.ACTION_CANCEL -> pressedItem = null
-                MotionEvent.ACTION_UP -> if (event.x < 0 || event.y < 0 || event.x >= view.width || event.y >= view.height) pressedItem = null
+                MotionEvent.ACTION_MOVE -> if (event.x < 0 || event.y < 0 || event.x >= view.width || event.y >= view.height) pressedItem = null
+                MotionEvent.ACTION_UP -> {
+                    // View normally posts performClick. Finish the tap before releasing the
+                    // lease so a synchronous selection frame can safely replace this row.
+                    val tap = pressedItem != null && event.x >= 0 && event.y >= 0 && event.x < view.width && event.y < view.height
+                    val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                    try { view.onTouchEvent(cancel) } finally { cancel.recycle() }
+                    if (tap) view.performClick()
+                    pressedItem = null
+                    return@setOnTouchListener true
+                }
             }
             false
         }
@@ -725,13 +700,13 @@ internal class ImeCandidateStrip(
             val selected = pressedItem ?: slot.item
             pressedItem = null
             if (!isSlotActive(slot, view, expanded)) return@setOnClickListener
-            selected?.select()
+            currentGrant(selected)?.select?.invoke()
         }
         view.setOnLongClickListener {
             val selected = pressedItem ?: slot.item
             pressedItem = null
             if (!isSlotActive(slot, view, expanded)) return@setOnLongClickListener true
-            val forget = selected?.forget
+            val forget = currentGrant(selected)?.forget
             if (forget != null) {
                 forget()
                 true
@@ -741,6 +716,19 @@ internal class ImeCandidateStrip(
         }
         updateCandidateView(slot.apply { this.view = view }, expanded)
         return view
+    }
+
+    // A provider may refresh a commit handle while the pointer owns the viewport.
+    // Never infer authority from the slot number or the displayed label alone.
+    private fun currentGrant(pressed: Item?): Item? {
+        if (pressed == null || !pressed.authorized) return null
+        val pending = displayLease.pending ?: return pressed
+        if (pending.composition != exposureKey) return null
+        return pending.items.firstOrNull {
+            it.authorized && it.identity.source == pressed.identity.source &&
+                it.identity.presentationId == pressed.identity.presentationId &&
+                it.identity.contentKey == pressed.identity.contentKey
+        }
     }
 
     private var indexedItems: List<Item>? = null

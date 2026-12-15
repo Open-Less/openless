@@ -215,6 +215,39 @@ class ImeFinalEngineeringTest {
         assertEquals(View.GONE, bar.visibility)
     }
 
+    @Test fun hardwareCursorTracksScreenMatrixFlipsAndFallsBackWithinBounds() {
+        val editor = TestEditor(context)
+        val ime = service(editor)
+        ime.inputMode = OpenLessImeService.InputMode.ENGLISH
+        val root = ime.onCreateInputView()
+        val shell = all(root).filterIsInstance<ImeFlexShell>().single()
+        setField(ime, "physicalInput", true)
+        call(ime, "monitorHardwareCursor")
+        assertEquals(InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR, editor.cursorMode)
+        fun position(): android.graphics.Rect {
+            layout(root, 1080, 960)
+            return shell.touchBounds()
+        }
+        val fallback = position()
+        assertEquals(540, fallback.centerX())
+        assertEquals(shell.height, fallback.bottom)
+        fun anchor(x: Float, top: Float) {
+            ime.onUpdateCursorAnchorInfo(android.view.inputmethod.CursorAnchorInfo.Builder()
+                .setMatrix(android.graphics.Matrix().apply { setTranslate(30f, 40f) })
+                .setInsertionMarkerLocation(x, top, top + 12, top + 20, 1).build())
+        }
+        anchor(150f, 200f)
+        val below = position()
+        assertEquals(180, below.left)
+        assertEquals(260 + ime.dp(4), below.top)
+        anchor(1040f, shell.height - 80f)
+        val above = position()
+        assertEquals(1080, above.right)
+        assertEquals(shell.height - 40 - ime.dp(4), above.bottom)
+        ime.onUpdateCursorAnchorInfo(android.view.inputmethod.CursorAnchorInfo.Builder().build())
+        assertEquals(fallback, position())
+    }
+
     @Test fun voiceKeyDownRepeatAndReleaseBelongToOneShortcut() {
         val ime = service(TestEditor(context))
         val key = KeyEvent.KEYCODE_F4
@@ -252,6 +285,11 @@ class ImeFinalEngineeringTest {
     @Test fun clipboardConfirmIsSingleUseAndBlockedStateRevokesIt() {withClipboard{p->var count=0;p.showPreview("x".repeat(1000)){count++};val confirm=p.findViewWithTag<View>("ime-clipboard-preview-confirm");confirm.performClick();confirm.performClick();assertEquals(1,count)
         p.showPreview("y".repeat(1000)){count++};val blocked=p.findViewWithTag<View>("ime-clipboard-preview-confirm");p.setBlocked(true);blocked.performClick();assertEquals(1,count)} }
     private class TestEditor(context: Context) : android.view.inputmethod.BaseInputConnection(View(context), true) {
+        var cursorMode = 0
+        override fun requestCursorUpdates(cursorUpdateMode: Int): Boolean {
+            cursorMode = cursorUpdateMode
+            return true
+        }
         var value: CharSequence = "宿主正文"
         var start = 1
         var end = 1

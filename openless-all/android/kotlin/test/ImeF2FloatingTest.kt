@@ -45,6 +45,44 @@ class ImeF2FloatingTest {
             assertFalse(shell.floating); assertEquals(View.GONE, rail.visibility); assertEquals(1f, body.alpha, .001f)
         }
     }
+    @Test fun voiceMicDragMovesAndPersistsWithoutRecordingThenTapRecords() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            val prefs = c.getSharedPreferences("openless_ime_ui", 0)
+            prefs.edit().clear().putString("ime_keyboard_form", "Floating").commit()
+            val shell = ImeFlexShell(c, View(c))
+            c.setContentView(shell)
+            layout(shell)
+            val ui = shell.controls
+            var recordings = 0
+            ui.dictate = { recordings++ }
+            ui.rail.click("语音键盘")
+            ui.render("", false, false, true, false, null)
+            layout(shell)
+            val mic = (ui.voice.getChildAt(2) as ViewGroup).getChildAt(1)
+            assertEquals((70 * c.resources.displayMetrics.density).toInt(), mic.width)
+            fun send(action: Int, dx: Float, dy: Float) {
+                val r = android.graphics.Rect()
+                mic.getDrawingRect(r)
+                shell.offsetDescendantRectToMyCoords(mic, r)
+                val e = android.view.MotionEvent.obtain(0, 20, action, r.exactCenterX() + dx, r.exactCenterY() + dy, 0)
+                try { assertTrue(shell.dispatchTouchEvent(e)) } finally { e.recycle() }
+            }
+            val before = shell.touchBounds()
+            send(0, 0f, 0f)
+            send(2, 32f, -60f)
+            send(1, 32f, -60f)
+            layout(shell)
+            assertEquals(0, recordings)
+            assertTrue(shell.touchBounds().left > before.left)
+            assertEquals(before.top - 60, shell.touchBounds().top)
+            assertTrue(prefs.getInt("ime_floating_y", 0) > 0)
+            send(0, 0f, 0f)
+            send(1, 1f, 1f)
+            assertEquals(1, recordings)
+        }
+    }
+
     @Test fun voiceUsesTransparentSurface() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         for (dark in listOf(false, true)) {

@@ -103,7 +103,7 @@ class ImeUiBatchTwoTest {
         override fun execute(grant:JSONObject,claim:(ImeLiveSnapshot)->Boolean)=CompletableFuture.completedFuture(ImeLiveReceipt("not_applied",null,""))
         override fun legacyBackspace()=CompletableFuture.completedFuture(Unit)
     },object:ImeLiveDecoder { override fun decode(raw:String)=CompletableFuture.completedFuture(emptyList<String>()) },{_,_,_->},{},proConfig="{\"ai_panel\":true,\"translation\":true,\"tool_editor\":true}")
-    @Test fun revokedRowsExpireEvenWhenSnapshotsKeepArriving() {
+    @Test fun revokedRowsDisappearImmediatelyAndStayGoneAcrossFrames() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup()
         try {
             val strip = ImeCandidateStrip(activity.get(), ImePalette.resolve(false), false)
@@ -120,7 +120,8 @@ class ImeUiBatchTwoTest {
             val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
             offer(old)
             offer(fresh)
-            assertFalse(chip("旧")!!.isEnabled)
+            assertNull(chip("旧"))
+            assertTrue(chip("新")!!.isEnabled)
             main.idleFor(150, java.util.concurrent.TimeUnit.MILLISECONDS)
             offer(fresh)
             main.idleFor(110, java.util.concurrent.TimeUnit.MILLISECONDS)

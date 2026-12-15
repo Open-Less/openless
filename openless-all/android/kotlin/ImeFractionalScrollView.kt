@@ -7,6 +7,10 @@ import android.widget.HorizontalScrollView
 /** Keep Android's native interception, fling, accessibility and child CANCEL semantics.
  * Feed cumulative integer displacement rather than rounding every independent MOVE. */
 internal class ImeFractionalScrollView(context: Context) : HorizontalScrollView(context) {
+    // A running platform fling intercepts the next DOWN and consumes the first tap.
+    // The candidate viewport must be selectable as soon as the finger lifts.
+    override fun fling(velocityX: Int) = Unit
+
     private val motion = ImeFractionalMotion()
     private var lastRaw = 0f
     private var dispatched = 0f

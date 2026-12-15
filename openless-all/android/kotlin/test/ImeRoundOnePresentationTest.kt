@@ -50,15 +50,112 @@ class ImeRoundOnePresentationTest {
             assertEquals("新建议",strip.findViewWithTag<TextView>("ime-cand-2").text.toString())
         }
     }
-    @Test fun removedAuthorityStaysVisibleButCannotCommitAndSameTextCloudIsDistinct() {
+    @Test fun withdrawnLocalRowImmediatelyYieldsToAuthorizedCloudRow() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c=owner.get();val strip=ImeCandidateStrip(c,ImePalette.resolve(false),false);var local=0;var cloud=0
             c.setContentView(strip);strip.submit(listOf(item("同词",select={local++})),composition="c");imePresentationFrame()
             strip.submit(listOf(item("同词","cloud",2){cloud++}),composition="c");imePresentationFrame()
-            strip.findViewWithTag<View>("ime-cand-0").performClick();strip.findViewWithTag<View>("ime-cand-1").performClick()
+            assertNull(strip.findViewWithTag<View>("ime-cand-1"))
+            val active = strip.findViewWithTag<View>("ime-cand-0")
+            assertTrue(active.isEnabled && active.isClickable)
+            active.performClick()
             assertEquals(0,local);assertEquals(1,cloud)
         }
     }
+    private fun send(root: View, action: Int, x: Float, y: Float, elapsed: Long = 0) {
+        val event = MotionEvent.obtain(100, 100 + elapsed, action, x, y, 0)
+        try { assertTrue(root.dispatchTouchEvent(event)) } finally { event.recycle() }
+    }
+    private fun tap(root: android.view.ViewGroup, target: View) {
+        val rect = android.graphics.Rect()
+        target.getDrawingRect(rect)
+        root.offsetDescendantRectToMyCoords(target, rect)
+        assertTrue(target.isEnabled && target.isClickable && target.alpha == 1f)
+        send(root, MotionEvent.ACTION_DOWN, rect.exactCenterX(), rect.exactCenterY())
+        send(root, MotionEvent.ACTION_UP, rect.exactCenterX(), rect.exactCenterY(), 20)
+    }
+    @Test fun tapUsesRenewedHandleForSameIdentityAndNeverCommitsWithdrawnWord() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            val strip = ImeCandidateStrip(c, ImePalette.resolve(false), false)
+            c.setContentView(strip)
+            val commits = mutableListOf<Int>()
+            fun offer(text: String, handle: Int) {
+                strip.submit(listOf(item(text, handle = handle) { commits += handle }), composition = "a", displayFrame = true)
+            }
+            offer("你", 1)
+            for (handle in 2..3) {
+                layout(strip, 420, 64)
+                val rect = android.graphics.Rect()
+                val target = strip.findViewWithTag<View>("ime-cand-0")
+                target.getDrawingRect(rect)
+                strip.offsetDescendantRectToMyCoords(target, rect)
+                send(strip, MotionEvent.ACTION_DOWN, rect.exactCenterX(), rect.exactCenterY())
+                offer(if (handle == 2) "你" else "好", handle)
+                send(strip, MotionEvent.ACTION_UP, rect.exactCenterX(), rect.exactCenterY(), 20)
+            }
+            assertEquals(listOf(2), commits)
+        }
+    }
+
+    @Test fun twoStepSelectionAppliesNextFrameAndCommitsWithoutGreySlots() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            val strip = ImeCandidateStrip(c, ImePalette.resolve(false), false)
+            c.setContentView(strip)
+            val editor = android.widget.EditText(c)
+            val connection = editor.onCreateInputConnection(android.view.inputmethod.EditorInfo())!!
+            val last = item("好") {
+                connection.commitText("你好", 1)
+                strip.submit(emptyList(), displayFrame = true)
+            }
+            val first = item("你") {
+                connection.setComposingText("你hao", 1)
+                strip.submit(listOf(last), composition = "same", displayFrame = true)
+            }
+            strip.submit(listOf(first), composition = "same", displayFrame = true)
+            layout(strip, 420, 64)
+            tap(strip, strip.findViewWithTag("ime-cand-0"))
+            assertEquals("你hao", editor.text.toString())
+            layout(strip, 420, 64)
+            val next = strip.findViewWithTag<TextView>("ime-cand-0")
+            assertEquals("好", next.text.toString())
+            tap(strip, next)
+            assertEquals("你好", editor.text.toString())
+        }
+    }
+    @Test fun floatingSwipeAndParentCancelReleaseLatestFrameBeforeNextTap() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            c.getSharedPreferences("openless_ime_ui", 0).edit().putString("ime_keyboard_form", "Floating").commit()
+            val strip = ImeCandidateStrip(c, ImePalette.resolve(false), false)
+            val body = android.widget.FrameLayout(c).apply { addView(strip, -1, 64) }
+            val shell = ImeFlexShell(c, body)
+            c.setContentView(shell)
+            var selected = 0
+            for (end in listOf(MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL)) {
+                strip.submit(List(40) { item("旧词$it") { fail("obsolete candidate") } }, composition = "a", displayFrame = true)
+                layout(shell, 480, 640)
+                val bounds = shell.touchBounds()
+                val x = bounds.exactCenterX()
+                val y = bounds.top + 32f
+                send(shell, MotionEvent.ACTION_DOWN, x, y)
+                send(shell, MotionEvent.ACTION_MOVE, x - 50, y, 12)
+                send(shell, MotionEvent.ACTION_MOVE, x - 120, y, 24)
+                assertTrue(strip.findScroll().scrollX > 0)
+                strip.submit(listOf(item("新词") { selected++ }), composition = "b", displayFrame = true)
+                send(shell, end, x - 120, y, 32)
+                layout(shell, 480, 640)
+                assertEquals(bounds, shell.touchBounds())
+                val fresh = strip.findViewWithTag<TextView>("ime-cand-0")
+                assertEquals("新词", fresh.text.toString())
+                tap(shell, fresh)
+            }
+            assertEquals(2, selected)
+        }
+    }
+    private fun android.view.ViewGroup.findScroll() = (0 until childCount).map(::getChildAt).filterIsInstance<android.widget.HorizontalScrollView>().single()
+
     @Test fun candidateTypographyFollowsFontScaleNotSurfaceWidth() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c=owner.get()

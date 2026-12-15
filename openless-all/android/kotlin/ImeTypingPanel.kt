@@ -782,6 +782,11 @@ internal class ImeTypingPanel(
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) motionStreamBlocked = ImeMotionGate.blocked(this)
         if (motionStreamBlocked || ImeMotionGate.blocked(this)) {
+            if (!motionStreamBlocked) {
+                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+                sideGesture.cancel()
+            }
             motionStreamBlocked = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
             return true
         }

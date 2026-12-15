@@ -49,6 +49,10 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) motionStreamBlocked = ImeMotionGate.blocked(content)
         if (motionStreamBlocked || ImeMotionGate.blocked(content)) {
+            if (!motionStreamBlocked) {
+                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+            }
             motionStreamBlocked = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
             return true
         }
@@ -59,6 +63,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     private fun dp(n: Int) = (n * density).toInt()
     private val form get() = if (!voiceMode && (context as? OpenLessImeService)?.compactHardwarePanel() == true)
         ImeKeyboardForm.Normal else ImeKeyboardForm.entries.firstOrNull { it.name == prefs.getString("ime_keyboard_form", "Normal") } ?: ImeKeyboardForm.Normal
+    val hardwareOverlay get() = !voiceMode && (context as? OpenLessImeService)?.compactHardwarePanel() == true
     val floating get() = form == ImeKeyboardForm.Floating
     var onBoundsChanged: (() -> Unit)? = null
     private var offsetX = prefs.getInt("ime_floating_x", 50) / 100f
@@ -102,7 +107,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
             try { content.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
             content.cancelPendingInputEvents()
         }
-        if(view is ImeTypingPanel) view.cancelInteractions()
+        if(view is ImeTypingPanel) view.cancelInteractions(ImeUiTrace.CancelReason.GEOMETRY)
         else if(view is ViewGroup) for(i in 0 until view.childCount) cancelContentTouches(view.getChildAt(i))
     }
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -180,7 +185,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         // The transparent slot is part of the docked footprint, not of the body.
         // Visibility changes inside the overlay must never change either measurement.
         // Reserve the same transparent slot even when this mode has no preedit pill.
-        val hardware = !voiceMode && (context as? OpenLessImeService)?.compactHardwarePanel() == true
+        val hardware = hardwareOverlay
         layer?.visibility = if (hardware || voiceMode) INVISIBLE else VISIBLE
         overhang = if (hardware) 0 else minOf(dp(52), (safeFrame.height - 1).coerceAtLeast(0))
         gutterPaint.color = palette.surface
@@ -195,9 +200,14 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         val extension = typingPanel?.toolExtensionHeightPx ?: 0
         val chosenHeight = resizeBounds?.height() ?: if (floatingHeight > 0) dp(floatingHeight) + extension else 0
         val heightSpec = if (floating && chosenHeight > 0) MeasureSpec.makeMeasureSpec(chosenHeight.coerceIn(minOf(dp(260)+extension, maxHeight), minOf(dp(520)+extension, maxHeight)), MeasureSpec.EXACTLY) else MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-        if (voiceMode) {
-            visualWidth = cw; visualHeight = minOf(dp(196), maxHeight)
-            controls.voice.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(visualHeight, MeasureSpec.EXACTLY))
+        if (hardware) {
+            visualWidth = minOf(dp(320), safeWidth)
+            visualHeight = minOf(dp(64), maxHeight)
+            content.measure(MeasureSpec.makeMeasureSpec(visualWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(visualHeight, MeasureSpec.EXACTLY))
+        } else if (voiceMode) {
+            visualWidth = minOf(dp(210), safeWidth)
+            visualHeight = minOf(controls.voiceHeight, maxHeight)
+            controls.voice.measure(MeasureSpec.makeMeasureSpec(visualWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(visualHeight, MeasureSpec.EXACTLY))
         } else if (floating) {
             // Reflow in the actual surface width. Text, hit cells and popup anchors
             // share local coordinates; shrinking the entire tree destroys font minima.
@@ -220,7 +230,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         val reserveEditor = context is OpenLessImeService || typingPanel != null
         val editorRoom = if (!hardware && !floating && reserveEditor)
             (dp(ImeToolEditor.HEIGHT_DP) - extension).coerceIn(0, (maxHeight - visualHeight).coerceAtLeast(0)) else 0
-        val h = resolveSize(if (floating) available else content.measuredHeight + maxOf(overhang + editorRoom, previewRoom) + safeFrame.top + (available-safeFrame.bottom), heightMeasureSpec)
+        val h = resolveSize(if (floating || hardware) available else content.measuredHeight + maxOf(overhang + editorRoom, previewRoom) + safeFrame.top + (available-safeFrame.bottom), heightMeasureSpec)
         corners.forEach {
             it.visibility = if (floating && !voiceMode) VISIBLE else GONE
             it.setTextColor(palette.text)
@@ -232,6 +242,26 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val gap = (safeFrame.width - visualWidth).coerceAtLeast(0)
+        if (hardwareOverlay) {
+            val origin = IntArray(2)
+            getLocationOnScreen(origin)
+            val cursor = (context as OpenLessImeService).hardwareCursor
+            val left = safeFrame.left
+            val top = safeFrame.top
+            val maxX = left + gap
+            val maxY = (safeFrame.bottom - visualHeight).coerceAtLeast(top)
+            val x = cursor?.let { (it.left.toInt() - origin[0]).coerceIn(left, maxX) } ?: (left + gap / 2)
+            val y = cursor?.let {
+                val below = it.bottom.toInt() - origin[1] + dp(4)
+                val above = it.top.toInt() - origin[1] - dp(4) - visualHeight
+                (if (below <= maxY) below else above).coerceIn(top, maxY)
+            } ?: maxY
+            visualBounds.set(x, y, x + visualWidth, y + visualHeight)
+            content.layout(x, y, visualBounds.right, visualBounds.bottom)
+            gutter.setEmpty()
+            onBoundsChanged?.invoke()
+            return
+        }
         val railHeight = if (floating) controls.rail.measuredHeight else 0
         val room = (minOf(height,safeFrame.bottom) - safeFrame.top - railReserve - visualHeight).coerceAtLeast(0)
         lift = lift.coerceIn(0f, room.toFloat())
@@ -303,7 +333,8 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
                 resizing = !voiceMode && corners.any { e.x >= it.left && e.x < it.right && e.y >= it.top && e.y < it.bottom }
                 eligible = resizing || (controls.rail.visibility == VISIBLE && e.y >= controls.rail.top && e.y < controls.rail.bottom) ||
                     (!voiceMode && toolbarHit(e.x, e.y)) ||
-                    (voiceMode && e.y >= visualBounds.top && e.y < visualBounds.top + controls.voiceDragHeight); dragging = false
+                    (voiceMode && visualBounds.contains(e.x.toInt(), e.y.toInt()) && controls.canDragVoice(e.y - visualBounds.top))
+                dragging = false
                 resizeLeft = e.x < visualBounds.exactCenterX()
                 resizeTop = e.y < visualBounds.exactCenterY()
                 downX = e.x; downY = e.y; originX = offsetX; originLift = lift
@@ -311,7 +342,13 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
                 if (resizing) { dragging = true; parent?.requestDisallowInterceptTouchEvent(true); return true }
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> finishGesture(true)
-            MotionEvent.ACTION_MOVE -> if (eligible && (abs(e.x - downX) > slop || abs(e.y - downY) > slop)) { dragging = true; parent?.requestDisallowInterceptTouchEvent(true); return true }
+            MotionEvent.ACTION_MOVE -> if (eligible && (abs(e.x - downX) > slop || abs(e.y - downY) > slop)) {
+                dragging = true
+                parent?.requestDisallowInterceptTouchEvent(true)
+                // The intercepting MOVE only cancels the child. Apply its delta now.
+                onTouchEvent(e)
+                return true
+            }
         }
         return dragging
     }
