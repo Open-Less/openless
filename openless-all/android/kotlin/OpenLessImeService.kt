@@ -1214,13 +1214,50 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun resumeTouchTyping() {
         if (!physicalInput) return
+        closeHardwareAccessory()
         physicalInput = false
         hardwareCursor = null
         flexShell?.requestLayout()
     }
 
     internal fun compactHardwarePanel() = PhysicalKeyboard.compact(physicalInput,
-        typingPanel?.canCollapseKeys() == true && !recording && !processing && draftEdit == null)
+        typingPanel?.hardwareBar?.hasAccessory == true ||
+            typingPanel?.canCollapseKeys() == true && !recording && !processing && draftEdit == null)
+
+    private fun closeHardwareAccessory() {
+        val bar = typingPanel?.hardwareBar ?: return
+        val voice = bar.voiceOpen
+        bar.dismissAccessory()
+        if (voice && (recording || processing) && !hasForeignVoiceActivity() && !cloudNoteSubmitting) cancelDictation()
+    }
+
+    private fun toggleHardwareVoice() {
+        val bar = typingPanel?.hardwareBar ?: return
+        val closing = bar.voiceOpen
+        closeHardwareAccessory()
+        if (closing || isSensitiveField(currentInputEditorInfo)) return
+        startToolbarDictation()
+        bar.showVoice(recording || processing, ::startToolbarDictation, ::closeHardwareAccessory)
+        renderVoiceUi()
+    }
+
+    private fun restoreHardwareTyping() {
+        val entering = !physicalInput
+        physicalInput = true
+        flexShell?.exitFloatingVoice()
+        typingPanel?.hardwareBar?.dismissAccessory()
+        if ((recording || processing) && !hasForeignVoiceActivity() && !cloudNoteSubmitting) cancelDictation()
+        if (!dictationEditingLocked() && draftEdit == null) {
+            if (inputMode != InputMode.ENGLISH) selectInputMode(InputMode.ENGLISH)
+            if (englishLayer != EnglishLayer.LETTERS) {
+                englishLayer = EnglishLayer.LETTERS
+                renderTypingKeyboard()
+            }
+            typingPanel?.restoreHardwareTyping()
+        }
+        if (entering) monitorHardwareCursor() else flexShell?.requestLayout()
+        if (!isInputViewShown && currentInputConnection != null) requestShowSelf(0)
+    }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
 
@@ -1363,6 +1400,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var presentationBeforeConfiguration:ImeTypingPanel.Presentation?=null
     private var changingPresentationConfiguration=false
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration) {
+        closeHardwareAccessory()
         physicalInput = false
         shiftTap.reset()
         presentationBeforeConfiguration=typingPanel?.presentation()
@@ -2993,6 +3031,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         clipOffer = null
         calculation = null
         dismissQuickChip()
+        closeHardwareAccessory()
         val previous=currentInputEditorInfo
         val sameTarget=restarting && attribute!=null && previous!=null &&
             attribute.packageName==previous.packageName && attribute.fieldId==previous.fieldId &&
@@ -3125,6 +3164,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        closeHardwareAccessory()
         lastFeedbackAt = -100L
         keyFeedbackWorker.queue.clear()
         clipboardReaderEpoch = null
@@ -3201,13 +3241,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
         val other = event.isAltPressed || event.isMetaPressed || event.isCanceled
         val physical = event.device?.isVirtual == false && event.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD)
-        if (physical && !physicalInput && event.repeatCount == 0 && !event.isCtrlPressed && !other &&
+        if (physical && !event.isCtrlPressed && !other &&
             event.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD == 0 &&
             (event.isPrintingKey || keyCode == android.view.KeyEvent.KEYCODE_SPACE ||
-                keyCode == android.view.KeyEvent.KEYCODE_DEL || keyCode == android.view.KeyEvent.KEYCODE_ENTER)) {
-            physicalInput = true
-            monitorHardwareCursor()
-            if (!isInputViewShown && currentInputConnection != null) requestShowSelf(0)
+                keyCode == android.view.KeyEvent.KEYCODE_DEL || keyCode == android.view.KeyEvent.KEYCODE_ENTER ||
+                keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+            restoreHardwareTyping()
         }
         shiftTap.down(keyCode, !other && !event.isCtrlPressed && event.repeatCount == 0 && canSwitchHardwareLanguage())
         if (event.repeatCount > 0 && keyCode in hardwareConsumed &&
@@ -3220,12 +3259,18 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     PhysicalKeyboard.Shortcut.LANGUAGE -> if (canSwitchHardwareLanguage()) toggleLatinInputMode() else return super.onKeyDown(keyCode, event)
                     PhysicalKeyboard.Shortcut.VOICE -> {
                         if (!isInputViewShown || isSensitiveField(currentInputEditorInfo)) return super.onKeyDown(keyCode, event)
-                        startToolbarDictation()
+                        if (physicalInput) toggleHardwareVoice() else startToolbarDictation()
                     }
                 }
                 hardwareConsumed += keyCode
                 return true
             }
+        }
+        if ((keyCode == android.view.KeyEvent.KEYCODE_ESCAPE || keyCode == android.view.KeyEvent.KEYCODE_BACK) &&
+            typingPanel?.hardwareBar?.hasAccessory == true && !event.isCtrlPressed && !other) {
+            closeHardwareAccessory()
+            hardwareConsumed += keyCode
+            return true
         }
         if (handleHardwareTyping(keyCode, event)) { hardwareConsumed += keyCode; return true }
         if (keyCode == android.view.KeyEvent.KEYCODE_BACK && draftEdit != null && isInputViewShown) {
@@ -3250,6 +3295,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         !liveQuarantined && pendingKeyboardChoice == null && draftEdit == null && !isSensitiveField(currentInputEditorInfo)
 
     override fun onFinishInput() {
+        closeHardwareAccessory()
         hardwareCursor = null
         physicalInput = false
         shiftTap.reset()
@@ -3797,6 +3843,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             !snapshot.canStart && !snapshot.editorLocked && !microphoneGranted -> ui("需要麦克风权限，请打开设置", "Microphone permission required; open settings")
             capture && !isSensitiveField(currentInputEditorInfo) -> transcript.caption.ifBlank { snapshot.message }
             else -> snapshot.message
+        }
+        typingPanel?.hardwareBar?.takeIf { it.voiceOpen }?.let { bar ->
+            bar.updateVoice(caption, capture, recording || processing)
         }
         flexShell?.controls?.render(caption, capture, busy, snapshot.canStart,
             typingVoiceOwner?.matches(sessionEpoch, imeRequestId) == true, if (pushAudio) snapshot.audioLevel else null)
@@ -4628,15 +4677,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 val ime = context as OpenLessImeService
                 bar.onShowSoftKeyboard = ime::resumeTouchTyping
                 bar.onLanguage = { if (ime.canSwitchHardwareLanguage()) ime.toggleLatinInputMode() }
-                bar.onVoice = {
-                    if (!ime.isSensitiveField(ime.currentInputEditorInfo)) {
-                        ime.resumeTouchTyping()
-                        ime.startToolbarDictation()
-                    }
-                }
+                bar.onVoice = ime::toggleHardwareVoice
                 bar.onEmoji = {
-                    ime.resumeTouchTyping()
-                    ime.typingPanel?.openEmojiPanel()
+                    val closing = bar.hasAccessory && !bar.voiceOpen
+                    ime.closeHardwareAccessory()
+                    if (!closing) ime.typingPanel?.showHardwareEmoji()
                 }
                 bar.onDrag = { dx, dy -> ime.flexShell?.dragHardwareTools(dx, dy) }
                 addView(bar, LayoutParams(-1, -1))

@@ -167,9 +167,10 @@ internal class ImeTypingPanel(
         super.onLayout(changed, l, t, r, b)
         (localPanel as? ImeDockedPositionEditor)?.layout(0, 0, width, height)
     }
-    private fun hasSubPanel() = toolsPanel.visibility == VISIBLE || localPanel != null ||
+    private fun hasSubPanel(ignoreHandwriting: Boolean = false) = toolsPanel.visibility == VISIBLE || localPanel != null ||
         body.findViewWithTag<View>("ime-kaomoji-panel") != null || aiPanelFrame.visibility == VISIBLE ||
-        studioInkFrame.visibility == VISIBLE || studioControls.visibility == VISIBLE || experimentHistory.visibility == VISIBLE
+        (studioInkFrame.visibility == VISIBLE && !(ignoreHandwriting && localMode == "handwriting")) ||
+        studioControls.visibility == VISIBLE || experimentHistory.visibility == VISIBLE
     private fun coversCandidates() = currentLayer != ImeKeyboardLayer.LETTERS || toolsPanel.visibility == VISIBLE || localPanel != null ||
         body.findViewWithTag<View>("ime-kaomoji-panel") != null || experimentHistory.visibility == VISIBLE
     internal data class Presentation(val tools:Boolean, val feature:Boolean, val ai:Boolean, val ink:Boolean, val position:Boolean, val scroll:Int, val editor:String?=null)
@@ -1206,7 +1207,20 @@ internal class ImeTypingPanel(
         candidateStrip.setRetryablePagination(loadMore, source, expandedOnly = studioOwner?.expandedPageOnly == true)
     }
 
-    fun canCollapseKeys() = !hasSubPanel() && !candidateExpanded && !preeditExpanded &&
+    fun showHardwareEmoji() {
+        val popup = ImeKaomojiPanel(context, palette, { value ->
+            (!listening && !processing && onLiteral(value)).also { if (it) hardwareBar.dismissAccessory() }
+        }, hardwareBar::dismissAccessory).apply { tag = "ime-hardware-emoji" }
+        hardwareBar.showAccessory(popup, 240)
+    }
+
+    fun restoreHardwareTyping() {
+        if (hasSubPanel(ignoreHandwriting = true) || candidateExpanded) closePanels()
+        if (preeditExpanded) { preeditExpanded = false; updatePreeditEditing() }
+        grid.dismissChoices()
+    }
+
+    fun canCollapseKeys() = !hasSubPanel(ignoreHandwriting = true) && !candidateExpanded && !preeditExpanded &&
         currentLayer == ImeKeyboardLayer.LETTERS && !listening && !processing
 
     fun handleHardwareCandidateKey(keyCode: Int): Boolean =

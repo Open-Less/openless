@@ -25,6 +25,43 @@ class ImeTransparentPinyinVoicePolishTest {
         OpenLessImeService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value)
     }
 
+    @Test fun narrowPageUsesOnlyCompleteVisibleWordsAndMatchingShortcuts() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val bar = HardwareCandidateBar(owner.get())
+            owner.get().setContentView(bar)
+            val selected = mutableListOf<Int>()
+            bar.submit("abc", (1..10).map { n -> ImeTypingPanel.Candidate("完整候选", { selected += n }) }, null)
+            bar.show(true)
+            val row = bar.getChildAt(2) as android.view.ViewGroup
+            val lines = row.getChildAt(0) as android.view.ViewGroup
+            val paint = (row.getChildAt(1) as TextView).paint
+            val density = bar.resources.displayMetrics.density
+            val cell = kotlin.math.ceil(paint.measureText("完整候选¹")).toInt() + 2 * (4 * density).toInt() + 2
+            layout(bar, (42 * density).toInt() + 3 * cell + 2, (112 * density).toInt())
+            val line = lines.getChildAt(0) as android.view.ViewGroup
+            assertEquals(3, line.childCount)
+            assertTrue(line.getChildAt(2).right <= lines.width)
+            assertEquals(0, lines.scrollX)
+            bar.handleKey(android.view.KeyEvent.KEYCODE_4)
+            assertTrue(selected.isEmpty())
+            bar.handleKey(android.view.KeyEvent.KEYCODE_EQUALS)
+            bar.handleKey(android.view.KeyEvent.KEYCODE_1)
+            assertEquals(listOf(4), selected)
+            val longWord = "完整候选词不能截断".repeat(4)
+            bar.submit("long", List(6) { ImeTypingPanel.Candidate(longWord, {}) }, null)
+            val twoCells = 2 * (kotlin.math.ceil(paint.measureText(longWord + "¹")).toInt() + 2 * (4 * density).toInt() + 2)
+            layout(bar, (42 * density).toInt() + twoCells, (112 * density).toInt())
+            val compressed = lines.getChildAt(0) as android.view.ViewGroup
+            assertEquals(3, compressed.childCount)
+            for (i in 0..2) {
+                val word = compressed.getChildAt(i) as TextView
+                assertTrue(word.right <= lines.width)
+                assertTrue(paint.measureText(word.text.toString()) * word.textScaleX <= word.width - word.paddingLeft - word.paddingRight)
+                assertEquals(longWord + "¹²³"[i], word.text.toString())
+            }
+        }
+    }
+
     @Test fun physicalInputReplacesSoftPanelAndPagesWithTheDisplayedNumbers() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val service = Robolectric.buildService(OpenLessImeService::class.java).get()
@@ -45,21 +82,33 @@ class ImeTransparentPinyinVoicePolishTest {
             assertFalse(panel.preeditHeadroom.isShown)
             val tools = bar.getChildAt(0) as android.view.ViewGroup
             val header = bar.getChildAt(1) as android.view.ViewGroup
-            assertFalse(tools.isShown)
+            assertTrue(tools.isShown)
             assertEquals("ni'hao", (header.getChildAt(0) as TextView).text.toString())
             assertNotNull(header.getChildAt(0).background)
             val row = bar.getChildAt(2) as android.view.ViewGroup
-            val words = (row.getChildAt(0) as FrameLayout).getChildAt(0) as android.view.ViewGroup
+            val lines = row.getChildAt(0) as android.view.ViewGroup
+            val words = lines.getChildAt(0) as android.view.ViewGroup
             assertEquals(5, words.childCount)
             assertNotNull(words.getChildAt(0).background)
             assertNull(words.getChildAt(1).background)
             assertEquals("词5⁵", (words.getChildAt(4) as TextView).text.toString())
             assertEquals("∨", (row.getChildAt(1) as TextView).text.toString())
             row.getChildAt(1).performClick()
-            assertEquals("词6¹", (words.getChildAt(0) as TextView).text.toString())
+            layout(shell)
+            assertEquals("∧", (row.getChildAt(1) as TextView).text.toString())
+            assertEquals(4, lines.childCount)
+            fun first(line: Int) = (lines.getChildAt(line) as android.view.ViewGroup).getChildAt(0) as TextView
+            assertEquals("词1¹", first(0).text.toString())
+            assertEquals("词6", first(1).text.toString())
+            row.getChildAt(1).performClick()
+            layout(shell)
+            assertEquals(1, lines.childCount)
+            assertEquals("∨", (row.getChildAt(1) as TextView).text.toString())
+            assertTrue(bar.handleKey(android.view.KeyEvent.KEYCODE_EQUALS))
+            assertEquals("词6¹", first(0).text.toString())
             assertTrue(panel.handleHardwareCandidateKey(android.view.KeyEvent.KEYCODE_2))
             assertTrue(bar.handleKey(android.view.KeyEvent.KEYCODE_MINUS))
-            words.getChildAt(0).performClick()
+            first(0).performClick()
             assertEquals(listOf(7, 1), selected)
             bar.submit("ni", listOf(items.first().copy(identity = ImeCandidateIdentity("词1", "l2", "1", 1))), null)
             assertEquals("0 词1", (header.getChildAt(2) as TextView).text.toString())
@@ -68,7 +117,15 @@ class ImeTransparentPinyinVoicePolishTest {
             bar.submit("", items, null)
             layout(shell)
             assertTrue(tools.isShown)
-            assertEquals(listOf("⌨️", "拼", "🎙️", "😊"), (0..3).map { (tools.getChildAt(it) as TextView).text.toString() })
+            assertTrue((0..3).all { tools.getChildAt(it) is HardwareToolIcon })
+            assertEquals(listOf("切回软键盘", "拼音，切换英文", "语音", "表情"), (0..3).map { tools.getChildAt(it).contentDescription })
+            tools.getChildAt(3).performClick()
+            layout(shell)
+            assertTrue(tools.isShown)
+            assertTrue(bar.findViewWithTag<View>("ime-hardware-emoji").isShown)
+            tools.getChildAt(3).performClick()
+            layout(shell)
+            assertFalse(bar.hasAccessory)
             assertFalse(header.isShown)
             assertFalse(row.isShown)
             assertFalse(bar.handleKey(android.view.KeyEvent.KEYCODE_SPACE))

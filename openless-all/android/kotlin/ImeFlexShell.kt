@@ -69,7 +69,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     private var toolPosition: android.graphics.Point? = null
     private var composing = false
     fun dragHardwareTools(dx: Int, dy: Int) {
-        if (!hardwareOverlay || composing) return
+        if (!hardwareOverlay) return
         val point = toolPosition ?: android.graphics.Point(visualBounds.left, visualBounds.top)
         point.offset(dx, dy)
         toolPosition = point
@@ -153,6 +153,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         val value = ImeFloatingPolicy.alpha(floating, prefs.getInt(ImeFloatingPolicy.OPACITY, 100))
         content.alpha = value; controls.voice.alpha = value; controls.rail.alpha = value
     }
+    fun exitFloatingVoice() = setVoice(false)
     private fun setVoice(active: Boolean) {
         if (active == voiceMode) return
         cancelContentTouches(); finishGesture(false)

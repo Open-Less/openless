@@ -224,6 +224,74 @@ class ImeFinalEngineeringTest {
         }
     }
 
+    @Test @Config(sdk = [34], qualifiers = "keysexposed-qwerty")
+    fun physicalTypingRestoresToolsFromAccessoriesAndStandaloneVoice() {
+        val ime = service(TestEditor(context))
+        ime.inputMode = OpenLessImeService.InputMode.ENGLISH
+        val root = ime.onCreateInputView()
+        val shell = all(root).filterIsInstance<ImeFlexShell>().single()
+        val bar = shell.findViewWithTag<HardwareCandidateBar>("ime-hardware-candidates")
+        val tools = bar.getChildAt(0) as android.view.ViewGroup
+        val source = android.view.InputDevice.SOURCE_KEYBOARD
+        val device = org.robolectric.shadows.InputDeviceBuilder.newBuilder()
+            .setId(42).setSources(source).setExternal(true).setName("Keyboard").build()
+        fun press(meta: Int = 0) {
+            val key = KeyEvent.KEYCODE_SPACE
+            val event = KeyEvent(0, 1, KeyEvent.ACTION_DOWN, key, 0, meta, 42, 0, 0, source)
+            org.robolectric.Shadows.shadowOf(event).setDevice(device)
+            ime.onKeyDown(key, event)
+            layout(root, 1080, 1600)
+        }
+        fun assertTyping() {
+            assertTrue(shell.hardwareOverlay)
+            assertFalse(bar.hasAccessory)
+            assertEquals(View.VISIBLE, tools.visibility)
+            assertEquals(View.VISIBLE, bar.visibility)
+            assertEquals(View.VISIBLE, shell.getChildAt(0).visibility)
+        }
+        press()
+        for (index in listOf(2, 3)) {
+            tools.getChildAt(index).performClick()
+            layout(root, 1080, 1600)
+            assertTrue(shell.hardwareOverlay)
+            assertTrue(bar.hasAccessory)
+            assertEquals(index == 2, bar.voiceOpen)
+            assertEquals(View.VISIBLE, tools.visibility)
+            assertTrue(bar.measuredHeight > tools.measuredHeight)
+            press(KeyEvent.META_ALT_ON)
+            assertTrue(bar.hasAccessory)
+            if (index == 2) ime.recording = true
+            press()
+            assertFalse(ime.recording)
+            assertTyping()
+        }
+        repeat(2) {
+            tools.getChildAt(2).performClick()
+            assertTrue(bar.voiceOpen)
+            tools.getChildAt(2).performClick()
+            assertTyping()
+        }
+        bar.showVoice(true, {}, {})
+        ime.recording = true
+        ime.onFinishInputView(false)
+        assertFalse(ime.recording)
+        assertFalse(bar.hasAccessory)
+        bar.showVoice(true, {}, {})
+        bar.updateVoice("正在听写", true, true)
+        assertTrue(bar.voiceOpen)
+        bar.updateVoice("已完成", false, false)
+        assertTyping()
+        call(shell, "setVoice", true)
+        assertFalse(shell.hardwareOverlay)
+        press()
+        assertTyping()
+        val panel = all(root).filterIsInstance<ImeTypingPanel>().single()
+        panel.openEmojiPanel()
+        assertFalse(shell.hardwareOverlay)
+        press()
+        assertTyping()
+    }
+
     @Test fun physicalInputShowsIndependentBarAndRestoresTouchHeight() {
         val ime = service(TestEditor(context))
         ime.inputMode = OpenLessImeService.InputMode.ENGLISH
