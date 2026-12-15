@@ -183,8 +183,34 @@ class OpenLessDesignSystemSemanticsTest {
         composeTestRule.onNodeWithText("Back").assertExists()
         composeTestRule.runOnIdle { host = ComposeHostState() }
         tester.emulateSavedInstanceStateRestore()
-        composeTestRule.onNodeWithText("Voice settings").assertExists()
+        composeTestRule.onNodeWithTag("home.route").assertExists()
+        composeTestRule.onNodeWithTag("home.brand").assertExists()
+        composeTestRule.onNodeWithTag("home.hero").assertExists()
         composeTestRule.onNodeWithText("Back").assertDoesNotExist()
+    }
+
+    @Test fun homePosterDirectSelectionAndCancellationKeepTheNextCardStill() {
+        composeTestRule.setContent {
+            OpenLessTheme {
+                com.openless.app.mainui.compose.routes.home.HomeRoute(
+                    com.openless.app.mainui.compose.overview.OverviewUiState(), {},
+                )
+            }
+        }
+        fun historyY() = composeTestRule.onNodeWithTag("home.history.card").fetchSemanticsNode().positionInRoot.y
+        val origin = historyY()
+        val dots = composeTestRule.onNodeWithTag("home.hero.pages")
+        for ((fraction, title) in listOf(0.76f to "端到端加密云同步", 0.5f to "按场景切换表达风格", 0.24f to "按住说话，松手即写")) {
+            dots.performTouchInput { click(Offset(width * fraction, height / 2f)) }
+            composeTestRule.onNodeWithContentDescription(title).assertIsSelected()
+            composeTestRule.onNodeWithText(title, useUnmergedTree = true).assertExists()
+            assertEquals(origin, historyY(), 0f)
+        }
+        dots.performTouchInput { down(center); cancel() }
+        composeTestRule.onNodeWithContentDescription("按住说话，松手即写").assertIsSelected()
+        composeTestRule.onNodeWithTag("home.hero.stage").performClick()
+        composeTestRule.onNodeWithContentDescription("按场景切换表达风格").assertIsSelected()
+        assertEquals(origin, historyY(), 0f)
     }
 
     @Test fun bothHistoryHostsKeepOneDismissibleSheet() {

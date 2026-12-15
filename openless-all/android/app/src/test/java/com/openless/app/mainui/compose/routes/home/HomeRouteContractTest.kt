@@ -44,7 +44,8 @@ class HomeRouteContractTest {
 
     @Test fun routeSemanticsReserveCardsAndDockClearance() {
         assertEquals("home.route", HomeRouteSemantics.ROOT)
-        assertEquals("home.recording.card", HomeRouteSemantics.RECORDING_CARD)
+        assertEquals("home.brand", HomeRouteSemantics.BRAND)
+        assertEquals("home.hero", HomeRouteSemantics.HERO)
         assertEquals("home.history.card", HomeRouteSemantics.HISTORY_CARD)
         assertEquals("home.activity.card", HomeRouteSemantics.ACTIVITY_CARD)
     }
@@ -65,7 +66,20 @@ class HomeRouteContractTest {
         val routeSource = root.resolve("routes/home/HomeRoute.kt").readText()
         val cardSource = root.resolve("overview/OverviewRecordingCard.kt").readText()
 
-        assertTrue(routeSource.contains("OverviewRecordingCard("))
+        assertFalse(routeSource.contains("OverviewRecordingCard("))
+        assertFalse(routeSource.contains("HomeStatusCard("))
+        assertTrue(root.resolve("overview/OverviewScreen.kt").readText().contains("OverviewRecordingCard("))
+        assertTrue(routeSource.contains("OpenLessBrandBar("))
+        assertTrue(routeSource.contains("HomePosters()"))
+        assertTrue(routeSource.contains("rememberScrollState(initialScrollPosition.value)"))
+        assertTrue(routeSource.contains("tokens.spacing.dockClearance"))
+        assertTrue(routeSource.contains("homeStartupRetryIntent(startup)"))
+        val posters = root.resolve("designsystem/OpenLessPosters.kt").readText()
+        assertTrue(posters.contains("PosterCarousel(pager,"))
+        assertTrue(posters.contains("PosterPageControl("))
+        assertTrue(posters.contains("maxOf(224.dp.roundToPx(), tallest)"))
+        assertTrue(posters.contains("captions.maxOf { it.height }"))
+        assertTrue(posters.contains("tokens.motion.reduced"))
         assertFalse(routeSource.contains("com.openless.app.mainui.compose.foundation."))
         assertTrue(cardSource.contains("import com.openless.app.mainui.compose.designsystem.OpenLessTheme"))
         assertFalse(cardSource.contains("com.openless.app.mainui.compose.foundation."))

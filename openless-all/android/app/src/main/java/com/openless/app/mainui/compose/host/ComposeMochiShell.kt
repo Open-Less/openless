@@ -310,7 +310,6 @@ private fun PrimaryContent(
             ) {
                 when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id) {
                     PrimaryRouteId.HOME -> key(state.bridge.route, state.bridge.section) {
-                        OverviewShortcuts(openSettings)
                         HomeRoute(
                             state = overviewUiStateForHost(state.bridge, state.history),
                             onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
