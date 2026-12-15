@@ -1207,7 +1207,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     override fun onShowInputRequested(flags: Int, configChange: Boolean) =
         physicalKeyboard || physicalInput || super.onShowInputRequested(flags, configChange)
 
-    internal fun compactHardwarePanel() = PhysicalKeyboard.compact(physicalKeyboard, physicalInput,
+    private fun resumeTouchTyping() {
+        if (!physicalInput) return
+        physicalInput = false
+        hardwareCursor = null
+        flexShell?.requestLayout()
+    }
+
+    internal fun compactHardwarePanel() = PhysicalKeyboard.compact(physicalInput,
         typingPanel?.canCollapseKeys() == true && !recording && !processing && draftEdit == null)
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -3189,7 +3196,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
         val other = event.isAltPressed || event.isMetaPressed || event.isCanceled
         val physical = event.device?.isVirtual == false && event.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD)
-        if (physical && !physicalInput && !event.isCtrlPressed && !other && event.isPrintingKey) {
+        if (physical && !physicalInput && event.repeatCount == 0 && !event.isCtrlPressed && !other &&
+            event.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD == 0 &&
+            (event.isPrintingKey || keyCode == android.view.KeyEvent.KEYCODE_SPACE ||
+                keyCode == android.view.KeyEvent.KEYCODE_DEL || keyCode == android.view.KeyEvent.KEYCODE_ENTER)) {
             physicalInput = true
             monitorHardwareCursor()
             if (!isInputViewShown && currentInputConnection != null) requestShowSelf(0)
@@ -4597,13 +4607,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     ) : LinearLayout(context) {
         var extensionHeight = 0
         private var hardware: HardwareCandidateBar? = null
+        override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN && hardware?.visibility != View.VISIBLE) {
+                (context as OpenLessImeService).resumeTouchTyping()
+            }
+            return super.dispatchTouchEvent(event)
+        }
+
         fun bindHardware(bar: HardwareCandidateBar?) {
             if (hardware === bar) return
             hardware?.let { removeView(it) }
             hardware = bar
             if (bar != null) {
                 (bar.parent as? ViewGroup)?.removeView(bar)
-                addView(bar, LayoutParams(-1, (context as OpenLessImeService).dp(64)))
+                val ime = context as OpenLessImeService
+                bar.onShowSoftKeyboard = ime::resumeTouchTyping
+                addView(bar, LayoutParams(-1, ime.dp(64)))
             }
         }
         private var navigationColor: Int? = null

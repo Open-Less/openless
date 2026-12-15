@@ -7,8 +7,7 @@ internal object PhysicalKeyboard {
     fun connected(config: Configuration) = config.keyboard == Configuration.KEYBOARD_QWERTY &&
         config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
 
-    fun compact(connected: Boolean, physicalInput: Boolean, plainTyping: Boolean) =
-        (connected || physicalInput) && plainTyping
+    fun compact(physicalInput: Boolean, plainTyping: Boolean) = physicalInput && plainTyping
 
     enum class Shortcut { VOICE, LANGUAGE }
 

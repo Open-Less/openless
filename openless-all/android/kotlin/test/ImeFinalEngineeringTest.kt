@@ -170,11 +170,12 @@ class ImeFinalEngineeringTest {
             keyboard = android.content.res.Configuration.KEYBOARD_QWERTY
             hardKeyboardHidden = android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
         }
-        assertTrue(PhysicalKeyboard.compact(PhysicalKeyboard.connected(config), false, true))
+        assertTrue(PhysicalKeyboard.connected(config))
+        assertFalse(PhysicalKeyboard.compact(false, true))
         config.keyboard = android.content.res.Configuration.KEYBOARD_NOKEYS
-        assertFalse(PhysicalKeyboard.compact(PhysicalKeyboard.connected(config), false, true))
-        assertTrue(PhysicalKeyboard.compact(false, true, true))
-        assertFalse(PhysicalKeyboard.compact(true, true, false))
+        assertFalse(PhysicalKeyboard.connected(config))
+        assertTrue(PhysicalKeyboard.compact(true, true))
+        assertFalse(PhysicalKeyboard.compact(true, false))
     }
 
     @Test fun languageSwitchIgnoresChordsAndCanceledShift() {
@@ -188,6 +189,39 @@ class ImeFinalEngineeringTest {
         tap.down(shift, true)
         assertFalse(tap.up(shift, true))
         assertEquals(PhysicalKeyboard.Shortcut.LANGUAGE, PhysicalKeyboard.shortcut(KeyEvent.KEYCODE_SPACE, true, false, false, false))
+    }
+
+    @Test @Config(sdk = [34], qualifiers = "keysexposed-qwerty")
+    fun connectedKeyboardWaitsForPhysicalTypingAndCanResumeAfterTouch() {
+        val ime = service(TestEditor(context))
+        ime.inputMode = OpenLessImeService.InputMode.ENGLISH
+        val root = ime.onCreateInputView()
+        val config = ime.resources.configuration
+        val previous = config.hardKeyboardHidden
+        config.hardKeyboardHidden = android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
+        val source = android.view.InputDevice.SOURCE_KEYBOARD
+        val device = org.robolectric.shadows.InputDeviceBuilder.newBuilder()
+            .setId(42).setSources(source).setExternal(true).setName("Keyboard").build()
+        fun press(flags: Int) {
+            val key = KeyEvent.KEYCODE_SPACE
+            val event = KeyEvent(0, 1, KeyEvent.ACTION_DOWN, key, 0, 0, 42, 0, flags, source)
+            org.robolectric.Shadows.shadowOf(event).setDevice(device)
+            ime.onKeyDown(key, event)
+        }
+        try {
+            assertTrue(PhysicalKeyboard.connected(config))
+            assertFalse(ime.compactHardwarePanel())
+            press(KeyEvent.FLAG_SOFT_KEYBOARD)
+            assertFalse(ime.compactHardwarePanel())
+            press(0)
+            assertTrue(ime.compactHardwarePanel())
+            root.findViewWithTag<View>("ime-show-soft-keyboard").performClick()
+            assertFalse(ime.compactHardwarePanel())
+            press(0)
+            assertTrue(ime.compactHardwarePanel())
+        } finally {
+            config.hardKeyboardHidden = previous
+        }
     }
 
     @Test fun physicalInputShowsIndependentBarAndRestoresTouchHeight() {
@@ -209,10 +243,15 @@ class ImeFinalEngineeringTest {
         assertEquals(View.VISIBLE, bar.visibility)
         assertEquals(ime.dp(64), bar.measuredHeight)
         assertTrue(full > bar.measuredHeight)
-        setField(ime, "physicalInput", false)
-        shell.requestLayout()
+        assertTrue(bar.findViewWithTag<View>("ime-show-soft-keyboard").performClick())
         assertEquals(full, height())
         assertEquals(View.GONE, bar.visibility)
+        // A touch arriving before the pending collapse layout must win.
+        setField(ime, "physicalInput", true)
+        val down = android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, 1f, 1f, 0)
+        try { shell.getChildAt(0).dispatchTouchEvent(down) } finally { down.recycle() }
+        assertFalse(ime.compactHardwarePanel())
+        assertEquals(full, height())
     }
 
     @Test fun hardwareCursorTracksScreenMatrixFlipsAndFallsBackWithinBounds() {

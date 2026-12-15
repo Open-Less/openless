@@ -28,6 +28,7 @@ internal class HardwareCandidateBar(context: Context, private val palette: ImePa
     private var composition: Any? = null
     private var current = 0
     private var pending: Int? = null
+    var onShowSoftKeyboard: (() -> Unit)? = null
     var loadMore: ((() -> Unit) -> Unit)? = null
     private val start get() = PhysicalKeyboard.pageStart(current)
 
@@ -44,6 +45,11 @@ internal class HardwareCandidateBar(context: Context, private val palette: ImePa
                 setOnClickListener { handleKey(key) }
             }, dp(40), -1)
         }
+        row.addView(label("软键盘").apply {
+            tag = "ime-show-soft-keyboard"
+            contentDescription = "切回软键盘"
+            setOnClickListener { onShowSoftKeyboard?.invoke() }
+        }, -2, -1)
         addView(row, LayoutParams(-1, 0, 1f))
         visibility = GONE
     }
