@@ -3,13 +3,18 @@ package com.openless.app.mainui.compose.designsystem
 import android.view.KeyEvent
 import android.view.View
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -29,8 +34,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.designsystem.mochi.PosterPageControl
 import com.openless.app.mainui.compose.history.HistoryDetailPhase
 import com.openless.app.mainui.compose.history.HistoryIntent
 import com.openless.app.mainui.compose.history.HistorySemantics
@@ -183,8 +190,91 @@ class OpenLessDesignSystemSemanticsTest {
         composeTestRule.onNodeWithText("Back").assertExists()
         composeTestRule.runOnIdle { host = ComposeHostState() }
         tester.emulateSavedInstanceStateRestore()
-        composeTestRule.onNodeWithText("Voice settings").assertExists()
+        composeTestRule.onNodeWithTag("home.route").assertExists()
+        composeTestRule.onNodeWithTag("home.brand").assertExists()
+        composeTestRule.onNodeWithTag("home.hero").assertExists()
         composeTestRule.onNodeWithText("Back").assertDoesNotExist()
+    }
+
+    @Test fun homePosterDirectSelectionAndCancellationKeepTheNextCardStill() = homePosters(LayoutDirection.Ltr)
+    @Test fun homePosterSelectionMirrorsInRtl() = homePosters(LayoutDirection.Rtl)
+
+    private fun homePosters(direction: LayoutDirection) {
+        composeTestRule.setContent {
+            OpenLessTheme {
+                CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                    com.openless.app.mainui.compose.routes.home.HomeRoute(
+                        com.openless.app.mainui.compose.overview.OverviewUiState(), {},
+                    )
+                }
+            }
+        }
+        fun historyY() = composeTestRule.onNodeWithTag("home.history.card").fetchSemanticsNode().positionInRoot.y
+        val origin = historyY()
+        val dots = composeTestRule.onNodeWithTag("home.hero.pages")
+        fun physical(fraction: Float) = if (direction == LayoutDirection.Rtl) 1f - fraction else fraction
+        fun assertPoster(title: String) {
+            composeTestRule.onNodeWithContentDescription(title).assertIsSelected()
+            composeTestRule.onNodeWithText(title, useUnmergedTree = true).assertExists()
+            assertEquals(origin, historyY(), 0f)
+        }
+        for ((fraction, title) in listOf(0.76f to "端到端加密云同步", 0.5f to "按场景切换表达风格", 0.24f to "按住说话，松手即写")) {
+            dots.performTouchInput { click(Offset(width * physical(fraction), height / 2f)) }
+            assertPoster(title)
+        }
+        dots.performTouchInput { down(center); cancel() }
+        assertPoster("按住说话，松手即写")
+        composeTestRule.onNodeWithTag("home.hero.stage").performClick()
+        assertPoster("按场景切换表达风格")
+        dots.performTouchInput {
+            down(center)
+            moveTo(center + Offset(1f, 0f), delayMillis = 360L) // consumed, no index change
+            moveTo(Offset(width * physical(0.76f), center.y))
+            up()
+        }
+        assertPoster("端到端加密云同步")
+    }
+
+    @Test fun homePosterScrubCommitsOnceOnlyOnAnOwnedRelease() {
+        val commits = mutableListOf<Int>()
+        var intercept = false
+        composeTestRule.setContent {
+            OpenLessTheme {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Box(Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val change = awaitPointerEvent().changes.singleOrNull() ?: continue
+                                if (intercept && change.previousPressed && change.pressed) change.consume()
+                            }
+                        }
+                    }) {
+                        val tokens = OpenLessTheme.tokens
+                        PosterPageControl(rememberPagerState { 3 }, Modifier.testTag("scrub"), tokens.spacing.touchTarget,
+                            tokens.colors.contentPrimary, tokens.colors.contentTertiary, tokens.colors.surfaceMuted) { commits.add(it) }
+                    }
+                }
+            }
+        }
+        val dots = composeTestRule.onNodeWithTag("scrub")
+        dots.performTouchInput {
+            down(center); moveTo(Offset(width * 0.76f, center.y)); moveTo(center); up()
+            down(center); down(1, center + Offset(2f, 0f)); up(1); up()
+            down(center); moveTo(Offset(width * 0.76f, center.y), delayMillis = 360L); cancel()
+            down(center); moveTo(Offset(width * 0.76f, center.y), delayMillis = 360L)
+            moveTo(Offset(-1f, center.y)); moveTo(center); up()
+        }
+        composeTestRule.runOnIdle { assertEquals(emptyList<Int>(), commits); intercept = true }
+        dots.performTouchInput { down(center); moveTo(center + Offset(1f, 0f)); up() }
+        composeTestRule.runOnIdle { assertEquals(emptyList<Int>(), commits); intercept = false }
+        dots.performTouchInput {
+            val first = Offset(width * 0.24f, center.y)
+            down(first); moveTo(first + Offset(1f, 0f), delayMillis = 360L)
+            moveTo(center); moveTo(Offset(width * 0.76f, center.y))
+        }
+        composeTestRule.runOnIdle { assertEquals(emptyList<Int>(), commits) }
+        dots.performTouchInput { up() }
+        composeTestRule.runOnIdle { assertEquals(listOf(2), commits) }
     }
 
     @Test fun bothHistoryHostsKeepOneDismissibleSheet() {

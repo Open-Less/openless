@@ -331,7 +331,12 @@ class AssemblyContractTest {
         assertTrue(portal.contains("Lifecycle.Event.ON_RESUME) targets.first().requestFocus()"))
         assertTrue(portal.contains("lifecycle.addObserver(observer)"))
         assertTrue(portal.contains("onDispose { lifecycle?.removeObserver(observer) }"))
-        listOf("OverviewShortcuts(openSettings)", "HistoryFrame(", "HistorySecondaryScreen(",
+        val home = shell.substringAfter("PrimaryRouteId.HOME -> key(").substringBefore("PrimaryRouteId.HISTORY -> key(")
+        assertTrue(home.contains("HomeRoute("))
+        assertTrue(home.contains("scrollPositionRestoreIntent(state.bridge, position)"))
+        assertFalse(shell.contains("OverviewShortcuts("))
+        assertFalse(source("assembly/SettingsLinks").contains("OverviewShortcuts("))
+        listOf("HistoryFrame(", "HistorySecondaryScreen(",
             "VocabularyRouteIntent.Add -> openWords", "VocabularyRouteIntent.Menu -> openWords",
             "VocabularyPage(state", "SettingsLinks(openSettings)", "SecondarySettings(section)",
             "FabPortal(", "FabRoute.MARKET -> MarketPage()", "FabRoute.TRANSLATION -> TranslationPage()")
