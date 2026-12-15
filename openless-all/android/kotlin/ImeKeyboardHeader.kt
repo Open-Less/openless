@@ -34,6 +34,8 @@ internal class ImeKeyboardHeader(
     private var dispatchGeneration = 0L
     private var pulse: ObjectAnimator? = null
     private var ready = true
+    private val brandControls = ImeSurfaceHost.controls(context, palette)
+    private val modes = modeBar as? ImeModeBar
 
     init {
         orientation = HORIZONTAL
@@ -41,12 +43,17 @@ internal class ImeKeyboardHeader(
         setPadding(dp(10), dp(1), dp(6), dp(1))
         val brand = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            isFocusable = true
-            contentDescription = "OpenLess 设置 / OpenLess settings"
-            setOnClickListener { onSettings() }
-            setOnLongClickListener { onKeyboardSettings(); true }
+            if (brandControls == null) {
+                isFocusable = true
+                contentDescription = "OpenLess 设置 / OpenLess settings"
+                setOnClickListener { onSettings() }
+                setOnLongClickListener { onKeyboardSettings(); true }
+            }
         }
-        if (bitmap != null) {
+        if (brandControls != null) {
+            brandControls.render(ImeControlContent.Brand(bitmap, onSettings, onKeyboardSettings))
+            brand.addView(brandControls, LayoutParams(dp(86), LayoutParams.MATCH_PARENT))
+        } else if (bitmap != null) {
             val height = dp(19)
             brand.addView(ImageView(context).apply {
                 setImageBitmap(bitmap)
@@ -97,6 +104,11 @@ internal class ImeKeyboardHeader(
         }
     }
 
+    // A child ComposeView must not capture the header's navigation swipes.
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        if (brandControls == null || !disallowIntercept) super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (event.pointerCount != 1 || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             cancelInteractions()
@@ -143,6 +155,8 @@ internal class ImeKeyboardHeader(
 
     fun cancelInteractions() {
         ++dispatchGeneration
+        brandControls?.cancelInteractions()
+        modes?.cancelInteractions()
         gesture.cancel()
         pulse?.cancel()
         pulse = null
