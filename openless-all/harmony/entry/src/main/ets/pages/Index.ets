@@ -30,8 +30,6 @@ struct Index {
   private watcher: WindowWatcher = new WindowWatcher();
   private keyboardWindow?: window.Window;
   private keyboardListener?: (height: number) => void;
-  @StorageLink('accentIndex') accentIndex: number = 0;
-  @StorageLink('canvasStyle') canvasStyle: string = 'sky';
   @StorageLink('route') route: string = Nav.OVERVIEW;
   @StorageLink('detailId') detailId: string = '';
   @StorageLink('bp') bp: string = 'md';
@@ -215,12 +213,11 @@ struct Index {
   build() {
     Stack() {
       // The canvas lays out into the system edges; expandSafeArea on the root
-      // alone only expands drawing, not the bounds of the gradient layer.
+      // alone only expands drawing, not the bounds of the canvas.
       Stack() {}
         .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
         .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
         .backgroundColor(Palette.bg())
-        .linearGradient({ angle: 180, colors: [[this.canvasStyle === 'sky' ? Palette.canvasAccent(this.accentIndex) : Palette.bg(), 0], [Palette.bg(), 0.85]] })
         .hitTestBehavior(HitTestMode.None)
       Column() {
         if (this.startupError.length > 0) {

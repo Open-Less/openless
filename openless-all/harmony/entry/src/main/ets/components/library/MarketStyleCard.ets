@@ -67,7 +67,7 @@ export struct MarketStyleCard {
         }.width(74)
       }
       .width('100%').constraintSize({ minHeight: 92 }).padding({ left: 16, right: 16, top: 14, bottom: 14 })
-      .backgroundColor(Palette.card()).borderRadius(Radius.card).clip(true).border({ width: 0.5, color: Palette.line() })
+      .backgroundColor(Palette.card()).borderRadius(Radius.card).clip(true).borderWidth(1).borderColor(Palette.surfaceEdge())
     }.width('100%').borderRadius(Radius.card).clip(false)
       .shadow(cardShadow())
   }

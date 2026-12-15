@@ -32,38 +32,39 @@ export struct SettingsAccountEntry {
 
   build() {
     Stack() {
-      if (this.loggedIn) {
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 14 }) {
-            AccountMark({ markSize: 58, loggedIn: true })
-            Column({ space: 3 }) {
-              Text(this.name).fontSize(20).fontWeight(650).fontColor(Palette.text1())
-              Text('GitHub 已登录 · ' + this.syncLabel).fontSize(13.5).fontColor(Palette.text2())
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            SymbolGlyph(symbolOf('chevron')).fontSize(12).fontColor([Palette.text3()])
-          }.width('100%')
-        }.width('100%').constraintSize({ minHeight: 88 })
-          .padding({ left: 16, right: 16, top: 14, bottom: 14 })
-          .backgroundColor(Palette.card()).borderRadius(Radius.card).clip(true)
-          .border({ width: 1, color: Palette.line() })
-          .accessibilityText(this.name + '，账户与云同步，' + this.syncLabel)
-          .onClick(() => this.onTap())
-      } else {
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 12 }) {
-            Stack() {
-              SymbolGlyph(symbolOf('person')).fontSize(28).fontColor([Palette.accent()]).accessibilityLevel('no')
-            }.width(40).height(40).borderRadius(Radius.control).backgroundColor($r('app.color.c_account_empty_tile'))
-            Text('未登录 GitHub，仅在本机保存词典与风格')
-              .fontSize(Type.label).fontWeight(600).fontColor(Palette.text1()).layoutWeight(1)
-            Text('前往登录').fontSize(Type.caption).fontColor(Palette.accent()).fontWeight(600)
-          }.width('100%')
-        }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
-          .backgroundColor($r('app.color.c_account_empty_surface')).borderRadius(Radius.card).clip(true)
-          .border({ width: 1, color: $r('app.color.c_account_empty_border') })
-          .accessibilityText('未登录，账户与云同步，前往登录')
-          .onClick(() => this.onTap())
-      }
+      Column() {
+        if (this.loggedIn) {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 14 }) {
+              AccountMark({ markSize: 58, loggedIn: true })
+              Column({ space: 3 }) {
+                Text(this.name).fontSize(20).fontWeight(650).fontColor(Palette.text1())
+                Text('GitHub 已登录 · ' + this.syncLabel).fontSize(13.5).fontColor(Palette.text2())
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+              SymbolGlyph(symbolOf('chevron')).fontSize(12).fontColor([Palette.text3()])
+            }.width('100%')
+          }.width('100%').constraintSize({ minHeight: 88 })
+            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+            .backgroundColor(Color.Transparent).borderRadius(Radius.card).clip(true)
+            .accessibilityText(this.name + '，账户与云同步，' + this.syncLabel)
+            .onClick(() => this.onTap())
+        } else {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 12 }) {
+              Stack() {
+                SymbolGlyph(symbolOf('person')).fontSize(28).fontColor([Palette.accent()]).accessibilityLevel('no')
+              }.width(40).height(40).borderRadius(Radius.control).backgroundColor($r('app.color.c_account_empty_tile'))
+              Text('未登录 GitHub，仅在本机保存词典与风格')
+                .fontSize(Type.label).fontWeight(600).fontColor(Palette.text1()).layoutWeight(1)
+              Text('前往登录').fontSize(Type.caption).fontColor(Palette.accent()).fontWeight(600)
+            }.width('100%')
+          }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .backgroundColor(Color.Transparent).borderRadius(Radius.card).clip(true)
+            .accessibilityText('未登录，账户与云同步，前往登录')
+            .onClick(() => this.onTap())
+        }
+      }.width('100%').backgroundColor(Palette.card())
+        .borderWidth('1px').borderColor(Palette.surfaceEdge()).borderRadius(Radius.card).clip(true)
     }.width('100%').borderRadius(Radius.card).clip(false).shadow(cardShadow())
   }
 }

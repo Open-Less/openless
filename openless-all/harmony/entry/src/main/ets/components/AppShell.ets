@@ -123,13 +123,18 @@ export struct AppShell {
           .width('100%')
           .height('100%')
           .id('shell-content-viewport')
+        if (!this.dockHidden()) {
+          Stack() {}.width('100%').height(Layout.DOCK_FADE_HEIGHT)
+            .linearGradient({ angle: 180, colors: [[Color.Transparent, 0], [Palette.bg(), 1]] })
+            .hitTestBehavior(HitTestMode.None)
+        }
         this.floatingDock()
         if (this.dockMoreOpen && !this.dockHidden()) {
           Row() {
             DockMoreMenu({ moreOpen: $dockMoreOpen })
           }.width('100%').constraintSize({ maxWidth: Layout.DOCK_MAX }).justifyContent(FlexAlign.End)
             .padding({ right: Space.md, left: Space.md })
-            .margin({ bottom: Layout.DOCK_HEIGHT + Space.xs })
+            .margin({ bottom: Layout.DOCK_HEIGHT + Space.md + Space.xs })
             .transition(TransitionEffect.OPACITY.combine(
               TransitionEffect.translate({ y: this.reduceMotion ? 0 : 10 }))
               .animation({ duration: this.reduceMotion ? 0 : 200, curve: Curve.Friction }))
@@ -157,6 +162,7 @@ export struct AppShell {
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)
+    .margin({ bottom: Space.md })
     .id('shell-floating-dock')
     .visibility(this.dockHidden() ? Visibility.Hidden : Visibility.Visible)
     .hitTestBehavior(this.dockHidden() ? HitTestMode.None : HitTestMode.Default)

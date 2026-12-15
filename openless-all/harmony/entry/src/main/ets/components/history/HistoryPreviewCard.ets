@@ -84,8 +84,8 @@ export struct HistoryPreviewCard {
           Text(this.status).fontSize(12).fontColor(Palette.danger()).maxLines(2)
         }
       }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 }).alignItems(HorizontalAlign.Start)
-        .backgroundColor(this.selected ? Palette.accentSoft() : Palette.card()).borderRadius(Radius.card).clip(true)
-        .border({ width: 0.5, color: this.selected ? Palette.accent() : Palette.line() })
+        .backgroundColor(Palette.card()).borderRadius(Radius.card).clip(true)
+        .borderWidth(1).borderColor(Palette.surfaceEdge())
         .scale({ x: this.press.value('card'), y: this.press.value('card') })
         .hoverEffect(HoverEffect.Highlight)
         .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'card', 0.98)).focusable(true)

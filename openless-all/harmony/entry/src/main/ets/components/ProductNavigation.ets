@@ -42,7 +42,7 @@ export struct ProductDock {
     Row({ space: DOCK_GAP }) {
       Stack({ alignContent: Alignment.Start }) {
         SlidingSelection({ count: Nav.DOCK_MAIN.length, selected: this.activeIndex(),
-          heightVp: 48, accent: true, selectionKey: this.route })
+          heightVp: 54, accent: true, selectionKey: this.route })
         Row() {
           ForEach(Nav.DOCK_MAIN, (id: string) => {
             this.item(id, Nav.label(id), id)
@@ -51,12 +51,12 @@ export struct ProductDock {
       }
       .id('dock-primary-platter')
       .layoutWeight(1)
-      .constraintSize({ minHeight: DOCK_HEIGHT })
+      .height(DOCK_HEIGHT)
       .padding(Space.xxs)
       .backgroundColor(Color.Transparent)
       .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
       .borderRadius(Radius.pill)
-      .border({ width: 0.5, color: Palette.glassEdge() })
+      .borderWidth(0.5).borderColor(Palette.glassEdge())
       .shadow(dockShadow())
       .clip(false)
 
@@ -80,7 +80,7 @@ export struct ProductDock {
       .backgroundColor(Color.Transparent)
       .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
       .borderRadius(Radius.pill)
-      .border({ width: 0.5, color: Palette.glassEdge() })
+      .borderWidth(0.5).borderColor(Palette.glassEdge())
       .shadow(dockShadow())
     }
     .width('100%').constraintSize({ maxWidth: Layout.DOCK_MAX })
@@ -101,7 +101,7 @@ export struct ProductDock {
     }
     .id('dock-' + key)
     .layoutWeight(1)
-    .constraintSize({ minHeight: 48 })
+    .height(54)
     .borderRadius(Radius.pill)
     .backgroundColor(Color.Transparent)
     // HTML .nav2-tab: scale feedback only; never a native pressed dark layer.
@@ -141,7 +141,7 @@ export struct DockMoreMenu {
       .width('100%').padding(Space.xs)
       .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
       .borderRadius(Radius.card).clip(true)
-      .border({ width: 0.5, color: Palette.glassEdge() })
+      .borderWidth(0.5).borderColor(Palette.glassEdge())
     }.width(224).constraintSize({ maxWidth: '100%' }).borderRadius(Radius.card).clip(false).shadow(floatShadow())
   }
 

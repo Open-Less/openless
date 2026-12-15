@@ -197,7 +197,7 @@ export class Radius {
   static readonly control: number = 12;
   static readonly icon: number = 10;
   static readonly smallCard: number = 16;
-  static readonly card: number = 20;
+  static readonly card: number = 24;
   static readonly sheet: number = 32;
   /** Mobile settings selectors and account surfaces use the prototype's 28vp tier. */
   static readonly settingsSheet: number = 28;
@@ -304,10 +304,11 @@ export class Layout {
     return 10000;
   }
 
-  /** iOS uses a 20pt page margin everywhere; wide windows get a little more. */
+  /** Page margins grow with the window. */
   static gutter(bp: string): number {
     if (bp === Layout.XL) return 32;
     if (bp === Layout.LG) return 24;
+    if (bp === Layout.SM) return 16;
     return 20;
   }
 
@@ -319,8 +320,9 @@ export class Layout {
     return 880;
   }
 
+  static readonly DOCK_FADE_HEIGHT: number = 108;
   static readonly DOCK_MAX: number = 520;
-  static readonly DOCK_HEIGHT: number = 56;
+  static readonly DOCK_HEIGHT: number = 62;
   static readonly RAIL_WIDTH: number = 76;
 
   static dockBarHeight(navBarBottomVp: number = 0): number {
@@ -329,9 +331,9 @@ export class Layout {
     return Layout.DOCK_HEIGHT;
   }
 
-  /** Reserve the Dock plus a content gap, not another floating bottom offset. */
+  /** Keep the last item above the floating dock and its fade. */
   static dockClearance(navBarBottomVp: number = 0, bp: string = Layout.SM): number {
-    return Layout.isWide(bp) ? Space.lg : Layout.DOCK_HEIGHT + Space.md;
+    return Layout.isWide(bp) ? Space.lg : Layout.DOCK_FADE_HEIGHT;
   }
 
   /** Reading columns and multi-pane workspaces have separate width budgets. */
@@ -362,7 +364,7 @@ export class Layout {
 export class HomeDesign {
   static readonly heroStage: number = 224;
   static readonly heroHeight: number = 352;
-  static readonly heroRadius: number = Radius.card;
+  static readonly heroRadius: number = 26;
   static readonly surfaceRadius: number = Radius.card;
   static readonly heroTitle: number = 18;
   static readonly caption: number = 13;
@@ -373,8 +375,8 @@ export class HomeDesign {
 }
 
 /** ArkUI resolves elevation for the current color mode. */
-export function cardShadow(): ShadowStyle {
-  return ShadowStyle.OUTER_DEFAULT_SM;
+export function cardShadow(): ShadowOptions {
+  return { radius: 10, color: $r('app.color.c_card_shadow'), offsetX: 0, offsetY: 2 };
 }
 
 /** Prototype blue emphasis: filled actions. */
@@ -383,8 +385,8 @@ export function accentShadow(): ShadowOptions {
 }
 
 /** Stable glass elevation, painted from frame one without a material handoff. */
-export function dockShadow(): ShadowStyle {
-  return ShadowStyle.OUTER_FLOATING_SM;
+export function dockShadow(): ShadowOptions {
+  return { radius: 24, color: $r('app.color.c_dock_shadow'), offsetX: 0, offsetY: 6 };
 }
 
 /** Level 2 elevation: floating layers only (sheets, dialogs, floating keys). */

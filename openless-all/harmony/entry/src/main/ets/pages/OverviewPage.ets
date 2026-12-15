@@ -41,6 +41,7 @@ const HOME_SHORTCUTS: HomeShortcut[] = [
 @Component
 export struct OverviewPage {
   @State private press: PressFeedback = new PressFeedback();
+  @StorageLink('portrait') portrait: boolean = true;
   @StorageLink('bp') bp: string = 'md';
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('backendRevision') @Watch('onRevision') revision: number = 0;
@@ -131,39 +132,41 @@ export struct OverviewPage {
 
   @Builder
   heroCarousel() {
-    Swiper() {
-      ForEach(HOME_HEROES.filter((hero: HomeHero) => Nav.available(hero.route, Layout.isWide(this.bp))),
-        (hero: HomeHero) => {
-        Button({ type: ButtonType.Normal }) {
-          Column() {
-            this.heroIllustration(hero.illustration)
-            Column({ space: Space.xxs }) {
-              Text(hero.title).fontSize(HomeDesign.heroTitle).fontWeight(FontWeight.Bold)
-                .fontColor(Palette.text1()).width('100%').maxLines(2)
-              Text(hero.subtitle).fontSize(HomeDesign.caption).fontColor(Palette.text2())
-                .width('100%').maxLines(3).lineHeight(Leading.caption)
-            }
-            .width('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
-            .padding({ left: 18, right: 18, top: 15, bottom: 24 })
-          }.width('100%').height('100%')
-        }
-        .id('home-hero-' + hero.illustration.toString())
-        .width('100%').height('100%').padding(0).borderRadius(HomeDesign.heroRadius)
-        .backgroundColor(Palette.card()).border({ width: '1px', color: Palette.surfaceEdge() })
-        .clip(true)
-        .scale({ x: this.press.value(hero.title), y: this.press.value(hero.title) })
-        .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, hero.title, 0.985))
-        .accessibilityText(hero.title + '，打开' + Nav.label(hero.route))
-        .onClick(() => Nav.go(hero.route))
-      }, (hero: HomeHero) => hero.title)
-    }
-    .borderRadius(HomeDesign.heroRadius).shadow(cardShadow())
-    .id('home-hero-carousel')
-    .width('100%').height(HomeDesign.heroHeight)
-    .autoPlay(false).loop(false)
-    .indicator(Indicator.dot().itemWidth(6).itemHeight(6).selectedItemWidth(7).selectedItemHeight(7)
-      .color(Palette.text3()).selectedColor(Palette.text1()).bottom(8))
-    .accessibilityText(Layout.isWide(this.bp) ? '功能介绍，共两张，可横向滑动' : '功能介绍，共三张，可横向滑动')
+    Stack() {
+      Swiper() {
+        ForEach(HOME_HEROES.filter((hero: HomeHero) => Nav.available(hero.route, Layout.isWide(this.bp))),
+          (hero: HomeHero) => {
+          Button({ type: ButtonType.Normal }) {
+            Column() {
+              this.heroIllustration(hero.illustration)
+              Column({ space: Space.xxs }) {
+                Text(hero.title).fontSize(HomeDesign.heroTitle).fontWeight(FontWeight.Bold)
+                  .fontColor(Palette.text1()).width('100%').maxLines(2)
+                Text(hero.subtitle).fontSize(HomeDesign.caption).fontColor(Palette.text2())
+                  .width('100%').maxLines(3).lineHeight(Leading.caption)
+              }
+              .width('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
+              .padding({ left: 18, right: 18, top: 15, bottom: 24 })
+            }.width('100%').height('100%')
+          }
+          .id('home-hero-' + hero.illustration.toString())
+          .width('100%').height('100%').padding(0).borderRadius(HomeDesign.heroRadius)
+          .backgroundColor(Palette.card()).borderWidth(1).borderColor(Palette.surfaceEdge())
+          .clip(true)
+          .scale({ x: this.press.value(hero.title), y: this.press.value(hero.title) })
+          .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, hero.title, 0.985))
+          .accessibilityText(hero.title + '，打开' + Nav.label(hero.route))
+          .onClick(() => Nav.go(hero.route))
+        }, (hero: HomeHero) => hero.title)
+      }
+      .borderRadius(HomeDesign.heroRadius).clip(true)
+      .id('home-hero-carousel')
+      .width('100%').height(HomeDesign.heroHeight)
+      .autoPlay(false).loop(false)
+      .indicator(Indicator.dot().itemWidth(6).itemHeight(6).selectedItemWidth(7).selectedItemHeight(7)
+        .color(Palette.text3()).selectedColor(Palette.text1()).bottom(8))
+      .accessibilityText(Layout.isWide(this.bp) ? '功能介绍，共两张，可横向滑动' : '功能介绍，共三张，可横向滑动')
+    }.width('100%').borderRadius(HomeDesign.heroRadius).clip(false).shadow(cardShadow())
   }
 
   @Builder
@@ -180,7 +183,7 @@ export struct OverviewPage {
       }
     }
     .width('100%').height(HomeDesign.heroStage).justifyContent(FlexAlign.Center)
-    .linearGradient({ angle: 180, colors: [[Palette.hero(index), 0], [Palette.card(), 1]] })
+    .backgroundColor(Palette.cardAlt())
     .accessibilityLevel('no-hide-descendants')
     .hitTestBehavior(HitTestMode.None)
   }
@@ -213,40 +216,42 @@ export struct OverviewPage {
       }
       .width('100%').padding({ left: 14, right: 14, top: 18, bottom: 18 })
       .backgroundColor(Palette.card()).borderRadius(HomeDesign.surfaceRadius)
-      .border({ width: '1px', color: Palette.surfaceEdge() }).clip(true)
+      .borderWidth(1).borderColor(Palette.surfaceEdge()).clip(true)
     }.width('100%').borderRadius(HomeDesign.surfaceRadius).clip(false).shadow(cardShadow())
   }
 
   @Builder
   shortcutIcon(symbol: string) {
-    SymbolGlyph(symbolOf(symbol)).fontSize(Size.icon).fontColor([Palette.accent()])
+    SymbolGlyph(symbolOf(symbol)).fontSize(30).fontColor([Palette.text1()])
       .accessibilityLevel('no')
   }
 
   @Builder
   shortcuts() {
-    GridRow({ columns: this.bp === Layout.SM ? 2 : 4, gutter: Layout.columnGap(this.bp) }) {
+    GridRow({ columns: this.portrait || this.bp === Layout.SM ? 2 : 4, gutter: this.portrait ? 12 : Layout.columnGap(this.bp) }) {
       ForEach(Layout.isWide(this.bp) ? WIDE_SHORTCUTS : HOME_SHORTCUTS,
         (shortcut: HomeShortcut) => {
         GridCol() {
-          Button({ type: ButtonType.Normal }) {
-            Column({ space: 18 }) {
-              this.shortcutIcon(shortcut.symbol)
-              Row({ space: Space.xxs }) {
-                Text(shortcut.title).fontSize(HomeDesign.shortcutLabel).fontColor(Palette.text1())
-                  .layoutWeight(1).maxLines(1)
-                SymbolGlyph(symbolOf('chevron_right')).fontSize(Size.iconSmall).fontColor([Palette.text3()])
-              }.width('100%')
-            }.width('100%').alignItems(HorizontalAlign.Start).padding(this.bp === Layout.MD ? 12 : 18)
-          }
-          .id('home-shortcut-' + shortcut.title)
-          .width('100%').constraintSize({ minHeight: HomeDesign.shortcutHeight }).padding(0)
-          .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card())
-          .border({ width: '1px', color: Palette.surfaceEdge() }).clip(true).hoverEffect(HoverEffect.Highlight)
-          .scale({ x: this.press.value(shortcut.title), y: this.press.value(shortcut.title) })
-          .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, shortcut.title, 0.985))
-          .accessibilityText(shortcut.title).onClick(() => Nav.go(shortcut.route))
-        }.borderRadius(HomeDesign.surfaceRadius).clip(false).shadow(cardShadow())
+          Stack() {
+            Button({ type: ButtonType.Normal }) {
+              Column({ space: 18 }) {
+                this.shortcutIcon(shortcut.symbol)
+                Row({ space: Space.xxs }) {
+                  Text(shortcut.title).fontSize(HomeDesign.shortcutLabel).fontColor(Palette.text1())
+                    .fontWeight(500).layoutWeight(1).maxLines(2)
+                  SymbolGlyph(symbolOf('chevron_right')).fontSize(Size.iconSmall).fontColor([Palette.text3()])
+                }.width('100%')
+              }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 18, right: 18, top: 18, bottom: 16 })
+            }
+            .id('home-shortcut-' + shortcut.title)
+            .width('100%').constraintSize({ minHeight: HomeDesign.shortcutHeight }).padding(0)
+            .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card())
+            .borderWidth(1).borderColor(Palette.surfaceEdge()).clip(true).hoverEffect(HoverEffect.Highlight)
+            .scale({ x: this.press.value(shortcut.title), y: this.press.value(shortcut.title) })
+            .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, shortcut.title, 0.985))
+            .accessibilityText(shortcut.title).onClick(() => Nav.go(shortcut.route))
+          }.width('100%').borderRadius(HomeDesign.surfaceRadius).clip(false).shadow(cardShadow())
+        }
       }, (shortcut: HomeShortcut) => shortcut.title)
     }.width('100%')
   }

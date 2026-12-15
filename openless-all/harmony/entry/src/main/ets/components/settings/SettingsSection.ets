@@ -1,6 +1,5 @@
-import { SubHeader } from '@kit.ArkUI';
 import { I18n } from '../../common/I18n';
-import { Leading, Palette, Type } from '../../common/Theme';
+import { cardShadow, Leading, Palette, Type } from '../../common/Theme';
 
 @Builder
 function emptySection() {}
@@ -12,7 +11,6 @@ function emptySection() {}
 @Component
 export struct SettingsSection {
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
-  @StorageLink('canvasStyle') canvasStyle: string = 'sky';
   @Prop title: string = '';
   @Prop footer: string = '';
   @Prop radius: number = 24;
@@ -21,21 +19,17 @@ export struct SettingsSection {
   build() {
     Column({ space: 8 }) {
       if (this.title.length > 0) {
-        SubHeader({ primaryTitle: I18n.t(this.title, this.uiLanguage) })
+        Text(I18n.t(this.title, this.uiLanguage)).fontSize(13).fontWeight(500).fontColor(Palette.text2())
+          .width('100%').padding({ left: 16 })
       }
 
-      Column() {
-        this.content()
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .backgroundColor(this.canvasStyle === 'sky' ? $r('app.color.c_settings_sky_surface') : $r('app.color.c_settings_plain_surface'))
-      .borderRadius(this.radius)
-      .border({ width: this.canvasStyle === 'sky' ? $r('app.float.settings_sky_border_width') : $r('app.float.settings_plain_border_width'),
-        color: this.canvasStyle === 'sky' ? $r('app.color.c_settings_sky_border') : $r('app.color.c_settings_plain_border') })
-      .clip(true)
-      .shadow({ radius: 10, offsetX: 0, offsetY: 2,
-        color: $r('app.color.c_settings_plain_shadow') })
+      Stack() {
+        Column() {
+          this.content()
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .backgroundColor(Palette.card()).borderWidth(1).borderColor(Palette.surfaceEdge())
+          .borderRadius(this.radius).clip(true)
+      }.width('100%').borderRadius(this.radius).clip(false).shadow(cardShadow())
 
       if (this.footer.length > 0) {
         Text(I18n.t(this.footer, this.uiLanguage))

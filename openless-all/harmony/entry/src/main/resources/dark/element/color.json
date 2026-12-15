@@ -20,7 +20,7 @@
     { "name": "c_dock_selection", "value": "#24FFFFFF" },
     { "name": "c_dock_surface_hi", "value": "#1C1D21" },
     { "name": "c_dock_surface_lo", "value": "#18191D" },
-    { "name": "c_card_shadow", "value": "#38000000" },
+    { "name": "c_card_shadow", "value": "#00000000" },
     { "name": "c_settings_sky_surface", "value": "#1C1C1E" },
     { "name": "c_settings_plain_surface", "value": "#1C1C1E" },
     { "name": "c_settings_sky_border", "value": "#14FFFFFF" },
@@ -32,9 +32,9 @@
     { "name": "c_float_shadow", "value": "#52000000" },
     { "name": "c_accent_shadow", "value": "#2E2B5EED" },
     { "name": "c_dock_shadow", "value": "#66000000" },
-    { "name": "c_home_hero_0", "value": "#1C1C1E" },
-    { "name": "c_home_hero_1", "value": "#1C1C1E" },
-    { "name": "c_home_hero_2", "value": "#1C1C1E" },
+    { "name": "c_home_hero_0", "value": "#2C2C2E" },
+    { "name": "c_home_hero_1", "value": "#2C2C2E" },
+    { "name": "c_home_hero_2", "value": "#2C2C2E" },
     {
       "name": "start_window_background",
       "value": "#000000"
@@ -285,7 +285,7 @@
     },
     {
       "name": "c_card_alt",
-      "value": "#27272A"
+      "value": "#2C2C2E"
     },
     {
       "name": "c_card_pressed",
@@ -325,7 +325,7 @@
     },
     {
       "name": "c_accent",
-      "value": "#74B7FF"
+      "value": "#0A84FF"
     },
     {
       "name": "c_accent_soft",

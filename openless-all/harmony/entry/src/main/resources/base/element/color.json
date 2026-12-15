@@ -20,7 +20,7 @@
     { "name": "c_dock_selection", "value": "#24787880" },
     { "name": "c_dock_surface_hi", "value": "#FFFFFF" },
     { "name": "c_dock_surface_lo", "value": "#F2F2F7" },
-    { "name": "c_card_shadow", "value": "#0C204480" },
+    { "name": "c_card_shadow", "value": "#0B0F172A" },
     { "name": "c_settings_sky_surface", "value": "#E6FFFFFF" },
     { "name": "c_settings_plain_surface", "value": "#F8F9FB" },
     { "name": "c_settings_sky_border", "value": "#0F0F172A" },
@@ -31,10 +31,10 @@
     { "name": "c_settings_switch_thumb_shadow", "value": "#33000000" },
     { "name": "c_float_shadow", "value": "#1F000000" },
     { "name": "c_accent_shadow", "value": "#2E2B5EED" },
-    { "name": "c_dock_shadow", "value": "#24204480" },
-    { "name": "c_home_hero_0", "value": "#7AB8FF" },
-    { "name": "c_home_hero_1", "value": "#86A8FF" },
-    { "name": "c_home_hero_2", "value": "#6CC7E8" },
+    { "name": "c_dock_shadow", "value": "#170F172A" },
+    { "name": "c_home_hero_0", "value": "#E3E6EC" },
+    { "name": "c_home_hero_1", "value": "#E3E6EC" },
+    { "name": "c_home_hero_2", "value": "#E3E6EC" },
     {
       "name": "start_window_background",
       "value": "#F1F3F5"
@@ -273,7 +273,7 @@
     },
     {
       "name": "c_bg",
-      "value": "#F0F2F6"
+      "value": "#ECEEF2"
     },
     {
       "name": "c_bg_elev",
@@ -281,7 +281,7 @@
     },
     {
       "name": "c_card",
-      "value": "#FFFFFF"
+      "value": "#F8F9FB"
     },
     {
       "name": "c_card_alt",
@@ -325,7 +325,7 @@
     },
     {
       "name": "c_accent",
-      "value": "#2563EB"
+      "value": "#2B5EED"
     },
     {
       "name": "c_accent_soft",

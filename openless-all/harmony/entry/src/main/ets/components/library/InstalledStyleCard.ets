@@ -72,9 +72,9 @@ export struct InstalledStyleCard {
       .width('100%').constraintSize({ minHeight: 74 })
       .padding({ left: 16, right: 16, top: 14, bottom: 14 })
       .backgroundColor(Palette.card()).borderRadius(Radius.card).clip(true)
-      .border({ width: this.active ? 1.5 : 0.5, color: this.active ? Palette.accent() : Palette.line() })
+      .borderWidth(this.active ? 1.5 : 1).borderColor(this.active ? Palette.accent() : Palette.surfaceEdge())
       .opacity(this.disabled ? 0.6 : 1)
     }.width('100%').borderRadius(Radius.card).clip(false)
-      .shadow(this.active ? ShadowStyle.OUTER_DEFAULT_MD : cardShadow())
+      .shadow(cardShadow())
   }
 }

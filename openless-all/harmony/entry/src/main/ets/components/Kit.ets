@@ -1,6 +1,6 @@
 import { I18n } from '../common/I18n';
 import { KeyCode } from '@kit.InputKit';
-import { OperationType, SubHeader, promptAction, UIContext } from '@kit.ArkUI';
+import { promptAction, UIContext } from '@kit.ArkUI';
 import { accentShadow, cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
 import { Nav } from './Nav';
@@ -109,10 +109,18 @@ export struct SectionTitle {
   };
 
   build() {
-    SubHeader({ primaryTitle: this.title,
-      secondaryTitle: this.hint.length > 0 ? this.hint : undefined,
-      operationType: OperationType.BUTTON,
-      operationItem: this.action.length > 0 ? [{ value: this.action, action: () => this.onAction() }] : [] })
+    Row({ space: Space.xs }) {
+      Column({ space: 2 }) {
+        Text(this.title).fontSize(14).fontWeight(500).fontColor(Palette.text2())
+        if (this.hint.length > 0) {
+          Text(this.hint).fontSize(Type.caption).fontColor(Palette.text3())
+        }
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      if (this.action.length > 0) {
+        Button(this.action).fontSize(14).fontColor(Palette.accent()).backgroundColor(Color.Transparent)
+          .onClick(() => this.onAction())
+      }
+    }.width('100%').padding({ left: 6 })
   }
 }
 
@@ -139,7 +147,7 @@ export struct Surface {
       .padding(this.inset)
       .backgroundColor(this.fill())
       .borderRadius(Radius.card).clip(true)
-      .border({ width: '1px', color: Palette.surfaceEdge() })
+      .borderWidth(1).borderColor(Palette.surfaceEdge())
     }.width('100%').borderRadius(Radius.card).clip(false)
       .shadow(cardShadow())
   }
@@ -162,7 +170,7 @@ export struct Group {
       .alignItems(HorizontalAlign.Start)
       .backgroundColor(this.fill === 'alt' ? Palette.cardAlt() : Palette.card())
       .borderRadius(this.radius).clip(true)
-      .border({ width: '1px', color: Palette.surfaceEdge() })
+      .borderWidth(1).borderColor(Palette.surfaceEdge())
     }.width('100%').borderRadius(this.radius).clip(false)
       .shadow(this.flat ? { radius: 0, color: Color.Transparent } : cardShadow())
   }
