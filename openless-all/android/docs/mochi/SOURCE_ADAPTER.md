@@ -1,9 +1,7 @@
 # Shared control source adapter
 
-This is a local Apache-2.0 source subset, not a linked Mochi library. The
-coordinates in COMPATIBILITY.md remain unused. No checkout, external theme,
-new dependency or repository is needed. Target: the existing Kotlin 2.2.10 /
-Compose Foundation 1.8.3 candidate, not the default Views host.
+This describes only the earlier local subset, not the separately linked #45
+modules in [README](README.md). The subset is not proof of library adoption.
 
 Verified HKLHaoBin/mochi-compose commit `ab16d1a2b8e2c348c0196e7762ce9e39e2694ad3`,
 tree `0e55e5c2baecd800acf0d502f6ebbc21baa0af7f`. Git blob IDs and repo-relative paths:
@@ -46,8 +44,7 @@ d645695673349e3947e8e5ae42332d0ac3164cd7  LICENSE
   its focus border, touch sizes, centered BoxScope slot and solid fallback.
 
 The module's main resources include META-INF/openless-mochi/LICENSE.txt and
-NOTICE.txt (attribution, changes and source IDs). The upstream notices were
-checked: no glass engine, proprietary curves, shaders, backdrop, overscroll,
+NOTICE.txt (attribution, changes and source IDs). For this older subset alone, no glass engine, proprietary curves, shaders, backdrop, overscroll,
 icons, sounds, fonts, dictionaries or other assets are included. Recheck
 notices and blobs before updating. Replace the internal calls in
 OpenLessDesignSystem.kt to remove this subset without changing callers.

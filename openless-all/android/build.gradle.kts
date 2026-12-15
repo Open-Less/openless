@@ -11,5 +11,7 @@ buildscript {
     }
 }
 
+apply(from = "gradle/mochi-source.gradle.kts")
+
 // Individual build directories are bound to an external, checkout-specific root
 // in settings.gradle.kts. No clean task deletes shared native/download caches.

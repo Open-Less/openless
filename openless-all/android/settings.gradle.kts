@@ -15,7 +15,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "OpenLessNativeAndroid"
-include(":app")
+include(":app", ":mochi-adapter", ":mochi-compose", ":mochi-icons")
 
 // Keep project metadata off the checkout as well as ordinary build outputs.
 val cacheBase = providers.environmentVariable("OPENLESS_CACHE_ROOT").orNull
