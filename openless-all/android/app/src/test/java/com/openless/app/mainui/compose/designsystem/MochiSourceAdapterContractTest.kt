@@ -130,7 +130,7 @@ class MochiSourceAdapterContractTest {
             "blocked = state.detail != HistoryDetailPhase.Closed", ".matchParentSize()", "HistoryIntent.CloseDetail",
             ".background(tokens.colors.surface, tokens.shapes.card)", ".verticalScroll(rememberScrollState())")
         assertFalse(canvas.contains("safeDrawingPadding") || canvas.contains("panelMillis"))
-        val layers = adapter.resolve("BackdropLayers.kt").readText()
+        val layers = adapter.resolve("BackdropLayers.kt").readText().replace("\r\n", "\n")
         layers.requireParts("MochiGraphics.blur", "MochiGraphicsLevel.High", "rememberMochiBackdrop(background = canvas)",
             "mochiBackdropSource(backdrop)", "LocalMochiBackdrop provides null, content = source",
             "LocalMochiBackdrop provides backdrop, content = floating", "MochiGlassSurface(",
