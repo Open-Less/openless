@@ -460,7 +460,7 @@ private fun OpenLessTokens.palette(state: OpenLessComponentState) = ActionPalett
 
 /** ButtonCore handles touch and semantics, but does not install a keyboard focus target. */
 @Composable
-private fun Modifier.actionTarget(
+internal fun Modifier.actionTarget(
     state: OpenLessComponentState,
     description: String?,
     shape: RoundedCornerShape,

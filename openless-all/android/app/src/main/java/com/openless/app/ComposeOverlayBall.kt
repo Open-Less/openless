@@ -1,0 +1,219 @@
+package com.openless.app
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.openless.app.mainui.compose.designsystem.OpenLessAccessibilityPreferences
+import com.openless.app.mainui.compose.designsystem.OpenLessAppearance
+import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
+import com.openless.app.mainui.compose.designsystem.OpenLessOverlayControl
+import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal data class BallFrame(
+    val visual: OverlayVisualState = OverlayVisualState.Idle,
+    val available: Boolean = false,
+    val active: Boolean = false,
+    val tapMode: Boolean = true,
+    val expanded: Boolean = false,
+) {
+    val mayExpand get() = available && !active && !expanded &&
+        (visual == OverlayVisualState.Idle || visual == OverlayVisualState.Error)
+    val mayClick get() = available && (active || tapMode)
+
+    fun release(approved: Boolean, held: Boolean): Release = when {
+        expanded -> Release.Close
+        !approved || !tapMode || !available -> Release.Ignore
+        held && mayExpand -> Release.Expand
+        else -> Release.Voice
+    }
+    enum class Release { Ignore, Voice, Expand, Close }
+}
+
+/** One owner per attached window. No Activity, persisted panel, or background sampling. */
+internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context), SavedStateRegistryOwner {
+    private val life = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = life
+    private val registry = SavedStateRegistryController.create(this)
+    override val savedStateRegistry get() = registry.savedStateRegistry
+    private val scope = MainScope()
+    private var disposed = false
+    private var frame by mutableStateOf(BallFrame())
+    private var hints by mutableStateOf(emptyList<String>())
+    private var down: BallFrame? = null
+    private var approved = false
+    private var multiple = false
+    private var forwarding = false
+    override val face = ComposeView(context)
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO // Only the button is actionable.
+        isFocusable = false
+        registry.performAttach()
+        registry.performRestore(null)
+        setViewTreeLifecycleOwner(this)
+        setViewTreeSavedStateRegistryOwner(this)
+        life.currentState = Lifecycle.State.CREATED
+        face.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        face.setContent {
+            val snapshot = frame
+            val zh = LocalConfiguration.current.locales[0].language == "zh"
+            fun t(c: String, e: String) = if (zh) c else e
+            val (glyph, status) = when (snapshot.visual) {
+                OverlayVisualState.Idle -> "mic" to t("待机", "Idle")
+                OverlayVisualState.Armed -> "clock" to t("准备中", "Starting")
+                OverlayVisualState.Recording -> "audio-lines" to t("录音中", "Recording")
+                OverlayVisualState.Processing -> "hourglass" to t("处理中", "Processing")
+                OverlayVisualState.Error -> "circle-x" to t("出错或取消", "Error or cancellation")
+            }
+            val directions = if (zh) listOf("上", "左", "右", "下") else listOf("Up", "Left", "Right", "Down")
+            val labels = hints.map { action -> when (action) {
+                "translation" -> "languages" to t("翻译", "Translate")
+                "cancel" -> "ban" to t("取消", "Cancel")
+                "quick_note" -> "notebook-pen" to t("速记", "Quick note")
+                "style_pack" -> "palette" to t("风格", "Style")
+                "voice_edit" -> "pencil" to t("语音编辑", "Voice edit")
+                else -> "minus" to t("无", "None")
+            } }
+            val label = when {
+                snapshot.expanded -> t("收起录音滑动手势配置", "Close configured swipe guide")
+                !snapshot.available -> t("语音控制不可用", "Voice control unavailable")
+                snapshot.active -> t("停止录音", "Stop recording")
+                snapshot.tapMode -> t("点按录音，长按查看滑动手势", "Tap to record, hold for swipe guide")
+                else -> t("按住录音，无障碍点击查看滑动手势", "Hold to record, accessibility click for swipe guide")
+            }
+            val appearance = OpenLessAppearance(dark = isSystemInDarkTheme(),
+                accessibility = OpenLessAccessibilityPreferences(reduceMotion = !ValueAnimator.areAnimatorsEnabled()))
+            OpenLessTheme(OpenLessMochiAdapter.tokens(appearance, backdropAvailable = false)) {
+                OpenLessOverlayControl(
+                    label = label, symbol = glyph, expanded = snapshot.expanded,
+                    status = if (!snapshot.expanded) status else labels.mapIndexed { i, item ->
+                        "${directions[i]}: ${item.second}"
+                    }.joinToString(),
+                    alert = snapshot.visual == OverlayVisualState.Error || snapshot.visual == OverlayVisualState.Recording,
+                    enabled = snapshot.expanded || snapshot.mayClick || snapshot.mayExpand,
+                    legend = labels.map { it.first },
+                    onExpand = if (snapshot.mayExpand) ({ expandGuide(snapshot) }) else null,
+                    onClick = {
+                        if (live(snapshot)) when {
+                            snapshot.expanded -> frame = snapshot.copy(expanded = false)
+                            !snapshot.tapMode && snapshot.mayExpand -> expandGuide(snapshot)
+                            snapshot.mayClick && (down == null || approved) -> performClick()
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    private fun live(snapshot: BallFrame) = !disposed && isAttachedToWindow && isEnabled && frame === snapshot
+
+    private fun expandGuide(snapshot: BallFrame): Boolean {
+        if (!live(snapshot) || !snapshot.mayExpand) return false
+        val panel = snapshot.copy(expanded = true)
+        hints = emptyList()
+        frame = panel
+        val app = context.applicationContext
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                listOf("up", "left", "right", "down").map { OpenLessAndroidPreferences.overlayGestureAction(app, it) }
+            }
+            if (live(panel)) hints = result
+        }
+        return true
+    }
+
+    override fun configure(tapMode: Boolean) {
+        if (!disposed && tapMode != frame.tapMode) frame = frame.copy(tapMode = tapMode, expanded = false)
+    }
+
+    override fun render(state: OverlayVisualState, available: Boolean, active: Boolean) {
+        if (disposed) return
+        val next = BallFrame(state, available, active, frame.tapMode)
+        frame = next.copy(expanded = frame.expanded && next.mayExpand)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!disposed) life.currentState = Lifecycle.State.RESUMED
+    }
+
+    override fun onDetachedFromWindow() {
+        disposeFace()
+        super.onDetachedFromWindow()
+    }
+
+    override fun disposeFace() {
+        if (disposed) return
+        disposed = true
+        down = null
+        scope.cancel()
+        face.disposeComposition()
+        life.currentState = Lifecycle.State.DESTROYED
+        setViewTreeLifecycleOwner(null)
+        setViewTreeSavedStateRegistryOwner(null)
+    }
+
+    // Native OnTouchListener keeps drag, press-to-talk and swipe arbitration. The child
+    // gets press feedback but only an approved tap gets a real UP. Never replay a DOWN.
+    override fun onInterceptTouchEvent(ev: MotionEvent) = true
+    override fun approveTap() { approved = true }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (disposed || !isAttachedToWindow) return true
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            down = frame
+            approved = false
+            multiple = false
+            forwarding = frame.expanded || (frame.tapMode && frame.mayClick)
+        }
+        val start = down ?: return true
+        if (action == MotionEvent.ACTION_POINTER_DOWN) multiple = true
+        // Latch the owner even when a frame changes mid-press. The closing UP must
+        // never pass to the service (including its press-to-talk DOWN path).
+        if (!start.expanded) super.dispatchTouchEvent(event)
+        val up = action == MotionEvent.ACTION_UP
+        val cancel = action == MotionEvent.ACTION_CANCEL
+        val valid = live(start) && !multiple && !cancel
+        val release = if (up && valid) start.release(approved,
+            event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout().toLong())
+            else BallFrame.Release.Ignore
+        approved = release == BallFrame.Release.Voice
+        if (forwarding) {
+            if (!valid || (up && release != BallFrame.Release.Voice && release != BallFrame.Release.Close)) {
+                forwarding = false
+                val stop = MotionEvent.obtain(event)
+                try {
+                    stop.action = MotionEvent.ACTION_CANCEL
+                    face.dispatchTouchEvent(stop)
+                } finally { stop.recycle() }
+            } else face.dispatchTouchEvent(event)
+        }
+        if (up || cancel) {
+            down = null
+            approved = false
+            forwarding = false
+            if (release == BallFrame.Release.Expand) expandGuide(start)
+        }
+        return true
+    }
+}
