@@ -30,7 +30,21 @@ export struct AppShell {
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @StorageLink('appearanceOpacity') appearanceOpacity: number = 1;
   @StorageLink('bp') bp: string = 'sm';
-  @StorageLink('route') route: string = 'overview';
+  @StorageLink('route') @Watch('enterTool') route: string = 'overview';
+  @State private toolOffset: number = 0;
+
+  private enterTool(): void {
+    this.dockMoreOpen = false;
+    if (this.reduceMotion || (this.route !== Nav.MARKET && this.route !== Nav.TRANSLATION &&
+      this.route !== Nav.HISTORY && this.route !== Nav.SELECTION)) {
+      this.toolOffset = 0;
+      return;
+    }
+    this.toolOffset = 100;
+    this.getUIContext().animateTo({ duration: 360, curve: curves.cubicBezierCurve(0.2, 0.8, 0.2, 1) }, () => {
+      this.toolOffset = 0;
+    });
+  }
   @StorageLink('detailId') detailId: string = '';
   @StorageLink('phoneLayout') historyPhoneLayout: boolean = true;
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
@@ -127,6 +141,16 @@ export struct AppShell {
           .height('100%')
           .padding({ bottom: this.dockHidden() ? this.bottomInset : 0 })
           .id('shell-content-viewport')
+          .translate({ x: `${this.toolOffset}%` })
+        if (this.dockMoreOpen && !this.dockHidden()) {
+          Stack() {}
+            .width('100%').height('100%')
+            .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+            .backdropBlur(14).backgroundColor($r('app.color.c_dock_scrim'))
+            .transition(TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : 240 }))
+            .accessibilityText('收起更多操作')
+            .onClick(() => { this.dockMoreOpen = false; })
+        }
         this.floatingDock()
         if (this.dockMoreOpen && !this.dockHidden()) {
           Row() {
@@ -134,10 +158,12 @@ export struct AppShell {
           }.width('100%').constraintSize({ maxWidth: Layout.DOCK_MAX }).justifyContent(FlexAlign.End)
             .padding({ right: Space.md, left: Space.md })
             .margin({ bottom: this.bottomInset + Layout.DOCK_HEIGHT + Space.md + Space.xs })
-            .transition(TransitionEffect.OPACITY.combine(
-              TransitionEffect.scale({ x: 0.9, y: 0.9, centerX: '90%', centerY: '100%' }))
-              .animation({ duration: this.reduceMotion ? 0 : 280,
-                curve: this.reduceMotion ? Curve.Linear : curves.springMotion(0.32, 0.82) }))
+            .hitTestBehavior(HitTestMode.Transparent)
+            .transition(TransitionEffect.asymmetric(
+              TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 36 }))
+                .combine(TransitionEffect.scale({ x: 0.84, y: 0.84, centerX: '90%', centerY: '100%' }))
+                .animation({ duration: this.reduceMotion ? 0 : 380, curve: curves.springMotion(0.34, 0.82) }),
+              TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : 150 })))
         }
       }
       // The scrolling viewport extends behind the floating controls.

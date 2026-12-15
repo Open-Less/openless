@@ -1,6 +1,8 @@
 {
   "color": [
     { "name": "c_canvas_sky", "value": "#000000" },
+    { "name": "c_dock_scrim", "value": "#5C000000" },
+    { "name": "c_canvas_mid", "value": "#000000" },
     { "name": "c_canvas_accent_blue", "value": "#000000" },
     { "name": "c_canvas_accent_sky", "value": "#000000" },
     { "name": "c_canvas_accent_cyan", "value": "#000000" },

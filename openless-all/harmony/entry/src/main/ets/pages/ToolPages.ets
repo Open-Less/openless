@@ -266,6 +266,9 @@ export struct TranslationPage {
       Row({ space: Space.sm }) {
         Text('翻译目标').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
           .fontColor(Palette.text1()).layoutWeight(1)
+        if (!this.loaded && this.error.length === 0) {
+          LoadingProgress().width(20).height(20).color(Palette.accent()).accessibilityText('正在加载翻译配置')
+        }
         Button({ type: ButtonType.Circle }) {
           if (this.editing) {
             SymbolGlyph(symbolOf('close')).fontSize(Size.icon).fontColor([Palette.icon1()])
