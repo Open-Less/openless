@@ -2,8 +2,9 @@ package com.openless.app.mainui.compose.secondary.vocabulary
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.ui.unit.dp
+import com.openless.app.mainui.compose.designsystem.DeletionMotion
 
-/** P03/P04 full viewport coordinates, including the product status-bar inset. */
+/** P03/P04 content; the canvas and sheet each own their actual window insets. */
 internal object WordGeometry {
     val sheetRadius = 28.dp
     val sheetSide = 18.dp
@@ -45,17 +46,6 @@ internal class WordMotion(val reduced: Boolean) {
     val dim = duration(260)
     val toastIn = duration(260)
     val selection = duration(280)
-    val lift = duration(620)
-    val release = duration(360)
-    val collapse = duration(340)
-    // Bound stagger to one viewport even when a large dictionary is cleared.
-    fun delay(index: Int) = duration(index.coerceIn(0, 12) * 26)
-    fun end(count: Int) = delay(count - 1) + release + collapse
-    fun peel(ms: Float, index: Int) = progress(ms, delay(index), lift)
-    fun reflow(ms: Float, count: Int) = WordGeometry.settle.transform(
-        progress(ms, delay(count - 1) + release, collapse),
-    )
-
-    private fun progress(ms: Float, start: Int, length: Int): Float =
-        if (reduced || !ms.isFinite()) 1f else ((ms - start) / length).coerceIn(0f, 1f)
+    val deletion = DeletionMotion(reduced)
+    fun end(count: Int) = deletion.end(count)
 }
