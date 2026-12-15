@@ -1,0 +1,32 @@
+{
+  "insightIntents": [
+    {
+      "intentName": "OpenSettings",
+      "domain": "OpenLessDomain",
+      "intentVersion": "1.0.0",
+      "srcEntry": "./ets/entryability/OpenLessIntentExecutor.ets",
+      "uiAbility": { "ability": "EntryAbility", "executeMode": ["foreground"] },
+      "displayName": "打开 OpenLess 设置",
+      "inputParams": [
+        { "name": "route", "type": "string", "required": false, "description": "设置子页路由、style 或 credentials，默认 settings" }
+      ]
+    },
+    {
+      "intentName": "UpdateConfig",
+      "domain": "OpenLessDomain",
+      "intentVersion": "1.0.0",
+      "srcEntry": "./ets/entryability/OpenLessIntentExecutor.ets",
+      "uiAbility": { "ability": "EntryAbility", "executeMode": ["background", "foreground"] },
+      "displayName": "修改 OpenLess 配置",
+      "inputParams": [
+        { "name": "action", "type": "string", "required": true, "description": "activate_style、set_style_enabled、set_pipeline、set_bool 或 set_translation_target" },
+        { "name": "id", "type": "string", "description": "已安装风格 ID" },
+        { "name": "enabled", "type": "boolean", "description": "是否启用风格" },
+        { "name": "mode", "type": "string", "description": "traditional 或 multimodal" },
+        { "name": "pointer", "type": "string", "description": "/audioEnhancementEnabled 或 /audioDsp/vadEnabled" },
+        { "name": "value", "type": "boolean", "description": "音频开关值" },
+        { "name": "target", "type": "string", "description": "语言目录中的原生名称，空字符串清除目标" }
+      ]
+    }
+  ]
+}

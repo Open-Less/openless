@@ -1,6 +1,5 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { KeyboardAvoidMode, window } from '@kit.ArkUI';
-import nativeHost from 'libopenless_harmony.so';
 import { Appearance } from '../common/Appearance';
 import { WindowWatcher } from '../common/Breakpoint';
 import { Boot } from '../common/Boot';
@@ -13,11 +12,6 @@ import { Nav } from '../components/Nav';
 import { Api, Runtime } from '../data/Api';
 import { LoginSession } from '../data/LoginSession';
 import { SettingsSnapshot, UserPreferences } from '../data/Types';
-
-interface BootReply {
-  ok: boolean;
-  error?: string;
-}
 
 interface NativeError {
   message: string;
@@ -179,12 +173,7 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       Runtime.attach(context);
-      const wire: string = nativeHost.initBackend(context.filesDir + '/openless', context.cacheDir + '/openless');
-      const reply: BootReply = JSON.parse(wire) as BootReply;
-      if (!reply.ok) {
-        this.startupError = reply.error || '后端启动失败';
-        return;
-      }
+      Runtime.ensureBackend();
       try {
         const info = bundleManager.getBundleInfoForSelfSync(
           bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);

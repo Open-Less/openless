@@ -703,7 +703,23 @@ export interface NetworkState {
 
 /** Convenience wrapper: the app context is needed by the capability layer only. */
 export class Runtime {
+  private static ready: boolean = false;
+  private static filesDir: string = '';
+  private static cacheDir: string = '';
+
   static attach(context: common.UIAbilityContext): void {
     Api.bridgeOf().configure(context);
+    Runtime.filesDir = context.filesDir;
+    Runtime.cacheDir = context.cacheDir;
+  }
+
+  // UIAbility background execution can precede creation of the Index page.
+  static ensureBackend(): void {
+    if (Runtime.ready) return;
+    if (!Runtime.filesDir || !Runtime.cacheDir) throw new Error('应用目录尚未就绪');
+    const wire = nativeHost.initBackend(Runtime.filesDir + '/openless', Runtime.cacheDir + '/openless');
+    const reply = JSON.parse(wire) as NativeReply;
+    if (!reply.ok) throw new Error(reply.error || '后端启动失败');
+    Runtime.ready = true;
   }
 }

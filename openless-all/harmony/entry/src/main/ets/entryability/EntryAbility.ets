@@ -3,6 +3,7 @@ import { ColorMetrics, window } from '@kit.ArkUI';
 import { Boot } from '../common/Boot';
 import { BundledOfflineModelState, prepareSharedOfflineModel } from '../common/BundledOfflineModel';
 import { Store } from '../common/Store';
+import { Runtime } from '../data/Api';
 
 export default class EntryAbility extends UIAbility {
   private clipboardRequested: boolean = false;
@@ -26,6 +27,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want?: Want): void {
+    Runtime.attach(this.context);
     this.clipboardRequested = want?.parameters?.requestClipboardPermission === true;
     this.queueRoute(want);
     prepareSharedOfflineModel(this.context)
