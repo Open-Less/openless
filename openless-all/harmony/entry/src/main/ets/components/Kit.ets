@@ -1,6 +1,6 @@
 import { I18n } from '../common/I18n';
 import { KeyCode } from '@kit.InputKit';
-import { promptAction, UIContext } from '@kit.ArkUI';
+import { curves, promptAction, UIContext } from '@kit.ArkUI';
 import { accentShadow, cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
 import { Nav } from './Nav';
@@ -92,7 +92,7 @@ export class PressFeedback {
       this.scale = 1;
       return;
     }
-    ui.animateTo({ duration: down ? 85 : 165, curve: Curve.EaseOut }, () => {
+    ui.animateTo({ duration: down ? 85 : 340, curve: down ? Curve.EaseOut : curves.springMotion(0.34, 0.78) }, () => {
       this.key = key;
       this.scale = down ? pressedScale : 1;
     });
@@ -281,7 +281,7 @@ export struct PrimaryButton {
       .fontSize(Type.body)
       .fontWeight(FontWeight.Medium)
       .fontColor(Palette.onAccent())
-      .backgroundColor(this.destructive ? Palette.danger() : Palette.accent())
+      .backgroundColor(this.destructive ? Palette.danger() : Palette.accent(this.accentIndex))
       .shadow(!this.destructive && this.usable ? accentShadow() : { radius: 0, color: Color.Transparent })
       .scale({ x: this.press.scale, y: this.press.scale })
       .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.96))
@@ -723,7 +723,7 @@ export struct SettingSwitch {
         // path. Never let its internal state get ahead of async Core/flush ACKs.
         Toggle({ type: ToggleType.Switch, isOn: this.checked })
           .width(51).height(31)
-          .selectedColor(this.requestOnly ? Palette.success() : $r('app.color.c_settings_switch_on'))
+          .selectedColor(Palette.accent(this.accentIndex))
           .switchPointColor(Color.White)
           .switchStyle({ unselectedColor: $r('app.color.c_settings_switch_off') })
           .accessibilityLevel('no-hide-descendants')
@@ -911,7 +911,7 @@ export struct PageScaffold {
         }
         .layoutWeight(1)
         .width('100%')
-        .padding({ top: Space.xs, bottom: Space.xs })
+        .padding({ top: Space.xs, bottom: this.showHeader ? Space.xs : 0 })
       }
     }
     .width('100%')
@@ -994,7 +994,7 @@ export struct SlidingSelection {
       this.thumbX = target;
       return;
     }
-    this.getUIContext().animateTo({ duration: Motion.indicator, curve: Curve.Friction }, () => {
+    this.getUIContext().animateTo({ curve: curves.springMotion(0.36, 0.79) }, () => {
       this.thumbX = target;
     });
   }
@@ -1062,6 +1062,7 @@ export struct SlidingSelection {
 
 @Component
 export struct CapsuleTrack {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @Prop chips: CapsuleChip[] = [];
   @Prop selected: number = 0;
   onSelect: (index: number) => void = (index: number) => {
@@ -1074,11 +1075,11 @@ export struct CapsuleTrack {
           Row({ space: 4 }) {
             if (chip.symbol.length > 0) {
               SymbolGlyph(symbolOf(chip.symbol)).fontSize(15)
-                .fontColor([index === this.selected ? Palette.accent() : Palette.text2()])
+                .fontColor([index === this.selected ? Palette.accent(this.accentIndex) : Palette.text2()])
             }
             Text(chip.label).fontSize(Type.label).maxLines(1).minFontSize(11).maxFontSize(Type.label)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .fontColor(index === this.selected ? Palette.accent() : Palette.text2())
+              .fontColor(index === this.selected ? Palette.accent(this.accentIndex) : Palette.text2())
           }.justifyContent(FlexAlign.Center).width('100%')
         }.layoutWeight(1).height(Size.touch).padding(2)
           .backgroundColor(index === this.selected ? Palette.card() : Color.Transparent)

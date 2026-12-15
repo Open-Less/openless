@@ -7,6 +7,7 @@ import { symbolOf } from '../Icons';
  */
 @Component
 export struct MarketStyleCard {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @State private press: PressFeedback = new PressFeedback();
   @State private actionPress: PressFeedback = new PressFeedback();
   @Prop name: string = '';
@@ -43,10 +44,10 @@ export struct MarketStyleCard {
           Button({ type: ButtonType.Normal }) {
             Text(this.active ? '使用中' : (this.installed ? '已安装' : '获取'))
               .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-              .fontColor(this.installed ? Palette.onAccent() : Palette.accent())
+              .fontColor(this.installed ? Palette.onAccent() : Palette.accent(this.accentIndex))
               .width(74).height(32).textAlign(TextAlign.Center).borderRadius(Radius.pill)
-              .backgroundColor(this.installed ? Palette.accent() : Color.Transparent)
-              .border({ width: 0.75, color: Palette.accent() })
+              .backgroundColor(this.installed ? Palette.accent(this.accentIndex) : Color.Transparent)
+              .border({ width: 0.75, color: Palette.accent(this.accentIndex) })
           }.width(74).height(44).padding(0).backgroundColor(Color.Transparent)
             .enabled(!this.busy && !this.installed).stateEffect(false)
             .scale({ x: this.actionPress.scale, y: this.actionPress.scale })
@@ -56,9 +57,9 @@ export struct MarketStyleCard {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 4 }) {
               SymbolGlyph(symbolOf(this.liked ? 'heart_fill' : 'heart')).fontSize(16)
-                .fontColor([this.liked ? Palette.accent() : Palette.text2()])
+                .fontColor([this.liked ? Palette.accent(this.accentIndex) : Palette.text2()])
               Text(this.likes.toString()).fontSize(Type.caption)
-                .fontColor(this.liked ? Palette.accent() : Palette.text2()).maxLines(1)
+                .fontColor(this.liked ? Palette.accent(this.accentIndex) : Palette.text2()).maxLines(1)
             }
           }.width(74).height(44).padding(0).borderRadius(Radius.pill).backgroundColor(Color.Transparent)
             .enabled(!this.busy).accessibilitySelected(this.liked)

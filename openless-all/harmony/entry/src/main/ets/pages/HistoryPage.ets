@@ -836,7 +836,9 @@ export struct HistoryPage {
         }.width('100%').height('100%')
           .transition(TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : Motion.quick }))
       }
-      this.sheetHost()
+      Stack() {
+        this.sheetHost()
+      }.width(0).height(0).position({ x: 0, y: 0 })
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
   }
 

@@ -3,6 +3,7 @@ import { Leading, Palette, Size, Space, Type } from '../../common/Theme';
 /** Native switch owns hit testing, focus and change dispatch; Preferences owns the committed value. */
 @Component
 export struct ImeSettingSwitch {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @Prop label: string = '';
   @Prop hint: string = '';
   @Prop @Watch('syncChecked') checked: boolean = false;
@@ -40,7 +41,7 @@ export struct ImeSettingSwitch {
           }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: $$this.displayed })
-          .selectedColor(Palette.accent())
+          .selectedColor(Palette.accent(this.accentIndex))
           .accessibilityText(this.hint.length > 0 ? this.label + '，' + this.hint : this.label)
           .enabled(!this.pending)
           .onChange((value: boolean) => { this.change(value); })

@@ -7,6 +7,7 @@ import { symbolOf } from '../Icons';
  */
 @Component
 export struct InstalledStyleCard {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @State private press: PressFeedback = new PressFeedback();
   @State private actionPress: PressFeedback = new PressFeedback();
   @Prop name: string = '';
@@ -36,7 +37,7 @@ export struct InstalledStyleCard {
           }.width('100%').alignItems(HorizontalAlign.Start)
         }.layoutWeight(1).constraintSize({ minHeight: 44 }).padding(0).backgroundColor(Color.Transparent)
           .accessibilityText(this.name + '，' + this.description + '，查看详情')
-          .scale({ x: this.press.scale, y: this.press.scale })
+          .stateEffect(false)
           .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event))
           .onClick(() => this.onOpen())
         Row() {
@@ -55,16 +56,16 @@ export struct InstalledStyleCard {
             Button({ type: ButtonType.Normal }) {
               Text(this.disabled ? '已停用' : (this.active ? '使用中' : '使用'))
                 .fontSize(Type.caption).fontWeight(FontWeight.Medium)
-                .fontColor(this.active ? Palette.onAccent() : Palette.accent())
+                .fontColor(this.active ? Palette.onAccent() : Palette.accent(this.accentIndex))
                 .width(74).height(32).textAlign(TextAlign.Center)
-                .backgroundColor(this.active ? Palette.accent() : Color.Transparent).borderRadius(Radius.pill)
-                .border({ width: 0.75, color: Palette.accent() })
+                .backgroundColor(this.active ? Palette.accent(this.accentIndex) : Color.Transparent).borderRadius(Radius.pill)
+                .border({ width: 0.75, color: Palette.accent(this.accentIndex) })
             }.width(74).height(44).padding(0).backgroundColor(Color.Transparent)
               .enabled(this.usable && !this.disabled).stateEffect(false)
               .scale({ x: this.actionPress.scale, y: this.actionPress.scale })
               .onTouch((event: TouchEvent) => {
                 if (!this.active) {
-                  this.actionPress.touch(this.getUIContext(), event, '', 0.95)
+                  this.actionPress.touch(this.getUIContext(), event, '', 0.94)
                 }
               })
               .accessibilityText(this.active ? this.name + '使用中' : '使用' + this.name)
@@ -80,9 +81,10 @@ export struct InstalledStyleCard {
       .width('100%').constraintSize({ minHeight: 74 })
       .padding({ left: 16, right: 16, top: 14, bottom: 14 })
       .backgroundColor(Palette.card()).borderRadius(Radius.card).clip(true)
-      .borderWidth(this.active ? 1.5 : 1).borderColor(this.active ? Palette.accent() : Palette.surfaceEdge())
+      .borderWidth(this.active ? 1.5 : 1).borderColor(this.active ? Palette.accent(this.accentIndex) : Palette.surfaceEdge())
       .opacity(this.disabled ? 0.6 : 1)
     }.width('100%').borderRadius(Radius.card).clip(false)
+      .scale({ x: this.press.scale, y: this.press.scale })
       .shadow(cardShadow())
   }
 }

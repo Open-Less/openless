@@ -1,3 +1,4 @@
+import { curves } from '@kit.ArkUI';
 import { I18n } from '../common/I18n';
 import { Layout, Leading, Palette, Radius, Size, Space, Type, dockShadow, floatShadow } from '../common/Theme';
 import { symbolOf } from './Icons';
@@ -16,6 +17,7 @@ const DOCK_GAP: number = 10;
  */
 @Component
 export struct ProductDock {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @State private press: PressFeedback = new PressFeedback();
   @Prop route: string = Nav.OVERVIEW;
@@ -54,7 +56,7 @@ export struct ProductDock {
       .height(DOCK_HEIGHT)
       .padding(Space.xxs)
       .backgroundColor(Color.Transparent)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
       .borderRadius(Radius.pill)
       .borderWidth(0.5).borderColor(Palette.glassEdge())
       .shadow(dockShadow())
@@ -63,6 +65,7 @@ export struct ProductDock {
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph(symbolOf('add')).fontSize(Size.iconLarge).fontColor([Palette.text1()])
           .rotate({ angle: this.moreOpen ? 45 : 0 })
+          .animation({ duration: this.reduceMotion ? 0 : 220, curve: Curve.EaseOut })
       }
       .id('dock-more')
       .width(DOCK_HEIGHT)
@@ -78,7 +81,7 @@ export struct ProductDock {
         });
       })
       .backgroundColor(Color.Transparent)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
       .borderRadius(Radius.pill)
       .borderWidth(0.5).borderColor(Palette.glassEdge())
       .shadow(dockShadow())
@@ -91,10 +94,21 @@ export struct ProductDock {
   item(id: string, label: string, key: string) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 2 }) {
-        SymbolGlyph(symbolOf(id)).fontSize(Size.icon)
-          .fontColor([this.primaryActive(id) ? Palette.accent() : Palette.text1()]).accessibilityLevel('no')
+        Stack() {
+          SymbolGlyph(symbolOf(id)).fontSize(Size.icon).fontColor([Palette.text1()])
+            .opacity(this.primaryActive(id) ? 0 : 1)
+            .animation({ duration: this.reduceMotion ? 0 : 160, curve: Curve.EaseOut })
+          SymbolGlyph(symbolOf(id)).fontSize(Size.icon).fontColor([Palette.accent(this.accentIndex)])
+            .opacity(this.primaryActive(id) ? 1 : 0)
+            .animation({ duration: this.reduceMotion ? 0 : 160, curve: Curve.EaseOut })
+        }.accessibilityLevel('no-hide-descendants')
+          .scale({ x: this.primaryActive(id) && !this.reduceMotion ? 1.09 : 1,
+            y: this.primaryActive(id) && !this.reduceMotion ? 1.09 : 1 })
+          .animation({ duration: this.reduceMotion ? 0 : 340,
+            curve: this.reduceMotion ? Curve.Linear : curves.springMotion(0.34, 0.62) })
         Text(I18n.t(label, this.uiLanguage)).fontSize(Type.caption2).lineHeight(Leading.caption2)
-          .fontColor(this.primaryActive(id) ? Palette.accent() : Palette.text2())
+          .fontColor(this.primaryActive(id) ? Palette.accent(this.accentIndex) : Palette.text2())
+          .animation({ duration: this.reduceMotion ? 0 : 160, curve: Curve.EaseOut })
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%')
@@ -163,6 +177,7 @@ export struct DockMoreMenu {
 /** Compact desktop rail: the same five destinations and selected-detail state as the dock. */
 @Component
 export struct ProductRail {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @Prop route: string = Nav.OVERVIEW;
   @StorageLink('styleSection') section: number = 0;
@@ -201,9 +216,9 @@ export struct ProductRail {
     Button({ type: ButtonType.Normal }) {
       Column({ space: Space.xxs }) {
         SymbolGlyph(symbolOf(item.id)).fontSize(Size.icon)
-          .fontColor([this.active(item.id) ? Palette.accent() : Palette.icon1()]).accessibilityLevel('no')
+          .fontColor([this.active(item.id) ? Palette.accent(this.accentIndex) : Palette.icon1()]).accessibilityLevel('no')
         Text(I18n.t(item.label, this.uiLanguage)).fontSize(Type.caption2).lineHeight(Leading.caption2)
-          .fontColor(this.active(item.id) ? Palette.accent() : Palette.text2())
+          .fontColor(this.active(item.id) ? Palette.accent(this.accentIndex) : Palette.text2())
       }
       .width('100%')
     }
@@ -211,7 +226,7 @@ export struct ProductRail {
     .width('100%')
     .height(Size.row)
     .borderRadius(Radius.control)
-    .backgroundColor(this.active(item.id) ? Palette.accentSoft() : Color.Transparent)
+    .backgroundColor(this.active(item.id) ? Palette.accentSoft(this.accentIndex) : Color.Transparent)
     .hoverEffect(HoverEffect.Highlight)
     .accessibilityText(item.label)
     .accessibilitySelected(this.active(item.id))

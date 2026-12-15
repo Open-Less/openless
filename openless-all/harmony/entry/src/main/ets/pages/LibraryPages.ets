@@ -869,6 +869,7 @@ export struct VocabPage {
     Row()
       .width(0)
       .height(0)
+      .position({ x: 0, y: 0 })
       .bindSheet($$this.sheetOpen, this.vocabularySheet, {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? 560 : '100%',
@@ -2270,7 +2271,9 @@ export struct StylePage {
       .id('installed-style-list').width('100%').layoutWeight(1).align(Alignment.Top)
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
       .onDidScroll(() => { this.styleScrolled = this.styleScroller.currentOffset().yOffset > 20; })
-      this.sheetHost()
+      Stack() {
+        this.sheetHost()
+      }.width(0).height(0).position({ x: 0, y: 0 })
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
   }
 

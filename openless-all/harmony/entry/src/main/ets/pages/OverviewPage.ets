@@ -203,6 +203,8 @@ export struct OverviewPage {
     }
     .layoutWeight(1).padding(0).backgroundColor(Color.Transparent)
     .accessibilityText(label + ' ' + value.toString() + unit + '，查看历史')
+    .scale({ x: this.press.value('history'), y: this.press.value('history') })
+    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'history'))
     .onClick(() => Nav.go(Nav.HISTORY))
   }
 
@@ -248,7 +250,7 @@ export struct OverviewPage {
             .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card())
             .borderWidth(1).borderColor(Palette.surfaceEdge()).clip(true).hoverEffect(HoverEffect.Highlight)
             .scale({ x: this.press.value(shortcut.title), y: this.press.value(shortcut.title) })
-            .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, shortcut.title, 0.985))
+            .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, shortcut.title, 0.975))
             .accessibilityText(shortcut.title).onClick(() => Nav.go(shortcut.route))
           }.width('100%').borderRadius(HomeDesign.surfaceRadius).clip(false).shadow(cardShadow())
         }

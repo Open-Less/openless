@@ -1300,7 +1300,10 @@ export struct SettingsPage {
         }
         .width('100%').layoutWeight(1).alignItems(VerticalAlign.Top)
 
-        this.sheets()
+        // Sheet anchors must not consume a Column gap per sheet below the list.
+        Stack() {
+          this.sheets()
+        }.width(0).height(0).position({ x: 0, y: 0 })
       }
       .width('100%')
       .layoutWeight(1)

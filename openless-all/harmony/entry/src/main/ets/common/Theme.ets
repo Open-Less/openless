@@ -82,8 +82,7 @@ export class Palette {
     return $r('app.color.c_icon_2');
   }
 
-  static accent(): Resource {
-    const index = AppStorage.get<number>('accentIndex') ?? 0;
+  static accent(index: number = AppStorage.get<number>('accentIndex') ?? 0): Resource {
     if (index === 1) return $r('app.color.c_accent_sky');
     if (index === 2) return $r('app.color.c_accent_cyan');
     if (index === 3) return $r('app.color.c_accent_indigo');
@@ -91,8 +90,7 @@ export class Palette {
     return $r('app.color.c_accent');
   }
 
-  static accentSoft(): Resource {
-    const index = AppStorage.get<number>('accentIndex') ?? 0;
+  static accentSoft(index: number = AppStorage.get<number>('accentIndex') ?? 0): Resource {
     if (index === 1) return $r('app.color.c_accent_sky_soft');
     if (index === 2) return $r('app.color.c_accent_cyan_soft');
     if (index === 3) return $r('app.color.c_accent_indigo_soft');
@@ -295,12 +293,7 @@ export class Layout {
   static readonly LG: string = 'lg';
   static readonly XL: string = 'xl';
 
-  /**
-   * Width of the centred column used while a device presents the phone-style UI
-   * (portrait tablet / folded phone). A phone keeps the full window; a tablet gets
-   * a wider but still bounded column so cards spread out instead of hugging a
-   * 393pt phone strip (Huawei Weather uses the same idea).
-   */
+  /** Portrait windows use SM regardless of physical width. */
   static columnMax(bp: string): number {
     if (bp === Layout.XL) return 880;
     if (bp === Layout.LG) return 720;
@@ -324,7 +317,7 @@ export class Layout {
     return 880;
   }
 
-  static readonly DOCK_FADE_HEIGHT: number = 108;
+  static readonly DOCK_CLEARANCE: number = 108;
   static readonly DOCK_MAX: number = 520;
   static readonly DOCK_HEIGHT: number = 62;
   static readonly RAIL_WIDTH: number = 76;
@@ -335,9 +328,9 @@ export class Layout {
     return Layout.DOCK_HEIGHT;
   }
 
-  /** Keep the last item above the floating dock and its fade. */
+  /** End padding belongs to the scroll content, including on immersive windows. */
   static dockClearance(navBarBottomVp: number = 0, bp: string = Layout.SM): number {
-    return Layout.isWide(bp) ? Space.lg : Layout.DOCK_FADE_HEIGHT;
+    return Layout.isWide(bp) ? Space.lg : Math.max(Layout.DOCK_CLEARANCE, Layout.DOCK_HEIGHT + Space.lg + navBarBottomVp);
   }
 
   /** Reading columns and multi-pane workspaces have separate width budgets. */

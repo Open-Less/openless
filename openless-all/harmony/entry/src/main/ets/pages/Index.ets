@@ -61,7 +61,7 @@ struct Index {
   aboutToAppear(): void {
     Store.put<boolean>('appForeground', true);
     Nav.start('');
-    AppStorage.setOrCreate<string>('bp', 'md');
+    AppStorage.setOrCreate<string>('bp', Layout.SM);
     AppStorage.setOrCreate<string>('dictPhase', 'idle');
     AppStorage.setOrCreate<number>('dictLevel', 0);
     AppStorage.setOrCreate<string>('dictError', '');
@@ -123,12 +123,14 @@ struct Index {
     }
     this.watchKeyboard(mainWindow);
     this.watcher.start(mainWindow, (next: string, shortWindow: boolean, portrait: boolean) => {
-      Store.put<string>('bp', next);
+      const layout = portrait ? Layout.SM : next;
+      Store.put<string>('bp', layout);
       Nav.reconcileLayout();
       Store.put<boolean>('shortWindow', shortWindow);
       Store.put<boolean>('portrait', portrait);
       Store.put<boolean>('phoneLayout', portrait);
-      console.info('[OpenLess Window] layout=' + next + ', portrait=' + portrait + ', short=' + shortWindow);
+      Nav.reconcileLayout();
+      console.info('[OpenLess Window] layout=' + layout + ', portrait=' + portrait + ', short=' + shortWindow);
     });
   }
 
@@ -225,14 +227,14 @@ struct Index {
         } else if (!this.ready) {
           this.loading()
         } else {
-          AppShell({ dockMoreOpen: $dockMoreOpen })
+          AppShell({ dockMoreOpen: $dockMoreOpen, bottomInset: this.immersiveLayout && !this.keyboardVisible ?
+            Math.max(this.systemBottomVp, this.navBarBottomVp) : 0 })
         }
       }
       .width('100%')
       .height('100%')
-      // Only foreground content is inset, exactly once.
-      .padding({ top: this.immersiveLayout ? this.systemTopVp : 0,
-        bottom: this.immersiveLayout && !this.keyboardVisible ? Math.max(this.systemBottomVp, this.navBarBottomVp) : 0 })
+      // AppShell insets floating controls independently of the scrolling viewport.
+      .padding({ top: this.immersiveLayout ? this.systemTopVp : 0 })
     }
     .width('100%').height('100%')
     .backgroundColor(Palette.bg())

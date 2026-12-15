@@ -1,3 +1,4 @@
+import { curves } from '@kit.ArkUI';
 import { I18n } from '../common/I18n';
 import { PcActions } from '../common/PcActions';
 import { LoginSession } from '../data/LoginSession';
@@ -23,6 +24,7 @@ import { LocalAsrPage } from '../pages/ModelsPage';
  */
 @Component
 export struct AppShell {
+  @Prop bottomInset: number = 0;
   @Link dockMoreOpen: boolean;
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
@@ -59,7 +61,8 @@ export struct AppShell {
       (this.historyPhoneLayout || (this.bp !== Layout.LG && this.bp !== Layout.XL));
   }
 
-  private bodyMax(): number {
+  private bodyMax(): Length {
+    if (this.historyPhoneLayout) return '100%';
     // The credential page owns a full-window scrim; only its form is bounded.
     if (this.route === Nav.CREDENTIALS) return 10000;
     return Layout.bodyMax(this.bp, this.route);
@@ -122,25 +125,22 @@ export struct AppShell {
           }
           .width('100%')
           .height('100%')
+          .padding({ bottom: this.dockHidden() ? this.bottomInset : 0 })
           .id('shell-content-viewport')
-        if (!this.dockHidden()) {
-          Stack() {}.width('100%').height(Layout.DOCK_FADE_HEIGHT)
-            .linearGradient({ angle: 180, colors: [[Palette.bgTransparent(), 0], [Palette.bg(), 1]] })
-            .hitTestBehavior(HitTestMode.None)
-        }
         this.floatingDock()
         if (this.dockMoreOpen && !this.dockHidden()) {
           Row() {
             DockMoreMenu({ moreOpen: $dockMoreOpen })
           }.width('100%').constraintSize({ maxWidth: Layout.DOCK_MAX }).justifyContent(FlexAlign.End)
             .padding({ right: Space.md, left: Space.md })
-            .margin({ bottom: Layout.DOCK_HEIGHT + Space.md + Space.xs })
+            .margin({ bottom: this.bottomInset + Layout.DOCK_HEIGHT + Space.md + Space.xs })
             .transition(TransitionEffect.OPACITY.combine(
-              TransitionEffect.translate({ y: this.reduceMotion ? 0 : 10 }))
-              .animation({ duration: this.reduceMotion ? 0 : 200, curve: Curve.Friction }))
+              TransitionEffect.scale({ x: 0.9, y: 0.9, centerX: '90%', centerY: '100%' }))
+              .animation({ duration: this.reduceMotion ? 0 : 280,
+                curve: this.reduceMotion ? Curve.Linear : curves.springMotion(0.32, 0.82) }))
         }
       }
-      // Index owns system insets; the dock adds no second navigation inset.
+      // The scrolling viewport extends behind the floating controls.
       .clip(false)
       .layoutWeight(1)
       .height('100%')
@@ -162,7 +162,7 @@ export struct AppShell {
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)
-    .margin({ bottom: Space.md })
+    .margin({ bottom: Space.md + this.bottomInset })
     .id('shell-floating-dock')
     .visibility(this.dockHidden() ? Visibility.Hidden : Visibility.Visible)
     .hitTestBehavior(this.dockHidden() ? HitTestMode.None : HitTestMode.Default)
