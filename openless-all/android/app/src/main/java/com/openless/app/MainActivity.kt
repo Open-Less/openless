@@ -405,6 +405,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                     copyComposeHistoryText(effect.copyText)
                 com.openless.app.mainui.compose.secondary.history.HistorySelectionOperation.DELETE ->
                     showComposeHistoryUnavailable("Deleting selected history records")
+                com.openless.app.mainui.compose.secondary.history.HistorySelectionOperation.SHARE ->
+                    showComposeHistoryUnavailable("Sharing selected history records")
             }
             is ComposeHostHistoryEffect.PerformPeel -> when (effect.operation) {
                 com.openless.app.mainui.compose.secondary.history.HistoryPeelOperation.COPY ->

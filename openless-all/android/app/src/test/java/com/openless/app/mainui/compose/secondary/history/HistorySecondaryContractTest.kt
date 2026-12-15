@@ -1,5 +1,7 @@
 package com.openless.app.mainui.compose.secondary.history
 
+import com.openless.app.mainui.compose.host.ComposeHostHistoryEffect
+import com.openless.app.mainui.compose.host.composeHostHistoryEffectFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -48,6 +50,24 @@ class HistorySecondaryContractTest {
         assertEquals(
             HistorySecondaryEffect.PerformSelection(HistorySelectionOperation.DELETE, setOf("known")),
             selected.effect,
+        )
+    }
+
+    @Test
+    fun selectionShareStaysDistinctFromCopyAndCarriesNoClipboardText() {
+        val records = listOf(fakeRecord("known", "recognized"))
+        val selected = HistorySecondaryUiState().copy(
+            selection = HistorySelectionState(setOf("known"), isSelecting = true),
+        )
+        val result = reduceHistorySecondary(
+            selected,
+            HistorySecondaryIntent.PerformSelection(HistorySelectionOperation.SHARE),
+            records,
+        )
+        assertEquals(selected, result.state)
+        assertEquals(
+            ComposeHostHistoryEffect.PerformSelection(HistorySelectionOperation.SHARE, setOf("known")),
+            composeHostHistoryEffectFor(requireNotNull(result.effect), records),
         )
     }
 

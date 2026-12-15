@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
@@ -54,6 +55,7 @@ internal fun BoxScope.VocabularyOverlays(
     onEvent: (VocabularyEvent) -> Unit,
 ) {
     val t = OpenLessTheme.tokens
+    val layoutDirection = LocalLayoutDirection.current
     val dispatch by rememberUpdatedState(onEvent)
     val panel = state.panel
     val open = panel != VocabularyPanel.None
