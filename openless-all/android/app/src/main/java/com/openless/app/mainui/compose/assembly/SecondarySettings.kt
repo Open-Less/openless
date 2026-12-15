@@ -1,0 +1,124 @@
+package com.openless.app.mainui.compose.assembly
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import com.openless.app.mainui.compose.secondary.settings.*
+
+internal enum class PreviewStatus(val message: String) {
+    Preview("Voice, keyboard and pipeline previews only. Changes are not applied."),
+    ModelUnavailable("Model verification unavailable. Preview not applied."),
+    ProviderUnavailable("Provider changes unavailable. Nothing was saved."),
+    PermissionGranted("Microphone permission granted. Preview not applied."),
+    PermissionDenied("Microphone permission denied. Retry or check system settings."),
+    PermissionUnavailable("Cannot request microphone permission. Check system settings."),
+}
+
+internal enum class SettingsSurface { Sections, Capture, Editor, Picker }
+
+internal class SettingsSession(modelId: Long, credentialId: Long, surface: SettingsSurface) {
+    // Only request fences survive recreation. Never promote a preview to a committed snapshot.
+    var state by mutableStateOf(restoreSettingsSecondary(SettingsSecondaryUiState().persisted().copy(
+        nextModelCheckRequestId = modelId,
+        nextCredentialValidationRequestId = credentialId,
+    )))
+        private set
+    var status by mutableStateOf(PreviewStatus.Preview)
+
+    init {
+        // Restore only where the user was, never the contents of the editor.
+        if (surface == SettingsSurface.Capture) {
+            state = reduceSettingsSecondary(state, SettingsSecondaryIntent.OpenCaptureMethodPortal).state
+        }
+        if (surface == SettingsSurface.Editor || surface == SettingsSurface.Picker) {
+            state = reduceSettingsSecondary(state, SettingsSecondaryIntent.OpenProviderConfiguration(null)).state
+            if (surface == SettingsSurface.Picker) {
+                state = reduceSettingsSecondary(state, SettingsSecondaryIntent.OpenProviderPicker).state
+            }
+        }
+    }
+
+    fun dispatch(intent: SettingsSecondaryIntent, microphone: () -> Unit) {
+        val before = state
+        val step = reduceSettingsSecondary(before, intent)
+        val next = step.state
+        // SettingsToast announces a save; only show inline results from these partial capabilities.
+        state = when (val effect = step.effect) {
+            null -> next
+            is SettingsSecondaryEffect.AutoSave -> {
+                if (intent is SettingsSecondaryIntent.ToggleProvider) {
+                    status = PreviewStatus.ProviderUnavailable
+                    before
+                } else {
+                    status = PreviewStatus.Preview
+                    next
+                }
+            }
+            is SettingsSecondaryEffect.DeleteProvider, is SettingsSecondaryEffect.RestoreProvider -> {
+                status = PreviewStatus.ProviderUnavailable
+                before
+            }
+            is SettingsSecondaryEffect.CheckVoiceModel -> {
+                status = PreviewStatus.ModelUnavailable
+                reduceSettingsSecondary(next, SettingsSecondaryIntent.ModelCheckCompleted(
+                    effect.request.requestId, effect.request.engine,
+                    SettingsSecondaryModelCheckOutcome.Failed("Model check unavailable"),
+                )).state
+            }
+            is SettingsSecondaryEffect.Platform -> when (val request = effect.intent) {
+                SettingsSecondaryPlatformIntent.RequestMicrophonePermission -> {
+                    microphone()
+                    next
+                }
+                is SettingsSecondaryPlatformIntent.ValidateProviderCredential -> {
+                    // Its attached auto-save is conditional on validation, never a storage request here.
+                    status = PreviewStatus.ProviderUnavailable
+                    reduceSettingsSecondary(next, SettingsSecondaryIntent.CredentialValidationCompleted(
+                        request.requestId, request.draft,
+                        SettingsSecondaryCredentialOutcome.Rejected("Validation unavailable. Nothing was saved."),
+                    )).state
+                }
+            }
+        }.copy(toast = null)
+    }
+}
+
+@Composable
+internal fun SecondarySettings(entry: SettingsEntry, close: () -> Unit) {
+    var modelId by rememberSaveable { mutableLongStateOf(0L) }
+    var credentialId by rememberSaveable { mutableLongStateOf(0L) }
+    var query by remember(entry) { mutableStateOf(entry.title) }
+    var surface by rememberSaveable { mutableStateOf(SettingsSurface.Sections) }
+    val session = remember { SettingsSession(modelId, credentialId, surface) }
+    val microphone = rememberMicrophoneRequest { session.status = it }
+    fun send(intent: SettingsSecondaryIntent) {
+        session.dispatch(intent, microphone)
+        surface = when (session.state.overlay) {
+            SettingsSecondaryOverlay.None -> SettingsSurface.Sections
+            SettingsSecondaryOverlay.CaptureMethodPortal -> SettingsSurface.Capture
+            is SettingsSecondaryOverlay.ProviderConfiguration -> SettingsSurface.Editor
+            is SettingsSecondaryOverlay.ProviderPickerPortal -> SettingsSurface.Picker
+        }
+        modelId = session.state.nextModelCheckRequestId
+        credentialId = session.state.nextCredentialValidationRequestId
+    }
+    ChildPage(onBack = {
+        when {
+            session.state.overlay is SettingsSecondaryOverlay.ProviderPickerPortal ->
+                send(SettingsSecondaryIntent.CancelProviderPicker)
+            session.state.isOverlayOpen -> send(SettingsSecondaryIntent.CloseOverlay)
+            query != entry.title && query.isNotEmpty() -> query = entry.title
+            else -> close()
+        }
+    }) {
+        Feedback(session.status.message)
+        SettingsSecondaryScreen(
+            state = session.state,
+            query = query,
+            onQueryChange = { query = settingsSecondaryBoundedQuery(it) },
+            onIntent = ::send,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
