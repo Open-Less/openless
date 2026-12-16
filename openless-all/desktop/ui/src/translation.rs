@@ -332,37 +332,34 @@ impl Workspace {
         }
         if count == 0 {
             grid = grid.child(
-                col()
-                    .col_span_full()
-                    .items_center()
-                    .gap(dp(10.))
-                    .py(dp(28.))
-                    .child(
-                        p.body(
-                            l.fmt(
-                                "emptyStates.noResults.languagesTitle",
-                                &[("query", search.trim().to_owned())],
-                            ),
-                            13.,
-                            p.secondary,
-                        )
-                        .text_center(),
+                div().col_span_full().py(dp(8.)).child(
+                    self.empty_state(
+                        "translation-langs-no-results",
+                        EmptySize::Card,
+                        EmptyKind::NoResults,
+                        l.fmt(
+                            "emptyStates.noResults.languagesTitle",
+                            &[("query", search.trim().to_owned())],
+                        ),
                     )
-                    .child(
-                        p.button("clear-languages", self.t("emptyStates.clearSearch"))
-                            .on_press(self.click(cx, |s, w, cx| {
-                                let input = s.watch_input(
-                                    "search",
-                                    s.t("translation.searchLanguages"),
-                                    w,
-                                    cx,
-                                );
-                                input.update(cx, |i, cx| {
-                                    i.set_value("", w, cx);
-                                    i.focus(w, cx);
-                                });
-                            })),
-                    ),
+                    .icon("search")
+                    .primary(EmptyAction::new(
+                        "clear-languages",
+                        self.t("emptyStates.clearSearch"),
+                        self.click(cx, |s, w, cx| {
+                            let input = s.watch_input(
+                                "search",
+                                s.t("translation.searchLanguages"),
+                                w,
+                                cx,
+                            );
+                            input.update(cx, |i, cx| {
+                                i.set_value("", w, cx);
+                                i.focus(w, cx);
+                            });
+                        }),
+                    )),
+                ),
             );
         }
         let working = p

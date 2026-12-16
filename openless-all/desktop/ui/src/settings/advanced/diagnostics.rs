@@ -302,11 +302,12 @@ impl Workspace {
             ),
         );
         if running && debug.rows.is_empty() {
-            card = card.child(paragraph(
-                self.t("settings.debug.hotwordWait"),
-                13.,
-                p.muted,
-            ))
+            card = card.child(self.empty_state(
+                "hotword-waiting",
+                EmptySize::Row,
+                EmptyKind::FirstUse,
+                self.t("emptyStates.firstUse.hotwordWaitingTitle"),
+            ));
         }
         for entry in &debug.rows {
             let candidates = self.lang.fmt(

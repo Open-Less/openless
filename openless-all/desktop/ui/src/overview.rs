@@ -142,9 +142,15 @@ impl Overview {
             .max()
             .unwrap_or(1)
             .max(1) as f32;
-        let ease = self.anim.map_or(1., |t| {
-            1. - (1. - (t.elapsed().as_secs_f32() / 0.18).min(1.)).powi(3)
-        });
+        let ease = if crate::capsule::reduced_motion() || crate::capsule::transitions_disabled() {
+            1.
+        } else {
+            let dur_ms = crate::motion::config().scale_ms(crate::motion::DURATION_SM_MS);
+            self.anim.map_or(1., |t| {
+                let raw = (t.elapsed().as_secs_f32() * 1000. / dur_ms).clamp(0., 1.);
+                crate::motion::EASE_IN_OUT.at(raw)
+            })
+        };
         self.points()
             .iter()
             .enumerate()
@@ -495,7 +501,12 @@ impl Workspace {
                     }))
             }),
         );
-        if o.anim.is_some_and(|a| a.elapsed().as_millis() < 180) {
+        let bar_dur_ms = crate::motion::config().scale_ms(crate::motion::DURATION_SM_MS);
+        if !crate::capsule::reduced_motion()
+            && !crate::capsule::transitions_disabled()
+            && o.anim
+                .is_some_and(|a| (a.elapsed().as_secs_f32() * 1000.) < bar_dur_ms)
+        {
             w.request_animation_frame();
         }
         let bars = o.bars();
@@ -554,7 +565,59 @@ impl Workspace {
                         p.muted,
                     )),
             )
-            .child(
+            .child(if o.buckets.is_empty() && (self.loading || !self.ready) {
+                crate::skeleton::chart_bars(
+                    "overview-period-skel",
+                    p,
+                    if o.month { 15 } else { 7 },
+                )
+                .into_any_element()
+            } else if o.failed && total == 0 {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .child(
+                        self.empty_state(
+                            "overview-period-failed",
+                            EmptySize::Card,
+                            EmptyKind::Failed,
+                            self.t("emptyStates.failed.overviewPeriodTitle"),
+                        )
+                        .icon("circle-alert")
+                        .primary(
+                            EmptyAction::new(
+                                "retry-period",
+                                self.t("emptyStates.tryAgain"),
+                                self.click(cx, |s, _, cx| {
+                                    s.refresh(crate::shell::Refresh::History, cx)
+                                }),
+                            )
+                            .retry(self.loading),
+                        ),
+                    )
+                    .into_any_element()
+            } else if total == 0 && self.records.is_empty() && self.ready {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .child(
+                        self.empty_state(
+                            "overview-period-empty",
+                            EmptySize::Card,
+                            EmptyKind::FirstUse,
+                            self.t("emptyStates.firstUse.overviewActivityTitle"),
+                        )
+                        .icon("chart-bar")
+                        .primary(EmptyAction::new(
+                            "period-shortcuts",
+                            self.t("emptyStates.firstUse.viewShortcuts"),
+                            self.click(cx, |s, _, cx| s.open_settings("shortcuts", "", cx)),
+                        )),
+                    )
+                    .into_any_element()
+            } else {
                 div()
                     .hover_group("overview-period")
                     .flex()
@@ -601,8 +664,9 @@ impl Workspace {
                                 )
                                 .hover_label_in("overview-period", Placement::Top, desc)
                         },
-                    )),
-            )
+                    ))
+                    .into_any_element()
+            })
             .when(!compact, |d| d.child(dates))
     }
 
@@ -636,40 +700,63 @@ impl Workspace {
             .when_else(
                 self.records.is_empty(),
                 |d| {
-                    d.child(
-                        col()
+                    let body = if self.history_unavailable {
+                        div()
                             .flex_1()
+                            .flex()
                             .items_center()
-                            .justify_center()
-                            .gap(dp(10.))
-                            .p(dp(12.))
-                            .child(icon("history", 24., p.muted))
-                            .child(label(
-                                self.t(if self.loading || !self.ready {
-                                    "common.loading"
-                                } else {
-                                    "emptyStates.firstUse.recentTitle"
-                                }),
-                                14.,
-                                p.secondary,
-                            ))
+                            .p(dp(14.))
                             .child(
-                                row()
-                                    .h(dp(33.))
-                                    .justify_center()
-                                    .when(self.ready && !self.loading, |d| {
-                                        d.child(
-                                            p.button(
-                                                "shortcuts",
-                                                self.t("emptyStates.firstUse.viewShortcuts"),
-                                            )
-                                            .on_press(self.click(cx, |s, _, cx| {
-                                                s.open_settings("shortcuts", "", cx)
-                                            })),
-                                        )
+                                self.empty_state(
+                                    "overview-recent-failed",
+                                    EmptySize::Card,
+                                    EmptyKind::Failed,
+                                    self.t("emptyStates.failed.overviewRecentTitle"),
+                                )
+                                .icon("circle-alert")
+                                .primary(
+                                    EmptyAction::new(
+                                        "retry-recent",
+                                        self.t("emptyStates.tryAgain"),
+                                        self.click(cx, |s, _, cx| {
+                                            s.refresh(crate::shell::Refresh::History, cx)
+                                        }),
+                                    )
+                                    .retry(self.loading),
+                                ),
+                            )
+                            .into_any_element()
+                    } else if self.loading || !self.ready {
+                        div()
+                            .flex_1()
+                            .p(dp(12.))
+                            .child(crate::skeleton::list_rows("overview-recent-skel", p, 3))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .p(dp(14.))
+                            .child(
+                                self.empty_state(
+                                    "overview-recent-empty",
+                                    EmptySize::Card,
+                                    EmptyKind::FirstUse,
+                                    self.t("emptyStates.firstUse.recentTitle"),
+                                )
+                                .icon("mic")
+                                .primary(EmptyAction::new(
+                                    "shortcuts",
+                                    self.t("emptyStates.firstUse.viewShortcuts"),
+                                    self.click(cx, |s, _, cx| {
+                                        s.open_settings("shortcuts", "", cx)
                                     }),
-                            ),
-                    )
+                                )),
+                            )
+                            .into_any_element()
+                    };
+                    d.child(body)
                 },
                 |d| {
                     d.child(
@@ -773,7 +860,7 @@ impl Workspace {
         let progress =
             self.overview
                 .expand_anim
-                .value(target, duration, crate::motion::OUT_CURVE, w);
+                .value(target, duration, crate::motion::EASE_IN_OUT, w);
         let o = &self.overview;
         let l = self.lang;
         let p = self.p;
@@ -990,17 +1077,32 @@ impl Workspace {
                 .px(dp(8.))
                 .pb(dp(8.))
                 .when(o.apps.is_empty(), |d| {
-                    d.child(
-                        div().px(dp(8.)).py(dp(4.)).child(label(
-                            l.t(if o.ranking_failed {
-                                "overview.activityAppsError"
-                            } else {
-                                "overview.metricNoData"
-                            }),
-                            13.,
-                            p.muted,
-                        )),
-                    )
+                    let row_empty = if o.ranking_failed {
+                        self.empty_state(
+                            "overview-apps-failed",
+                            EmptySize::Row,
+                            EmptyKind::Failed,
+                            l.t("emptyStates.failed.overviewAppsTitle"),
+                        )
+                        .primary(
+                            EmptyAction::new(
+                                "retry-apps",
+                                self.t("emptyStates.tryAgain"),
+                                self.click(cx, |s, _, cx| {
+                                    s.refresh(crate::shell::Refresh::History, cx)
+                                }),
+                            )
+                            .retry(self.loading),
+                        )
+                    } else {
+                        self.empty_state(
+                            "overview-apps-empty",
+                            EmptySize::Row,
+                            EmptyKind::FirstUse,
+                            l.t("emptyStates.firstUse.overviewActivityTitle"),
+                        )
+                    };
+                    d.child(div().px(dp(4.)).py(dp(4.)).child(row_empty))
                 })
                 .children(o.apps.iter().enumerate().map(|(i, (name, count))| {
                     row()

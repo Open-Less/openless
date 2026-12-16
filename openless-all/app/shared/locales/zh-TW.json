@@ -3105,7 +3105,11 @@
       "voiceEditStart": "開始語音編輯",
       "repolishNoPacksTitle": "沒有可用的風格包",
       "repolishNoTranscriptTitle": "無可潤飾原文",
-      "repolishManagePacks": "管理風格包"
+      "repolishManagePacks": "管理風格包",
+      "overviewActivityTitle": "還沒有活動紀錄",
+      "repolishEmptyTitle": "尚未產生潤飾結果",
+      "appCategoryEmptyTitle": "此分類下暫無應用程式",
+      "hotwordWaitingTitle": "等待下一次聽寫記錄熱詞命中…"
     },
     "noResults": {
       "historyTitle": "沒有符合「{{query}}」的記錄",
@@ -3121,10 +3125,13 @@
       "shortcutsDesc": "清除搜尋或切換回全部分類。",
       "appsTitle": "沒有符合「{{query}}」的應用程式",
       "languagesTitle": "沒有符合「{{query}}」的語言",
-      "optionsQuery": "沒有符合「{{query}}」的選項"
+      "optionsQuery": "沒有符合「{{query}}」的選項",
+      "shortcutsQueryTitle": "沒有符合「{{query}}」的快捷鍵",
+      "appsDesc": "檢查應用程式名稱拼字，或清除搜尋檢視全部應用程式。"
     },
     "allDone": {
-      "historyLearningTitle": "這條修改已無需補充學習"
+      "historyLearningTitle": "這條修改已無需補充學習",
+      "mergeNoConflictsTitle": "沒有需要處理的衝突，可直接合併還原"
     },
     "failed": {
       "genericTitle": "載入失敗",
@@ -3169,7 +3176,18 @@
       "remoteInputTitle": "遠端輸入服務啟動失敗",
       "remoteInputDesc": "請檢查區域網路設定後重試。",
       "remoteInputPortTitle": "遠端輸入連接埠已被佔用",
-      "remoteInputPortDesc": "更換連接埠或關閉佔用程式後重試。"
+      "remoteInputPortDesc": "更換連接埠或關閉佔用程式後重試。",
+      "overviewAppsTitle": "無法載入應用程式排行",
+      "repolishTitle": "無法完成重新潤飾",
+      "repolishDesc": "潤飾請求未成功，原文與歷史紀錄未遺失。",
+      "retranscribeTitle": "無法重新轉寫",
+      "retranscribeDesc": "轉寫未成功，錄音與原有內容未遺失。",
+      "videoTitle": "無法播放示範影片",
+      "videoDesc": "影片解碼失敗，請重試。",
+      "startupTitle": "無法啟動 OpenLess 服務",
+      "startupDesc": "初始化本機服務時發生問題，你的本機資料未遺失。",
+      "cloudSyncUnavailableTitle": "雲端同步服務暫時無法使用",
+      "cloudSyncUnavailableDesc": "無法讀取同步狀態，本機資料不受影響。"
     },
     "noAccess": {
       "myPacksTitle": "登入後查看我的風格包",
@@ -3189,7 +3207,10 @@
       "siwcRequiredTitle": "需要連結 ChatGPT 帳號",
       "siwcReauthTitle": "需要重新授權 ChatGPT 帳號",
       "siwcConnect": "連結帳號",
-      "siwcReauth": "重新授權"
+      "siwcReauth": "重新授權",
+      "marketplaceLikedSignInTitle": "登入後檢視按讚的風格包",
+      "marketplaceLikedSignInDesc": "使用 GitHub 帳號登入後即可檢視你按讚收藏的風格包。",
+      "micCheckingTitle": "正在偵測麥克風…"
     }
   },
   "vocabGroups": {

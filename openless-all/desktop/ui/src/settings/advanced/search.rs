@@ -193,19 +193,19 @@ impl Workspace {
         let p = self.p;
         let state = &mut self.settings.advanced.search;
         if state.failed {
-            return self.group_card("").child(
-                self.setting(
-                    "settings.providers.readFailed",
-                    "",
-                    p.button("retry-search", self.t("common.retry"))
-                        .on_press(self.click(cx, |s, _, cx| s.fetch_search_settings(cx))),
-                ),
-            );
+            return self.group_card("").child(self.empty_failed(
+                "search-settings-failed",
+                EmptySize::Card,
+                ErrorScope::Settings,
+                "",
+                false,
+                self.click(cx, |s, _, cx| s.fetch_search_settings(cx)),
+            ));
         }
         let Some(data) = &state.data else {
             return self
                 .group_card("")
-                .child(label(self.t("common.loading"), 13., p.muted));
+                .child(crate::skeleton::settings_rows("search-settings-skel", p, 3));
         };
         if state.input.is_none()
             && let Some(field) = state.field()

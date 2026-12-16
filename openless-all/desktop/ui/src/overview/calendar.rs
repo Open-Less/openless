@@ -44,18 +44,36 @@ impl Workspace {
         let o = &self.overview;
         let p = self.p;
         if o.failed && o.heat.is_empty() {
-            return row()
+            return col()
                 .flex_1()
                 .justify_center()
-                .gap(dp(10.))
-                .child(label(
-                    self.t("emptyStates.failed.overviewHeatmapTitle"),
-                    12.,
-                    p.muted,
-                ))
-                .child(p.button("reload-heat", self.t("common.retry")).on_press(
-                    self.click(cx, |s, _, cx| s.refresh(crate::shell::Refresh::History, cx)),
-                ));
+                .px(dp(18.))
+                .child(
+                    self.empty_state(
+                        "overview-heatmap-failed",
+                        EmptySize::Card,
+                        EmptyKind::Failed,
+                        self.t("emptyStates.failed.overviewHeatmapTitle"),
+                    )
+                    .icon("circle-alert")
+                    .primary(
+                        EmptyAction::new(
+                            "reload-heat",
+                            self.t("emptyStates.tryAgain"),
+                            self.click(cx, |s, _, cx| {
+                                s.refresh(crate::shell::Refresh::History, cx)
+                            }),
+                        )
+                        .retry(self.loading),
+                    ),
+                );
+        }
+        if o.heat.is_empty() {
+            return col()
+                .flex_1()
+                .px(dp(18.))
+                .justify_center()
+                .child(crate::skeleton::heatmap("overview-heatmap-skel", p));
         }
         let focus = o.focus.as_ref().expect("calendar focus");
         let keyboard = focus.is_focused(w).then_some(o.focused).flatten();

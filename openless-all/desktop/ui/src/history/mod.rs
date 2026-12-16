@@ -57,9 +57,11 @@ pub struct History {
     pending: Option<Pending>,
     generation: u64,
     audio_missing: bool,
+    audio_error: Option<SharedString>,
     inspected: bool,
     audio_duration: Option<u64>,
     learning: Option<(String, String, LearningResult)>,
+    learning_done: Option<String>,
     content: ScrollHandle,
     panels: crate::motion::Surface,
     document: crate::motion::Surface,
@@ -80,11 +82,13 @@ impl History {
         self.recognition = None;
         self.pending = None;
         self.audio_missing = false;
+        self.audio_error = None;
         self.inspected = false;
         self.audio_duration = None;
         self.generation = self.generation.wrapping_add(1);
         self.tab = Tab::Result;
         self.content.set_offset(Point::default());
+        self.learning_done = None;
         if let Some((_, token, _)) = self.learning.take() {
             core.cancel_history_learning(&token);
         }
@@ -323,31 +327,49 @@ impl Workspace {
                     .min_h_0(),
                 );
             } else if self.history_unavailable {
+                list = list.child(self.empty_failed(
+                    "history-list",
+                    EmptySize::Page,
+                    ErrorScope::History,
+                    "",
+                    self.loading,
+                    self.click(cx, |s, _, cx| {
+                        s.refresh(crate::shell::Refresh::History, cx)
+                    }),
+                ));
+            } else if self.loading || !self.ready {
                 list = list.child(
-                    p.empty(
-                        "alert",
-                        self.t("emptyStates.failed.historyTitle"),
-                        self.t("emptyStates.failed.historyDesc"),
-                    )
-                    .child(
-                        p.button("retry-history", self.t("common.retry")).on_press(
-                            self.click(cx, |s, _, cx| {
-                                s.refresh(crate::shell::Refresh::History, cx)
-                            }),
-                        ),
-                    ),
+                    div()
+                        .flex_1()
+                        .pt(dp(4.))
+                        .child(crate::skeleton::list_rows("history-list-skel", p, 5)),
                 );
-            } else {
-                let search_empty = !self.history.query.is_empty();
-                let (title, desc) = if search_empty {
-                    (
+            } else if !self.history.query.is_empty() {
+                list = list.child(
+                    self.empty_state(
+                        "history-no-results",
+                        EmptySize::Page,
+                        EmptyKind::NoResults,
                         self.lang.fmt(
                             "emptyStates.noResults.historyTitle",
                             &[("query", self.history.query.clone())],
                         ),
-                        self.t("emptyStates.noResults.historyDesc"),
                     )
-                } else if notes {
+                    .description(self.t("emptyStates.noResults.historyDesc"))
+                    .wireframe(Wireframe::NoResults)
+                    .primary(EmptyAction::new(
+                        "clear-history-search",
+                        self.t("emptyStates.clearSearch"),
+                        self.click(cx, |s, w, cx| {
+                            s.reset_input("search");
+                            s.history.dirty = true;
+                            s.focus_input("search", w, cx);
+                            cx.notify();
+                        }),
+                    )),
+                );
+            } else {
+                let (title, desc) = if notes {
                     (
                         self.t("emptyStates.firstUse.quickNotesTitle"),
                         self.t("emptyStates.firstUse.quickNotesDesc"),
@@ -361,11 +383,25 @@ impl Workspace {
                             .fmt("emptyStates.firstUse.historyDesc", &[("trigger", hotkey)]),
                     )
                 };
-                list = list.child(p.empty(
-                    if search_empty { "search" } else { "history" },
-                    title,
-                    desc,
-                ));
+                list = list.child(
+                    self.empty_state(
+                        if notes {
+                            "quick-notes-first-use"
+                        } else {
+                            "history-first-use"
+                        },
+                        EmptySize::Page,
+                        EmptyKind::FirstUse,
+                        title,
+                    )
+                    .description(desc)
+                    .wireframe(Wireframe::HistoryList)
+                    .primary(EmptyAction::new(
+                        "history-shortcuts",
+                        self.t("emptyStates.firstUse.viewShortcuts"),
+                        self.click(cx, |s, _, cx| s.open_settings("shortcuts", "", cx)),
+                    )),
+                );
             }
             panels = panels.child(list);
         }
@@ -373,11 +409,18 @@ impl Workspace {
             panels = if let Some(i) = selected {
                 panels.child(self.history_detail(&self.records[i], narrow, window, cx))
             } else {
-                panels.child(p.card().flex_1().child(p.empty(
-                    "doc",
-                    self.t("emptyStates.firstUse.historyDetailTitle"),
-                    self.t("emptyStates.firstUse.historyDetailDesc"),
-                )))
+                panels.child(
+                    p.card().flex_1().child(
+                        self.empty_state(
+                            "history-detail-empty",
+                            EmptySize::Page,
+                            EmptyKind::FirstUse,
+                            self.t("emptyStates.firstUse.historyDetailTitle"),
+                        )
+                        .description(self.t("emptyStates.firstUse.historyDetailDesc"))
+                        .wireframe(Wireframe::HistoryDetail),
+                    ),
+                )
             };
         }
         let panels = self.history.panels.show(

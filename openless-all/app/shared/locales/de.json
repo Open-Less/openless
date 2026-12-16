@@ -3105,7 +3105,11 @@
       "voiceEditStart": "Sprachbearbeitung starten",
       "repolishNoPacksTitle": "Keine aktiven Stil-Packs",
       "repolishNoTranscriptTitle": "Kein Text zum Überarbeiten",
-      "repolishManagePacks": "Packs verwalten"
+      "repolishManagePacks": "Packs verwalten",
+      "overviewActivityTitle": "Noch keine Aktivität",
+      "repolishEmptyTitle": "Noch keine überarbeiteten Versionen",
+      "appCategoryEmptyTitle": "Noch keine Apps in dieser Kategorie",
+      "hotwordWaitingTitle": "Warte auf das nächste Diktat für Hotword-Treffer…"
     },
     "noResults": {
       "historyTitle": "Keine Einträge für „{{query}}“",
@@ -3121,10 +3125,13 @@
       "shortcutsDesc": "Suche löschen oder alle Kategorien anzeigen.",
       "appsTitle": "Keine Apps für „{{query}}“",
       "languagesTitle": "Keine Sprachen für „{{query}}“",
-      "optionsQuery": "Keine Optionen für „{{query}}“"
+      "optionsQuery": "Keine Optionen für „{{query}}“",
+      "shortcutsQueryTitle": "Keine Kurzbefehle für „{{query}}“",
+      "appsDesc": "Prüfe die Schreibweise oder lösche die Suche, um alle Apps zu sehen."
     },
     "allDone": {
-      "historyLearningTitle": "Hier gibt es nichts Neues zu lernen"
+      "historyLearningTitle": "Hier gibt es nichts Neues zu lernen",
+      "mergeNoConflictsTitle": "Keine Konflikte vorhanden — bereit zum Zusammenführen"
     },
     "failed": {
       "genericTitle": "Laden fehlgeschlagen",
@@ -3169,7 +3176,18 @@
       "remoteInputTitle": "Ferneingabe konnte nicht gestartet werden",
       "remoteInputDesc": "Lokale Netzwerkeinstellungen prüfen und erneut versuchen.",
       "remoteInputPortTitle": "Port für Ferneingabe bereits belegt",
-      "remoteInputPortDesc": "Anderen Port wählen oder belegende App schließen."
+      "remoteInputPortDesc": "Anderen Port wählen oder belegende App schließen.",
+      "overviewAppsTitle": "App-Rangliste konnte nicht geladen werden",
+      "repolishTitle": "Erneutes Überarbeiten fehlgeschlagen",
+      "repolishDesc": "Die Anfrage ist fehlgeschlagen. Dein Originaltext bleibt erhalten.",
+      "retranscribeTitle": "Erneute Transkription fehlgeschlagen",
+      "retranscribeDesc": "Die Transkription ist fehlgeschlagen. Aufnahme und Text bleiben erhalten.",
+      "videoTitle": "Tutorial-Video konnte nicht abgespielt werden",
+      "videoDesc": "Videodekodierung fehlgeschlagen. Bitte erneut versuchen.",
+      "startupTitle": "OpenLess konnte nicht gestartet werden",
+      "startupDesc": "Beim lokalen Start ist ein Fehler aufgetreten. Deine lokalen Daten sind sicher.",
+      "cloudSyncUnavailableTitle": "Cloud-Synchronisierung ist derzeit nicht verfügbar",
+      "cloudSyncUnavailableDesc": "Synchronisierungsstatus konnte nicht gelesen werden. Lokale Daten bleiben unberührt."
     },
     "noAccess": {
       "myPacksTitle": "Anmelden für Meine Packs",
@@ -3189,7 +3207,10 @@
       "siwcRequiredTitle": "ChatGPT-Konto erforderlich",
       "siwcReauthTitle": "Erneute Autorisierung erforderlich",
       "siwcConnect": "Mit ChatGPT fortfahren",
-      "siwcReauth": "Neu autorisieren"
+      "siwcReauth": "Neu autorisieren",
+      "marketplaceLikedSignInTitle": "Anmelden, um gemochte Stilpakete zu sehen",
+      "marketplaceLikedSignInDesc": "Melde dich mit GitHub an, um deine mit Gefällt mir markierten Stilpakete zu sehen.",
+      "micCheckingTitle": "Mikrofone werden geprüft…"
     }
   },
   "vocabGroups": {

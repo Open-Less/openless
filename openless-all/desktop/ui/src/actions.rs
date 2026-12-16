@@ -231,7 +231,8 @@ impl Workspace {
                 Corner::TopRight
             },
             search_placeholder,
-            empty_label: self.t("emptyStates.noMatchingOptions"),
+            empty_label: self.t("emptyStates.noOptionsAvailable"),
+            empty_query_label: self.t("emptyStates.noResults.optionsQuery"),
             choices: entries
                 .into_iter()
                 .map(|(title, checked, search_text)| crate::access::Choice {
@@ -1116,7 +1117,8 @@ impl Workspace {
             trigger: crate::access::MenuTrigger::Custom(Box::new(trigger)),
             anchor: Corner::TopRight,
             search_placeholder: self.t("vocab.searchPlaceholder"),
-            empty_label: self.t("emptyStates.noMatchingOptions"),
+            empty_label: self.t("emptyStates.noOptionsAvailable"),
+            empty_query_label: self.t("emptyStates.noResults.optionsQuery"),
             choices,
             select: Rc::new(move |i, w, cx| {
                 if let Some(&action) = actions.get(i) {

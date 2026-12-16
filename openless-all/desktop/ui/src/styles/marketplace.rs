@@ -152,10 +152,7 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
-                        m.error = Some(
-                            s.lang
-                                .fmt("marketplace.loadFailed", &[("err", error.to_string())]),
-                        );
+                        m.error = Some(error.to_string().into());
                     }
                 }
             },
@@ -834,31 +831,6 @@ impl Workspace {
                             .on_press(self.click(cx, |s, _, cx| s.market_load(cx))),
                     ),
             );
-        if let Some(error) = m.error.clone() {
-            page = page.child(paragraph(error, 13., p.red));
-        }
-        if m.items.is_empty() {
-            let key = if m.loading {
-                "common.loading"
-            } else if m.tab >= 2 && !m.signed_in {
-                "marketplace.modal.notLoggedInLabel"
-            } else if m.tab == 3 {
-                "marketplace.myPacks.emptyTitle"
-            } else if m.tab == 2 {
-                "marketplace.likedEmpty"
-            } else {
-                "marketplace.empty"
-            };
-            return page.child(p.empty(
-                "sparkle",
-                self.t(key),
-                if m.loading {
-                    "".into()
-                } else {
-                    self.t("marketplace.emptyHint")
-                },
-            ));
-        }
         let columns: u16 = if self.prefs.stacked_row_layout || self.size.width < 820. {
             1
         } else if self.size.width < 1140. {
@@ -866,6 +838,161 @@ impl Workspace {
         } else {
             3
         };
+        if m.items.is_empty() {
+            if m.loading && m.error.is_none() {
+                return page.child(
+                    div().flex_1().child(crate::skeleton::card_grid(
+                        "market-skel",
+                        p,
+                        columns as usize,
+                        (columns as usize) * 2,
+                        204.,
+                    )),
+                );
+            }
+            if let Some(raw) = &m.error {
+                return page.child(self.empty_failed(
+                    "market-failed",
+                    EmptySize::Page,
+                    ErrorScope::Marketplace,
+                    raw,
+                    m.loading,
+                    self.click(cx, |s, _, cx| s.market_load(cx)),
+                ));
+            }
+            if m.tab >= 2 && !m.signed_in {
+                let (title, desc) = if m.tab == 3 {
+                    (
+                        self.t("emptyStates.noAccess.myPacksTitle"),
+                        self.t("emptyStates.noAccess.myPacksDesc"),
+                    )
+                } else {
+                    (
+                        self.t("emptyStates.noAccess.marketplaceLikedSignInTitle"),
+                        self.t("emptyStates.noAccess.marketplaceLikedSignInDesc"),
+                    )
+                };
+                return page.child(
+                    self.empty_state(
+                        if m.tab == 3 {
+                            "market-locked-mine"
+                        } else {
+                            "market-locked-liked"
+                        },
+                        EmptySize::Page,
+                        EmptyKind::NoAccess,
+                        title,
+                    )
+                    .description(desc)
+                    .wireframe(Wireframe::LockedPacks)
+                    .primary(EmptyAction::new(
+                        "market-signin",
+                        self.t("emptyStates.noAccess.signInGithub"),
+                        self.click(cx, |s, w, cx| s.sign_in(w, cx)),
+                    ))
+                    .secondary(EmptyAction::new(
+                        "market-back-popular",
+                        self.t("emptyStates.noAccess.backToMarketplace"),
+                        self.click(cx, |s, _, cx| {
+                            s.packs.market.tab = 0;
+                            s.packs.market.items.clear();
+                            s.market_load(cx);
+                        }),
+                    )),
+                );
+            }
+            let query = self.input_value("search", cx);
+            let trimmed = query.trim();
+            if !trimmed.is_empty() {
+                return page.child(
+                    self.empty_state(
+                        "market-no-results",
+                        EmptySize::Page,
+                        EmptyKind::NoResults,
+                        self.lang.fmt(
+                            "emptyStates.noResults.marketplaceTitle",
+                            &[("query", trimmed.to_owned())],
+                        ),
+                    )
+                    .description(self.t("emptyStates.noResults.marketplaceDesc"))
+                    .wireframe(Wireframe::NoResults)
+                    .primary(EmptyAction::new(
+                        "clear-market-search",
+                        self.t("emptyStates.clearSearch"),
+                        self.click(cx, |s, _, cx| {
+                            s.reset_input("search");
+                            s.market_load(cx);
+                        }),
+                    )),
+                );
+            }
+            if m.tab == 3 {
+                return page.child(
+                    self.empty_state(
+                        "market-mine-empty",
+                        EmptySize::Page,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.myPacksTitle"),
+                    )
+                    .description(self.t("emptyStates.firstUse.myPacksDesc"))
+                    .icon("cloud-upload")
+                    .primary(EmptyAction::new(
+                        "upload-first-pack",
+                        self.t("emptyStates.firstUse.myPacksUpload"),
+                        self.click(cx, |s, w, cx| s.publish("", None, w, cx)),
+                    )),
+                );
+            }
+            if m.tab == 2 {
+                return page.child(
+                    self.empty_state(
+                        "market-liked-empty",
+                        EmptySize::Page,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.marketplaceLikedTitle"),
+                    )
+                    .description(self.t("emptyStates.firstUse.marketplaceLikedDesc"))
+                    .icon("heart")
+                    .primary(EmptyAction::new(
+                        "browse-popular",
+                        self.t("emptyStates.firstUse.marketplaceBrowsePopular"),
+                        self.click(cx, |s, _, cx| {
+                            s.packs.market.tab = 0;
+                            s.packs.market.items.clear();
+                            s.market_load(cx);
+                        }),
+                    )),
+                );
+            }
+            return page.child(
+                self.empty_state(
+                    "market-catalog-empty",
+                    EmptySize::Page,
+                    EmptyKind::FirstUse,
+                    self.t("emptyStates.firstUse.marketplaceCatalogTitle"),
+                )
+                .description(self.t("emptyStates.firstUse.marketplaceCatalogDesc"))
+                .icon("sparkles")
+                .primary(
+                    EmptyAction::new(
+                        "refresh-catalog",
+                        self.t("common.refresh"),
+                        self.click(cx, |s, _, cx| s.market_load(cx)),
+                    )
+                    .style(ActionStyle::Secondary),
+                ),
+            );
+        }
+        if let Some(raw) = &m.error {
+            page = page.child(self.empty_failed(
+                "market-refresh-failed",
+                EmptySize::Card,
+                ErrorScope::Marketplace,
+                raw,
+                m.loading,
+                self.click(cx, |s, _, cx| s.market_load(cx)),
+            ));
+        }
         let elapsed = m.loaded_at.elapsed().as_secs_f32() * 1000.;
         let grid = div()
             .grid()

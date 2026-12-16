@@ -3105,7 +3105,11 @@
       "voiceEditStart": "Démarrer l’édition vocale",
       "repolishNoPacksTitle": "Aucun pack activé",
       "repolishNoTranscriptTitle": "Aucune transcription à reformuler",
-      "repolishManagePacks": "Gérer les packs"
+      "repolishManagePacks": "Gérer les packs",
+      "overviewActivityTitle": "Aucune activité pour le moment",
+      "repolishEmptyTitle": "Aucune version reformulée pour le moment",
+      "appCategoryEmptyTitle": "Aucune application dans cette catégorie",
+      "hotwordWaitingTitle": "En attente de la prochaine dictée pour journaliser les mots-clés…"
     },
     "noResults": {
       "historyTitle": "Aucune entrée pour « {{query}} »",
@@ -3121,10 +3125,13 @@
       "shortcutsDesc": "Effacez la recherche ou affichez toutes les catégories.",
       "appsTitle": "Aucune application pour « {{query}} »",
       "languagesTitle": "Aucune langue pour « {{query}} »",
-      "optionsQuery": "Aucune option pour « {{query}} »"
+      "optionsQuery": "Aucune option pour « {{query}} »",
+      "shortcutsQueryTitle": "Aucun raccourci ne correspond à « {{query}} »",
+      "appsDesc": "Vérifiez l'orthographe ou effacez la recherche pour afficher toutes les apps."
     },
     "allDone": {
-      "historyLearningTitle": "Rien de nouveau à apprendre ici"
+      "historyLearningTitle": "Rien de nouveau à apprendre ici",
+      "mergeNoConflictsTitle": "Aucun conflit à résoudre — prêt pour la fusion et la restauration"
     },
     "failed": {
       "genericTitle": "Échec du chargement",
@@ -3169,7 +3176,18 @@
       "remoteInputTitle": "Impossible de démarrer la saisie distante",
       "remoteInputDesc": "Vérifiez le réseau local puis réessayez.",
       "remoteInputPortTitle": "Port de saisie distante déjà utilisé",
-      "remoteInputPortDesc": "Choisissez un autre port ou fermez l’application qui l’occupe."
+      "remoteInputPortDesc": "Choisissez un autre port ou fermez l’application qui l’occupe.",
+      "overviewAppsTitle": "Impossible de charger le classement des apps",
+      "repolishTitle": "Impossible de reformuler cet enregistrement",
+      "repolishDesc": "La requête a échoué, mais votre texte d'origine est intact.",
+      "retranscribeTitle": "Impossible de retranscrire cet enregistrement",
+      "retranscribeDesc": "La transcription a échoué, mais votre audio et votre texte sont intacts.",
+      "videoTitle": "Impossible de lire la vidéo de démonstration",
+      "videoDesc": "Le décodage vidéo a échoué. Réessayez.",
+      "startupTitle": "Impossible de démarrer OpenLess",
+      "startupDesc": "Le service local n'a pas pu démarrer. Vos données locales sont intactes.",
+      "cloudSyncUnavailableTitle": "La synchronisation cloud est indisponible",
+      "cloudSyncUnavailableDesc": "Impossible de lire l'état de synchronisation. Vos données locales sont intactes."
     },
     "noAccess": {
       "myPacksTitle": "Connectez-vous pour voir Mes packs",
@@ -3189,7 +3207,10 @@
       "siwcRequiredTitle": "Compte ChatGPT requis",
       "siwcReauthTitle": "Réautorisation requise",
       "siwcConnect": "Continuer avec ChatGPT",
-      "siwcReauth": "Réautoriser"
+      "siwcReauth": "Réautoriser",
+      "marketplaceLikedSignInTitle": "Connectez-vous pour voir les packs aimés",
+      "marketplaceLikedSignInDesc": "Connectez-vous avec GitHub pour voir les packs de style que vous avez aimés.",
+      "micCheckingTitle": "Vérification des microphones…"
     }
   },
   "vocabGroups": {

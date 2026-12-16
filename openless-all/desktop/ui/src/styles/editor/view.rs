@@ -461,11 +461,17 @@ impl Workspace {
             )
             .when(e.examples.is_empty(), |d| {
                 d.child(
-                    group(p)
-                        .items_center()
-                        .py(dp(24.))
-                        .child(label(self.t("style.pack.examplesEmpty"), 13., p.secondary))
-                        .child(add("first-example")),
+                    self.empty_state(
+                        "style-examples-empty",
+                        EmptySize::Row,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.examplesTitle"),
+                    )
+                    .primary(EmptyAction::new(
+                        "first-example",
+                        self.t("emptyStates.firstUse.examplesAdd"),
+                        self.click(cx, |s, w, cx| s.add_style_example(w, cx)),
+                    )),
                 )
             })
             .children(e.examples.iter().enumerate().map(|(i, fields)| {

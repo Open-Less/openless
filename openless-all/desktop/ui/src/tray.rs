@@ -32,6 +32,8 @@ mod desktop {
     pub(crate) struct Tray {
         icon: Option<TrayIcon>,
         scanning: bool,
+        scanned: bool,
+        permission: Option<PermissionState>,
         devices: Vec<MicrophoneDevice>,
     }
     impl Workspace {
@@ -120,12 +122,17 @@ mod desktop {
                 None,
             ))?;
             if self.tray.devices.is_empty() {
-                devices.append(&MenuItem::with_id(
-                    "mic/empty",
-                    self.t("settings.permissions.micNoDevice"),
-                    false,
-                    None,
-                ))?;
+                let key = if !self.tray.scanned || self.tray.scanning {
+                    "emptyStates.noAccess.micCheckingTitle"
+                } else if matches!(
+                    self.tray.permission,
+                    Some(PermissionState::Denied | PermissionState::Restricted)
+                ) {
+                    "emptyStates.noAccess.micDeniedTitle"
+                } else {
+                    "emptyStates.noAccess.micMissingTitle"
+                };
+                devices.append(&MenuItem::with_id("mic/empty", self.t(key), false, None))?;
             }
             for device in &self.tray.devices {
                 let label = if device.is_default {
@@ -178,19 +185,22 @@ mod desktop {
                 cx,
                 async move {
                     let api = &core.services().platform;
+                    let permission = api.microphone_permission().await?.microphone;
                     if !matches!(
-                        api.microphone_permission().await?.microphone,
+                        permission,
                         PermissionState::Granted | PermissionState::Unsupported
                     ) {
-                        return Ok(vec![]);
+                        return Ok((permission, vec![]));
                     }
-                    Ok(api.microphone_devices().await?)
+                    Ok((permission, api.microphone_devices().await?))
                 },
                 |s, result, _| {
                     s.tray.scanning = false;
-                    if let Ok(devices) = result
-                        && s.tray.devices != devices
+                    s.tray.scanned = true;
+                    if let Ok((permission, devices)) = result
+                        && (s.tray.devices != devices || s.tray.permission != Some(permission))
                     {
+                        s.tray.permission = Some(permission);
                         s.tray.devices = devices;
                         s.sync_tray()
                     }
@@ -211,7 +221,15 @@ mod desktop {
                     async move { Ok(core.activate_style_pack(&id)?) },
                     |s, result, cx| {
                         if let Err(error) = result {
-                            s.toast(error.to_string(), true, cx)
+                            s.toast(
+                                crate::error_map::map_toast(
+                                    &s.lang,
+                                    crate::error_map::ErrorScope::Generic,
+                                    &error.to_string(),
+                                ),
+                                true,
+                                cx,
+                            )
                         }
                         s.sync_tray();
                     },

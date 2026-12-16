@@ -1,4 +1,7 @@
 use openless_capsule::motion::Ease;
+pub use openless_capsule::motion::{
+    EASE_IN, EASE_IN_OUT, EASE_OUT, EASE_OUT_STRONG, EASE_OVERSHOOT,
+};
 use std::sync::{
     LazyLock, RwLock,
     atomic::{AtomicU64, Ordering},
@@ -7,9 +10,9 @@ use std::sync::{
 pub const MENU_SQUASH: f32 = 0.86;
 pub const MENU_CROSS_SCALE: f32 = 0.96;
 pub const MENU_OFFSET: f32 = 6.0;
-pub const MENU_DURATION_MS: f32 = 360.0;
-pub const MENU_OPACITY_MS: f32 = 170.0;
-pub const MENU_EXIT_MS: f32 = 150.0;
+pub const MENU_DURATION_MS: f32 = DURATION_SM_MS;
+pub const MENU_OPACITY_MS: f32 = 150.0;
+pub const MENU_EXIT_MS: f32 = DURATION_SM_EXIT_MS;
 pub const MENU_BOUNCE_Y1: f32 = 1.45;
 
 pub const SUBMENU_SQUASH: f32 = 0.88;
@@ -20,80 +23,93 @@ pub const SUBMENU_BOUNCE_Y1: f32 = 1.45;
 pub const PANEL_START_SCALE: f32 = 0.94;
 pub const PANEL_DAMPING_RATIO: f32 = 0.68;
 pub const PANEL_OFFSET_Y: f32 = 8.0;
-pub const PANEL_DURATION_MS: f32 = 180.0;
-pub const PANEL_OPACITY_MS: f32 = 80.0;
-pub const PANEL_EXIT_MS: f32 = 150.0;
+pub const PANEL_DURATION_MS: f32 = DURATION_MD_MS;
+pub const PANEL_OPACITY_MS: f32 = 180.0;
+pub const PANEL_EXIT_MS: f32 = DURATION_MD_EXIT_MS;
 pub const PANEL_SKIP_DELAY_MS: f32 = 280.0;
 
 pub const PREVIEW_START_SCALE: f32 = 0.78;
+pub const PREVIEW_DURATION_MS: f32 = DURATION_MD_MS;
 pub const PREVIEW_STIFFNESS: f32 = 600.0;
 pub const PREVIEW_DAMPING: f32 = 26.0;
-pub const PREVIEW_OPACITY_MS: f32 = 110.0;
-pub const PREVIEW_EXIT_MS: f32 = 150.0;
+pub const PREVIEW_OPACITY_MS: f32 = 180.0;
+pub const PREVIEW_EXIT_MS: f32 = DURATION_MD_EXIT_MS;
 pub const PREVIEW_BUTTON_START_SCALE: f32 = 0.70;
-pub const PREVIEW_BUTTON_DELAY_MS: f32 = 60.0;
-pub const PREVIEW_BUTTON_STIFFNESS: f32 = 640.0;
-pub const PREVIEW_BUTTON_DAMPING: f32 = 38.0;
+pub const PREVIEW_BUTTON_DELAY_MS: f32 = 100.0;
+pub const PREVIEW_BUTTON_DURATION_MS: f32 = DURATION_SM_MS;
 
-pub const TOOLBAR_SURFACE_OPACITY_MS: f32 = 140.0;
-pub const TOOLBAR_SURFACE_TRANSFORM_MS: f32 = 160.0;
-pub const TOOLBAR_MATERIAL_MS: f32 = 240.0;
-pub const TOOLBAR_CONTENT_MS: f32 = 260.0;
-pub const TOOLBAR_BUTTON_DURATION_MS: f32 = 280.0;
+pub const TOOLBAR_SURFACE_OPACITY_MS: f32 = 150.0;
+pub const TOOLBAR_SURFACE_TRANSFORM_MS: f32 = 180.0;
+pub const TOOLBAR_MATERIAL_MS: f32 = 250.0;
+pub const TOOLBAR_CONTENT_MS: f32 = 220.0;
+pub const TOOLBAR_BUTTON_DURATION_MS: f32 = DURATION_SM_MS;
 pub const TOOLBAR_LAG_MS: f32 = 30.0;
 pub const TOOLBAR_SLIDE_PX: f32 = 10.0;
-pub const TOOLBAR_EXIT_MS: f32 = 150.0;
+pub const TOOLBAR_EXIT_MS: f32 = DURATION_SM_EXIT_MS;
 pub const TOOLBAR_BUTTON_OPACITY_FROM: f32 = 0.72;
 
-pub const TOOLTIP_DURATION_MS: f32 = 140.0;
-pub const TOOLTIP_OPACITY_MS: f32 = 140.0;
+pub const TOOLTIP_DURATION_MS: f32 = 150.0;
+pub const TOOLTIP_OPACITY_MS: f32 = 150.0;
 pub const TOOLTIP_OFFSET: f32 = 0.0;
 pub const TOOLTIP_START_SCALE: f32 = 1.0;
-pub const TOOLTIP_EXIT_MS: f32 = 60.0;
+pub const TOOLTIP_EXIT_MS: f32 = 120.0;
 
-pub const ACCORDION_DURATION_MS: f32 = 280.0;
-pub const ACCORDION_COLLAPSE_MS: f32 = 200.0;
+pub const ACCORDION_DURATION_MS: f32 = DURATION_MD_MS;
+pub const ACCORDION_COLLAPSE_MS: f32 = DURATION_MD_EXIT_MS;
 pub const ACCORDION_OFFSET: f32 = 6.0;
 pub const ACCORDION_CONTENT_DELAY_MS: f32 = 40.0;
 
-pub const LIST_DURATION_MS: f32 = 240.0;
+pub const LIST_DURATION_MS: f32 = 260.0;
 pub const LIST_OFFSET: f32 = 8.0;
 pub const LIST_STAGGER_MS: f32 = 30.0;
 pub const LIST_STAGGER_CAP: f32 = 8.0;
 
 pub const TOAST_OFFSET: f32 = 12.0;
 pub const TOAST_START_SCALE: f32 = 0.96;
+pub const TOAST_DURATION_MS: f32 = 220.0;
 pub const TOAST_STIFFNESS: f32 = 600.0;
 pub const TOAST_DAMPING: f32 = 30.0;
-pub const TOAST_OPACITY_MS: f32 = 120.0;
+pub const TOAST_OPACITY_MS: f32 = 150.0;
 pub const TOAST_EXIT_MS: f32 = 150.0;
 
-pub const PAGE_DURATION_MS: f32 = 240.0;
-pub const PAGE_OPACITY_MS: f32 = 160.0;
-pub const PAGE_EXIT_MS: f32 = 120.0;
+pub const PAGE_DURATION_MS: f32 = 360.0;
+pub const PAGE_OPACITY_MS: f32 = 220.0;
+pub const PAGE_EXIT_MS: f32 = 220.0;
 pub const PAGE_OFFSET: f32 = 8.0;
-pub const DRAWER_DURATION_MS: f32 = 240.0;
-pub const DRAWER_EXIT_MS: f32 = 150.0;
-pub const DRAWER_CONTENT_DELAY_MS: f32 = 25.0;
+pub const SECTION_DURATION_MS: f32 = 280.0;
+pub const SECTION_OPACITY_MS: f32 = 180.0;
+pub const SECTION_EXIT_MS: f32 = 180.0;
+pub const DRAWER_DURATION_MS: f32 = DURATION_MD_MS;
+pub const DRAWER_EXIT_MS: f32 = DURATION_MD_EXIT_MS;
+pub const DRAWER_CONTENT_DELAY_MS: f32 = 100.0;
 
 pub const BACKDROP_SCALE: f32 = 0.95;
 pub const BACKDROP_BLUR_PX: f32 = 4.0;
-pub const BACKDROP_DURATION_MS: f32 = 360.0;
+pub const BACKDROP_DURATION_MS: f32 = DURATION_MD_MS;
 
-pub const SM: f32 = 180.0;
-pub const MD: f32 = 240.0;
-pub const REDUCED: f32 = 120.0;
+#[allow(dead_code)]
+pub const DURATION_HOVER_MS: f32 = 120.0;
+pub const DURATION_SM_MS: f32 = 200.0;
+pub const DURATION_SM_EXIT_MS: f32 = 140.0;
+pub const DURATION_MD_MS: f32 = 300.0;
+pub const DURATION_MD_EXIT_MS: f32 = 200.0;
+pub const DURATION_LG_MS: f32 = 380.0;
+pub const DURATION_LG_EXIT_MS: f32 = 240.0;
 
-pub const OUT_CURVE: Ease = Ease(0.22, 1.0, 0.36, 1.0);
-pub const IN_CURVE: Ease = Ease(0.42, 0.0, 1.0, 1.0);
-pub const BACKDROP_CURVE: Ease = Ease(0.2, 0.9, 0.1, 1.0);
+pub const SM: f32 = DURATION_SM_MS;
+pub const MD: f32 = DURATION_MD_MS;
+#[allow(dead_code)]
+pub const LG: f32 = DURATION_LG_MS;
+pub const REDUCED: f32 = 150.0;
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
     pub stiffness: f32,
     pub damping: f32,
 }
 
+#[allow(dead_code)]
 impl Spring {
     pub const fn new(stiffness: f32, damping: f32) -> Self {
         Self { stiffness, damping }
@@ -156,6 +172,7 @@ impl Spring {
     }
 }
 
+#[allow(dead_code)]
 pub fn bezier_peak(ease: Ease, duration_ms: f32) -> (f32, f32) {
     let mut best_y = 1.0_f32;
     let mut best_t = 0.0_f32;
@@ -309,14 +326,17 @@ impl MotionConfig {
         (ms / self.effective_speed()).max(1.0)
     }
 
+    #[allow(dead_code)]
     pub fn panel_spring(&self) -> Spring {
         Spring::from_ratio(self.panel_damping_ratio, PANEL_DURATION_MS)
     }
 
+    #[allow(dead_code)]
     pub fn preview_spring(&self) -> Spring {
         Spring::new(PREVIEW_STIFFNESS, self.preview_damping)
     }
 
+    #[allow(dead_code)]
     pub fn toast_spring(&self) -> Spring {
         Spring::new(TOAST_STIFFNESS, self.toast_damping)
     }
@@ -524,26 +544,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spring_and_bezier_presets_match_targets() {
+    fn canonical_curves_and_durations_follow_role_contracts() {
         let cfg = MotionConfig::default();
 
-        let (menu_over, menu_peak) =
-            bezier_peak(Ease(0.2, cfg.menu_bounce_y1, 0.35, 1.0), MENU_DURATION_MS);
-        assert!((menu_over - 0.066).abs() < 0.01, "menu overshoot={menu_over}");
-        assert!(menu_peak > 120.0 && menu_peak < 240.0);
+        // Entrances use ease-out (no overshoot); exits use ease-in and are shorter than entrances.
+        assert_eq!(EASE_OUT, Ease(0.0, 0.0, 0.58, 1.0));
+        assert_eq!(EASE_OUT_STRONG, Ease(0.22, 1.0, 0.36, 1.0));
+        assert_eq!(EASE_IN, Ease(0.42, 0.0, 1.0, 1.0));
+        assert_eq!(EASE_IN_OUT, Ease(0.42, 0.0, 0.58, 1.0));
+        assert_eq!(EASE_OVERSHOOT, Ease(0.34, 1.56, 0.64, 1.0));
 
-        let panel = cfg.panel_spring();
-        let (panel_over, panel_peak) = panel.peak();
-        assert!((panel_over - 0.054).abs() < 0.01, "panel overshoot={panel_over}");
-        assert!((panel_peak - 99.0).abs() < 15.0, "panel peak={panel_peak}");
-        assert!((panel.eval(PANEL_DURATION_MS) - 1.0).abs() < 0.02);
+        assert!(MENU_EXIT_MS < MENU_DURATION_MS);
+        assert!(PANEL_EXIT_MS < PANEL_DURATION_MS);
+        assert!(PREVIEW_EXIT_MS < PREVIEW_DURATION_MS);
+        assert!(DRAWER_EXIT_MS < DRAWER_DURATION_MS);
+        assert!(TOAST_EXIT_MS < TOAST_DURATION_MS);
+        assert!(TOOLTIP_EXIT_MS < TOOLTIP_DURATION_MS);
+        assert!(PAGE_EXIT_MS < PAGE_DURATION_MS);
+        assert!(SECTION_EXIT_MS < SECTION_DURATION_MS);
+        assert_eq!(REDUCED, 150.0);
 
-        let preview = cfg.preview_spring();
-        let (preview_over, _) = preview.peak();
-        let size_overshoot = (1.0 - cfg.preview_start_scale) * preview_over;
+        let (overshoot, _) = bezier_peak(EASE_OVERSHOOT, DURATION_SM_MS * 1.5);
         assert!(
-            (size_overshoot - 0.03).abs() < 0.008,
-            "preview size overshoot={size_overshoot}"
+            overshoot > 0.08 && overshoot < 0.14,
+            "overshoot={overshoot}"
         );
 
         let mut modified = cfg;

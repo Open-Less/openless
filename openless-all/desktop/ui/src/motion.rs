@@ -32,6 +32,7 @@ impl MenuOrigin {
         }
     }
 
+    #[allow(dead_code)]
     pub fn is_submenu(self) -> bool {
         matches!(self, Self::LeftCenter | Self::RightCenter)
     }
@@ -80,35 +81,33 @@ impl Effect {
         let raw = match (self, leaving) {
             (Direct, _) => return 0.,
             (Fade, _) => REDUCED,
-            (Window, _) => MD,
+            (Window, false) => DURATION_LG_MS,
+            (Window, true) => DURATION_LG_EXIT_MS,
             (Accordion, false) => cfg.accordion_duration_ms + cfg.accordion_delay_ms,
             (Accordion, true) => cfg.accordion_collapse_ms(),
-            (Page(_) | Section(_), false) => cfg.page_duration_ms,
-            (Page(_) | Section(_), true) => PAGE_EXIT_MS,
-            (Settings, false) => cfg.page_duration_ms,
-            (Settings, true) => PAGE_EXIT_MS,
-            (Dialog, false) => cfg.panel_spring().settle_ms().max(PANEL_DURATION_MS),
+            (Page(_) | Settings, false) => cfg.page_duration_ms,
+            (Page(_) | Settings, true) => PAGE_EXIT_MS,
+            (Section(_), false) => SECTION_DURATION_MS,
+            (Section(_), true) => SECTION_EXIT_MS,
+            (Dialog, false) => PANEL_DURATION_MS,
             (Dialog | Backdrop, true) => PANEL_EXIT_MS,
-            (Backdrop, false) => BACKDROP_DURATION_MS * 0.5,
-            (Preview(_, _), false) => cfg.preview_spring().settle_ms(),
+            (Backdrop, false) => BACKDROP_DURATION_MS,
+            (Preview(_, _), false) => PREVIEW_DURATION_MS,
             (Preview(_, _), true) => PREVIEW_EXIT_MS,
-            (PreviewButtons, false) => {
-                PREVIEW_BUTTON_DELAY_MS
-                    + Spring::new(PREVIEW_BUTTON_STIFFNESS, PREVIEW_BUTTON_DAMPING).settle_ms()
-            }
-            (PreviewButtons, true) => PREVIEW_EXIT_MS * 0.6,
+            (PreviewButtons, false) => PREVIEW_BUTTON_DELAY_MS + PREVIEW_BUTTON_DURATION_MS,
+            (PreviewButtons, true) => DURATION_SM_EXIT_MS,
             (Drawer, false) => DRAWER_DURATION_MS,
             (Drawer, true) => DRAWER_EXIT_MS,
-            (DrawerContent, false) => DRAWER_DURATION_MS + DRAWER_CONTENT_DELAY_MS,
-            (DrawerContent, true) => DRAWER_EXIT_MS * 0.6,
-            (Notice, false) => cfg.toast_spring().settle_ms(),
+            (DrawerContent, false) => DRAWER_CONTENT_DELAY_MS + DURATION_SM_MS,
+            (DrawerContent, true) => DURATION_SM_EXIT_MS,
+            (Notice, false) => TOAST_DURATION_MS,
             (Notice, true) => TOAST_EXIT_MS,
             (Menu(_), false) => MENU_DURATION_MS,
             (Menu(_), true) => MENU_EXIT_MS,
             (Badge, false) => TOOLBAR_SURFACE_TRANSFORM_MS + cfg.toolbar_lag_ms,
             (Badge, true) => TOOLBAR_EXIT_MS,
-            (Satellite, false) => 200.,
-            (Satellite, true) => 150.,
+            (Satellite, false) => DURATION_SM_MS,
+            (Satellite, true) => DURATION_SM_EXIT_MS,
             (Tooltip, false) => cfg.tooltip_duration_ms,
             (Tooltip, true) => TOOLTIP_EXIT_MS,
         };
@@ -122,71 +121,53 @@ impl Effect {
         let unscaled = ms * cfg.effective_speed();
         let movement = match (self, leaving) {
             (Direct, _) => 1.,
+            (_, true) => EASE_IN.at(t),
             (Accordion, false) => {
-                OUT_CURVE.at((unscaled - cfg.accordion_delay_ms) / cfg.accordion_duration_ms.max(1.))
+                EASE_OUT.at((unscaled - cfg.accordion_delay_ms) / cfg.accordion_duration_ms.max(1.))
             }
-            (Accordion, true) => IN_CURVE.at(t),
-            (Page(_) | Section(_) | Settings | Drawer | DrawerContent, true) => IN_CURVE.at(t),
-            (_, true) => IN_CURVE.at(t),
-            (Page(_) | Section(_) | Settings | Drawer | Tooltip, false) => OUT_CURVE.at(t),
-            (DrawerContent, false) => {
-                OUT_CURVE.at((unscaled - DRAWER_CONTENT_DELAY_MS) / DRAWER_DURATION_MS)
-            }
-            (Dialog, false) => cfg.panel_spring().eval(unscaled),
-            (Preview(_, _), false) => cfg.preview_spring().eval(unscaled),
             (PreviewButtons, false) => {
-                if unscaled <= PREVIEW_BUTTON_DELAY_MS {
-                    0.
-                } else {
-                    Spring::new(PREVIEW_BUTTON_STIFFNESS, PREVIEW_BUTTON_DAMPING)
-                        .eval(unscaled - PREVIEW_BUTTON_DELAY_MS)
-                }
+                EASE_OUT_STRONG
+                    .at((unscaled - PREVIEW_BUTTON_DELAY_MS) / PREVIEW_BUTTON_DURATION_MS)
             }
-            (Notice, false) => cfg.toast_spring().eval(unscaled),
-            (Menu(origin), false) => {
-                let y1 = if origin.is_submenu() {
-                    cfg.submenu_bounce_y1
-                } else {
-                    cfg.menu_bounce_y1
-                };
-                Ease(0.2, y1, 0.35, 1.).at(t)
+            (DrawerContent, false) => {
+                EASE_OUT_STRONG.at((unscaled - DRAWER_CONTENT_DELAY_MS) / DURATION_SM_MS)
             }
             (Badge, false) => {
-                OUT_CURVE.at((unscaled - cfg.toolbar_lag_ms) / TOOLBAR_SURFACE_TRANSFORM_MS)
+                EASE_OUT.at((unscaled - cfg.toolbar_lag_ms) / TOOLBAR_SURFACE_TRANSFORM_MS)
             }
-            _ => OUT_CURVE.at(t),
+            (_, false) => EASE_OUT.at(t),
         };
         let opacity = match (self, leaving) {
             (Direct, _) => 1.,
-            (Accordion, false) => OUT_CURVE.at(
-                (unscaled - cfg.accordion_delay_ms) / (cfg.accordion_duration_ms * 0.55).max(1.),
-            ),
             (Accordion, true) => {
-                IN_CURVE.at(unscaled / (cfg.accordion_collapse_ms() * 0.5).max(1.))
+                EASE_IN.at(unscaled / (cfg.accordion_collapse_ms() * 0.6).max(1.))
             }
-            (Page(_) | Section(_) | Settings, false) => {
-                OUT_CURVE.at(unscaled / PAGE_OPACITY_MS.min(cfg.page_duration_ms).max(1.))
+            (_, true) => EASE_IN.at(t),
+            (Accordion, false) => EASE_OUT.at(
+                (unscaled - cfg.accordion_delay_ms) / (cfg.accordion_duration_ms * 0.6).max(1.),
+            ),
+            (Page(_) | Settings, false) => {
+                EASE_OUT.at(unscaled / PAGE_OPACITY_MS.min(cfg.page_duration_ms).max(1.))
             }
-            (Page(_) | Section(_) | Settings, true) => IN_CURVE.at(t),
-            (_, true) => IN_CURVE.at(t),
-            (Dialog, false) => OUT_CURVE.at(unscaled / PANEL_OPACITY_MS),
-            (Preview(_, _), false) => OUT_CURVE.at(unscaled / PREVIEW_OPACITY_MS),
+            (Section(_), false) => EASE_OUT.at(unscaled / SECTION_OPACITY_MS),
+            (Dialog, false) => EASE_OUT.at(unscaled / PANEL_OPACITY_MS),
+            (Preview(_, _), false) => EASE_OUT.at(unscaled / PREVIEW_OPACITY_MS),
             (PreviewButtons, false) => {
-                OUT_CURVE.at((unscaled - PREVIEW_BUTTON_DELAY_MS) / PREVIEW_OPACITY_MS)
+                EASE_OUT_STRONG.at((unscaled - PREVIEW_BUTTON_DELAY_MS) / 140.)
             }
-            (Drawer, false) => OUT_CURVE.at(unscaled / (DRAWER_DURATION_MS * 0.6)),
+            (Drawer, false) => EASE_OUT.at(unscaled / (DRAWER_DURATION_MS * 0.6)),
             (DrawerContent, false) => {
-                let p = OUT_CURVE.at((unscaled - DRAWER_CONTENT_DELAY_MS) / (DRAWER_DURATION_MS * 0.6));
+                let p = EASE_OUT_STRONG.at((unscaled - DRAWER_CONTENT_DELAY_MS) / 140.);
                 TOOLBAR_BUTTON_OPACITY_FROM + (1. - TOOLBAR_BUTTON_OPACITY_FROM) * p
             }
-            (Notice, false) => OUT_CURVE.at(unscaled / TOAST_OPACITY_MS),
-            (Menu(_), false) => OUT_CURVE.at(unscaled / MENU_OPACITY_MS),
+            (Notice, false) => EASE_OUT.at(unscaled / TOAST_OPACITY_MS),
+            (Menu(_), false) => EASE_OUT.at(unscaled / MENU_OPACITY_MS),
             (Badge, false) => {
-                OUT_CURVE.at((unscaled - cfg.toolbar_lag_ms) / TOOLBAR_SURFACE_OPACITY_MS)
+                EASE_OUT.at((unscaled - cfg.toolbar_lag_ms) / TOOLBAR_SURFACE_OPACITY_MS)
             }
-            (Satellite, false) => (t / 0.34).min(1.),
+            (Satellite, false) => EASE_OUT.at(unscaled / 140.),
             (Tooltip, false) => {
-                OUT_CURVE.at(unscaled / TOOLTIP_OPACITY_MS.min(cfg.tooltip_duration_ms).max(1.))
+                EASE_OUT.at(unscaled / TOOLTIP_OPACITY_MS.min(cfg.tooltip_duration_ms).max(1.))
             }
             _ => movement.clamp(0., 1.),
         };
@@ -734,6 +715,7 @@ impl Scalar {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Default)]
 pub struct SpringScalar {
     last: f32,
@@ -742,6 +724,7 @@ pub struct SpringScalar {
     start: Option<Instant>,
 }
 
+#[allow(dead_code)]
 impl SpringScalar {
     pub fn at(value: f32) -> Self {
         Self {
@@ -783,7 +766,7 @@ impl Motion {
     pub fn backdrop(&mut self, dimmed: bool, content: AnyElement, w: &Window) -> AnyElement {
         let amount =
             self.backdrop
-                .value(dimmed as u8 as f32, BACKDROP_DURATION_MS, BACKDROP_CURVE, w);
+                .value(dimmed as u8 as f32, BACKDROP_DURATION_MS, EASE_IN_OUT, w);
         if amount <= 0. {
             return content;
         }
@@ -851,11 +834,11 @@ pub fn stagger(
         return content;
     }
     w.request_animation_frame();
-    let alpha = OUT_CURVE.at((t / 0.65).min(1.));
+    let alpha = EASE_OUT.at((t / 0.65).min(1.));
     let offset = if reduced {
         Point::default()
     } else {
-        let dy = crate::widgets::dp(cfg.list_offset * (1. - OUT_CURVE.at(t))).to_pixels(w.rem_size());
+        let dy = crate::widgets::dp(cfg.list_offset * (1. - EASE_OUT.at(t))).to_pixels(w.rem_size());
         point(px(0.), dy)
     };
     project(content, 1., offset, alpha, false)
@@ -976,7 +959,7 @@ impl RenderOnce for Disclosure {
                     } else {
                         cfg.accordion_collapse_ms()
                     },
-                    OUT_CURVE,
+                    EASE_IN_OUT,
                     w,
                 );
                 let height = state.height.clone();
@@ -1040,7 +1023,6 @@ pub fn chevron(
 
 impl RenderOnce for RotatingIcon {
     fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
-        let cfg = config();
         let Self {
             id,
             glyph,
@@ -1056,11 +1038,11 @@ impl RenderOnce for RotatingIcon {
                 let t = angle.value(
                     target,
                     if open {
-                        cfg.accordion_duration_ms
+                        DURATION_SM_MS
                     } else {
-                        cfg.accordion_collapse_ms()
+                        DURATION_SM_EXIT_MS
                     },
-                    OUT_CURVE,
+                    EASE_OUT_STRONG,
                     w,
                 );
                 let icon = crate::widgets::icon(glyph, size, color)

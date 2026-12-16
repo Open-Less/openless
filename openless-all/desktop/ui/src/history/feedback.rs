@@ -66,11 +66,11 @@ impl Workspace {
                         s.history.content.set_offset(Point::default());
                     }
                     Err(e) => {
+                        log::warn!("[openless:repolish] {e}");
                         state.error = Some(if e.is::<tokio::time::error::Elapsed>() {
                             s.lang.t("history.repolish.timeout")
                         } else {
-                            s.lang
-                                .fmt("history.repolish.failed", &[("err", e.to_string())])
+                            e.to_string().into()
                         });
                     }
                 }
@@ -116,7 +116,15 @@ impl Workspace {
                         s.history.polish = None;
                         s.toast(s.t("common.saved"), false, cx);
                     }
-                    Err(error) => s.toast(error.to_string(), true, cx),
+                    Err(error) => s.toast(
+                        crate::error_map::map_toast(
+                            &s.lang,
+                            ErrorScope::History,
+                            &error.to_string(),
+                        ),
+                        true,
+                        cx,
+                    ),
                 }
             },
         );
@@ -167,9 +175,10 @@ impl Workspace {
                         if value.candidates.is_empty() {
                             s.desktop.core.cancel_history_learning(&target);
                             if !value.expression_recorded {
-                                s.toast(s.t("historyLearning.noLearning"), false, cx);
+                                s.history.learning_done = Some(id);
                             }
                         } else {
+                            s.history.learning_done = None;
                             s.history.learning = Some((id, target, value));
                         }
                     },
@@ -181,6 +190,19 @@ impl Workspace {
     }
 
     pub(super) fn learning(&self, id: &str, cx: &Context<Self>) -> Option<Div> {
+        if self.history.learning_done.as_deref() == Some(id) && self.history.learning.is_none() {
+            return Some(
+                col().flex_shrink_0().child(
+                    self.empty_state(
+                        "history-learning-all-done",
+                        EmptySize::Card,
+                        EmptyKind::AllDone,
+                        self.t("emptyStates.allDone.historyLearningTitle"),
+                    )
+                    .icon("circle-check"),
+                ),
+            );
+        }
         let (_, token, result) = self
             .history
             .learning

@@ -1,10 +1,11 @@
 use crate::motion::{
-    IN_CURVE, OUT_CURVE, SM, TOOLBAR_BUTTON_DURATION_MS, TOOLBAR_CONTENT_MS, TOOLBAR_EXIT_MS,
-    TOOLBAR_MATERIAL_MS, TOOLBAR_SURFACE_OPACITY_MS, TOOLBAR_SURFACE_TRANSFORM_MS, config,
+    EASE_IN, EASE_IN_OUT, EASE_OUT, EASE_OUT_STRONG, SM, TOOLBAR_BUTTON_DURATION_MS,
+    TOOLBAR_CONTENT_MS, TOOLBAR_EXIT_MS, TOOLBAR_MATERIAL_MS, TOOLBAR_SURFACE_OPACITY_MS,
+    TOOLBAR_SURFACE_TRANSFORM_MS, config,
 };
 use openless_capsule::{
     Frame,
-    motion::{MORPH, ProcessingSweep, Tween, Waveform},
+    motion::{ProcessingSweep, Tween, Waveform},
 };
 
 pub(super) struct Transition {
@@ -84,7 +85,7 @@ impl Transition {
             let cfg = config();
             let seconds = |ms: f32| f64::from(cfg.scale_ms(ms)) * 0.001;
             self.width
-                .set(now, width, seconds(TOOLBAR_MATERIAL_MS), 0., OUT_CURVE);
+                .set(now, width, seconds(TOOLBAR_MATERIAL_MS), 0., EASE_IN_OUT);
             self.opacity.set(
                 now,
                 visible,
@@ -94,7 +95,7 @@ impl Transition {
                     TOOLBAR_SURFACE_OPACITY_MS
                 }),
                 0.,
-                if exit { IN_CURVE } else { OUT_CURVE },
+                if exit { EASE_IN } else { EASE_OUT },
             );
             self.presence.set(
                 now,
@@ -105,38 +106,39 @@ impl Transition {
                     TOOLBAR_SURFACE_TRANSFORM_MS
                 }),
                 0.,
-                if exit { IN_CURVE } else { OUT_CURVE },
+                if exit { EASE_IN } else { EASE_OUT },
             );
             self.entrance.set(
                 now,
                 1.,
                 seconds(TOOLBAR_BUTTON_DURATION_MS),
                 seconds(cfg.toolbar_lag_ms),
-                OUT_CURVE,
+                EASE_OUT_STRONG,
             );
             self.layer.set(
                 now,
                 layer,
                 seconds(TOOLBAR_CONTENT_MS),
                 seconds(cfg.toolbar_content_lag_ms()),
-                OUT_CURVE,
+                EASE_OUT_STRONG,
             );
             self.actions.set(
                 now,
                 controls,
-                seconds(150.),
+                seconds(160.),
                 if processing { seconds(50.) } else { 0. },
-                MORPH,
+                EASE_OUT_STRONG,
             );
             self.status.set(
                 now,
                 1. - layer,
-                seconds(150.),
+                seconds(160.),
                 if recording { 0. } else { seconds(120.) },
-                MORPH,
+                EASE_OUT_STRONG,
             );
             if let Some(bottom) = badge {
-                self.badge_bottom.set(now, bottom, seconds(SM), 0., OUT_CURVE)
+                self.badge_bottom
+                    .set(now, bottom, seconds(SM), 0., EASE_IN_OUT)
             }
         }
         self.sweep

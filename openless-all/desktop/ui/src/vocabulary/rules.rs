@@ -149,16 +149,37 @@ impl Workspace {
             )
             .child(settings);
         if self.vocabulary.data.rules.is_empty() {
+            if self.vocabulary.loading && self.vocabulary.error.is_none() {
+                return page.child(
+                    div()
+                        .flex_1()
+                        .child(crate::skeleton::list_rows("rules-skel", p, 4)),
+                );
+            }
+            if let Some(raw) = &self.vocabulary.error {
+                return page.child(self.empty_failed(
+                    "rules-failed",
+                    EmptySize::Page,
+                    ErrorScope::Corrections,
+                    raw,
+                    self.vocabulary.loading,
+                    self.click(cx, |s, _, cx| s.refresh_vocabulary(cx)),
+                ));
+            }
             return page.child(
-                p.empty(
-                    "filter",
+                self.empty_state(
+                    "rules-first-use",
+                    EmptySize::Page,
+                    EmptyKind::FirstUse,
                     self.t("emptyStates.firstUse.correctionsTitle"),
-                    self.t("vocab.corrections.tip"),
                 )
-                .child(
-                    p.button("rule-focus", self.t("emptyStates.firstUse.correctionsAdd"))
-                        .on_press(self.click(cx, |s, w, cx| s.focus_input("pattern", w, cx))),
-                ),
+                .description(self.t("vocab.corrections.tip"))
+                .icon("arrow-left-right")
+                .primary(EmptyAction::new(
+                    "rule-focus",
+                    self.t("emptyStates.firstUse.correctionsAdd"),
+                    self.click(cx, |s, w, cx| s.focus_input("pattern", w, cx)),
+                )),
             );
         }
         let indexes = self

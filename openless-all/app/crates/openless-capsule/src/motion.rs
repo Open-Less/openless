@@ -2,10 +2,12 @@
 pub struct Ease(pub f32, pub f32, pub f32, pub f32);
 
 pub const LINEAR: Ease = Ease(0.0, 0.0, 1.0, 1.0);
-pub const EASE: Ease = Ease(0.25, 0.1, 0.25, 1.0);
-#[cfg(test)]
+pub const EASE_OUT: Ease = Ease(0.0, 0.0, 0.58, 1.0);
+pub const EASE_OUT_STRONG: Ease = Ease(0.22, 1.0, 0.36, 1.0);
+pub const EASE_IN: Ease = Ease(0.42, 0.0, 1.0, 1.0);
 pub const EASE_IN_OUT: Ease = Ease(0.42, 0.0, 0.58, 1.0);
-pub const MORPH: Ease = Ease(0.22, 1.0, 0.36, 1.0);
+pub const EASE_OVERSHOOT: Ease = Ease(0.34, 1.56, 0.64, 1.0);
+pub const MORPH: Ease = EASE_OUT_STRONG;
 
 impl Ease {
     pub fn at(self, t: f32) -> f32 {
@@ -233,11 +235,11 @@ impl ProcessingSweep {
     const ADVANCE_SECS: f64 = 4.2;
     const SURGE_SECS: f64 = 0.22;
     const FADE_DELAY_SECS: f64 = 0.18;
-    const FADE_DURATION_SECS: f64 = 0.22;
+    const FADE_DURATION_SECS: f64 = 0.16;
 
     fn curve(elapsed: f64) -> f32 {
         let progress = (elapsed / Self::ADVANCE_SECS) as f32;
-        Self::ASYMPTOTIC_CAP as f32 * Ease(0.16, 0.82, 0.3, 1.0).at(progress)
+        Self::ASYMPTOTIC_CAP as f32 * EASE_OUT.at(progress)
     }
 
     pub fn update(
@@ -293,13 +295,12 @@ impl ProcessingSweep {
             return None;
         }
         let u = (dt / Self::SURGE_SECS).clamp(0.0, 1.0) as f32;
-        let eased = MORPH.at(u);
+        let eased = EASE_OUT_STRONG.at(u);
         let progress = from + (1.0 - from) * eased;
         let alpha = if dt <= Self::FADE_DELAY_SECS {
             1.0
         } else {
-            1.0 - Ease(0.0, 0.0, 0.58, 1.0)
-                .at(((dt - Self::FADE_DELAY_SECS) / Self::FADE_DURATION_SECS) as f32)
+            1.0 - EASE_IN.at(((dt - Self::FADE_DELAY_SECS) / Self::FADE_DURATION_SECS) as f32)
         };
         Some((progress, alpha))
     }
@@ -315,12 +316,20 @@ mod tests {
 
     #[test]
     fn eases_hit_their_endpoints_and_the_morph_curve_front_loads_motion() {
-        for ease in [LINEAR, EASE, EASE_IN_OUT, MORPH] {
+        for ease in [
+            LINEAR,
+            EASE_OUT,
+            EASE_OUT_STRONG,
+            EASE_IN,
+            EASE_IN_OUT,
+            EASE_OVERSHOOT,
+        ] {
             assert_eq!(ease.at(0.0), 0.0);
             assert_eq!(ease.at(1.0), 1.0);
         }
         assert!((EASE_IN_OUT.at(0.5) - 0.5).abs() < 1e-3);
-        assert!(MORPH.at(0.5) > 0.85);
+        assert!(EASE_OUT_STRONG.at(0.5) > 0.85);
+        assert!(EASE_OVERSHOOT.at(0.6) > 1.0);
     }
 
     #[test]

@@ -345,16 +345,26 @@ impl Workspace {
                 ))
             });
         if let Some(error) = &u.error {
+            return page.child(self.empty_failed(
+                "usage-failed",
+                EmptySize::Page,
+                ErrorScope::Usage,
+                error,
+                u.loading,
+                self.click(cx, |s, _, cx| s.read_usage(cx)),
+            ));
+        }
+        if u.loading && d.days.is_empty() && d.purpose.is_empty() {
             return page.child(
-                p.empty(
-                    "alert",
-                    self.t("emptyStates.failed.usageTitle"),
-                    error.clone(),
-                )
-                .child(
-                    p.button("retry", self.t("common.retry"))
-                        .on_press(self.click(cx, |s, _, cx| s.read_usage(cx))),
-                ),
+                col()
+                    .flex_1()
+                    .gap(dp(12.))
+                    .child(crate::skeleton::card_grid("usage-metrics-skel", p, 4, 4, 96.))
+                    .child(
+                        p.card()
+                            .h(dp(240.))
+                            .child(crate::skeleton::chart_bars("usage-chart-skel", p, 7)),
+                    ),
             );
         }
         if u.tab == 2 {
@@ -367,11 +377,16 @@ impl Workspace {
             .flex_1();
         if u.tab == 1 {
             if d.purpose.is_empty() {
-                content = content.child(p.empty(
-                    "overview",
-                    self.t("overview.metricNoData"),
-                    self.t("ledger.description"),
-                ));
+                content = content.child(
+                    self.empty_state(
+                        "usage-purpose-empty",
+                        EmptySize::Page,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.usageServicesTitle"),
+                    )
+                    .description(self.t("ledger.description"))
+                    .icon("chart-bar"),
+                );
             }
             for ((purpose, model), data) in &d.purpose {
                 content = content.child(
@@ -508,7 +523,10 @@ impl Workspace {
                     ))
                     .child(p.badge(self.lang.count("ledger.peak", peak))),
             )
-            .child(
+            .child(if d.days.is_empty() {
+                crate::skeleton::chart_bars("usage-daily-skel", p, u.days.min(15))
+                    .into_any_element()
+            } else {
                 div()
                     .hover_group("usage-daily")
                     .flex()
@@ -541,8 +559,9 @@ impl Workspace {
                                     .h(relative(*n as f32 / peak.max(1) as f32 * 0.8)),
                             )
                             .hover_label_in("usage-daily", Placement::Top, title)
-                    })),
-            )
+                    }))
+                    .into_any_element()
+            })
             .child(
                 row().justify_between().children(
                     d.days
@@ -576,7 +595,15 @@ impl Workspace {
                 .overflow_y_scroll()
                 .gap(dp(10.))
                 .when(models.is_empty(), |d| {
-                    d.child(label(self.t("overview.metricNoData"), 13., p.muted))
+                    d.child(
+                        self.empty_state(
+                            "usage-cache-empty",
+                            EmptySize::Card,
+                            EmptyKind::FirstUse,
+                            self.t("emptyStates.firstUse.usageCacheTitle"),
+                        )
+                        .icon("chart-bar"),
+                    )
                 })
                 .children(models.into_iter().map(|(key, t)| {
                     col()
@@ -612,7 +639,15 @@ impl Workspace {
                 .overflow_y_scroll()
                 .gap(dp(10.))
                 .when(calls.is_empty(), |d| {
-                    d.child(label(self.t("overview.metricNoData"), 13., p.muted))
+                    d.child(
+                        self.empty_state(
+                            "usage-calls-empty",
+                            EmptySize::Card,
+                            EmptyKind::FirstUse,
+                            self.t("emptyStates.firstUse.usageServicesTitle"),
+                        )
+                        .icon("layers"),
+                    )
                 })
                 .children(calls.into_iter().map(|((stage, model), n)| {
                     col()

@@ -3105,7 +3105,11 @@
       "voiceEditStart": "开始语音编辑",
       "repolishNoPacksTitle": "没有可用的风格包",
       "repolishNoTranscriptTitle": "无可润色原文",
-      "repolishManagePacks": "管理风格包"
+      "repolishManagePacks": "管理风格包",
+      "overviewActivityTitle": "还没有活动记录",
+      "repolishEmptyTitle": "尚未生成润色结果",
+      "appCategoryEmptyTitle": "该分类下暂无应用",
+      "hotwordWaitingTitle": "等待下一次听写记录热词命中…"
     },
     "noResults": {
       "historyTitle": "没有匹配「{{query}}」的记录",
@@ -3121,10 +3125,13 @@
       "shortcutsDesc": "清除搜索或切换回全部分类。",
       "appsTitle": "没有匹配「{{query}}」的应用",
       "languagesTitle": "没有匹配「{{query}}」的语言",
-      "optionsQuery": "没有匹配「{{query}}」的选项"
+      "optionsQuery": "没有匹配「{{query}}」的选项",
+      "shortcutsQueryTitle": "没有匹配「{{query}}」的快捷键",
+      "appsDesc": "检查应用名称拼写，或清除搜索查看全部应用。"
     },
     "allDone": {
-      "historyLearningTitle": "这条修改已无需补充学习"
+      "historyLearningTitle": "这条修改已无需补充学习",
+      "mergeNoConflictsTitle": "没有需要处理的冲突，可以直接合并恢复"
     },
     "failed": {
       "genericTitle": "加载失败",
@@ -3169,7 +3176,18 @@
       "remoteInputTitle": "远程输入服务启动失败",
       "remoteInputDesc": "请检查局域网设置后重试。",
       "remoteInputPortTitle": "远程输入端口已被占用",
-      "remoteInputPortDesc": "更换端口或关闭占用端口的程序后重试。"
+      "remoteInputPortDesc": "更换端口或关闭占用端口的程序后重试。",
+      "overviewAppsTitle": "无法加载应用排行",
+      "repolishTitle": "无法完成重新润色",
+      "repolishDesc": "润色请求未成功，原文与历史记录未丢失。",
+      "retranscribeTitle": "无法重新转写",
+      "retranscribeDesc": "转写未成功，录音与原有内容未丢失。",
+      "videoTitle": "无法播放演示视频",
+      "videoDesc": "视频解码失败，请重试。",
+      "startupTitle": "无法启动 OpenLess 服务",
+      "startupDesc": "初始化本地服务时遇到问题，你的本地数据未丢失。",
+      "cloudSyncUnavailableTitle": "云同步服务暂时不可用",
+      "cloudSyncUnavailableDesc": "无法读取同步状态，本地数据未受影响。"
     },
     "noAccess": {
       "myPacksTitle": "登录后查看我的风格包",
@@ -3189,7 +3207,10 @@
       "siwcRequiredTitle": "需要连接 ChatGPT 账号",
       "siwcReauthTitle": "需要重新授权 ChatGPT 账号",
       "siwcConnect": "连接账号",
-      "siwcReauth": "重新授权"
+      "siwcReauth": "重新授权",
+      "marketplaceLikedSignInTitle": "登录后查看赞过的风格包",
+      "marketplaceLikedSignInDesc": "使用 GitHub 账号登录后即可查看你点赞收藏的风格包。",
+      "micCheckingTitle": "正在检测麦克风…"
     }
   },
   "vocabGroups": {

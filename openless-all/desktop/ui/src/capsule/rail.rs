@@ -1,7 +1,7 @@
 use super::panel::shadow;
 use crate::widgets::{Palette, row};
 use gpui::{prelude::*, *};
-use openless_capsule::motion::{MORPH, Spring};
+use openless_capsule::motion::{EASE_OUT_STRONG, Spring};
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -233,7 +233,7 @@ impl Caption {
             let mut alpha = if reduced || age >= FADE {
                 1.
             } else {
-                MORPH.at((age / FADE) as f32)
+                EASE_OUT_STRONG.at((age / FADE) as f32)
             };
             if overflow {
                 let center = f32::from(x - track.left()) + self.font * 0.45;

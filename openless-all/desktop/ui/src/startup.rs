@@ -90,47 +90,64 @@ impl Render for Waiting {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ));
         let lang = Language::new("system");
-        let contents = col()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap(dp(12.))
-            .bg(p.bg)
-            .child(img("app/logo.png").size(dp(64.)))
-            .child(label("OpenLess", 20., p.ink).font_weight(FontWeight::SEMIBOLD))
-            .when_else(
-                self.failed,
-                |d| d.child(label(lang.t("common.settingsLoadFailed"), 14., p.red)),
-                |d| {
-                    let status = if self.keychain {
-                        "desktop.keychainWait"
-                    } else {
-                        "common.loading"
-                    };
-                    d.when_else(
-                        self.keychain,
-                        |d| d.child(icon("lock", 16., p.secondary)),
-                        |d| d.child(Spinner::new()),
+        let contents = if self.failed {
+            let mapped = crate::error_map::map_error(&lang, ErrorScope::Startup, "");
+            col()
+                .size_full()
+                .bg(p.bg)
+                .child(
+                    EmptyState::new(
+                        "startup-failed",
+                        EmptySize::Page,
+                        EmptyKind::Failed,
+                        p,
+                        mapped.title,
                     )
-                    .child(
-                        paragraph(lang.t(status), 13., p.muted)
-                            .max_w(dp(380.))
-                            .text_center(),
-                    )
-                },
-            )
-            .child(
-                p.button(
-                    "quit-loader",
-                    lang.t(if self.failed {
-                        "common.close"
-                    } else {
-                        "common.cancel"
-                    }),
+                    .description(mapped.description)
+                    .icon("circle-alert")
+                    .primary(EmptyAction::new(
+                        "quit-loader",
+                        lang.t("common.close"),
+                        |_, _, cx| cx.quit(),
+                    )),
                 )
-                .on_press(|_, _, cx| cx.quit()),
-            )
-            .child(drag_bar());
+                .child(drag_bar())
+        } else {
+            let status = if self.keychain {
+                "desktop.keychainWait"
+            } else {
+                "common.loading"
+            };
+            col()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap(dp(12.))
+                .bg(p.bg)
+                .child(img("app/logo.png").size(dp(64.)))
+                .child(label("OpenLess", 20., p.ink).font_weight(FontWeight::SEMIBOLD))
+                .when_else(
+                    self.keychain,
+                    |d| d.child(icon("lock", 16., p.secondary)),
+                    |d| {
+                        if crate::capsule::reduced_motion() {
+                            d.child(icon("refresh", 16., p.secondary))
+                        } else {
+                            d.child(Spinner::new())
+                        }
+                    },
+                )
+                .child(
+                    paragraph(lang.t(status), 13., p.muted)
+                        .max_w(dp(380.))
+                        .text_center(),
+                )
+                .child(
+                    p.button("quit-loader", lang.t("common.cancel"))
+                        .on_press(|_, _, cx| cx.quit()),
+                )
+                .child(drag_bar())
+        };
         crate::access::root(contents, self.failed)
     }
 }

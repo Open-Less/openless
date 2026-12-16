@@ -10,8 +10,8 @@ use std::{
 
 pub const LABEL_OPEN_DELAY: Duration = Duration::from_millis(500);
 pub const LABEL_COOLDOWN: Duration = Duration::from_millis(400);
-pub const LABEL_ENTER_MS: f32 = 140.0;
-pub const LABEL_EXIT_MS: f32 = 60.0;
+pub const LABEL_ENTER_MS: f32 = crate::motion::TOOLTIP_DURATION_MS;
+pub const LABEL_EXIT_MS: f32 = crate::motion::TOOLTIP_EXIT_MS;
 
 #[allow(dead_code)]
 pub const CARD_OPEN_DELAY: Duration = Duration::from_millis(700);
@@ -178,7 +178,7 @@ impl HoverLabelState {
         });
         let ms = now.saturating_duration_since(active.opened_at).as_secs_f32() * 1000.0;
         let t = (ms / dur.max(1.0)).clamp(0.0, 1.0);
-        crate::motion::OUT_CURVE.at(t)
+        crate::motion::EASE_OUT.at(t)
     }
 
     fn begin_exit(&mut self, active: ActiveLabel, now: Instant) {
@@ -1385,7 +1385,7 @@ fn anchored_origin(
 }
 
 /// Renders the single floating hover-label layer for the current window.
-/// Pure fade (`140ms` in, `60ms` out), anchored to the active trigger with viewport clamping.
+/// Pure fade (`150ms` in, `120ms` out), anchored to the active trigger with viewport clamping.
 pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
     let host = host_for(window, cx);
     let now = Instant::now();
@@ -1406,11 +1406,15 @@ pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
                 });
                 let ms = now.saturating_duration_since(active.opened_at).as_secs_f32() * 1000.0;
                 let t = (ms / dur.max(1.0)).clamp(0.0, 1.0);
-                crate::motion::OUT_CURVE.at(t)
+                crate::motion::EASE_OUT.at(t)
             };
             (active.spec, opacity, active.pinned, opacity < 0.999)
         } else if let Some(exiting) = h.state.exiting.clone() {
-            let dur = cfg.scale_ms(LABEL_EXIT_MS);
+            let dur = cfg.scale_ms(if reduced {
+                crate::motion::REDUCED
+            } else {
+                LABEL_EXIT_MS
+            });
             let ms = now.saturating_duration_since(exiting.closed_at).as_secs_f32() * 1000.0;
             if transitions_off || ms >= dur {
                 h.state.exiting = None;
@@ -1418,7 +1422,7 @@ pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
                 return None;
             }
             let t = (ms / dur.max(1.0)).clamp(0.0, 1.0);
-            let opacity = exiting.from_opacity * (1.0 - crate::motion::IN_CURVE.at(t));
+            let opacity = exiting.from_opacity * (1.0 - crate::motion::EASE_IN.at(t));
             (exiting.spec, opacity, false, true)
         } else {
             h.popup_bounds = None;

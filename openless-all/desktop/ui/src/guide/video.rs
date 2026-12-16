@@ -221,6 +221,55 @@ impl Drop for Video {
     }
 }
 impl Video {
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        self.stop_audio();
+        self.failed = false;
+        self.paused = false;
+        self.epoch = self.epoch.wrapping_add(1);
+        if let Some(old) = self.frame.take() {
+            cx.drop_image(old.image, None);
+        }
+        let assets = Assets::get(self.key);
+        let (control, events) = mpsc::channel();
+        let (output, stream) = async_channel::bounded(1);
+        self.control = control;
+        let epoch = self.epoch;
+        let _ = self.control.send(Playback::Seek(0., epoch));
+        let job = tokio::task::spawn_blocking(move || decode(assets, events, output));
+        cx.spawn(async move |view, cx| {
+            while let Ok(frame) = stream.recv().await {
+                if view
+                    .update(cx, |v, cx| {
+                        if frame.epoch != v.epoch {
+                            return;
+                        }
+                        if let Some(old) = v.frame.take() {
+                            if frame.at < old.at
+                                && let Some(track) = &v.audio
+                            {
+                                track.seek_ms(frame.at.as_millis() as u64)
+                            }
+                            cx.drop_image(old.image, None);
+                        }
+                        v.frame = Some(frame);
+                        cx.notify()
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            if !matches!(job.await, Ok(Ok(()))) {
+                let _ = view.update(cx, |v, cx| {
+                    v.failed = true;
+                    cx.notify()
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn new(
         key: &'static str,
         platform: Arc<dyn Platform>,
@@ -507,9 +556,34 @@ impl Render for Video {
                         )
                     })
                     .when(self.frame.is_none() && !self.failed, |d| {
-                        d.child(gpui_component::spinner::Spinner::new())
+                        if crate::capsule::reduced_motion() {
+                            d.child(icon("refresh", 18., white().opacity(0.75)))
+                        } else {
+                            d.child(gpui_component::spinner::Spinner::new())
+                        }
                     })
-                    .when(self.failed, |d| d.child(icon("alert", 24., p.red)))
+                    .when(self.failed, |d| {
+                        let lang = crate::locale::Language::new("system");
+                        let dark_p = Palette::new(true);
+                        d.px(dp(16.)).child(
+                            EmptyState::new(
+                                "guide-video-failed",
+                                EmptySize::Card,
+                                EmptyKind::Failed,
+                                dark_p,
+                                lang.t("emptyStates.failed.videoTitle"),
+                            )
+                            .icon("video-off")
+                            .primary(
+                                EmptyAction::new(
+                                    "retry-guide-video",
+                                    lang.t("emptyStates.tryAgain"),
+                                    cx.listener(|s, _, _, cx| s.retry(cx)),
+                                )
+                                .retry(false),
+                            ),
+                        )
+                    })
                     .when(self.paused && self.frame.is_some(), |d| {
                         d.child(
                             div()
@@ -533,8 +607,10 @@ impl Render for Video {
                                 ),
                         )
                     })
-                    .on_press(cx.listener(|s, _, _, cx| s.toggle(cx))),
+                    .when(!self.failed, |d| {
+                        d.on_press(cx.listener(|s, _, _, cx| s.toggle(cx)))
+                    }),
             )
-            .child(controls)
+            .when(!self.failed, |d| d.child(controls))
     }
 }

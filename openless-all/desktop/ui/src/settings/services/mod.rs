@@ -423,7 +423,10 @@ impl Workspace {
             body = body.child(bar);
         }
         if self.settings.services.opening {
-            return body.child(label(self.t("common.loading"), 13., p.muted));
+            return body.child(
+                self.group_card("")
+                    .child(crate::skeleton::settings_rows("services-open-skel", p, 3)),
+            );
         }
         let content = match selected {
             "connections" => self
@@ -451,7 +454,11 @@ impl Workspace {
     }
     pub(crate) fn guide_service_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.settings.services.opening {
-            return label(self.t("common.loading"), 13., self.p.muted);
+            return self.group_card("").child(crate::skeleton::settings_rows(
+                "guide-services-open-skel",
+                self.p,
+                3,
+            ));
         }
         if self.model_manager_open() {
             return self.model_content(cx);

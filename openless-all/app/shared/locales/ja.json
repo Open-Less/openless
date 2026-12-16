@@ -3105,7 +3105,11 @@
       "voiceEditStart": "音声編集を開始",
       "repolishNoPacksTitle": "有効なスタイルパックがありません",
       "repolishNoTranscriptTitle": "整形できる原文がありません",
-      "repolishManagePacks": "パックを管理"
+      "repolishManagePacks": "パックを管理",
+      "overviewActivityTitle": "アクティビティはまだありません",
+      "repolishEmptyTitle": "推敲結果はまだありません",
+      "appCategoryEmptyTitle": "このカテゴリにアプリはまだありません",
+      "hotwordWaitingTitle": "次回の音声入力でホットワード一致を記録します…"
     },
     "noResults": {
       "historyTitle": "「{{query}}」に一致する履歴がありません",
@@ -3121,10 +3125,13 @@
       "shortcutsDesc": "検索をクリアするか、すべてのカテゴリを表示してください。",
       "appsTitle": "「{{query}}」に一致するアプリがありません",
       "languagesTitle": "「{{query}}」に一致する言語がありません",
-      "optionsQuery": "「{{query}}」に一致する項目がありません"
+      "optionsQuery": "「{{query}}」に一致する項目がありません",
+      "shortcutsQueryTitle": "「{{query}}」に一致するショートカットはありません",
+      "appsDesc": "スペルを確認するか、検索をクリアしてすべてのアプリを表示してください。"
     },
     "allDone": {
-      "historyLearningTitle": "新しく学習する内容はありません"
+      "historyLearningTitle": "新しく学習する内容はありません",
+      "mergeNoConflictsTitle": "競合はありません。そのままマージして復元できます"
     },
     "failed": {
       "genericTitle": "読み込めませんでした",
@@ -3169,7 +3176,18 @@
       "remoteInputTitle": "リモート入力を起動できませんでした",
       "remoteInputDesc": "ネットワーク設定を確認して再試行してください。",
       "remoteInputPortTitle": "ポートがすでに使用されています",
-      "remoteInputPortDesc": "別のポートに変更するか、競合するアプリを終了して再試行してください。"
+      "remoteInputPortDesc": "別のポートに変更するか、競合するアプリを終了して再試行してください。",
+      "overviewAppsTitle": "アプリランキングを読み込めませんでした",
+      "repolishTitle": "再推敲を完了できませんでした",
+      "repolishDesc": "推敲リクエストに失敗しましたが、元のテキストと履歴は失われていません。",
+      "retranscribeTitle": "再文字起こしできませんでした",
+      "retranscribeDesc": "文字起こしに失敗しましたが、録音と元の内容は保持されています。",
+      "videoTitle": "チュートリアル動画を再生できませんでした",
+      "videoDesc": "動画のデコードに失敗しました。もう一度お試しください。",
+      "startupTitle": "OpenLess サービスを起動できませんでした",
+      "startupDesc": "ローカルサービスの初期化に失敗しました。ローカルデータは失われていません。",
+      "cloudSyncUnavailableTitle": "クラウド同期は現在利用できません",
+      "cloudSyncUnavailableDesc": "同期状態を読み込めませんでした。ローカルデータに影響はありません。"
     },
     "noAccess": {
       "myPacksTitle": "サインインしてマイパックを表示",
@@ -3189,7 +3207,10 @@
       "siwcRequiredTitle": "ChatGPT アカウントの連携が必要です",
       "siwcReauthTitle": "ChatGPT アカウントの再認証が必要です",
       "siwcConnect": "アカウントを連携",
-      "siwcReauth": "再認証"
+      "siwcReauth": "再認証",
+      "marketplaceLikedSignInTitle": "ログインしていいねしたスタイルパックを表示",
+      "marketplaceLikedSignInDesc": "GitHub アカウントでログインすると、いいねしたスタイルパックを確認できます。",
+      "micCheckingTitle": "マイクを確認中…"
     }
   },
   "vocabGroups": {

@@ -3105,7 +3105,11 @@
       "voiceEditStart": "음성 편집 시작",
       "repolishNoPacksTitle": "사용 가능한 스타일 팩이 없습니다",
       "repolishNoTranscriptTitle": "다듬을 원문이 없습니다",
-      "repolishManagePacks": "스타일 팩 관리"
+      "repolishManagePacks": "스타일 팩 관리",
+      "overviewActivityTitle": "아직 활동 기록이 없습니다",
+      "repolishEmptyTitle": "아직 다듬은 결과가 없습니다",
+      "appCategoryEmptyTitle": "이 카테고리에 앱이 없습니다",
+      "hotwordWaitingTitle": "다음 받아쓰기에서 핫워드 일치 기록을 기다리는 중…"
     },
     "noResults": {
       "historyTitle": "\"{{query}}\"와 일치하는 기록이 없습니다",
@@ -3121,10 +3125,13 @@
       "shortcutsDesc": "검색을 지우거나 전체 카테고리를 표시하세요.",
       "appsTitle": "\"{{query}}\"와 일치하는 앱이 없습니다",
       "languagesTitle": "\"{{query}}\"와 일치하는 언어가 없습니다",
-      "optionsQuery": "\"{{query}}\"와 일치하는 옵션이 없습니다"
+      "optionsQuery": "\"{{query}}\"와 일치하는 옵션이 없습니다",
+      "shortcutsQueryTitle": "\"{{query}}\"와 일치하는 단축키가 없습니다",
+      "appsDesc": "철자를 확인하거나 검색을 지워 전체 앱을 확인하세요."
     },
     "allDone": {
-      "historyLearningTitle": "추가로 학습할 내용이 없습니다"
+      "historyLearningTitle": "추가로 학습할 내용이 없습니다",
+      "mergeNoConflictsTitle": "해결할 충돌이 없어 바로 병합 복원할 수 있습니다"
     },
     "failed": {
       "genericTitle": "불러오지 못했습니다",
@@ -3169,7 +3176,18 @@
       "remoteInputTitle": "원격 입력을 시작하지 못했습니다",
       "remoteInputDesc": "로컬 네트워크 설정을 확인한 뒤 다시 시도해 주세요.",
       "remoteInputPortTitle": "원격 입력 포트가 이미 사용 중입니다",
-      "remoteInputPortDesc": "다른 포트를 선택하거나 충돌하는 앱을 종료한 뒤 다시 시도하세요."
+      "remoteInputPortDesc": "다른 포트를 선택하거나 충돌하는 앱을 종료한 뒤 다시 시도하세요.",
+      "overviewAppsTitle": "앱 순위를 불러올 수 없습니다",
+      "repolishTitle": "다시 다듬기를 완료할 수 없습니다",
+      "repolishDesc": "다듬기 요청에 실패했지만 원본 텍스트와 기록은 안전합니다.",
+      "retranscribeTitle": "다시 전사할 수 없습니다",
+      "retranscribeDesc": "전사에 실패했지만 녹음과 기존 내용은 안전합니다.",
+      "videoTitle": "안내 동영상을 재생할 수 없습니다",
+      "videoDesc": "동영상 디코딩에 실패했습니다. 다시 시도해 주세요.",
+      "startupTitle": "OpenLess 서비스를 시작할 수 없습니다",
+      "startupDesc": "로컬 서비스 초기화 중 오류가 발생했습니다. 로컬 데이터는 안전합니다.",
+      "cloudSyncUnavailableTitle": "클라우드 동기화를 지금 사용할 수 없습니다",
+      "cloudSyncUnavailableDesc": "동기화 상태를 읽지 못했습니다. 로컬 데이터에는 영향이 없습니다."
     },
     "noAccess": {
       "myPacksTitle": "로그인하여 내 팩 보기",
@@ -3189,7 +3207,10 @@
       "siwcRequiredTitle": "ChatGPT 계정 연결이 필요합니다",
       "siwcReauthTitle": "ChatGPT 계정 재인증이 필요합니다",
       "siwcConnect": "계정 연결",
-      "siwcReauth": "다시 인증"
+      "siwcReauth": "다시 인증",
+      "marketplaceLikedSignInTitle": "로그인하여 좋아요한 스타일 팩 보기",
+      "marketplaceLikedSignInDesc": "GitHub 계정으로 로그인하면 좋아요한 스타일 팩을 확인할 수 있습니다.",
+      "micCheckingTitle": "마이크 확인 중…"
     }
   },
   "vocabGroups": {

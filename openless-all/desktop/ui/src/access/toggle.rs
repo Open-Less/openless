@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    motion::{OUT_CURVE, Scalar},
+    motion::{DURATION_HOVER_MS, DURATION_SM_MS, EASE_OUT, EASE_OVERSHOOT, Scalar},
     widgets::{Palette, dp},
 };
 use gpui::{BoxShadow, div, point, px, rgb, rgba};
@@ -36,8 +36,8 @@ impl RenderOnce for Toggle {
         let (position, color) = window.with_global_id(id.clone(), |id, w| {
             w.with_element_state(id, |state: Option<[Scalar; 2]>, w| {
                 let mut motion = state.unwrap_or_else(|| [Scalar::at(target), Scalar::at(target)]);
-                let position = motion[0].value(target, 200., OUT_CURVE, w);
-                let color = motion[1].value(target, 160., OUT_CURVE, w);
+                let position = motion[0].value(target, DURATION_SM_MS * 1.5, EASE_OVERSHOOT, w);
+                let color = motion[1].value(target, DURATION_HOVER_MS, EASE_OUT, w);
                 ((position, color), motion)
             })
         });

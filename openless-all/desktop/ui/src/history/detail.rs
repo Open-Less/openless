@@ -330,11 +330,36 @@ impl Workspace {
         if tab == Tab::Polish {
             body = body.child(self.polish_panel(r, w, cx));
         } else if tab == Tab::Recognition && self.history.pending == Some(Pending::Recognition) {
-            body = body.child(label(self.t("history.retranscribing"), 13., p.secondary));
+            body = body.child(crate::skeleton::detail_lines("retranscribe-skel", p));
         } else if tab == Tab::Recognition
             && let Some(Err(error)) = &self.history.recognition
         {
-            body = body.child(paragraph(error.clone(), 13., p.red));
+            let retry_id = r.id.clone();
+            let busy = self.history.pending == Some(Pending::Recognition);
+            let mut failed = self
+                .empty_state(
+                    "history-retranscribe-failed",
+                    EmptySize::Card,
+                    EmptyKind::Failed,
+                    self.t("emptyStates.failed.retranscribeTitle"),
+                )
+                .icon("circle-alert")
+                .details(
+                    Some(error.clone()),
+                    self.t("emptyStates.showDetails"),
+                    self.t("emptyStates.hideDetails"),
+                );
+            if has_audio {
+                failed = failed.primary(
+                    EmptyAction::new(
+                        "retry-retranscribe",
+                        self.t("emptyStates.tryAgain"),
+                        self.click(cx, move |s, _, cx| s.retranscribe(&retry_id, cx)),
+                    )
+                    .retry(busy),
+                );
+            }
+            body = body.child(failed);
         } else if text.trim().is_empty() {
             let error = r
                 .error_code
@@ -344,15 +369,28 @@ impl Workspace {
                     other => other,
                 })
                 .and_then(|code| self.lang.find(&format!("history.failedStatus.{code}")));
-            body = body.child(p.empty(
-                "mic",
-                error.unwrap_or_else(|| self.t("quickNote.noTranscript")),
-                self.t(if has_audio {
+            let mut empty = self
+                .empty_state(
+                    "history-empty-transcript",
+                    EmptySize::Page,
+                    EmptyKind::FirstUse,
+                    error.unwrap_or_else(|| self.t("quickNote.noTranscript")),
+                )
+                .description(self.t(if has_audio {
                     "history.audioRetranscribeHint"
                 } else {
                     "history.audioUnavailableHint"
-                }),
-            ));
+                }))
+                .icon("mic");
+            if has_audio {
+                let retry_id = r.id.clone();
+                empty = empty.primary(EmptyAction::new(
+                    "empty-retranscribe",
+                    self.t("history.retranscribe"),
+                    self.click(cx, move |s, _, cx| s.retranscribe(&retry_id, cx)),
+                ));
+            }
+            body = body.child(empty);
         } else {
             let key = SharedString::from(format!("entry-{}-{}", r.id, tab as usize));
             let document = if tab == Tab::Original {
@@ -448,10 +486,15 @@ impl Workspace {
             return col();
         };
         if r.raw_transcript.trim().is_empty() {
-            return p.empty(
-                "doc",
-                self.t("emptyStates.firstUse.repolishNoTranscriptTitle"),
-                self.t("quickNote.noTranscript"),
+            return col().flex_1().child(
+                self.empty_state(
+                    "repolish-no-transcript",
+                    EmptySize::Page,
+                    EmptyKind::FirstUse,
+                    self.t("emptyStates.firstUse.repolishNoTranscriptTitle"),
+                )
+                .description(self.t("quickNote.noTranscript"))
+                .icon("sparkles"),
             );
         }
         let mut names = Vec::new();
@@ -466,13 +509,14 @@ impl Workspace {
             names.push((name, active));
             ids.push(pack.id.clone())
         }
+        let has_packs = !names.is_empty();
         let busy = self.history.pending.is_some();
         let id = r.id.clone();
         let bar = row()
             .flex_wrap()
             .gap(dp(6.))
             .flex_shrink_0()
-            .when(!names.is_empty(), |d| {
+            .when(has_packs, |d| {
                 d.child(
                     self.picker("history-style", title, names, cx, move |s, i, _, cx| {
                         if s.history.pending.is_none()
@@ -521,15 +565,74 @@ impl Workspace {
                         ),
                 )
             });
+        let retry_id = r.id.clone();
+        let start_id = r.id.clone();
+        let error_card = state.error.clone().map(|raw| {
+            let offline = crate::error_map::looks_offline(raw.as_ref());
+            div().pt(dp(10.)).child(
+                self.empty_state(
+                    "repolish-failed",
+                    EmptySize::Card,
+                    EmptyKind::Failed,
+                    self.t("emptyStates.failed.repolishTitle"),
+                )
+                .icon(if offline { "wifi-off" } else { "circle-alert" })
+                .primary(
+                    EmptyAction::new(
+                        "retry-repolish",
+                        self.t("emptyStates.tryAgain"),
+                        self.click(cx, move |s, _, cx| s.repolish(&retry_id, cx)),
+                    )
+                    .retry(busy),
+                )
+                .details(
+                    Some(raw),
+                    self.t("emptyStates.showDetails"),
+                    self.t("emptyStates.hideDetails"),
+                ),
+            )
+        });
         let mut content = col().flex_shrink_0().gap(dp(12.)).child(
             col().flex_shrink_0().child(bar).child(crate::motion::Disclosure {
                 id: "repolish-error".into(),
-                body: state
-                    .error
-                    .clone()
-                    .map(|e| div().pt(dp(10.)).child(paragraph(e, 13., p.red))),
+                body: error_card,
             }),
         );
+        if !has_packs && state.results.is_empty() && state.error.is_none() {
+            content = content.child(
+                self.empty_state(
+                    "repolish-no-packs",
+                    EmptySize::Card,
+                    EmptyKind::FirstUse,
+                    self.t("emptyStates.firstUse.repolishNoPacksTitle"),
+                )
+                .icon("sparkles")
+                .primary(EmptyAction::new(
+                    "manage-packs-repolish",
+                    self.t("emptyStates.firstUse.repolishManagePacks"),
+                    self.click(cx, |s, _, cx| s.go(Page::Styles, cx)),
+                )),
+            );
+        } else if state.results.is_empty() && state.error.is_none() {
+            if busy {
+                content = content.child(crate::skeleton::detail_lines("repolish-skel", p));
+            } else {
+                content = content.child(
+                    self.empty_state(
+                        "repolish-empty",
+                        EmptySize::Card,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.repolishEmptyTitle"),
+                    )
+                    .icon("sparkles")
+                    .primary(EmptyAction::new(
+                        "start-repolish",
+                        self.t("history.repolish.title"),
+                        self.click(cx, move |s, _, cx| s.repolish(&start_id, cx)),
+                    )),
+                );
+            }
+        }
         for (index, result) in state.results.iter().enumerate() {
             let key = state.results.len() - index;
             let title = self.lang.fmt(
