@@ -2500,8 +2500,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (ImeSystemCode.peek() != null) renderClipboardQuickChip()
         else runCatching{startActivity(android.content.Intent(this,ImeSmsConsentActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))}.onFailure{updateStatus("系统短信授权界面不可用，请手动输入验证码")}
     }
-    private fun inlineAllowed(): Boolean = isInputViewShown && !liveQuarantined && !dictationEditingLocked() &&
-        !isSensitiveField(currentInputEditorInfo) && draftEdit == null && currentInputConnection != null &&
+    private fun inlineAllowed(allowNumericCode: Boolean = false): Boolean = isInputViewShown && !liveQuarantined && !dictationEditingLocked() &&
+        (!isSensitiveField(currentInputEditorInfo) || (allowNumericCode && currentInputEditorInfo?.let {
+            (it.inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER &&
+                ImeLearningPolicy.allowsLearning(it.inputType, it.imeOptions)
+        } == true)) && draftEdit == null && currentInputConnection != null &&
         (liveIme?.let { !it.blocked && !it.hasDraft() && !it.editingToolDraft }
             ?: (!localChinese.composing && !rimePinyinController.hasCompositionWork() && englishComposingWord.isEmpty()))
 
@@ -2525,20 +2528,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         fun pasteCode(digits: String): Boolean {
             val connection = currentInputConnection ?: return false
             fun valid() = epoch == sessionEpoch && panel === typingPanel && liveIme === model &&
-                connection === currentInputConnection && inlineAllowed() && (model == null || liveImePort != null)
+                connection === currentInputConnection && inlineAllowed(allowNumericCode = true) && (model == null || liveImePort != null)
             if (!valid()) return false
             codePaste.start(digits) { valid() && connection.commitText(it, 1) }
             return true
         }
-        if (inlineAllowed() && !quickChipIsUndoDelete) {
+        if (inlineAllowed(allowNumericCode = true) && !quickChipIsUndoDelete) {
             ImeSystemCode.peek()?.takeIf { model == null || liveImePort != null }?.let { offer ->
                 panel.setClipboardSuggestion("验证码：${offer.digits}（点击填入）", {
-                    if (epoch == sessionEpoch && panel === typingPanel && model === liveIme && inlineAllowed()) {
+                    if (epoch == sessionEpoch && panel === typingPanel && model === liveIme && inlineAllowed(allowNumericCode = true)) {
                         ImeSystemCode.take(offer)?.let { pasteCode(it) }
                     }
                 }, { ImeSystemCode.take(offer) })
                 return
             }
+        }
+        if (inlineAllowed() && !quickChipIsUndoDelete) {
             calculation?.let { math ->
                 panel.setClipboardSuggestion(math.suffix, {
                     // Both labels complete the expression already in the editor, never duplicate it.

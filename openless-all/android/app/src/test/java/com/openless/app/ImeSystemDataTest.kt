@@ -69,6 +69,36 @@ class ImeSystemDataTest {
         assertEquals(listOf("😀".repeat(64)),ImeContactNames.normalize(listOf("😀".repeat(64),"😀".repeat(65),"\uD800")))
         val base=(0..15).map{"候选$it"};val bounded=ImeContactNames.complete("张",base,(0..20).map{"张$it"});assertEquals(24,bounded.size);assertEquals(base,bounded.take(base.size))
     }
+    @Test fun numericEditorShowsOneShotCapsuleAndNeverContinuesInAnotherConnection() {
+        val service = Robolectric.buildService(OpenLessImeService::class.java).get()
+        val base = android.inputmethodservice.InputMethodService::class.java
+        fun field(name: String) = base.getDeclaredField(name).apply { isAccessible = true }
+        for (name in listOf("mIsInputViewShown", "mDecorViewVisible")) field(name).setBoolean(service, true)
+        val editor = android.view.inputmethod.EditorInfo().apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER }
+        field("mInputEditorInfo").set(service, editor)
+        val view = android.view.View(service)
+        val connection = android.view.inputmethod.BaseInputConnection(view, true)
+        field("mStartedInputConnection").set(service, connection)
+        val palette = ImePalette.resolve(false)
+        val header = ImeKeyboardHeader(service, palette, view, null, {}, {}, {}, {})
+        val panel = ImeTypingPanel(service, palette, header, {}, {}, { false }, {})
+        service.javaClass.getDeclaredField("typingPanel").apply { isAccessible = true }.set(service, panel)
+        val render = service.javaClass.getDeclaredMethod("renderClipboardQuickChip").apply { isAccessible = true }
+        fun chip() = header.findViewWithTag<android.widget.TextView>("ime-toolbar-clipboard-capsule")
+        ImeSystemCode.publish("验证码：012345")
+        render.invoke(service)
+        assertEquals("验证码：012345（点击填入）", chip().text.toString())
+        chip().performClick()
+        assertNull(chip())
+        assertNull(ImeSystemCode.peek())
+        assertEquals("0", connection.editable.toString())
+        val other = android.view.inputmethod.BaseInputConnection(view, true)
+        field("mStartedInputConnection").set(service, other)
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertEquals("0", connection.editable.toString())
+        assertEquals("", other.editable.toString())
+    }
+
     @Test fun smsOffersAreBoundToOneMessageAndIgnoreUntrustedExtras() {
         ImeSystemCode.publish("【服务】动态码为0123，请勿泄露")
         val first = ImeSystemCode.peek()!!
