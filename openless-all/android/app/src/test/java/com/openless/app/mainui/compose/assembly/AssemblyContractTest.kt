@@ -305,7 +305,11 @@ class AssemblyContractTest {
         assertTrue(frame.contains("if (first != start || last != end) historyList.removeState(\"history\")"))
         assertTrue(frame.substringAfter("if (editing && idle)").substringAfter("} else {")
             .contains("historyList.SaveableStateProvider(\"history\") { content(records, send) }"))
-        assertTrue(switch.substringAfter("HistoryFrame(").substringBefore("return@Box").contains("HistorySecondaryScreen("))
+        val secondary = switch.substringAfter("ComposeHostFallbackNotice(state, onIntent, modifier)")
+            .replace("\r\n", "\n").substringBefore("\n        return\n")
+        assertTrue(secondary.contains("HistoryFrame("))
+        assertTrue(secondary.substringAfter("HistoryFrame(").contains("HistorySecondaryScreen("))
+        assertFalse(secondary.contains("var words by wordState"))
         assertTrue(source("secondary/history/HistorySecondaryScreen").substringAfter("LazyColumn(").contains("items(visibleRecords"))
     }
 
@@ -327,7 +331,12 @@ class AssemblyContractTest {
         assertTrue(portal.contains("Lifecycle.Event.ON_RESUME) targets.first().requestFocus()"))
         assertTrue(portal.contains("lifecycle.addObserver(observer)"))
         assertTrue(portal.contains("onDispose { lifecycle?.removeObserver(observer) }"))
-        listOf("OverviewShortcuts(openSettings)", "HistoryFrame(", "HistorySecondaryScreen(",
+        val home = shell.substringAfter("PrimaryRouteId.HOME -> key(").substringBefore("PrimaryRouteId.HISTORY -> key(")
+        assertTrue(home.contains("HomeRoute("))
+        assertTrue(home.contains("scrollPositionRestoreIntent(state.bridge, position)"))
+        assertFalse(shell.contains("OverviewShortcuts("))
+        assertFalse(source("assembly/SettingsLinks").contains("OverviewShortcuts("))
+        listOf("HistoryFrame(", "HistorySecondaryScreen(",
             "VocabularyRouteIntent.Add -> openWords", "VocabularyRouteIntent.Menu -> openWords",
             "VocabularyPage(state", "SettingsLinks(openSettings)", "SecondarySettings(section)",
             "FabPortal(", "FabRoute.MARKET -> MarketPage()", "FabRoute.TRANSLATION -> TranslationPage()")

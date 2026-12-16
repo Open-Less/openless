@@ -46,6 +46,7 @@ internal class ImeTypingPanel(
     private var policy = interactionPolicy
     private val topSlot = FrameLayout(context)
     private val preeditBar = LinearLayout(context)
+    private val preeditControls = ImeSurfaceHost.controls(context, palette)
     private val preeditScroll = HorizontalScrollView(context)
     private val preeditLabel = label("", 15f)
     private val preeditClear = label("✕", 14f)
@@ -114,7 +115,11 @@ internal class ImeTypingPanel(
                 }
             }
         }
-        preeditBar.apply {
+        if (preeditControls != null) {
+            preeditControls.setBackgroundColor(palette.surface)
+            preeditControls.visibility = GONE
+            topSlot.addView(preeditControls, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        } else preeditBar.apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(palette.surface)
@@ -123,7 +128,9 @@ internal class ImeTypingPanel(
             addView(preeditScroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
             addView(preeditClear, LayoutParams(dp(42), LayoutParams.MATCH_PARENT))
         }
-        topSlot.addView(preeditBar, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        if (preeditControls == null) {
+            topSlot.addView(preeditBar, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
         addView(topSlot, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
 
         addView(candidateStrip, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
@@ -192,8 +199,12 @@ internal class ImeTypingPanel(
         candidates = items
         candidatePreedit = preedit
         val hasPreedit = !preedit.isNullOrEmpty()
-        preeditBar.visibility = if (hasPreedit) VISIBLE else GONE
-        if (hasPreedit) {
+        if (preeditControls != null) {
+            topSlot.getChildAt(0).visibility = if (hasPreedit) INVISIBLE else VISIBLE
+            preeditControls.visibility = if (hasPreedit) VISIBLE else GONE
+            renderPreedit()
+        } else preeditBar.visibility = if (hasPreedit) VISIBLE else GONE
+        if (hasPreedit && preeditControls == null) {
             preeditLabel.text = preedit
             preeditLabel.contentDescription = preedit
             preeditScroll.post { preeditScroll.fullScroll(View.FOCUS_RIGHT) }
@@ -206,13 +217,29 @@ internal class ImeTypingPanel(
         candidateStrip.setBlocked(listening || processing)
     }
 
+    private fun renderPreedit() {
+        val slot = preeditControls ?: return
+        val text = candidatePreedit.orEmpty()
+        fun active() = text.isNotEmpty() && text == candidatePreedit && !listening && !processing
+        slot.render(ImeControlContent.Preedit(
+            text, if (english) "Clear pinyin" else "清除编码", active(),
+            commit = { if (active()) { onFeedback(); onCommitRawPreedit() } },
+            clear = { if (active()) { onFeedback(); onClearPreedit() } },
+        ))
+    }
+
     fun setClipboardSuggestion(label: String?, onPaste: () -> Unit, onDismiss: () -> Unit) {
         candidateStrip.setQuickChip(label, onPaste, onDismiss)
     }
 
     fun renderVoice(message: String, recording: Boolean, busy: Boolean, level: Float? = null, cancellable: Boolean = recording || busy) {
+        val wasBlocked = listening || processing
         listening = recording
         processing = busy
+        if (wasBlocked != (recording || busy)) {
+            preeditControls?.cancelInteractions()
+            renderPreedit()
+        }
         voiceCancel.isEnabled = cancellable
         voiceCancel.alpha = if (cancellable) 1f else 0.4f
         voiceCancel.text = if (english) "Cancel" else "取消"
@@ -236,10 +263,13 @@ internal class ImeTypingPanel(
 
     fun closeTransientUi() {
         grid.cancelTouch()
+        grid.invalidateActions()
+        preeditControls?.cancelInteractions()
         candidateStrip.cancelInteractions()
     }
 
     private fun updateGridAccessibility() {
+        grid.updateBlocked(candidateExpanded || holdingVoice || listening || processing)
         grid.importantForAccessibility = if (candidateExpanded || holdingVoice || listening || processing) {
             IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         } else IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -561,10 +591,64 @@ internal class ImeTypingPanel(
         private val handler = Handler(Looper.getMainLooper())
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
         private var rows = emptyList<List<ImeKeySpec>>()
-        private val keys = linkedMapOf<KeyCapView, ImeKeySpec>()
-        private fun specOf(view: KeyCapView?): ImeKeySpec? = if (view == null) null else keys[view]
+        private val controls = ImeSurfaceHost.controls(context, palette)
+        private val keys = mutableListOf<KeyCell>()
+        private var blocked = false
         private var insetSecondRow = false
-        private var pressed: KeyCapView? = null
+        private var pressed: KeyCell? = null
+        private fun specOf(cell: KeyCell?) = cell?.spec
+
+        // One geometry for drawing, native rollover/drag hit testing and previews.
+        // The legacy TextView is only constructed for the Views renderer.
+        private inner class KeyCell(var spec: ImeKeySpec) {
+            val fallback = if (controls == null) KeyCapView(context, spec) else null
+            var left = 0
+            var top = 0
+            var width = 0
+            var height = 0
+            val right get() = left + width
+            var isPressed = false
+                set(value) { field = value; fallback?.isPressed = value; publishKeys() }
+            var activeOverride: String? = null
+                set(value) { field = value; fallback?.activeOverride = value; publishKeys() }
+            var cursorSlideActive = false
+                set(value) { field = value; fallback?.cursorSlideActive = value; publishKeys() }
+
+            fun face(): ImeControlContent.Face {
+                val label = when {
+                    cursorSlideActive -> if (english) "◀ Cursor ▶" else "◀ 移动光标 ▶"
+                    spec.action == ImeKeyAction.Space && !english -> "空格"
+                    else -> activeOverride ?: spec.label
+                }
+                return ImeControlContent.Face(spec, label, accessibilityLabel(spec),
+                    spec.secondary?.takeIf { activeOverride == null },
+                    spec.action == ImeKeyAction.Shift && currentLetterCase != ImeLetterCase.LOWER,
+                    isPressed, left, top, width, height)
+            }
+        }
+
+        private var lastFaces = emptyList<ImeControlContent.Face>()
+        private fun publishKeys(force: Boolean = false) {
+            val slot = controls ?: return
+            val faces = keys.map { it.face() }
+            if (!force && lastFaces == faces) return
+            lastFaces = faces
+            slot.render(ImeControlContent.Keys(faces, !blocked) { spec ->
+                if (!blocked && !pointerActive && keys.any { it.spec == spec }) onAction(spec.action)
+            })
+        }
+
+        fun invalidateActions() { controls?.cancelInteractions() }
+
+        fun updateBlocked(value: Boolean) {
+            if (value == blocked) return
+            blocked = value
+            if (blocked) {
+                invalidateActions()
+                if (!holdingVoice) cancelTouch()
+            }
+            publishKeys(force = true)
+        }
         private var downX = 0f
         private var downY = 0f
         private var longPressed = false
@@ -578,15 +662,17 @@ internal class ImeTypingPanel(
         private var activePointer = -1
         private val repeat = object : Runnable {
             override fun run() {
-                if (pointerActive && specOf(pressed)?.action == ImeKeyAction.Backspace && !backspaceSwiping && isAttachedToWindow) {
+                if (pointerActive && !blocked && specOf(pressed)?.action == ImeKeyAction.Backspace &&
+                    !backspaceSwiping && isAttachedToWindow && isShown && windowVisibility == VISIBLE) {
                     repeating = true
                     onAction(ImeKeyAction.Backspace)
                     onFeedback()
-                    handler.postDelayed(this, policy.repeatIntervalMs)
+                    if (pointerActive && repeating) handler.postDelayed(this, policy.repeatIntervalMs)
                 }
             }
         }
         private val hold = Runnable {
+            if (blocked || !isShown || windowVisibility != VISIBLE) return@Runnable
             val spec = specOf(pressed)
             if (pointerActive && spec?.action == ImeKeyAction.Space && !cursorSliding && isAttachedToWindow) {
                 longPressed = true
@@ -612,43 +698,41 @@ internal class ImeTypingPanel(
         }
 
         fun refreshKeyVisuals() {
-            for (i in 0 until childCount) {
-                (getChildAt(i) as? KeyCapView)?.apply {
-                    syncMetadata()
-                    invalidate()
-                }
-            }
+            keys.forEach { it.fallback?.apply { syncMetadata(); invalidate() } }
+            publishKeys()
         }
 
         fun setKeys(layout: List<List<ImeKeySpec>>, inset: Boolean) {
             val sameGeometry = insetSecondRow == inset &&
                 rows.map { row -> row.map { it.id to it.weight } } == layout.map { row -> row.map { it.id to it.weight } }
-            if (sameGeometry && childCount == layout.sumOf { it.size }) {
-                rows = layout
+            rows = layout
+            insetSecondRow = inset
+            if (sameGeometry && keys.size == layout.sumOf { it.size }) {
                 layout.flatten().forEachIndexed { index, spec ->
-                    val key = getChildAt(index) as KeyCapView
-                    keys[key] = spec
-                    val preserveSecondary = key === pressed && (longPressed || swipeUpSecondary) && spec.secondary != null
-                    key.updateSpec(spec)
-                    if (preserveSecondary) key.activeOverride = spec.secondary
+                    val cell = keys[index]
+                    cell.spec = spec
+                    cell.fallback?.updateSpec(spec)
+                    if (cell === pressed && (longPressed || swipeUpSecondary)) cell.activeOverride = spec.secondary
                 }
                 if (pressed != null && !longPressed && !swipeUpSecondary) showPreview(pressed)
+                publishKeys()
                 return
             }
             cancelTouch()
-            removeAllViews()
+            invalidateActions()
+            if (controls == null) removeAllViews() else if (controls.parent == null) addView(controls)
             keys.clear()
-            rows = layout
-            insetSecondRow = inset
             layout.flatten().forEach { spec ->
-                val key = KeyCapView(context, spec).apply {
-                    setOnClickListener {
-                        if (!listening && !processing) keys[this]?.let { onAction(it.action) }
+                val cell = KeyCell(spec)
+                keys.add(cell)
+                cell.fallback?.let { view ->
+                    view.setOnClickListener {
+                        if (!blocked && cell in keys) onAction(cell.spec.action)
                     }
+                    addView(view)
                 }
-                keys[key] = spec
-                addView(key)
             }
+            requestLayout()
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -657,37 +741,35 @@ internal class ImeTypingPanel(
             val rowHeight = height.toFloat() / rows.size.coerceAtLeast(1)
             var index = 0
             rows.forEachIndexed { rowIndex, row ->
-                val unit = width.toFloat() / (row.sumOf { it.weight.toDouble() }.toFloat() + if (insetSecondRow && rowIndex == 1) 1f else 0f)
-                row.forEach { spec ->
-                    val key = getChildAt(index++)
-                    val keyWidth = (unit * spec.weight - dp(5)).toInt().coerceAtLeast(1)
-                    val keyHeight = (rowHeight - dp(7)).toInt().coerceAtLeast(1)
-                    key.measure(
-                        MeasureSpec.makeMeasureSpec(keyWidth, MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(keyHeight, MeasureSpec.EXACTLY),
-                    )
-                }
-            }
-            setMeasuredDimension(width, height)
-        }
-
-        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-            val rowHeight = height.toFloat() / rows.size.coerceAtLeast(1)
-            var index = 0
-            rows.forEachIndexed { rowIndex, row ->
                 val inset = insetSecondRow && rowIndex == 1
                 val unit = width.toFloat() / (row.sumOf { it.weight.toDouble() }.toFloat() + if (inset) 1f else 0f)
                 var x = if (inset) unit / 2 else 0f
                 row.forEach { spec ->
-                    val key = getChildAt(index++)
-                    val keyLeft = (x + dp(2)).toInt()
-                    val keyTop = (rowIndex * rowHeight + dp(3)).toInt()
-                    key.layout(keyLeft, keyTop, keyLeft + key.measuredWidth, keyTop + key.measuredHeight)
+                    val cell = keys[index++]
+                    cell.left = (x + dp(2)).toInt()
+                    cell.top = (rowIndex * rowHeight + dp(3)).toInt()
+                    cell.width = (unit * spec.weight - dp(5)).toInt().coerceAtLeast(1)
+                    cell.height = (rowHeight - dp(7)).toInt().coerceAtLeast(1)
+                    cell.fallback?.measure(
+                        MeasureSpec.makeMeasureSpec(cell.width, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(cell.height, MeasureSpec.EXACTLY),
+                    )
                     x += unit * spec.weight
                 }
             }
+            publishKeys()
+            controls?.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+            setMeasuredDimension(width, height)
         }
 
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            controls?.layout(0, 0, width, height)
+            keys.forEach { cell -> cell.fallback?.layout(cell.left, cell.top, cell.right, cell.top + cell.height) }
+        }
+
+        // The grid is the single touch owner (including gaps between keys).
+        // The finished buttons' own activation handles keyboard and TalkBack.
         override fun onInterceptTouchEvent(event: MotionEvent) = true
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -698,11 +780,11 @@ internal class ImeTypingPanel(
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     cancelTouch()
-                    if (listening || processing) return true
+                    if (blocked) return true
                     beginPointer(event.getPointerId(0), event.x, event.y)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
-                    if (listening || processing || holdingVoice) return true
+                    if (blocked || !pointerActive) return true
                     // Multi-touch rollover: commit the held text key immediately and track the new finger.
                     val newIndex = event.actionIndex
                     val newPointerId = event.getPointerId(newIndex)
@@ -727,7 +809,7 @@ internal class ImeTypingPanel(
                 MotionEvent.ACTION_MOVE -> {
                     if (!pointerActive) return true
                     val index = event.findPointerIndex(activePointer)
-                    if (index < 0) return true
+                    if (index < 0) { cancelTouch(); return true }
                     val x = event.getX(index)
                     val y = event.getY(index)
                     val spec = specOf(pressed)
@@ -862,7 +944,7 @@ internal class ImeTypingPanel(
             }
         }
 
-        private fun showPreview(key: KeyCapView?, override: String? = null, accented: Boolean = false) {
+        private fun showPreview(key: KeyCell?, override: String? = null, accented: Boolean = false) {
             val spec = specOf(key)
             if (key == null || spec?.action !is ImeKeyAction.Text || holdingVoice) {
                 preview.visibility = GONE
@@ -877,13 +959,13 @@ internal class ImeTypingPanel(
             preview.bringToFront()
         }
 
-        private fun hit(x: Float, y: Float): KeyCapView? {
+        private fun hit(x: Float, y: Float): KeyCell? {
             if (x < 0 || y < 0 || x >= width || y >= height) return null
             // Include the visual gaps in the nearest key's target without overlapping rows.
             val rowIndex = (y * rows.size / height.coerceAtLeast(1)).toInt().coerceIn(0, rows.lastIndex.coerceAtLeast(0))
             val row = rows.getOrNull(rowIndex) ?: return null
             val offset = rows.take(rowIndex).sumOf { it.size }
-            return row.indices.mapNotNull { getChildAt(offset + it) as? KeyCapView }
+            return row.indices.map { keys[offset + it] }
                 .minByOrNull { abs(x - (it.left + it.right) / 2f) }
         }
 
@@ -911,6 +993,11 @@ internal class ImeTypingPanel(
             val wasVoice = holdingVoice
             finishTouch()
             if (wasVoice) onVoiceEnd(true)
+        }
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
+            if (visibility != VISIBLE && pointerActive) cancelTouch()
         }
 
         override fun onDetachedFromWindow() {

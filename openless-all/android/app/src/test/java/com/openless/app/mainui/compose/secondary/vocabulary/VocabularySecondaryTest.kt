@@ -8,7 +8,7 @@ import org.junit.Test
 class VocabularySecondaryTest {
     private val rows = listOf(VocabularyWord("a", "Alpha"), VocabularyWord("b", "Bravo"),
         VocabularyWord("c", "Charlie"), VocabularyWord("hidden", " 中文 ", visible = false))
-    private fun fresh() = VocabularySecondaryState.open(rows, rows.size)
+    private fun fresh() = VocabularySecondaryState.open(rows, rows.size, supportsUndo = true)
     private fun VocabularySecondaryState.act(action: VocabularyAction) = reduce(input(action))
     private fun VocabularySecondaryState.go(vararg actions: VocabularyAction) = actions.fold(this) { state, action ->
         state.act(action).state
@@ -138,6 +138,48 @@ class VocabularySecondaryTest {
         assertNull(expired.act(VocabularyAction.Undo).effect)
     }
 
+    @Test fun confirmDispatchesOnceAndPreflightFailureKeepsTheSelectionForRetry() {
+        val prompt = gallery().go(VocabularyAction.Toggle("b"), VocabularyAction.Delete)
+        val tap = prompt.input(VocabularyAction.Confirm)
+        val first = prompt.reduce(tap)
+        val request = first.effect as VocabularyEffect.Delete
+        assertNull(first.state.reduce(tap).effect)
+        assertNull(first.state.act(VocabularyAction.Confirm).effect)
+        assertSame(first.state, first.state.go(VocabularyAction.Cancel))
+        val rejection = VocabularyEvent.Reply(request, VocabularyResult.RejectedBeforeDispatch)
+        val retry = first.state.reduce(rejection).state
+        assertEquals(VocabularyPanel.DeleteSelected, retry.panel)
+        assertEquals(setOf("b"), retry.selected)
+        assertEquals(rows, retry.words)
+        assertNull(retry.removal)
+        assertFalse(retry.canUndo)
+        assertNull(retry.reduce(tap).effect)
+        val second = retry.act(VocabularyAction.Confirm)
+        assertNotSame(request, second.effect)
+        assertEquals(request.ids, (second.effect as VocabularyEffect.Delete).ids)
+        assertSame(second.state, second.state.reduce(VocabularyEvent.Reply(request, VocabularyResult.Applied)).state)
+    }
+
+    @Test fun hiddenRowsAreNotSelectableButClearStillBindsTheCompleteSnapshot() {
+        val hidden = rows.filterNot { it.visible }
+        val menu = VocabularySecondaryState.open(hidden, hidden.size).go(VocabularyAction.Menu)
+        assertSame(menu, menu.go(VocabularyAction.Select))
+        val clear = menu.go(VocabularyAction.Clear).act(VocabularyAction.Confirm)
+        assertEquals(setOf("hidden"), (clear.effect as VocabularyEffect.Delete).ids)
+        val result = clear.state.reduce(VocabularyEvent.Reply(requireNotNull(clear.effect), VocabularyResult.Applied))
+        assertTrue(requireNotNull(result.state.removal).departing.isEmpty())
+        assertEquals(0, WordMotion(false).end(0))
+    }
+
+    @Test fun unsupportedUndoIsRejectedEvenAfterConfirmedDeletion() {
+        val pending = VocabularySecondaryState.open(rows, rows.size).go(
+            VocabularyAction.Menu, VocabularyAction.Clear, VocabularyAction.Confirm)
+        val applied = pending.reduce(VocabularyEvent.Reply(requireNotNull(pending.pending), VocabularyResult.Applied)).state
+        val settled = applied.reduce(VocabularyEvent.Settled(requireNotNull(applied.removal))).state
+        assertFalse(settled.canUndo)
+        assertNull(settled.act(VocabularyAction.Undo).effect)
+    }
+
     @Test fun onlyPreDispatchRejectionReoffersSameDeletionWithFreshUndoLifetime() {
         val sent = gallery().go(VocabularyAction.Toggle("a"), VocabularyAction.Delete).act(VocabularyAction.Confirm)
         val deleted = sent.state.reduce(VocabularyEvent.Reply(requireNotNull(sent.effect), VocabularyResult.Applied)).state
@@ -224,13 +266,13 @@ class VocabularySecondaryTest {
         assertEquals(listOf(28, 18, 34, 52, 44, 224, 6, 56, 40, 8, 14, 22, 52, 54, 24).map { it.dp },
             with(WordGeometry) { listOf(sheetRadius, sheetSide, sheetBottom, inputHeight, circle, menuWidth,
                 menuTop, toastTop, toastHeight, toastDrop, barSide, barBottom, barHeight, rowHeight, ring) })
-        assertEquals(26, normal.delay(1))
-        assertTrue(normal.peel(386f, 1) > .5f)
-        assertEquals(0f, normal.reflow(386f, 2), 0f)
-        assertEquals(1f, normal.reflow(726f, 2), 0f)
+        assertEquals(26, normal.deletion.delay(1))
+        assertTrue(normal.deletion.peel(386f, 1) > .5f)
+        assertEquals(0f, normal.deletion.reflow(386f, 2), 0f)
+        assertEquals(1f, normal.deletion.reflow(726f, 2), 0f)
         val reduced = WordMotion(true)
         assertEquals(0, reduced.end(100))
-        assertEquals(1f, reduced.peel(0f, 3), 0f)
-        assertEquals(1f, reduced.reflow(0f, 3), 0f)
+        assertEquals(1f, reduced.deletion.peel(0f, 3), 0f)
+        assertEquals(1f, reduced.deletion.reflow(0f, 3), 0f)
     }
 }

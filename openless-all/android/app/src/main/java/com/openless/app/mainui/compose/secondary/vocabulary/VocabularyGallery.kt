@@ -24,14 +24,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -39,9 +39,11 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
-import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.round
+import com.openless.app.mainui.compose.designsystem.OpenLessOverlayPage
+import com.openless.app.mainui.compose.designsystem.deletionTrack
 
 @Composable
 private fun VocabularyBack(enabled: Boolean, cancel: () -> Unit) {
@@ -70,16 +72,30 @@ fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEve
     val dispatch by rememberUpdatedState(onEvent)
     val send: (VocabularyAction) -> Unit = { dispatch(state.input(it)) }
     val modal = state.panel != VocabularyPanel.None
-    VocabularyBack(!state.locked && (modal || state.selecting)) { send(VocabularyAction.Cancel) }
+    var anchor by remember { mutableStateOf<IntOffset?>(null) }
+    // Once mounted, the fork handles Menu Back. Keep a fallback while the anchor is unmeasured.
+    val menuOwnsBack = state.panel == VocabularyPanel.Menu && anchor != null
+    VocabularyBack(!state.locked && !menuOwnsBack && (modal || state.selecting)) { send(VocabularyAction.Cancel) }
     val enabled = !state.locked && !modal
     val animatedSlide by animateFloatAsState(if (state.selecting) 1f else 0f,
         tween(motion.selection, easing = WordGeometry.settle), label = "selection")
     val slide = motion.selectionProgress(state.selecting, animatedSlide)
-    Box(Modifier.fillMaxSize().background(t.colors.canvas)) {
+    val addFocus = remember { FocusRequester() }
+    val deleteFocus = remember { FocusRequester() }
+    var previous by remember { mutableStateOf(state.panel) }
+    LaunchedEffect(state.panel) {
+        if (!modal && !state.locked) {
+            if (previous == VocabularyPanel.DeleteSelected && state.selecting) deleteFocus.requestFocus()
+            if (previous == VocabularyPanel.Add && !state.selecting) addFocus.requestFocus()
+        }
+        previous = state.panel
+    }
+    OpenLessOverlayPage(kind = state.panel.overlay, modifier = Modifier.background(t.colors.canvas),
+        floating = { VocabularyOverlays(state, anchor, send, onEvent) }) {
         Box(Modifier.fillMaxSize().then(if (modal) Modifier.semantics(mergeDescendants = true) {
             invisibleToUser()
         } else Modifier)) {
-            Column(Modifier.fillMaxSize().padding(horizontal = t.spacing.page).padding(top = t.spacing.statusBar)) {
+            Column(Modifier.fillMaxSize().padding(horizontal = t.spacing.page)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = t.spacing.navigationBar), verticalAlignment = Alignment.CenterVertically) {
                     val title = when {
                         state.pending != null && !modal -> "Working…"
@@ -92,8 +108,11 @@ fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEve
                             { send(VocabularyAction.SelectAll) }, glyph = if (state.allSelected) "−" else "✓")
                         WordButton("Exit selection", enabled, { send(VocabularyAction.Cancel) }, glyph = "×")
                     } else {
-                        WordButton("Add word", enabled, { send(VocabularyAction.Add) }, glyph = "+")
-                        WordButton("Vocabulary menu", enabled, { send(VocabularyAction.Menu) }, glyph = "⋯")
+                        WordButton("Add word", enabled, { send(VocabularyAction.Add) }, glyph = "+",
+                            modifier = Modifier.focusRequester(addFocus))
+                        Spacer(Modifier.size(t.spacing.touchTarget).onGloballyPositioned {
+                            anchor = it.positionInRoot().round()
+                        })
                     }
                 }
                 if (state.uncertain) BasicText(VocabularyNotice.Uncertain.label, style = t.typography.body)
@@ -115,13 +134,13 @@ fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEve
                         .semantics { liveRegion = LiveRegionMode.Polite }, contentAlignment = Alignment.Center) {
                         BasicText("${state.selected.size} selected", style = t.typography.callout.copy(textAlign = TextAlign.Center))
                     }
-                    WordButton("Delete selected", active, { send(VocabularyAction.Delete) }, danger = true) {
+                    WordButton("Delete selected", active, { send(VocabularyAction.Delete) }, danger = true,
+                        modifier = Modifier.focusRequester(deleteFocus)) {
                         GalleryIcon(it, trash = true)
                     }
                 }
             }
         }
-        VocabularyOverlays(state, motion, send, onEvent)
     }
 }
 
@@ -133,15 +152,24 @@ private fun GalleryRows(
     val t = OpenLessTheme.tokens
     val list = rememberLazyListState()
     val removal = state.removal
-    val rows = remember(state.words, removal, motion) {
-        if (removal != null && !motion.reduced) removal.before.filter { it.visible } else state.visible
+    // Keep only departing rows already measured in this viewport. Shrinking thousands of
+    // offscreen slots to zero would defeat LazyColumn and repeatedly compose the entire dictionary.
+    val exits = remember(removal) {
+        if (removal == null) emptyMap() else list.layoutInfo.visibleItemsInfo
+            .mapNotNull { it.key as? String }.filter { it in removal.departing }
+            .mapIndexed { index, id -> id to index }.toMap()
+    }
+    val rows = remember(state.words, removal, motion, exits) {
+        if (removal == null || motion.reduced) state.visible else removal.before.filter {
+            it.visible && (it.id !in removal.request.ids || it.id in exits)
+        }
     }
     val clock = remember(removal, motion) { Animatable(0f) }
     val dispatch by rememberUpdatedState(onEvent)
     LaunchedEffect(removal, motion) {
         if (removal == null) return@LaunchedEffect
-        val duration = motion.end(removal.departing.size)
-        if (duration > 0 && removal.departing.isNotEmpty()) {
+        val duration = motion.end(exits.size)
+        if (duration > 0 && exits.isNotEmpty()) {
             clock.animateTo(duration.toFloat(), tween(duration, easing = LinearEasing))
         }
         dispatch(VocabularyEvent.Settled(removal))
@@ -181,13 +209,13 @@ private fun GalleryRows(
         .clip(RoundedCornerShape(WordGeometry.cardRadius)).background(t.colors.surface)
         .testTag("vocabulary.gallery").then(sweep), state = list, userScrollEnabled = enabled) {
         items(rows, key = { it.id }) { word ->
-            val index = removal?.departing?.get(word.id)
+            val index = exits[word.id]
             val checked = word.id in state.selected
             val action = if (state.selecting) Modifier.toggleable(checked, enabled = selecting, role = Role.Checkbox) {
                 dispatch(state.input(VocabularyAction.Toggle(word.id)))
             }.semantics { selected = checked } else Modifier
-            val exit = if (index == null || removal == null) Modifier else Modifier.departure(
-                motion, index, removal.departing.size, clock.asState(),
+            val exit = if (index == null) Modifier else Modifier.deletionTrack(
+                motion.deletion, index, exits.size, clock.asState(),
             )
             Row(Modifier.fillMaxWidth().then(exit).heightIn(min = WordGeometry.rowHeight)
                 .background(if (checked) t.colors.accentContainer else t.colors.surface)
@@ -208,30 +236,6 @@ private fun GalleryRows(
         }
     }
 }
-
-// One timeline: diagonal lift on top, then simultaneous sibling displacement and card contraction.
-private fun Modifier.departure(motion: WordMotion, index: Int, count: Int, clock: State<Float>) =
-    zIndex(1f).clearAndSetSemantics { invisibleToUser() }.layout { measurable, constraints ->
-        val row = measurable.measure(constraints)
-        val height = (row.height * (1f - motion.reflow(clock.value, count))).roundToInt()
-        layout(row.width, height) { row.place(0, 0) }
-    }.graphicsLayer {
-        val p = motion.peel(clock.value, index)
-        translationX = size.width * .08f * p
-        translationY = -size.height * .5f * p
-        alpha = 1f - p
-    }.drawWithContent {
-        val edge = 2f * motion.peel(clock.value, index)
-        val w = size.width
-        val h = size.height
-        val mask = Path().apply {
-            moveTo((edge - 1f) * w, 0f)
-            lineTo(w, 0f)
-            lineTo(w, (2f - edge) * h)
-            close()
-        }
-        clipPath(mask) { this@drawWithContent.drawContent() }
-    }
 
 @Composable
 private fun GalleryIcon(color: Color, trash: Boolean) {

@@ -3,8 +3,6 @@ package com.openless.app.mainui.compose.secondary.vocabulary
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.focus.FocusManager
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.openless.app.mainui.compose.designsystem.OpenLessAccessibilityPreferences
@@ -22,7 +20,7 @@ class VocabularyGallerySemanticsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val state = mutableStateOf(VocabularySecondaryState.open(listOf(
         VocabularyWord("first", "Alpha"), VocabularyWord("second", "Beta"),
-    ), total = 2))
+    ), total = 2, supportsUndo = true))
 
     private fun mount() {
         compose.setContent {
@@ -98,9 +96,7 @@ class VocabularyGallerySemanticsTest {
     }
 
     @Test fun rapidReopenRestoresFocusButDraftChangesDoNotStealIt() {
-        lateinit var focus: FocusManager
         compose.setContent {
-            focus = LocalFocusManager.current
             OpenLessTheme {
                 VocabularySecondary(state.value) { state.value = state.value.reduce(it).state }
             }
@@ -121,8 +117,9 @@ class VocabularyGallerySemanticsTest {
             compose.mainClock.autoAdvance = true
         }
         field.assertIsFocused().performTextInput("New")
+        compose.onNodeWithContentDescription("Close").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
         compose.runOnIdle {
-            focus.clearFocus(force = true)
+            // The fork input now lives in the DecorView overlay, not the Activity content focus owner.
             state.value = state.value.reduce(state.value.input(VocabularyAction.Edit("Newer"))).state
         }
         field.assertIsNotFocused()
@@ -159,10 +156,17 @@ class VocabularyGallerySemanticsTest {
         back()
         compose.onNodeWithTag("vocabulary.gallery.first").assertIsOn()
         compose.onNodeWithContentDescription("Exit selection").assertIsEnabled()
+        compose.onNodeWithContentDescription("Share selected with keyboard").performClick()
+        back() // Locked selection without a panel yields to the host.
+        compose.runOnIdle {
+            assertEquals(2, hostBacks)
+            val share = state.value.pending as VocabularyEffect.Share
+            state.value = state.value.reduce(VocabularyEvent.Reply(share, VocabularyResult.RejectedBeforeDispatch)).state
+        }
         back()
         compose.onNodeWithContentDescription("Vocabulary menu").performClick()
         compose.onNodeWithText("Sync to keyboard").performClick()
-        back()
+        back() // The expanded fork menu consumes Back, but cannot cancel a pending request.
         compose.runOnIdle {
             assertEquals(2, hostBacks)
             assertEquals(listOf(1, 1), handled)
