@@ -100,9 +100,9 @@ Unsigned HAP output is placed under `${OPENLESS_CACHE_ROOT:-/data-win/openless-c
 
 The native SwiftUI/UIKit app, keyboard extension, and Rust `CoreHost` live under [`openless-all/ios/`](ios/). Build an unsigned device `.ipa` locally (requires macOS with Xcode) via `./build ios`, or dispatch on GitHub Actions via `./build ios --cloud`. See [docs/design/ios-ui-architecture-redesign.md](../docs/design/ios-ui-architecture-redesign.md), [ios/KEYBOARD.md](ios/KEYBOARD.md), and [ios/MATERIALS.md](ios/MATERIALS.md) for entry points, keyboard notes, and external materials.
 
-## Third-Party Components & Fonts
+## Third-Party Components
 
-OpenLess adapts components from **Rare UI** (GitHub Activity, Password Input, Toast, AI Prompt Box / Streaming Response; Copyright (c) 2026 Swami Malode, MIT + Commons Clause + Attribution) and bundles **Open Runde** fonts (SIL Open Font License 1.1). Full attribution and license files are documented in [`docs/ATTRIBUTION.md`](../docs/ATTRIBUTION.md) and visible in-app under **Settings → About & updates → Component credits**.
+OpenLess adapts components from **Rare UI** (GitHub Activity, Password Input, Toast, AI Prompt Box / Streaming Response; Copyright (c) 2026 Swami Malode, MIT + Commons Clause + Attribution). Full attribution and license files are documented in [`docs/ATTRIBUTION.md`](../docs/ATTRIBUTION.md) and visible in-app under **Settings → About & updates → Component credits**.
 
 ## Local build outputs
 

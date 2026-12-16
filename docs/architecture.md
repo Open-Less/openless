@@ -61,7 +61,7 @@ On macOS, floating panels use display-relative coordinates and the visible work 
 
 - [Core storage](development/core-sqlite-store.md) owns the SQLite schema, upgrades, history and related records. [Filesystem adapters](development/core-filesystem-port.md) provide host-specific operations.
 - Official builds keep the Beta profile and credential namespace. A development identity has its own data directory and credential scope. See the [isolated launch instructions](../openless-all/README.md#run-locally).
-- The desktop first loads existing UI preferences and device files. The [legacy reader](../openless-all/desktop/ui/src/legacy.rs) imports supported presentation and guide values from the matching macOS or Windows WebView profile. Linux keeps its device typography and onboarding files in the existing data directory.
+- The desktop loads its UI preferences, typography (`typography.json`), and onboarding state (`desktop-onboarding.json`) directly from the active data directory.
 - [Style packs](../openless-all/app/crates/openless-core/src/style_pack_store.rs) retain their identifiers, separate prompts, icons, examples and origin metadata. The editor checks the saved revision before replacing a pack.
 - [Remote input](guides/remote-input.md) and encrypted cloud synchronization use existing Core services. Credentials stay behind the platform's credential adapter.
 

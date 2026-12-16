@@ -266,8 +266,7 @@ function isAndroidInstrumentationSurface(file) {
     file.startsWith('openless-all/app/mobile-ime/') ||
     file === 'openless-all/app/scripts/build-mobile-rime.py' ||
     file.startsWith('openless-all/app/src-tauri/src/android/') ||
-    file === 'openless-all/app/src-tauri/src/mobile_runtime.rs' ||
-    file === 'openless-all/app/src-tauri/src/credential_store.rs'
+    file === 'openless-all/app/src-tauri/src/mobile_runtime.rs'
   );
 }
 

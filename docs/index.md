@@ -32,5 +32,5 @@
 
 | 主题 | 文档入口 |
 | --- | --- |
-| 第三方 UI 组件与 Open Runde 字体署名 | [组件与字体署名说明](ATTRIBUTION.md) |
+| 第三方 UI 组件署名 | [组件署名说明](ATTRIBUTION.md) |
 | 开源许可证（OpenLess 2.0 为 AGPL-3.0-only；已发布 1.x 为 MIT） | [LICENSE](../LICENSE) |
