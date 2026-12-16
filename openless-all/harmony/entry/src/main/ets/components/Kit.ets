@@ -71,6 +71,18 @@ export class CardPressModifier implements AttributeModifier<CommonAttribute> {
  */
 @Observed
 export class PressFeedback {
+  hovered: boolean = false;
+
+  hover(ui: UIContext, inside: boolean): void {
+    ui.animateTo({ duration: AppStorage.get<boolean>('reduceMotion') ? 0 : 150, curve: Curve.EaseOut }, () => {
+      this.hovered = inside;
+    });
+  }
+
+  rowColor(): ResourceColor {
+    return this.scale < 1 ? Palette.cardPressed() : this.hovered ? '#0D787880' : Color.Transparent;
+  }
+
   scale: number = 1;
   key: string = '';
   private downX: number = 0;
@@ -179,6 +191,7 @@ export struct Group {
 /** Standard list row: optional icon tile, title/subtitle, trailing value/chevron. */
 @Component
 export struct RowItem {
+  @State private feedback: PressFeedback = new PressFeedback();
   /** User-authored phrases are content, never product copy. */
   @Prop localize: boolean = true;
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
@@ -247,8 +260,10 @@ export struct RowItem {
       .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
       .opacity(this.muted ? 0.45 : 1)
       }
-      .width('100%').padding(0).backgroundColor(Color.Transparent)
-      .hoverEffect(HoverEffect.Highlight)
+      .width('100%').padding(0).stateEffect(false).backgroundColor(this.feedback.rowColor())
+      .hoverEffect(HoverEffect.None).onHover((inside: boolean) => this.feedback.hover(this.getUIContext(), inside))
+      .scale({ x: this.feedback.scale, y: this.feedback.scale })
+      .onTouch((event: TouchEvent) => this.feedback.touch(this.getUIContext(), event))
       .accessibilityText(this.accessibilityLabel())
       .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())
@@ -681,6 +696,7 @@ export struct Banner {
 /** Label + hint + switch. */
 @Component
 export struct SettingSwitch {
+  @State private feedback: PressFeedback = new PressFeedback();
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @StorageLink('accentIndex') accentIndex: number = 0;
   @Prop label: string;
@@ -734,8 +750,10 @@ export struct SettingSwitch {
       .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.sm })
       .constraintSize({ minHeight: Size.touch })
       }
-      .width('100%').padding(0).backgroundColor(Color.Transparent)
-      .hoverEffect(HoverEffect.Highlight)
+      .width('100%').padding(0).stateEffect(false).backgroundColor(this.feedback.rowColor())
+      .hoverEffect(HoverEffect.None).onHover((inside: boolean) => this.feedback.hover(this.getUIContext(), inside))
+      .scale({ x: this.feedback.scale, y: this.feedback.scale })
+      .onTouch((event: TouchEvent) => this.feedback.touch(this.getUIContext(), event))
       .accessibilityLevel('yes')
       .accessibilityRole(AccessibilityRoleType.SWITCH)
       .accessibilityText(this.accessibilityLabel())

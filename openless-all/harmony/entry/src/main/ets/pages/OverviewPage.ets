@@ -40,6 +40,8 @@ const HOME_SHORTCUTS: HomeShortcut[] = [
  */
 @Component
 export struct OverviewPage {
+  @State private hoveredShortcut: string = '';
+  @StorageLink('reduceMotion') private reduceMotion: boolean = false;
   @State private press: PressFeedback = new PressFeedback();
   @StorageLink('portrait') portrait: boolean = true;
   @StorageLink('bp') bp: string = 'md';
@@ -227,10 +229,23 @@ export struct OverviewPage {
     }.width('100%').borderRadius(HomeDesign.surfaceRadius).clip(false).shadow(cardShadow())
   }
 
+  private iconScale(title: string): number {
+    if (this.reduceMotion) return 1;
+    return this.press.value(title) < 1 ? 0.84 : this.hoveredShortcut === title ? 1.12 : 1;
+  }
+
   @Builder
-  shortcutIcon(symbol: string) {
-    SymbolGlyph(symbolOf(symbol)).fontSize(30).fontColor([Palette.text1()])
-      .accessibilityLevel('no')
+  shortcutIcon(symbol: string, title: string) {
+    Stack() {
+      if (symbol === 'mic' || symbol === 'keyboard' || symbol === 'edit' || symbol === 'add') {
+        Image(symbol === 'mic' ? $r('app.media.home_shortcut_voice') :
+          symbol === 'keyboard' ? $r('app.media.home_shortcut_keyboard') :
+            symbol === 'edit' ? $r('app.media.home_shortcut_typing') : $r('app.media.home_keyboard_plus'))
+          .width(24).height(24)
+      } else {
+        SymbolGlyph(symbolOf(symbol)).fontSize(24).fontColor([Palette.text1()])
+      }
+    }.scale({ x: this.iconScale(title), y: this.iconScale(title) }).accessibilityLevel('no')
   }
 
   @Builder
@@ -242,7 +257,7 @@ export struct OverviewPage {
           Stack() {
             Button({ type: ButtonType.Normal }) {
               Column({ space: 18 }) {
-                this.shortcutIcon(shortcut.symbol)
+                this.shortcutIcon(shortcut.symbol, shortcut.title)
                 Row({ space: Space.xxs }) {
                   Text(shortcut.title).fontSize(HomeDesign.shortcutLabel).fontColor(Palette.text1())
                     .fontWeight(500).layoutWeight(1).maxLines(2)
@@ -255,6 +270,11 @@ export struct OverviewPage {
             .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card())
             .borderWidth(1).borderColor(Palette.surfaceEdge()).clip(true).hoverEffect(HoverEffect.Highlight)
             .scale({ x: this.press.value(shortcut.title), y: this.press.value(shortcut.title) })
+            .onHover((inside: boolean) => {
+              this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 180, curve: Curve.Friction }, () => {
+                this.hoveredShortcut = inside ? shortcut.title : '';
+              });
+            })
             .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, shortcut.title, 0.975))
             .accessibilityText(shortcut.title).onClick(() => Nav.go(shortcut.route))
           }.width('100%').borderRadius(HomeDesign.surfaceRadius).clip(false).shadow(cardShadow())

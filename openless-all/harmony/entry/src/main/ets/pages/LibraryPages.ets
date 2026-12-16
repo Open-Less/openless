@@ -616,9 +616,6 @@ export struct VocabPage {
           title: this.loading ? '正在读取词典…' : '还没有词条',
           hint: '添加人名、术语或缩写，语音识别会自动优先命中。'
         })
-        if (!this.loading) {
-          TextButton({ label: '添加新词', onTap: () => { this.draft = ''; this.openSheet(SHEET_ADD); } })
-        }
       } else if (this.filtered().length === 0) {
         EmptyHint({ symbol: 'vocab', title: '没有匹配的词条', hint: '试试其他来源或搜索词。' })
       } else {
@@ -706,9 +703,6 @@ export struct VocabPage {
         title: this.loading ? '正在读取词典…' : '还没有词条',
         hint: '添加人名、术语或缩写，语音识别会自动优先命中。'
       })
-      if (!this.loading) {
-        TextButton({ label: '添加新词', onTap: () => { this.draft = ''; this.openSheet(SHEET_ADD); } })
-      }
     } else if (this.filtered().length === 0) {
       EmptyHint({ symbol: 'vocab', title: '没有匹配的词条', hint: '试试其他来源或搜索词。' })
     } else {
@@ -2342,24 +2336,26 @@ export struct StylePage {
         Banner({ title: '在 GitHub 输入授权码', text: this.loginCode, action: '复制',
           onAction: () => { Api.copyText(this.loginCode); } })
       }
-      Refresh({ refreshing: $$this.marketRefreshing }) {
-        Scroll() {
-          Column({ space: 12 }) {
-            if (this.marketError.length > 0) {
-              ErrorNote({ message: '无法加载风格市场：' + this.marketError, onRetry: () => this.reloadMarket() })
-            }
-            this.marketListBody()
-            if (this.marketHasMore) {
-              TextButton({ label: this.marketLoading ? '加载中…' : '加载更多', tone: 'quiet',
-                usable: !this.marketLoading, onTap: () => this.loadMoreMarket() })
-            }
-          }.width('100%').padding({ top: Space.xs, bottom: Space.md })
-        }.width('100%').height('100%').scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
-          .onScrollEdge((edge: Edge) => { if (edge === Edge.Bottom) this.loadMoreMarket(); })
-      }.width('100%').layoutWeight(1).clip(true).onRefreshing(() => this.reloadMarket())
-      MarketSearchBar({ value: $marketQuery, expanded: this.marketSearchExpanded,
-        onExpand: () => { this.marketSearchExpanded = true; },
-        onInput: (value: string) => this.onSearchInput(value), onClose: () => this.closeMarketSearch() })
+      Stack({ alignContent: Alignment.Bottom }) {
+        Refresh({ refreshing: $$this.marketRefreshing }) {
+          Scroll() {
+            Column({ space: 12 }) {
+              if (this.marketError.length > 0) {
+                ErrorNote({ message: '无法加载风格市场：' + this.marketError, onRetry: () => this.reloadMarket() })
+              }
+              this.marketListBody()
+              if (this.marketHasMore) {
+                TextButton({ label: this.marketLoading ? '加载中…' : '加载更多', tone: 'quiet',
+                  usable: !this.marketLoading, onTap: () => this.loadMoreMarket() })
+              }
+            }.width('100%').padding({ top: Space.xs, bottom: 80 })
+          }.width('100%').height('100%').scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
+            .onScrollEdge((edge: Edge) => { if (edge === Edge.Bottom) this.loadMoreMarket(); })
+        }.width('100%').height('100%').clip(true).onRefreshing(() => this.reloadMarket())
+        MarketSearchBar({ value: $marketQuery, expanded: this.marketSearchExpanded,
+          onExpand: () => { this.marketSearchExpanded = true; },
+          onInput: (value: string) => this.onSearchInput(value), onClose: () => this.closeMarketSearch() })
+      }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
   }
 

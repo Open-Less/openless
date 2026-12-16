@@ -15,7 +15,7 @@ const duo = JSON.parse(duoLine.slice('const KUBAI_DUOTONE = '.length).replace(/;
 const start = source.indexOf('const ICON_PATHS = ');
 const literal = source.slice(start + 'const ICON_PATHS = '.length, source.indexOf('\n};', start) + 2);
 const fallback = vm.runInNewContext('(' + literal + ')', {}, { timeout: 1000 });
-const icons = { voice: 'micOutline', keyboard: 'keyboard', typing: 'pencil', install: 'keyboardPlus',
+const icons = { voice: 'micOutline', keyboard: 'keyboard', typing: 'pencil', install: 'keyboardPlus', translation_back: 'chevL',
   style_sparkles: 'sparkles', style_edit: 'pencil', style_import: 'plus', market_search: 'search', market_close: 'xmark',
   history_more: 'more', history_copy: 'copy', history_delete: 'trash', history_select: 'listCheck', history_calendar: 'calendar',
   settings_voice: 'waveform', settings_keyboard: 'sliders', settings_typing: 'keyboardPlus',
@@ -43,9 +43,12 @@ for (const [name, key] of Object.entries(icons)) {
       ? (mode === 'dark' ? '#0A84FF' : '#2B5EED') : ink);
     const resolved = markup.replaceAll('var(--kd-b)', secondaryInk(strokeInk, mode))
       .replaceAll('currentColor', strokeInk).replaceAll('__K__', 'home-' + name);
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + (isSettings ? '16 16' : '24 24') + '" fill="none" stroke="' + (isSettings ? 'none' : strokeInk) +
+    // ic() leaves the root stroke unset for Kubai glyphs. Inheriting a stroke
+    // doubles the diameter of the keyboard dots and changes the badge mask.
+    const nativeOutline = ['voice', 'keyboard', 'typing', 'install', 'translation_back'].includes(name);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + (isSettings ? '16 16' : '24 24') + '" fill="none" stroke="' + (isSettings || nativeOutline ? 'none' : strokeInk) +
       '" stroke-width="' + (name === 'market_close' ? '2.2' : '1.85') + '" stroke-linecap="round" stroke-linejoin="round">' + resolved + '</svg>\n';
-    const resource = name.startsWith('style_') || name.startsWith('market_') || name.startsWith('history_') || name.startsWith('settings_') ? name : 'home_shortcut_' + name;
+    const resource = name === 'translation_back' || name.startsWith('style_') || name.startsWith('market_') || name.startsWith('history_') || name.startsWith('settings_') ? name : 'home_shortcut_' + name;
     const target = path.join(harmony, 'entry/src/main/resources', mode, 'media/' + resource + '.svg');
     if (process.argv.includes('--check')) {
       if (!fs.existsSync(target) || fs.readFileSync(target, 'utf8') !== svg) {

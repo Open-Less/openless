@@ -266,13 +266,15 @@ export class Nav {
     if (!returning) {
       if (id === Nav.SETTINGS) {
         Nav.settingsTrail = [];
-      } else if (Nav.isSettings(current) || Nav.settingsTrail.length > 0) {
+      } else if (Nav.isSettings(current) || Nav.settingsTrail.length > 0 ||
+        (current === Nav.TRANSLATION && id === 'settings-advanced')) {
         Nav.settingsTrail.push(current);
       }
     }
     if (id === Nav.CREDENTIALS) Store.put<string>('credentialsReturn', current);
     if (id === Nav.LOCALASR) Store.put<string>('settingsSpeechReturn', Nav.isSettings(current) ? current : Nav.SETTINGS);
-    if (id === Nav.HISTORY || id === Nav.MARKET || id === Nav.TRANSLATION) {
+    // Popping model settings must preserve the original caller of Translation.
+    if (!returning && (id === Nav.HISTORY || id === Nav.MARKET || id === Nav.TRANSLATION)) {
       Store.put<string>('mobileReturn-' + id,
         id === Nav.TRANSLATION && Nav.isSettings(current) ? current :
           (Nav.DOCK_MAIN.indexOf(current) >= 0 ? current : Nav.rootOf(current)));

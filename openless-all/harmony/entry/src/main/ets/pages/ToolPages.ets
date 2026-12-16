@@ -72,6 +72,7 @@ export struct TranslationPage {
   @State private searchExpanded: boolean = false;
   @State private pickerQuery: string = '';
   @State private pickerSearchExpanded: boolean = false;
+  @StorageLink('reduceMotion') private reduceMotion: boolean = false;
   @State private editing: boolean = false;
 
   aboutToAppear(): void {
@@ -130,7 +131,9 @@ export struct TranslationPage {
 
   private toggleEditing(): void {
     if (this.busy || !this.loaded || !this.config.writable) return;
-    this.editing = !this.editing;
+    this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 250, curve: Curve.Friction }, () => {
+      this.editing = !this.editing;
+    });
   }
 
   private widePicker(): boolean { return !this.phoneLayout && (this.bp === Layout.LG || this.bp === Layout.XL); }
@@ -238,6 +241,22 @@ export struct TranslationPage {
     }
   }
 
+  private async moveLanguage(name: string, offsetY: number): Promise<void> {
+    if (!this.editing || this.busy || !this.config.writable) return;
+    const visible = this.visibleLanguages();
+    const from = visible.indexOf(name);
+    const to = Math.max(0, Math.min(visible.length - 1, from + Math.round(offsetY / 52)));
+    if (from < 0 || from === to) return;
+    visible.splice(from, 1);
+    visible.splice(to, 0, name);
+    let next: number = 0;
+    const ordered = this.targets.map((item: string) => visible.includes(item) ? visible[next++] : item);
+    this.busy = true;
+    try { await this.saveShortlist(ordered); }
+    catch (error) { this.error = (error as Error).message; }
+    finally { this.busy = false; }
+  }
+
   private chooseOutput(name: string): void {
     this.draftTarget = name;
     this.saveTarget();
@@ -264,17 +283,24 @@ export struct TranslationPage {
   build() {
     Column({ space: Space.sm }) {
       Row({ space: Space.sm }) {
-        Text('翻译目标').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.translation_back')).width(20).height(20)
+        }.width(44).height(44).backgroundColor(Palette.card()).accessibilityText('返回')
+          .onClick(() => Nav.back())
+        Text('翻译').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
           .fontColor(Palette.text1()).layoutWeight(1)
         if (!this.loaded && this.error.length === 0) {
           LoadingProgress().width(20).height(20).color(Palette.accent()).accessibilityText('正在加载翻译配置')
         }
         Button({ type: ButtonType.Circle }) {
-          if (this.editing) {
-            SymbolGlyph(symbolOf('close')).fontSize(Size.icon).fontColor([Palette.icon1()])
-          } else {
-            SymbolGlyph(symbolOf('edit')).fontSize(Size.icon).fontColor([Palette.icon1()]).accessibilityLevel('no')
-          }
+          Stack() {
+            Image($r('app.media.style_edit')).width(18).height(18).opacity(this.editing ? 0 : 1)
+              .rotate({ angle: this.editing ? 90 : 0 })
+              .scale({ x: this.editing ? 0.45 : 1, y: this.editing ? 0.45 : 1 })
+            Image($r('app.media.market_close')).width(18).height(18).opacity(this.editing ? 1 : 0)
+              .rotate({ angle: this.editing ? 0 : -90 })
+              .scale({ x: this.editing ? 1 : 0.45, y: this.editing ? 1 : 0.45 })
+          }.accessibilityLevel('no')
         }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
           .attributeModifier(new CardPressModifier(1, false))
           .id('translation-edit').accessibilityText(this.editing ? '完成编辑' : '编辑目标语言')
@@ -313,21 +339,32 @@ export struct TranslationPage {
           Group() {
             Column() {
               ForEach(this.visibleLanguages(), (language: string, index: number) => {
-                Row({ space: Space.sm }) {
-                  if (this.editing) {
-                    Button({ type: ButtonType.Circle }) {
-                      Text('−').fontSize(Type.section).fontColor(Color.White)
-                    }.width(22).height(22).backgroundColor(Palette.danger())
-                      .accessibilityText('移除' + language).enabled(!this.busy)
-                      .onClick(() => this.toggleLanguage(language, true))
-                  }
+                Row() {
+                  Button({ type: ButtonType.Circle }) {
+                    Row().width(12).height(2.4).borderRadius(1.5).backgroundColor(Color.White)
+                  }.width(this.editing ? 22 : 0).height(22).backgroundColor(Palette.danger())
+                    .margin({ right: this.editing ? 10 : 0 }).opacity(this.editing ? 1 : 0)
+                    .scale({ x: this.editing ? 1 : 0.5, y: this.editing ? 1 : 0.5 })
+                    .accessibilityLevel(this.editing ? 'yes' : 'no-hide-descendants')
+                    .accessibilityText('移除' + language).enabled(this.editing && !this.busy)
+                    .onClick(() => this.toggleLanguage(language, true))
                   Text(language).fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+                  Column({ space: 3 }) {
+                    ForEach([0, 1, 2], () => {
+                      Row().width(14).height(1.5).borderRadius(1).backgroundColor(Palette.text3())
+                    })
+                  }.width(this.editing ? 20 : 0).height(44).justifyContent(FlexAlign.Center)
+                    .opacity(this.editing ? 1 : 0).clip(true).enabled(this.editing && !this.busy)
+                    .scale({ x: this.editing ? 1 : 0.5, y: this.editing ? 1 : 0.5 })
+                    .accessibilityLevel(this.editing ? 'yes' : 'no-hide-descendants').accessibilityText('拖动排序' + language)
+                    .priorityGesture(PanGesture({ direction: PanDirection.Vertical })
+                      .onActionEnd((event: GestureEvent) => this.moveLanguage(language, event.offsetY)))
                 }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
                   .backgroundColor(Palette.card())
                   .border({ width: { bottom: 0.5 }, color: Palette.line() })
                   .enabled(!this.busy && this.config.writable)
               }, (language: string) => language)
-              if (!this.editing) {
+              if (!this.query.trim()) {
                 Button({ type: ButtonType.Normal }) {
                   Row({ space: Space.xs }) {
                     SymbolGlyph(symbolOf('add')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
@@ -362,7 +399,10 @@ export struct TranslationPage {
                 SymbolGlyph(symbolOf('chevron')).fontSize(Size.iconSmall).fontColor([Palette.text2()])
               }.width('100%')
             }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
-              .backgroundColor(Color.Transparent).onClick(() => Nav.go(Nav.CREDENTIALS))
+              .backgroundColor(Color.Transparent).onClick(() => {
+                this.closeSearch();
+                Nav.go('settings-advanced');
+              })
           }
           }.width('100%')
         }.width('100%').padding({ top: Space.xs, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
@@ -374,7 +414,7 @@ export struct TranslationPage {
         onClose: () => this.closeSearch() })
       Row().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.pickerOpen, this.languagePicker, {
-          height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false,
+          height: '75%', showClose: false, dragBar: false,
           preferType: this.widePicker() ? SheetType.CENTER : SheetType.BOTTOM, width: this.widePicker() ? 568 : '100%',
           radius: LengthMetrics.vp(Radius.settingsSheet), backgroundColor: Palette.card(),
           onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) action.dismiss(); },
@@ -424,7 +464,7 @@ export struct TranslationPage {
           .layoutWeight(1).textAlign(TextAlign.Center)
         Row().width(44).height(44)
       }.width('100%')
-      MarketSearchBar({ value: $pickerQuery, placeholder: '搜索可添加的语言…', expanded: this.pickerSearchExpanded,
+      MarketSearchBar({ value: $pickerQuery, placeholder: '搜索目标语言…', inset: true, expanded: this.pickerSearchExpanded,
         inputId: 'translation-picker-search-input', closeId: 'translation-picker-search-close',
         onExpand: () => { this.pickerSearchExpanded = true; }, onClose: () => {
           this.pickerQuery = '';
@@ -461,11 +501,11 @@ export struct TranslationPage {
           }.borderRadius(Radius.smallCard).clip(true)
         }, (language: TranslationLanguage) => language.code)
       }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
-        .height(Math.min(Math.ceil(this.visibleCatalog().length / 2) * 64, 320)).width('100%')
+        .layoutWeight(1).width('100%')
       if (this.pickerError.length > 0) {
         Text(this.pickerError).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
       }
-    }.width('100%').padding(16).borderRadius(Radius.settingsSheet).clip(true)
+    }.width('100%').height('100%').padding(16).borderRadius(Radius.settingsSheet).clip(true)
   }
 }
 

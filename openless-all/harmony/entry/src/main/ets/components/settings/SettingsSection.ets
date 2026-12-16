@@ -13,6 +13,7 @@ export struct SettingsSection {
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @Prop title: string = '';
   @Prop footer: string = '';
+  @State private hovered: boolean = false;
   @Prop radius: number = 24;
   @BuilderParam content: () => void = emptySection;
 
@@ -27,9 +28,14 @@ export struct SettingsSection {
         Column() {
           this.content()
         }.width('100%').alignItems(HorizontalAlign.Start)
-          .backgroundColor(Palette.card()).borderWidth(1).borderColor(Palette.surfaceEdge())
+          .backgroundColor(Palette.card()).borderWidth(1).borderColor(this.hovered ? Palette.line() : Palette.surfaceEdge())
           .borderRadius(this.radius).clip(true)
       }.width('100%').borderRadius(this.radius).clip(false).shadow(cardShadow())
+        .onHover((inside: boolean) => {
+          this.getUIContext().animateTo({ duration: AppStorage.get<boolean>('reduceMotion') ? 0 : 150, curve: Curve.EaseOut }, () => {
+            this.hovered = inside;
+          });
+        })
 
       if (this.footer.length > 0) {
         Text(I18n.t(this.footer, this.uiLanguage))

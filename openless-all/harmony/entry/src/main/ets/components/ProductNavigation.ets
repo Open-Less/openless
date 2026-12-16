@@ -155,8 +155,8 @@ export struct DockMoreMenu {
 
   build() {
     Column({ space: 2 }) {
-      this.action('翻译', Nav.TRANSLATION, 1)
-      this.action('风格市场', Nav.MARKET, 2)
+      this.action('风格市场', Nav.MARKET, 1)
+      this.action('翻译', Nav.TRANSLATION, 2)
       this.action('历史', Nav.HISTORY, 3)
     }.width(202).constraintSize({ maxWidth: '100%' })
       .id('dock-more-menu')

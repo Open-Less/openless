@@ -162,6 +162,7 @@ export struct SettingsPage {
   @State private appearanceSaving: boolean = false;
   @StorageLink('reduceMotion') private reduceMotion: boolean = false;
   @State private motionSaving: boolean = false;
+  @State private accountFeedback: PressFeedback = new PressFeedback();
   @State private accentPress: PressFeedback = new PressFeedback();
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @State @Watch('onSettingsOverlay') private languageOpen: boolean = false;
@@ -1367,6 +1368,10 @@ export struct SettingsPage {
             syncLabel: this.syncing && this.encrypted?.enabled === true ? '正在加密云同步' :
               this.encrypted?.enabled === true ? '已开启加密同步' : '未开启加密同步', onTap: () => Nav.go('settings-account') })
             .id('settings-entry-settings-account')
+            .borderRadius(Radius.card).colorBlend(this.accountFeedback.hovered ? '#0D787880' : Color.Transparent)
+            .scale({ x: this.accountFeedback.scale, y: this.accountFeedback.scale })
+            .onHover((inside: boolean) => this.accountFeedback.hover(this.getUIContext(), inside))
+            .onTouch((event: TouchEvent) => this.accountFeedback.touch(this.getUIContext(), event))
         }
         ForEach(['输入与语音', '通用', '帮助与关于'], (section: string) => {
           if (this.sectionEntries(section).length > 0) {
