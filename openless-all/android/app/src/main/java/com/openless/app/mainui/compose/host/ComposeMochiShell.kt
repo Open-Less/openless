@@ -351,11 +351,11 @@ private fun PrimaryContent(
             ) {
                 when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id) {
                     PrimaryRouteId.HOME -> key(state.bridge.route, state.bridge.section) {
-                        OverviewShortcuts(openSettings)
                         HomeRoute(
                             reserveDockClearance = false,
                             state = overviewUiStateForHost(state.bridge, state.history),
                             onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
+                            onShortcut = { destination -> openSettings(settingsEntryForShortcut(destination)) },
                             initialScrollPosition = scrollPositionForRoute(state.bridge),
                             onScrollPositionChanged = { position ->
                                 onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))
