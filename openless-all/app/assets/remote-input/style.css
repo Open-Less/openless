@@ -667,7 +667,7 @@ body {
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-  transition: transform var(--duration-sm) var(--ease-out-strong);
+  transition: transform calc(var(--duration-sm) * 1.5) var(--ease-overshoot);
 }
 .insert-switch:checked ~ .insert-track {
   background: var(--blue);

@@ -4,8 +4,6 @@ import { keyboardInteraction } from './interactionMode';
 import { motionDuration, motionEasing } from './motionTiming';
 import {
   getMotionTokens,
-  resolvePanelEasing,
-  resolvePreviewEasing,
   scaledDuration,
   shouldSkipDelayedEntrance,
 } from './motionTokens';
@@ -103,7 +101,7 @@ function animate(
   if (splitOpacity) {
     opacityAnim = element.animate([{ opacity: from.opacity }, { opacity: to.opacity }], {
       duration: options.opacityDuration,
-      easing: options.opacityEasing ?? 'ease-out',
+      easing: options.opacityEasing ?? motionEasing('out'),
       fill: 'both',
     });
     opacityAnim.id = 'ol-surface-enter-opacity';
@@ -228,30 +226,35 @@ export function useOverlayMotion(
             ? scaledDuration(tokens.panel.exitMs, 'panel', tokens)
             : variant === 'backdrop'
               ? scaledDuration(tokens.panel.exitMs, 'panel', tokens)
-              : scaledDuration(tokens.page.exitMs, 'page', tokens);
+              : variant === 'sheet'
+                ? scaledDuration(motionDuration.exitLg, 'panel', tokens)
+                : scaledDuration(motionDuration.exitMd, 'panel', tokens);
       easing = motionEasing('in');
     } else if (isPreview) {
-      const resolved = resolvePreviewEasing(tokens);
-      duration = resolved.durationMs;
-      easing = resolved.easing;
+      duration = scaledDuration(motionDuration.md, 'preview', tokens);
+      easing = motionEasing('out');
       opacityDuration = scaledDuration(tokens.preview.opacityMs, 'preview', tokens);
       opacityEasing = motionEasing('out');
     } else if (isCentredPanel) {
-      const resolved = resolvePanelEasing(tokens);
-      duration = resolved.durationMs;
-      easing = resolved.easing;
+      duration = scaledDuration(tokens.panel.durationMs, 'panel', tokens);
+      easing = motionEasing('out');
       opacityDuration = scaledDuration(tokens.panel.opacityMs, 'panel', tokens);
       opacityEasing = motionEasing('out');
     } else if (variant === 'backdrop') {
       duration = settingsEntrance
         ? scaledDuration(motionDuration.settingsEnter, 'panel', tokens)
-        : scaledDuration(tokens.panel.opacityMs * 2, 'panel', tokens);
-      easing = motionEasing('strong');
+        : scaledDuration(tokens.panel.durationMs, 'panel', tokens);
+      easing = motionEasing('out');
+    } else if (variant === 'sheet') {
+      duration = scaledDuration(motionDuration.lg, 'panel', tokens);
+      easing = motionEasing('out');
+      opacityDuration = scaledDuration(Math.round(motionDuration.lg * 0.6), 'panel', tokens);
+      opacityEasing = motionEasing('out');
     } else {
-      // Sheet, drawer, side-panel slide from edge with deliberate curved deceleration.
+      // Drawer, side-panel slide from edge on ease-out.
       duration = scaledDuration(motionDuration.md, 'panel', tokens);
-      easing = motionEasing('strong');
-      opacityDuration = scaledDuration(Math.round(motionDuration.md * 0.65), 'panel', tokens);
+      easing = motionEasing('out');
+      opacityDuration = scaledDuration(Math.round(motionDuration.md * 0.6), 'panel', tokens);
       opacityEasing = motionEasing('out');
     }
 
@@ -279,11 +282,11 @@ export function useOverlayMotion(
       },
     );
 
-    // 2d: Preview window's own action buttons follow 60ms later from scale(0.7) on spring 640/38.
+    // 2d: Preview window's own action buttons follow 100ms later on strong ease-out.
     const buttonAnims: Animation[] = [];
     if (isPreview && !closing && !reduced) {
-      const resolved = resolvePreviewEasing(tokens);
       const delay = scaledDuration(tokens.preview.buttonDelayMs, 'preview', tokens);
+      const btnDuration = scaledDuration(motionDuration.sm, 'preview', tokens);
       const buttons = element.querySelectorAll<HTMLElement>(
         '.ol-dialog-footer button, .ol-preview-actions button, header button',
       );
@@ -296,8 +299,8 @@ export function useOverlayMotion(
           ],
           {
             delay,
-            duration: resolved.buttonDurationMs,
-            easing: resolved.buttonEasing,
+            duration: btnDuration,
+            easing: motionEasing('strong'),
             fill: 'backwards',
           },
         );
@@ -352,7 +355,7 @@ export function useContentMotion(ref: RefObject<HTMLElement>, key: string) {
     interrupted.current = null;
     const duration = reduced
       ? motionDuration.reduced
-      : scaledDuration(tokens.page.durationMs, 'page', tokens);
+      : scaledDuration(motionDuration.sm, 'page', tokens);
     const motion = animate(
       element,
       reduced ? { ...from, transform: 'none' } : from,
@@ -362,7 +365,10 @@ export function useContentMotion(ref: RefObject<HTMLElement>, key: string) {
       motionEasing('strong'),
       reduced
         ? undefined
-        : { opacityDuration: scaledDuration(tokens.page.opacityMs, 'page', tokens), opacityEasing: 'ease-out' },
+        : {
+            opacityDuration: scaledDuration(motionDuration.exitSm, 'page', tokens),
+            opacityEasing: motionEasing('out'),
+          },
     );
     void motion.animation.finished.then(motion.cancel).catch(() => {});
     return () => {

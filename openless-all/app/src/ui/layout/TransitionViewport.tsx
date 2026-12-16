@@ -275,14 +275,14 @@ function TransitionSurface({
         ? 'opacity, transform, filter'
         : 'opacity, transform';
     let done = false;
-    const enterBaseMs = mode === 'crossfade' ? Math.max(tokens.page.durationMs, 50) : tokens.page.durationMs;
+    const enterBaseMs = mode === 'crossfade' ? motionDuration.md : tokens.page.durationMs;
+    const exitBaseMs = mode === 'crossfade' ? motionDuration.exitMd : tokens.page.exitMs;
     const duration = reduced
       ? motionDuration.reduced
       : leaving
-        ? scaledDuration(tokens.page.exitMs, 'page', tokens)
+        ? scaledDuration(exitBaseMs, 'page', tokens)
         : scaledDuration(enterBaseMs, 'page', tokens);
-    const enterCurve = 'cubic-bezier(0.2, 1.32, 0.36, 1)';
-    const exitCurve = 'cubic-bezier(0.32, 0, 0.67, 0)';
+    const easing = motionEasing(leaving ? 'in' : 'out');
     const anim = node.animate(
       reduced
         ? [{ opacity: from.opacity }, { opacity: to.opacity }]
@@ -292,7 +292,7 @@ function TransitionSurface({
           ],
       {
         duration,
-        easing: reduced ? motionEasing(leaving ? 'in' : 'out') : leaving ? exitCurve : enterCurve,
+        easing,
         fill: 'both',
       },
     );

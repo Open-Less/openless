@@ -8,6 +8,7 @@ import { RestoreReview } from './RestoreReview';
 import { matchesRestorePreview } from './restoreContext';
 import { Icon } from '../../components/Icon';
 import { EmptyState } from '../../ui/feedback/EmptyState';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { GithubLoginModal } from '../accounts/GithubLoginModal';
 import { ExitPresence } from '../../ui/overlays/Modal';
 import {
@@ -983,7 +984,7 @@ export function CloudSyncSection() {
             onToggle={(next) => (next ? begin('enable') : setDialog({ kind: 'disable' }))}
           />
         </div>
-        {loading && <p role="status">{t('cloudSyncE2ee.loading')}</p>}
+        {loading && <SettingsRowsSkeleton rows={2} label={t('cloudSyncE2ee.loading')} />}
         {!loading && !customServerConfigured && !syncSignedIn && !authSignedIn && (
           <EmptyState
             size="card"

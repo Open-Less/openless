@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useReducedMotion, useSelectionMotion } from '../../lib/motion';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 
 export type HistoryContentView = 'repolish' | 'polished' | 'raw' | 'retranscribe';
 
@@ -10,7 +11,7 @@ export interface HistoryViewTabOption {
   title?: string;
 }
 
-const SQUEEZE_EASE = [0.22, 1, 0.36, 1] as const;
+const SQUEEZE_EASE = motionCurve.move;
 
 export function HistoryViewTabs({
   options,
@@ -29,7 +30,13 @@ export function HistoryViewTabs({
   const layoutKey = options.map((option) => `${option.value}:${option.label}`).join('|');
   useSelectionMotion(trackRef, indicatorRef, value, false, layoutKey);
 
-  const transition = reduced ? { duration: 0.01 } : { duration: 0.26, ease: SQUEEZE_EASE };
+  const transition = reduced
+    ? { duration: motionDuration.reduced / 1000, ease: motionCurve.out }
+    : {
+        duration: motionDuration.sm / 1000,
+        ease: motionCurve.out,
+        layout: { duration: motionDuration.sm / 1000, ease: SQUEEZE_EASE },
+      };
 
   return (
     <div
@@ -72,13 +79,14 @@ export function HistoryViewTabs({
               }
               exit={
                 reduced
-                  ? { opacity: 0 }
+                  ? { opacity: 0, transition: { duration: motionDuration.reduced / 1000, ease: motionCurve.in } }
                   : {
                       opacity: 0,
                       maxWidth: 0,
                       paddingLeft: 0,
                       paddingRight: 0,
                       scale: 0.92,
+                      transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in },
                     }
               }
               transition={transition}

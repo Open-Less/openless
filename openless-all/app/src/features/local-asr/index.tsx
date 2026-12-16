@@ -1,6 +1,7 @@
 import { selectDirectory } from '../../api/files';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 // LocalAsr.tsx — local ASR model management page.
 //
@@ -1083,11 +1084,26 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
         </Card>
       )}
 
-      {visibleError && (
-        <div className="ol-model-error" role="alert" style={{ marginBottom: 20 }}>
-          {visibleError}
-        </div>
-      )}
+      {visibleError && sidebarEntries.length > 0 && (() => {
+        const mapped = toUserFacingError(visibleError, 'models');
+        return (
+          <div style={{ marginBottom: 20 }}>
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon={mapped.isOffline ? 'wifi-off' : 'circle-alert'}
+              title={mapped.title}
+              details={mapped.details}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                retry: true,
+                loading: catalogRefreshing,
+                onClick: () => void reloadModels(),
+              }}
+            />
+          </div>
+        );
+      })()}
       {
         <section className="ol-model-manager">
           {sidebarEntries.length > 0 ? (
@@ -1199,7 +1215,25 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
                 style={{ height: 56, borderRadius: 'var(--ol-r-md)' }}
               />
             </div>
-          ) : (
+          ) : visibleError ? (() => {
+            const mapped = toUserFacingError(visibleError, 'models');
+            return (
+              <EmptyState
+                size="page"
+                kind="failed"
+                icon={mapped.isOffline ? 'wifi-off' : 'circle-alert'}
+                title={mapped.title}
+                description={mapped.description}
+                details={mapped.details}
+                primaryAction={{
+                  label: t('emptyStates.tryAgain'),
+                  retry: true,
+                  loading: catalogRefreshing,
+                  onClick: () => void reloadModels(),
+                }}
+              />
+            );
+          })() : (
             <EmptyState
               size="page"
               kind="first-use"

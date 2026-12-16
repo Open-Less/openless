@@ -1,4 +1,5 @@
 import { TextField } from '../../../ui/controls/TextField';
+import { SettingsRowsSkeleton } from '../../../ui/feedback/LoadingSkeleton';
 
 import { useTranslation } from 'react-i18next';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
@@ -472,7 +473,7 @@ function VoiceEnhancementSection() {
   const { t } = useTranslation();
   const { prefs, updatePrefs } = useHotkeySettings();
   const depth = useContext(VoiceEnhancementDepthContext);
-  if (!prefs) return null;
+  if (!prefs) return <SettingsRowsSkeleton rows={3} label={t('common.loading')} />;
   const dspOpen = depth?.open ?? false;
   const openDsp = () => depth?.setOpen(true);
   if (dspOpen) {
@@ -529,7 +530,7 @@ function CursorContextSection() {
   const { t } = useTranslation();
   const { prefs, updatePrefs } = useHotkeySettings();
   const platformCaps = usePlatformCaps();
-  if (!prefs) return null;
+  if (!prefs) return <SettingsRowsSkeleton rows={3} label={t('common.loading')} />;
   const showCursor = showsCursorContextControl(platformCaps?.platform, getRuntimeOS());
   const onPolishSkipMaxCharsChange = (raw: string) => {
     const parsed = raw === '' ? 0 : Number.parseInt(raw, 10);

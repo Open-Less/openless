@@ -106,7 +106,7 @@ export function resolvePanelEasing(tokens = currentTokens): {
   }
   const fallbackMs = Math.round(durationMs * (150 / 180));
   return {
-    easing: 'cubic-bezier(0.18, 1.32, 0.32, 1)',
+    easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
     durationMs: scaledDuration(fallbackMs, 'panel', tokens),
   };
 }
@@ -129,7 +129,7 @@ export function resolvePreviewEasing(tokens = currentTokens): {
   });
   const useLinear = supportsCssLinearEasing();
   return {
-    easing: useLinear ? main.linear : 'cubic-bezier(0.2, 1.18, 0.32, 1)',
+    easing: useLinear ? main.linear : 'cubic-bezier(0.22, 1, 0.36, 1)',
     durationMs: scaledDuration(main.durationMs, 'preview', tokens),
     buttonEasing: useLinear ? btn.linear : 'cubic-bezier(0.22, 1, 0.36, 1)',
     buttonDurationMs: scaledDuration(btn.durationMs, 'preview', tokens),
@@ -141,8 +141,6 @@ export function syncMotionCssVars(tokens = currentTokens) {
   if (typeof document === 'undefined') return;
   const root = document.documentElement.style;
   const s = (ms: number, kind: MotionPresetKind) => `${scaledDuration(ms, kind, tokens)}ms`;
-  const panelSpring = sampleSpringByDampingRatio(tokens.panel.dampingRatio, tokens.panel.durationMs, 20);
-  const toastSpring = sampleSpring({ stiffness: tokens.toast.stiffness, damping: tokens.toast.damping, mass: 1 });
   const contentLag = Math.round((tokens.toolbar.lagMs * 2) / 3);
 
   const vars: Record<string, string> = {
@@ -153,22 +151,20 @@ export function syncMotionCssVars(tokens = currentTokens) {
     '--ol-m-menu-duration': s(tokens.menu.durationMs, 'menu'),
     '--ol-m-menu-opacity': s(tokens.menu.opacityMs, 'menu'),
     '--ol-m-menu-exit': s(tokens.menu.exitMs, 'menu'),
-    '--ol-m-menu-curve': `cubic-bezier(0.2, ${tokens.menu.bounceY1}, 0.35, 1)`,
+    '--ol-m-menu-curve': 'var(--ease-out)',
     '--ol-m-submenu-squash': String(tokens.submenu.squash),
     '--ol-m-submenu-cross': String(tokens.submenu.crossScale),
     '--ol-m-submenu-offset': `${tokens.submenu.offset}px`,
     '--ol-m-submenu-duration': s(tokens.submenu.durationMs, 'submenu'),
     '--ol-m-submenu-opacity': s(tokens.submenu.opacityMs, 'submenu'),
     '--ol-m-submenu-exit': s(tokens.submenu.exitMs, 'submenu'),
-    '--ol-m-submenu-curve': `cubic-bezier(0.2, ${tokens.submenu.bounceY1}, 0.35, 1)`,
+    '--ol-m-submenu-curve': 'var(--ease-out)',
     '--ol-m-panel-scale': String(tokens.panel.startScale),
     '--ol-m-panel-offset': `${tokens.panel.offsetY}px`,
     '--ol-m-panel-duration': s(tokens.panel.durationMs, 'panel'),
     '--ol-m-panel-opacity': s(tokens.panel.opacityMs, 'panel'),
     '--ol-m-panel-exit': s(tokens.panel.exitMs, 'panel'),
-    '--ol-m-panel-spring': supportsCssLinearEasing()
-      ? panelSpring.linear
-      : 'cubic-bezier(0.18, 1.32, 0.32, 1)',
+    '--ol-m-panel-spring': 'var(--ease-out)',
     '--ol-m-toolbar-opacity': s(tokens.toolbar.surfaceOpacityMs, 'toolbar'),
     '--ol-m-toolbar-transform': s(tokens.toolbar.surfaceTransformMs, 'toolbar'),
     '--ol-m-toolbar-material': s(tokens.toolbar.materialMs, 'toolbar'),
@@ -192,9 +188,9 @@ export function syncMotionCssVars(tokens = currentTokens) {
     '--ol-m-list-stagger': s(tokens.list.staggerMs, 'list'),
     '--ol-m-toast-offset': `${tokens.toast.offset}px`,
     '--ol-m-toast-scale': String(tokens.toast.startScale),
-    '--ol-m-toast-duration': s(toastSpring.durationMs, 'toast'),
+    '--ol-m-toast-duration': s(tokens.toast.durationMs, 'toast'),
     '--ol-m-toast-exit': s(tokens.toast.exitMs, 'toast'),
-    '--ol-m-toast-spring': supportsCssLinearEasing() ? toastSpring.linear : 'cubic-bezier(0.22, 1, 0.36, 1)',
+    '--ol-m-toast-spring': 'var(--ease-out)',
     '--ol-m-page-duration': s(tokens.page.durationMs, 'page'),
     '--ol-m-page-opacity': s(tokens.page.opacityMs, 'page'),
     '--ol-m-page-exit': s(tokens.page.exitMs, 'page'),
@@ -202,7 +198,7 @@ export function syncMotionCssVars(tokens = currentTokens) {
     '--ol-m-backdrop-scale': String(tokens.backdrop.scale),
     '--ol-m-backdrop-blur': `${tokens.backdrop.blurPx}px`,
     '--ol-m-backdrop-duration': `${Math.round(tokens.backdrop.durationMs / tokens.playbackRate)}ms`,
-    '--ol-m-content-lag': `${Math.round(25 / tokens.playbackRate)}ms`,
+    '--ol-m-content-lag': `${Math.round(100 / tokens.playbackRate)}ms`,
   };
 
   for (const [key, value] of Object.entries(vars)) {

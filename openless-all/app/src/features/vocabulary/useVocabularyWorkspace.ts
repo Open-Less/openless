@@ -256,17 +256,28 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
     entry.note === LEARNED_NOTE ? 'auto' : 'manual';
   const learnedEntries = entries.filter((e) => sourceOf(e) === 'auto');
 
+  const prefersReducedMotion = () =>
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
   const fadeOutCard = async (id: string) => {
     const element = cardRefs.current.get(id);
     if (!element) return;
     setRemovingIds((prev) => new Set(prev).add(id));
+    const reduced = prefersReducedMotion();
     try {
       await element.animate(
-        [
-          { opacity: 1, transform: 'scale(1)' },
-          { opacity: 0, transform: 'scale(0.92)' },
-        ],
-        { duration: motionDuration.exitSm, easing: motionEasing('in'), fill: 'forwards' },
+        reduced
+          ? [{ opacity: 1 }, { opacity: 0 }]
+          : [
+              { opacity: 1, transform: 'scale(1)' },
+              { opacity: 0, transform: 'scale(0.92)' },
+            ],
+        {
+          duration: reduced ? motionDuration.reduced : motionDuration.exitSm,
+          easing: motionEasing('in'),
+          fill: 'forwards',
+        },
       ).finished;
     } catch {
       /* Reconcile the view even if the card animation is interrupted. */
@@ -320,17 +331,19 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
   useLayoutEffect(() => {
     const nextTops = new Map<string, number>();
     cardRefs.current.forEach((element, id) => nextTops.set(id, element.offsetTop));
-    cardRefs.current.forEach((element, id) => {
-      const current = nextTops.get(id);
-      if (current == null) return;
-      const previous = prevCardTops.current.get(id);
-      if (previous != null && Math.abs(previous - current) > 1) {
-        element.animate(
-          [{ transform: `translateY(${previous - current}px)` }, { transform: 'translateY(0)' }],
-          { duration: motionDuration.md, easing: motionEasing('move') },
-        );
-      }
-    });
+    if (!prefersReducedMotion()) {
+      cardRefs.current.forEach((element, id) => {
+        const current = nextTops.get(id);
+        if (current == null) return;
+        const previous = prevCardTops.current.get(id);
+        if (previous != null && Math.abs(previous - current) > 1) {
+          element.animate(
+            [{ transform: `translateY(${previous - current}px)` }, { transform: 'translateY(0)' }],
+            { duration: motionDuration.md, easing: motionEasing('move') },
+          );
+        }
+      });
+    }
     prevCardTops.current = nextTops;
   }, [visibleEntries]);
 
