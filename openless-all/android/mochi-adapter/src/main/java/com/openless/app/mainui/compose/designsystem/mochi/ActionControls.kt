@@ -24,10 +24,17 @@ import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiProgressRing
+import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.basic.MochiSegmentedDefaults
+import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.haptic.MochiHapticScope
 import ui.feice.mochi.haptic.MochiHapticSpec
+import ui.feice.mochi.list.MochiListDefaults
+import ui.feice.mochi.list.MochiListLeadingStyle
+import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.navigation.MochiBackButton
 import ui.feice.mochi.theme.MochiTheme
+import kotlinx.collections.immutable.toImmutableList
 
 @Immutable
 data class ActionPalette(
@@ -173,4 +180,62 @@ fun MochiProgress(value: Float?, modifier: Modifier, size: Dp, color: Color, red
     key(if (reduced) value else null) {
         MochiProgressRing(progress = value, modifier = modifier, size = size, color = color)
     }
+}
+
+/** OpenLess-owned boundary for the pinned fork's real segmented control. */
+@Composable
+fun OpenLessSegmentedControl(
+    selectedIndex: Int,
+    labels: List<String>,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    semanticsModifier: Modifier = Modifier,
+    onSelect: (Int) -> Unit,
+) {
+    MochiSegmentedControl(
+        selectedIndex = selectedIndex.coerceIn(0, (labels.size - 1).coerceAtLeast(0)),
+        onSelect = onSelect,
+        items = labels.toImmutableList(),
+        modifier = modifier.then(semanticsModifier),
+        enabled = enabled,
+        colors = MochiSegmentedDefaults.colors(),
+        behavior = MochiSegmentedDefaults.behavior(),
+    )
+}
+
+/** OpenLess-owned boundary for the pinned fork's real list row. */
+@Composable
+fun OpenLessListRow(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
+    semanticsModifier: Modifier = Modifier,
+) {
+    MochiListRow(
+        title = title,
+        modifier = modifier.then(semanticsModifier),
+        subtitle = subtitle,
+        trailing = trailing,
+        enabled = enabled,
+        colors = MochiListDefaults.colors(),
+        leadingStyle = MochiListLeadingStyle.Symbol,
+    )
+}
+
+/** OpenLess-owned boundary for the pinned fork's real switch. */
+@Composable
+fun OpenLessSwitch(
+    checked: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    MochiSwitch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled,
+    )
 }

@@ -181,6 +181,9 @@ class MochiSourceAdapterContractTest {
             "floating = { VocabularyOverlays(", "list.layoutInfo.visibleItemsInfo", "Modifier.deletionTrack(")
         vocabulary.resolve("VocabularyOverlays.kt").source().requireParts("OpenLessCornerMenu(", "OpenLessSheet(",
             "OpenLessActionSheet(", "OpenLessTopNotice(", "onUndo = if (state.canUndo)")
+        vocabulary.resolve("VocabularyOverlays.kt").source().requireParts(
+            "MenuAction(\"Sync to keyboard (unavailable)\", false)",
+        )
         val port = compose.resolve("assembly/VocabularyPort.kt").source()
         port.requireParts("supportsUndo = false", "is VocabularyEffect.Delete -> \"remove_vocab\"",
             "is VocabularyEffect.Share, is VocabularyEffect.Sync, is VocabularyEffect.Undo ->\n                return VocabularyResult.RejectedBeforeDispatch")
@@ -216,5 +219,17 @@ class MochiSourceAdapterContractTest {
         compose.walkTopDown().onEnter { it != design }.filter { it.extension == "kt" }.forEach {
             assertFalse(it.path, it.readText().contains("designsystem.mochi."))
         }
+    }
+
+    @Test
+    fun vocabularyVisibleControlsCrossTheOpenLessBoundaryIntoThePinnedFork() {
+        val route = compose.resolve("routes/vocab/VocabularyRoute.kt").readText()
+        route.requireParts("OpenLessSegmentedControl(", "OpenLessListRow(", "OpenLessSwitch(")
+        api.requireParts("OpenLessListRow", "OpenLessSegmentedControl", "OpenLessSwitch")
+        actionsSource.requireParts(
+            "MochiSegmentedControl(", "MochiListRow(", "MochiSwitch(",
+            "fun OpenLessSegmentedControl(", "fun OpenLessListRow(", "fun OpenLessSwitch(",
+        )
+        assertEquals("ab16d1a2b8e2c348c0196e7762ce9e39e2694ad3", OpenLessMochiAdapter.PINNED_SOURCE_REVISION)
     }
 }

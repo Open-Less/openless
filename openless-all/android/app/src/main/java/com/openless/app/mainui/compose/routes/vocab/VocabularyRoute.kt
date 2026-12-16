@@ -1,24 +1,18 @@
 package com.openless.app.mainui.compose.routes.vocab
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -33,32 +27,31 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.geometry.Offset
-import kotlin.math.roundToInt
-import kotlinx.coroutines.flow.first
-
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiError
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.bridge.MutationState
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
+import com.openless.app.mainui.compose.designsystem.OpenLessListRow
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
+import com.openless.app.mainui.compose.designsystem.OpenLessSegmentedControl
+import com.openless.app.mainui.compose.designsystem.OpenLessSwitch
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.designsystem.OpenLessTokens
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.screens.NativeVocabulary
+import kotlinx.coroutines.flow.first
+import kotlin.math.roundToInt
 
 internal fun accumulateRestoredScrollPosition(currentPosition: Int, consumed: Int): Int =
     (currentPosition + consumed).coerceAtLeast(0)
@@ -359,37 +352,15 @@ private fun VocabularyFilters(
     activeFilter: VocabularyFilter,
     onFilterSelected: (VocabularyFilter) -> Unit,
 ) {
-    val tokens = OpenLessTheme.tokens
-    Row(
+    OpenLessSegmentedControl(
+        selectedIndex = VocabularyFilter.entries.indexOf(activeFilter),
+        labels = VocabularyFilter.entries.map(VocabularyFilter::label),
         modifier = Modifier
             .fillMaxWidth()
-            .background(tokens.colors.surfaceMuted, tokens.shapes.pill)
-            .testTag(VocabularyRouteSemantics.FILTERS)
-            .semantics { contentDescription = "Vocabulary filters" }
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        VocabularyFilter.entries.forEach { candidate ->
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .background(
-                        if (activeFilter == candidate) tokens.colors.surface else tokens.colors.surfaceMuted,
-                        tokens.shapes.pill,
-                    )
-                    .clickable(role = Role.Button) { onFilterSelected(candidate) }
-                    .semantics {
-                        role = Role.Button
-                        selected = activeFilter == candidate
-                        contentDescription = candidate.label
-                    }
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                BasicText(candidate.label, style = tokens.typography.footnote)
-            }
-        }
-    }
+            .testTag(VocabularyRouteSemantics.FILTERS),
+        semanticsModifier = Modifier.semantics { contentDescription = "Vocabulary filters" },
+        onSelect = { index -> VocabularyFilter.entries.getOrNull(index)?.let(onFilterSelected) },
+    )
 }
 
 @Composable
@@ -398,36 +369,33 @@ private fun VocabularyCard(
     busy: Boolean,
     onToggle: () -> Unit,
 ) {
-    val tokens = OpenLessTheme.tokens
-    Row(
+    OpenLessListRow(
+        title = row.phrase,
+        subtitle = listOfNotNull(
+            row.note.takeIf(String::isNotBlank)?.let { "Manual" },
+            if (row.enabled) null else "Disabled",
+        ).joinToString(" · ").takeIf(String::isNotEmpty),
         modifier = Modifier
             .fillMaxWidth()
-            .background(tokens.colors.surface, tokens.shapes.card)
-            .border(1.dp, tokens.colors.outline, tokens.shapes.card)
-            .testTag(VocabularyRouteSemantics.row(row.id))
-            .semantics { contentDescription = "Vocabulary word ${row.phrase}" }
-            .padding(tokens.spacing.card),
-        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            BasicText(row.phrase, style = tokens.typography.body)
-            if (row.note.isNotBlank()) BasicText("Manual", style = tokens.typography.caption)
-            if (!row.enabled) BasicText("Disabled", style = tokens.typography.caption)
-        }
-        OpenLessSemanticButton(
-            label = if (row.enabled) "Enabled" else "Disabled",
-            state = OpenLessComponentState(
+            .testTag(VocabularyRouteSemantics.row(row.id)),
+        semanticsModifier = Modifier.semantics {
+            contentDescription = "Vocabulary word ${row.phrase}"
+        },
+        enabled = !busy,
+        trailing = {
+            OpenLessSwitch(
+                checked = row.enabled,
                 enabled = !busy,
-                selected = row.enabled,
-                busy = busy,
-                contentDescription = if (row.enabled) "Enabled" else "Disabled",
-                stateDescription = if (row.enabled) "Enabled" else "Disabled",
-            ),
-            modifier = Modifier.testTag(VocabularyRouteSemantics.toggle(row.id)),
-            onClick = onToggle,
-        )
-    }
+                modifier = Modifier
+                    .testTag(VocabularyRouteSemantics.toggle(row.id))
+                    .semantics {
+                        contentDescription = "Enable ${row.phrase}"
+                        stateDescription = if (row.enabled) "Enabled" else "Disabled"
+                    },
+                onCheckedChange = { next -> if (next != row.enabled) onToggle() },
+            )
+        },
+    )
 }
 
 @Composable
@@ -438,24 +406,12 @@ private fun VocabularyTopButton(
     onClick: () -> Unit,
     accent: Boolean = false,
 ) {
-    val tokens = OpenLessTheme.tokens
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .background(if (accent) tokens.colors.accentContainer else tokens.colors.glassContainer, CircleShape)
-            .border(1.dp, tokens.colors.glassBorder, CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .testTag(tag)
-            .semantics {
-                role = Role.Button
-                contentDescription = description
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        BasicText(label, style = tokens.typography.headline.copy(
-            color = if (accent) tokens.colors.accent else tokens.colors.contentPrimary,
-        ))
-    }
+    OpenLessSemanticButton(
+        label = label,
+        state = OpenLessComponentState(contentDescription = description, selected = accent),
+        modifier = Modifier.testTag(tag),
+        onClick = onClick,
+    )
 }
 
 private fun vocabularyError(error: Issue14UiError?): String = when (error) {
