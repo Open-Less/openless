@@ -75,10 +75,12 @@ export class Nav {
         summary: '键盘形态、候选字号与手写外观', groups: ['keyboard'] },
       { id: 'settings-ime-feedback', title: '按键反馈与手势', symbol: 'settings', section: '', color: '#FF9500',
         summary: '按键声音、气泡、长按与滑动', groups: ['keyboard'] },
-      { id: 'settings-ime-assist', title: '智能辅助与快捷', symbol: 'sparkles', section: '', color: '#34C759',
+      { id: 'settings-ime-assist', title: '打字设置', symbol: 'sparkles', section: '输入与语音', color: '#34C759',
         summary: '推荐、学习、翻译与纠错', groups: ['keyboard', 'typing'] },
       { id: 'settings-ime-experimental', title: '跨端与实验能力', symbol: 'mic', section: '', color: '#007AFF',
         summary: '实验输入、安全与远程麦克风', groups: ['keyboard'] },
+      { id: 'settings-installation', title: '添加 OpenLess 键盘', symbol: 'keyboard', section: '通用', color: '#2B5EED',
+        summary: '启用输入法并切换键盘', groups: ['keyboard'] },
       { id: 'settings-general', title: '界面语言与外观', symbol: 'style', section: '通用', color: '#5856D6',
         summary: '跟随系统、浅色或深色', groups: ['appearance'] },
       { id: 'settings-desktop', title: '平板与 PC', symbol: 'square_grid_2x2', section: '通用', color: '#5856D6',
@@ -105,7 +107,7 @@ export class Nav {
   }
 
   static available(id: string, wide: boolean): boolean {
-    return !wide || (id !== 'settings-keyboard' && !id.startsWith('settings-ime-'));
+    return !wide || (id !== 'settings-keyboard' && id !== 'settings-installation' && !id.startsWith('settings-ime-'));
   }
 
   // An explicit deep link may display the keyboard detail on a wide window.

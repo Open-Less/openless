@@ -105,10 +105,11 @@ mobile_ime = Path(os.environ['OPENLESS_HARMONY_MOBILE_IME'])
 for build_state in (target / 'entry/build', target / 'build', target / '.hvigor'):
     if build_state.exists():
         shutil.rmtree(build_state)
-# Replace the staged ArkTS source tree so deleted modules are not recompiled.
-staged_ets = target / 'entry/src/main/ets'
-if staged_ets.exists():
-    shutil.rmtree(staged_ets)
+# Replace source-owned trees so removed modules and renamed resources (e.g.
+# SVG to PNG with the same resource name) cannot survive a previous build.
+for staged in (target / 'entry/src/main/ets', target / 'entry/src/main/resources'):
+    if staged.exists():
+        shutil.rmtree(staged)
 shutil.copytree(source, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.hvigor', 'build', 'oh_modules', 'local.properties'))
 # The ArkWeb shell is gone: drop any bundle an older build staged, otherwise the
 # reusable project directory keeps shipping ~40 MB of dead web assets.

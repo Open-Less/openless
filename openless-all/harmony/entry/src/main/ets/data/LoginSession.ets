@@ -6,6 +6,7 @@ export class LoginSnapshot {
   uri: string = '';
   remaining: number = 0;
   login: string = '';
+  avatarUrl: string = '';
   message: string = '';
 }
 
@@ -21,6 +22,7 @@ export class LoginSession {
   private static flow: GithubDeviceFlow | null = null;
   private static expiresAt: number = 0;
   private static intervalMs: number = 5000;
+  private static avatarUrl: string = '';
   private static account: string = '';
 
   static snapshot(): LoginSnapshot {
@@ -30,6 +32,7 @@ export class LoginSession {
     state.uri = LoginSession.flow?.verificationUri ?? '';
     state.remaining = Math.max(0, Math.ceil((LoginSession.expiresAt - Date.now()) / 1000));
     state.login = LoginSession.account;
+    state.avatarUrl = state.login ? LoginSession.avatarUrl : '';
     state.message = state.busy ? '等待浏览器确认授权…' : '';
     return state;
   }
@@ -140,6 +143,7 @@ export class LoginSession {
       if (generation !== LoginSession.generation) return;
       if (result.kind === 'authorized') {
         LoginSession.account = result.login ?? 'GitHub';
+        LoginSession.avatarUrl = result.avatarUrl || result.avatar_url || '';
         LoginSession.flow = null;
         LoginSession.expiresAt = 0;
         LoginSession.publish('已登录 ' + LoginSession.account);

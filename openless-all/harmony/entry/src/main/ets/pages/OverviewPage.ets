@@ -1,4 +1,4 @@
-import { cardShadow, HomeDesign, Layout, Leading, Palette, Size, Space, Type } from '../common/Theme';
+import { cardShadow, HomeDesign, Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { PressFeedback, ErrorNote, SectionTitle } from '../components/Kit';
 import { symbolOf } from '../components/Icons';
 import { Nav } from '../components/Nav';
@@ -30,8 +30,8 @@ const WIDE_SHORTCUTS: HomeShortcut[] = [
 const HOME_SHORTCUTS: HomeShortcut[] = [
   { title: '语音设置', symbol: 'mic', route: 'settings-models' },
   { title: '键盘设置', symbol: 'keyboard', route: 'settings-keyboard' },
-  { title: '智能辅助与快捷', symbol: 'edit', route: 'settings-ime-assist' },
-  { title: '添加键盘', symbol: 'add', route: 'settings-keyboard' }
+  { title: '打字设置', symbol: 'edit', route: 'settings-ime-assist' },
+  { title: '添加键盘', symbol: 'add', route: 'settings-installation' }
 ];
 
 /** Final mobile home: three horizontal Hero pages, three metrics, 2×2 shortcuts.
@@ -115,8 +115,14 @@ export struct OverviewPage {
           if (this.error.length > 0) {
             ErrorNote({ message: this.error, onRetry: () => this.reload() })
           }
-          SectionTitle({ title: '输入统计' })
-          this.statistics()
+          if (!this.loading && !this.error && this.totalRecords === 0 && this.totalChars === 0) {
+            Column({ space: Space.sm }) {
+              Text('还没有输入数据').fontColor(Palette.text2())
+              Button('开始使用').onClick(() => Nav.go('settings-installation'))
+            }.width('100%').padding(Space.md).backgroundColor(Palette.card()).borderRadius(Radius.card)
+          } else {
+            this.statistics()
+          }
           SectionTitle({ title: Layout.isWide(this.bp) ? '快捷入口' : '设置' })
           this.shortcuts()
         }

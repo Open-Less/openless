@@ -286,7 +286,9 @@ export struct SettingsPage {
   }
 
   private toggleSettingsSearch(): void {
-    this.settingsSearchOpen = !this.settingsSearchOpen;
+    this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 240, curve: Curve.EaseInOut }, () => {
+      this.settingsSearchOpen = !this.settingsSearchOpen;
+    });
     if (!this.settingsSearchOpen) this.query = '';
   }
 
@@ -1137,6 +1139,15 @@ export struct SettingsPage {
   }
 
   /** `AccountProfileHeader` equivalent: the login name, or the sign-in prompt. */
+  private profileAvatar(): string {
+    if (!this.syncLoggedIn) return '';
+    const login = this.syncAccount.trim();
+    const url = this.loginSnapshot.login === login ? this.loginSnapshot.avatarUrl : '';
+    if (url && /^https:\/\/avatars\.githubusercontent\.com\//i.test(url)) return url;
+    // The current native poll returns only login. Preferences restore it on restart.
+    return login !== 'GitHub' && /^[a-z0-9-]{1,39}$/i.test(login) ? 'https://avatars.githubusercontent.com/' + login + '?s=192' : '';
+  }
+
   private profileTitle(): string {
     if (this.syncLoggedIn) {
       return this.syncAccount.length > 0 ? this.syncAccount : 'GitHub 账户';
@@ -1317,6 +1328,7 @@ export struct SettingsPage {
     Row({ space: Space.sm }) {
       if (this.settingsSearchOpen) {
         Column() { this.searchBar() }.layoutWeight(1)
+          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.1, y: 1, centerX: '100%' })))
         IconButton({ symbol: 'close', onTap: () => this.toggleSettingsSearch() })
           .accessibilityText('关闭搜索').id('settings-search-close')
       } else {
@@ -1348,12 +1360,12 @@ export struct SettingsPage {
   rootBody() {
     Scroll(this.rootScroller) {
       Column({ space: Space.lg }) {
-        if (!this.settingsSearchOpen) {
-          Text(I18n.t('设置', this.uiLanguage)).fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).fontColor(Palette.text1()).width('100%')
-        }
+        Text(I18n.t('设置', this.uiLanguage)).fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).fontColor(Palette.text1()).width('100%')
+          .opacity(this.settingsSearchOpen ? 0 : 1).accessibilityLevel(this.settingsSearchOpen ? 'no' : 'yes')
         if (this.sectionEntries('账户').length > 0) {
-          SettingsAccountEntry({ loggedIn: this.syncLoggedIn, name: this.profileTitle(),
-            syncLabel: this.encrypted?.enabled === true ? '已开启加密同步' : '未开启', onTap: () => Nav.go('settings-account') })
+          SettingsAccountEntry({ avatarUrl: this.profileAvatar(), loggedIn: this.syncLoggedIn, name: this.profileTitle(),
+            syncLabel: this.syncing && this.encrypted?.enabled === true ? '正在加密云同步' :
+              this.encrypted?.enabled === true ? '已开启加密同步' : '未开启加密同步', onTap: () => Nav.go('settings-account') })
             .id('settings-entry-settings-account')
         }
         ForEach(['输入与语音', '通用', '帮助与关于'], (section: string) => {
@@ -1508,7 +1520,7 @@ export struct SettingsPage {
   /** HTML renderAccountScreen: hero → GitHub → conditional E2EE → separate danger group. */
   @Builder
   accountGroup() {
-    AccountHero({ loggedIn: this.syncLoggedIn, name: this.profileTitle() })
+    AccountHero({ avatarUrl: this.profileAvatar(), loggedIn: this.syncLoggedIn, name: this.profileTitle() })
     AccountSection({ title: 'GitHub', footer: this.syncNote }) {
       if (this.syncLoggedIn) {
         AccountSettingRow({ title: '已登录 · ' + this.profileTitle(), value: '已验证',
@@ -1684,7 +1696,12 @@ export struct SettingsPage {
   /** HarmonyOS ships its own native InputMethodExtensionAbility (`OpenLessInputMethod`). */
   @Builder
   keyboardGroup() {
-    if (this.route === 'settings-keyboard') {
+    if (this.route === 'settings-installation') {
+      SettingsSection({ title: '添加键盘' }) {
+        RowItem({ title: '1. 启用 OpenLess 输入法', subtitle: '打开系统设置 → 系统和更新 → 语言和输入法，启用 OpenLess 输入法。' })
+        RowItem({ title: '2. 切换键盘', subtitle: '点击任意文本框，在系统输入法切换菜单中选择 OpenLess 输入法。', showDivider: false })
+      }
+    } else if (this.route === 'settings-keyboard') {
       SettingsSection({ title: '键盘设置' }) {
         ForEach(Nav.settingsItems().filter((entry: SettingsDestination) => entry.id.startsWith('settings-ime-')),
           (entry: SettingsDestination, index: number) => {

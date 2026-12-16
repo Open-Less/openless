@@ -151,7 +151,7 @@ export class ImeLiveController {
       if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.ink=[];this.lastSpaceAt=0;await this.editDraft(snapshot,literal);await this.query(sequence);});
   }
   private repeatDeletePending: boolean = false;
-  backspace(valid?: () => boolean): void {
+  backspace(valid?: () => boolean, allowUndo: boolean = true): void {
     if(this.blocked || (valid && this.repeatDeletePending))return;
     if (valid) this.repeatDeletePending = true;
     this.lastSpaceAt=0;const sequence=++this.sequence;
@@ -163,7 +163,7 @@ export class ImeLiveController {
       if (valid && !valid()) return;
       this.lastSpaceAt=0;
       if(this.raw){this.ink=[];this.samples=[];const snapshot=await this.capture();if(valid&&!valid())return;if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;await this.refresh(snapshot);}else await this.editDraft(snapshot,'',true);await this.query(sequence);}
-      else if(this.undoArmed){const snapshot=await this.capture();if(valid&&!valid())return;await this.call('state',JSON.stringify(snapshot.state));const response=await this.command({command:'smart_backspace'},true);if(response.events.some(e=>e.event==='rejected')){this.undoArmed=false;await this.deleteNow(snapshot);return;}await this.drain(this.focus);this.undoArmed=false;if(!this.blocked)await this.query(sequence);}
+      else if(allowUndo && this.undoArmed){const snapshot=await this.capture();if(valid&&!valid())return;await this.call('state',JSON.stringify(snapshot.state));const response=await this.command({command:'smart_backspace'},true);if(response.events.some(e=>e.event==='rejected')){this.undoArmed=false;await this.deleteNow(snapshot);return;}await this.drain(this.focus);this.undoArmed=false;if(!this.blocked)await this.query(sequence);}
       else{const snapshot=await this.capture();if(valid&&!valid())return;await this.deleteNow(snapshot);}
     } finally { if (valid) this.repeatDeletePending = false; } });
   }
@@ -288,6 +288,62 @@ export class ImeLiveController {
   adoptTranslationSource():void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{const row=this.rows.find(r=>!r.id.includes(':')&&r.id!=='prediction'&&r.id!=='glide');if(!row||row.revision!==this.revision)return;this.raw=row.text;this.literalDraft=true;await this.refresh(await this.capture());await this.query(sequence);});}
   cancelTranslation():void{this.translationPaused=true;this.translationGeneration++;clearTimeout(this.translationTimer);this.translationPreview='';this.translationTicket='';this.translationStatus='已取消，原文保留';this.paintStudio();this.enqueue(async()=>{await this.command({command:'cancel_translation'},false,false);});}
   commitTranslation():void{if(this.blocked)return;this.enqueue(async()=>{if(!this.translationPreview)return;await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'commit_translation',ticket:this.translationTicket},true);if(!result.events.some(e=>e.event==='rejected'))await this.drain(this.focus);});}
+  private inkRevision = '';
+  private inkChoices: string[] = [];
+
+  commitInk(strokes:LivePoint[][], active:()=>boolean, show:(choices:string[])=>void):void {
+    if(this.blocked || !this.proConfig.handwriting || !strokes.length) return;
+    const focus = this.focus;
+    this.sequence++;
+    this.enqueue(async()=>{
+      if(this.raw || !active() || focus!==this.focus) return;
+      const snapshot = await this.capture();
+      if(snapshot.state.selection.start!==snapshot.state.selection.end) return;
+      await this.refresh(snapshot);
+      if(!active()) return;
+      const response = await this.command({command:'recognize_handwriting',scope:this.scope,ink:{strokes},external:false},true,false);
+      const state = response.events.find(e=>e.event==='state' && e.snapshot)?.snapshot;
+      if(!state || response.events.some(e=>e.event==='rejected')) return;
+      const choices = state.candidates.map(c=>c.text);
+      if(!choices.length || !active()) {
+        await this.command({command:'clear_handwriting'},true);
+        return;
+      }
+      this.ink=[];
+      const result = await this.command({command:'lock_and_commit',revision:state.revision,candidate:state.candidates[0].id,learning:null},true);
+      if(result.events.some(e=>e.event==='rejected')) return;
+      await this.drain(focus, (grant, after)=>{
+        if(grant.kind!=='commit' || !active()) return;
+        this.inkRevision=after.state.document_revision;
+        this.inkChoices=choices;
+        show(choices.slice());
+      });
+    });
+  }
+
+  replaceInk(text:string):void {
+    if(this.blocked || !this.inkChoices.includes(text)) return;
+    const choices=this.inkChoices;
+    const focus=this.focus;
+    this.enqueue(async()=>{
+      if(!this.undoArmed || this.raw || choices!==this.inkChoices || focus!==this.focus) return;
+      const snapshot=await this.capture();
+      if(snapshot.state.document_revision!==this.inkRevision) return;
+      await this.call('state',JSON.stringify(snapshot.state));
+      // Only undo our verified commit. Never fall back to a blind backspace.
+      const result=await this.command({command:'smart_backspace'},true);
+      if(result.events.some(e=>e.event==='rejected')) return;
+      let undone:LiveSnapshot|undefined;
+      await this.drain(focus,(grant,after)=>{if(grant.kind==='undo') undone=after;});
+      if(!undone || this.closed || this.blocked || focus!==this.focus) return;
+      this.raw=text;
+      this.literalDraft=true;
+      await this.refresh(undone);
+      await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null});
+      await this.drain(focus,(_grant,after)=>{this.inkRevision=after.state.document_revision;});
+    });
+  }
+
   recognizeInk(value:LivePoint[][]):void{if(this.blocked||!this.proConfig.handwriting||value.length>32||value.some(s=>s.length>256)||value.reduce((n,s)=>n+s.length,0)>4096)return;const copied:LivePoint[][]=value.map(s=>s.map((p:LivePoint):LivePoint=>({x:p.x,y:p.y})));this.sequence++;this.enqueue(async()=>{
     const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.ink=[];}await this.refresh(snapshot);
     const result=await this.command(copied.length?{command:'recognize_handwriting',scope:this.scope,ink:{strokes:copied},external:false}:{command:'clear_handwriting'},true);
@@ -326,7 +382,7 @@ export class ImeLiveController {
       });
     };decode().catch(()=>{});
   }
-  private async drain(focus:number):Promise<void>{
+  private async drain(focus:number, applied?:(grant:LiveGrant,after:LiveSnapshot)=>void):Promise<void>{
     const grant=(await this.call('take','')).write;if(!grant)return;
     let receipt:LiveReceipt;
     try{receipt=await this.port.execute(grant,async snapshot=>{
@@ -343,6 +399,7 @@ export class ImeLiveController {
     if(receipt.outcome==='outcome_unknown'){this.blocked=true;this.render(this.raw,[],'无法确认是否已写入，请检查文本后重新聚焦；不会重试');return;}
     if(receipt.outcome!=='applied'||focus!==this.focus||!receipt.snapshot){if(this.deleteGestureWriting)this.deleteGestureActive=false;return;}
     const snapshot=receipt.snapshot;
+    if(applied) applied(grant,snapshot);
     if(this.clearFieldWriting){
       if(this.clearFieldRestoring){await this.refresh(snapshot);this.render(this.raw,[],'已精确恢复文本与选区');return;}
       const armed=await this.command({command:'arm_clear_field'},true,false);

@@ -2,9 +2,9 @@ import { accentShadow, cardShadow, Palette, Radius, Type } from '../../common/Th
 import { Group } from '../Kit';
 import { symbolOf } from '../Icons';
 
-/** Use the packaged account mark on both screens; route entry never starts an avatar request. */
 @Component
 struct AccountMark {
+  @Prop avatarUrl: string = '';
   @Prop markSize: number = 58;
   @Prop loggedIn: boolean = false;
 
@@ -13,11 +13,16 @@ struct AccountMark {
       if (this.loggedIn) {
         Image($r('app.media.account_github')).width(this.markSize / 2).height(this.markSize / 2)
           .objectFit(ImageFit.Contain).fillColor(Palette.text1()).accessibilityLevel('no')
+        if (this.avatarUrl) {
+          // Keep the packaged mark underneath while loading and on failure.
+          Image(this.avatarUrl).width(this.markSize).height(this.markSize).objectFit(ImageFit.Cover)
+            .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
+        }
       } else {
         SymbolGlyph(symbolOf('person')).fontSize(this.markSize / 2).fontColor([Palette.icon1()])
           .accessibilityLevel('no')
       }
-    }.width(this.markSize).height(this.markSize).borderRadius(this.markSize / 2)
+    }.width(this.markSize).height(this.markSize).borderRadius(this.markSize / 2).clip(true)
       .backgroundColor(this.loggedIn ? Palette.accentSoft() : Palette.cardAlt())
   }
 }
@@ -25,6 +30,7 @@ struct AccountMark {
 /** renderNav2SearchableBody: two genuinely different L1 account states. */
 @Component
 export struct SettingsAccountEntry {
+  @Prop avatarUrl: string = '';
   @Prop loggedIn: boolean = false;
   @Prop name: string = '';
   @Prop syncLabel: string = '未开启';
@@ -36,7 +42,7 @@ export struct SettingsAccountEntry {
         if (this.loggedIn) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 14 }) {
-              AccountMark({ markSize: 58, loggedIn: true })
+              AccountMark({ markSize: 58, loggedIn: true, avatarUrl: this.avatarUrl })
               Column({ space: 3 }) {
                 Text(this.name).fontSize(20).fontWeight(650).fontColor(Palette.text1())
                 Text('GitHub 已登录 · ' + this.syncLabel).fontSize(13.5).fontColor(Palette.text2())
@@ -137,13 +143,14 @@ export struct AccountSettingRow {
 /** renderAccountScreen: centered 84vp avatar and 22vp title, not a list profile row. */
 @Component
 export struct AccountHero {
+  @Prop avatarUrl: string = '';
   @Prop loggedIn: boolean = false;
   @Prop name: string = '';
 
   build() {
     Stack() {
       Column() {
-        AccountMark({ markSize: 84, loggedIn: this.loggedIn }).margin({ bottom: 12 })
+        AccountMark({ markSize: 84, loggedIn: this.loggedIn, avatarUrl: this.avatarUrl }).margin({ bottom: 12 })
           .shadow(this.loggedIn ? accentShadow() : { radius: 0, color: Color.Transparent })
         Text(this.loggedIn ? this.name : '欢迎使用 OpenLess')
           .fontSize(22).fontWeight(600).fontColor(Palette.text1()).textAlign(TextAlign.Center)

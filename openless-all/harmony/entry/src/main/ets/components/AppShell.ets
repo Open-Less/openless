@@ -204,7 +204,7 @@ export struct AppShell {
           Stack() {}
             .width('100%').height('100%')
             .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-            .backdropBlur(14).backgroundColor($r('app.color.c_dock_scrim'))
+            .backdropBlur(8).backgroundColor($r('app.color.c_dock_scrim'))
             .transition(TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : 240 }))
             .accessibilityText('收起更多操作')
             .onClick(() => { this.dockMoreOpen = false; })

@@ -21,6 +21,8 @@ import { ImeWriterOwner } from '../imeactor/ImeWriterOwner';
 import { HarmonyImeLiveDecoder } from '../imeactor/HarmonyImeLiveDecoder';
 import { HarmonyContactNames } from '../imeactor/HarmonyContactNames';
 import { systemCodeStatus } from '../imeactor/HarmonySystemCode';
+interface InkRequest { strokes: LivePoint[][]; }
+interface InkAnchor { generation: number; end: number; text: string; choices: string[]; }
 interface LiveCapability { ok: boolean; protocol?: number; }
 
 class InputPanelState {
@@ -223,6 +225,64 @@ class InputSession {
   actorTranslationSource():void{this.live?.adoptTranslationSource();}
   actorTranslationCancel():void{this.live?.cancelTranslation();}
   actorTranslationCommit():void{this.live?.commitTranslation();}
+  private inkAnchor?: InkAnchor;
+  private canWriteInk(): boolean {
+    return !!this.client && !this.liveQuarantined && !this.encoding && !this.actorSuspended &&
+      imeStorage.get<boolean>('editorVerified') === true && !imeStorage.get<boolean>('password') &&
+      !imeStorage.get<boolean>('pendingCommit') && !imeStorage.get<boolean>('commitNeedsConfirmation');
+  }
+
+  commitInk(ink: LivePoint[][], active: () => boolean, show: (choices: string[]) => void): void {
+    const actor = this.live;
+    if (!this.canWriteInk()) return;
+    if (actor) {
+      actor.commitInk(ink, () => this.live === actor && !this.liveQuarantined && active(), show);
+      return;
+    }
+    const request: InkRequest = { strokes: ink };
+    const generation = this.generation;
+    this.perform('handwriting', async (client: inputMethodEngine.InputClient): Promise<boolean> => {
+      this.inkAnchor = undefined;
+      const choices = JSON.parse(await nativeHost.imeActorLiveCall('ink_candidates', '', JSON.stringify(request))) as string[];
+      if (!active() || !choices.length || !this.canWriteInk() || this.client !== client || generation !== this.generation) return false;
+      const start = client.getTextIndexAtCursorSync();
+      if (this.selectionBegin !== this.selectionEnd || start < 0) return false;
+      if (!await this.writeText(client, choices[0])) return false;
+      if (active() && generation === this.generation && client === this.client) {
+        this.inkAnchor = { generation, end: start + choices[0].length, text: choices[0], choices };
+        show(choices.slice());
+      }
+      return true;
+    });
+  }
+
+  replaceInk(text: string): void {
+    if (!this.canWriteInk()) return;
+    if (this.live) { this.live.replaceInk(text); return; }
+    const anchor = this.inkAnchor;
+    if (!anchor || !anchor.choices.includes(text)) return;
+    this.perform('handwriting choice', async (client: inputMethodEngine.InputClient): Promise<boolean> => {
+      if (anchor !== this.inkAnchor || anchor.generation !== this.generation || !this.canWriteInk() ||
+        this.selectionBegin !== this.selectionEnd || client.getTextIndexAtCursorSync() !== anchor.end ||
+        client.getForwardSync(anchor.text.length) !== anchor.text) return false;
+      if (anchor.text === text) return true;
+      // Select only the confirmed glyph and replace it in a single insert, including surrogate pairs.
+      const start = anchor.end - anchor.text.length;
+      client.selectByRangeSync({ start, end: anchor.end });
+      client.insertTextSync(text);
+      anchor.end = start + text.length;
+      anchor.text = text;
+      return true;
+    });
+  }
+
+  actorLiteral(text: string): void {
+    if (this.liveQuarantined) return;
+    if (!this.live) { this.insert(text); return; }
+    this.playKeySound();
+    if (this.live.hasDraft()) this.live.space();
+    this.live.insertLiteral(text);
+  }
   actorHandwriting(ink:LivePoint[][]):void{if(!this.liveQuarantined)this.live?.recognizeInk(ink);}
   toggleActorScript():void{if(!this.liveQuarantined)this.live?.toggleScript();}
   actorClipboardList():void{this.live?.showClipboard();}
@@ -338,6 +398,13 @@ class InputSession {
     }
     return accepted;
   }
+  selectNinePinyin(): boolean {
+    const config = this.actorProConfig();
+    if (config.t9 && config.scheme === 'full') return true;
+    config.t9 = true;
+    config.scheme = 'full';
+    return this.saveActorPro(config);
+  }
   selectFullPinyin(): boolean {
     const config = this.actorProConfig();
     if (!config.t9 && (config.scheme || 'full') === 'full') return true;
@@ -419,6 +486,20 @@ class InputSession {
   // under one mode cannot land after a later switch (FULL -> BASIC -> FULL).
   private modeEpoch: number = 0;
   private rimeSession: string = '';
+  private t9Digits: string = '';
+  private resetT9(): void {
+    this.t9Digits = '';
+    imeStorage.setOrCreate('t9Queries', [] as string[]);
+  }
+  t9Key(digit: string): void {
+    if (digit === '1' || this.live) { this.insert(digit === '1' ? '，' : digit); return; }
+    if (!/^[2-9]$/.test(digit)) return;
+    this.playKeySound();
+    this.rimeOperation('t9', digit);
+  }
+  t9Query(query: string): void {
+    if (!this.live && this.t9Digits) this.rimeOperation('t9Query', query);
+  }
   private encoding: string = '';
   private candidateRevision: number = 0;
   private presentation: PresentationBatch = new PresentationBatch();
@@ -1231,13 +1312,13 @@ class InputSession {
     });
   }
 
-  backspace(repeat: boolean = false): void {
+  backspace(repeat: boolean = false, handwriting: boolean = false): void {
     if (repeat && (!this.deleteHeld || this.repeatPending)) return;
     this.playKeySound('function');
     if(this.liveQuarantined)return;
     const press = this.deletePress;
     const valid = (): boolean => !repeat || (this.deleteHeld && press === this.deletePress);
-    if(this.live){this.live.backspace(repeat ? valid : undefined);return;}
+    if(this.live){this.live.backspace(repeat ? valid : undefined, !handwriting);return;}
     if (repeat) this.repeatPending = true;
     this.rimeOperation('backspace', '', false, undefined, undefined, undefined, valid,
       (): void => { if (repeat) this.repeatPending = false; });
@@ -1257,6 +1338,7 @@ class InputSession {
     this.candidatesAppended = false;
     imeStorage.setOrCreate('candidatesLoading', false);
     this.encoding = '';
+    this.resetT9();
     imeStorage.setOrCreate('preedit', '');
     imeStorage.setOrCreate('candidates', [] as string[]);
     imeStorage.setOrCreate('pendingCommit', false);
@@ -1280,6 +1362,7 @@ class InputSession {
     }
     this.candidateRevision = state.revision;
     this.encoding = state.input;
+    if (!state.input && this.t9Digits) this.resetT9();
     imeStorage.setOrCreate('preedit', state.preedit || state.input);
     this.presentCandidates(state.candidates);
     imeStorage.setOrCreate('page', state.page);
@@ -1739,6 +1822,27 @@ class InputSession {
           this.preeditActionRevision(imeStorage.get<string>('preedit') || '') < 0)) return;
       // The grant only gates new writes; the queue itself is never cleared.
       if (grant && !this.grantValid(grant)) return;
+      if (operation === 't9' || operation === 't9Query' || (operation === 'backspace' && this.t9Digits)) {
+        const digits = operation === 'backspace' ? this.t9Digits.slice(0, -1) :
+          operation === 't9' ? this.t9Digits + argument : this.t9Digits;
+        if (!this.rimeSession || digits.length > 32 || imeStorage.get<boolean>('pendingCommit')) return;
+        const queries: string[] = digits ? JSON.parse(await nativeHost.imeActorLiveCall('t9_queries', '', digits)) as string[] : [];
+        const query = operation === 't9Query' ? argument : queries[0] || '';
+        if (digits && !queries.includes(query)) return;
+        const session = this.rimeSession;
+        const current = (): boolean => generation === this.generation && epoch === this.queueEpoch &&
+          session === this.rimeSession && client === this.client && !this.live && !this.liveQuarantined;
+        if (!current()) return;
+        let decoded = await rimeRequest('clear', session);
+        for (let i = 0; i < query.length && current() && !decoded.commit; i++) {
+          decoded = await rimeRequest('key', session, String(query.charCodeAt(i)));
+        }
+        if (!current()) return;
+        this.t9Digits = digits;
+        imeStorage.setOrCreate('t9Queries', queries);
+        this.publish(decoded);
+        return;
+      }
       if (operation === 'backspace' && (!this.rimeSession || !this.encoding)) {
         const ok = await this.deleteText(client, valid);
         console.info('[OpenLess IME] backspace ' + (this.compatibilityEditor ? 'dispatched=' : 'result=') + ok);

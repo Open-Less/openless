@@ -85,6 +85,29 @@ pub unsafe extern "C" fn openless_ime_actor_live_call(
         unsafe { CStr::from_ptr(handle) }.to_str(),
         unsafe { CStr::from_ptr(payload) }.to_str(),
     ) {
+        // Ordinary Harmony editors cannot provide the rich-text evidence required
+        // by the live actor. These local decoders never receive editor contents.
+        (Ok("ink_candidates"), Ok(""), Ok(payload)) if payload.len() <= 262144 => {
+            use openless_core::ime_fifteen::{normalize, GeometryEngine, HandwritingEngine, Ink};
+            let choices: Vec<String> = serde_json::from_str::<Ink>(payload)
+                .ok()
+                .and_then(|ink| normalize(&ink))
+                .map(|request| {
+                    GeometryEngine
+                        .recognize(&request)
+                        .into_iter()
+                        .map(|candidate| candidate.text)
+                        .collect()
+                })
+                .unwrap_or_default();
+            output(serde_json::json!(choices).to_string())
+        }
+        (Ok("t9_queries"), Ok(lock), Ok(digits)) if lock.len() <= 8 => {
+            let queries = openless_core::ime_fourteen::t9(digits, lock)
+                .map(|plan| plan.queries)
+                .unwrap_or_default();
+            output(serde_json::json!(queries).to_string())
+        }
         (Ok(op), Ok(h), Ok(p)) => output(openless_core::ime_live_host::native_live_call(op, h, p)),
         _ => output("{\"ok\":false,\"error\":\"invalid_string\"}".into()),
     }

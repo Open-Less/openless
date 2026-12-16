@@ -658,6 +658,8 @@ export interface RetranscribeResult {
 }
 
 export interface GithubDeviceFlowPoll {
+  avatarUrl?: string;
+  avatar_url?: string;
   kind: string;
   login?: string;
   message?: string;

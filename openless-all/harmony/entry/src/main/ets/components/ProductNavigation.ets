@@ -1,7 +1,7 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { curves } from '@kit.ArkUI';
 import { I18n } from '../common/I18n';
-import { Layout, Leading, Palette, Radius, Size, Space, Type, dockShadow, floatShadow } from '../common/Theme';
+import { Layout, Leading, Palette, Radius, Size, Space, Type, dockShadow } from '../common/Theme';
 import { DockIcon } from './DockIcon';
 import { symbolOf } from './Icons';
 import { Nav, NavItem } from './Nav';
@@ -154,21 +154,16 @@ export struct DockMoreMenu {
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
 
   build() {
-    Stack() {
-      Scroll() {
-        Column({ space: 2 }) {
-          this.action('翻译', Nav.TRANSLATION, 1)
-          this.action('风格市场', Nav.MARKET, 2)
-          this.action('历史', Nav.HISTORY, 3)
-        }.width('100%')
-      }
-      .constraintSize({ maxHeight: 48 * 3 + 4 + 16 })
+    Column({ space: 2 }) {
+      this.action('翻译', Nav.TRANSLATION, 1)
+      this.action('风格市场', Nav.MARKET, 2)
+      this.action('历史', Nav.HISTORY, 3)
+    }.width(202).constraintSize({ maxWidth: '100%' })
       .id('dock-more-menu')
-      .width('100%').padding(Space.xs)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
+      .padding(Space.xs)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: ThemeColorMode.SYSTEM, adaptiveColor: AdaptiveColor.DEFAULT })
       .borderRadius(Radius.card).clip(true)
       .borderWidth(0.5).borderColor(Palette.glassEdge())
-    }.width(202).constraintSize({ maxWidth: '100%' }).borderRadius(Radius.card).clip(false).shadow(floatShadow())
   }
 
   @Builder

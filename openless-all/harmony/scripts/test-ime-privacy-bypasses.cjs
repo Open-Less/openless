@@ -26,9 +26,34 @@ function fixture(){
  s.context={};s.generation=1;s.selectionBegin=4;s.selectionEnd=4;s.observedText='base';
  s.plainBundle='editor';s.voiceGrant=s.restrictedGrant();s.voiceCaret=4;
  store.setOrCreate('editorVerified',true);store.setOrCreate('voicePhase','review');store.setOrCreate('voiceText','voice');
- return {s,store,load,lose:()=>{lose=true;},missing:()=>{readbackMissing=true;},restrict:()=>{security=0;},timeout:()=>timer?.(),counts:()=>({reads,writes,network,clipReads}),doc:()=>doc};
+ return {s,store,load,native,lose:()=>{lose=true;},missing:()=>{readbackMissing=true;},restrict:()=>{security=0;},timeout:()=>timer?.(),counts:()=>({reads,writes,network,clipReads}),doc:()=>doc};
 }
 (async()=>{
+ // Ordinary editors have no semantic proof provider and must still support local handwriting.
+ {
+  const {s,store,native}=fixture();
+  store.setOrCreate('voicePhase','idle');
+  let doc='base',cursor=4,start=4,choices=[];
+  native.imeActorLiveCall=async op=>{assert.equal(op,'ink_candidates');return '["人","八"]';};
+  Object.assign(s.client,{
+   getTextIndexAtCursorSync:()=>cursor,getForwardSync:n=>doc.slice(cursor-n,cursor),
+   selectByRangeSync:range=>{assert.equal(range.end,cursor);start=range.start;},
+   insertTextSync:text=>{doc=doc.slice(0,start)+text+doc.slice(cursor);cursor=start+=text.length;},
+   insertText:async text=>{s.client.insertTextSync(text);return true;}
+  });
+  const write=()=>s.commitInk([[{x:0,y:0},{x:1,y:1}]],()=>true,rows=>{choices=rows;});
+  write();await s.queue;assert.equal(doc,'base人');assert.deepEqual(choices,['人','八']);
+  s.replaceInk('八');await s.queue;assert.equal(doc,'base八');
+  write();await s.queue;assert.equal(doc,'base八人');
+  cursor=5;s.replaceInk('八');await s.queue;assert.equal(doc,'base八人');
+  store.setOrCreate('password',true);write();await s.queue;assert.equal(doc,'base八人');
+  const keys=[];s.rimeOperation=(op,arg)=>keys.push([op,arg]);s.playKeySound=()=>{};
+  store.setOrCreate('chinese',true);store.setOrCreate('password',false);
+  for(const digit of '123456789')s.actorLiteral(digit);
+  assert.deepEqual(keys,Array.from('123456789',digit=>['literal',digit]));
+  s.t9Key('2');assert.deepEqual(keys.at(-1),['t9','2']);
+  console.log('Ordinary editor handwriting, stale caret, password and 1–9 literal input PASS');
+ }
  // Hide/show cannot admit either writer until old actor has drained. Late Unknown
  // persists without its renderer, even if attachment changes while closing.
  for(const unknown of [false,true]){

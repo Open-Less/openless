@@ -31,6 +31,39 @@ function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=und
  model.start('{"dataset":"101","replica":"auto"}');return {editor,model,owner,wait,frames,decoded,studios,waitStudio};
 }
 (async()=>{
+ // Continuous handwriting uses confirmed writes and only replaces the last matching commit.
+ const ink=harness(false,new Editor(),{handwriting:true});
+ await ink.wait(f=>f.raw==='');
+ const person=[[{x:0.55,y:0.1},{x:0.4,y:0.6},{x:0.1,y:0.9}],
+   [{x:0.5,y:0.4},{x:0.7,y:0.7},{x:0.9,y:0.9}]];
+ const localChoices=JSON.parse(await native('ink_candidates','',JSON.stringify({strokes:person})));
+ assert.equal(localChoices[0],'人');
+ assert.ok(localChoices.includes('八'));
+ assert.deepEqual(JSON.parse(await native('ink_candidates','','{}')),[]);
+ assert.ok(JSON.parse(await native('t9_queries','','64426')).includes("ni'hao"));
+ assert.deepEqual(JSON.parse(await native('t9_queries','','10')),[]);
+ let alternatives=[];
+ ink.model.commitInk(person,()=>true,choices=>{alternatives=choices;});
+ await ink.wait(()=>ink.editor.writes===1 && alternatives.length>0);
+ assert.equal(ink.editor.text,'人');
+ assert.equal(alternatives[0],'人');
+ assert.ok(alternatives.includes('八'));
+ ink.frames.length=0;
+ ink.model.replaceInk('八');
+ await ink.wait(()=>ink.editor.writes===3);
+ assert.equal(ink.editor.text,'八');
+ ink.frames.length=0;
+ ink.model.commitInk(person,()=>true,()=>{});
+ await ink.wait(()=>ink.editor.writes===4);
+ assert.equal(ink.editor.text,'八人');
+ ink.editor.caret=0;
+ ink.editor.version++;
+ ink.model.replaceInk('八');
+ ink.model.insertLiteral('7');
+ await ink.wait(()=>ink.editor.writes===5);
+ assert.equal(ink.editor.text,'7八人');
+ await ink.model.closeAndWait();
+ console.log('Continuous ink, alternate, next character, stale caret and literal digit PASS');
  // Actual C ABI transaction: write dispatched, hide closes actor, then late Unknown.
  // No renderer delivery is needed to persist owner-level quarantine.
  for(const failure of ['discard-render','state','ack']){

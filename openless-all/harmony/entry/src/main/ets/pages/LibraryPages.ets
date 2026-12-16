@@ -6,7 +6,7 @@ import { Fmt } from '../common/Format';
 import { LoginSession, LoginSnapshot } from '../data/LoginSession';
 import { symbolOf } from '../components/Icons';
 import { LengthMetrics } from '@kit.ArkUI';
-import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
+import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import {
   Banner,
   CardPressModifier,
@@ -559,7 +559,7 @@ export struct VocabPage {
         this.orb('check', this.allSelected() ? '取消全选' : '全选', () => this.toggleAll())
         this.orb('close', '退出选择', () => this.exitSelection())
       } else {
-        this.orb('add', '添加词条', () => { this.draft = ''; this.openSheet(SHEET_ADD); })
+        this.orb('add', '添加新词', () => { this.draft = ''; this.openSheet(SHEET_ADD); })
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph(symbolOf('more')).fontSize(Size.icon).fontColor([Palette.text1()])
         }
@@ -602,7 +602,6 @@ export struct VocabPage {
     .width(Size.touch)
     .height(Size.touch)
     .backgroundColor(Palette.card())
-    .shadow(floatShadow())
     .hoverEffect(HoverEffect.Highlight)
     .accessibilityText(label)
     .onClick(action)
@@ -615,8 +614,11 @@ export struct VocabPage {
         EmptyHint({
           symbol: 'vocab',
           title: this.loading ? '正在读取词典…' : '还没有词条',
-          hint: '点右上角加号，添加常用人名或术语。'
+          hint: '添加人名、术语或缩写，语音识别会自动优先命中。'
         })
+        if (!this.loading) {
+          TextButton({ label: '添加新词', onTap: () => { this.draft = ''; this.openSheet(SHEET_ADD); } })
+        }
       } else if (this.filtered().length === 0) {
         EmptyHint({ symbol: 'vocab', title: '没有匹配的词条', hint: '试试其他来源或搜索词。' })
       } else {
@@ -702,8 +704,11 @@ export struct VocabPage {
       EmptyHint({
         symbol: 'vocab',
         title: this.loading ? '正在读取词典…' : '还没有词条',
-        hint: '点右上角加号，添加常用人名或术语。'
+        hint: '添加人名、术语或缩写，语音识别会自动优先命中。'
       })
+      if (!this.loading) {
+        TextButton({ label: '添加新词', onTap: () => { this.draft = ''; this.openSheet(SHEET_ADD); } })
+      }
     } else if (this.filtered().length === 0) {
       EmptyHint({ symbol: 'vocab', title: '没有匹配的词条', hint: '试试其他来源或搜索词。' })
     } else {

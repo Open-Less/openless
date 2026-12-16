@@ -169,8 +169,10 @@ export function voiceControlHeight(bodyHeight: number, recording: boolean): numb
 
 // @harmony-panel-ui begin
 export function panelTileSize(width: number): number {
-  // Three tiles, each with 4vp side margins, always fit even a 160vp window.
-  return Number.isFinite(width) ? Math.max(0, Math.min(88, width / 3 - 8)) : 0;
+  // Fit both common-tool rows on phones while keeping at least three columns in compact windows.
+  if (!Number.isFinite(width)) return 0;
+  const columns = Math.max(3, Math.min(5, Math.floor(width / 66)));
+  return Math.max(0, Math.min(88, Math.floor(width / columns) - 8));
 }
 
 export function panelCellWidth(width: number, maximumColumns: number): number {
@@ -274,23 +276,53 @@ struct InputMethodPanel {
   @LocalStorageLink('inkWidth') inkThickness:number=3;
   @LocalStorageLink('inkColor') inkColor:number=0;
   @LocalStorageLink('inkFade') inkFade:boolean=true;
-  private studioChanged():void{if(!this.inkDrawing&&JSON.stringify(this.inkStrokes)!==JSON.stringify(this.actorStudio.ink)){this.inkStrokes=this.actorStudio.ink.map((s:LivePoint[])=>s.map((p:LivePoint):LivePoint=>({x:p.x,y:p.y})));const now=this.inkNow();this.inkDisplay=this.inkStrokes.map((s:LivePoint[])=>s.map((p:LivePoint):InkDisplay=>({x:p.x,y:p.y,time:now,tick:0,width:this.inkThickness})));this.drawInk();}}
+  @State private inkChoices: string[] = [];
+  @State private wideInk: boolean = true;
+  private inkTimer: number = -1;
+  private inkRound: number = 0;
+
+  private lockInk(): void {
+    clearTimeout(this.inkTimer);
+    this.inkRound++;
+    this.inkChoices = [];
+  }
+
+  private finishStroke(): void {
+    if (this.utility !== 12) {
+      inputSession.actorHandwriting(this.inkStrokes);
+      return;
+    }
+    if (this.inkDrawing || this.inkStrokes.length === 0) return;
+    const round = this.inkRound;
+    this.inkTimer = setTimeout(() => {
+      if (this.inkDrawing || round !== this.inkRound || this.utility !== 12) return;
+      const strokes = this.inkStrokes;
+      this.inkStrokes = [];
+      this.inkDisplay = [];
+      this.drawInk();
+      const epoch = this.frontendEpoch;
+      inputSession.commitInk(strokes, () => epoch === this.frontendEpoch && this.utility === 12,
+        (choices: string[]) => { if (round === this.inkRound) this.inkChoices = choices; });
+    }, 450);
+  }
+
+  private studioChanged():void{if(this.utility===12)return;if(!this.inkDrawing&&JSON.stringify(this.inkStrokes)!==JSON.stringify(this.actorStudio.ink)){this.inkStrokes=this.actorStudio.ink.map((s:LivePoint[])=>s.map((p:LivePoint):LivePoint=>({x:p.x,y:p.y})));const now=this.inkNow();this.inkDisplay=this.inkStrokes.map((s:LivePoint[])=>s.map((p:LivePoint):InkDisplay=>({x:p.x,y:p.y,time:now,tick:0,width:this.inkThickness})));this.drawInk();}}
   private drawInk():void{
-    clearTimeout(this.inkFadeTimer);if(!this.inkVisible||!this.inkContext)return;const c=this.inkContext;c.globalAlpha=1;c.clearRect(0,0,this.inkWidth,this.inkHeight);if(this.utility!==0||this.letterMode!==LetterGestureMode.OverlayHandwriting){c.strokeStyle='#bbbbbb';c.lineWidth=1;c.beginPath();c.moveTo(this.inkWidth/2,0);c.lineTo(this.inkWidth/2,this.inkHeight);c.moveTo(0,this.inkHeight/2);c.lineTo(this.inkWidth,this.inkHeight/2);c.stroke();}c.strokeStyle=['#2865ba','#252525','#a33b36'][Math.max(0,Math.min(2,this.inkColor))];c.lineCap='round';c.lineJoin='round';let animate=false;const now=this.inkNow();
+    clearTimeout(this.inkFadeTimer);if(!this.inkVisible||!this.inkContext)return;const c=this.inkContext;c.globalAlpha=1;c.clearRect(0,0,this.inkWidth,this.inkHeight);c.strokeStyle=['#2865ba','#252525','#a33b36'][Math.max(0,Math.min(2,this.inkColor))];c.lineCap='round';c.lineJoin='round';let animate=false;const now=this.inkNow();
     for(let index=0;index<this.inkDisplay.length;index++){const s=this.inkDisplay[index];if(!s.length)continue;const age=now-s[s.length-1].time;const active=this.inkDrawing&&index===this.inkDisplay.length-1;c.globalAlpha=this.inkFade&&!this.reducedMotion&&!active?Math.max(0.33,1-Math.max(0,age-700)/900):1;if(this.inkFade&&!this.reducedMotion&&!active&&age<1300)animate=true;
       if(s.length===1){c.beginPath();c.lineWidth=s[0].width;c.moveTo(s[0].x*this.inkWidth,s[0].y*this.inkHeight);c.lineTo(s[0].x*this.inkWidth+0.1,s[0].y*this.inkHeight+0.1);c.stroke();}
       for(let i=1;i<s.length;i++){c.beginPath();c.lineWidth=(s[i-1].width+s[i].width)/2;c.moveTo(s[i-1].x*this.inkWidth,s[i-1].y*this.inkHeight);c.lineTo(s[i].x*this.inkWidth,s[i].y*this.inkHeight);c.stroke();}
     }c.globalAlpha=1;if(animate)this.inkFadeTimer=setTimeout(()=>{this.drawInk();},32);
   }
-  private stopInk():void{this.inkVisible=false;clearTimeout(this.inkFadeTimer);this.cancelSymbol(this.actorTouchId);this.actorTouch=undefined;this.actorTouchId='';this.glidePoints=[];this.letterConsumed=true;if(this.inkDrawing){this.inkStrokes.pop();this.inkDisplay.pop();}this.inkDrawing=false;}
+  private stopInk():void{this.lockInk();this.inkVisible=false;clearTimeout(this.inkFadeTimer);this.cancelSymbol(this.actorTouchId);this.actorTouch=undefined;this.actorTouchId='';this.glidePoints=[];this.letterConsumed=true;if(this.inkDrawing){this.inkStrokes.pop();this.inkDisplay.pop();}this.inkDrawing=false;}
   private inkTouch(event:TouchEvent):void{
-    if(this.actorBlocked||!this.actorActive||this.password||!this.editorVerified)return;
+    if(this.actorBlocked||(!this.actorActive&&this.utility!==12)||this.password||!this.editorVerified)return;
     if(event.touches.length>1){if(this.inkDrawing){this.inkStrokes.pop();this.inkDisplay.pop();this.inkDrawing=false;this.drawInk();}return;}
     const point=event.touches[0]||event.changedTouches[0];
     if(point&&(!Number.isFinite(point.x)||!Number.isFinite(point.y))){if(this.inkDrawing){this.inkStrokes.pop();this.inkDisplay.pop();this.inkDrawing=false;this.drawInk();}return;}
-    if(event.type===TouchType.Down){if(this.inkStrokes.length>=32||this.inkStrokes.reduce((n:number,s:LivePoint[])=>n+s.length,0)>=4096)return;this.inkHardwarePressure=false;this.inkDrawing=true;this.inkStrokes.push([]);this.inkDisplay.push([]);}
+    if(event.type===TouchType.Down){this.lockInk();if(this.inkStrokes.length>=32||this.inkStrokes.reduce((n:number,s:LivePoint[])=>n+s.length,0)>=4096)return;this.inkHardwarePressure=false;this.inkDrawing=true;this.inkStrokes.push([]);this.inkDisplay.push([]);}
     if(this.inkDrawing&&point&&(event.type===TouchType.Down||event.type===TouchType.Move||event.type===TouchType.Up)){const s=this.inkStrokes[this.inkStrokes.length-1];if(s.length<256&&this.inkStrokes.reduce((n:number,s:LivePoint[])=>n+s.length,0)<4096){const x=Math.max(0,Math.min(1,point.x/this.inkWidth));const y=Math.max(0,Math.min(1,point.y/this.inkHeight));const d=this.inkDisplay[this.inkDisplay.length-1];const last=d.length?d[d.length-1]:undefined;const now=this.inkNow();const dt=last&&event.timestamp>last.tick&&last.tick>0?(event.timestamp-last.tick)/1000000:last?now-last.time:0;const speed=last&&dt>0?Math.sqrt(Math.pow((x-last.x)*this.inkWidth,2)+Math.pow((y-last.y)*this.inkHeight,2))/dt:0;const pressure=event.pressure;const hardware=event.sourceTool===SourceTool.Pen&&Number.isFinite(pressure)&&pressure>0&&pressure<=1;if(hardware&&pressure<1)this.inkHardwarePressure=true;const factor=hardware&&this.inkHardwarePressure?0.45+pressure*1.1:Math.max(0.45,Math.min(1.2,1.2/(1+speed*0.55)));const target=this.inkThickness*factor;s.push({x,y});d.push({x,y,time:now,tick:event.timestamp,width:last?last.width*0.65+target*0.35:target});}this.drawInk();}
-    if(event.type===TouchType.Up&&this.inkDrawing){this.inkDrawing=false;inputSession.actorHandwriting(this.inkStrokes);this.drawInk();}
+    if(event.type===TouchType.Up&&this.inkDrawing){this.inkDrawing=false;this.finishStroke();this.drawInk();}
     if(event.type===TouchType.Cancel&&this.inkDrawing){this.inkDrawing=false;this.inkStrokes.pop();this.inkDisplay.pop();this.drawInk();}
   }
   private actorCursorSteps: number = 0;
@@ -409,9 +441,11 @@ struct InputMethodPanel {
     this.deleteSliding = false;
     this.deleteClearing = false;
     this.stopInk();
-    this.inkContext = undefined;
+    if (this.utility !== 12) this.inkContext = undefined;
+    else this.inkVisible = true;
     this.inkStrokes = [];
     this.inkDisplay = [];
+    if (this.utility === 12) this.drawInk();
     this.pendingSidebar = [];
     this.pendingPage = [];
     this.symbolHolding = false;
@@ -601,7 +635,7 @@ struct InputMethodPanel {
   private candidateScroller: Scroller = new Scroller();
   private expandedScroller: Scroller = new Scroller();
 
-  private resetActorTouch():void{this.collapseEmptyCandidates();this.refreshSymbolLayouts();this.popupId='';this.popupText='';this.actorTouch=undefined;this.actorTouchId='';this.glidePoints=[];this.glideOverflow=false;if(!this.actorActive){this.sidebarSymbols=['，','。','？','！','、','；','：','…'];this.pageSymbols=this.sidebarSymbols.slice();this.pendingSidebar=[];this.pendingPage=[];this.symbolHolding=false;this.inkDrawing=false;this.inkStrokes=[];this.inkDisplay=[];this.drawInk();if(this.utility===11||this.utility===12||this.utility===13||this.utility===14)this.utility=0;}}
+  private resetActorTouch():void{this.collapseEmptyCandidates();this.refreshSymbolLayouts();this.popupId='';this.popupText='';this.actorTouch=undefined;this.actorTouchId='';this.glidePoints=[];this.glideOverflow=false;if(!this.actorActive){this.sidebarSymbols=['，','。','？','！','、','；','：','…'];this.pageSymbols=this.sidebarSymbols.slice();this.pendingSidebar=[];this.pendingPage=[];this.symbolHolding=false;this.inkDrawing=false;this.inkStrokes=[];this.inkDisplay=[];this.drawInk();if(this.utility===11||this.utility===13||this.utility===14)this.utility=0;}}
   private collapseEmptyCandidates(): void {
     if (!this.preedit || (this.actorActive ? this.actorRows.length : this.candidates.length) === 0) {
       this.expanded = false;
@@ -1042,11 +1076,11 @@ struct InputMethodPanel {
 
   private openTools(tab: number): void {
     if (this.utility === 1 && this.toolTab === tab) this.utility = 0;
-    else { this.toolTab = 0; this.toolPosition = 0; this.utility = 1; this.expanded = false; }
+    else { this.toolTab = tab; this.toolPosition = tab; this.utility = 1; this.expanded = false; }
   }
 
   private fullPinyin(): void {
-    if (this.actorActive && !inputSession.selectFullPinyin()) return;
+    if (!inputSession.selectFullPinyin()) return;
     this.inputMode(true);
   }
 
@@ -1319,7 +1353,7 @@ struct InputMethodPanel {
         Button(this.dictionaryStatus).width('100%').height(40).backgroundColor(KEY).fontColor(INK)
           .pressMotion().focusable(false).enabled(this.fullAccess).onClick(() => { inputSession.checkPublicDictionary(); })
         Text('公共词库每周检查；学习词仅保存在本机。按键音跟随媒体音量。').fontSize(12).fontColor(MUTED)
-        Text(this.actorActive ? '事务输入已生效' : '当前版本未提供事务执行能力；以下实验配置仅保存，仍使用普通键盘。').fontSize(12).fontColor(MUTED)
+        Text(this.actorActive ? '事务输入已生效' : '普通键盘支持九键拼音与自由手写。其他实验功能需要编辑器支持事务输入。').fontSize(12).fontColor(MUTED)
         Text('为核验写入，实验模式临时读回普通短字段有界全文，不上传/记录；不支持的编辑器保持旧路径。').fontSize(12).fontColor(MUTED)
         Button(this.speechDraftEnabled?'语音实时草稿：开（确认写入）':'语音实时草稿：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.toggleActorOption('speechDraftEnabled');})
@@ -1344,7 +1378,8 @@ struct InputMethodPanel {
         Text('离线仅有限短语；开启LLM会发送源文，不发送宿主上下文。失败保留原文。').fontSize(12).fontColor(MUTED)
         Button('打开翻译输入栏').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked&&this.proConfig().translation===true).onClick(()=>{this.utility=11;})
         Button(this.proConfig().handwriting?'原生手写：开':'原生手写：关').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('handwriting');})
-        Button('打开手写画板（有限字形兜底）').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked&&this.proConfig().handwriting===true).onClick(()=>{this.utility=12;})
+        Button('自由手写').width('100%').height(40).enabled(!this.actorBlocked && this.editorVerified && !this.password && !this.preedit)
+          .onClick(() => { this.openInk(); })
         Button(this.proConfig().t9?'九宫格 T9：开':'九宫格 T9：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('t9');})
         Button(this.proConfig().traditional?'默认繁体输出':'默认简体输出').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('traditional');})
         Button(this.proConfig().clipboard?'实验剪贴板历史：开':'实验剪贴板历史：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('clipboard');})
@@ -1475,25 +1510,54 @@ struct InputMethodPanel {
       this.bottomRow()
     }.width('100%').layoutWeight(1).justifyContent(FlexAlign.End)
   }
+  private openInk(): void {
+    if (this.actorActive && !this.proConfig().handwriting) inputSession.toggleActorProFlag('handwriting');
+    this.utility = 12;
+  }
+
   @Builder
-  handwritingInput(){
-    Column({space:4}){
-      Row({space:4}){
-        Button('清空').onClick(()=>{this.inkDrawing=false;this.inkStrokes=[];this.inkDisplay=[];this.drawInk();inputSession.actorHandwriting([]);})
-        Button('退笔 / 退格').onClick(()=>{if(this.inkStrokes.length){this.inkStrokes.pop();this.inkDisplay.pop();this.drawInk();inputSession.actorHandwriting(this.inkStrokes);}else inputSession.backspace();})
-        Button('返回键盘').onClick(()=>{this.utility=0;})
-      }.height(36).enabled(!this.actorBlocked&&this.editorVerified&&!this.password)
-      Scroll(){Row({space:5}){ForEach(this.actorRows.filter((row:LiveRow)=>/^[0-9]+$/.test(row.id)),(row:LiveRow)=>{Button(inputSession.actorCandidateLabel(row)).height(36).enabled(!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);})},(row:LiveRow)=>row.id)}}.scrollable(ScrollDirection.Horizontal).height(40).width('100%')
-      Canvas(this.handwritingContext()).backgroundColor(PANEL_SURFACE).width('100%').layoutWeight(1).accessibilityText('多笔画手写画板')
-        .onReady(()=>{this.drawInk();}).onAreaChange((_old:Area,area:Area)=>{this.inkWidth=Math.max(1,parseFloat(area.width.toString()));this.inkHeight=Math.max(1,parseFloat(area.height.toString()));this.drawInk();})
-        .onTouch((event:TouchEvent)=>{this.inkTouch(event);})
-      Row(){
-        Button('笔宽 '+this.inkThickness).onClick(()=>{inputSession.toggleUx('inkWidth');})
-        Button('笔色 '+['蓝','黑','红'][this.inkColor]).onClick(()=>{inputSession.toggleUx('inkColor');this.drawInk();})
-        Button(this.inkFade?'淡化：开':'淡化：关').onClick(()=>{inputSession.toggleUx('inkFade');this.drawInk();})
-      }.height(34)
-      Text('按常用笔顺书写；轻量兜底仅识别有限字形，不联网。').fontSize(11).fontColor(MUTED)
-    }.width('100%').layoutWeight(1)
+  handwritingInput() {
+    Column({ space: 5 }) {
+      Row({ space: 5 }) {
+        Stack({ alignContent: Alignment.TopStart }) {
+          Canvas(this.handwritingContext()).width('100%').height('100%').accessibilityText('自由手写')
+            .onReady(() => { this.drawInk(); })
+            .onAreaChange((_old: Area, area: Area) => {
+              this.inkWidth = Math.max(1, this.areaSize(area.width));
+              this.inkHeight = Math.max(1, this.areaSize(area.height));
+              this.drawInk();
+            })
+            .onTouch((event: TouchEvent) => this.inkTouch(event))
+          Text('自由手写').fontSize(12).fontColor('#555555').backgroundColor(Color.White)
+            .padding({ left: 9, right: 9, top: 3, bottom: 3 }).borderRadius(14).margin(8).hitTestBehavior(HitTestMode.None)
+        }.layoutWeight(1).height('100%').backgroundColor('#DDDDDD').borderRadius(10).clip(true)
+        Column() {
+          ForEach(this.wideInk ? ['⌫', '，', '。', '？', '！'] : ['⌫', ',', '.', '?', '!'], (key: string) => {
+            Button(key, { type: ButtonType.Normal }).width('100%').layoutWeight(1).padding(0)
+              .backgroundColor(Color.Transparent).fontColor(INK).fontSize(22).focusable(false)
+              .onClick(() => {
+                this.lockInk();
+                if (key === '⌫') {
+                  if (this.inkStrokes.length) {
+                    this.inkStrokes.pop(); this.inkDisplay.pop(); this.drawInk();
+                    if (this.inkStrokes.length) this.finishStroke();
+                  } else inputSession.backspace(false, true);
+                } else inputSession.actorLiteral(key);
+              })
+          })
+        }.width(48).height('100%')
+      }.width('100%').layoutWeight(1)
+      Row({ space: 4 }) {
+        this.bottomKey('符号', 1, () => { this.runShortcut('symbols'); })
+        this.bottomKey('中/英', 1, () => { this.inputMode(!this.chinese); })
+        this.spaceKey(2, 'space:main')
+        this.bottomKey(this.wideInk ? '半/全' : '全/半', 1, () => { this.wideInk = !this.wideInk; })
+        this.bottomKey('123', 1, () => { this.runShortcut('numbers'); })
+        Button(this.enterLabel, { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(1.25)
+          .fontSize(15).fontColor(Color.White).backgroundColor(ACTION_KEY).keySurface().padding(0)
+          .focusable(false).onClick(() => { this.lockInk(); inputSession.enter(); })
+      }.width('100%').height(this.keyHeight)
+    }.width('100%').layoutWeight(1).enabled(!this.actorBlocked && this.editorVerified && !this.password)
   }
   @Builder
   actorHistory() {
@@ -1507,22 +1571,41 @@ struct InputMethodPanel {
     }.width('100%').layoutWeight(1)
   }
   private moreSidebarSymbols():void{ActionSheet.show({title:'九键侧栏符号',message:'仅确认上屏后更新本会话常用槽',sheets:['、','；','：','…','—','（','）','@','#','%','+','-','/','=','&','*'].map((symbol:string):SheetInfo=>({title:symbol,action:()=>{inputSession.actorSymbolInput('sidebar',symbol,(symbols:string[])=>{this.acceptSymbols('sidebar',symbols);});}}))});}
+  @LocalStorageLink('t9Queries') t9Queries: string[] = [];
+
   @Builder
   actorT9() {
     Row({space:6}) {
       Column(){
         Scroll(){Column(){
-          if(!this.actorRows.some((row:LiveRow)=>row.id.startsWith('t9:'))){Text('九键音节').fontSize(12).fontColor(MUTED).height(40)}
+          if (!this.actorActive) {
+            ForEach(this.t9Queries, (query: string) => {
+              Button(query).width(64).height(38).padding(2).fontSize(14).backgroundColor(KEY).fontColor(INK)
+                .focusable(false).onClick(() => { inputSession.t9Query(query); })
+            })
+          }
+          if(!this.t9Queries.length && !this.actorRows.some((row:LiveRow)=>row.id.startsWith('t9:'))){Text('九键音节').fontSize(12).fontColor(MUTED).height(40)}
           ForEach(this.actorRows.filter((row:LiveRow)=>row.id.startsWith('t9:')),(row:LiveRow)=>{Button(row.text).width(64).height(38).backgroundColor(KEY).fontColor(INK).focusable(false).enabled(!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);})},(row:LiveRow)=>row.id)
         }}.width(70).height(80)
         Scroll(){Column(){
-          ForEach(this.sidebarSymbols,(symbol:string)=>{Button(symbol).width(64).height(38).enabled(!this.actorBlocked).onTouch((event:TouchEvent)=>{this.symbolTouch(event);}).onClick(()=>{inputSession.actorSymbolInput('sidebar',symbol,(symbols:string[])=>{this.acceptSymbols('sidebar',symbols);});})})
-          Button('更多符号').width(64).height(38).enabled(!this.actorBlocked).onClick(()=>{this.moreSidebarSymbols();})
+          ForEach(this.sidebarSymbols,(symbol:string)=>{Button(symbol).width(64).height(38).enabled(!this.actorBlocked).onTouch((event:TouchEvent)=>{this.symbolTouch(event);}).onClick(()=>{
+            if (this.actorActive) inputSession.actorSymbolInput('sidebar',symbol,(symbols:string[])=>{this.acceptSymbols('sidebar',symbols);});
+            else inputSession.insert(symbol);
+          })})
+          Button('更多符号').width(64).height(38).enabled(!this.actorBlocked).onClick(()=>{if(this.actorActive)this.moreSidebarSymbols();else this.runShortcut('symbols');})
         }}.width(70).layoutWeight(1)
       }.width(70).height('100%')
       Column({space:6}) {
         ForEach([['1 ·','2 abc','3 def'],['4 ghi','5 jkl','6 mno'],['7 pqrs','8 tuv','9 wxyz']],(keys:string[])=>{
-          Row({space:6}){ForEach(keys,(key:string)=>{Button(key).layoutWeight(1).height('100%').backgroundColor(KEY).fontColor(INK).focusable(false).enabled(!this.actorBlocked).onClick(()=>{inputSession.insert(key.startsWith('1')?'，':key.substring(0,1));})})}.width('100%').layoutWeight(1)
+          Row({ space: 6 }) {
+            ForEach(keys, (key: string) => {
+              Button(key).layoutWeight(1).height('100%').backgroundColor(KEY).fontColor(INK).focusable(false)
+                .enabled(!this.actorBlocked).gesture(GestureGroup(GestureMode.Exclusive,
+                  LongPressGesture({ duration: this.holdDelay, repeat: false })
+                    .onAction(() => { inputSession.actorLiteral(key.charAt(0)); }),
+                  TapGesture().onAction(() => { inputSession.t9Key(key.charAt(0)); })))
+            })
+          }.width('100%').layoutWeight(1)
         })
         Row({space:6}){
           Button('简 / 繁').layoutWeight(1).onClick(()=>{inputSession.toggleActorScript();})
@@ -1988,7 +2071,12 @@ struct InputMethodPanel {
   @Builder
   spaceKey(weight: number, keyId: string) {
     Button({ type: ButtonType.Normal }) {
-      if (this.keyboardLayout === 'split') {
+      if (this.utility === 12) {
+        Row({ space: 4 }) {
+          Image($r('app.media.ime_microphone')).width(16).height(16)
+          Text('空格').fontSize(14).fontColor(INK)
+        }
+      } else if (this.keyboardLayout === 'split') {
         Column({ space: 0 }) {
           Text(this.voiceHolding ? '松开输入' : (this.fullAccess ? '语音' : '空格')).fontSize(10).fontColor(MUTED)
           Text('⎵').fontSize(28).fontColor(INK)
@@ -2031,7 +2119,10 @@ struct InputMethodPanel {
         TapGesture().onAction(() => {
           this.syncKeyHoldContext();
           if (!this.spaceSliding && this.feedback.once('tap')) {
-            if (this.keyHold.tapAllowed(keyId) && this.voicePhase === 'idle') inputSession.space();
+            if (this.keyHold.tapAllowed(keyId) && this.voicePhase === 'idle') {
+              if (this.utility === 12) this.lockInk();
+              inputSession.space();
+            }
           }
         })
       ))
@@ -2181,10 +2272,21 @@ struct InputMethodPanel {
 
   @Builder
   commonTools() {
-    // Natural-height wrapping grid; toolPage owns the single vertical scroller.
-    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
-      ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], (index: number) => { this.commonTool(index) }, (index: number) => index.toString())
+    Column() {
+      ForEach(this.toolRows(), (indices: number[]) => {
+        Row() {
+          ForEach(indices, (index: number) => { this.commonTool(index) }, (index: number) => index.toString())
+        }.width('100%').height(this.menuTileSize() + 8).justifyContent(FlexAlign.Center)
+      }, (indices: number[]) => indices.join(','))
     }.width('100%').backgroundColor(PANEL_SURFACE).borderRadius(16)
+  }
+
+  private toolRows(): number[][] {
+    const count = Math.max(1, Math.floor(this.keyboardWidth / (this.menuTileSize() + 8)));
+    const rows: number[][] = [];
+    const items = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    for (let i = 0; i < items.length; i += count) rows.push(items.slice(i, i + count));
+    return rows;
   }
 
   @Builder
@@ -2350,7 +2452,6 @@ struct InputMethodPanel {
       }.width(40).height(HEADER_BODY_HEIGHT).borderRadius(20).padding(0)
         .backgroundColor(PANEL_ELEVATED).pressMotion().focusable(false).accessibilityText('返回键盘')
         .onClick(() => { this.utility = 0; })
-      Blank().layoutWeight(1)
       Stack({ alignContent: Alignment.Start }) {
         Row() {}.width(this.toolTabWidth()).height(34).backgroundColor(PANEL_SELECTED).borderRadius(20)
           .translate({ x: this.toolPosition * this.toolTabWidth() }).hitTestBehavior(HitTestMode.None)
@@ -2369,9 +2470,8 @@ struct InputMethodPanel {
         }
       }.width(this.toolTabWidth() * 3 + 16).height(HEADER_BODY_HEIGHT).padding({ left: 8, right: 8 })
         .backgroundColor(PANEL_SURFACE).borderRadius(22)
-      Blank().layoutWeight(1)
-      Blank().width(40)
-    }.width('100%').height(HEADER_BODY_HEIGHT)
+      Row() {}.width(40)
+    }.width(this.keyboardWidth).height(HEADER_BODY_HEIGHT).justifyContent(FlexAlign.SpaceBetween)
   }
 
   private toolTabWidth(): number {
@@ -2393,6 +2493,12 @@ struct InputMethodPanel {
               if (this.menuSplit(5) < 5) {
                 Row() { ForEach([0, 1, 2, 3, 4].slice(this.menuSplit(5)), (index: number) => { this.inputTool(index) }, (index: number) => index.toString()) }
               }
+              Button('九键拼音').width('100%').height(44).panelAction().fontColor(INK)
+                .enabled(!this.actorBlocked && !this.password && !this.preedit)
+                .onClick(() => { if (inputSession.selectNinePinyin()) this.inputMode(true); })
+              Button('自由手写').width('100%').height(44).panelAction().fontColor(INK)
+                .enabled(this.editorVerified && !this.actorBlocked && !this.password && !this.preedit)
+                .onClick(() => { this.openInk(); })
               Button('词库与云候选').width('100%').height(44).panelAction().fontColor(INK)
                 .pressMotion().focusable(false).onClick(() => { this.utility = 4; })
             }.width('100%')
@@ -2400,9 +2506,9 @@ struct InputMethodPanel {
             this.layoutOptions()
           }
         }.width('100%').padding({ top: 4, bottom: 8 })
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+      }.width('100%').height('100%').scrollBar(BarState.Off)
         .backgroundColor(PANEL_SURFACE).borderRadius(16)
-    }.width('100%').layoutWeight(1)
+    }.width('100%').height('100%')
   }
 
   @Builder
@@ -2411,7 +2517,7 @@ struct InputMethodPanel {
       this.toolPage(0)
       this.toolPage(1)
       this.toolPage(2)
-    }.width('100%').layoutWeight(1).backgroundColor(PANEL_SURFACE).borderRadius(16)
+    }.width(this.keyboardWidth).layoutWeight(1).backgroundColor(PANEL_SURFACE).borderRadius(16)
       .index(this.toolTab).indicator(false).loop(false)
       .duration(this.reducedMotion ? 0 : 220).curve(Curve.EaseOut).onChange((index: number) => {
         this.toolTab = index;
@@ -2807,6 +2913,17 @@ struct InputMethodPanel {
         // steals candidate width or changes the total 83vp chrome height.
         Column({ space: 0 }) {
           if (this.commitNeedsConfirmation) { this.pendingBar() }
+          else if (this.utility === 12 && this.inkChoices.length > 0) {
+            Scroll() {
+              Row() {
+                ForEach(this.inkChoices, (text: string) => {
+                  Button(text).fontSize(22).fontColor(INK).backgroundColor(Color.Transparent).focusable(false)
+                    .onClick(() => { inputSession.replaceInk(text); })
+                })
+              }
+            }.width('100%').height(HEADER_BODY_HEIGHT).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+          }
+          else if (this.utility === 12) { this.keyboardToolbar() }
           else if (this.utility >= 2 && this.utility !== 9) { this.shortcutEditorHeader() }
           else if (this.utility === 1) { this.toolTabs() }
           else if (this.headerHintVisible() && (!this.preedit || this.previewId || this.settingsStatus || this.symbolFeedback)) { this.headerNotice() }
@@ -2839,7 +2956,7 @@ struct InputMethodPanel {
       else if (this.utility === 14) { this.aiPanel() }
       else if (this.utility === 1) { this.tools() }
       else if (this.utility === 2) { this.emoji() }
-      else if (this.actorActive && this.chinese && this.proConfig().t9 && !(this.proConfig().scheme||'full').startsWith('wubi') && this.layer === 0) { this.actorT9() }
+      else if (!this.password && this.chinese && this.proConfig().t9 && !(this.proConfig().scheme||'full').startsWith('wubi') && this.layer === 0) { this.actorT9() }
       else if (this.layer === 1) { this.numberPad() }
       else {
         // Stable Stack (API 7): hold only adds a non-hit-test visual sibling.

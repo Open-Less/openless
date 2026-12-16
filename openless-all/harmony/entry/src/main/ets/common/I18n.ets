@@ -25,7 +25,7 @@ const COPY: Translation[] = [
   { zh: '输入方案与词库', en: 'Input Schemes & Dictionaries', ja: '入力方式と辞書' },
   { zh: '外观与布局', en: 'Appearance & Layout', ja: '外観とレイアウト' },
   { zh: '按键反馈与手势', en: 'Key Feedback & Gestures', ja: 'キーの反応とジェスチャー' },
-  { zh: '智能辅助与快捷', en: 'Assistance & Shortcuts', ja: '入力アシストとショートカット' },
+  { zh: '打字设置', en: 'Typing Settings', ja: '入力設定' },
   { zh: '跨端与实验能力', en: 'Cross-device & Experiments', ja: 'デバイス連携と試験機能' },
   { zh: '界面语言与外观', en: 'Language & Appearance', ja: '言語と外観' },
   { zh: '平板与 PC', en: 'Tablet & PC', ja: 'タブレットと PC' },

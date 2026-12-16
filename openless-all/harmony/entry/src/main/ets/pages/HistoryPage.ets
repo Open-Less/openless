@@ -996,18 +996,23 @@ export struct HistoryPage {
     } else if (this.entries.length === 0) {
       EmptyHint({
         symbol: 'history',
-        title: '还没有识别记录',
-        hint: '主动录音后，文字会保存在这里。\n历史保留在本机，不随词典同步上传。'
+        title: '暂无历史记录',
+        hint: '切换至 OpenLess 键盘说话，转写结果会自动保存在这里。'
       })
+      TextButton({ label: '前往添加键盘', onTap: () => Nav.go('settings-installation') })
     } else if (this.filteredEntries().length === 0) {
       Column() {
-        EmptyHint({ symbol: 'search', title: '没有匹配的记录', hint: '试试其他关键词，或重置日期和状态筛选。' })
-        TextButton({ label: '重置搜索与筛选', onTap: () => {
-          this.cancelSearch();
-          this.query = '';
-          this.appliedQuery = '';
-          this.dateFilter = false;
-          this.statusFilter = 0;
+        EmptyHint({ symbol: 'search', title: this.appliedQuery.trim() ? '未找到「' + this.appliedQuery.trim() + '」相关记录' : '当前筛选条件下暂无记录',
+          hint: '检查关键词拼写，或放宽日期范围查看全部历史。' })
+        TextButton({ label: this.appliedQuery.trim() ? '清空搜索' : '清除筛选', onTap: () => {
+          if (this.appliedQuery.trim()) {
+            this.cancelSearch();
+            this.query = '';
+            this.appliedQuery = '';
+          } else {
+            this.dateFilter = false;
+            this.statusFilter = 0;
+          }
         } })
       }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
     } else {
