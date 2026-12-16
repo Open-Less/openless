@@ -1,4 +1,4 @@
-import { accentShadow, cardShadow, Palette, Radius, Type } from '../../common/Theme';
+import { cardShadow, Palette, Radius, Type } from '../../common/Theme';
 import { Group } from '../Kit';
 import { symbolOf } from '../Icons';
 
@@ -16,6 +16,7 @@ struct AccountMark {
         if (this.avatarUrl) {
           // Keep the packaged mark underneath while loading and on failure.
           Image(this.avatarUrl).width(this.markSize).height(this.markSize).objectFit(ImageFit.Cover)
+            .borderRadius(this.markSize / 2).clip(true).backgroundColor(Color.Transparent)
             .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
         }
       } else {
@@ -23,7 +24,7 @@ struct AccountMark {
           .accessibilityLevel('no')
       }
     }.width(this.markSize).height(this.markSize).borderRadius(this.markSize / 2).clip(true)
-      .backgroundColor(this.loggedIn ? Palette.accentSoft() : Palette.cardAlt())
+      .backgroundColor(this.loggedIn ? Color.Transparent : Palette.cardAlt())
   }
 }
 
@@ -96,12 +97,13 @@ export struct AccountSection {
   }
 }
 
-/** Plain-separator account row with a system symbol. */
+/** Plain-separator account row with an optional prototype vector. */
 @Component
 export struct AccountSettingRow {
   @Prop title: string = '';
   @Prop value: string = '';
-  @Prop symbol: string = '';
+  @Prop icon: Resource | undefined = undefined;
+  @Prop dot: string = '';
   @Prop chevron: boolean = false;
   @Prop accent: boolean = false;
   @Prop showDivider: boolean = true;
@@ -111,10 +113,13 @@ export struct AccountSettingRow {
   @Builder
   content() {
     Row({ space: 12 }) {
-      if (this.symbol.length > 0) {
-        SymbolGlyph(symbolOf(this.symbol)).fontSize(24).fontColor([Palette.accent()]).accessibilityLevel('no')
+      if (this.icon !== undefined) {
+        Image(this.icon).width(26).height(26).accessibilityLevel('no')
       }
       Text(this.title).fontSize(16).fontColor(this.accent ? Palette.accent() : Palette.text1()).layoutWeight(1)
+      if (this.dot.length > 0) {
+        Row().width(7).height(7).borderRadius(4).backgroundColor(this.dot).margin({ right: -6 })
+      }
       if (this.value.length > 0) {
         Text(this.value).fontSize(Type.label).fontColor(Palette.text2()).textAlign(TextAlign.End)
           .constraintSize({ maxWidth: '55%' }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -151,7 +156,6 @@ export struct AccountHero {
     Stack() {
       Column() {
         AccountMark({ markSize: 84, loggedIn: this.loggedIn, avatarUrl: this.avatarUrl }).margin({ bottom: 12 })
-          .shadow(this.loggedIn ? accentShadow() : { radius: 0, color: Color.Transparent })
         Text(this.loggedIn ? this.name : '欢迎使用 OpenLess')
           .fontSize(22).fontWeight(600).fontColor(Palette.text1()).textAlign(TextAlign.Center)
         Text(this.loggedIn ? 'GitHub 已验证 · 重启保持登录' : '登录 GitHub 开启跨设备云同步')

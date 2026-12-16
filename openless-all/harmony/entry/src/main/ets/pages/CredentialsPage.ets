@@ -206,7 +206,7 @@ export struct CredentialsPage {
       this.summaries = summaries;
       this.error = '';
     } catch (error) {
-      if (generation === this.loadGeneration) this.error = (error as Error).message;
+      if (generation === this.loadGeneration) this.error = (error as Error)?.message || this.t('加载失败');
     } finally {
       if (generation === this.loadGeneration) this.loading = false;
     }
@@ -760,7 +760,7 @@ export struct CredentialsPage {
 
   private displayName(channel: Channel): string {
     const provider: string = Labels.provider(channel.providerType);
-    return channel.name.length === 0 || channel.name === provider ? this.t(provider) : channel.name;
+    return !channel.name || channel.name === provider ? this.t(provider) : channel.name;
   }
 
   private effectiveField(account: string): string {
@@ -929,10 +929,21 @@ export struct CredentialsPage {
           Text(this.t('当前为 DeepSeek 管线，请先选择传统模式或多模态模型以切换。'))
             .fontSize(Type.caption).fontColor(Palette.text2())
         }
-        AppearanceSegment({ items: [this.t('传统模式'), this.t('多模态模型')], selected: this.isMultimodal() ? 1 :
-          (this.status.pipelineMode === 'traditional' ? 0 : -1), onSelect: (index: number) => this.switchPipeline(index === 1) })
-          .enabled(!this.pageBusy && !this.loading)
-          .id('credentials-pipeline-mode')
+        // Tab SegmentButton normalizes [] to [0]. Feeding -1 back through the
+        // controlled selection watcher would continually undo that normalization.
+        if (this.isMultimodal() || this.status.pipelineMode === 'traditional') {
+          AppearanceSegment({ items: ['传统模式', '多模态模型'], selected: this.isMultimodal() ? 1 : 0,
+            onSelect: (index: number) => this.switchPipeline(index === 1) })
+            .enabled(!this.pageBusy && !this.loading)
+            .id('credentials-pipeline-mode')
+        } else if (this.loading) {
+          LoadingProgress().width(24).height(24)
+        } else if (this.error.length === 0) {
+          Row({ space: 12 }) {
+            Button(this.t('传统模式')).onClick(() => this.switchPipeline(false))
+            Button(this.t('多模态模型')).onClick(() => this.switchPipeline(true))
+          }.enabled(!this.pageBusy)
+        }
         if (this.status.pipelineMode === 'traditional') {
           Divider().color(Palette.line()).strokeWidth(0.5).opacity(0.55)
           SettingSwitch({ label: this.t('自动润色'), hint: this.t('语音转写后自动优化表达'),

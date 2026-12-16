@@ -3,7 +3,7 @@ import { preferences } from '@kit.ArkData';
 import { I18n } from './I18n';
 
 export const ACCENT_COLORS: string[] = ['#2B5EED', '#0A84FF', '#0EA5E9', '#5856D6', '#10B981'];
-export const ACCENT_NAMES: string[] = ['OpenLess 蓝', '天空蓝', '青碧', '靛紫', '翡翠'];
+export const ACCENT_NAMES: string[] = ['蓝色', '天空蓝', '青碧', '靛紫', '翡翠'];
 
 /**
  * System appearance.

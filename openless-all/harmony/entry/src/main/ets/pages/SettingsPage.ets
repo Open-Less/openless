@@ -191,6 +191,8 @@ export struct SettingsPage {
   @State private syncRevision: number = 0;
   @State private syncStatusReady: boolean = false;
   @State private syncDeleteRevision: number = 0;
+  @State private deleteVault: string = '';
+  @State private deleteRevision: string = '';
   @State private loginBusy: boolean = false;
   @State private loginCode: string = '';
   @State private loginState: string = '';
@@ -870,6 +872,32 @@ export struct SettingsPage {
     finally { this.syncing = false; }
   }
 
+  private async reviewEncryptedBackup(): Promise<void> {
+    if (this.syncing || this.loginBusy) return;
+    this.syncing = true;
+    this.clearSyncSecrets();
+    this.sheetError = '';
+    this.conflictSide = 0;
+    try {
+      const status = await EncryptedSync.status('cloud_sync_e2ee_refresh_backup_metadata');
+      if (!this.viewActive || this.route !== 'settings-account') return;
+      this.encrypted = status;
+      if (!status.hasCloudSnapshot || !status.remoteRevision) {
+        notify('暂无云端加密备份');
+        return;
+      }
+      const preview = await EncryptedSync.preview(status.remoteRevision);
+      if (!this.viewActive || this.route !== 'settings-account') return;
+      this.syncPreview = preview;
+      this.passwordStep = 'review';
+      this.passwordOpen = true;
+    } catch (error) {
+      if (this.viewActive) notify((error as Error).message || '读取云端备份失败');
+    } finally {
+      this.syncing = false;
+    }
+  }
+
   private async preparePassword(change: boolean): Promise<void> {
     if (this.syncing) return;
     this.syncing = true;
@@ -1079,6 +1107,22 @@ export struct SettingsPage {
     }
   }
 
+  private async deleteEncryptedBackup(): Promise<void> {
+    if (this.syncing || !this.deleteVault || !this.deleteRevision) return;
+    this.syncing = true;
+    try {
+      this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_delete_remote', JSON.stringify({
+        expectedVaultId: this.deleteVault, observedRevision: this.deleteRevision, confirmed: true
+      }));
+      this.syncNote = '云端加密备份已删除';
+    } catch (error) {
+      this.syncNote = '删除失败：' + (error as Error).message;
+    } finally {
+      this.syncing = false;
+      this.syncDeleteOpen = false;
+    }
+  }
+
   private async syncDelete(): Promise<void> {
     if (!this.syncLoggedIn || !this.syncStatusReady || !this.syncHasSnapshot || this.syncing) return;
     this.syncing = true;
@@ -1187,7 +1231,8 @@ export struct SettingsPage {
 
   /** L1 search returns category entry points, never inline setting controls. */
   private navEntries(): SettingsDestination[] {
-    const entries: SettingsDestination[] = Nav.settingsItems();
+    const entries: SettingsDestination[] = Nav.settingsItems().filter((item: SettingsDestination) =>
+      !['settings-keyboard', 'settings-ime-assist', 'settings-installation'].includes(item.id));
     const needle: string = this.query.trim().toLowerCase();
     return entries.filter((entry: SettingsDestination) => entry.section.length > 0 &&
       Nav.available(entry.id, this.isWide()) && this.matchesDestination(entry, needle));
@@ -1378,7 +1423,7 @@ export struct SettingsPage {
             SettingsSection({ title: section === '账户' ? '' : I18n.t(section, this.uiLanguage) }) {
               ForEach(this.sectionEntries(section), (entry: SettingsDestination, index: number) => {
                 SettingsEntryRow({
-                  symbol: entry.symbol, color: entry.color,
+                  destination: entry.id, symbol: entry.symbol, color: entry.color,
                   title: entry.title,
                   value: this.entryValue(entry.id),
                   showDivider: index < this.sectionEntries(section).length - 1,
@@ -1529,9 +1574,9 @@ export struct SettingsPage {
     AccountSection({ title: 'GitHub', footer: this.syncNote }) {
       if (this.syncLoggedIn) {
         AccountSettingRow({ title: '已登录 · ' + this.profileTitle(), value: '已验证',
-          symbol: 'verified', showDivider: false })
+          icon: $r('app.media.account_verified'), showDivider: false })
       } else {
-        AccountSettingRow({ title: '未登录', symbol: 'person' })
+        AccountSettingRow({ title: '未登录', icon: $r('app.media.account_user') })
         AccountSettingRow({ title: '使用 GitHub 登录', accent: true, interactive: !this.loginBusy && !this.syncing,
           showDivider: this.loginCode.length > 0, onTap: () => this.startLogin() })
         if (this.loginCode.length > 0) {
@@ -1539,50 +1584,61 @@ export struct SettingsPage {
         }
       }
     }
-    AccountSection({ title: '端到端加密云同步 (E2EE)', footer: '同步密码仅用于本机加解密，服务器无法读取你的数据。请妥善保管，遗失后无法恢复。' }) {
-        AccountSettingRow({ title: '同步服务器', value: this.encrypted?.serviceOrigin ?? '读取中…',
-          symbol: 'cloud', chevron: true, interactive: !this.syncing,
-          onTap: () => { this.serverDraft = this.encrypted?.serviceOrigin ?? ''; this.sheetError = ''; this.serverOpen = true; } })
-        AccountSettingRow({ title: '同步账户', value: this.encrypted === null ? '读取失败，请刷新重试' :
-          (this.encrypted.account?.login ?? '未登录同步服务器') })
-        if (this.encrypted?.account && this.encrypted.keyState === 'unlocked') {
-          AccountSettingRow({ title: '锁定加密同步', interactive: !this.syncing && !this.loginBusy,
-            onTap: () => this.changeSyncSession(false) })
-        }
-        if (this.encrypted?.account && this.encrypted.serviceOrigin !== 'https://apic.openless.top:9443') {
-          SettingsDangerRow({ label: '退出自建同步账户', usable: !this.syncing && !this.loginBusy,
-            onTap: () => { this.logoutCustomSync = true; this.logoutOpen = true; } })
-        }
+    if (this.syncLoggedIn || this.encrypted?.account ||
+      (this.encrypted !== null && this.encrypted.serviceOrigin !== 'https://apic.openless.top:9443')) {
+      AccountSection({ title: '端到端加密云同步 (E2EE)' }) {
         AccountSettingRow({ title: '加密云同步',
-          value: this.encrypted?.enabled === true ? (this.encrypted?.keyState === 'locked' ? '已锁定（需输入密码）' : '已解锁 · 自动同步') : '未开启',
-          symbol: 'cloud' })
-        if (this.encrypted?.lastError !== null && this.encrypted?.lastError !== undefined) {
-          AccountSettingRow({ title: '同步状态', value: EncryptedSync.failure(this.encrypted?.lastError?.code ?? '').message })
-        }
+          value: this.encrypted?.keyState === 'locked' ? '已锁定（需输入密码）' : (this.encrypted?.enabled ? '已解锁 · 自动同步' : '未开启'),
+          icon: $r('app.media.account_cloud'), dot: this.encrypted?.keyState === 'locked' ? '#FF9500' :
+            this.encrypted?.enabled ? '#34C759' : '#8E8E93' })
         SettingSwitch({ label: '自动加密同步', checked: this.encrypted?.enabled === true, requestOnly: true,
           onToggle: (enabled: boolean) => this.toggleEncrypted(enabled) })
         if (this.encrypted?.recoveryRequired === true || this.encrypted?.syncState === 'recovery_required') {
           AccountSettingRow({ title: '重试恢复本机同步状态', value: '保留本机数据与恢复日志', accent: true,
             interactive: !this.syncing, onTap: () => this.preparePassword(false) })
-        } else if (this.encrypted?.keyState === 'locked' || this.encrypted?.syncState === 'conflict') {
-          AccountSettingRow({ title: this.encrypted?.keyState === 'locked' ? '输入同步密码解锁' : '审阅云端冲突', accent: true,
-            symbol: 'key', interactive: !this.syncing,
-            onTap: () => this.preparePassword(false) })
-        }
-        AccountSettingRow({ title: this.encrypted?.hasCloudSnapshot === true ? '修改同步密码' : '设置同步密码并开启', accent: true, chevron: true,
-          symbol: 'key', interactive: !this.syncing,
-          onTap: () => this.preparePassword(true) })
-        if (this.encrypted?.enabled === true) {
+        } else if (this.encrypted?.keyState === 'locked') {
+          AccountSettingRow({ title: '输入密码解锁云同步', icon: $r('app.media.account_sync_lock'),
+            accent: true, interactive: !this.syncing, onTap: () => this.preparePassword(false) })
+        } else if (this.encrypted?.enabled || this.encrypted?.syncState === 'conflict') {
           AccountSettingRow({ title: '立即同步', value: this.encrypted?.lastSuccessfulSyncAt ?? '尚未同步',
-            interactive: !this.syncing, showDivider: false, onTap: () => this.syncEncryptedNow() })
+            icon: $r('app.media.account_refresh'), interactive: !this.syncing, onTap: () => this.syncEncryptedNow() })
+          AccountSettingRow({ title: '恢复与冲突合并', icon: $r('app.media.settings_privacy'), chevron: true,
+            interactive: !this.syncing && !this.loginBusy, onTap: () => this.reviewEncryptedBackup() })
+          AccountSettingRow({ title: '锁定同步密钥', icon: $r('app.media.account_sync_lock'), chevron: true,
+            interactive: !this.syncing && !this.loginBusy, onTap: () => this.changeSyncSession(false) })
+          AccountSettingRow({ title: '修改同步密码', icon: $r('app.media.account_change'), chevron: true,
+            interactive: !this.syncing, onTap: () => this.preparePassword(true) })
+        } else {
+          AccountSettingRow({ title: '设置同步密码并开启', icon: $r('app.media.account_key'), accent: true,
+            interactive: !this.syncing, onTap: () => this.preparePassword(false) })
         }
+        if (this.encrypted?.lastError) {
+          AccountSettingRow({ title: '同步状态', value: EncryptedSync.failure(this.encrypted?.lastError?.code ?? '').message })
+        }
+        AccountSettingRow({ title: '同步服务器', value: this.encrypted?.serviceOrigin?.replace('https://', '') ?? '读取失败，请刷新',
+          icon: $r('app.media.account_server'), chevron: true, showDivider: false, interactive: !this.syncing,
+          onTap: () => { this.serverDraft = this.encrypted?.serviceOrigin ?? ''; this.sheetError = ''; this.serverOpen = true; } })
       }
-      if (this.syncLoggedIn) {
-        AccountSection() {
-          SettingsDangerRow({ label: '退出 GitHub 账户', usable: !this.syncing && !this.loginBusy,
+      AccountSection() {
+        if (this.encrypted?.hasCloudSnapshot && (this.encrypted?.enabled || this.encrypted?.keyState === 'locked')) {
+          SettingsDangerRow({ label: '删除云端加密备份', showDivider: true,
+            usable: !!this.encrypted?.vaultId && !!this.encrypted?.remoteRevision && !this.syncing && !this.loginBusy,
+            onTap: () => {
+              this.deleteVault = this.encrypted?.vaultId ?? '';
+              this.deleteRevision = this.encrypted?.remoteRevision ?? '';
+              this.syncDeleteOpen = true;
+            } })
+        }
+        if (this.encrypted?.account && this.encrypted.serviceOrigin !== 'https://apic.openless.top:9443') {
+          SettingsDangerRow({ label: '退出自建同步账户', usable: !this.syncing && !this.loginBusy,
+            onTap: () => { this.logoutCustomSync = true; this.logoutOpen = true; } })
+        }
+        if (this.syncLoggedIn) {
+          SettingsDangerRow({ label: '退出账户', usable: !this.syncing && !this.loginBusy,
             showDivider: false, onTap: () => { this.logoutCustomSync = false; this.logoutOpen = true; } })
         }
       }
+    }
   }
 
   @Builder
@@ -1615,6 +1671,7 @@ export struct SettingsPage {
           onTap: () => { this.restoreOpen = true; } })
         SettingsDangerRow({ label: '删除云端快照', usable: this.syncStatusReady && !this.syncing && !this.loginBusy && this.syncHasSnapshot,
           showDivider: false, onTap: () => {
+            this.deleteVault = '';
             this.syncDeleteRevision = this.syncRevision;
             this.syncDeleteOpen = true;
           } })
@@ -1993,7 +2050,9 @@ export struct SettingsPage {
   privacyGroup() {
     SettingsSection() {
       RowItem({ title: '隐私协议', symbol: 'shield', subtitle: '查看权限、数据处理和删除说明',
-        showChevron: true, showDivider: false, onTap: () => Nav.go('settings-privacy-policy') })
+        showChevron: true, onTap: () => Nav.go('settings-privacy-policy') })
+      RowItem({ title: '服务条款', symbol: 'doc', showChevron: true, showDivider: false,
+        onTap: () => Nav.go('settings-terms') })
     }
     SettingsSection({
       title: '本机数据',
@@ -2253,7 +2312,7 @@ export struct SettingsPage {
   @Builder
   passwordSheet() {
     Column({ space: 16 }) {
-      SettingsSheetHeader({ title: this.passwordStep === 'recover' ? '恢复本机同步状态' : this.passwordStep === 'change' ? '修改同步密码' : this.passwordStep === 'create' ? '设置同步密码' : '输入同步密码',
+      SettingsSheetHeader({ title: this.passwordStep === 'review' ? '恢复与冲突合并' : this.passwordStep === 'recover' ? '恢复本机同步状态' : this.passwordStep === 'change' ? '修改同步密码' : this.passwordStep === 'create' ? '设置同步密码' : '输入同步密码',
         confirm: true, usable: !this.syncing, onConfirm: () => this.saveSyncPassword(), onClose: () => { this.passwordOpen = false; } })
       Text('确认后同意将词典、风格与设置的端到端加密快照同步到当前服务器。密码至少 12 位，丢失后无法找回。')
         .fontSize(Type.caption).fontColor(Palette.text2())
@@ -2366,9 +2425,10 @@ export struct SettingsPage {
   /** Destructive confirmation pins the cloud revision captured when opened. */
   @Builder
   syncDeleteSheet() {
-    SettingsActionSheet({ title: '删除云端快照',
-      message: '待删除的云端修订号 ' + this.syncDeleteRevision.toString() + '。删除后其他设备无法再从云端恢复偏好；本机偏好与历史不受影响。这个操作不可撤销。',
+    SettingsActionSheet({ title: this.deleteVault ? '删除云端加密备份' : '删除云端快照',
+      message: this.deleteVault ? '确认删除云端加密备份（修订号 ' + this.deleteRevision + '）？删除后无法从云端恢复，此操作不可撤销。' :
+        '待删除的云端修订号 ' + this.syncDeleteRevision.toString() + '。删除后其他设备无法再从云端恢复偏好；本机偏好与历史不受影响。这个操作不可撤销。',
       label: this.syncing ? '正在删除…' : '确认删除', busy: this.syncing,
-      onConfirm: () => this.syncDelete(), onCancel: () => { this.syncDeleteOpen = false; } })
+      onConfirm: () => { if (this.deleteVault) this.deleteEncryptedBackup(); else this.syncDelete(); }, onCancel: () => { this.syncDeleteOpen = false; } })
   }
 }

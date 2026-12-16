@@ -80,6 +80,14 @@ pub(super) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value
                 )
                 .await
             }
+            "cloud_sync_e2ee_delete_remote" => {
+                b.cloud_sync_e2ee_delete_remote(
+                    required(args, "expectedVaultId")?.into(),
+                    required(args, "observedRevision")?.into(),
+                    args["confirmed"].as_bool().ok_or("confirmation required")?,
+                )
+                .await
+            }
             "cloud_sync_e2ee_lock" => b.cloud_sync_e2ee_lock().await,
             "cloud_sync_e2ee_set_enabled" => {
                 b.cloud_sync_e2ee_set_enabled(args["enabled"].as_bool().ok_or("enabled required")?)

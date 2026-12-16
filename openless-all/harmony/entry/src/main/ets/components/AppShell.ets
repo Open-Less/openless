@@ -5,7 +5,7 @@ import { PcActions } from '../common/PcActions';
 import { LoginSession } from '../data/LoginSession';
 import { PcShortcuts } from '../common/PcShortcuts';
 import { Layout, Palette, Size, Space, Type } from '../common/Theme';
-import { IconButton, PageBackBar, notify } from './Kit';
+import { PageBackBar, notify } from './Kit';
 import { Nav } from './Nav';
 import { DockMoreMenu, ProductDock, ProductRail } from './ProductNavigation';
 import { CredentialsPage } from '../pages/CredentialsPage';
@@ -97,6 +97,18 @@ export struct AppShell {
   @StorageLink('phoneLayout') historyPhoneLayout: boolean = true;
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('overlayOpen') overlayOpen: boolean = false;
+  @Builder
+  accountButton(refresh: boolean) {
+    Button({ type: ButtonType.Circle }) {
+      Image(refresh ? $r('app.media.account_nav_refresh') : $r('app.media.account_nav_back'))
+        .width(20).height(20).fillColor(Palette.icon1()).accessibilityLevel('no')
+    }.width(44).height(44).padding(0).backgroundColor(Palette.card())
+      .border({ width: '1px', color: Palette.surfaceEdge(), radius: 22 })
+      .accessibilityText(refresh ? '刷新账户状态' : '返回设置').enabled(!refresh || !this.settingsAccountBusy)
+      .id(refresh ? 'settings-account-refresh' : 'settings-account-back')
+      .onClick(() => { if (refresh) this.settingsRefreshRequest++; else Nav.back(); })
+  }
+
   @StorageLink('settingsRefreshRequest') settingsRefreshRequest: number = 0;
   @StorageLink('settingsAccountBusy') settingsAccountBusy: boolean = false;
   @StorageLink('keyboardVisible') keyboardVisible: boolean = false;
@@ -167,12 +179,14 @@ export struct AppShell {
                     .constraintSize({ maxWidth: '55%' }).hitTestBehavior(HitTestMode.None)
                 }
                 Row() {
-                  PageBackBar({ label: this.backLabel(), onTap: () => Nav.back(), circular: true })
+                  if (this.route === 'settings-account') {
+                    this.accountButton(false)
+                  } else {
+                    PageBackBar({ label: this.backLabel(), onTap: () => Nav.back(), circular: true })
+                  }
                   Blank()
                   if (this.route === 'settings-account') {
-                    IconButton({ symbol: 'refresh', onTap: () => { this.settingsRefreshRequest++; } })
-                      .accessibilityText('刷新账户状态').enabled(!this.settingsAccountBusy)
-                      .id('settings-account-refresh')
+                    this.accountButton(true)
                   }
                 }.width('100%').alignItems(VerticalAlign.Center)
               }

@@ -32,6 +32,7 @@ for (const mode of ['base', 'dark']) {
   emit(mode, 'account_lock', lock.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ')
     .replaceAll('var(--empty-slate)', slate).replaceAll('var(--empty-icon-body)', mix(slate, mode === 'base' ? 0.38 : 0.34)));
   for (const [name, key, ink] of [['account_user', 'user', '#8E8E93'], ['account_verified', 'userCheck', '#34C759'],
+    ['account_refresh', 'refresh', '#007AFF'], ['account_sync_lock', 'lock', '#FF9500'], ['account_change', 'key', '#5856D6'],
     ['account_cloud', 'cloud', '#2B5EED'], ['account_key', 'key', '#2B5EED'], ['account_server', 'server', '#8E8E93']]) {
     if (!duo[key]) throw new Error('Missing prototype icon ' + key);
     const markup = duo[key].m.replaceAll('currentColor', ink)

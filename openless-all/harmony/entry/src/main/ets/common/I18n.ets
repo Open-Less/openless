@@ -44,7 +44,7 @@ const COPY: Translation[] = [
   { zh: '深色', en: 'Dark', ja: 'ダーク' },
   { zh: '天蓝渐变', en: 'Sky Gradient', ja: 'スカイグラデーション' },
   { zh: '纯净灰白', en: 'Plain Neutral', ja: 'プレーン' },
-  { zh: 'OpenLess 蓝', en: 'OpenLess Blue', ja: 'OpenLess ブルー' },
+  { zh: '蓝色', en: 'Blue', ja: 'ブルー' },
   { zh: '天空蓝', en: 'Sky Blue', ja: 'スカイブルー' },
   { zh: '青碧', en: 'Cyan', ja: 'シアン' },
   { zh: '靛紫', en: 'Indigo', ja: 'インディゴ' },

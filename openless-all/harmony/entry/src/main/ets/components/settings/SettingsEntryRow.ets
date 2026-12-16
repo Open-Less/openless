@@ -8,6 +8,7 @@ import { symbolOf } from '../Icons';
 export struct SettingsEntryRow {
   @State private feedback: PressFeedback = new PressFeedback();
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
+  @Prop destination: string = '';
   @Prop title: string;
   @Prop subtitle: string = '';
   @Prop symbol: string = 'settings';
@@ -22,8 +23,17 @@ export struct SettingsEntryRow {
       Button({ type: ButtonType.Normal }) {
       Row({ space: 14 }) {
         Stack() {
-          SymbolGlyph(symbolOf(this.symbol))
-            .fontSize(this.featured ? 28 : 24).fontColor([this.color]).accessibilityLevel('no')
+          if (this.destination === 'settings-help' || this.destination === 'settings-about' ||
+            this.destination === 'settings-privacy' || this.destination === 'settings-license' || this.destination === 'settings-advanced') {
+            Image(this.destination === 'settings-help' ? $r('app.media.settings_help') :
+              this.destination === 'settings-about' ? $r('app.media.settings_about') :
+              this.destination === 'settings-privacy' ? $r('app.media.settings_privacy') :
+              this.destination === 'settings-license' ? $r('app.media.settings_license') : $r('app.media.settings_advanced'))
+              .width(26).height(26).accessibilityLevel('no')
+          } else {
+            SymbolGlyph(symbolOf(this.symbol))
+              .fontSize(this.featured ? 28 : 24).fontColor([this.color]).accessibilityLevel('no')
+          }
         }
         .width(this.featured ? 52 : 32).height(this.featured ? 52 : 32)
         .backgroundColor(this.featured ? Palette.accentSoft() : Color.Transparent)
