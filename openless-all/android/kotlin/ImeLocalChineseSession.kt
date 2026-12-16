@@ -82,16 +82,21 @@ internal class ImeLocalChineseSession(
                 if (mode == "handwriting" && words.isNotEmpty()) {
                     val surface = panel() ?: return@post
                     if (!surface.acceptsLocalInk(strokes)) return@post
-                    val first = words.first()
-                    val replace = if (autoWrite != null) autoWrite.invoke(first) else {
-                        commit(first)
-                        null
+                    surface.scheduleLocalInkCommit {
+                        if (ticket != generation || active() != mode || panel() !== surface ||
+                            !surface.acceptsLocalInk(strokes)) return@scheduleLocalInkCommit
+                        val first = words.firstOrNull() ?: return@scheduleLocalInkCommit
+                        val replace = if (autoWrite != null) autoWrite.invoke(first) else {
+                            commit(first)
+                            null
+                        }
+                        if (ticket != generation || active() != mode) return@scheduleLocalInkCommit
+                        correction = replace
+                        if (replace == null) words = emptyList()
+                        strokes = emptyList()
+                        surface.resetLocalInk()
+                        render()
                     }
-                    if (ticket != generation || active() != mode) return@post
-                    correction = replace
-                    if (replace == null) words = emptyList()
-                    strokes = emptyList()
-                    surface.resetLocalInk()
                 }
                 render(if (result.isFailure) "本地词典或模板不可用" else null)
                 val actions = deferred.toList()

@@ -154,6 +154,32 @@ class ImeChineseModesTest {
             }
         }
     }
+    @Test fun squareInkKeepsItsAspectOnWideBoards() {
+        for (width in listOf(800, 1000)) {
+            var ink: InkStrokes = emptyList()
+            val view = ImeHandwritingView(org.robolectric.RuntimeEnvironment.getApplication()) { ink = it }
+            view.layout(0, 0, width, 400)
+            for ((action, x, y) in listOf(Triple(0, 50f, 50f), Triple(2, 250f, 50f), Triple(1, 250f, 250f))) {
+                val event = MotionEvent.obtain(0, 10, action, x, y, 0)
+                view.feed(event); event.recycle()
+            }
+            val encoded = ImeStrokeEncoder.encode(ink)!!
+            for (axis in 0..1) assertEquals(1f, (0 until 96).sumOf { encoded[4*it+axis].toDouble() }.toFloat(), .0001f)
+        }
+    }
+
+    @Test fun chineseRankingResolvesCloseDashesButKeepsStrongSymbolsAndRareWinners() {
+        val ranking = ChineseInkRanking(listOf("一", "-", "_", "龘"), mapOf("一" to .9f, "龘" to .1f))
+        val close = floatArrayOf(5f, 5.9f, 6f, 5.5f)
+        ranking.adjust(close)
+        assertEquals(5.72f, close[0], .001f)
+        assertEquals(close[0], close.max(), 0f)
+        val strong = floatArrayOf(5f, 8f, 9f, 6f)
+        ranking.adjust(strong)
+        assertArrayEquals(floatArrayOf(5.72f, 8f, 9f, 6f), strong, .001f)
+        assertTrue(strong[3] > strong[0])
+    }
+
     @Test fun inkWaitsForPenPauseAndStrokePanelUsesSameHeight() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val activity = host.get()
@@ -170,20 +196,39 @@ class ImeChineseModesTest {
             panel.sizePanel()
             val canvas = panel.tree().filterIsInstance<ImeHandwritingView>().single()
             assertTrue(canvas.width > 900 && canvas.height > 400)
-            fun writeCharacter() {
-                for (line in ImeHandwritingRecognizerTest.fixtures.first().second) {
+            fun writeCharacter(pauseAfterFirst: Boolean = false) {
+                val before = results.toList()
+                var lastUp = 0L
+                fun idleUntil(ms: Long) {
+                    val remaining = lastUp + ms - android.os.SystemClock.uptimeMillis()
+                    assertTrue("Missed pen-up + $ms ms by ${-remaining} ms", remaining >= 0L)
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(remaining))
+                }
+                for ((strokeIndex, line) in ImeHandwritingRecognizerTest.fixtures.first().second.withIndex()) {
                     line.forEachIndexed { i, (x, y) ->
                         val action = when (i) { 0 -> MotionEvent.ACTION_DOWN; line.lastIndex -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
-                        val event = MotionEvent.obtain(0, i * 12L, action, x * canvas.width, y * canvas.height, 0)
+                        val event = MotionEvent.obtain(0, i * 12L, action, x * canvas.height, y * canvas.height, 0)
+                        if (action == MotionEvent.ACTION_UP) lastUp = android.os.SystemClock.uptimeMillis()
                         canvas.feed(event); event.recycle()
                     }
-                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+                    if (pauseAfterFirst && strokeIndex == 0) {
+                        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(240))
+                        worker.submit {}.get(15, java.util.concurrent.TimeUnit.SECONDS)
+                        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+                        assertEquals(before, results)
+                    } else shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
                 }
-                assertFalse(session.composing)
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(240))
+                assertEquals(pauseAfterFirst, session.composing)
+                idleUntil(240)
                 assertTrue(session.composing)
                 worker.submit {}.get(15, java.util.concurrent.TimeUnit.SECONDS)
                 shadowOf(Looper.getMainLooper()).idle()
+                panel.sizePanel()
+                assertTrue(panel.tree().any { it.isShown && it.contentDescription == "你" })
+                assertFalse(canvas.acceptsCandidatesFor(emptyList()))
+                idleUntil(599)
+                assertEquals(before, results)
+                idleUntil(600)
                 panel.sizePanel()
             }
             writeCharacter()
@@ -192,7 +237,7 @@ class ImeChineseModesTest {
             val other = ImeHandwritingRecognizer.get(activity).recognize(ImeHandwritingRecognizerTest.fixtures.first().second)[1].text
             panel.tree().first { it.isShown && it.contentDescription == other }.performClick()
             assertEquals(listOf(other), results)
-            writeCharacter()
+            writeCharacter(pauseAfterFirst = true)
             writeCharacter()
             assertEquals(listOf(other, "你", "你"), results)
             panel.tree().first { it.isShown && it.contentDescription == other }.performClick()

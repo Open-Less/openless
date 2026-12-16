@@ -11,14 +11,14 @@ import kotlin.math.hypot
  * A bounded alternate segmentation tolerates a joined pair or a stray pen lift.
  */
 internal class ImeHandwritingRecognizer(input: InputStream, frequencies: InputStream? = null, context: Context? = null) {
-    private val model by lazy { context?.let { ImeStrokeModel.load(it) } }
+    private val priors: Map<String, Float>
     data class Candidate(val text: String, val confidence: Float)
     private data class Shape(val points: FloatArray, val aspect: Float, val directions: FloatArray)
     private data class Template(val text: String, val shape: Shape, val prior: Float)
     private val templates: Map<Int, List<Template>>
     init {
         val groups = mutableMapOf<Int, MutableList<Template>>()
-        val priors = frequencies?.bufferedReader()?.useLines { lines ->
+        priors = frequencies?.bufferedReader()?.useLines { lines ->
             lines.associate { line ->
                 val count = line.substringAfter('\t').toFloatOrNull() ?: 0f
                 line.substringBefore('\t') to (kotlin.math.ln(1f + count) / 16f).coerceIn(0f, 1f)
@@ -41,6 +41,7 @@ internal class ImeHandwritingRecognizer(input: InputStream, frequencies: InputSt
         templates = groups
         check(templates.values.sumOf { it.size } > 9000) { "手写字库不完整，请重新安装应用" }
     }
+    private val model by lazy { context?.let { ImeStrokeModel.load(it, priors) } }
     fun recognize(ink: List<List<Pair<Float, Float>>>): List<Candidate> {
         if (ink.size !in 1..40 || ink.any { it.size !in 1..256 } || ink.sumOf { it.size } > 4096) return emptyList()
         if (ink.flatten().any { it.first !in 0f..1f || it.second !in 0f..1f }) return emptyList()

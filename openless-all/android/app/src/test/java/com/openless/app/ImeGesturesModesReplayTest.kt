@@ -237,7 +237,7 @@ class ImeGesturesModesReplayTest {
                 view.draw(Canvas(Bitmap.createBitmap(200,100,Bitmap.Config.ARGB_8888)))
                 touch(MotionEvent.ACTION_DOWN,110,30f,30f);touch(MotionEvent.ACTION_CANCEL,120,40f,40f)
             }
-            assertEquals(2,outputs.size);assertEquals(outputs[0],outputs[1]);assertEquals(listOf(.1f to .2f,.5f to .5f,.9f to .8f),outputs[0].single())
+            assertEquals(2,outputs.size);assertEquals(outputs[0],outputs[1]);assertEquals(listOf(.1f to .1f,.5f to .25f,.9f to .4f),outputs[0].single())
         }finally{activity.pause().stop().destroy()}
     }
 }

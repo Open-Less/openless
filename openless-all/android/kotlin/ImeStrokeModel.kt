@@ -58,8 +58,28 @@ internal object ImeStrokeEncoder {
     }
 }
 
+// Only the Chinese handwriting reader uses this model. Priors are ln(1 + count) / 16.
+internal class ChineseInkRanking(labels: List<String>, priors: Map<String, Float>) {
+    private val han = labels.indices.filter { Character.isIdeographic(labels[it].codePointAt(0)) }.toIntArray()
+    private val dashes = labels.indices.filter { labels[it] in setOf("-", "_", "—", "－", "＿") }.toIntArray()
+    private val boosts = FloatArray(labels.size) { i ->
+        val prior = priors[labels[i]] ?: 0f
+        if (prior >= .4f) (.8f * prior).coerceAtMost(.8f) else 0f
+    }
+
+    fun adjust(logits: FloatArray) {
+        var bestHan = Float.NEGATIVE_INFINITY
+        for (i in han) {
+            bestHan = maxOf(bestHan, logits[i])
+            logits[i] += boosts[i]
+        }
+        for (i in dashes) if (logits[i] - bestHan <= 1f) logits[i] -= .6f
+    }
+}
+
 internal class ImeStrokeModel private constructor(
-    private val env: OrtEnvironment, private val session: OrtSession, private val labels: List<String>
+    private val env: OrtEnvironment, private val session: OrtSession, private val labels: List<String>,
+    private val ranking: ChineseInkRanking
 ) {
     fun predict(ink: InkStrokes): List<ImeHandwritingRecognizer.Candidate>? {
         val features = ImeStrokeEncoder.encode(ink) ?: return null
@@ -69,6 +89,7 @@ internal class ImeStrokeModel private constructor(
             }
         }
         if (logits.size != labels.size || logits.any { !it.isFinite() }) return null
+        ranking.adjust(logits)
         val peak = logits.max().toDouble()
         val sum = logits.sumOf { exp(it-peak) }
         // Only rank the eight displayed candidates. Avoid boxing all 9,700 scores.
@@ -89,7 +110,7 @@ internal class ImeStrokeModel private constructor(
 
     companion object {
         private const val MODEL = "stroke_v3.int8.onnx"
-        fun load(context: Context): ImeStrokeModel? {
+        fun load(context: Context, priors: Map<String, Float>): ImeStrokeModel? {
             val local = File(context.filesDir, "models")
             val sources = listOf<(String) -> java.io.InputStream>(
                 { File(local, "handwriting/$it").inputStream() }, { File(local, it).inputStream() },
@@ -105,7 +126,7 @@ internal class ImeStrokeModel private constructor(
                     it.setIntraOpNumThreads(1)
                     env.createSession(bytes, it)
                 }
-                return ImeStrokeModel(env, session, labels)
+                return ImeStrokeModel(env, session, labels, ChineseInkRanking(labels, priors))
             } catch (_: Exception) {
                 // Try the next complete pair. Never mix local and packaged labels.
             }

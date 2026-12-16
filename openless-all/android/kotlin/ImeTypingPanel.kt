@@ -486,6 +486,7 @@ internal class ImeTypingPanel(
         }
     }
     private var localMode: String? = null
+    fun scheduleLocalInkCommit(action: () -> Unit) { studioCanvas?.scheduleCommit(action) }
     fun resetLocalInk() { if (localMode == "handwriting") studioCanvas?.reset() }
     fun acceptsLocalInk(ink: List<List<Pair<Float, Float>>>) =
         localMode == "handwriting" && studioCanvas?.acceptsCandidatesFor(ink) == true
