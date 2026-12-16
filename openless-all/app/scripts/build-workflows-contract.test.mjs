@@ -41,6 +41,26 @@ for (const wfName of workflowFiles) {
     continue;
   }
 
+  if (wfName === 'ios-sim-verify.yml') {
+    assert.deepEqual(Object.keys(doc.on), ['workflow_dispatch']);
+    assert.match(raw, /bash scripts\/test\.sh ui/);
+    assert.match(raw, /export-ui-evidence\.py/);
+  }
+
+  if (['ci.yml', 'build.yml', 'release.yml'].includes(wfName)) {
+    const inputs = doc.on.workflow_dispatch.inputs;
+    const choices = (inputs.platform ?? inputs.platforms).options;
+    for (const paused of ['android', 'harmony']) {
+      assert.ok(!choices.includes(paused), `${wfName} must exclude ${paused}`);
+    }
+  }
+
+  if (wfName === 'qa-e2e.yml') {
+    for (const paused of ['android', 'harmony']) {
+      assert.equal(doc.jobs[paused].if, `inputs.platform == '${paused}'`);
+    }
+  }
+
   // Inside reusable workflows, github.event_name inherits the caller's trigger
   // (e.g. 'push' or 'workflow_dispatch'), never 'workflow_call'.
   assert.doesNotMatch(
@@ -51,6 +71,28 @@ for (const wfName of workflowFiles) {
 
   if (wfName === 'ci.yml') {
     const { jobs } = doc;
+    const impact = (...args) => {
+      const result = spawnSync(process.execPath, ['scripts/cicd/cli.mjs', 'impact', ...args], {
+        cwd: REPO_ROOT, encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    for (const plan of [
+      impact('--platform', 'all'),
+      impact('--files', 'openless-all/android/rust/src/platform_profile.rs'),
+    ]) {
+      for (const platform of ['frontend', 'macos', 'windows', 'linux', 'capsule']) {
+        assert.equal(plan[platform], true, platform);
+      }
+      for (const platform of ['android', 'android_emulator', 'harmony']) {
+        assert.equal(plan[platform], false, platform);
+      }
+    }
+    for (const platform of ['android', 'harmony']) {
+      const plan = impact('--files', `openless-all/${platform}/rust/src/lib.rs`);
+      assert.ok(!Object.values(plan).includes(true), platform);
+    }
     assert.ok(jobs['ci-gate'].needs.includes('linux-packages'));
     assert.equal(jobs['linux-packages'].uses, './.github/workflows/linux-packages.yml');
     assert.ok(!doc.on.workflow_dispatch.inputs.platform.options.includes('ios'));
@@ -60,6 +102,7 @@ for (const wfName of workflowFiles) {
       assert.ok(!jobs['ci-gate'].needs.includes(iosJob));
     }
     assert.doesNotMatch(raw, /\bneeds\.ios(?:-build)?\./);
+    assert.doesNotMatch(raw, /cargo test .*openless-harmony-host/);
   }
 
   if (wfName === 'build.yml') {
@@ -67,6 +110,16 @@ for (const wfName of workflowFiles) {
     assert.deepEqual(doc.on.schedule, [{ cron: '0 20 * * *' }]);
     assert.ok(doc.on.workflow_dispatch.inputs.platform.options.includes('ios'));
     assert.ok(Object.hasOwn(doc.jobs, 'ios'));
+    const plan = doc.jobs.plan.steps.find((step) => step.id === 'resolve').run;
+    for (const platform of ['android', 'harmony']) {
+      assert.ok(plan.includes(`echo "build_${platform}=false"`));
+      assert.equal(doc.jobs[platform].if, `needs.plan.outputs.build_${platform} == 'true'`);
+    }
+    assert.match(plan, /ios\) ios=true/);
+  }
+
+  if (wfName === 'release.yml') {
+    assert.doesNotMatch(raw, /ANDROID_KEYSTORE|signAndroidApks|upload_appgallery: true/);
   }
 
   for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {

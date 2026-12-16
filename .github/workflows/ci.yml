@@ -11,7 +11,7 @@ on:
       platform:
         description: Select all platforms, the three desktop builds, or a specific area
         type: choice
-        options: [auto, all, frontend, desktop, macos, windows, android, harmony, linux, linux-x11, capsule]
+        options: [auto, all, frontend, desktop, macos, windows, linux, linux-x11, capsule]
         default: auto
       macos_runner:
         description: macOS runner (fallback to xcode-27 or macos-15-intel when hosted macos-latest ARM64 pool is saturated)
@@ -407,7 +407,7 @@ jobs:
         if: inputs.platform != 'linux-x11'
         working-directory: openless-all/app
         run: |
-          cargo test --locked -p openless-core -p openless-harmony-host
+          cargo test --locked -p openless-core
           cargo clippy --locked -p openless-core --all-targets -- -D warnings
           cargo test --locked --manifest-path crates/openless-desktop-host/Cargo.toml --target-dir target --test remote_tls
           pwsh -NoProfile -File scripts/check-core-deps.ps1

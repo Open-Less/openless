@@ -4,14 +4,20 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { gitBranch, resolveRepository, runCommand } from './context.mjs';
 
+export const pausedPlatforms = new Set(['android', 'harmony']);
+
+export function requireActivePlatform(platform) {
+  if (pausedPlatforms.has(platform)) {
+    throw new Error(`Builds and distribution are paused for ${platform}.`);
+  }
+}
+
 const VALID_CLOUD_PLATFORMS = new Set([
   'macos',
   'macos-aarch64',
   'macos-x86_64',
   'windows',
-  'android',
   'ios',
-  'harmony',
   'linux',
   'all',
 ]);
@@ -70,7 +76,6 @@ export async function triggerCloudBuild({
   platform = 'macos',
   ref = '',
   mode = 'fast',
-  androidAbis = 'aarch64',
   macosRunner = '',
   smoke = false,
   wait = false,
@@ -81,6 +86,7 @@ export async function triggerCloudBuild({
   dryRun = false,
   env = process.env,
 } = {}) {
+  requireActivePlatform(platform);
   if (!VALID_CLOUD_PLATFORMS.has(platform)) {
     throw new Error(
       `Unsupported cloud platform "${platform}". Expected one of: ${[...VALID_CLOUD_PLATFORMS].join(', ')}`,
@@ -114,9 +120,6 @@ export async function triggerCloudBuild({
     '-f',
     `mode=${mode}`,
   ];
-  if (platform === 'android' || platform === 'all') {
-    args.push('-f', `android_abis=${androidAbis}`);
-  }
   if (macosRunner && (platform === 'macos' || platform === 'macos-aarch64' || platform === 'all')) {
     args.push('-f', `macos_arm_runner=${macosRunner}`);
   }

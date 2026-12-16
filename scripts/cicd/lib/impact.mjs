@@ -332,13 +332,13 @@ function classifyWithLazyGraph(rawFile, getGraph) {
   if (file.startsWith('openless-all/macos/')) return new Set(['macos']);
   if (file.startsWith('openless-all/windows/')) return new Set(['windows']);
   if (file.startsWith('openless-all/harmony/')) {
-    return new Set(['frontend', 'harmony']);
+    return new Set(['harmony']);
   }
   if (file.startsWith('openless-all/app/mobile-ime/') || file === 'openless-all/app/scripts/build-mobile-rime.py') {
     return new Set(['android', 'android_emulator', 'harmony']);
   }
   if (file.startsWith('openless-all/android/') && !isFrontendSurface(file)) {
-    return new Set(['frontend', 'android', 'android_emulator']);
+    return new Set(['android', 'android_emulator']);
   }
   if (file.startsWith('openless-all/app/shared/')) return new Set(ALL_CORE_AREAS);
   if (file.startsWith('openless-all/app/assets/remote-input/')) {
@@ -366,9 +366,6 @@ function classifyWithLazyGraph(rawFile, getGraph) {
     for (const [platform, dirSet] of graph.closureDirs) {
       if (dirSet.has(owner.dir)) {
         reached.add(platform);
-        if (['android', 'harmony'].includes(platform)) {
-          reached.add('frontend');
-        }
       }
     }
   }
@@ -415,10 +412,13 @@ export function computeImpact({
   changedFiles = null,
   platformFilter = 'auto',
   labels = [],
+  pausedPlatforms = new Set(),
 } = {}) {
   const labelSet = new Set(labels.map((l) => l.toLowerCase()));
   const desktopOnly = labelSet.has('ci:desktop-only');
   const validateLinux = labelSet.has('ci:validate-linux');
+  const android = !desktopOnly && !pausedPlatforms.has('android');
+  const harmony = !desktopOnly && !pausedPlatforms.has('harmony');
 
   if (platformFilter && platformFilter !== 'auto' && platformFilter !== 'all') {
     const selected = new Set(
@@ -430,16 +430,19 @@ export function computeImpact({
     if (selected.has('desktop') || selected.has('capsule')) {
       for (const target of ['macos', 'windows', 'linux', 'capsule']) selected.add(target);
     }
-    const needsFrontend = selected.has('frontend') || selected.has('android') || selected.has('harmony');
+    const needsFrontend =
+      selected.has('frontend') ||
+      (android && selected.has('android')) ||
+      (harmony && selected.has('harmony'));
     return {
       mode: 'explicit',
       files: [],
       frontend: needsFrontend,
       macos: selected.has('macos'),
       windows: selected.has('windows'),
-      android: selected.has('android'),
-      android_emulator: selected.has('android'),
-      harmony: selected.has('harmony'),
+      android: android && selected.has('android'),
+      android_emulator: android && selected.has('android'),
+      harmony: harmony && selected.has('harmony'),
       linux: selected.has('linux') || selected.has('linux-x11'),
       capsule: selected.has('capsule'),
     };
@@ -455,9 +458,9 @@ export function computeImpact({
       frontend: true,
       macos: true,
       windows: true,
-      android: !desktopOnly,
-      android_emulator: !desktopOnly,
-      harmony: !desktopOnly,
+      android,
+      android_emulator: android,
+      harmony,
       linux: true,
       capsule: true,
     };
@@ -472,7 +475,10 @@ export function computeImpact({
     }
   }
 
-  const needsFrontend = reached.has('frontend') || (!desktopOnly && (reached.has('android') || reached.has('harmony')));
+  const needsFrontend =
+    reached.has('frontend') ||
+    (android && reached.has('android')) ||
+    (harmony && reached.has('harmony'));
 
   return {
     mode: 'incremental',
@@ -480,9 +486,9 @@ export function computeImpact({
     frontend: needsFrontend,
     macos: reached.has('macos'),
     windows: reached.has('windows'),
-    android: !desktopOnly && reached.has('android'),
-    android_emulator: !desktopOnly && reached.has('android_emulator'),
-    harmony: !desktopOnly && reached.has('harmony'),
+    android: android && reached.has('android'),
+    android_emulator: android && reached.has('android_emulator'),
+    harmony: harmony && reached.has('harmony'),
     linux: reached.has('linux') || validateLinux,
     capsule: reached.has('capsule'),
   };
