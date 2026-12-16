@@ -268,7 +268,8 @@ private fun ComposeMochiShellContent(
                     }
                     val history = state.historySecondary
                     val covered = state.history.detail != HistoryDetailPhase.Closed ||
-                        history?.detailOpen == true || history?.menuOpen == true || history?.liftedRecordId != null
+                        history?.detailOpen == true || history?.menuOpen == true ||
+                        history?.liftedRecordId != null || history?.selection?.isSelecting == true
                     if (!covered) ComposeHostFallbackNotice(state, onIntent)
                     return@Box
                 }
