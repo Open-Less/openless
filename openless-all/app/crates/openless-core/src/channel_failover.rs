@@ -32,7 +32,9 @@ const LOCAL_BACKUP_ASR_PROVIDER_TYPES: &[&str] = &[
     "sherpa-onnx-local",
 ];
 
-pub(crate) fn is_local_backup_asr(provider_type: &str) -> bool {
+/// Whether `provider_type` is an on-device ASR engine that may take part in a
+/// backup chain. Hosts use it to offer local engines in their backup pickers.
+pub fn is_local_backup_asr(provider_type: &str) -> bool {
     LOCAL_BACKUP_ASR_PROVIDER_TYPES.contains(&provider_type)
 }
 

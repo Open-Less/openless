@@ -1284,6 +1284,9 @@ impl PipelineDictationEngine {
                                 transcript = recovered;
                                 asr_call_label = label.or(asr_call_label);
                                 asr_metadata = metadata;
+                                // The primary answered this time: an empty
+                                // backup no longer speaks for the transcript.
+                                backup_asr = None;
                             }
                             Err((error, label)) => {
                                 remove_session(&sessions, session_id, &session);

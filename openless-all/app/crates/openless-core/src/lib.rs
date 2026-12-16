@@ -25,6 +25,7 @@ pub mod audio_dsp;
 pub use audio_dsp::{AecMode, AudioDspConfig, AudioDspStage, NoiseReduction};
 pub mod auxiliary;
 mod channel_failover;
+pub use channel_failover::is_local_backup_asr;
 pub mod cli;
 mod cloud_providers;
 pub use cloud_providers::parse_temperature;
