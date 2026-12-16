@@ -177,6 +177,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         forceViews = intent?.getBooleanExtra(HostModeResolver.EXTRA_FORCE_VIEWS, false) == true
         // Process-local opt-in only. Never retain the Activity or issue a recording command.
         ImeVoicePanel.controlFactory = if (hostMode == HostMode.COMPOSE) ::ComposeImeVoiceControls else null
+        // Future service windows only. Never replace a live recording root or retain this Activity.
+        OverlayBallWindow.candidate = if (hostMode == HostMode.COMPOSE) ::ComposeOverlayBall else null
         ImeSurfaceHost.candidate = if (hostMode == HostMode.COMPOSE) ComposeImeControls else null
         if (hostMode == HostMode.COMPOSE) {
             installComposeHost(composeRestoration)
