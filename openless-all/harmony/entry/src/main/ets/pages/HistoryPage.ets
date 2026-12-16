@@ -2,7 +2,7 @@ import { Nav } from '../components/Nav';
 import { symbolOf } from '../components/Icons';
 import { LengthMetrics } from '@kit.ArkUI';
 import { SubpageSearchBar } from '../components/library/SubpageSearchBar';
-import { HistoryDateFilter } from '../components/history/HistoryDateFilter';
+import { DATE_OPTIONS, HistoryDateFilter } from '../components/history/HistoryDateFilter';
 import { HistoryDetail } from '../components/history/HistoryDetail';
 import { HistoryNoteComposer } from '../components/history/HistoryNoteComposer';
 import { HistoryPreviewCard } from '../components/history/HistoryPreviewCard';
@@ -97,7 +97,8 @@ export struct HistoryPage {
   @State private selectedIds: string[] = [];
   private deleteIds: string[] = [];
   @State private appliedQuery: string = '';
-  @State private dateFilter: boolean = false;
+  @State private dateMode: number = 0;
+  private get dateFilter(): boolean { return this.dateMode !== 0; }
   @State private startDate: Date = new Date();
   @State private endDate: Date = new Date();
   @State @Watch('onSheetOpen') private menuOpen: boolean = false;
@@ -331,26 +332,6 @@ export struct HistoryPage {
       this.endDate.getDate() + 1).getTime();
   }
 
-  private pickDate(start: boolean): void {
-    this.getUIContext().showDatePickerDialog({
-      start: new Date(2000, 0, 1),
-      end: new Date(2100, 11, 31),
-      selected: start ? this.startDate : this.endDate,
-      onDateAccept: (value: Date) => {
-        const day: number = new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
-        const last: number = new Date(this.endDate.getFullYear(), this.endDate.getMonth(), this.endDate.getDate()).getTime();
-        if ((start && day > last) || (!start && day < this.rangeStart())) {
-          notify('开始日期不能晚于结束日期');
-          return;
-        }
-        if (start) {
-          this.startDate = value;
-        } else {
-          this.endDate = value;
-        }
-      }
-    });
-  }
 
   // ── Local filtering ────────────────────────────────────────────────────────
 
@@ -858,7 +839,8 @@ export struct HistoryPage {
     Row({ space: 8 }) {
       if (this.selecting) {
         Blank().width(44)
-        Text('选择记录').fontSize(17).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
+        Text(this.selectedIds.length > 0 ? `已选 ${this.selectedIds.length} 条` : '选择记录')
+          .fontSize(17).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
           .fontColor($r('app.color.subpage_ink')).layoutWeight(1)
       } else {
         IconButton({ symbol: 'chevron_left', onTap: () => { if (this.tab === 1) this.tab = 0; else Nav.back(); } })
@@ -870,7 +852,7 @@ export struct HistoryPage {
           .accessibilityLevel(this.historyScrolled && this.tab === 0 ? 'yes' : 'no')
       }
       if (this.tab === 1) {
-        TextButton({ label: '返回记录', onTap: () => { this.tab = 0; } })
+        Blank().width(44)
       } else if (this.selecting) {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.subpage_check')).width(19).height(19)
@@ -878,8 +860,6 @@ export struct HistoryPage {
           .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
           .accessibilityText(this.allSelected() ? '取消全选' : '全选')
           .onClick(() => { this.selectedIds = this.allSelected() ? [] : this.filteredEntries().map((entry: HistoryEntry) => entry.id); })
-        IconButton({ symbol: 'close', onTap: () => { this.selecting = false; this.selectedIds = []; } })
-          .accessibilityText('退出选择')
       } else {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.history_more')).width(19).height(19).fillColor($r('app.color.subpage_ink'))
@@ -891,7 +871,7 @@ export struct HistoryPage {
             this.cornerOpen = !this.cornerOpen;
           })
           .bindPopup(this.cornerOpen, { builder: this.cornerMenu, placement: Placement.BottomRight,
-            width: 224, radius: 22, popupColor: Palette.card(), enableArrow: false, autoCancel: true,
+            width: this.dateFilter ? 248 : 212, radius: 24, popupColor: $r('app.color.subpage_glass'), backgroundBlurStyle: BlurStyle.COMPONENT_THICK, enableArrow: false, autoCancel: true,
             onStateChange: (event) => { this.cornerOpen = event.isVisible; } })
       }
     }.height(52).width('100%')
@@ -900,28 +880,31 @@ export struct HistoryPage {
   @Builder
   cornerMenu() {
     Column() {
-      this.cornerAction('速记', 'quicknote', false, () => { this.cornerOpen = false; this.tab = 1; })
       this.cornerAction('选择记录', 'checkmark_square', false, () => {
         this.cornerOpen = false; this.selecting = true; this.closeSearch();
       })
       this.cornerAction('按日期筛选', 'calendar', false, () => {
         this.cornerOpen = false; this.menuMode = 'date'; this.menuOpen = true;
       })
+      this.cornerAction('速记', 'quicknote', false, () => { this.cornerOpen = false; this.tab = 1; })
       Divider().color(Palette.line()).margin({ top: 4, bottom: 4 })
       this.cornerAction('清空历史', 'trash', true, () => {
         this.cornerOpen = false; this.requestDelete('', true);
       })
-    }.width('100%').padding(6)
+    }.width('100%').padding(8)
   }
 
   @Builder
   cornerAction(label: string, icon: string, danger: boolean, action: () => void) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 8 }) {
-        Text(label).fontSize(Type.label).fontColor(danger ? Palette.danger() : Palette.text1()).layoutWeight(1)
-        SymbolGlyph(symbolOf(icon)).fontSize(Size.iconSmall).fontColor([danger ? Palette.danger() : Palette.text2()])
+        Text(label).fontSize(15.5).fontWeight(500).fontColor(danger ? Palette.danger() : Palette.text1()).layoutWeight(1)
+        if (icon === 'calendar' && this.dateFilter) {
+          Text(DATE_OPTIONS[this.dateMode]).fontSize(12).fontWeight(600).fontColor(Palette.accent())
+        }
+        SymbolGlyph(symbolOf(icon)).fontSize(17).fontColor([danger ? Palette.danger() : Palette.text1()])
       }.width('100%')
-    }.width('100%').height(44).borderRadius(14).padding({ left: 12, right: 12 })
+    }.width('100%').height(44).borderRadius(18).padding({ left: 14, right: 14 })
       .backgroundColor(Color.Transparent).enabled(!this.mutationBusy)
       .onClick(() => action())
   }
@@ -971,13 +954,28 @@ export struct HistoryPage {
   @Builder
   batchActions() {
     Row() {
-      TextButton({ label: '复制', usable: this.selectedIds.length > 0 && !this.mutationBusy,
-        onTap: () => this.copySelected() })
-      Text('已选 ' + this.selectedIds.length.toString() + ' 条').layoutWeight(1).textAlign(TextAlign.Center)
-        .fontColor(Palette.text2())
-      TextButton({ label: '删除', usable: this.selectedIds.length > 0 && !this.mutationBusy,
-        onTap: () => this.requestSelectedDelete() })
+      this.batchButton(false)
+      Blank()
+      Button({ type: ButtonType.Circle }) {
+        Image($r('app.media.subpage_close')).width(18).height(18).fillColor(Palette.text1())
+      }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('退出选择')
+        .transition(TransitionEffect.rotate({ angle: -90 }).combine(TransitionEffect.scale({ x: 0.5, y: 0.5 }))
+          .combine(TransitionEffect.OPACITY).animation({ duration: this.reduceMotion ? 0 : 280, curve: Curve.Friction }))
+        .onClick(() => { this.selecting = false; this.selectedIds = []; })
+      Blank()
+      this.batchButton(true)
     }.width('100%').height(48)
+  }
+
+  @Builder
+  batchButton(danger: boolean) {
+    Button({ type: ButtonType.Circle }) {
+      Image(danger ? $r('app.media.history_delete') : $r('app.media.history_copy'))
+        .width(19).height(19).fillColor(danger ? Palette.danger() : Palette.text1())
+    }.width(44).height(44).backgroundColor(Color.Transparent)
+      .enabled(this.selectedIds.length > 0 && !this.mutationBusy)
+      .accessibilityText(danger ? '删除所选记录' : '复制所选记录')
+      .onClick(() => { if (danger) this.requestSelectedDelete(); else this.copySelected(); })
   }
 
   @Builder
@@ -993,23 +991,9 @@ export struct HistoryPage {
     Column({ space: Space.sm }) {
       Segmented({ items: ['全部', '有录音', '待处理'], selected: this.statusFilter,
         onSelect: (index: number) => { this.statusFilter = index; } })
-      HistoryDateFilter({
-        filterOn: this.dateFilter,
-        startLabel: dayLabel(this.startDate),
-        endLabel: dayLabel(this.endDate),
-        onToggle: () => {
-          this.dateFilter = !this.dateFilter;
-        },
-        onReset: () => {
-          this.dateFilter = false;
-        },
-        onPickStart: () => {
-          this.pickDate(true);
-        },
-        onPickEnd: () => {
-          this.pickDate(false);
-        }
-      })
+      if (this.dateFilter) {
+        TextButton({ label: DATE_OPTIONS[this.dateMode] + '  ×', onTap: () => { this.dateMode = 0; } })
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -1048,7 +1032,7 @@ export struct HistoryPage {
             this.query = '';
             this.appliedQuery = '';
           } else {
-            this.dateFilter = false;
+            this.dateMode = 0;
             this.statusFilter = 0;
           }
         } })
@@ -1230,10 +1214,10 @@ export struct HistoryPage {
       .bindSheet($$this.menuOpen, this.menuSheet, {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? SHEET_WIDTH_WIDE : '100%',
-        height: this.isWide() ? SheetSize.FIT_CONTENT : SheetSize.MEDIUM,
+        height: this.menuMode === 'date' || this.isWide() ? SheetSize.FIT_CONTENT : SheetSize.MEDIUM,
         dragBar: true,
         radius: LengthMetrics.vp(Radius.sheet),
-        showClose: true,
+        showClose: this.menuMode !== 'date',
         onDisappear: () => {
           this.menuOpen = false;
           this.menuMode = MENU_MORE;
@@ -1263,9 +1247,17 @@ export struct HistoryPage {
   menuSheet() {
     Column({ space: Space.md }) {
       if (this.menuMode === 'date') {
-        SheetTitle({ title: '按日期筛选' })
-        this.filterArea()
-        TextButton({ label: '完成', onTap: () => { this.menuOpen = false; } })
+        HistoryDateFilter({
+          entries: this.entries, initialMode: this.dateMode, initialStart: this.startDate, initialEnd: this.endDate,
+          onClose: () => { this.menuOpen = false; },
+          onApply: (mode: number, start: Date, end: Date) => {
+            this.startDate = start;
+            this.endDate = end;
+            this.dateMode = mode;
+            this.menuOpen = false;
+            this.historyScroller.scrollEdge(Edge.Top);
+          }
+        })
       } else {
       if (this.menuMode === MENU_MORE) {
         RowItem({

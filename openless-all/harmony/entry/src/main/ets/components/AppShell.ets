@@ -164,7 +164,8 @@ export struct AppShell {
             .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
         }
           Column() {
-            if (Nav.isSecondary(this.route) && this.route !== Nav.MARKET && this.route !== Nav.TRANSLATION) {
+            if (Nav.isSecondary(this.route) && this.route !== Nav.MARKET && this.route !== Nav.TRANSLATION &&
+              (this.route !== Nav.HISTORY || this.historyDocumentOpen())) {
               Stack({ alignContent: Alignment.Center }) {
                 if (Nav.isSettings(this.route)) {
                   Text(I18n.t(Nav.label(this.route), this.uiLanguage)).fontSize(Type.navTitle).fontWeight(600)

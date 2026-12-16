@@ -31,27 +31,30 @@ export struct HistoryPreviewCard {
     }
   }
 
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
+
   build() {
-    Stack() {
+    Row() {
+      Stack({ alignContent: Alignment.Start }) {
+        Stack() {
+          Checkbox().shape(CheckBoxShape.CIRCLE)
+            .select(this.selected).selectedColor(Palette.accent()).mark({ strokeColor: Color.Transparent })
+            .width(22).height(22).margin(0).enabled(this.usable)
+            .accessibilityText('选择记录：' + this.timestamp)
+            .onKeyEvent(stopButtonKeyBubbling)
+            .onChange((checked: boolean) => {
+              if (this.selecting && checked !== this.selected && this.usable) this.onSelect();
+            })
+          if (this.selected) {
+            CheckMark({ iconSize: 13 }).hitTestBehavior(HitTestMode.None)
+          }
+        }.width(22).height(22)
+      }.width(this.selecting ? 34 : 0).height(44).clip(true)
+        .opacity(this.selecting ? 1 : 0).enabled(this.selecting)
+        .accessibilityLevel(this.selecting ? 'yes' : 'no-hide-descendants')
+        .animation({ duration: this.reduceMotion ? 0 : 280, curve: Curve.Friction })
       Column({ space: 10 }) {
         Row({ space: 8 }) {
-          if (this.selecting) {
-            Stack() {
-              Checkbox()
-              .select(this.selected).selectedColor(Palette.accent()).mark({ strokeColor: Color.Transparent })
-              .width(20).height(20).margin(0).enabled(this.usable)
-              .accessibilityText('选择记录：' + this.timestamp)
-              .onKeyEvent(stopButtonKeyBubbling)
-              // Consume the child click; only onChange notifies the page owner.
-              .onClick(() => {})
-              .onChange((checked: boolean) => {
-                if (checked !== this.selected && this.usable) this.onSelect();
-              })
-              if (this.selected) {
-                CheckMark({ iconSize: 13 })
-              }
-            }
-          }
           Text(this.timestamp).fontSize(12.5).fontWeight(600).fontColor($r('app.color.subpage_secondary')).fontFeature('"tnum" 1')
           if (this.styleName.length > 0) {
             Text(this.styleName).fontSize(11).fontWeight(600).fontColor(Palette.accent())
@@ -90,7 +93,7 @@ export struct HistoryPreviewCard {
           Text(this.status).fontSize(12).fontColor($r('app.color.subpage_danger')).maxLines(2)
             .padding({ left: 9, right: 9, top: 3, bottom: 3 }).borderRadius(Radius.pill).backgroundColor('#1AFF3B30')
         }
-      }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 }).alignItems(HorizontalAlign.Start)
+      }.layoutWeight(1).padding({ left: 16, right: 16, top: 14, bottom: 14 }).alignItems(HorizontalAlign.Start)
         .backgroundColor(this.selected ? $r('app.color.subpage_soft') : $r('app.color.c_settings_sky_surface'))
         .borderRadius(22).clip(true).borderWidth($r('app.float.settings_sky_border_width'))
         .borderColor(this.selected ? $r('app.color.subpage_edge') : $r('app.color.c_settings_sky_border'))
