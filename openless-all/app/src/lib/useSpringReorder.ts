@@ -5,6 +5,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { flushSync } from 'react-dom';
+import { motionDuration, motionEasing } from './motionTiming';
 
 export function insertionSlot(top: number, slots: number[]) {
   const next = slots.findIndex((value, index) => index > 0 && top < (slots[index - 1] + value) / 2);
@@ -302,10 +303,10 @@ export function useSpringReorder<T extends { id: string }>(
     for (const [row, top] of before) {
       const delta = (top - row.getBoundingClientRect().top) / scale;
       if (Math.abs(delta) < 0.5 || !row.animate) continue;
-      const frames = Array.from({ length: 13 }, (_, index) => ({
-        transform: translate(0, index === 12 ? 0 : delta * (1 - rippleProgress(index / 48))),
-      }));
-      const animation = row.animate(frames, { duration: 250 });
+      const animation = row.animate(
+        [{ transform: translate(0, delta) }, { transform: translate(0, 0) }],
+        { duration: motionDuration.md, easing: motionEasing('move') },
+      );
       keyboardMotion.current.set(row, animation);
       animation.onfinish = () => keyboardMotion.current.delete(row);
     }
