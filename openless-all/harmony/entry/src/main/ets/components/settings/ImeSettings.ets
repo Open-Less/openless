@@ -50,6 +50,8 @@ export struct ImeSettings {
   @State private phrasePinned: boolean = false;
   @State private previous: string = '';
   @State private status: string = '加载输入法本机设置…';
+  @State private heightVp: number = 300;
+  @State private heightPreview: number = 300;
   @State private model: string = '检查本机资产…';
   private store?: preferences.Preferences;
   private layout?: preferences.Preferences;
@@ -70,14 +72,17 @@ export struct ImeSettings {
       const values: Map<string, preferences.ValueType> = new Map();
       Object.keys(all).forEach((key: string) => { values.set(key, all[key]); });
       values.set('mode', await layout.get('mode', 'standard'));
+      const height = Number(await layout.get('height', 300));
       const raw = await store.get('actorPro', '{}');
       const config = JSON.parse(typeof raw === 'string' ? raw : '{}') as LiveProConfig;
       if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('invalid IME config');
       if (config.snippets && !ImePhraseCatalog.validate(config.snippets)) throw new Error('invalid phrase catalog');
       if (!this.alive || epoch !== this.epoch) return;
+      this.heightVp = Number.isFinite(height) ? Math.max(220, Math.min(420, height)) : 300;
+      this.heightPreview = this.heightVp;
       this.store = store; this.layout = layout; this.config = config; this.values = values;
       this.actorEnabled = values.get('actorEnabled') === true; this.ready = true;
-      this.status = '已读取本机设置。修改后下次聚焦加载；BASIC / 密码框及未知写入状态仍受安全屏障限制。';
+      this.status = '修改会自动保存，键盘重新加载时生效。';
       const files = this.context().resourceManager.getRawFileListSync('rime');
       this.model = files.includes('wanxiang-lts-zh-hans.gram') ? '已随包安装 · 离线可用' : '未安装 · 按需构建资产';
     } catch (_) { if (this.alive && epoch === this.epoch) { this.ready = false; this.failed = true; this.status = '无法加载输入法设置，请重试。'; } }
@@ -87,9 +92,11 @@ export struct ImeSettings {
   private async save(key: string, value: preferences.ValueType): Promise<boolean> {
     if (!this.ready || this.busy || !this.store || !this.layout) return false;
     this.busy = true; const epoch = this.epoch;
-    const target = key === 'mode' ? this.layout : this.store;
+    const target = key === 'mode' || key === 'height' ? this.layout : this.store;
     try {
-      await target.put(key, value); await target.flush();
+      await target.put(key, value);
+      if (key === 'height') await target.put('height_customized', value !== 300);
+      await target.flush();
       if (!this.alive || epoch !== this.epoch) return false;
       const values = new Map(this.values); values.set(key, value); this.values = values;
       if (key === 'actorEnabled') this.actorEnabled = value === true;
@@ -97,7 +104,7 @@ export struct ImeSettings {
       this.failed = false;
       const reserved = ['actorPro', 'actorLearning', 'actorCalibration', 'letterGestureMode', 'autoSpaceDigits',
         'autoSpaceLetters', 'doubleSpace', 'inkColor', 'inkWidth', 'inkFade'].includes(key);
-      this.status = reserved ? '仅保存配置 · 当前版本未提供事务执行能力。' : '已保存 · 下一次聚焦输入框时加载，不改写正在输入的文本。';
+      this.status = reserved ? '仅保存配置 · 当前版本未提供事务执行能力。' : '已保存 · 键盘重新加载时生效。';
       return true;
     } catch (_) {
       if (this.alive && epoch === this.epoch) {
@@ -134,6 +141,7 @@ export struct ImeSettings {
     if (this.choice === 'holdDelay') return [250, 350, 500, 650, 800].indexOf(this.num('holdDelay', 350));
     if (this.choice === 'swipeDistance') return [18, 26, 36, 48, 64].indexOf(this.num('swipeDistance', 26));
     if (this.choice === 'inkWidth') return [1, 3, 5, 8].indexOf(this.num('inkWidth', 3));
+    if (this.choice === 'key_font_size') return [20, 22, 24, 26].indexOf(this.num('key_font_size', 22));
     if (this.choice === 'candidateSize') return this.num('candidateSize', 1);
     if (this.choice === 'inkColor') return this.num('inkColor', 0);
     if (this.choice === 'mainInputMode') return this.values.get('mainInputMode') === 'voice' ? 1 : 0;
@@ -149,6 +157,7 @@ export struct ImeSettings {
     else if (this.choice === 'mode') this.save('mode', ['standard', 'split', 'floating', 'onehand'][index]);
     else if (this.choice === 'holdDelay') this.save(this.choice, [250, 350, 500, 650, 800][index]);
     else if (this.choice === 'swipeDistance') this.save(this.choice, [18, 26, 36, 48, 64][index]);
+    else if (this.choice === 'key_font_size') this.save(this.choice, [20, 22, 24, 26][index]);
     else if (this.choice === 'inkWidth') this.save(this.choice, [1, 3, 5, 8][index]);
     else if (this.choice === 'candidateSize' || this.choice === 'inkColor') this.save(this.choice, index);
     else if (this.choice === 'mainInputMode') this.save(this.choice, index === 0 ? 'text' : 'voice');
@@ -218,20 +227,77 @@ export struct ImeSettings {
     }.padding(16).width('100%').height('100%').backgroundColor(Palette.bgElevated())
     }
   }
+  private async setHeight(height: number): Promise<void> {
+    if (this.busy || !this.ready) return;
+    this.heightPreview = height;
+    if (await this.save('height', height)) this.heightVp = height;
+    else this.heightPreview = this.heightVp;
+  }
+
+  @Builder
+  private keyboardPreview() {
+    SettingsSection({ title: '键盘预览', footer: '高度用于固定键盘，悬浮键盘可在输入法工具栏中单独缩放。' }) {
+      Column({ space: 5 }) {
+        ForEach(['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'], (letters: string) => {
+          Row({ space: 4 }) {
+            ForEach(letters.split(''), (letter: string) => {
+              Text(letter).fontSize(this.num('key_font_size', 22) * 0.6).fontWeight(500).fontColor(Palette.text1()).textAlign(TextAlign.Center)
+                .layoutWeight(1).height('100%').backgroundColor(Palette.card()).borderRadius(5)
+                .border({ width: '1px', color: Palette.surfaceEdge() })
+            }, (letter: string) => letter)
+          }.width(letters.length === 10 ? '100%' : letters.length === 9 ? '90%' : '70%').layoutWeight(1)
+        }, (letters: string) => letters)
+        Row({ space: 5 }) {
+          ForEach(['123', '空格', '换行'], (label: string) => {
+            Text(label).fontSize(12).fontColor(Palette.text1()).textAlign(TextAlign.Center)
+              .layoutWeight(label === '空格' ? 3 : 1).height('100%').backgroundColor(Palette.card()).borderRadius(5)
+          }, (label: string) => label)
+        }.width('100%').layoutWeight(1)
+      }.width('100%').height(this.heightPreview * 0.54).padding(9).backgroundColor(Palette.control())
+        .animation({ duration: AppStorage.get<boolean>('reduceMotion') ? 0 : 120, curve: Curve.EaseOut })
+        .accessibilityLevel('no-hide-descendants')
+      Column() {
+        Row({ space: 10 }) {
+          Text('键盘高度').fontSize(16).fontWeight(500).fontColor(Palette.text1()).layoutWeight(1)
+          Text(Math.round(this.heightPreview / 3).toString() + '%').fontSize(13).fontColor(Palette.text2())
+          if (this.heightPreview !== 300) {
+            Button('重置').height(36).backgroundColor(Color.Transparent).fontColor(Palette.accent())
+              .onClick(() => this.setHeight(300))
+          }
+        }.width('100%').height(44)
+        Slider({ value: this.heightPreview / 3, min: 90, max: 120, step: 5 })
+          .width('100%').selectedColor(Palette.accent()).accessibilityText('键盘高度百分比')
+          .onChange((value: number, mode: SliderChangeMode) => {
+            if (this.busy || !this.ready) return;
+            this.heightPreview = Math.round(value * 3);
+            if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) this.setHeight(this.heightPreview);
+          })
+      }.width('100%').padding({ left: 16, right: 16, bottom: 10 })
+    }
+    SettingsSection({ title: '显示与按键反馈' }) {
+      RowItem({ title: '按键字号', value: this.num('key_font_size', 22).toString(), showChevron: true,
+        onTap: () => this.open('key_font_size', '按键字号', ['小 · 20', '标准 · 22', '大 · 24', '特大 · 26']) })
+      ImeSettingSwitch({ label: '按键气泡', checked: this.flag('keyPopup', true), onToggle: (value: boolean) => this.save('keyPopup', value) })
+      ImeSettingSwitch({ label: '按键提示音', checked: this.flag('key_sound'), onToggle: (value: boolean) => this.save('key_sound', value) })
+    }
+  }
+
   build() {
     Column({ space: 12 }) {
-      Text(this.status).fontSize(14).fontColor(Palette.text1()).width('100%')
+      if (this.ready) { this.controls() }
+      Text(this.status).fontSize(13).fontColor(this.failed ? Palette.danger() : Palette.text2()).width('100%')
+        .padding({ left: 16, right: 16 })
       if (this.failed) { Button('重新读取设置').onClick(() => { this.load(); }) }
-      Text('可用：Rime 拼音、布局与按键反馈。普通语音插入需 FULL 和可确认的普通光标，其他位置仅预览。')
-        .fontSize(13).fontColor(Palette.text2()).width('100%')
-      Text('本版本未提供事务执行能力：双拼、五笔、模糊音、繁体、T9、手写、滑行、推荐与学习、自动空格与句号、常用语、AI、翻译及撤销仅保存配置，不会启用。')
-        .fontSize(13).fontColor(Palette.text2()).width('100%')
-      this.controls()
+      if (this.group !== 'keyboard' && this.ready) {
+        Text('本版本支持 Rime 拼音、布局与按键反馈。实验输入方案、手写、滑行、推荐与学习、自动排版、常用语、AI 和翻译仅保存配置。')
+          .fontSize(13).fontColor(Palette.text2()).width('100%').padding({ left: 16, right: 16 })
+      }
     }.width('100%')
   }
   @Builder
   private controls() {
     Column({ space: 20 }) {
+      if (this.group === 'keyboard') { this.keyboardPreview() }
       if (this.group === 'experimental') {
         SettingsSection({ title: '实验输入与安全', footer: '总开关仅可配合实验语音草稿使用，不能开启事务编辑。' }) {
           ImeSettingSwitch({ label: '实验灰度总开关', hint: '默认关闭；不绕过 FULL / 密码框 / 写入所有权屏障', checked: this.actorEnabled, onToggle: (value: boolean) => this.save('actorEnabled', value) })
@@ -274,7 +340,7 @@ export struct ImeSettings {
           RowItem({ title: '中文输入方案', value: SCHEME_NAMES[Math.max(0, SCHEMES.indexOf(this.config.scheme || 'full'))], showChevron: true, onTap: () => this.open('scheme', '输入方案', SCHEME_NAMES) })
           ImeSettingSwitch({ label: '繁体输出', checked: this.config.traditional === true, onToggle: (value: boolean) => this.pro('traditional', value) })
           ImeSettingSwitch({ label: '九宫格 T9', checked: this.config.t9 === true, onToggle: (value: boolean) => this.pro('t9', value) })
-          RowItem({ title: '万象 LTS 模型', value: this.model, subtitle: '可选 382 MB 已验证资产；未随包安装时不假装下载成功，继续使用本地基础词库。' })
+          RowItem({ title: '万象 LTS 模型', value: this.model, subtitle: '可选离线语言模型 · 382 MB，未安装时使用基础词库。' })
           RowItem({ title: '公式计算器', value: '当前版本不可用', subtitle: '输入数字与 + - * / ()，以 = 请求本地结果；选择候选才写入。' })
         }
         SettingsSection({ title: '模糊音 · 10 组' }) {

@@ -10,6 +10,7 @@ import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../
 import {
   Banner,
   CardPressModifier,
+  IconButton,
   CapsuleChip,
   CapsuleTrack,
   EmptyHint,
@@ -561,9 +562,10 @@ export struct VocabPage {
       } else {
         this.orb('add', '添加新词', () => { this.draft = ''; this.openSheet(SHEET_ADD); })
         Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('more')).fontSize(Size.icon).fontColor([Palette.text1()])
+          Image($r('app.media.history_more')).width(20).height(20).fillColor($r('app.color.subpage_ink'))
         }
-        .id('vocab-more').width(Size.touch).height(Size.touch).backgroundColor(Palette.card())
+        .id('vocab-more').width(44).height(44).padding(0).backgroundColor($r('app.color.subpage_glass'))
+        .borderWidth(0.75).borderColor(Palette.glassEdge())
         .accessibilityText('更多').bindMenu(this.vocabularyMenu)
       }
     }.width('100%').padding({ top: Space.xs, bottom: Space.xxs }).enabled(!this.busy)
@@ -593,18 +595,7 @@ export struct VocabPage {
 
   @Builder
   orb(symbol: string, label: string, action: () => void) {
-    Button({ type: ButtonType.Circle }) {
-      SymbolGlyph(symbolOf(symbol))
-        .fontSize(Type.section)
-        .fontColor([Palette.text1()])
-    }
-    .id('vocab-action-' + symbol)
-    .width(Size.touch)
-    .height(Size.touch)
-    .backgroundColor(Palette.card())
-    .hoverEffect(HoverEffect.Highlight)
-    .accessibilityText(label)
-    .onClick(action)
+    IconButton({ symbol: symbol, onTap: action }).id('vocab-action-' + symbol).accessibilityText(label)
   }
 
   @Builder
@@ -929,18 +920,13 @@ export struct VocabPage {
   sheetBody() {
     Column({ space: Space.sm }) {
       Row({ space: Space.xs }) {
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('close')).fontSize(Size.icon).fontColor([Palette.text1()])
-        }.width(44).height(44).backgroundColor(Palette.control()).accessibilityText('取消')
-          .enabled(!this.busy).onClick(() => this.closeSheet())
+        IconButton({ symbol: 'close', onTap: () => this.closeSheet() }).accessibilityText('取消').enabled(!this.busy)
         Text(this.sheetMode === SHEET_DETAIL ? '编辑词条' : '添加新词')
           .fontSize(Type.cardTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
           .layoutWeight(1).textAlign(TextAlign.Center)
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('check')).fontSize(Size.icon).fontColor([Palette.onAccent()])
-        }.width(44).height(44).backgroundColor(Palette.accent()).accessibilityText('保存词条')
-          .enabled(!this.busy && this.formError().length === 0)
-          .onClick(() => { if (this.sheetMode === SHEET_DETAIL) this.saveEditedPhrase(); else this.add(); })
+        IconButton({ symbol: 'check', tint: 'accent', onTap: () => {
+          if (this.sheetMode === SHEET_DETAIL) this.saveEditedPhrase(); else this.add();
+        } }).accessibilityText('保存词条').enabled(!this.busy && this.formError().length === 0)
       }.width('100%')
       Row({ space: Space.xs }) {
         TextInput({ text: this.formValue(), placeholder: '支持中、英文组合，最多 20 字符' })
@@ -2286,23 +2272,11 @@ export struct StylePage {
         if (this.stylesEditing) {
           TextButton({ label: '创建自定义风格', usable: !this.busy, onTap: () => this.startCreate() })
         }
-        Button({ type: ButtonType.Circle }) {
-          if (this.stylesEditing) {
-            SymbolGlyph(symbolOf('close')).fontSize(Size.toolbarIcon).fontColor([Palette.text1()])
-          } else {
-            SymbolGlyph(symbolOf('edit')).fontSize(Size.icon).fontColor([Palette.icon1()])
-          }
-        }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
-          .attributeModifier(new CardPressModifier(1, false))
-          .id('style-edit-mode').accessibilityText(this.stylesEditing ? '完成编辑' : '编辑风格')
-          .enabled(!this.busy).onClick(() => { this.stylesEditing = !this.stylesEditing; })
+        IconButton({ symbol: this.stylesEditing ? 'close' : 'edit', onTap: () => { this.stylesEditing = !this.stylesEditing; } })
+          .id('style-edit-mode').accessibilityText(this.stylesEditing ? '完成编辑' : '编辑风格').enabled(!this.busy)
         if (!this.stylesEditing) {
-          Button({ type: ButtonType.Circle }) {
-            SymbolGlyph(symbolOf('download')).fontSize(Size.icon).fontColor([Palette.icon1()])
-          }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
-            .attributeModifier(new CardPressModifier(1, false))
+          IconButton({ symbol: 'import', onTap: () => this.importZip() })
             .id('style-import-open').accessibilityText('导入官方风格包').enabled(!this.busy)
-            .onClick(() => this.importZip())
         }
       }.width('100%')
     }.width('100%').height(52)
@@ -2324,10 +2298,7 @@ export struct StylePage {
   marketListRoot() {
     Column({ space: Space.sm }) {
       Row({ space: 10 }) {
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('chevron_left')).fontSize(Size.icon).fontColor([Palette.text1()])
-        }.width(44).height(44).backgroundColor(Palette.card()).accessibilityText('返回')
-          .onClick(() => Nav.back())
+        IconButton({ symbol: 'chevron_left', onTap: () => Nav.back() }).accessibilityText('返回')
         Text('风格市场').fontSize(Type.navTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
           .layoutWeight(1).textAlign(TextAlign.Center)
         Row().width(44).height(44).hitTestBehavior(HitTestMode.None)
@@ -2744,10 +2715,7 @@ export struct StylePage {
   @Builder
   marketDetailHeader(title: string) {
     Row({ space: Space.sm }) {
-      Button({ type: ButtonType.Circle }) {
-        SymbolGlyph(symbolOf('chevron_left')).fontSize(Size.icon).fontColor([Palette.text1()])
-      }.width(44).height(44).backgroundColor(Palette.card()).accessibilityText('返回')
-        .enabled(!this.busy).onClick(() => Nav.back())
+      IconButton({ symbol: 'chevron_left', onTap: () => Nav.back() }).accessibilityText('返回').enabled(!this.busy)
       Text(title).fontSize(Type.navTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
         .layoutWeight(1).textAlign(TextAlign.Center).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       Row().width(44).height(44).hitTestBehavior(HitTestMode.None)

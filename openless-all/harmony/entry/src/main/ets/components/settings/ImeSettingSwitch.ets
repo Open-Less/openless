@@ -1,4 +1,4 @@
-import { Leading, Palette, Size, Space, Type } from '../../common/Theme';
+import { Leading, Palette, Space, Type } from '../../common/Theme';
 
 /** Native switch owns hit testing, focus and change dispatch; Preferences owns the committed value. */
 @Component
@@ -45,9 +45,9 @@ export struct ImeSettingSwitch {
           .accessibilityText(this.hint.length > 0 ? this.label + '，' + this.hint : this.label)
           .enabled(!this.pending)
           .onChange((value: boolean) => { this.change(value); })
-      }.width('100%').constraintSize({ minHeight: Size.touch })
-        .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.sm })
-      Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: Space.md })
+      }.width('100%').constraintSize({ minHeight: 52 })
+        .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+      Divider().color(Palette.line()).strokeWidth(0.5).opacity(0.55).margin({ left: 16 })
     }.width('100%')
   }
 }

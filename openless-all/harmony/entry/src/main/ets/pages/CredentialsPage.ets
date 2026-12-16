@@ -83,6 +83,7 @@ export struct CredentialsPage {
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
   @State private draftRevision: number = 0;
   @StorageLink('route') route: string = 'credentials';
+  @StorageLink('settingsRefreshRequest') @Watch('refreshFromHeader') settingsRefreshRequest: number = 0;
   @StorageLink('bp') bp: string = 'md';
   @State private prefs: UserPreferences = {};
   @State private status: CredentialStatus = {};
@@ -142,6 +143,12 @@ export struct CredentialsPage {
     this.loadGeneration++;
     this.loading = false;
     this.finishClose();
+  }
+
+  private refreshFromHeader(): void {
+    if (this.route === 'settings-advanced' && this.pageActive && !this.pageBusy && !this.loading && !this.editorOpen) {
+      this.reload();
+    }
   }
 
   private async reload(): Promise<void> {

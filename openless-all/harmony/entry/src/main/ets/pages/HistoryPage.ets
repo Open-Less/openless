@@ -21,6 +21,7 @@ import {
   RowItem,
   SheetTitle,
   Skeleton,
+  IconButton,
   TextButton,
   notify
 } from '../components/Kit';
@@ -1182,15 +1183,10 @@ export struct HistoryPage {
   @Builder
   quickNotePane() {
     Row() {
-      TextButton({
-        label: '返回记录',
-        symbol: 'chevron_left',
-        tone: 'quiet',
-        onTap: () => {
-          this.flushDraft();
-          this.tab = 0;
-        }
-      })
+      IconButton({ symbol: 'chevron_left', onTap: () => {
+        this.flushDraft();
+        this.tab = 0;
+      } }).accessibilityText('返回记录')
       Blank()
     }
     .width('100%')

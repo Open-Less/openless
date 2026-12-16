@@ -150,6 +150,9 @@ export interface AudioDspConfig {
   vadEnabled?: boolean;
   vadThresholdDb?: number;
   dereverbLevel?: number;
+  equalizerEnabled?: boolean;
+  equalizerPreampDb?: number;
+  equalizerBandsDb?: number[];
 }
 
 export interface UserPreferences {

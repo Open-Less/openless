@@ -410,6 +410,19 @@ export struct TextButton {
 }
 
 /** Square icon-only action. */
+function toolbarImage(symbol: string): Resource {
+  if (symbol === 'chevron_left') return $r('app.media.translation_back');
+  if (symbol === 'refresh') return $r('app.media.account_nav_refresh');
+  if (symbol === 'settings') return $r('app.media.subpage_gear');
+  if (symbol === 'edit') return $r('app.media.style_edit');
+  if (symbol === 'search') return $r('app.media.market_search');
+  if (symbol === 'close') return $r('app.media.subpage_close');
+  if (symbol === 'check') return $r('app.media.subpage_check');
+  if (symbol === 'import') return $r('app.media.style_import');
+  if (symbol === 'copy') return $r('app.media.history_copy');
+  return $r('app.media.subpage_plus');
+}
+
 @Component
 export struct IconButton {
   @StorageLink('accentIndex') accentIndex: number = 0;
@@ -421,13 +434,11 @@ export struct IconButton {
 
   build() {
     Button({ type: ButtonType.Circle }) {
-      SymbolGlyph(symbolOf(this.symbol))
-        .fontSize(Size.icon)
-        .fontColor([this.tint === 'accent' ? Palette.accent() : Palette.icon1()])
+      Image(toolbarImage(this.symbol)).width(20).height(20).accessibilityLevel('no')
+        .fillColor(this.tint === 'accent' ? Palette.accent() : $r('app.color.subpage_ink'))
     }
-    .width(Size.touch)
-    .height(Size.touch)
-    .backgroundColor(Palette.cardAlt())
+    .width(44).height(44).padding(0)
+    .backgroundColor($r('app.color.subpage_glass')).borderWidth(0.75).borderColor(Palette.glassEdge())
     .scale({ x: this.press.scale, y: this.press.scale })
     .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.94))
     .hoverEffect(HoverEffect.Highlight)
@@ -779,24 +790,11 @@ export struct SettingSwitch {
 export struct PageBackBar {
   @StorageLink('accentIndex') accentIndex: number = 0;
   @Prop label: string;
-  @Prop circular: boolean = false;
   onTap: () => void = () => {};
 
   build() {
-    if (this.circular) {
-      IconButton({ symbol: 'chevron_left', onTap: () => this.onTap() })
-        .accessibilityText('返回' + this.label)
-    } else {
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: Space.xxs }) {
-          SymbolGlyph(symbolOf('chevron_left')).fontSize(Size.icon).fontColor([Palette.accent()])
-          Text(this.label).fontSize(Type.label).lineHeight(Leading.label).fontColor(Palette.accent())
-        }
-      }
-      .constraintSize({ minHeight: Size.touch }).padding({ right: Space.sm })
-      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.Highlight)
-      .accessibilityText('返回' + this.label).onClick(() => this.onTap())
-    }
+    IconButton({ symbol: 'chevron_left', onTap: () => this.onTap() })
+      .accessibilityText('返回' + this.label)
   }
 }
 
@@ -847,17 +845,8 @@ export struct PageScaffold {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
           if (this.actionLabel.length > 0 || this.actionSymbol.length > 0) {
-            Button({ type: ButtonType.Circle }) {
-              SymbolGlyph(symbolOf(this.actionSymbol.length > 0 ? this.actionSymbol : 'add'))
-                .fontSize(Type.navTitle)
-                .fontColor([Palette.accent()])
-            }
-            .width(Size.touch)
-            .height(Size.touch)
-            .backgroundColor(Palette.card())
-            .hoverEffect(HoverEffect.Highlight)
-            .accessibilityText(this.actionLabel)
-            .onClick(() => this.onAction())
+            IconButton({ symbol: this.actionSymbol, onTap: () => this.onAction() })
+              .accessibilityText(this.actionLabel)
           }
         }
         .width('100%')
@@ -882,28 +871,17 @@ export struct PageScaffold {
           }
         }
         .width('100%')
+        .padding({ left: Size.touch, right: Size.touch })
         .alignItems(HorizontalAlign.Center)
 
         Row() {
           Blank()
-          if (this.actionLabel.length > 0 || this.actionSymbol.length > 0) {
-            Button({ type: ButtonType.Circle }) {
-              if (this.actionSymbol.length > 0) {
-                SymbolGlyph(symbolOf(this.actionSymbol))
-                  .fontSize(Type.navTitle)
-                  .fontColor([Palette.accent()])
-              } else {
-                Text(this.actionLabel)
-                  .fontSize(Type.caption)
-                  .fontColor(Palette.accent())
-              }
-            }
-            .width(Size.touch)
-            .height(Size.touch)
-            .backgroundColor(Palette.control())
-            .hoverEffect(HoverEffect.Highlight)
-            .accessibilityText(this.actionLabel.length > 0 ? this.actionLabel : '操作')
-            .onClick(() => this.onAction())
+          if (this.actionSymbol.length > 0) {
+            IconButton({ symbol: this.actionSymbol, onTap: () => this.onAction() })
+              .accessibilityText(this.actionLabel.length > 0 ? this.actionLabel : '操作')
+          } else if (this.actionLabel.length > 0) {
+            Button(this.actionLabel).height(44).backgroundColor(Palette.control()).fontColor(Palette.accent())
+              .onClick(() => this.onAction())
           }
         }
         .width('100%')

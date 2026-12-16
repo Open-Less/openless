@@ -28,7 +28,7 @@ export struct SettingsSection {
         Column() {
           this.content()
         }.width('100%').alignItems(HorizontalAlign.Start)
-          .backgroundColor(Palette.card()).borderWidth(1).borderColor(this.hovered ? Palette.line() : Palette.surfaceEdge())
+          .backgroundColor(Palette.card()).borderWidth('1px').borderColor(this.hovered ? Palette.line() : Palette.surfaceEdge())
           .borderRadius(this.radius).clip(true)
       }.width('100%').borderRadius(this.radius).clip(false).shadow(cardShadow())
         .onHover((inside: boolean) => {

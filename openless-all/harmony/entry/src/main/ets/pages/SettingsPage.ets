@@ -1,3 +1,4 @@
+import { prepareSharedOfflineModel } from '../common/BundledOfflineModel';
 import { LengthMetrics } from '@kit.ArkUI';
 import { CredentialsPage } from './CredentialsPage';
 import { usesSystemDictation } from '../common/DictationRoute';
@@ -145,6 +146,7 @@ export struct SettingsPage {
   private advancedOpen: boolean = false;
   @State private audioPointer: string = '';
   @State private audioPreview: number = 0;
+  private readonly frequencies: string[] = ['31.25 Hz', '62.5 Hz', '125 Hz', '250 Hz', '500 Hz', '1 kHz', '2 kHz', '4 kHz', '8 kHz', '16 kHz'];
   @State private audioReset: number = 0;
   @StorageLink('micLevel') micLevel: number = 0;
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
@@ -1679,6 +1681,43 @@ export struct SettingsPage {
     }
   }
 
+  private async checkOfflineModel(): Promise<void> {
+    if (this.bundledOfflineModelState === 'checking') return;
+    const context = this.getUIContext().getHostContext();
+    if (!context) return;
+    this.bundledOfflineModelState = 'checking';
+    try {
+      this.bundledOfflineModelState = await prepareSharedOfflineModel(context);
+    } catch (_) {
+      this.bundledOfflineModelState = 'io-error';
+    }
+  }
+
+  private systemSelected(): boolean {
+    return usesSystemDictation(this.prefs.harmonySystemSpeechEnabled, this.dictation.pipelineMode);
+  }
+
+  @Builder
+  engineRow(system: boolean, title: string, hint: string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        Column({ space: 2 }) {
+          Text(title).fontSize(16).fontWeight(500).fontColor(Palette.text1())
+          Text(hint).fontSize(13).fontColor(Palette.text2())
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Image($r('app.media.subpage_check')).width(18).height(18).fillColor(Palette.accent())
+          .opacity(this.systemSelected() === system ? 1 : 0)
+          .scale({ x: this.systemSelected() === system ? 1 : 0.65, y: this.systemSelected() === system ? 1 : 0.65 })
+          .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
+      }.width('100%')
+    }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).backgroundColor(Color.Transparent)
+      .accessibilitySelected(this.systemSelected() === system).accessibilityText(title + '，' + hint)
+      .enabled(!this.busy && this.settingsRevision >= 0 && (!system || this.dictation.pipelineMode === 'traditional'))
+      .onClick(() => {
+        if (this.systemSelected() !== system) this.writeBool('/harmonySystemSpeechEnabled', system);
+      })
+  }
+
   @Builder
   modelsGroup() {
     if (this.micPermission !== 'granted') {
@@ -1688,25 +1727,40 @@ export struct SettingsPage {
           onTap: () => this.requestMic() })
       }
     }
-    SettingsSection({ title: '语音识别引擎', footer: '默认优先使用鸿蒙本机语音；自定义 API 在开发者模式配置。' }) {
-      SettingSwitch({ label: '本机语音输入', hint: this.dictation.pipelineMode === 'multimodal' ?
-        '全模态管线不支持本机识别，请先在自定义 API 切换为两段式' : this.dictation.pipelineMode === 'traditional' ?
-        '使用系统离线中文识别，不需要下载应用本地模型' : '仅在两段式管线就绪后可用',
-        checked: usesSystemDictation(this.prefs.harmonySystemSpeechEnabled, this.dictation.pipelineMode),
-        onToggle: (value: boolean) => { this.writeBool('/harmonySystemSpeechEnabled', value); } })
-        .enabled(!this.busy && this.settingsRevision >= 0 && this.dictation.pipelineMode === 'traditional')
-      RowItem({ title: '本机语音输入', value: '系统提供', showChevron: true,
-        onTap: () => Nav.go(Nav.LOCALASR) })
-      RowItem({ title: '自定义 API', value: this.dictation.speech,
-        showDivider: false, showChevron: true, onTap: () => Nav.go('settings-advanced') })
+    SettingsSection({ title: '语音识别引擎' }) {
+      this.engineRow(true, '鸿蒙系统语音', this.dictation.pipelineMode === 'multimodal' ?
+        '使用本机识别前，请先切换为两段式管线' : '本机中文识别 · 离线可用')
+      Divider().strokeWidth(0.5).color(Palette.line()).margin({ left: 16 })
+      this.engineRow(false, '自定义语音 API', '使用开发者模式配置的识别通道')
     }
-    SettingsSection({ title: '默认离线语音包', footer: '独立于鸿蒙系统语音，不会切换当前听写引擎。' }) {
-      RowItem({ symbol: 'localasr', title: 'Zipformer 14M 中文 · 31 MB', showDivider: false,
-        subtitle: this.bundledOfflineModelState === 'ready' ? '已随包预置（待原生推理引擎启用）' :
+    SettingsSection({ title: '模型与资源', footer: '随包模型尚未接入推理引擎，检查不会切换当前听写方式。' }) {
+      if (this.systemSelected()) {
+        RowItem({ title: '系统语音资源', value: '检查与测试', valueAccent: true, showChevron: true,
+          onTap: () => Nav.go(Nav.LOCALASR) })
+      }
+      RowItem({ title: '自定义语音端点', value: '配置 API', valueAccent: true,
+        showChevron: true, onTap: () => Nav.go('settings-advanced') })
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Text('Zipformer 14M 中文 · 31 MB').fontSize(16).fontWeight(500).fontColor(Palette.text1())
+          Text(this.bundledOfflineModelState === 'ready' ? '随包模型校验通过' :
           this.bundledOfflineModelState === 'missing' ? '随包模型缺失' :
           this.bundledOfflineModelState === 'invalid' ? '随包模型校验失败' :
           this.bundledOfflineModelState === 'conflict' ? '已有模型目录，未覆盖' :
-          this.bundledOfflineModelState === 'io-error' ? '随包模型读取或安装失败' : '正在校验随包模型…' })
+          this.bundledOfflineModelState === 'io-error' ? '随包模型读取或安装失败' : '正在校验随包模型…')
+            .fontSize(13).fontColor(Palette.text2())
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Button({ type: ButtonType.Capsule }) {
+          Row({ space: 5 }) {
+            if (this.bundledOfflineModelState === 'checking') {
+              LoadingProgress().width(14).height(14).color(Palette.accent())
+            }
+            Text(this.bundledOfflineModelState === 'checking' ? '检查中…' :
+              this.bundledOfflineModelState === 'ready' ? '检查模型' : '重试').fontSize(13).fontColor(Palette.accent())
+          }
+        }.height(34).padding({ left: 12, right: 12 }).backgroundColor(Palette.accentSoft())
+          .enabled(this.bundledOfflineModelState !== 'checking').onClick(() => this.checkOfflineModel())
+      }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
     }
     SettingsSection({ title: '采集与权限', footer: this.isWide() ? '鸿蒙当前仅支持按需开启，不提供常驻监听。' : '鸿蒙当前仅支持按需开启；不提供键盘保活与常驻监听。' }) {
       RowItem({ title: '语音采集方式', value: '按需开启 ﹀', valueAccent: true,
@@ -1721,7 +1775,7 @@ export struct SettingsPage {
         onTap: () => { if (this.micPermission === 'granted') this.openMicSettings(); else this.requestMic(); } })
     }
     SettingsSection({ title: '音频处理' }) {
-      RowItem({ title: '语音增强', subtitle: '音频处理、录音提示音与静音', showChevron: true,
+      RowItem({ title: '语音增强', subtitle: 'RNNoise 降噪 · AGC · 去混响 · 10 段均衡器', showChevron: true,
         showDivider: false, onTap: () => Nav.go('settings-audio') })
     }
   }
@@ -1764,11 +1818,12 @@ export struct SettingsPage {
         RowItem({ title: '2. 切换键盘', subtitle: '点击任意文本框，在系统输入法切换菜单中选择 OpenLess 输入法。', showDivider: false })
       }
     } else if (this.route === 'settings-keyboard') {
-      SettingsSection({ title: '键盘设置' }) {
+      ImeSettings({ group: 'keyboard' })
+      SettingsSection({ title: '更多键盘设置' }) {
         ForEach(Nav.settingsItems().filter((entry: SettingsDestination) => entry.id.startsWith('settings-ime-')),
           (entry: SettingsDestination, index: number) => {
             SettingsEntryRow({ title: entry.title, subtitle: entry.summary, symbol: entry.symbol, color: entry.color,
-              showDivider: index < 4, onTap: () => Nav.go(entry.id) })
+              showDivider: entry.id !== 'settings-ime-experimental', onTap: () => Nav.go(entry.id) })
           }, (entry: SettingsDestination) => entry.id)
       }
     } else {
@@ -1829,7 +1884,14 @@ export struct SettingsPage {
     if (this.busy || this.settingsRevision < 0) return;
     this.busy = true;
     try {
-      this.acceptSnapshot(await Api.writeNumber(pointer, value, this.settingsRevision));
+      const prefix = '/audioDsp/equalizerBandsDb/';
+      if (pointer.startsWith(prefix)) {
+        const bands = this.frequencies.map((_: string, index: number) => this.prefs.audioDsp?.equalizerBandsDb?.[index] ?? 0);
+        bands[Number(pointer.substring(prefix.length))] = value;
+        this.acceptSnapshot(await Api.writeSetting('/audioDsp/equalizerBandsDb', JSON.stringify(bands), this.settingsRevision));
+      } else {
+        this.acceptSnapshot(await Api.writeNumber(pointer, value, this.settingsRevision));
+      }
       this.error = '';
     } catch (error) { await this.reconcileFailure((error as Error).message); }
     finally { this.audioPointer = ''; this.busy = false; }
@@ -1862,14 +1924,17 @@ export struct SettingsPage {
   }
 
   @Builder
-  audioSlider(title: string, pointer: string, value: number, minimum: number, maximum: number) {
+  audioSlider(title: string, pointer: string, value: number, minimum: number, maximum: number, unit: string = ' dB') {
     Column({ space: Space.xs }) {
-      Text(title + ' · ' + (this.audioPointer === pointer ? this.audioPreview : value).toString() + ' dB')
-        .fontSize(Type.body).fontColor(Palette.text1()).width('100%')
+      Row({ space: 12 }) {
+        Text(title).fontSize(16).fontWeight(500).fontColor(Palette.text1()).layoutWeight(1)
+        Text((this.audioPointer === pointer ? this.audioPreview : value).toString() + unit)
+          .fontSize(13).fontColor(Palette.text2())
+      }.width('100%')
       ForEach([this.audioReset], (reset: number) => {
         Slider({ value: this.audioPointer === pointer ? this.audioPreview : value, min: minimum, max: maximum, step: 1 })
-        .showTips(true).width('100%')
-        .accessibilityText(title + '，' + minimum.toString() + ' 至 ' + maximum.toString() + ' dB')
+        .showTips(true).width('100%').selectedColor(Palette.accent())
+        .accessibilityText(title + '，' + minimum.toString() + ' 至 ' + maximum.toString() + unit)
         .onChange((next: number, mode: SliderChangeMode) => {
           if (this.busy || this.settingsRevision < 0 || reset !== this.audioReset) return;
           this.audioPointer = pointer;
@@ -1879,9 +1944,7 @@ export struct SettingsPage {
           }
         })
       }, (reset: number) => pointer + ':' + value.toString() + ':' + reset.toString())
-      Text(minimum.toString() + ' dB — ' + maximum.toString() + ' dB')
-        .fontSize(Type.caption2).fontColor(Palette.text2()).width('100%')
-    }.width('100%').padding(Space.md).enabled(!this.busy && this.settingsRevision >= 0)
+    }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 6 }).enabled(!this.busy && this.settingsRevision >= 0)
   }
 
   @Builder
@@ -1889,8 +1952,13 @@ export struct SettingsPage {
     SettingsSection({ footer: '修改后自动保存，下一次 Core 音频采集生效。系统语音由系统管理音频处理。' }) {
       SettingSwitch({ label: '语音增强', checked: this.prefs.audioEnhancementEnabled === true,
         onToggle: (value: boolean) => { this.writeBool('/audioEnhancementEnabled', value); } }).enabled(!this.busy && this.settingsRevision >= 0)
-      SettingSwitch({ label: '背景降噪', checked: (this.prefs.audioDsp?.noiseReduction ?? 'rnnoise') !== 'off',
+    }
+    SettingsSection({ title: '降噪与音量' }) {
+      SettingSwitch({ label: '背景降噪', hint: 'RNNoise', checked: (this.prefs.audioDsp?.noiseReduction ?? 'rnnoise') !== 'off',
         onToggle: (value: boolean) => { this.writeString('/audioDsp/noiseReduction', value ? 'rnnoise' : 'off'); } }).enabled(!this.busy && this.settingsRevision >= 0)
+      if (this.prefs.audioDsp?.noiseReduction !== 'off') {
+        this.audioSlider('降噪强度', '/audioDsp/noiseStrength', this.prefs.audioDsp?.noiseStrength ?? 80, 0, 100, '%')
+      }
       SettingsChoiceRow({ title: '音量均衡', items: ['关闭', '轻度', '中等', '强'],
         selected: ['关闭', '轻度', '中等', '强'].indexOf(this.audioLevelerLabel()),
         onSelect: (index: number) => this.selectAudioLeveler(index) }).enabled(!this.busy && this.settingsRevision >= 0)
@@ -1899,6 +1967,20 @@ export struct SettingsPage {
         onSelect: (index: number) => this.writeAudioNumber('/audioDsp/dereverbLevel', index === 1 ? 30 : 0) })
         .enabled(!this.busy && this.settingsRevision >= 0)
       this.audioSlider('增益', '/audioDsp/gainDb', this.prefs.audioDsp?.gainDb ?? 0, -50, 50)
+    }
+    SettingsSection({ title: '均衡器' }) {
+      SettingSwitch({ label: '10 段均衡器', checked: this.prefs.audioDsp?.equalizerEnabled === true,
+        onToggle: (value: boolean) => { this.writeBool('/audioDsp/equalizerEnabled', value); } })
+        .enabled(!this.busy && this.settingsRevision >= 0)
+      if (this.prefs.audioDsp?.equalizerEnabled === true) {
+        this.audioSlider('前级增益', '/audioDsp/equalizerPreampDb', this.prefs.audioDsp?.equalizerPreampDb ?? 0, -20, 20)
+        ForEach(this.frequencies, (frequency: string, index: number) => {
+          this.audioSlider(frequency, '/audioDsp/equalizerBandsDb/' + index.toString(),
+            this.prefs.audioDsp?.equalizerBandsDb?.[index] ?? 0, -15, 15)
+        }, (frequency: string) => frequency)
+      }
+    }
+    SettingsSection({ title: '语音检测' }) {
       SettingSwitch({ label: '语音活动检测（VAD）', hint: '抑制非语音的低电平片段', checked: this.prefs.audioDsp?.vadEnabled === true,
         onToggle: (value: boolean) => { this.writeBool('/audioDsp/vadEnabled', value); } }).enabled(!this.busy && this.settingsRevision >= 0)
       this.audioSlider('VAD 阈值', '/audioDsp/vadThresholdDb', this.prefs.audioDsp?.vadThresholdDb ?? -50, -100, 0)
