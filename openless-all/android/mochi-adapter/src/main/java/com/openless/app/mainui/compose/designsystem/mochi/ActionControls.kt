@@ -1,5 +1,6 @@
 package com.openless.app.mainui.compose.designsystem.mochi
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -16,6 +17,7 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonColors
 import ui.feice.mochi.basic.MochiButtonDefaults
@@ -97,6 +99,7 @@ fun MochiTextAction(
     target: Dp,
     radius: Dp,
     onClick: () -> Unit,
+    keyboard: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
     val gate = remember { ReleaseGate() }
@@ -107,11 +110,12 @@ fun MochiTextAction(
             enabled = enabled,
             onClick = {
                 if (enabled && gate.allowed) {
-                    feedback.tap()
+                    if (!keyboard) feedback.tap()
                     onClick()
                 }
             },
             style = MochiButtonStyle.Filled,
+            contentPadding = if (keyboard) PaddingValues(0.dp) else MochiButtonDefaults.ContentPadding,
             colors = palette.colors(),
             cornerRadius = radius,
             minHeight = target,
@@ -128,6 +132,7 @@ fun MochiIconAction(
     enabled: Boolean,
     target: Dp,
     onClick: () -> Unit,
+    keyboardRadius: Dp? = null,
     content: @Composable () -> Unit,
 ) {
     val gate = remember { ReleaseGate() }
@@ -138,11 +143,12 @@ fun MochiIconAction(
             enabled = enabled,
             onClick = {
                 if (enabled && gate.allowed) {
-                    feedback.tap()
+                    if (keyboardRadius == null) feedback.tap()
                     onClick()
                 }
             },
             size = target,
+            cornerRadius = keyboardRadius,
             colors = palette.colors(),
             behavior = MochiButtonDefaults.behavior(yieldToScroll = true),
             content = content,

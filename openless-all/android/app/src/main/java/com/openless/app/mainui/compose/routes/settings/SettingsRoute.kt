@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -49,6 +50,7 @@ fun SettingsRoute(
     state: SettingsRouteState,
     onIntent: (SettingsRouteIntent) -> Unit,
     modifier: Modifier = Modifier,
+    reserveDockClearance: Boolean = true,
 ) {
     val tokens = OpenLessTheme.tokens
     OpenLessLargeTitlePage(
@@ -62,8 +64,8 @@ fun SettingsRoute(
             contentDescription = "Search settings",
             modifier = Modifier.testTag(SettingsRouteSemantics.SEARCH),
         )
-        SettingsRouteContent(state, onIntent, Modifier.fillMaxWidth())
-        Spacer(
+        SettingsRouteContent(state, onIntent, Modifier.weight(1f))
+        if (reserveDockClearance) Spacer(
             modifier = Modifier
                 .height(tokens.spacing.dockClearance)
                 .testTag(SettingsRouteSemantics.DOCK_CLEARANCE),
@@ -117,7 +119,9 @@ private fun SettingsReadyContent(
     val matchedSections = settingsRouteSearchSections(snapshot, query, draft)
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
     ) {
         if (matchedSections.input.isNotEmpty()) SettingsSection("input", "Input & voice", matchedSections.input)

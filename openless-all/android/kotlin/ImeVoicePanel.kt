@@ -36,6 +36,52 @@ import kotlin.math.min
  */
 internal enum class ImeVoiceGesture { TAP, RAW, QUICK_NOTE, CLOUD_NOTE, REVIEW_CLOUD, CANCEL }
 
+// The shared keyboard is also compiled by the Views-only host. Its optional
+// control slot deliberately knows nothing about Compose or the standalone app.
+internal data class ImeVoiceActions(
+    val epoch: Long,
+    val requestId: Long,
+    val canStart: Boolean,
+    val canFinish: Boolean,
+    val canCancel: Boolean,
+    val mode: ImeVoiceMode,
+) {
+    val enabled: Boolean get() = canStart || canFinish
+
+    fun accepts(gesture: ImeVoiceGesture): Boolean = when (gesture) {
+        ImeVoiceGesture.CANCEL -> canCancel
+        ImeVoiceGesture.REVIEW_CLOUD -> canFinish && mode == ImeVoiceMode.CLOUD_NOTE
+        else -> enabled
+    }
+}
+
+internal data class ImeVoiceControlState(
+    val actions: ImeVoiceActions,
+    val label: String,
+    val processingLabel: String?,
+    val level: Float?,
+    val dark: Boolean,
+    val english: Boolean,
+)
+
+internal abstract class ImeVoiceControls(context: Context) : FrameLayout(context) {
+    abstract fun render(state: ImeVoiceControlState)
+}
+
+internal fun resolveVoiceGesture(
+    dx: Float, dy: Float, threshold: Float, recording: Boolean, cloud: Boolean,
+): ImeVoiceGesture? {
+    val horizontal = abs(dx)
+    val vertical = abs(dy)
+    return when {
+        horizontal < threshold && vertical < threshold -> ImeVoiceGesture.TAP
+        vertical >= horizontal && dy < 0f -> if (recording && cloud) ImeVoiceGesture.REVIEW_CLOUD else ImeVoiceGesture.RAW
+        vertical >= horizontal && dy > 0f -> if (recording) ImeVoiceGesture.CANCEL else null
+        dx < 0f -> ImeVoiceGesture.QUICK_NOTE
+        else -> ImeVoiceGesture.CLOUD_NOTE
+    }
+}
+
 internal class ImeVoiceButton(
     context: Context,
     private val palette: ImePalette,
@@ -176,15 +222,7 @@ internal class ImeVoiceButton(
 
     private fun resolveGesture(dx: Float, dy: Float): ImeVoiceGesture? {
         val threshold = maxOf(ViewConfiguration.get(context).scaledTouchSlop.toFloat(), dp(28).toFloat())
-        val horizontal = abs(dx)
-        val vertical = abs(dy)
-        return when {
-            horizontal < threshold && vertical < threshold -> ImeVoiceGesture.TAP
-            vertical >= horizontal && dy < 0f -> if (isRecording && cloudNoteActive) ImeVoiceGesture.REVIEW_CLOUD else ImeVoiceGesture.RAW
-            vertical >= horizontal && dy > 0f -> if (isRecording) ImeVoiceGesture.CANCEL else null
-            dx < 0f -> ImeVoiceGesture.QUICK_NOTE
-            else -> ImeVoiceGesture.CLOUD_NOTE
-        }
+        return resolveVoiceGesture(dx, dy, threshold, isRecording, cloudNoteActive)
     }
 
     private fun clearGesture() {
@@ -316,6 +354,7 @@ internal class ImeVoicePanel(
     private val palette: ImePalette,
     header: View,
     private val englishUi: Boolean,
+    private val dark: Boolean,
     private val onVoiceGesture: (ImeVoiceGesture) -> Unit,
     private val onUndo: () -> Unit,
     private val onEdit: () -> Unit,
@@ -345,6 +384,12 @@ internal class ImeVoicePanel(
     private var suppressFooterClickFeedback = false
     private val footerKeys = ArrayList<TextView>()
     private val modeKeys = ArrayList<TextView>()
+    private var controls: ImeVoiceControls? = null
+
+    companion object {
+        // Only a stateless constructor is installed, never an IME or Activity instance.
+        var controlFactory: ((Context, (ImeVoiceGesture) -> Unit) -> ImeVoiceControls)? = null
+    }
 
     init {
         orientation = VERTICAL
@@ -478,6 +523,15 @@ internal class ImeVoicePanel(
         val resultHeight = if (resultRow.visibility == View.VISIBLE) resultRow.height else 0
         val warningHeight = if (warning.visibility == View.VISIBLE) warning.height else 0
         val available = bodyHeight - dp(8) - resultHeight - warningHeight
+        controls?.let { slot ->
+            val params = slot.layoutParams as FrameLayout.LayoutParams
+            if (params.topMargin != warningHeight || params.bottomMargin != resultHeight) {
+                params.topMargin = warningHeight
+                params.bottomMargin = resultHeight
+                slot.layoutParams = params
+            }
+            return
+        }
         val size = available.coerceIn(0, dp(190))
         if (size <= 0) return
         val params = voiceButton.layoutParams as? FrameLayout.LayoutParams ?: return
@@ -486,6 +540,44 @@ internal class ImeVoicePanel(
             params.height = size
             voiceButton.layoutParams = params
         }
+    }
+
+    // Called after the service has projected ownership, permission and label.
+    // onStartInputView also renders a cached keyboard, including after rollback.
+    fun renderControls(
+        epoch: Long, requestId: Long, snapshot: ImeVoiceUiSnapshot,
+        canFinish: Boolean, processingLabel: String?, capture: Boolean, label: String,
+    ) {
+        val factory = controlFactory
+        if (factory == null) {
+            val old = controls ?: return
+            controls = null
+            body.removeView(old)
+            body.addView(voiceButton, 0)
+            cancel.visibility = VISIBLE
+            status.contentDescription = if (englishUi) "Voice status" else "语音状态"
+            warning.contentDescription = defaultWarning()
+            resizeVoiceButton()
+            return
+        }
+        val slot = controls ?: factory(context, onVoiceGesture).also {
+            controls = it
+            body.removeView(voiceButton)
+            cancel.visibility = GONE
+            // Let the TextViews announce the actual status and recovery action.
+            status.contentDescription = null
+            warning.contentDescription = null
+            body.addView(it, 0, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            resizeVoiceButton()
+        }
+        slot.render(ImeVoiceControlState(
+            actions = ImeVoiceActions(epoch, requestId, snapshot.canStart, canFinish, snapshot.canCancel, snapshot.mode),
+            label = label.take(256),
+            processingLabel = processingLabel?.take(256),
+            level = snapshot.audioLevel.takeIf { capture },
+            dark = dark,
+            english = englishUi,
+        ))
     }
 
     fun renderAvailability(

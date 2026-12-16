@@ -3,7 +3,6 @@ package com.openless.app.mainui.compose.routes.home
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
@@ -15,39 +14,37 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
+import com.openless.app.mainui.compose.designsystem.OpenLessBrandBar
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.compose.overview.OverviewActivityState
 import com.openless.app.mainui.compose.overview.OverviewBackendState
-import com.openless.app.mainui.compose.overview.OverviewCaptureState
+import com.openless.app.mainui.compose.overview.OverviewCapabilityState
 import com.openless.app.mainui.compose.overview.OverviewDistributionState
 import com.openless.app.mainui.compose.overview.OverviewHistoryState
 import com.openless.app.mainui.compose.overview.OverviewIntent
-import com.openless.app.mainui.compose.overview.OverviewRecordingCard
 import com.openless.app.mainui.compose.overview.OverviewUiState
 import com.openless.app.mainui.compose.overview.overviewErrorDisplay
 
 /** Stable semantics for the P01 overview root route. */
 object HomeRouteSemantics {
     const val ROOT = "home.route"
-    const val LARGE_TITLE = "home.large.title"
-    const val COMPACT_TITLE = "home.compact.title"
-    const val STATUS_CARD = "home.status.card"
-    const val RECORDING_CARD = "home.recording.card"
+    const val BRAND = "home.brand"
+    const val HERO = "home.hero"
+    const val STAGE = "home.hero.stage"
+    const val PAGES = "home.hero.pages"
+    const val AVAILABILITY = "home.availability"
     const val HISTORY_CARD = "home.history.card"
     const val ACTIVITY_CARD = "home.activity.card"
     const val RETRY_STARTUP = "home.retry.startup"
@@ -62,6 +59,7 @@ fun HomeRoute(
     initialScrollPosition: ScrollPositionPx = ScrollPositionPx(0),
     onScrollPositionChanged: (ScrollPositionPx) -> Unit = {},
     modifier: Modifier = Modifier,
+    reserveDockClearance: Boolean = true,
 ) {
     val tokens = OpenLessTheme.tokens
     val scroll = rememberScrollState(initialScrollPosition.value)
@@ -71,55 +69,20 @@ fun HomeRoute(
             currentScrollPositionChanged(ScrollPositionPx(position))
         }
     }
-    val compactTitle by remember { derivedStateOf { scroll.value > 28 } }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(tokens.colors.canvas)
-            .testTag(HomeRouteSemantics.ROOT),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            if (compactTitle) {
-                BasicText(
-                    text = "Overview",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(tokens.colors.glassContainer)
-                        .testTag(HomeRouteSemantics.COMPACT_TITLE)
-                        .semantics { heading() }
-                        .padding(horizontal = tokens.spacing.page, vertical = 14.dp),
-                    style = tokens.typography.navTitle,
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(scroll)
-                    .padding(horizontal = tokens.spacing.page, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
-            ) {
-                BasicText(
-                    text = "Overview",
-                    modifier = Modifier
-                        .testTag(HomeRouteSemantics.LARGE_TITLE)
-                        .semantics { heading() },
-                    style = tokens.typography.largeTitle,
-                )
-                HomeStatusCard(state, onIntent)
-                OverviewRecordingCard(
-                    state = state,
-                    onIntent = onIntent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(tokens.colors.surface, tokens.shapes.card)
-                        .border(1.dp, tokens.colors.outline, tokens.shapes.card)
-                        .testTag(HomeRouteSemantics.RECORDING_CARD),
-                )
-                HomeHistoryCard(state.history, onIntent)
-                HomeActivityCard(state.activity, onIntent)
-                Spacer(modifier = Modifier.height(tokens.spacing.dockClearance))
-            }
+    Column(modifier.fillMaxSize().testTag(HomeRouteSemantics.ROOT)) {
+        OpenLessBrandBar(Modifier.testTag(HomeRouteSemantics.BRAND))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(scroll)
+                .padding(top = 4.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
+        ) {
+            HomePosters()
+            HomeAvailability(state, onIntent)
+            HomeHistoryCard(state.history, onIntent)
+            HomeActivityCard(state.activity, onIntent)
+            if (reserveDockClearance) Spacer(modifier = Modifier.height(tokens.spacing.dockClearance))
         }
     }
 }
@@ -129,47 +92,35 @@ internal fun homeStartupRetryIntent(backend: OverviewBackendState): OverviewInte
         ?.takeIf { it.canRetry }
         ?.let { OverviewIntent.RetryStartup }
 
+/** Only actionable or degraded states belong here; the recording owner handles capture. */
 @Composable
-private fun HomeStatusCard(
-    state: OverviewUiState,
-    onIntent: (OverviewIntent) -> Unit,
-) {
+private fun HomeAvailability(state: OverviewUiState, onIntent: (OverviewIntent) -> Unit) {
+    val startup = state.backend as? OverviewBackendState.Error
+    val voice = state.capability as? OverviewCapabilityState.Unavailable
+    val limited = state.distribution is OverviewDistributionState.Warning
+    if (startup == null && voice == null && !limited) return
+
     val tokens = OpenLessTheme.tokens
-    val status = when (val backend = state.backend) {
-        OverviewBackendState.Connecting -> "Connecting to native data service…"
-        is OverviewBackendState.Error -> overviewErrorDisplay(
-            backend.message,
-            "Native data service unavailable.",
-        )
-        is OverviewBackendState.Ready -> when (val distribution = state.distribution) {
-            OverviewDistributionState.Unknown -> "Native status is being checked…"
-            OverviewDistributionState.Ready -> "Native presentation service is ready."
-            is OverviewDistributionState.Warning -> distribution.message
-        }
-    }
-    val capture = when (val value = state.capture) {
-        OverviewCaptureState.Connected -> "Recording controller connected"
-        is OverviewCaptureState.Unavailable -> overviewErrorDisplay(
-            value.reason,
-            "Recording controller unavailable.",
-        )
-    }
-    val retryIntent = homeStartupRetryIntent(state.backend)
-    HomeCard(
-        tag = HomeRouteSemantics.STATUS_CARD,
-        contentDescription = "Native status",
+    Column(
+        Modifier.fillMaxWidth().testTag(HomeRouteSemantics.AVAILABILITY),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        BasicText("Status", style = tokens.typography.headline)
-        BasicText(status, style = tokens.typography.body)
-        BasicText(capture, style = tokens.typography.footnote)
-        if (retryIntent != null) {
-            OpenLessSemanticButton(
-                label = "Retry startup",
-                state = OpenLessComponentState(contentDescription = "Retry startup"),
-                modifier = Modifier.testTag(HomeRouteSemantics.RETRY_STARTUP),
-                onClick = { onIntent(retryIntent) },
-            )
+        val warning = tokens.typography.footnote.copy(color = tokens.colors.error)
+        if (startup != null) {
+            val message = overviewErrorDisplay(startup.message, "请稍后再试。")
+            BasicText("暂时无法加载概览：$message", style = warning)
+            homeStartupRetryIntent(startup)?.let { retry ->
+                OpenLessSemanticButton(
+                    label = "重新加载概览",
+                    modifier = Modifier.testTag(HomeRouteSemantics.RETRY_STARTUP),
+                    onClick = { onIntent(retry) },
+                )
+            }
         }
+        if (voice != null) {
+            BasicText("语音输入不可用：${overviewErrorDisplay(voice.reason, "请检查语音设置。")}", style = warning)
+        }
+        if (limited) BasicText("此版本尚未就绪，部分功能可能不可用。", style = warning)
     }
 }
 

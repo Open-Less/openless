@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -28,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.invisibleToUser
@@ -35,7 +37,9 @@ import androidx.compose.ui.semantics.semantics
 import com.openless.app.mainui.components.DockLabels
 import com.openless.app.mainui.compose.assembly.*
 import com.openless.app.mainui.compose.bridge.ConnectionState
+import com.openless.app.mainui.compose.components.dock.DockRootPage
 import com.openless.app.mainui.compose.components.dock.GlobalDockAndFab
+import com.openless.app.mainui.compose.designsystem.PrimaryDockLayout
 import com.openless.app.mainui.compose.designsystem.OpenLessCanvas
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
@@ -100,10 +104,10 @@ fun ComposeMochiShell(
     val route = state.primaryNavigation.route
     val wordPage = route.id == PrimaryRouteId.VOCABULARY && words.value != null
     val settingsPage = preferences.value != null && (route.id == PrimaryRouteId.SETTINGS || route.id == PrimaryRouteId.HOME)
-    val primary = state.historySecondary == null && !wordPage && !settingsPage &&
+    val primary = !state.recoveryClosed && state.historySecondary == null && !wordPage && !settingsPage &&
         route.toFabRouteOrNull() != FabRoute.MARKET && route.toFabRouteOrNull() != FabRoute.TRANSLATION
     // HistoryDetailSheet is a real 82%-height sheet. The FAB flyout is not.
-    val detail = state.history.detail != HistoryDetailPhase.Closed && (state.historySecondary != null ||
+    val detail = !state.recoveryClosed && state.history.detail != HistoryDetailPhase.Closed && (state.historySecondary != null ||
         (primary && ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id == PrimaryRouteId.HISTORY))
     OpenLessCanvas(
         appearance = shellAppearance(state.settings, lightCanvas),
@@ -113,17 +117,17 @@ fun ComposeMochiShell(
         floating = { if (primary) FloatingChrome(state, onIntent) },
     ) {
         OpenLessPageLayer(transparent = !wordPage) {
-            ShellStage {
-                key(state.bridge.route, state.bridge.section) {
-                    // The title scaffold owns the status bar. The shell still protects cutouts,
-                    // horizontal bars and IME, and all other pages retain their full safe area.
-                    val safe = Modifier.fillMaxSize().safeDrawingPadding()
-                    val source = if (route.id == PrimaryRouteId.SETTINGS) {
-                        Modifier.fillMaxSize().windowInsetsPadding(
-                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-                        )
-                    } else safe
-                    ComposeMochiShellContent(state, onIntent, safe, source, words, preferences, primary, detail)
+            DockRootPage(state.primaryNavigation.selectedDockItem.takeIf { primary }) {
+                ShellStage {
+                    key(state.bridge.route, state.bridge.section, state.historySecondary != null) {
+                        val safe = Modifier.fillMaxSize().safeDrawingPadding()
+                        val source = if (route.id == PrimaryRouteId.SETTINGS) {
+                            Modifier.fillMaxSize().windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                            )
+                        } else safe
+                        ComposeMochiShellContent(state, onIntent, safe, source, words, preferences, primary, detail)
+                    }
                 }
             }
         }
@@ -179,6 +183,13 @@ private fun ComposeMochiShellContent(
     primary: Boolean,
     detail: Boolean,
 ) {
+    // A terminal host only accepts ReturnToViews. A restored sheet or FAB must not trap focus.
+    if (state.recoveryClosed) {
+        Box(modifier.padding(vertical = OpenLessTheme.tokens.spacing.section)) {
+            ComposeHostChrome(state = state, onIntent = onIntent)
+        }
+        return
+    }
     var words by wordState
     var preferences by preferencesState
     val section = preferences
@@ -296,6 +307,7 @@ private fun PrimaryContent(
                     .padding(bottom = tokens.spacing.dockClearance),
             ) {
                 StyleRoute(
+                    reserveDockClearance = false,
                     state = state.style,
                     onIntent = { value -> onIntent(ComposeHostIntent.Style(value)) },
                     modifier = Modifier.weight(1f),
@@ -309,6 +321,7 @@ private fun PrimaryContent(
                     .padding(bottom = tokens.spacing.dockClearance),
             ) {
                 SettingsRoute(
+                    reserveDockClearance = false,
                     state = state.settings,
                     onIntent = { value -> onIntent(ComposeHostIntent.Settings(value)) },
                     modifier = Modifier.weight(1f),
@@ -332,6 +345,7 @@ private fun PrimaryContent(
                     PrimaryRouteId.HOME -> key(state.bridge.route, state.bridge.section) {
                         OverviewShortcuts(openSettings)
                         HomeRoute(
+                            reserveDockClearance = false,
                             state = overviewUiStateForHost(state.bridge, state.history),
                             onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
                             initialScrollPosition = scrollPositionForRoute(state.bridge),
@@ -355,6 +369,7 @@ private fun PrimaryContent(
                             state.bridge.connection == ConnectionState.CONNECTING || state.bridge.vocabulary.isEmpty()
                         val render: @Composable (ScrollPositionPx) -> Unit = { initial ->
                             VocabularyRoute(
+                                reserveDockClearance = false,
                                 state = state.bridge,
                                 filter = state.vocabularyFilter,
                                 onIntent = { value ->
@@ -430,13 +445,20 @@ private fun PrimaryContent(
 @Composable
 private fun FloatingChrome(state: ComposeHostState, onIntent: (ComposeHostIntent) -> Unit) {
     val tokens = OpenLessTheme.tokens
+    val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
+    val labels = ComposeHostGlobalNavigationContract.labels
+    val descriptions = ComposeHostGlobalNavigationContract.accessibilityLabels
     Box(Modifier.fillMaxSize().safeDrawingPadding()) {
         Box(primaryLayer(state.primaryNavigation.fabMenuOpen)) {
             GlobalDockAndFab(
-                state = state.primaryNavigation.copy(fabMenuOpen = false),
-                labels = ComposeHostGlobalNavigationContract.labels,
-                accessibilityLabels = ComposeHostGlobalNavigationContract.accessibilityLabels,
-                onIntent = { value -> onIntent(ComposeHostIntent.PrimaryNavigation(value)) },
+                state = state.primaryNavigation.copy(
+                    fabMenuOpen = false,
+                    enabled = state.primaryNavigation.enabled && !state.primaryNavigation.fabMenuOpen,
+                ),
+                labels = if (chinese) labels.copy(
+                    overview = "概览", vocabulary = "词典", style = "风格", settings = "设置",
+                ) else labels,
+                accessibilityLabels = if (chinese) descriptions.copy(dock = "主导航", openFab = "打开更多菜单") else descriptions,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
@@ -447,7 +469,9 @@ private fun FloatingChrome(state: ComposeHostState, onIntent: (ComposeHostIntent
             )
         }
         if (state.primaryNavigation.fabMenuOpen) {
-            FabPortal(ComposeHostGlobalNavigationContract.labels) { value ->
+            FabPortal(if (chinese) labels.copy(
+                overview = "概览", vocabulary = "词典", style = "风格", settings = "设置",
+            ) else labels) { value ->
                 onIntent(ComposeHostIntent.PrimaryNavigation(value))
             }
         }
@@ -466,54 +490,16 @@ private fun ComposeHostChrome(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = tokens.spacing.page),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
-        state.hostError?.let { error ->
-            OpenLessGlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                contentDescription = "Compose host error",
-            ) {
-                BasicText(
-                    text = error,
-                    modifier = Modifier.padding(tokens.spacing.card),
-                    style = tokens.typography.body,
-                )
-            }
-        }
-        state.migrationNotice?.let { notice ->
-            OpenLessGlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                contentDescription = "Migration notice",
-            ) {
-                Column(
-                    modifier = Modifier.padding(tokens.spacing.card),
-                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-                ) {
-                    BasicText(notice, style = tokens.typography.body)
-                    OpenLessSemanticButton(
-                        label = "OK",
-                        state = OpenLessComponentState(),
-                        onClick = { onIntent(ComposeHostIntent.DismissMigrationNotice) },
-                    )
-                }
-            }
-        }
-        if (state.hostError != null || state.bridge.error != null) {
-            OpenLessSemanticButton(
-                label = "Retry",
-                state = OpenLessComponentState(),
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { onIntent(ComposeHostIntent.Retry) },
-            )
-        }
-        if (state.hostError != null || state.migrationNotice != null || state.bridge.error != null) {
-            OpenLessSemanticButton(
-                label = "Return to Views",
-                state = OpenLessComponentState(),
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
-            )
-        }
+        HostRecovery(state, onIntent)
+        OpenLessSemanticButton(
+            label = "Return to Views",
+            state = OpenLessComponentState(),
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
+        )
     }
 }

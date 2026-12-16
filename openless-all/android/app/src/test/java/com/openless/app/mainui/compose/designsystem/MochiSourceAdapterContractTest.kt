@@ -108,11 +108,26 @@ class MochiSourceAdapterContractTest {
         assertTrue(rootCall.indexOf("key(state.bridge.route") < rootCall.indexOf("safeDrawingPadding()"))
         assertFalse(rootCall.contains("fabMenuOpen") || rootCall.contains("graphicsLayer") || rootCall.contains("220.dp"))
         shell.substringAfter("private fun FloatingChrome(").requireParts("GlobalDockAndFab(", "FabPortal(")
-        compose.resolve("components/dock/GlobalDock.kt").readText().requireParts("OpenLessGlassSurface(")
+        compose.resolve("components/dock/GlobalDock.kt").readText().requireParts("OpenLessPrimaryDock(",
+            "GlobalDockContract.label", "GlobalDockSemantics.item", "if (action.enabled) onClick")
+        design.resolve("OpenLessPrimaryDock.kt").readText().requireParts("MochiDockBar(",
+            "height = PrimaryDockLayout.height", "sampled = tokens.glass.enabled", "itemWidth = maxWidth / labels.size")
+        val bar = adapter.resolve("DockBar.kt").readText()
+        bar.requireParts("MochiTabBar(", "MochiTabItem(label = label)", "MochiLucideIcon(",
+            "items = items", "selectedIndex = selectedIndex ?: 0", "onSelect = select", "enabled = enabled",
+            "indicator = if (selectedIndex == null) Color.Transparent else selection", "showLabels = true",
+            "windowInsets = WindowInsets(0, 0, 0, 0)", "sampled && hasBackdropSource()", "MochiTheme.materials.bar",
+            "enabled && release.allowed", "change.id == release.owner && change.changedToUp()",
+            "PointerEventPass.Initial", "PointerEventPass.Final", "onCancelPointerInput()")
+        assertFalse(bar.contains("rememberMochiTabScaffoldState") || bar.contains(".clickable("))
+        shell.substringAfter("private fun FloatingChrome(").requireParts("start = PrimaryDockLayout.side",
+            "end = PrimaryDockLayout.side", "bottom = PrimaryDockLayout.bottom")
         compose.resolve("assembly/PrimaryAssembly.kt").readText().requireParts("OpenLessGlassSurface(",
             "OpenLessFloatingRole.MENU", "inherited.motion.reducedTransparency", "lightCanvas = lightCanvas")
         val canvas = design.resolve("OpenLessCanvas.kt").readText()
-        canvas.requireParts("OpenLessTheme(tokens)", "MochiBackdropLayers(", "CanvasBackground(tokens, receded)",
+        canvas.requireParts("OpenLessTheme(tokens)", "MochiBackdropLayers(", "CanvasBackground(tokens, receded || portal.recessed)",
+            "val portal = remember { OpenLessPortalHost() }", "LocalOpenLessPortal provides portal",
+            "floating = { portal.Render(floating = floating) }",
             "LocalCanvasBody provides true", "LocalOpenLessTokens provides body", "floating = floating",
             "Brush.radialGradient(", "drawRect(Color.Black, alpha = mask)", "motion.backdropMillis",
             "motion.skyExitMillis", "motion.skyMillis", "if (motion.reduced) blackTarget", "if (motion.reduced) skyTarget")
@@ -141,6 +156,34 @@ class MochiSourceAdapterContractTest {
             "background(tokens.colors.surface, shape)")
         adapter.resolve("OpenLessMochi.kt").readText().requireParts("MochiTheme(", "mochiGlassMaterials(",
             "MochiGlassStyle.Frosted", "MochiNoGlassShadow", "LocalMochiReduceMotion", "scrollEdge = null")
+    }
+
+    @Test
+    fun vocabularyUsesRealOverlayControlsOutsideTheRecordedPage() {
+        fun File.source() = readText().replace("\r\n", "\n")
+        val fork = adapter.resolve("OverlayControls.kt").source()
+        fork.requireParts("MochiSheet(\n        state = state", "MochiDropdown(\n        expanded = expanded",
+            "MochiToastHost(state = host, modifier = modifier)", "durationMillis = 2200L, onClick = null",
+            "if (choices.any { !it.enabled })", "enabled = enabled && item.enabled", "MochiConfirmationDialogBox(")
+        val disabled = fork.substringAfter("MochiConfirmationDialogBox(").substringBefore(") { button() }")
+        assertFalse(disabled.contains("menuWidth")) // Only the normal dropdown accepts this argument.
+        assertFalse(fork.contains(".itemEnabled ="))
+        val controls = design.resolve("OpenLessOverlayControls.kt").source()
+        controls.requireParts("OverlayDropdown(", "OverlaySheet(", "OverlayToast(", "index !in available",
+            "!chosen && open != expanded", "if (currentEvent === event) expire()", "56.dp - 8.dp")
+        val portal = design.resolve("OpenLessPortal.kt").source()
+        portal.requireParts("owners.lastOrNull()", "onDispose { host?.detach(slot) }", "host.isTop(slot)")
+        OpenLessOverlay.entries.forEach { assertEquals(it == OpenLessOverlay.Configuration, it.recessesPage) }
+        assertEquals(2200L, noticeLifetime(false))
+        assertEquals(4500L, noticeLifetime(true))
+        val vocabulary = compose.resolve("secondary/vocabulary")
+        vocabulary.resolve("VocabularyGallery.kt").source().requireParts("OpenLessOverlayPage(",
+            "floating = { VocabularyOverlays(", "list.layoutInfo.visibleItemsInfo", "Modifier.deletionTrack(")
+        vocabulary.resolve("VocabularyOverlays.kt").source().requireParts("OpenLessCornerMenu(", "OpenLessSheet(",
+            "OpenLessActionSheet(", "OpenLessTopNotice(", "onUndo = if (state.canUndo)")
+        val port = compose.resolve("assembly/VocabularyPort.kt").source()
+        port.requireParts("supportsUndo = false", "is VocabularyEffect.Delete -> \"remove_vocab\"",
+            "is VocabularyEffect.Share, is VocabularyEffect.Sync, is VocabularyEffect.Undo ->\n                return VocabularyResult.RejectedBeforeDispatch")
     }
 
     @Test

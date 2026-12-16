@@ -190,6 +190,13 @@ class OpenLessDesignSystemSemanticsTest {
         composeTestRule.onNodeWithTag(NAVIGATION_BACK).assertDoesNotExist()
     }
 
+    @Test fun homeRestorationKeepsRequiredRootSemantics() {
+        composeTestRule.onNodeWithTag("home.route").assertExists()
+        composeTestRule.onNodeWithTag("home.brand").assertExists()
+        composeTestRule.onNodeWithTag("home.hero").assertExists()
+        composeTestRule.onNodeWithText("Back").assertDoesNotExist()
+    }
+
     @Test fun canceledEdgeAndCanceledKeyKeepNestedRendererThenBackPopsOnlyOneLevel() {
         lateinit var view: View
         val host = ComposeHostState(Issue14UiState(route = "settings"), PrimaryNavigationState(PrimaryNavigationRoute.Settings))
