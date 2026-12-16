@@ -59,6 +59,7 @@ export struct TranslationPage {
   @State private prefs: UserPreferences = {};
   @State private config: TranslationConfig = { catalog: [], targetLanguage: '', effective: false, revision: 0, writable: false };
   @State private pickerOpen: boolean = false;
+  @State private pickerCloseReady: boolean = false;
   @StorageLink('overlayBackRequest') @Watch('onPickerBack') private overlayBackRequest: number = 0;
   @State private draftTarget: string = '';
   @State private targets: string[] = [];
@@ -293,12 +294,13 @@ export struct TranslationPage {
         }
         Button({ type: ButtonType.Circle }) {
           Stack() {
-            Image($r('app.media.style_edit')).width(18).height(18)
+            Image($r('app.media.translation_pencil')).width(18).height(18).fillColor($r('app.color.subpage_ink'))
               .opacity(this.editing ? 0 : 1).animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
               .rotate({ angle: this.editing ? 90 : 0 })
               .scale({ x: this.editing ? 0.45 : 1, y: this.editing ? 0.45 : 1 })
               .animation({ duration: this.reduceMotion ? 0 : 280, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
-            Image($r('app.media.subpage_close')).width(18).height(18).opacity(this.editing ? 1 : 0)
+            Image($r('app.media.translation_close')).width(18).height(18).fillColor($r('app.color.subpage_ink'))
+              .opacity(this.editing ? 1 : 0)
               .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
               .rotate({ angle: this.editing ? 0 : -90 })
               .scale({ x: this.editing ? 1 : 0.45, y: this.editing ? 1 : 0.45 })
@@ -335,6 +337,7 @@ export struct TranslationPage {
                 .onClick(() => { if (this.targets.length === 0) this.openPicker(); else this.outputOpen = !this.outputOpen; })
                 .bindPopup(this.outputOpen, { builder: this.outputMenu, placement: Placement.BottomRight,
                   width: 192, radius: 22, popupColor: Palette.card(), enableArrow: false,
+                  shadow: { radius: 16, offsetY: 4, color: '#14111827' },
                   autoCancel: true, onStateChange: (event) => { this.outputOpen = event.isVisible; } })
             }.width('100%')
           }
@@ -438,6 +441,8 @@ export struct TranslationPage {
           preferType: this.widePicker() ? SheetType.CENTER : SheetType.BOTTOM, width: this.widePicker() ? 568 : '100%',
           radius: LengthMetrics.vp(Radius.settingsSheet), backgroundColor: Palette.card(),
           onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) action.dismiss(); },
+          onAppear: () => { this.pickerCloseReady = true; },
+          onWillDisappear: () => { this.pickerCloseReady = false; },
           onDisappear: () => this.onPickerDisappear()
         })
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
@@ -478,6 +483,8 @@ export struct TranslationPage {
       Row() {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.subpage_close')).width(18).height(18)
+            .rotate({ angle: this.pickerCloseReady ? 0 : -45, centerX: '50%', centerY: '50%', z: 1 })
+            .animation({ duration: this.reduceMotion ? 0 : 340, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
         }.width(44).height(44).backgroundColor(Palette.cardAlt()).accessibilityText('关闭')
           .attributeModifier(new CardPressModifier(1, false, 0.93, 0.90))
           .enabled(!this.busy).onClick(() => this.cancelPicker())
@@ -514,7 +521,7 @@ export struct TranslationPage {
               .onClick(() => this.toggleLanguage(language.nativeName))
           }.borderRadius(Radius.smallCard).clip(true)
         }, (language: TranslationLanguage) => language.code)
-      }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
+      }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(10).scrollBar(BarState.Off)
         .layoutWeight(1).width('100%')
       if (this.pickerError.length > 0) {
         Text(this.pickerError).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
