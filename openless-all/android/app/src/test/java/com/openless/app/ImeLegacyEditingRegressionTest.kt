@@ -196,6 +196,47 @@ class ImeLegacyEditingRegressionTest {
             .apply { isAccessible = true }.invoke(service, action)
     }
 
+    @Test fun pinyinShiftLocksUntilTappedAgain() = fixture("") { service, editor ->
+        withPinyin(service) { controller ->
+            type(service, ImeKeyAction.Shift)
+            type(service, ImeKeyAction.Text("a"))
+            type(service, ImeKeyAction.Text("B"))
+            assertEquals(listOf("A", "B"), editor.commits)
+            assertFalse(controller.hasCompositionWork())
+            type(service, ImeKeyAction.Shift)
+            type(service, ImeKeyAction.Text("n"))
+            await("pinyin resumed") { controller.currentEncoding() == "n" }
+            assertEquals("AB", editor.document.toString())
+        }
+    }
+
+    @Test fun englishShiftAndImmediateWordReplacement() = fixture("") { service, editor ->
+        prepareEnglish(service, "")
+        service.getSharedPreferences("openless_ime_ui", 0).edit().putBoolean("ime_shift_lock", true).commit()
+        val shift = service.javaClass.getDeclaredField("shiftState").apply { isAccessible = true }
+        fun letter(key: String) {
+            val state = when (shift.get(service).toString()) {
+                "OFF" -> ImeLetterCase.LOWER
+                "SHIFT_ONCE" -> ImeLetterCase.SHIFT
+                else -> ImeLetterCase.CAPS_LOCK
+            }
+            val keys = ImeKeyboardLayouts.rows(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.ENGLISH, state, "Enter")
+            type(service, keys.flatten().single { it.label.equals(key, true) }.action)
+        }
+        type(service, ImeKeyAction.Shift)
+        letter("h"); assertEquals("H", editor.document.toString())
+        letter("e"); letter("l")
+        assertEquals(listOf("H", "e", "l"), editor.commits)
+        chooseEnglish(service)
+        assertEquals("Hello ", editor.document.toString())
+        repeat(2) { type(service, ImeKeyAction.Shift) }
+        letter("a"); letter("b")
+        type(service, ImeKeyAction.Shift)
+        letter("c")
+        assertEquals("Hello ABc", editor.document.toString())
+        assertEquals(0, editor.composingWrites)
+    }
+
     private fun await(description: String, ready: () -> Boolean) {
         val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
         val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)

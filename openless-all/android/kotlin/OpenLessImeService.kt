@@ -208,6 +208,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun startLiveImeIfAllowed() {
         // Phrase drafts use the local draft connection, never an actor bound to the host.
         val feature = temporaryFeature
+        // Ordinary English uses commitText plus anchored word suggestions, not an actor draft.
+        if (latinInputMode == LatinInputMode.ENGLISH && feature == null) return
         val tool = feature == "polish" || feature == "translation"
         if (draftPurpose == DraftPurpose.PHRASE || (localChineseMode() != null &&
             (!tool || localChinese.composing))) return
@@ -1863,7 +1865,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             },
             onLetterTouch = { key, x, y, trace ->
                 val actor = liveIme
-                if (actor == null) false else if (!canQueueTyping(actor)) true else {
+                if (actor == null || lockedPinyinLetter(key)) false else if (!canQueueTyping(actor)) true else {
                     if (trace.isNotEmpty()) { actor.glide(trace); consumeShiftOnce() }
                     else { actor.input(key); actor.touch(key.lowercase(), x, y); consumeShiftOnce() }
                     true
@@ -1885,7 +1887,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             ImeKeyboardLayer.valueOf(englishLayer.name),
             if (latinInputMode == LatinInputMode.PINYIN) ImeTypingLanguage.PINYIN else ImeTypingLanguage.ENGLISH,
             when {
-                latinInputMode == LatinInputMode.PINYIN -> ImeLetterCase.LOWER
                 shiftState == ShiftState.OFF -> ImeLetterCase.LOWER
                 shiftState == ShiftState.SHIFT_ONCE -> ImeLetterCase.SHIFT
                 else -> ImeLetterCase.CAPS_LOCK
@@ -1909,8 +1910,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    private fun lockedPinyinLetter(value: String) = latinInputMode == LatinInputMode.PINYIN &&
+        shiftState == ShiftState.CAPS_LOCK && value.singleOrNull()?.lowercaseChar() in 'a'..'z'
+
     private fun handleTypingAction(action: ImeKeyAction) {
         if (recording || processing || pendingKeyboardChoice != null) return
+        if (action is ImeKeyAction.Text && lockedPinyinLetter(action.value)) {
+            if (dictationEditingLocked()) return
+            val letter = action.value.uppercase()
+            val actor = liveIme
+            if (actor != null) {
+                if (canQueueTyping(actor)) actor.insertLiteral(letter, finishWord = true)
+            } else if (rimePinyinController.hasCompositionWork()) {
+                rimePinyinController.insertLiteral(letter) { renderPinyinCandidates(it) }
+            } else currentInputConnection?.commitText(letter, 1)
+            return
+        }
         if (!dictationEditingLocked() && localChinese.handle(action)) {
             if (clipOffer != null || calculation != null) renderClipboardQuickChip()
             return
@@ -1954,7 +1969,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     /** Bottom-row toggle: always jumps straight to/from Letters, regardless of which of Numbers/Symbols was showing (matches iOS's own "ABC" key). */
     private fun handleEnglishBottomModeToggle() {
         englishLayer = if (englishLayer == EnglishLayer.LETTERS) EnglishLayer.NUMBERS else EnglishLayer.LETTERS
-        shiftState = ShiftState.OFF
+        if (latinInputMode == LatinInputMode.ENGLISH) shiftState = ShiftState.OFF
         autoShift = false
         finalizeEnglishComposingWord()
         updateAutoShift(refresh = false)
@@ -1972,8 +1987,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // capital turned on for a sentence start goes straight back off: the
         // user tapping Shift there wants lowercase, not caps lock.
         shiftState = when {
+            latinInputMode == LatinInputMode.PINYIN -> if (shiftState == ShiftState.CAPS_LOCK) ShiftState.OFF else ShiftState.CAPS_LOCK
             autoShift && shiftState == ShiftState.SHIFT_ONCE -> ShiftState.OFF
-            shiftState == ShiftState.OFF -> if(getSharedPreferences("openless_ime_ui",MODE_PRIVATE).getBoolean("ime_shift_lock",false))ShiftState.CAPS_LOCK else ShiftState.SHIFT_ONCE
+            shiftState == ShiftState.OFF -> ShiftState.SHIFT_ONCE
             shiftState == ShiftState.SHIFT_ONCE -> ShiftState.CAPS_LOCK
             else -> ShiftState.OFF
         }
