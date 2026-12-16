@@ -1,6 +1,5 @@
 package com.openless.app
 
-import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
@@ -73,11 +72,15 @@ object OpenLessNativeNotice {
             }
             val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
             host.addView(card, params)
-            val animated = Build.VERSION.SDK_INT >= 26 && ValueAnimator.areAnimatorsEnabled()
-            if (animated) {
+            if (OpenLessMotion.animatorsEnabled()) {
                 card.alpha = 0f
                 card.translationY = -dp(12).toFloat()
-                card.animate().alpha(1f).translationY(0f).setDuration(220).start()
+                card.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(OpenLessMotion.DURATION_SM_MS)
+                    .setInterpolator(OpenLessMotion.EASE_OUT)
+                    .start()
             }
             card.announceForAccessibility(message)
             main.postDelayed({

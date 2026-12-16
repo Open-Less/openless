@@ -663,7 +663,7 @@ button:disabled {
   height: 18px;
   border-radius: var(--ol-radius);
   background: currentColor;
-  animation: ol-startup-wave 800ms var(--ol-motion-soft) 3;
+  animation: ol-startup-wave 800ms var(--ease-in-out) 3;
 }
 .ol-startup-mark span:nth-child(2) {
   height: 32px;

@@ -1,8 +1,11 @@
+import { curves } from '@kit.ArkUI';
 import { inputMethod } from '@kit.IMEKit';
 import { imeStorage, inputSession } from '../inputmethod/InputSession';
 import { panelLayout } from '../inputmethod/PanelLayout';
 import { SymbolGesture, letterSymbol, digitSymbol, symbolRows, localizedSymbol, liveSymbolHint } from '../inputmethod/SymbolGesture';
 import { ClipboardEntry } from '../inputmethod/ClipboardHistory';
+
+const DURATION_PRESS_MS: number = 120;
 
 const BACKGROUND: Resource = $r('app.color.ime_panel_background');
 const KEY: Resource = $r('app.color.ime_key_background');
@@ -84,7 +87,7 @@ struct InputMethodPanel {
       normal: { .scale({ x: 1, y: 1 }).opacity(1) },
       pressed: { .scale({ x: 0.94, y: 0.94 }).opacity(0.78) }
     })
-    .animation({ duration: 90, curve: Curve.EaseOut })
+    .animation({ duration: DURATION_PRESS_MS, curve: curves.cubicBezierCurve(0, 0, 0.58, 1) })
   }
 
   private row(index: number): string[] {
