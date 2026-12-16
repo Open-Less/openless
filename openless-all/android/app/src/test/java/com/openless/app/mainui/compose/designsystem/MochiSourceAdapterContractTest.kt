@@ -28,8 +28,11 @@ class MochiSourceAdapterContractTest {
             "OpenLessSearchField(", "OpenLessSemanticButton(", "Save settings", "busy = state.feedback",
         )
         compose.resolve("components/dock/GlobalDock.kt").readText().requireParts("GlobalNavigationFab(")
-        compose.resolve("components/fab/GlobalNavigationFab.kt").readText().requireParts(
-            "OpenLessSemanticButton(", "content = {", "OpenLessFloatingActionButton(",
+        compose.resolve("components/fab/GlobalNavigationFab.kt").readText()
+            .requireParts("OpenLessFloatingActionButton(")
+        compose.resolve("assembly/PrimaryAssembly.kt").readText().requireParts(
+            "OpenLessSemanticButton(", "OpenLessGlassSurface(", "FabRoute.CURRENT_PAGE",
+            "accessibilityLabels.fabMenu", "accessibilityLabels.closeFab",
         )
         val button = api.substringAfter("fun OpenLessSemanticButton(").substringBefore("fun OpenLessSearchField(")
         button.requireParts("RowScope.()", "MochiButtonContent(label, state, content)", "tokens.spacing.touchTarget",

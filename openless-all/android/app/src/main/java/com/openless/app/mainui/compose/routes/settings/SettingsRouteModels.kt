@@ -47,12 +47,18 @@ data class SettingsRouteSearchRow(
     val title: String,
     val value: String? = null,
     val keywords: String = "",
+    val destination: SettingsRowDestination = SettingsRowDestination.Appearance,
 ) {
     fun matches(query: String): Boolean {
         val normalizedQuery = query.trim()
         return normalizedQuery.isBlank() ||
             "$title $keywords ${value.orEmpty()}".contains(normalizedQuery, ignoreCase = true)
     }
+}
+
+enum class SettingsRowDestination {
+    Keyboard, Voice, Typing, Appearance, Retention, DebugAudio,
+    Help, ReleaseNotes, Privacy, Licenses,
 }
 
 @Immutable
@@ -76,9 +82,9 @@ fun settingsRouteSearchSections(
     return SettingsRouteSearchSections(
         input = matched(
             listOf(
-                SettingsRouteSearchRow("keyboard", "Add OpenLess Keyboard", keywords = "install enable keyboard"),
-                SettingsRouteSearchRow("voice", "Voice settings", keywords = "voice microphone speech"),
-                SettingsRouteSearchRow("typing", "Typing settings", keywords = "typing dictionary layout"),
+                SettingsRouteSearchRow("keyboard", "Add OpenLess Keyboard", keywords = "install enable keyboard", destination = SettingsRowDestination.Keyboard),
+                SettingsRouteSearchRow("voice", "Voice settings", keywords = "voice microphone speech", destination = SettingsRowDestination.Voice),
+                SettingsRouteSearchRow("typing", "Typing settings", keywords = "typing dictionary layout", destination = SettingsRowDestination.Typing),
             ),
         ),
         appearance = matched(
@@ -88,6 +94,7 @@ fun settingsRouteSearchSections(
                     "Language & appearance",
                     value = draft.theme.label,
                     keywords = "theme language accent",
+                    destination = SettingsRowDestination.Appearance,
                 ),
             ),
         ),
@@ -98,21 +105,23 @@ fun settingsRouteSearchSections(
                     "History retention days",
                     value = draft.retentionDaysText,
                     keywords = "history retention records",
+                    destination = SettingsRowDestination.Retention,
                 ),
                 SettingsRouteSearchRow(
                     "debug-audio",
                     "Retain debug audio",
                     value = if (draft.debugAudio) "On" else "Off",
                     keywords = "debug recording audio",
+                    destination = SettingsRowDestination.DebugAudio,
                 ),
             ),
         ),
         about = matched(
             listOf(
-                SettingsRouteSearchRow("help", "Help center", keywords = "help documentation"),
-                SettingsRouteSearchRow("release-notes", "Release notes", keywords = "release updates"),
-                SettingsRouteSearchRow("privacy", "Privacy & data", keywords = "privacy security"),
-                SettingsRouteSearchRow("license", "Open source licenses", keywords = "license"),
+                SettingsRouteSearchRow("help", "Help center", keywords = "help documentation", destination = SettingsRowDestination.Help),
+                SettingsRouteSearchRow("release-notes", "Release notes", keywords = "release updates", destination = SettingsRowDestination.ReleaseNotes),
+                SettingsRouteSearchRow("privacy", "Privacy & data", keywords = "privacy security", destination = SettingsRowDestination.Privacy),
+                SettingsRouteSearchRow("license", "Open source licenses", keywords = "license", destination = SettingsRowDestination.Licenses),
             ),
         ),
     )

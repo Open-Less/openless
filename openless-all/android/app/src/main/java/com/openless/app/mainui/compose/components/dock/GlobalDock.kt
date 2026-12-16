@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -144,6 +145,7 @@ fun GlobalDockAndFab(
     labels: DockLabels,
     accessibilityLabels: GlobalNavigationAccessibilityLabels,
     onIntent: (PrimaryNavigationIntent) -> Unit,
+    fabFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = OpenLessTheme.tokens
@@ -169,9 +171,9 @@ fun GlobalDockAndFab(
         ) {
             GlobalNavigationFab(
                 state = state,
-                labels = labels,
                 accessibilityLabels = accessibilityLabels,
                 onIntent = onIntent,
+                focusRequester = fabFocusRequester,
             )
         }
     }

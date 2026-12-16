@@ -358,7 +358,7 @@ class AssemblyContractTest {
         assertTrue(primary.contains("modifier.focusRequester(targets[index])"))
         assertTrue(primary.contains(".focusProperties { fabTraversal(targets, index) }"))
         assertTrue(portal.contains("FabAction(label, targets, index,"))
-        assertTrue(portal.contains("FabAction(\"Close\", targets, targets.lastIndex)"))
+        assertTrue(portal.contains("FabAction(accessibilityLabels.closeFab, targets, targets.lastIndex)"))
         assertTrue(portal.contains("Lifecycle.Event.ON_RESUME) targets.first().requestFocus()"))
         assertTrue(portal.contains("lifecycle.addObserver(observer)"))
         assertTrue(portal.contains("onDispose { lifecycle?.removeObserver(observer) }"))
