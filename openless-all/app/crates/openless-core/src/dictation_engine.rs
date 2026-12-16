@@ -325,6 +325,11 @@ impl DictationEngine for PipelineDictationEngine {
             let spill_to_archive = stable && context.recording.archive_processed;
             let has_local_fallback = context.asr_fallback.is_some();
             let has_asr_backups = context.recording.archive_processed && context.can_retry_asr();
+            let primary_asr_type = context.asr.provider_type.clone();
+            let backup_handles = move |error: &BackendError| {
+                has_asr_backups
+                    && crate::channel_failover::asr_failure_allows_backup(&primary_asr_type, error)
+            };
             let transcript_partials: Arc<dyn TextStreamSink> = if stable {
                 Arc::new(DiscardTextStream)
             } else {
@@ -474,8 +479,7 @@ impl DictationEngine for PipelineDictationEngine {
                     let session = Arc::clone(&session);
                     spawner.spawn(Box::pin(async move {
                         if let Err(error) = attaching.await {
-                            if (has_local_fallback
-                                || (has_asr_backups && error.code == BackendErrorCode::Provider))
+                            if (has_local_fallback || backup_handles(&error))
                                 && !session.cancelled.load(Ordering::Acquire)
                             {
                                 log::warn!(
@@ -501,9 +505,7 @@ impl DictationEngine for PipelineDictationEngine {
                 }
             } else {
                 let preparation_result = preparation.prepare().await;
-                let recoverable = has_asr_backups
-                    && preparation_result.as_ref()
-                        .is_err_and(|error| error.code == BackendErrorCode::Provider);
+                let recoverable = preparation_result.as_ref().is_err_and(&backup_handles);
                 if (preparation_result.is_err() && !recoverable)
                     || session.cancelled.load(Ordering::Acquire)
                 {
@@ -541,8 +543,7 @@ impl DictationEngine for PipelineDictationEngine {
                 } else if !stable {
                     if let Err(error) = buffered.attach().await {
                         // Keep capturing for replay; the buffer retains the cloud error.
-                        if (has_local_fallback
-                            || (has_asr_backups && error.code == BackendErrorCode::Provider))
+                        if (has_local_fallback || backup_handles(&error))
                             && !session.cancelled.load(Ordering::Acquire)
                         {
                             log::warn!(
@@ -1122,7 +1123,7 @@ impl PipelineDictationEngine {
                     })?;
                     // A failed provider can be replaced only with explicit consent
                     // and a verified copy of exactly the processed audio it received.
-                    let use_backups = first_error.code == BackendErrorCode::Provider
+                    let use_backups = context.asr_error_allows_backup(&first_error)
                         && context.recording.archive_processed
                         && context.can_retry_asr();
                     let recover_long = long_recording
@@ -2087,9 +2088,15 @@ async fn transcribe_with_backups(
         let mut alternate = (*context).clone();
         alternate.asr = provider.clone();
         alternate.asr_fallback = None;
+        // A backup that fails the way its kind of channel fails (a cloud
+        // provider error, a local model that is missing or broken) moves on to
+        // the next one; anything else ends the chain.
+        let skippable = |error: &BackendError| {
+            crate::channel_failover::asr_failure_allows_backup(&provider.provider_type, error)
+        };
         let prepared = match Arc::clone(engine).prepare(session_id, Arc::new(alternate)).await {
             Ok(prepared) => prepared,
-            Err(error) if error.code == BackendErrorCode::Provider => {
+            Err(error) if skippable(&error) => {
                 failure = (error, None);
                 continue;
             }
@@ -2107,7 +2114,7 @@ async fn transcribe_with_backups(
                 });
                 return Ok((text, Some(label), metadata));
             }
-            Err((error, label)) if error.code == BackendErrorCode::Provider => {
+            Err((error, label)) if skippable(&error) => {
                 failure = (error, label);
             }
             Err(error) => return Err(error),
