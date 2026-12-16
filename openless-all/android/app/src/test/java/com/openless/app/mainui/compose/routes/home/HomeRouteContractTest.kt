@@ -1,6 +1,9 @@
 package com.openless.app.mainui.compose.routes.home
 
 import com.openless.app.mainui.capture.MainRecordingState
+import com.openless.app.mainui.compose.assembly.SettingsEntry
+import com.openless.app.mainui.compose.assembly.settingsDestinationUnavailableMessage
+import com.openless.app.mainui.compose.assembly.settingsEntryForShortcut
 import com.openless.app.mainui.compose.overview.OverviewActivityState
 import com.openless.app.mainui.compose.overview.OverviewBackendState
 import com.openless.app.mainui.compose.overview.OverviewCaptureState
@@ -8,12 +11,17 @@ import com.openless.app.mainui.compose.overview.OverviewDistributionState
 import com.openless.app.mainui.compose.overview.OverviewHistoryState
 import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.overview.OverviewPermissionState
+import com.openless.app.mainui.compose.overview.OverviewShortcutDestination
+import com.openless.app.mainui.compose.overview.OverviewStatistics
+import com.openless.app.mainui.compose.overview.OverviewStatisticsState
 import com.openless.app.mainui.compose.overview.OverviewUiState
+import com.openless.app.mainui.compose.overview.overviewStatisticsState
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.readText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,12 +50,23 @@ class HomeRouteContractTest {
         assertTrue(state.recording.available)
     }
 
-    @Test fun routeSemanticsReserveCardsAndDockClearance() {
+    @Test fun routeSemanticsReserveStatisticsShortcutsAndDockClearance() {
         assertEquals("home.route", HomeRouteSemantics.ROOT)
         assertEquals("home.brand", HomeRouteSemantics.BRAND)
         assertEquals("home.hero", HomeRouteSemantics.HERO)
-        assertEquals("home.history.card", HomeRouteSemantics.HISTORY_CARD)
-        assertEquals("home.activity.card", HomeRouteSemantics.ACTIVITY_CARD)
+        assertEquals("home.statistics.card", HomeRouteSemantics.STATISTICS_CARD)
+        assertEquals("home.statistics.empty", HomeRouteSemantics.STATISTICS_EMPTY)
+        assertEquals("home.statistics.unavailable", HomeRouteSemantics.STATISTICS_UNAVAILABLE)
+        assertEquals("home.shortcuts", HomeRouteSemantics.SHORTCUTS)
+        assertEquals(
+            listOf(
+                "home.shortcut.speechMethod",
+                "home.shortcut.keyboardPrefs",
+                "home.shortcut.typingPrefs",
+                "home.shortcut.installation",
+            ),
+            OverviewShortcutDestination.entries.map(HomeRouteSemantics::shortcut),
+        )
     }
 
     @Test fun recoverableBackendErrorUsesTypedStartupRetryOnlyWhenAllowed() {
@@ -59,6 +78,97 @@ class HomeRouteContractTest {
             null,
             homeStartupRetryIntent(OverviewBackendState.Error("native unavailable", canRetry = false)),
         )
+    }
+
+    @Test fun statisticsUseOnlyTheAuthoritativeRetainedRecordSnapshot() {
+        assertEquals(
+            OverviewStatisticsState.Loaded(
+                OverviewStatistics(totalChars = null, records = 7, savedMinutes = null),
+            ),
+            overviewStatisticsState(OverviewUiState(history = OverviewHistoryState.Loaded(7))),
+        )
+        assertEquals(
+            OverviewStatisticsState.FirstUse,
+            overviewStatisticsState(OverviewUiState(history = OverviewHistoryState.Loaded(0))),
+        )
+        assertEquals(
+            OverviewStatisticsState.Loading,
+            overviewStatisticsState(OverviewUiState(history = OverviewHistoryState.Loading)),
+        )
+        assertEquals(
+            OverviewStatisticsState.Error("history unavailable", canRetry = false),
+            overviewStatisticsState(
+                OverviewUiState(history = OverviewHistoryState.Error("history unavailable", canRetry = false)),
+            ),
+        )
+    }
+
+    @Test fun fourShortcutsKeepWireframeIdsLabelsAndIndependentSettingsDestinations() {
+        assertEquals(
+            listOf("speechMethod", "keyboardPrefs", "typingPrefs", "installation"),
+            OverviewShortcutDestination.entries.map { it.stableId },
+        )
+        assertEquals(
+            listOf("语音设置", "键盘设置", "打字设置", "添加键盘"),
+            OverviewShortcutDestination.entries.map(::homeShortcutLabel),
+        )
+        assertEquals(4, OverviewShortcutDestination.entries.map(::homeShortcutIcon).toSet().size)
+        val destinations = OverviewShortcutDestination.entries.map(::settingsEntryForShortcut)
+        assertEquals(4, destinations.toSet().size)
+        assertEquals(
+            listOf(SettingsEntry.Voice, SettingsEntry.Keyboard, SettingsEntry.Typing, SettingsEntry.Installation),
+            destinations,
+        )
+        assertEquals(listOf(SettingsEntry.Voice, SettingsEntry.Keyboard, SettingsEntry.Developer), SettingsEntry.links)
+        assertNull(settingsDestinationUnavailableMessage(SettingsEntry.Voice))
+        assertNull(settingsDestinationUnavailableMessage(SettingsEntry.Keyboard))
+        assertTrue(settingsDestinationUnavailableMessage(SettingsEntry.Typing) != null)
+        assertTrue(settingsDestinationUnavailableMessage(SettingsEntry.Installation) != null)
+    }
+
+    @Test fun mountedHomeRouteRendersStatisticsCardAndFourIndependentShortcutCards() {
+        val root = locateComposeRoot()
+        val route = root.resolve("routes/home/HomeRoute.kt").readText()
+        listOf(
+            "overviewStatisticsState(state)",
+            "onIntent(OverviewIntent.OpenHistory)",
+            "onShortcut(OverviewShortcutDestination.Installation)",
+            "OpenLessStatisticsCard(",
+            "OpenLessHomeShortcutCard(",
+            "OpenLessEmptyState(",
+            "OverviewShortcutDestination.entries.chunked(2)",
+            "HomeRouteSemantics.shortcut(destination)",
+        ).forEach { assertTrue("HomeRoute is missing $it", route.contains(it)) }
+
+        val shell = root.resolve("host/ComposeMochiShell.kt").readText()
+        assertFalse(shell.contains("OverviewShortcuts("))
+        assertTrue(shell.contains("onShortcut = { destination -> openSettings(settingsEntryForShortcut(destination)) }"))
+
+        val links = root.resolve("assembly/SettingsLinks.kt").readText()
+        assertTrue(links.contains("fun settingsEntryForShortcut(destination: OverviewShortcutDestination): SettingsEntry"))
+        assertTrue(links.contains("SettingsEntry.links.forEach"))
+
+        val secondary = root.resolve("assembly/SecondarySettings.kt").readText()
+        assertTrue(secondary.contains("settingsDestinationUnavailableMessage(entry)"))
+        assertTrue(secondary.contains("OpenLessEmptyState("))
+    }
+
+    @Test fun lowerHalfProductionSourcesContainNoWireframeSampleNumbers() {
+        val root = locateComposeRoot()
+        val sources = listOf(
+            "routes/home/HomeRoute.kt",
+            "overview/OverviewStatistics.kt",
+            "overview/OverviewUiModels.kt",
+            "designsystem/OpenLessHomeCards.kt",
+            "assembly/SettingsLinks.kt",
+            "assembly/SecondarySettings.kt",
+        ).associateWith { root.resolve(it).readText() }
+        val samples = listOf("12,480", "184", "42")
+        samples.forEach { sample ->
+            sources.forEach { (path, source) ->
+                assertFalse("$path contains wireframe sample $sample", source.contains(sample))
+            }
+        }
     }
 
     @Test fun recordingCardResolvesTheSameDesignSystemThemeAsTheRoute() {
