@@ -63,12 +63,6 @@ impl openless_core::credentials::CredentialMetadataStore for SystemCredentialMet
 }
 
 pub(crate) fn sync_active_asr_provider_to_vault(provider: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    if crate::build_identity::is_retired_asr_provider(provider) {
-        return Err(
-            "Legacy macOS local ASR is retired; use Experimental local speech models".into(),
-        );
-    }
     if CredentialsVault::get_active_asr() == provider {
         return Ok(());
     }
@@ -76,11 +70,6 @@ pub(crate) fn sync_active_asr_provider_to_vault(provider: &str) -> Result<(), St
 }
 
 pub(crate) fn active_foundry_asr_is_supported(provider: &str) -> bool {
-    #[cfg(all(not(mobile), target_os = "windows"))]
-    {
-        provider == FOUNDRY_LOCAL_PROVIDER_ID
-    }
-    #[cfg(not(all(not(mobile), target_os = "windows")))]
     {
         let _ = provider;
         false
@@ -234,45 +223,6 @@ impl openless_core::CredentialStore for SystemCredentialStore {
     > {
         let directory = self.directory.clone();
         Box::pin(async move {
-            #[cfg(target_os = "macos")]
-            {
-                use openless_core::{ChannelKind, ChannelMutation};
-                let provider = match &mutation {
-                    ChannelMutation::Create {
-                        kind: ChannelKind::Asr,
-                        provider_type,
-                        ..
-                    }
-                    | ChannelMutation::SetProviderType {
-                        kind: ChannelKind::Asr,
-                        provider_type,
-                        ..
-                    }
-                    | ChannelMutation::ActivateLocalAsr { provider_type, .. } => {
-                        Some(provider_type.clone())
-                    }
-                    ChannelMutation::SetEnabled {
-                        kind: ChannelKind::Asr,
-                        id,
-                        enabled: true,
-                    } => directory
-                        .list_channels(ChannelKind::Asr)
-                        .await?
-                        .into_iter()
-                        .find(|c| &c.id == id)
-                        .map(|c| c.provider_type),
-                    _ => None,
-                };
-                if provider
-                    .as_deref()
-                    .is_some_and(crate::build_identity::is_retired_asr_provider)
-                {
-                    return Err(openless_core::BackendError::new(
-                        openless_core::BackendErrorCode::Unsupported,
-                        "Legacy macOS local ASR is retired; use Experimental local speech models",
-                    ));
-                }
-            }
             directory.mutate_channel(mutation).await
         })
     }
@@ -292,22 +242,6 @@ impl openless_core::CredentialStore for SystemCredentialStore {
     ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
         let directory = self.directory.clone();
         Box::pin(async move {
-            #[cfg(target_os = "macos")]
-            if slot == openless_core::ProviderSlot::Asr {
-                let provider = directory
-                    .list_channels(openless_core::ChannelKind::Asr)
-                    .await?
-                    .into_iter()
-                    .find(|c| c.id == provider_id)
-                    .map(|c| c.provider_type)
-                    .unwrap_or_else(|| provider_id.clone());
-                if crate::build_identity::is_retired_asr_provider(&provider) {
-                    return Err(openless_core::BackendError::new(
-                        openless_core::BackendErrorCode::Unsupported,
-                        "Legacy macOS local ASR is retired; use Experimental local speech models",
-                    ));
-                }
-            }
             directory.set_active_provider(slot, provider_id).await
         })
     }
@@ -770,51 +704,6 @@ fn credential_configuration(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(not(mobile))]
-pub(crate) struct LocalAsrReleasePlan {
-    pub(crate) qwen: bool,
-    pub(crate) whisper: bool,
-    pub(crate) foundry: bool,
-    pub(crate) sherpa: bool,
-}
-
-#[cfg(not(mobile))]
-pub(crate) fn local_asr_release_plan_for_provider(provider: &str) -> LocalAsrReleasePlan {
-    LocalAsrReleasePlan {
-        qwen: !crate::asr::local::is_local_qwen3(provider),
-        whisper: !crate::asr::local::is_local_whisper(provider),
-        foundry: provider != FOUNDRY_LOCAL_PROVIDER_ID,
-        sherpa: provider != crate::asr::local::sherpa::PROVIDER_ID,
-    }
-}
-
-#[cfg(not(mobile))]
-pub(crate) async fn release_foundry_runtime_if_inactive(
-    runtime: &Arc<FoundryLocalRuntime>,
-    release_foundry: bool,
-) {
-    if release_foundry {
-        runtime.request_cancel_prepare();
-        if let Err(error) = runtime.release_now().await {
-            log::warn!("[foundry-asr] release inactive runtime failed: {error:#}");
-        }
-    }
-}
-
-#[cfg(not(mobile))]
-pub(crate) async fn release_sherpa_runtime_if_inactive(
-    runtime: &Arc<SherpaOnnxRuntime>,
-    release_sherpa: bool,
-) {
-    if release_sherpa {
-        runtime.request_cancel_prepare();
-        if let Err(error) = runtime.release_now().await {
-            log::warn!("[sherpa-asr] release inactive runtime failed: {error:#}");
-        }
-    }
-}
-
 #[tauri::command]
 pub async fn set_credential(
     core: CoreState<'_>,
@@ -840,7 +729,6 @@ pub async fn set_credential(
     Ok(())
 }
 
-#[cfg(mobile)]
 #[tauri::command]
 pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> Result<(), String> {
     if crate::asr::local::is_local_qwen3(&provider)
@@ -863,56 +751,6 @@ pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> R
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())
-}
-
-#[cfg(not(mobile))]
-#[tauri::command]
-pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> Result<(), String> {
-    if crate::build_identity::is_retired_asr_provider(&provider) {
-        return Err("该功能已下架，请去实验性与扩展里面".into());
-    }
-    if provider == FOUNDRY_LOCAL_PROVIDER_ID && !active_foundry_asr_is_supported(&provider) {
-        return Err("Foundry Local Whisper is only available on Windows".to_string());
-    }
-    if provider == crate::asr::local::sherpa::PROVIDER_ID
-        && !active_sherpa_asr_is_supported(&provider)
-    {
-        return Err("sherpa-onnx local ASR is only available on Windows".to_string());
-    }
-    if core
-        .active_provider(openless_core::ProviderSlot::Asr)
-        .await
-        .map_err(|error| error.to_string())?
-        == provider
-    {
-        return Ok(());
-    }
-    core.set_active_provider(openless_core::ProviderSlot::Asr, provider.clone())
-        .await
-        .map_err(|error| error.to_string())?;
-    let release_plan = local_asr_release_plan_for_provider(&provider);
-    if release_plan.qwen || release_plan.whisper {
-        core.services()
-            .local_asr
-            .release(openless_core::LocalAsrRuntime::Generic)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    if release_plan.foundry {
-        core.services()
-            .local_asr
-            .release(openless_core::LocalAsrRuntime::Foundry)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    if release_plan.sherpa {
-        core.services()
-            .local_asr
-            .release(openless_core::LocalAsrRuntime::SherpaOnnx)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
 }
 
 #[tauri::command]

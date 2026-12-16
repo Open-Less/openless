@@ -1,4 +1,3 @@
-import { getRuntimeOS } from '../../runtime/environment';
 import {
   FOUNDRY_LOCAL_ASR_MODELS,
   SHERPA_ONNX_ASR_MODELS,
@@ -32,7 +31,7 @@ export function normalizeFoundryRuntimeSourceForUi(value: string): FoundryRuntim
 }
 
 export function isWindowsLikePlatform(): boolean {
-  return getRuntimeOS() === 'win';
+  return false;
 }
 
 export function formatFoundrySizeMb(fileSizeMb: number | null | undefined): string | null {

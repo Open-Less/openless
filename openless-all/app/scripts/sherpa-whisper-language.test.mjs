@@ -5,11 +5,8 @@ import { readFileSync } from 'node:fs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
-for (const path of [
-  '../shared/local-asr/sherpa_engine/native.rs',
-  '../../windows/src-tauri/src/asr/local/sherpa_engine/native.rs',
-  '../../macos/src-tauri/src/asr/local/sherpa_engine/native.rs',
-]) {
+{
+  const path = '../shared/local-asr/sherpa_engine/native.rs';
   const source = read(path);
   assert.match(source, /model\.whisper\.language\s*=\s*c""\.as_ptr\(\)/, path);
   assert.match(source, /model\.sense_voice\.language\s*=\s*c"auto"\.as_ptr\(\)/, path);

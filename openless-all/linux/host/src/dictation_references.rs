@@ -15,7 +15,7 @@ pub fn initialize(data: &Path) {
         .map_err(|e| log::warn!("[references] startup: {e}")).ok());
 }
 struct Session { backend: std::sync::Weak<openless_core::OpenLessBackend>, collecting: AtomicBool, data: Mutex<Data>, feedback: Mutex<(u32, Option<String>)>, notice_clock: Mutex<NoticeTimer> }
-fn authorized(session: &Session) -> bool { session.backend.upgrade().is_some_and(|backend| backend.get_preferences().dictation_references_enabled) }
+fn authorized(session: &Session) -> bool { session.backend.upgrade().is_some_and(|backend| backend.dictation_references_enabled()) }
 struct Data { dir: PathBuf, started: Instant, filter: ClipboardFilter, collector: Collector, notice: Option<String> }
 fn sessions() -> &'static Mutex<HashMap<SessionId, Arc<Session>>> {
     static SESSIONS: OnceLock<Mutex<HashMap<SessionId, Arc<Session>>>> = OnceLock::new();
@@ -54,7 +54,7 @@ impl Lease {
     pub(crate) fn start(id: SessionId, enabled: bool) -> Option<Self> {
         if !enabled { return None; }
         let backend = backend_slot().lock().unwrap().upgrade()?;
-        if !backend.get_preferences().dictation_references_enabled { return None; }
+        if !backend.dictation_references_enabled() { return None; }
         let baseline = crate::clipboard::snapshot()?;
         let dir = STORE.get()?.as_ref()?.begin(&id.to_string(), 0).ok()?;
         let session = Arc::new(Session { backend: Arc::downgrade(&backend), collecting: AtomicBool::new(true), feedback: Mutex::new((0, None)), notice_clock: Mutex::new(NoticeTimer::default()), data: Mutex::new(Data {

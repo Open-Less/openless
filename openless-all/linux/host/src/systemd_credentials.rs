@@ -1,7 +1,3 @@
-//! Machine-key encryption only. Plaintext crosses pipes/in-memory buffers, never
-//! a temporary file, command argument, environment variable, or diagnostic.
-//! CREDENTIALS_DIRECTORY is systemd's protected runtime credential mount, not
-//! an application-managed plaintext fallback.
 use openless_core::{BackendError, BackendErrorCode, SecretValue};
 use sha2::{Digest, Sha256};
 use std::{
@@ -37,8 +33,6 @@ impl MachineCredentials {
             executable: OsString::from("systemd-creds"),
         }
     }
-    /// Verify user-scoped host-key encryption, not merely tool installation.
-    /// Probe bytes cross pipes only; no credential or probe file is persisted.
     pub(crate) fn ensure_available(&self) -> Result<(), BackendError> {
         let name = "--name=openless-backend-probe";
         let probe = b"OpenLess backend availability probe";
@@ -48,7 +42,6 @@ impl MachineCredentials {
         Ok(())
     }
     fn name(service: &str, account: &str) -> String {
-        // Length-prefix both fields: different service/account splits cannot alias.
         let mut hash = Sha256::new();
         hash.update((service.len() as u64).to_be_bytes());
         hash.update(service.as_bytes());
@@ -80,7 +73,6 @@ impl MachineCredentials {
         let encrypted = match bounded_file(&self.directory.join(&name)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // Report a missing tool even for the first, empty store.
                 self.run(&["--version"], vec![])?;
                 return Ok(None);
             }
@@ -107,8 +99,6 @@ impl MachineCredentials {
         value: Option<&SecretValue>,
     ) -> Result<(), BackendError> {
         let name = Self::name(service, account);
-        // A systemd-loaded credential is immutable for this service invocation.
-        // Never pretend to overwrite/delete it and resurrect it on the next read.
         if let Some(path) = self.loaded_path(&name) {
             match std::fs::symlink_metadata(path) {
                 Ok(_) => return Err(BackendError::new(BackendErrorCode::Persistence,
@@ -146,8 +136,6 @@ impl MachineCredentials {
             return Err(failed());
         }
         std::fs::create_dir_all(&self.directory).map_err(|_| failed())?;
-        // Only ciphertext reaches disk. Atomic replacement preserves the previous
-        // value if encryption, writing, syncing or renaming fails.
         let mut temporary =
             tempfile::NamedTempFile::new_in(&self.directory).map_err(|_| failed())?;
         temporary.write_all(&encrypted).map_err(|_| failed())?;
@@ -231,8 +219,6 @@ fn execute(
         Ok(bytes)
     })();
     if result.is_err() {
-        // Terminate the entire process group, then reap. No worker can commit a
-        // late file write: the helper only ever sees pipes, never storage paths.
         unsafe {
             libc::kill(-(pid as i32), libc::SIGKILL);
         }
@@ -267,8 +253,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let helper = temp.path().join("systemd-creds-fixture");
-        // Protocol fixture, NOT encryption. Production delegates authenticated
-        // machine encryption to systemd-creds, never to this test codec.
         std::fs::write(
             &helper,
             r#"#!/bin/sh
@@ -336,8 +320,6 @@ esac
     #[test]
     fn installed_tool_without_working_host_key_is_not_available() {
         let temp = tempfile::tempdir().unwrap();
-        // --version (and even encrypt) may exit successfully without providing
-        // usable encryption/decryption. A successful round trip is required.
         let store = store(temp.path(), "/bin/true");
         assert!(store.ensure_available().is_err());
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);

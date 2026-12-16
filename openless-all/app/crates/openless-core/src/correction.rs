@@ -117,14 +117,24 @@ impl CorrectionRuleStore {
     }
 
     pub fn remove(&self, id: &str) -> Result<(), BackendError> {
+        self.remove_many([id])
+    }
+
+    pub(crate) fn remove_many<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                self.doc
-                    .store(|tx| crate::store::correction_rows::delete(tx, id))?;
-                Ok(())
+                self.doc.store(|tx| {
+                    for id in ids {
+                        crate::store::correction_rows::delete(tx, id)?;
+                    }
+                    Ok(())
+                })
             },
         )
     }

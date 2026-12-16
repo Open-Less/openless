@@ -7,6 +7,12 @@ use openless_core::{
 };
 
 trait LinuxSelectionBridge: Send + Sync + 'static {
+    fn transfer_qa_target(&self, _from: SessionId, _to: SessionId) -> Result<(), BackendError> {
+        Err(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "No captured Ask target",
+        ))
+    }
     fn capture_target(&self, session_id: SessionId) -> Result<String, BackendError>;
     fn apply_target(
         &self,
@@ -33,6 +39,13 @@ struct Fcitx5SelectionBridge {
 }
 
 impl LinuxSelectionBridge for Fcitx5SelectionBridge {
+    fn transfer_qa_target(&self, from: SessionId, to: SessionId) -> Result<(), BackendError> {
+        let mut active = self.active.lock().unwrap();
+        crate::fcitx5::rekey_selection_target(&from.to_string(), &to.to_string())?;
+        *active = Some((to, NativeSelectionKind::Fcitx5, None));
+        Ok(())
+    }
+
     fn capture_target(&self, session_id: SessionId) -> Result<String, BackendError> {
         let fcitx_result = if crate::fcitx5::available() {
             if self.require_focus {
@@ -134,18 +147,19 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
 
     fn revert_target(&self, session_id: SessionId) -> Result<(), BackendError> {
         let mut guard = self.active.lock().unwrap();
-        let Some((active_id, kind, applied)) = guard.take() else {
+        let Some((active_id, _, _)) = guard.as_ref() else {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
                 "the Linux selection target is no longer active",
             ));
         };
-        if active_id != session_id {
+        if *active_id != session_id {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
                 "the Linux selection target is stale",
             ));
         }
+        let (_, kind, applied) = guard.take().unwrap();
         match kind {
             NativeSelectionKind::Fcitx5 => {
                 crate::fcitx5::revert_selection_target(&session_id.to_string())
@@ -169,10 +183,10 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
 
     fn cancel_target(&self, session_id: SessionId) -> Result<(), BackendError> {
         let mut guard = self.active.lock().unwrap();
-        if let Some((active_id, kind, _)) = guard.take() {
-            if active_id == session_id && matches!(kind, NativeSelectionKind::Fcitx5) {
-                return crate::fcitx5::cancel_selection_target(&session_id.to_string());
-            }
+        if guard.as_ref().is_some_and(|(id, _, _)| *id == session_id)
+            && matches!(guard.take(), Some((_, NativeSelectionKind::Fcitx5, _)))
+        {
+            return crate::fcitx5::cancel_selection_target(&session_id.to_string());
         }
         Ok(())
     }
@@ -180,12 +194,14 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
 
 #[derive(Clone)]
 struct LinuxSelectionTarget {
+    voice: bool,
     session_id: SessionId,
     source_text: String,
     replacement_text: Option<String>,
     uncertain_write: Option<BackendError>,
 }
 
+#[derive(Clone)]
 pub struct LinuxSelectionRuntime {
     bridge: Arc<dyn LinuxSelectionBridge>,
     target: Arc<Mutex<Option<LinuxSelectionTarget>>>,
@@ -197,20 +213,51 @@ impl Default for LinuxSelectionRuntime {
     }
 }
 
-struct GuardedBridge { inner:Arc<dyn LinuxSelectionBridge>,claim:Arc<dyn Fn()->bool+Send+Sync> }
+struct GuardedBridge {
+    inner: Arc<dyn LinuxSelectionBridge>,
+    claim: Arc<dyn Fn() -> bool + Send + Sync>,
+}
 impl LinuxSelectionBridge for GuardedBridge {
-    fn capture_target(&self,id:SessionId)->Result<String,BackendError>{self.inner.capture_target(id)}
-    fn apply_target(&self,id:SessionId,source:&str,replacement:&str)->Result<InsertOutcome,BackendError>{
-        if !(self.claim)(){return Err(BackendError::new(BackendErrorCode::Cancelled,"Selection operation was revoked before dispatch"));}
-        self.inner.apply_target(id,source,replacement)
+    fn capture_target(&self, id: SessionId) -> Result<String, BackendError> {
+        self.inner.capture_target(id)
     }
-    fn revert_target(&self,id:SessionId)->Result<(),BackendError>{self.inner.revert_target(id)}
-    fn cancel_target(&self,id:SessionId)->Result<(),BackendError>{self.inner.cancel_target(id)}
+    fn apply_target(
+        &self,
+        id: SessionId,
+        source: &str,
+        replacement: &str,
+    ) -> Result<InsertOutcome, BackendError> {
+        if !(self.claim)() {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "Selection operation was revoked before dispatch",
+            ));
+        }
+        self.inner.apply_target(id, source, replacement)
+    }
+    fn revert_target(&self, id: SessionId) -> Result<(), BackendError> {
+        self.inner.revert_target(id)
+    }
+    fn cancel_target(&self, id: SessionId) -> Result<(), BackendError> {
+        self.inner.cancel_target(id)
+    }
 }
 impl LinuxSelectionRuntime {
-    pub fn apply_guarded(&self,id:SessionId,source:String,replacement:String,claim:Arc<dyn Fn()->bool+Send+Sync>)->BoxFuture<'static,Result<InsertOutcome,BackendError>>{
-        let guarded=Self{bridge:Arc::new(GuardedBridge{inner:self.bridge.clone(),claim}),target:self.target.clone()};
-        guarded.apply(id,source,replacement)
+    pub fn apply_guarded(
+        &self,
+        id: SessionId,
+        source: String,
+        replacement: String,
+        claim: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+        let guarded = Self {
+            bridge: Arc::new(GuardedBridge {
+                inner: self.bridge.clone(),
+                claim,
+            }),
+            target: self.target.clone(),
+        };
+        guarded.apply(id, source, replacement)
     }
     pub fn new() -> Self {
         Self::with_bridge(Arc::new(Fcitx5SelectionBridge {
@@ -239,40 +286,58 @@ impl LinuxSelectionRuntime {
         }))
     }
 
-    fn with_bridge(bridge: Arc<dyn LinuxSelectionBridge>) -> Self {
-        Self {
-            bridge,
-            target: Arc::new(Mutex::new(None)),
-        }
-    }
-}
-
-impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
-    fn protect_original(
+    pub(crate) fn transfer_qa_target(
         &self,
-        _: SessionId,
-        text: String,
-    ) -> BoxFuture<'static, Result<Option<u64>, BackendError>> {
-        Box::pin(async move {
-            #[cfg(target_os = "linux")]
-            tokio::task::spawn_blocking(move || crate::clipboard_fallback::copy_to_system_clipboard(&text))
-                .await
-                .map_err(|error| {
-                    BackendError::new(BackendErrorCode::Platform, error.to_string())
-                })??;
-            #[cfg(not(target_os = "linux"))]
-            tokio::task::spawn_blocking(move || crate::fcitx5::copy_to_clipboard(&text))
-                .await
-                .map_err(|error| {
-                    BackendError::new(BackendErrorCode::Platform, error.to_string())
-                })??;
-            Ok(None)
-        })
+        from: SessionId,
+        to: SessionId,
+        source_text: String,
+    ) -> Result<(), BackendError> {
+        let mut target = self
+            .target
+            .lock()
+            .expect("Linux selection target lock poisoned");
+        if let Some(active) = target.as_ref() {
+            if active.replacement_text.is_none() {
+                return Err(BackendError::new(
+                    BackendErrorCode::Busy,
+                    "Another Linux selection is active",
+                ));
+            }
+            self.bridge.cancel_target(active.session_id)?;
+            *target = None;
+        }
+        self.bridge.transfer_qa_target(from, to)?;
+        *target = Some(LinuxSelectionTarget {
+            voice: true,
+            session_id: to,
+            source_text,
+            replacement_text: None,
+            uncertain_write: None,
+        });
+        Ok(())
     }
-    fn capture(
+
+    pub(crate) fn release_target(&self, id: SessionId) -> Result<(), BackendError> {
+        let mut target = self
+            .target
+            .lock()
+            .expect("Linux selection target lock poisoned");
+        if target
+            .as_ref()
+            .is_some_and(|active| active.session_id == id)
+        {
+            *target = None;
+            return self.bridge.cancel_target(id);
+        }
+        Ok(())
+    }
+
+    fn capture_live(
         &self,
         session_id: SessionId,
         supplied_text: Option<String>,
+        voice: bool,
+        authority: Option<openless_core::SelectionCaptureAuthorization>,
     ) -> BoxFuture<'static, Result<SelectionCapture, BackendError>> {
         let bridge = Arc::clone(&self.bridge);
         let target = Arc::clone(&self.target);
@@ -285,21 +350,35 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
             }
             tokio::task::spawn_blocking(move || {
                 let mut target = target.lock().expect("Linux selection target lock poisoned");
-                if target
-                    .as_ref()
-                    .is_some_and(|active| active.session_id == session_id)
-                {
+                let revoked = || authority.as_ref().is_some_and(|a| !a.allows(session_id));
+                if revoked() {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "Selection capture revoked",
+                    ));
+                }
+                if target.as_ref().is_some_and(|active| {
+                    active.session_id == session_id
+                        || ((voice || active.voice) && active.replacement_text.is_none())
+                }) {
                     return Err(BackendError::new(
                         BackendErrorCode::Busy,
-                        "the Linux selection session is already captured",
+                        "Another Linux selection is active",
                     ));
                 }
                 if let Some(previous) = target.take() {
                     let _ = bridge.cancel_target(previous.session_id);
                 }
-                // 只有一条来源：fcitx5 插件（内部直接问 clipboard addon 要 PRIMARY）。
                 let text = bridge.capture_target(session_id)?;
+                if revoked() {
+                    let _ = bridge.cancel_target(session_id);
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "Selection capture revoked",
+                    ));
+                }
                 *target = Some(LinuxSelectionTarget {
+                    voice,
                     session_id,
                     source_text: text.clone(),
                     replacement_text: None,
@@ -318,6 +397,60 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
                 )
             })?
         })
+    }
+
+    fn with_bridge(bridge: Arc<dyn LinuxSelectionBridge>) -> Self {
+        Self {
+            bridge,
+            target: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
+    fn protect_original(
+        &self,
+        _: SessionId,
+        text: String,
+    ) -> BoxFuture<'static, Result<Option<u64>, BackendError>> {
+        Box::pin(async move {
+            #[cfg(target_os = "linux")]
+            tokio::task::spawn_blocking(move || {
+                crate::clipboard_fallback::copy_to_system_clipboard(&text)
+            })
+            .await
+            .map_err(|error| BackendError::new(BackendErrorCode::Platform, error.to_string()))??;
+            #[cfg(not(target_os = "linux"))]
+            tokio::task::spawn_blocking(move || crate::fcitx5::copy_to_clipboard(&text))
+                .await
+                .map_err(|error| {
+                    BackendError::new(BackendErrorCode::Platform, error.to_string())
+                })??;
+            Ok(None)
+        })
+    }
+    fn capture(
+        &self,
+        session_id: SessionId,
+        supplied_text: Option<String>,
+    ) -> BoxFuture<'static, Result<SelectionCapture, BackendError>> {
+        self.capture_live(session_id, supplied_text, false, None)
+    }
+
+    fn capture_authorized(
+        &self,
+        session_id: SessionId,
+        supplied_text: Option<String>,
+        authority: openless_core::SelectionCaptureAuthorization,
+    ) -> BoxFuture<'static, Result<SelectionCapture, BackendError>> {
+        self.capture_live(session_id, supplied_text, false, Some(authority))
+    }
+
+    fn capture_for_voice(
+        &self,
+        session_id: SessionId,
+    ) -> BoxFuture<'static, Result<SelectionCapture, BackendError>> {
+        self.capture_live(session_id, None, true, None)
     }
 
     fn apply(
@@ -343,11 +476,18 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
                         "the Linux selection changed before replacement",
                     ));
                 }
-                if let Some(error) = &active.uncertain_write { return Err(error.clone()); }
+                if let Some(error) = &active.uncertain_write {
+                    return Err(error.clone());
+                }
                 match bridge.apply_target(session_id, &source_text, &replacement_text) {
-                    Ok(outcome) => { active.replacement_text = Some(replacement_text); Ok(outcome) }
+                    Ok(outcome) => {
+                        active.replacement_text = Some(replacement_text);
+                        Ok(outcome)
+                    }
                     Err(error) => {
-                        if error.code == BackendErrorCode::OutcomeUnknown { active.uncertain_write = Some(error.clone()); }
+                        if error.code == BackendErrorCode::OutcomeUnknown {
+                            active.uncertain_write = Some(error.clone());
+                        }
                         Err(error)
                     }
                 }
@@ -404,7 +544,9 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
                         "the Linux selection revert ticket is stale",
                     ));
                 }
-                if let Some(error) = &active.uncertain_write { return Err(error.clone()); }
+                if let Some(error) = &active.uncertain_write {
+                    return Err(error.clone());
+                }
                 active.replacement_text.as_deref().ok_or_else(|| {
                     BackendError::new(
                         BackendErrorCode::InvalidState,
@@ -412,7 +554,10 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
                     )
                 })?;
                 let result = bridge.revert_target(session_id);
-                if result.as_ref().is_err_and(|error| error.code == BackendErrorCode::OutcomeUnknown) {
+                if result
+                    .as_ref()
+                    .is_err_and(|error| error.code == BackendErrorCode::OutcomeUnknown)
+                {
                     target.as_mut().unwrap().uncertain_write = result.as_ref().err().cloned();
                 }
                 result?;
@@ -430,27 +575,16 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
     }
 
     fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
-        let bridge = Arc::clone(&self.bridge);
-        let target = Arc::clone(&self.target);
+        let runtime = self.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let mut target = target.lock().expect("Linux selection target lock poisoned");
-                if target
-                    .as_ref()
-                    .is_some_and(|active| active.session_id == session_id)
-                {
-                    bridge.cancel_target(session_id)?;
-                    *target = None;
-                }
-                Ok(())
-            })
-            .await
-            .map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Platform,
-                    format!("Linux selection cancel task failed: {error}"),
-                )
-            })?
+            tokio::task::spawn_blocking(move || runtime.release_target(session_id))
+                .await
+                .map_err(|error| {
+                    BackendError::new(
+                        BackendErrorCode::Platform,
+                        format!("Linux selection cancel task failed: {error}"),
+                    )
+                })?
         })
     }
 }

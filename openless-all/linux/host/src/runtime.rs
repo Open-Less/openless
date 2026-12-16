@@ -12,11 +12,6 @@ pub struct LinuxRuntimePumpResult {
     pub errors: Vec<BackendError>,
 }
 
-/// Owns every non-UI Linux background resource that must stop before the
-/// shared backend shuts down.
-///
-/// The UI team may keep this beside its app state and schedule `pump()` on
-/// the host Tokio runtime. No UI type crosses this interface.
 pub struct LinuxNativeRuntime {
     host: std::sync::Arc<LinuxHost>,
     startup: openless_core::StartupSnapshot,
@@ -32,12 +27,6 @@ impl LinuxNativeRuntime {
         hotkeys: Option<Fcitx5HotkeyListener>,
     ) -> Result<Self, BackendError> {
         let initialized = async {
-            // fcitx5 starts with no OpenLess shortcuts on a clean installation.
-            // Hydrate its native registrations from the same Core target used by
-            // settings transactions before accepting any input. When the optional
-            // listener is unavailable, skip this effect entirely: attempting a
-            // registration against a missing DBus service would make app startup
-            // fatal, which defeats the degraded-mode contract.
             if hotkeys.is_some() {
                 let target = openless_core::HotkeyRuntimeTarget::from_preferences(
                     &backend.backend.get_preferences(),
@@ -123,11 +112,6 @@ impl LinuxNativeRuntime {
         &self.host_actions
     }
 
-    /// Whether the fcitx5 global-hotkey listener came up.
-    ///
-    /// Tauri hides the 「快捷键」 settings section when the platform has no
-    /// desktop hotkey (`visibleSettingsSections(supportsDesktopHotkey)`); the
-    /// UI rail needs the same honest answer instead of always showing it.
     pub fn hotkeys_available(&self) -> bool {
         self.hotkeys.is_some()
     }
@@ -163,8 +147,6 @@ impl LinuxNativeRuntime {
         (launch_intents, hotkey_events, errors)
     }
 
-    /// Drain currently queued native events without blocking on DBus or Unix
-    /// sockets, then execute their shared core use-cases asynchronously.
     pub async fn pump(&self) -> LinuxRuntimePumpResult {
         let mut result = LinuxRuntimePumpResult::default();
         let (launch_intents, hotkey_events, errors) = self.drain_native_events();
@@ -189,8 +171,6 @@ impl LinuxNativeRuntime {
         result
     }
 
-    /// Stop/join native listeners before asking the shared backend to cancel
-    /// sessions and flush its lifecycle.
     pub async fn shutdown(mut self) -> Result<(), BackendError> {
         self.hotkeys.take();
         self.broker.take();
@@ -281,10 +261,6 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         let host_actions = Arc::new(LinuxHostActions::default());
-        // LinuxNativeRuntime is a production shell: even when Remote Input is
-        // disabled it synchronizes locale/config through the real Core service.
-        // Supplying that boundary here keeps the test honest and prevents an
-        // Unsupported fallback from silently returning to production startup.
         let mut services = BackendServices::unsupported();
         services.remote_input = Arc::new(
             RemoteInputService::new(Arc::new(RecordingRemoteInputRuntime::default()), 8443, "en")
@@ -307,8 +283,6 @@ mod tests {
         .unwrap();
 
         assert!(backend.snapshot().running);
-        // No listener was supplied: native registration is intentionally skipped
-        // so a missing fcitx5 service cannot make Core startup fatal.
         assert!(hotkeys.targets.lock().unwrap().is_empty());
         assert_eq!(
             runtime.startup_snapshot().contract_version,

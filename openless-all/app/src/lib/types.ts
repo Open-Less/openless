@@ -53,7 +53,6 @@ export type HistoryReferenceKind = 'text' | 'link' | 'image' | 'file' | 'directo
 export interface HistoryReference {
   sequence: number;
   kind: HistoryReferenceKind;
-  /** 1-based image number within this history entry (1 -> 图片一 / Image 1). */
   imageIndex?: number | null;
   name?: string | null;
   text?: string | null;
@@ -423,7 +422,6 @@ export type AudioDspStage =
   | 'agc'
   | 'vad';
 export interface AudioDspConfig {
-  /** 回声消除算法：轻量 NLMS 省 CPU，aec7 模型抑制更强但约 3 倍开销。 */
   aecMode: 'off' | 'light' | 'model';
   androidAecEnabled?: boolean;
   androidNoiseSuppressionEnabled?: boolean;
@@ -687,9 +685,7 @@ export interface UserPreferences {
   /** Whether to keep the raw microphone audio file (wav) per session, for debugging ASR misrecognition / mic sensitivity.
    *  Default false. When on, it uses disk space and follows the same cleanup policy as historyRetentionDays. */
   recordAudioForDebug: boolean;
-  /** 调试录音：追加保存「处理后」的音频（主档案 `<session>.wav`）。 */
   debugArchiveProcessed: boolean;
-  /** 调试录音：额外保存「处理前」的 `<session>.raw.wav`，用于 A/B 对照。 */
   debugArchiveRaw: boolean;
   /** Number of recent wav files kept in recordings/. null = follows the 200 hard cap; 1..=200 for user-defined values.
    *  Decoupled from historyMaxEntries — many text entries with only the 5 most recent wavs is a valid combination. */
@@ -992,14 +988,12 @@ export interface PlatformCapabilities {
   supportsTray: boolean;
   supportsOverlay: boolean;
   supportsImeInput: boolean;
-  /** 插入方式是否包含「写剪贴板 → 模拟粘贴」。Linux 走 fcitx5 commitString，不经过剪贴板。 */
   supportsClipboardPasteInsertion?: boolean;
   supportsLocalAsr: boolean;
   supportsLocalQwen3Mlx: boolean;
   supportsInAppDictation: boolean;
   supportsAutoUpdate: boolean;
   supportsVoiceEdit: boolean;
-  /** 我们自己的 Linux 宿主（GTK+WebKit / Qt+CEF）。用于「Linux 版本」专属裁剪。 */
   linuxHost?: boolean;
 }
 

@@ -28,6 +28,46 @@ pub enum HostAction {
     Notify(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapsuleMenu {
+    Language,
+    Style,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum WindowCommand {
+    Snapshot,
+    FocusAsk,
+    ExpandAsk(bool),
+    Menu {
+        session: SessionId,
+        kind: CapsuleMenu,
+        open: bool,
+    },
+    Transcript {
+        session: SessionId,
+        visible: bool,
+    },
+    DismissFallback {
+        presentation: Option<u64>,
+    },
+}
+
+#[derive(Default)]
+pub struct WindowState {
+    pub session: Option<SessionId>,
+    pub transcript_visible: bool,
+    pub menu: Option<CapsuleMenu>,
+    pub fallback: Option<(u64, f32)>,
+}
+
+/// Commands expire in the queue. Only the window owner acknowledges a change.
+pub struct WindowRequest {
+    pub command: WindowCommand,
+    pub deadline: std::time::Instant,
+    pub reply: std::sync::mpsc::SyncSender<Result<WindowState, String>>,
+}
+
 /// Host-owned blocking filesystem. Core retains publication, recovery and E2EE policy.
 /// Implementations must preserve create-new exclusivity, atomic same-volume rename,
 /// owner-only Unix secrets, and the host's directory durability semantics.

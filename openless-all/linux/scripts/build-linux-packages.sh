@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ubuntu builds the deb; only the React bundle is shared with the Fedora build.
+# Build each package with the target distribution's native libraries.
 set -euo pipefail
 app=$(cd "$(dirname "$0")/../../app" && pwd)
 repo=$(cd "$app/../.." && pwd)
@@ -9,7 +9,7 @@ format=${1:-all}
 case "$format" in all|deb|rpm|collect) ;; *) echo "Unknown format: $format" >&2; exit 2 ;; esac
 
 if [[ $format == all || $format == deb ]]; then
-  bash ../linux/scripts/package-linux-qt.sh --formats deb
+  bash ../linux/scripts/package-linux.sh --formats deb
   bash ../linux/scripts/verify-linux-host-packages.sh --formats deb
   [[ $format != deb ]] || exit 0
 fi

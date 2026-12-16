@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isPreviewHost, isLinuxHost } from '../../runtime/environment';
+import { isPreviewHost } from '../../runtime/environment';
 import {
   listenMicrophoneLevelChanges,
   startMicrophoneLevelMonitor,
   stopMicrophoneLevelMonitor,
-  renewLinuxMicrophoneLevelMonitor,
 } from '../../api/input';
 import type { MicrophoneDevice } from '../../api/contracts';
 import { SelectLite, type SelectOption } from '../../components/ui/SelectLite';
-import { useMobileLayout } from '../../lib/useMobileLayout';
 
 interface MicrophoneSelectProps {
   devices: MicrophoneDevice[];
@@ -26,7 +24,6 @@ export function MicrophoneSelect({
   onOpen,
 }: MicrophoneSelectProps) {
   const { t } = useTranslation();
-  const mobile = useMobileLayout();
   const [open, setOpen] = useState(false);
   const [level, setLevel] = useState(0);
   const monitorQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -45,7 +42,6 @@ export function MicrophoneSelect({
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     let timer: number | undefined;
-    let renew: number | undefined;
     const dismiss = () => setOpen(false);
     const visibility = () => {
       if (document.visibilityState === 'hidden') dismiss();
@@ -67,14 +63,6 @@ export function MicrophoneSelect({
             }
             unlisten = stopListening;
             await startMicrophoneLevelMonitor(selectedName);
-            if (!cancelled && isLinuxHost())
-              renew = window.setInterval(() => {
-                void renewLinuxMicrophoneLevelMonitor()
-                  .then((alive) => {
-                    if (!alive) dismiss();
-                  })
-                  .catch(dismiss);
-              }, 1000);
             if (cancelled) {
               unlisten?.();
               unlisten = undefined;
@@ -101,7 +89,6 @@ export function MicrophoneSelect({
     }, 140);
     return () => {
       cancelled = true;
-      if (renew !== undefined) window.clearInterval(renew);
       window.removeEventListener('blur', dismiss);
       document.removeEventListener('visibilitychange', visibility);
       if (timer !== undefined) window.clearTimeout(timer);
@@ -139,7 +126,7 @@ export function MicrophoneSelect({
         setOpen(next);
         if (next) onOpen?.();
       }}
-      style={{ width: mobile ? '100%' : 200, maxWidth: '100%', minWidth: 0 }}
+      style={{ width: '100%', maxWidth: '100%', minWidth: 0 }}
     />
   );
 }

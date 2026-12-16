@@ -1,5 +1,3 @@
-//! Multi-API Linux clipboard delivery for Wayland, X11, and Fcitx5 sessions.
-//! Never activates Fcitx5 or leaves child stdout/stderr pipes hanging open.
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
@@ -30,7 +28,6 @@ impl ClipboardBackend {
     }
 }
 
-/// Passive executable-presence check, not proof that a display accepts writes.
 pub fn clipboard_tool_present(backend: ClipboardBackend) -> bool {
     let program = match backend {
         ClipboardBackend::WaylandWlCopy => "wl-copy",
@@ -50,7 +47,6 @@ fn executable_in_path(program: &str, path: &std::ffi::OsStr) -> bool {
     })
 }
 
-/// Ordered fallback candidates; their tools may be absent or unusable.
 pub fn clipboard_candidates(
     wayland_display: Option<&str>,
     x11_display: Option<&str>,
@@ -157,7 +153,7 @@ fn run_clipboard_tool_with_budget(
             Err(_) => return Err(if sent > 0 { unknown() } else { failed() }),
         }
     }
-    drop(stdin); // Clipboard owners must receive EOF, including for empty text.
+    drop(stdin);
     loop {
         match child.0.try_wait() {
             Ok(Some(status)) => {
@@ -165,8 +161,6 @@ fn run_clipboard_tool_with_budget(
                 return if status.success() {
                     Ok(())
                 } else if sent != 0 || text.is_empty() {
-                    // Once a payload (including empty EOF) reached the tool,
-                    // a nonzero exit does not prove the clipboard was untouched.
                     Err(unknown())
                 } else {
                     Err(BackendError::new(
@@ -185,10 +179,6 @@ fn run_clipboard_tool_with_budget(
     }
 }
 
-/// Copies UTF-8 text to the best available Linux clipboard backend.
-///
-/// Order: `wl-copy` (Wayland) -> `xclip` / `xsel` (X11/XWayland) -> running
-/// Fcitx5 addon (passive check only; never activates Fcitx5).
 pub fn copy_to_system_clipboard(text: &str) -> Result<ClipboardBackend, BackendError> {
     let wayland = std::env::var("WAYLAND_DISPLAY").ok();
     let x11 = std::env::var("DISPLAY").ok();
@@ -210,8 +200,6 @@ pub fn copy_to_system_clipboard(text: &str) -> Result<ClipboardBackend, BackendE
         };
         match attempt {
             Ok(()) => {
-                // Best-effort sync to a running Fcitx5 clipboard cache when a
-                // Wayland/X11 tool handled the primary system clipboard write.
                 if backend != ClipboardBackend::Fcitx5 && fcitx5_ready {
                     let _ = crate::fcitx5::copy_to_clipboard(text);
                 }
@@ -248,16 +236,12 @@ fn read_tool_stdout(program: &str, args: &[&str]) -> Result<Option<String>, Stri
             .map_err(|_| format!("{program}: selection is not UTF-8"))?;
         return Ok((!text.trim().is_empty()).then_some(text));
     }
-    // wl-paste / xclip / xsel exit with code 1 when the PRIMARY selection is empty.
     if output.status.code() == Some(1) {
         return Ok(None);
     }
     Err(format!("{program} exited with {}", output.status))
 }
 
-/// Reads the current X11/Wayland PRIMARY selection as a fallback when neither
-/// Fcitx5 nor AT-SPI2 provided a selection target. Refuses to read when the
-/// detected active application is a sensitive app (password manager / terminal).
 pub fn read_primary_selection() -> Result<Option<String>, BackendError> {
     if let Some(program) = crate::active_window::detect_active_program() {
         if crate::host_context::is_sensitive_program(&program) {
@@ -275,8 +259,6 @@ pub fn read_primary_selection() -> Result<Option<String>, BackendError> {
     if has_wayland {
         match read_tool_stdout("wl-paste", &["--primary", "--no-newline"]) {
             Ok(Some(text)) => return Ok(Some(text)),
-            // A definite empty Wayland selection is not permission to read a
-            // potentially stale PRIMARY selection from another X11 client.
             Ok(None) => return Ok(None),
             Err(error) => errors.push(error),
         }

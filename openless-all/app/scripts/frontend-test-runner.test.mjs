@@ -12,8 +12,6 @@ for (const expected of [
   'scripts/macos-audio-usage-description-contract.test.mjs',
   'scripts/build-version-sync.test.mjs',
   'src/lib/hotkeySideModifiers.test.ts',
-  'src/lib/windowHotkeyFallback.test.ts',
-  'src/features/capsule/referenceBadgeView.test.ts',
   'src/features/settings/shell/navigation.test.ts',
 ]) {
   assert(discovered.includes(expected), `aggregate discovery omitted ${expected}`);

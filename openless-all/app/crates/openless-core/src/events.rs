@@ -543,6 +543,10 @@ impl EventBus {
         let _ = self.sender.send(event);
     }
 
+    pub(crate) fn current_sequence(&self) -> u64 {
+        self.sequence.load(Ordering::Acquire)
+    }
+
     pub fn subscribe(&self) -> EventSubscription {
         EventSubscription {
             receiver: self.sender.subscribe(),

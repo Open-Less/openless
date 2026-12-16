@@ -18,20 +18,12 @@ pub(crate) const OBJECT_PATH: &str = "/openless";
 pub(crate) const INTERFACE: &str = "org.fcitx.Fcitx.OpenLess1";
 #[cfg(target_os = "linux")]
 const TIMEOUT: Duration = Duration::from_secs(3);
-/// Budget for the addon interface to answer once a reload was requested. Only a
-/// missing interface consumes it; a daemon that refuses to replace itself does
-/// not.
 #[cfg(target_os = "linux")]
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a replaced daemon gets to hand the `org.fcitx.Fcitx5` name over
-/// before the host accepts the addon copy that is already serving.
 #[cfg(target_os = "linux")]
 const OWNER_CHANGE_GRACE: Duration = Duration::from_secs(3);
 #[cfg(target_os = "linux")]
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// fcitx5's own management interface. `Restart` makes the daemon replace
-/// itself in place: the call returns immediately and nothing of ours is
-/// inherited, unlike the `fcitx5 -r` command (see `reload_running_fcitx5`).
 #[cfg(target_os = "linux")]
 pub(crate) const CONTROLLER_PATH: &str = "/controller";
 #[cfg(target_os = "linux")]
@@ -39,8 +31,6 @@ pub(crate) const CONTROLLER_INTERFACE: &str = "org.fcitx.Fcitx.Controller1";
 #[cfg(target_os = "linux")]
 const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Read-only diagnostics: never address an activatable well-known service.
-/// Resolve its existing unique owner first, then introspect that exact owner.
 pub fn plugin_diagnostics() -> serde_json::Value {
     let installed = system_plugin_available() || std::env::var("HOME").ok().is_some_and(|home|
         Path::new(&home).join(".local/lib/fcitx5/libopenless.so").is_file());
@@ -116,7 +106,6 @@ fn user_plugin_available(plan: &FcitxPluginInstallPlan) -> bool {
     plan.target_library.is_file() && plan.target_config.is_file()
 }
 
-/// 公开给宿主：设置页要显示「插件装没装」，不需要触碰安装流程。
 pub fn plugin_available() -> bool {
     system_plugin_available()
 }
@@ -149,21 +138,13 @@ fn system_plugin_available() -> bool {
         .any(|dir| dir.join("libopenless.so").is_file())
 }
 
-/// Path of the installed addon library the running fcitx5 would load: the user
-/// install wins over the system one because fcitx5 searches it first.
-/// Which copy of the addon fcitx5 will actually load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PluginSource {
-    /// The package's `/usr/.../fcitx5/libopenless.so`.
     System,
-    /// A per-user copy in `~/.local/` (manual install / AppImage).
     User,
     None,
 }
 
-/// The package copy wins over a per-user copy. fcitx5 searches the user addon
-/// directory first, so a leftover `~/.local` copy from an older manual install
-/// would otherwise keep shadowing every package upgrade forever.
 pub(crate) fn resolve_plugin_source(system: Option<&Path>, user: &Path) -> PluginSource {
     if system.is_some() {
         PluginSource::System
@@ -174,31 +155,17 @@ pub(crate) fn resolve_plugin_source(system: Option<&Path>, user: &Path) -> Plugi
     }
 }
 
-/// A per-user copy is stale when the package already provides the addon and the
-/// per-user files are still there to shadow it.
 pub(crate) fn shadows_package_plugin(system_present: bool, user_library: &Path) -> bool {
     system_present && user_library.is_file()
 }
 
-/// Reasons fcitx5 has to be restarted before a plugin change takes effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReloadReason {
-    /// The installed plugin's content differs from the one we last loaded.
     ContentChanged,
-    /// Same content, but the file is newer than the running daemon (a package
-    /// upgrade replaced the image the daemon still holds).
     NewerThanDaemon,
-    /// The daemon has a *different* library mapped (a stale manual install, or
-    /// the pre-upgrade package image). Restarting is the only way to make it
-    /// pick up the copy we ship.
     DaemonHoldsOtherCopy,
 }
 
-/// Whether the running fcitx5 must be restarted.
-///
-/// `marker` is the fingerprint of the plugin content recorded the last time the
-/// host looked at it; a missing marker means "unknown baseline" and is treated
-/// as a change (one restart, then the marker exists and the check is exact).
 pub(crate) fn reload_reason(
     marker: Option<&str>,
     current: &str,
@@ -217,12 +184,10 @@ pub(crate) fn reload_reason(
     None
 }
 
-/// Where the fingerprint of the plugin content last handed to fcitx5 lives.
 pub fn plugin_fingerprint_path(data_dir: &Path) -> PathBuf {
     data_dir.join("fcitx5-plugin.sha256")
 }
 
-/// sha256 of a file, or `None` when it cannot be read.
 pub(crate) fn file_fingerprint(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
     let bytes = std::fs::read(path).ok()?;
@@ -237,8 +202,6 @@ pub(crate) fn file_fingerprint(path: &Path) -> Option<String> {
     )
 }
 
-/// Drop a per-user copy that would shadow the package's addon, so a package
-/// upgrade always wins. Best effort: a failure is a warning, never fatal.
 fn remove_shadowing_user_copy(plan: &FcitxPluginInstallPlan, system_present: bool) -> bool {
     if !shadows_package_plugin(system_present, &plan.target_library) {
         return false;
@@ -268,13 +231,6 @@ fn installed_plugin_library(plan: &FcitxPluginInstallPlan) -> Option<PathBuf> {
     }
 }
 
-/// Addon-library search order, mirroring how fcitx5 resolves `Library=`.
-///
-/// The packaging prefix (Debian multiarch, e.g. `/usr/lib/x86_64-linux-gnu`)
-/// comes first because that is where the .deb/.rpm puts the plugin and what
-/// package upgrades replace. A manually installed `/usr/local` copy is last on
-/// purpose: it is never upgraded by the package manager, so treating it as
-/// "the packaged plugin" made every start believe the plugin had changed.
 pub(crate) fn plugin_library_search_dirs(usr_lib_subdirs: &[String]) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut push = |dir: PathBuf| {
@@ -287,14 +243,9 @@ pub(crate) fn plugin_library_search_dirs(usr_lib_subdirs: &[String]) -> Vec<Path
     }
     push(PathBuf::from("/usr/lib/fcitx5"));
     push(PathBuf::from("/usr/lib64/fcitx5"));
-    // /usr/local is deliberately *not* a package path: anything there is a
-    // leftover manual install that dpkg never replaces. Treating it as "the
-    // packaged plugin" made every start believe the addon had changed and
-    // kept a stale build live; `report_stale_manual_plugin` removes it instead.
     dirs
 }
 
-/// Sub-directory names of `/usr/lib` (the multiarch triples).
 fn usr_lib_subdirs() -> Vec<String> {
     std::fs::read_dir("/usr/lib")
         .map(|entries| {
@@ -307,7 +258,6 @@ fn usr_lib_subdirs() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The package's addon library, found through the same directories fcitx5 uses.
 fn system_plugin_library() -> Option<PathBuf> {
     plugin_library_search_dirs(&usr_lib_subdirs())
         .into_iter()
@@ -315,13 +265,8 @@ fn system_plugin_library() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// Which `libopenless.so` the running daemon actually mapped, read from
-/// `/proc/<pid>/maps`. This is the authoritative answer to "what is live".
 pub(crate) fn parse_maps_plugin_path(maps: &str) -> Option<PathBuf> {
     maps.lines().find_map(|line| {
-        // The kernel appends " (deleted)" to a mapping whose inode was replaced
-        // underneath the daemon — the package-upgrade case this check exists
-        // for — so the suffix must not hide the copy fcitx5 actually loaded.
         let line = line.strip_suffix(" (deleted)").unwrap_or(line);
         let path = line.split_whitespace().last()?;
         path.ends_with("/libopenless.so")
@@ -341,10 +286,6 @@ fn running_daemon_plugin() -> Option<PathBuf> {
     None
 }
 
-/// Point out (and drop when we may) an OpenLess plugin left behind by an older
-/// manual install under `/usr/local`: dpkg never replaces it, it can shadow the
-/// packaged copy for fcitx5, and it makes fingerprint checks ambiguous.
-/// Only our own `libopenless.so` / `openless.conf` are ever touched.
 fn report_stale_manual_plugin(installed: &Path, installed_fingerprint: &str) {
     let library = PathBuf::from("/usr/local/lib/fcitx5/libopenless.so");
     let config = PathBuf::from("/usr/local/share/fcitx5/addon/openless.conf");
@@ -364,9 +305,6 @@ fn report_stale_manual_plugin(installed: &Path, installed_fingerprint: &str) {
                 library.display(),
                 installed.display()
             );
-            // The addon conf in the same prefix shadows the packaged one; with
-            // the library gone fcitx5 would fail to load `openless` at all, so
-            // drop it as well (only ever our own file).
             match std::fs::remove_file(&config) {
                 Ok(()) => log::warn!("[fcitx] removed the stale manual addon config {}", config.display()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -389,7 +327,6 @@ fn report_stale_manual_plugin(installed: &Path, installed_fingerprint: &str) {
     }
 }
 
-/// `/proc/stat` -> `btime` (boot time as a UNIX timestamp in seconds).
 pub(crate) fn parse_boot_time(proc_stat: &str) -> Option<u64> {
     proc_stat.lines().find_map(|line| {
         line.strip_prefix("btime ")
@@ -397,40 +334,25 @@ pub(crate) fn parse_boot_time(proc_stat: &str) -> Option<u64> {
     })
 }
 
-/// `/proc/<pid>/stat` -> process start time in clock ticks since boot.
-///
-/// The second field is the executable name in parentheses and may contain
-/// spaces, so split after the last ')' before counting fields.
 pub(crate) fn parse_process_start_ticks(proc_pid_stat: &str) -> Option<u64> {
     let after_comm = proc_pid_stat.rsplit_once(')')?.1;
     let mut fields = after_comm.split_whitespace();
-    // After the comm field, state is field 3; starttime is field 22 => the 20th
-    // field of the remaining slice.
     fields.nth(19)?.parse::<u64>().ok()
 }
 
-/// USER_HZ for /proc values is 100 on Linux regardless of the kernel HZ.
 const PROC_CLOCK_TICKS: u64 = 100;
 
-/// True when the installed addon library is newer than the running fcitx5, i.e.
-/// a package upgrade replaced the .so while the daemon still holds the old
-/// image. Without a restart the new matching rules never take effect.
 pub(crate) fn plugin_is_newer_than_running_fcitx5(
     plugin_modified: u64,
     boot_time: u64,
     process_start_ticks: u64,
 ) -> bool {
     let process_started = boot_time + process_start_ticks / PROC_CLOCK_TICKS;
-    // One second of slack: both timestamps are second-resolution.
     plugin_modified > process_started.saturating_add(1)
 }
 
-/// Restart fcitx5 when the installed addon is newer than the running daemon so
-/// an upgraded plugin is actually loaded. Returns true when fcitx5 was replaced.
 pub fn reload_fcitx5_if_plugin_updated(plan: &FcitxPluginInstallPlan, data_dir: &Path) -> bool {
     let system = system_plugin_library();
-    // A leftover per-user copy shadows the package plugin in fcitx5's search
-    // order, so drop it first and judge the package's copy.
     remove_shadowing_user_copy(plan, system.is_some());
     let Some(library) = installed_plugin_library(plan) else {
         return false;
@@ -444,8 +366,6 @@ pub fn reload_fcitx5_if_plugin_updated(plan: &FcitxPluginInstallPlan, data_dir: 
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty());
     let newer = plugin_written_after_running_daemon(&library);
-    // Judge the copy fcitx5 actually mapped: a leftover manual install in a
-    // legacy prefix is never replaced by the package manager.
     let loaded = running_daemon_plugin();
     let daemon_loaded = loaded.as_deref();
     report_stale_manual_plugin(&library, &current);
@@ -472,9 +392,6 @@ pub fn reload_fcitx5_if_plugin_updated(plan: &FcitxPluginInstallPlan, data_dir: 
         newer,
         daemon_holds_installed_copy,
     );
-    // Record the fingerprint *before* asking for the restart (and also when no
-    // restart is needed): a daemon that never comes back, or a start that had
-    // nothing to do, must not make the next start repeat the decision.
     if let Some(parent) = fingerprint_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -488,7 +405,6 @@ pub fn reload_fcitx5_if_plugin_updated(plan: &FcitxPluginInstallPlan, data_dir: 
     reload_running_fcitx5()
 }
 
-/// Whether the addon file is newer than the running fcitx5 process.
 fn plugin_written_after_running_daemon(library: &Path) -> bool {
     let Some(modified) = std::fs::metadata(library)
         .and_then(|metadata| metadata.modified())
@@ -516,7 +432,6 @@ fn plugin_written_after_running_daemon(library: &Path) -> bool {
     plugin_is_newer_than_running_fcitx5(modified, boot_time, start_ticks)
 }
 
-/// PID of the running fcitx5, by scanning /proc for the process name.
 #[cfg(target_os = "linux")]
 fn fcitx5_process_id() -> Option<u32> {
     for entry in std::fs::read_dir("/proc").ok()?.flatten() {
@@ -580,8 +495,6 @@ impl Drop for FcitxTargetLease {
         crate::dictation_references::retire(self.id);
         #[cfg(target_os = "linux")]
         if let Some(ticket) = self.claim_release() {
-            // Also release captures cancelled during context/credential waits,
-            // before an insertion session ever existed. Never block UI Drop.
             let _ = std::thread::Builder::new().name("openless-target-release".into()).spawn(move || {
                 let _ = send_bool_message("CancelDictationTarget", |message| message.append1(ticket));
             });
@@ -607,8 +520,6 @@ impl TextInserter for Fcitx5TextInserter {
         }
         let app = linux_input_app(&lease.program);
         let target = std::sync::Arc::new(lease);
-        // Return a bound adapter even when capture failed: a later begin must
-        // fail/copy for this ticket, never recapture a newly focused window.
         Some(openless_core::CapturedTextTarget {
             inserter: std::sync::Arc::new(Self { bound: Some(target.clone()), ..self.clone() }),
             host_context: std::sync::Arc::new(crate::host_context::LinuxHostContextAdapter::for_target(target, app)),
@@ -637,8 +548,6 @@ impl TextInserter for Fcitx5TextInserter {
             if !pre_captured {
                 let capture_ticket = ticket.clone();
                 let capture_owner = target.clone();
-                // A missing native target is a supported clipboard fallback,
-                // not permission to choose a new window after transcription.
                 let _ = tokio::task::spawn_blocking(move || {
                     let captured = send_bool_message("CaptureDictationTarget", |message| {
                         message.append1(capture_ticket)
@@ -668,7 +577,6 @@ struct Fcitx5InsertionSession {
     references_enabled: bool,
     restore_clipboard: bool,
     closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    // Serialize native delivery; remember ambiguity across chunks and finalization.
     delivery: std::sync::Arc<tokio::sync::Mutex<Option<BackendError>>>,
 }
 
@@ -944,13 +852,11 @@ fn deliver_materials(ticket: &str, parts: &[openless_core::dictation_references:
             DeliveryPart::Image { path, fallback } => {
                 if let Some(image_receipt) = crate::clipboard::write_image(path)? {
                     receipt = image_receipt;
-                    // The attributable offer must still be current immediately
-                    // before asking the plugin to dispatch to its checked range.
                     if !crate::clipboard::owns(&receipt) { recover(index, &receipt)?; return Ok(InsertOutcome::PasteSent); }
                     match send_bool_message("PasteDictationTarget", |message| message.append1(ticket.to_owned())) {
                         Ok(true) => { dispatched = true; image_attempt = true; std::thread::sleep(Duration::from_millis(750)); None }
                         Ok(false) => Some(fallback.as_str()),
-                        Err(error) => return Err(unknown_write(error)), // No recovery copy after unknown dispatch.
+                        Err(error) => return Err(unknown_write(error)),
                     }
                 } else {
                     Some(fallback.as_str())
@@ -1048,8 +954,6 @@ fn send_string_message_with_timeout(
         .map_err(|error| platform_error(format!("invalid fcitx5 {method} reply: {error}")))
 }
 
-/// The addon watches this private connection's lifetime: dropping the lease (even
-/// on backend crash) restores normal input without persisting temporary bindings.
 #[cfg(target_os = "linux")]
 pub fn shortcut_capture_lease() -> Result<Option<dbus::blocking::SyncConnection>, BackendError> {
     use dbus::blocking::BlockingSender;
@@ -1246,22 +1150,14 @@ pub(crate) fn rekey_selection_target(_: &str, _: &str) -> Result<(), BackendErro
     ))
 }
 
-/// 焦点输入上下文自报的 surrounding text。
-///
-/// Linux 的光标上下文（给润色的前后文）与自动学词（观察用户是否改了刚插入的
-/// 文本）都以它为准：宿主本来就在这条输入链路里提交文字，应用自报的光标位置
-/// 比遍历无障碍树（AT-SPI）可靠，也不需要额外权限。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SurroundingText {
-    /// 应用名（fcitx5 的 `ic->program()`），用于敏感应用门禁。
     pub program: String,
     pub text: String,
-    /// 光标偏移（**字符**数，不是字节）。
     pub cursor: usize,
     pub anchor: usize,
 }
 
-/// 读取 surrounding text。`Ok(None)` = 焦点应用不支持（valid=0）。
 #[cfg(target_os = "linux")]
 pub fn surrounding_text() -> Result<Option<SurroundingText>, BackendError> {
     if !available() { return Ok(None); }
@@ -1269,9 +1165,6 @@ pub fn surrounding_text() -> Result<Option<SurroundingText>, BackendError> {
     Ok(parse_surrounding_text(&raw))
 }
 
-/// 解析插件返回的 `valid\x1fprogram\x1fcursor\x1fanchor\x1ftext`。
-///
-/// 文本在最后一段，所以按 5 段切分；程序名与偏移都是纯量，不会包含分隔符。
 pub(crate) fn parse_surrounding_text(raw: &str) -> Option<SurroundingText> {
     const SEP: char = '\u{1f}';
     let mut parts = raw.splitn(5, SEP);
@@ -1288,7 +1181,6 @@ pub(crate) fn parse_surrounding_text(raw: &str) -> Option<SurroundingText> {
     })
 }
 
-/// 非 Linux 构建里 surrounding text 不可用（宿主只在 Linux 上跑）。
 #[cfg(not(target_os = "linux"))]
 pub fn surrounding_text() -> Result<Option<SurroundingText>, BackendError> {
     Ok(None)
@@ -1334,31 +1226,17 @@ pub fn selection_text() -> Result<String, BackendError> {
 
 #[cfg(target_os = "linux")]
 pub fn available() -> bool {
-    // A Peer.Ping addressed to the well-known name can activate Fcitx5.
-    // Status queries, including legacy hotkey status, must remain passive.
     plugin_diagnostics()["loaded"].as_bool().unwrap_or(false)
 }
 
-/// What the barrier does with the daemon's `org.fcitx.Fcitx5` name while a
-/// reload is in flight. Extracted so the rule is testable without a live bus.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReloadWait {
-    /// Keep waiting: the replacement may still be taking the name over.
     Wait,
-    /// The replacement arrived; probe the addon interface.
     Probe,
-    /// The daemon kept the addon copy it was started with.
     KeptPreviousCopy,
 }
 
-/// Whether a requested reload still waits for the daemon to hand the name over.
-///
-/// fcitx5 started by a session launcher reports `CanRestart` = false and
-/// dispatches `Restart` without replacing itself, so an unchanged owner after
-/// the grace window means "the previous addon copy keeps serving the
-/// interface", not "the addon is missing". `current` is `None` while the name
-/// has no owner, which is the normal transient state during a replacement.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn reload_wait(
     previous: &str,
@@ -1372,14 +1250,6 @@ pub(crate) fn reload_wait(
     }
 }
 
-/// Production startup barrier: install, request at most one reload, then wait
-/// for the addon interface before registering any shortcuts.
-///
-/// Readiness is the addon *interface*, not a replaced daemon: the running copy
-/// serves the interface the host registers hotkeys against, so a reload the
-/// daemon refuses to perform is a warning (`ReloadWait::KeptPreviousCopy`)
-/// rather than a startup failure. Only an interface that never answers within
-/// `READY_TIMEOUT` stops startup.
 #[cfg(target_os = "linux")]
 pub fn prepare_fcitx5(plan: &FcitxPluginInstallPlan, data_dir: &Path) -> Result<(), BackendError> {
     use dbus::blocking::BlockingSender;
@@ -1465,27 +1335,14 @@ pub fn available() -> bool {
     false
 }
 
-/// What the host does after a plugin update was detected.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReloadPlan {
-    /// fcitx5 accepted `Restart` and replaces itself.
     Replaced,
-    /// The session owns fcitx5 and it does not replace itself: the running addon
-    /// copy keeps serving until that daemon next starts.
     KeepRunningCopy,
-    /// The controller refused the request; use the detached `fcitx5 -r`.
     CliFallback,
 }
 
-/// Which reload path applies, given fcitx5's `CanRestart` (`None` when the method
-/// is missing) and whether `Restart` was accepted.
-///
-/// A daemon launched by the desktop session reports `CanRestart` = false and then
-/// dispatches `Restart` *without* replacing itself. Spanning a competing
-/// `fcitx5 -r` would fight the session manager for the addon, so that case keeps
-/// the running copy: the interface is what the host needs, and the installed
-/// copy loads when the session next starts the daemon.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn reload_plan(can_restart: Option<bool>, dispatched: bool) -> ReloadPlan {
     if can_restart == Some(false) {
@@ -1497,19 +1354,6 @@ pub(crate) fn reload_plan(can_restart: Option<bool>, dispatched: bool) -> Reload
     ReloadPlan::CliFallback
 }
 
-/// Ask a running fcitx5 daemon to reload so it loads a freshly written
-/// OpenLess addon, mirroring the legacy Tauri `linux_fcitx` adapter.
-///
-/// Only an instance that currently owns the `org.fcitx.Fcitx5` DBus name is
-/// restarted. On a first install fcitx5 may not be running yet; that is fine,
-/// because the next fcitx5 start scans the per-user addon directory and loads
-/// the addon on its own, so we never force-spawn a daemon (first-install
-/// semantics are preserved). On an update the running instance is restarted so
-/// the new `.so` is actually loaded (restart semantics).
-///
-/// Returns true only when the daemon is going to replace itself, because that is
-/// what makes the owner name change; the startup barrier accepts the running
-/// copy either way (see `prepare_fcitx5`).
 #[cfg(target_os = "linux")]
 pub fn reload_running_fcitx5() -> bool {
     if !fcitx5_name_has_owner() {
@@ -1533,8 +1377,6 @@ pub fn reload_running_fcitx5() -> bool {
     }
 }
 
-/// `CanRestart` on the fcitx5 controller. A missing method or an unreadable reply
-/// returns `None`, which keeps the previous behaviour and lets `Restart` decide.
 #[cfg(target_os = "linux")]
 fn fcitx5_can_restart() -> Option<bool> {
     use dbus::blocking::BlockingSender;
@@ -1553,10 +1395,6 @@ fn fcitx5_can_restart() -> Option<bool> {
         .ok()
 }
 
-/// `org.fcitx.Fcitx.Controller1.Restart` on `/controller`: the daemon replaces
-/// itself, the call returns as soon as the method is dispatched, and nothing of
-/// ours is inherited. A dispatched call is still not proof of a replacement,
-/// which is why the caller also watches the owner name.
 #[cfg(target_os = "linux")]
 fn dispatch_fcitx5_restart() -> bool {
     use dbus::blocking::BlockingSender;
@@ -1582,10 +1420,6 @@ fn dispatch_fcitx5_restart() -> bool {
     }
 }
 
-/// Last resort when the controller interface is missing: spawn `fcitx5 -r`
-/// fully detached. `fcitx5 -r` *becomes* the daemon and keeps running in the
-/// foreground, so `.status()`/`.wait()` would block the caller forever — the
-/// child is deliberately dropped instead.
 #[cfg(target_os = "linux")]
 fn spawn_detached_fcitx5_restart() -> bool {
     use std::process::Stdio;
@@ -1614,10 +1448,6 @@ pub fn reload_running_fcitx5() -> bool {
     false
 }
 
-/// Whether the fcitx5 daemon itself is registered on the session bus. This is
-/// distinct from `available()` (which pings the OpenLess addon interface): the
-/// daemon may be running without having loaded our addon yet, and that is
-/// exactly the case where a reload is required.
 #[cfg(target_os = "linux")]
 fn fcitx5_name_has_owner() -> bool {
     use dbus::blocking::BlockingSender;
@@ -1643,8 +1473,6 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), BackendError> {
     let _delivery = clipboard_delivery_gate().lock().unwrap();
     if crate::clipboard::write_text_receipt(text)?.is_some() { return Ok(()); }
     if crate::clipboard::supported() { return Err(platform_error("native clipboard write failed".into())); }
-    // If native monitoring is unavailable, retain the existing Fcitx fallback.
-    // No unsupported clipboard source is advertised as collectable.
     use dbus::blocking::BlockingSender;
     let connection = dbus::blocking::Connection::new_session().map_err(dbus_error)?;
     let message =
@@ -1726,7 +1554,7 @@ mod tests {
             rule.path = Some(OBJECT_PATH.into());
             connection.start_receive(rule, Box::new(move |message, connection| {
                 match message.member().as_deref() {
-                    Some("CommitDictationTarget") => { server_commits.fetch_add(1, Ordering::SeqCst); } // Applied; reply lost.
+                    Some("CommitDictationTarget") => { server_commits.fetch_add(1, Ordering::SeqCst); }
                     Some("SetClipboardText") => {
                         server_copies.fetch_add(1, Ordering::SeqCst);
                         let _ = connection.send(message.method_return().append1(true));
@@ -1785,12 +1613,8 @@ mod tests {
         assert_eq!(parse_boot_time(stat), Some(1_700_000_000));
         assert_eq!(parse_boot_time("cpu 1 2 3\n"), None);
 
-        // Field 2 is the comm in parentheses and may contain spaces/parens; the
-        // 22nd field (starttime) sits 20 fields after it. Line copied from a real
-        // /proc/<pid>/stat of this machine (starttime = 284037).
         let pid_stat = "38066 (bash) S 32218 38066 38066 0 -1 4194304 245 0 0 0 0 0 0 0 20 0 1 0 284037 10760192 917 18446744073709551615 93845596229632";
         assert_eq!(parse_process_start_ticks(pid_stat), Some(284037));
-        // A comm containing a closing parenthesis must not shift the fields.
         let paren_comm =
             "999 (fcitx5 (5.1)) S 1 999 999 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 77777 13";
         assert_eq!(parse_process_start_ticks(paren_comm), Some(77777));
@@ -1800,22 +1624,18 @@ mod tests {
 
     #[test]
     fn a_plugin_newer_than_the_running_fcitx5_asks_for_a_restart() {
-        // fcitx5 started at boot + 2500 ticks (25 s).
         let boot = 1_700_000_000;
         let started = 2500;
-        // Plugin written before the daemon started: nothing to do.
         assert!(!plugin_is_newer_than_running_fcitx5(
             boot + 10,
             boot,
             started
         ));
-        // Same second (the daemon read the file it just got): nothing to do.
         assert!(!plugin_is_newer_than_running_fcitx5(
             boot + 25,
             boot,
             started
         ));
-        // Plugin replaced by a package upgrade while the daemon kept running.
         assert!(plugin_is_newer_than_running_fcitx5(
             boot + 600,
             boot,
@@ -1825,33 +1645,21 @@ mod tests {
 
     #[test]
     fn a_daemon_holding_another_copy_always_asks_for_a_restart() {
-        // Even with a matching fingerprint, a daemon that mapped a different
-        // libopenless.so (stale manual /usr/local install, pre-upgrade image)
-        // keeps the old matching rules until it is restarted.
         assert_eq!(
             reload_reason(Some("abc"), "abc", false, false),
             Some(ReloadReason::DaemonHoldsOtherCopy)
         );
-        // Steady state: nothing mapped differently, fingerprint recorded.
         assert_eq!(reload_reason(Some("abc"), "abc", false, true), None);
     }
 
     #[test]
     fn a_daemon_that_cannot_replace_itself_keeps_serving_the_installed_addon() {
-        // fcitx5 started by a session launcher reports CanRestart = false and
-        // dispatches `Restart` without replacing itself, so the owner name stays
-        // put. That is a warning — the running addon copy still answers — never
-        // the 15 second startup failure this barrier used to raise.
         assert_eq!(
             reload_wait(":1.27", Some(":1.27"), true),
             ReloadWait::KeptPreviousCopy
         );
-        // A replacement that is still in flight keeps waiting, even past the
-        // grace window: the name is briefly unowned while the daemon swaps.
         assert_eq!(reload_wait(":1.27", None, true), ReloadWait::Wait);
         assert_eq!(reload_wait(":1.27", Some(":1.27"), false), ReloadWait::Wait);
-        // A new owner means the replacement arrived and the interface may be
-        // probed.
         assert_eq!(
             reload_wait(":1.27", Some(":1.471"), true),
             ReloadWait::Probe
@@ -1860,25 +1668,16 @@ mod tests {
 
     #[test]
     fn a_session_owned_daemon_is_not_replaced_by_a_competing_one() {
-        // A compositor-launched fcitx5 reports CanRestart = false: respect it
-        // instead of spawning a second daemon that would fight the session for
-        // the addon. The running copy keeps serving.
         assert_eq!(reload_plan(Some(false), false), ReloadPlan::KeepRunningCopy);
         assert_eq!(reload_plan(Some(false), true), ReloadPlan::KeepRunningCopy);
-        // A dispatched Restart replaces the daemon...
         assert_eq!(reload_plan(Some(true), true), ReloadPlan::Replaced);
-        // ...while a refused controller request falls back to the CLI.
         assert_eq!(reload_plan(Some(true), false), ReloadPlan::CliFallback);
-        // An older daemon without the method keeps the previous behaviour.
         assert_eq!(reload_plan(None, true), ReloadPlan::Replaced);
         assert_eq!(reload_plan(None, false), ReloadPlan::CliFallback);
     }
 
     #[test]
     fn a_deleted_plugin_mapping_still_reports_the_copy_the_daemon_loaded() {
-        // The kernel marks a mapping whose inode a package upgrade replaced;
-        // that is the stale-copy case the reload check exists for, so it must
-        // not be misread as "fcitx5 is not running".
         let replaced = "7f8e028d1000-7f8e028e1000 r--p 00000000 08:01 1056766 \
              /usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so (deleted)\n";
         assert_eq!(
@@ -1902,8 +1701,6 @@ mod tests {
     #[test]
     fn the_packaged_addon_is_searched_before_a_manual_install() {
         let dirs = plugin_library_search_dirs(&["x86_64-linux-gnu".to_string()]);
-        // A manual /usr/local install is never treated as a package path; it is
-        // cleaned up separately, otherwise every start thinks the addon changed.
         assert!(
             !dirs.contains(&PathBuf::from("/usr/local/lib/fcitx5")),
             "a manual install must not masquerade as the packaged addon: {dirs:?}"
@@ -1916,7 +1713,6 @@ mod tests {
             multiarch == 0,
             "the multiarch package dir must be searched first: {dirs:?}"
         );
-        // No duplicate entries when /usr/lib scans repeat a prefix.
         let twice = plugin_library_search_dirs(&[
             "x86_64-linux-gnu".to_string(),
             "x86_64-linux-gnu".to_string(),
@@ -1951,14 +1747,12 @@ mod tests {
             resolve_plugin_source(Some(system), user),
             PluginSource::System
         );
-        // No package plugin: fall back to the per-user copy (AppImage/manual).
         let missing = Path::new("/definitely/not/here/libopenless.so");
         assert_eq!(
             resolve_plugin_source(None, &PathBuf::from("/tmp/x")),
             PluginSource::None
         );
         assert!(!missing.is_file());
-        // The decision itself must not depend on the user copy existing.
         assert_eq!(
             resolve_plugin_source(None, Path::new("/definitely/not/here")),
             PluginSource::None
@@ -1967,9 +1761,6 @@ mod tests {
 
     #[test]
     fn a_per_user_copy_only_shadows_when_the_package_has_the_addon() {
-        // Both branches need a real per-user file, but never a real *package*
-        // file: asserting on `/usr/lib/.../libopenless.so` only held on a
-        // machine that had the deb installed and failed on clean CI runners.
         let home = tempfile::tempdir().expect("temp home");
         let user = home.path().join(".local/lib/fcitx5/libopenless.so");
         assert!(!shadows_package_plugin(true, &user));
@@ -1977,30 +1768,21 @@ mod tests {
         std::fs::create_dir_all(user.parent().expect("user addon dir"))
             .expect("create user addon dir");
         std::fs::write(&user, b"stale per-user copy").expect("write user addon");
-        // Presence of the package copy plus an existing user file is the case
-        // that used to keep an upgraded package plugin from ever loading.
         assert!(shadows_package_plugin(true, &user));
-        // Without a package copy there is nothing to shadow: the per-user file
-        // is the AppImage/manual plugin fcitx5 is meant to load.
         assert!(!shadows_package_plugin(false, &user));
     }
 
     #[test]
     fn reload_is_driven_by_content_before_mtime() {
-        // Same content, daemon older than the file: mtime still asks for a reload.
         assert_eq!(
             reload_reason(Some("abc"), "abc", true, true),
             Some(ReloadReason::NewerThanDaemon)
         );
-        // Same content, daemon newer: nothing to do (steady state every start).
         assert_eq!(reload_reason(Some("abc"), "abc", false, true), None);
-        // Different content: reload regardless of timestamps (downgrades, files
-        // restored from a backup, same-second package upgrades).
         assert_eq!(
             reload_reason(Some("abc"), "def", false, true),
             Some(ReloadReason::ContentChanged)
         );
-        // Unknown baseline (first run of this check): reload once, then exact.
         assert_eq!(
             reload_reason(None, "abc", false, true),
             Some(ReloadReason::ContentChanged)
@@ -2009,9 +1791,6 @@ mod tests {
 
     #[test]
     fn probing_the_plugin_never_writes_anything() {
-        // 用户拍板的策略：运行时只校验、绝不二次安装。这里把「探测不写入」
-        // 锁进测试：两个目标路径都不存在时必须返回 Missing，且目录里不留任何
-        // 新文件（旧实现会往 ~/.local 拷一份，反而盖过 deb 装的插件）。
         let home = tempfile::tempdir().unwrap();
         let layout = LinuxResourceLayout {
             package_kind: crate::LinuxPackageKind::SystemPackage,
@@ -2021,7 +1800,6 @@ mod tests {
         let library_dir = plan.target_library.parent().unwrap().to_path_buf();
         let config_dir = plan.target_config.parent().unwrap().to_path_buf();
 
-        // The probe itself must not create the per-user addon tree.
         assert!(
             !library_dir.exists(),
             "probe must not create {}",
@@ -2046,7 +1824,6 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"stale").unwrap();
         }
-        // A neighbouring addon from another project must survive the cleanup.
         let neighbour = plan
             .target_config
             .parent()
@@ -2054,11 +1831,9 @@ mod tests {
             .join("other-addon.conf");
         std::fs::write(&neighbour, b"keep me").unwrap();
 
-        // Without a package plugin the per-user copy is the only one: keep it.
         assert!(!remove_shadowing_user_copy(&plan, false));
         assert!(plan.target_library.is_file());
 
-        // With the package plugin present the stale copy would shadow it: remove.
         assert!(remove_shadowing_user_copy(&plan, true));
         assert!(!plan.target_library.exists());
         assert!(!plan.target_config.exists());

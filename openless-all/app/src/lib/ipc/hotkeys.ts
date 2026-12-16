@@ -8,72 +8,22 @@ import type {
 } from '../types';
 import {
   invokeOrMock,
-  platformCapabilities,
   androidHotkeyStatus,
   androidHotkeyCapability,
   androidWindowsImeStatus,
 } from './shared';
-import { getPreviewProfile } from '../../preview/profiles';
 import { mockSettings, mockSetSettings } from './mock-data';
 
-export function getHotkeyStatus(): Promise<HotkeyStatus> {
-  return platformCapabilities().then((caps) => {
-    if (!caps.supportsDesktopHotkey) {
-      return androidHotkeyStatus;
-    }
-    return invokeOrMock(
-      'get_hotkey_status',
-      undefined,
-      () => getPreviewProfile().hotkeyStatus ?? androidHotkeyStatus,
-    );
-  });
+export async function getHotkeyStatus(): Promise<HotkeyStatus> {
+  return androidHotkeyStatus;
 }
 
-export function getHotkeyCapability(): Promise<HotkeyCapability> {
-  return platformCapabilities().then((caps) => {
-    if (!caps.supportsDesktopHotkey) {
-      return androidHotkeyCapability;
-    }
-    return invokeOrMock(
-      'get_hotkey_capability',
-      undefined,
-      () => getPreviewProfile().hotkeyCapability ?? androidHotkeyCapability,
-    );
-  });
+export async function getHotkeyCapability(): Promise<HotkeyCapability> {
+  return androidHotkeyCapability;
 }
 
-/** Linux 输入法后端（fcitx5 插件）状态：插件是否安装、守护进程是否运行。 */
-export interface ImeBackendStatus {
-  backend: 'fcitx5';
-  pluginInstalled: boolean;
-  daemonRunning: boolean;
-  ready: boolean;
-}
-
-export function getImeBackendStatus(): Promise<ImeBackendStatus> {
-  return platformCapabilities().then((caps) =>
-    caps.linuxHost
-      ? invokeOrMock<ImeBackendStatus>('get_ime_backend_status', undefined, () => ({
-          backend: 'fcitx5',
-          pluginInstalled: true,
-          daemonRunning: true,
-          ready: true,
-        }))
-      : { backend: 'fcitx5', pluginInstalled: false, daemonRunning: false, ready: false },
-  );
-}
-
-export function getWindowsImeStatus(): Promise<WindowsImeStatus> {
-  return platformCapabilities().then((caps) => {
-    if (caps.platform !== 'desktop') {
-      return androidWindowsImeStatus;
-    }
-    return invokeOrMock(
-      'get_windows_ime_status',
-      undefined,
-      () => getPreviewProfile().windowsImeStatus,
-    );
-  });
+export async function getWindowsImeStatus(): Promise<WindowsImeStatus> {
+  return androidWindowsImeStatus;
 }
 
 export function validateComboHotkey(binding: ComboBinding): Promise<void> {
@@ -145,5 +95,9 @@ export function setStylePackHotkeys(hotkeys: StylePackHotkey[]): Promise<void> {
 }
 
 export function setShortcutRecordingActive(active: boolean, owner?: string): Promise<void> {
-  return invokeOrMock('set_shortcut_recording_active', owner ? { active, owner } : { active }, () => undefined);
+  return invokeOrMock(
+    'set_shortcut_recording_active',
+    owner ? { active, owner } : { active },
+    () => undefined,
+  );
 }

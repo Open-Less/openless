@@ -45,24 +45,17 @@ assertDeepEqual(
   'side-specific mode uses side tags',
 );
 
-mockNavigator('MacIntel', 'Macintosh');
-assertDeepEqual(
-  genericModifiersFromPressedCodes(new Set(['MetaLeft', 'ShiftRight'])),
-  ['cmd', 'shift'],
-  'macOS generic mode maps Meta to cmd',
-);
-
-mockNavigator('Win32', 'Windows');
+mockNavigator('Linux aarch64', 'Android');
 assertDeepEqual(
   genericModifiersFromPressedCodes(new Set(['MetaLeft', 'ShiftRight'])),
   ['super', 'shift'],
-  'non-mac generic mode maps Meta to super',
+  'mobile generic mode maps Meta to super',
 );
 
 assertDeepEqual(
   modifiersFromPressedCodes(new Set(['MetaLeft', 'ShiftRight'])),
   ['super', 'shift'],
-  'default recording on non-mac uses super',
+  'default recording on mobile uses super',
 );
 
 assertDeepEqual(
@@ -70,7 +63,7 @@ assertDeepEqual(
     primary: MODIFIER_CHORD_PRIMARY,
     modifiers: ['ctrl-left', 'cmd-left'],
   }),
-  ['左 Win', '左 Ctrl'],
+  ['左 Super', '左 Ctrl'],
   'modifier chord display contains only its physical modifiers',
 );
 

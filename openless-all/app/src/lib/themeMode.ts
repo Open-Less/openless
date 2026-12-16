@@ -1,7 +1,5 @@
 import { getSettings } from './ipc/settings';
 import { isTauri } from './ipc/shared';
-import { syncWindowsCaptionTheme } from './platform';
-import { syncMacOSWindowTheme } from './nativeWindowTheme';
 import type { ThemeMode, UserPreferences } from './types';
 
 export type ThemePreference = ThemeMode;
@@ -73,15 +71,6 @@ export function applyThemeMode(resolved: ResolvedTheme): void {
   const root = document.documentElement;
   root.dataset.olTheme = resolved;
   root.style.colorScheme = resolved;
-  void syncWindowsCaptionTheme(resolved === 'dark');
-}
-
-function syncNativeAppearance(preference: ThemePreference): Promise<void> {
-  return syncMacOSWindowTheme(preference).then((applied) => {
-    if (applied && preference === 'system' && activePreference === preference) {
-      applyThemeMode(resolveTheme(preference));
-    }
-  });
 }
 
 export function applyThemeFromPreference(pref: ThemePreference): Promise<void> {
@@ -94,7 +83,7 @@ export function applyThemeFromPreference(pref: ThemePreference): Promise<void> {
     detachSystemListener();
   }
   applyThemeMode(resolveTheme(pref));
-  return syncNativeAppearance(pref);
+  return Promise.resolve();
 }
 
 export function setThemePreference(pref: ThemePreference): void {
@@ -134,7 +123,7 @@ export function initThemeMode(): void {
       if (requestedRevision !== preferenceRevision) return;
       const rustPref = prefs.themeMode ?? 'system';
       if (rustPref === activePreference) {
-        return syncNativeAppearance(rustPref);
+        return;
       } else {
         return applyThemeFromPreference(rustPref);
       }

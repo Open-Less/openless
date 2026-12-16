@@ -77,17 +77,17 @@ impl Operation {
     pub(crate) fn new(probe: Probe) -> Self { Self::child(probe, None) }
 
     pub(crate) fn child(probe: Probe, parent: Option<Self>) -> Self {
-        #[cfg(any(test, all(target_os = "windows", feature = "issue-1266-diagnostics")))]
+        #[cfg(test)]
         let id = sink::NEXT_OPERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        #[cfg(not(any(test, all(target_os = "windows", feature = "issue-1266-diagnostics"))))]
+        #[cfg(not(test))]
         let id = 0;
         Self { id, parent: parent.map_or(0, |operation| operation.id), probe }
     }
 
     pub(crate) fn record(self, event: Event, outcome: Outcome, facts: Facts) {
-        #[cfg(any(test, all(target_os = "windows", feature = "issue-1266-diagnostics")))]
+        #[cfg(test)]
         sink::record(self, event, outcome, facts);
-        #[cfg(not(any(test, all(target_os = "windows", feature = "issue-1266-diagnostics"))))]
+        #[cfg(not(test))]
         let _ = (self, event, outcome, facts);
     }
 
@@ -103,10 +103,7 @@ impl Drop for Scope {
     fn drop(&mut self) { self.0.mark(Event::ScopeLeft); }
 }
 
-#[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
-pub(crate) use main_dispatch::MainDispatch;
-
-#[cfg(any(test, all(target_os = "windows", feature = "issue-1266-diagnostics")))]
+#[cfg(test)]
 mod main_dispatch {
     use super::*;
     use std::cell::Cell;
@@ -166,40 +163,13 @@ mod main_dispatch {
     }
 }
 
-#[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
-pub(crate) struct HostGuard<'a> {
-    guard: Option<parking_lot::MutexGuard<'a, ()>>,
-    operation: Operation,
-    kind: Kind,
-}
-#[cfg(not(all(target_os = "windows", feature = "issue-1266-diagnostics")))]
 pub(crate) type HostGuard<'a> = parking_lot::MutexGuard<'a, ()>;
 
 pub(crate) fn lock_host(mutex: &parking_lot::Mutex<()>, kind: Kind) -> HostGuard<'_> {
-    #[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
-    {
-        let operation = Operation::new(Probe::P1);
-        operation.record(Event::Requested, Outcome::Observed, Facts { kind, ..Facts::default() });
-        let guard = mutex.lock();
-        operation.record(Event::Acquired, Outcome::Observed, Facts { kind, ..Facts::default() });
-        HostGuard { guard: Some(guard), operation, kind }
-    }
-    #[cfg(not(all(target_os = "windows", feature = "issue-1266-diagnostics")))]
     { let _ = kind; mutex.lock() }
 }
 
-#[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
-impl Drop for HostGuard<'_> {
-    fn drop(&mut self) {
-        drop(self.guard.take());
-        self.operation.record(Event::Released, Outcome::Observed,
-            Facts { kind: self.kind, ..Facts::default() });
-    }
-}
-
 pub(crate) fn initialize() {
-    #[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics", not(test)))]
-    sink::initialize();
 }
 
 pub(crate) fn build_id() -> &'static str {
@@ -213,14 +183,6 @@ fn legacy_is_mapped(event: &str, outcome: &str) -> bool {
 }
 
 pub(crate) fn legacy(event: &str, outcome: &str) {
-    #[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
-    if let Some(sink) = sink::SINK.get() {
-        use std::sync::atomic::Ordering::Relaxed;
-        let counter = if legacy_is_mapped(event, outcome) { &sink.health.legacy_mapped }
-            else { &sink.health.legacy_unmapped };
-        counter.fetch_add(1, Relaxed);
-    }
-    #[cfg(not(all(target_os = "windows", feature = "issue-1266-diagnostics")))]
     let _ = (event, outcome);
 }
 
@@ -244,15 +206,10 @@ pub(crate) struct Health {
 pub(crate) fn health() -> Health {
     #[allow(unused_mut)]
     let mut health = Health { enabled: enabled(), build_id: build_id(), ..Health::default() };
-    #[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
-    if let Some(sink) = sink::SINK.get() {
-        sink.health.snapshot(&mut health);
-        health.run_id = Some(format!("r{:x}", sink.run));
-    }
     health
 }
 
-#[cfg(any(test, all(target_os = "windows", feature = "issue-1266-diagnostics")))]
+#[cfg(test)]
 mod sink {
     use super::*;
     use std::io::{self, Write};
@@ -405,26 +362,6 @@ mod sink {
             }
         }
         health.ready.store(false, Relaxed);
-    }
-
-    #[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics", not(test)))]
-    pub(super) fn initialize() {
-        SINK.get_or_init(|| {
-            let (sender, receiver) = sync_channel(512);
-            let health = Arc::new(HealthState::default());
-            health.initialized.store(true, Relaxed);
-            let writer_health = Arc::clone(&health);
-            let started = Instant::now();
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-            if std::thread::Builder::new().name("issue-1266-writer".into()).spawn(move || {
-                match std::fs::OpenOptions::new().create(true).append(true)
-                    .open(std::env::temp_dir().join(LOG_NAME)) {
-                    Ok(file) => drain(file, receiver, now.as_nanos(), now.as_millis(), &writer_health),
-                    Err(_) => { writer_health.io_failed.store(true, Relaxed); },
-                }
-            }).is_err() { health.spawn_failed.store(true, Relaxed); }
-            Sink { sender, health, started, run: now.as_nanos() }
-        });
     }
 
     #[cfg(test)]

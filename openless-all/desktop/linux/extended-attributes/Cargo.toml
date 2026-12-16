@@ -1,0 +1,12 @@
+[package]
+name = "xattr"
+version = "0.2.3"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+current = { package = "xattr", version = "1" }

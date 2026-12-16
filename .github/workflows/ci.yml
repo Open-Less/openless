@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Area to check (auto = dependency-graph impact, all = full matrix, linux-x11 = clipboard tests)
+        description: Select all platforms, the three desktop builds, or a specific area
         type: choice
-        options: [auto, all, frontend, macos, windows, android, harmony, linux, linux-x11, capsule]
+        options: [auto, all, frontend, desktop, macos, windows, android, harmony, linux, linux-x11, capsule]
         default: auto
       macos_runner:
         description: macOS runner (fallback to xcode-27 or macos-15-intel when hosted macos-latest ARM64 pool is saturated)
@@ -114,63 +114,61 @@ jobs:
 
   macos:
     name: macOS Checks
-    needs: [plan, frontend]
+    needs: [plan]
     if: needs.plan.outputs.macos == 'true'
     runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
-    timeout-minutes: 45
+    timeout-minutes: 65
+    env:
+      OPENLESS_BUNDLE_ID: com.openless.app.nativeqa
+      OPENLESS_APP_DIR_NAME: OpenLess Native QA
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: false
           persist-credentials: false
 
-      - name: Download prebuilt frontend dist
-        uses: actions/download-artifact@v7
+      - uses: actions/setup-node@v6
         with:
-          name: ci-frontend-dist
-          path: openless-all/app/dist
+          node-version: '24'
 
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: tauri-macos-${{ runner.arch }}
+          cache-key: gpui-macos-${{ runner.arch }}
           profile: check
-          workspaces: |
-            openless-all/macos/src-tauri -> target
-            openless-all/macos/native-capsule -> target
+          workspaces: openless-all/desktop -> target
 
-      - name: Run macOS Rust unit, core & backend delivery tests
-        run: node scripts/cicd/cli.mjs check macos --prebuilt-dist openless-all/app/dist
+      - name: Build GPUI and check macOS delivery and selection
+        run: node scripts/cicd/cli.mjs check macos
+
+      - uses: ./.github/actions/smoke-desktop
 
       - name: Upload macOS Cargo timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6
         with:
           name: ci-cargo-timings-macos
-          path: openless-all/macos/src-tauri/target/cargo-timings/*.html
+          path: openless-all/desktop/target/cargo-timings/*.html
           if-no-files-found: ignore
           retention-days: 5
 
   windows:
     name: Windows Checks
-    needs: [plan, frontend]
+    needs: [plan]
     if: needs.plan.outputs.windows == 'true'
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 70
+    env:
+      OPENLESS_BUNDLE_ID: com.openless.app.nativeqa
+      OPENLESS_APP_DIR_NAME: OpenLess Native QA
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: false
           persist-credentials: false
 
-      - name: Download prebuilt frontend dist
-        uses: actions/download-artifact@v7
+      - uses: actions/setup-node@v6
         with:
-          name: ci-frontend-dist
-          path: openless-all/app/dist
-
-      - uses: ./.github/actions/setup-node-deps
-        with:
-          install: 'true'
+          node-version: '24'
 
       - uses: actions/setup-python@v6
         with:
@@ -180,51 +178,41 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: tauri-windows-x64
+          cache-key: gpui-windows-x64
           profile: check
-          workspaces: openless-all/windows/src-tauri -> target
+          workspaces: openless-all/desktop -> target
 
       - name: Run Windows Rust, COM, runtime & TSF IME checks
-        run: node scripts/cicd/cli.mjs check windows --prebuilt-dist openless-all/app/dist
+        run: node scripts/cicd/cli.mjs check windows
+
+      - uses: ./.github/actions/smoke-desktop
 
       - name: Upload Windows Cargo timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6
         with:
           name: ci-cargo-timings-windows
-          path: openless-all/windows/src-tauri/target/cargo-timings/*.html
+          path: openless-all/desktop/target/cargo-timings/*.html
           if-no-files-found: ignore
           retention-days: 5
 
   capsule:
-    name: Native Capsule (${{ matrix.os }})
+    name: Shared capsule behavior
     needs: [plan]
     if: needs.plan.outputs.capsule == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ${{ inputs.macos_runner || 'macos-latest' }}
-          - windows-latest
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
-          submodules: false
           persist-credentials: false
-
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
-          cache-key: native-capsule
+          cache-key: capsule
           profile: check
-          workspaces: |
-            openless-all/app -> target
-            openless-all/${{ matrix.os == 'windows-latest' && 'windows' || 'macos' }}/native-capsule -> target
-
-      - name: Check & test native capsule crates
-        run: node scripts/cicd/cli.mjs check capsule
+          workspaces: openless-all/app -> ../desktop/linux/target
+      - run: node scripts/cicd/cli.mjs check capsule --shared-only
 
   android:
     name: Android Checks
@@ -390,9 +378,13 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
       - uses: ./.github/actions/setup-linux-deps
         with:
-          profile: linux-checks
+          profile: linux-host
 
       - uses: ./.github/actions/setup-rust
         with:
@@ -400,11 +392,16 @@ jobs:
           cache-key: linux-host-checks
           profile: check
           cache-on-failure: 'false'
-          workspaces: openless-all/app -> target
+          workspaces: |
+            openless-all/app -> target
+            openless-all/desktop/linux -> target
 
-      - name: Test and lint Linux host and web backend
+      - name: Build GPUI and check the Linux host
         if: inputs.platform != 'linux-x11'
         run: node scripts/cicd/cli.mjs check linux --no-package
+
+      - uses: ./.github/actions/smoke-desktop
+        if: inputs.platform != 'linux-x11'
 
       - name: Verify shared core and Linux host boundaries
         if: inputs.platform != 'linux-x11'
@@ -412,7 +409,7 @@ jobs:
         run: |
           cargo test --locked -p openless-core -p openless-harmony-host
           cargo clippy --locked -p openless-core --all-targets -- -D warnings
-          cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --target-dir target --test remote_tls
+          cargo test --locked --manifest-path crates/openless-desktop-host/Cargo.toml --target-dir target --test remote_tls
           pwsh -NoProfile -File scripts/check-core-deps.ps1
           pwsh -NoProfile -File scripts/check-core-deps.ps1 openless-linux-host
           pwsh -NoProfile -File scripts/check-core-secret-surface.ps1
@@ -431,7 +428,7 @@ jobs:
 
   linux-packages:
     needs: plan
-    if: needs.plan.outputs.linux == 'true' && inputs.platform != 'linux-x11'
+    if: needs.plan.outputs.linux == 'true' && inputs.platform != 'linux-x11' && inputs.platform != 'desktop'
     uses: ./.github/workflows/linux-packages.yml
     with:
       source_sha: ${{ github.sha }}

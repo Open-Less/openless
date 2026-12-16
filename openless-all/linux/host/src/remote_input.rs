@@ -12,7 +12,6 @@ use crate::qa::LinuxBackendSlot;
 
 const PIN_ACCOUNT: &str = "remote_input_pin";
 
-/// Maps the process locale to a supported Remote Input bundle identifier.
 pub(crate) fn remote_input_locale(locale: &str) -> &'static str {
     let locale = locale
         .split(['.', '@'])

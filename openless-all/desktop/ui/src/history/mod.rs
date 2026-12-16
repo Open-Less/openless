@@ -1,0 +1,729 @@
+mod audio;
+mod detail;
+mod feedback;
+use crate::{
+    locale::Language,
+    overview::local_time,
+    playback::Clip,
+    shell::{Page, Workspace},
+    widgets::*,
+};
+use gpui::{prelude::*, *};
+use openless_core::{
+    DictationSession, HistorySource, OpenLessBackend, api::history_learning::LearningResult,
+};
+use std::{collections::HashSet, sync::Arc};
+
+#[derive(Default, PartialEq, Eq, Clone, Copy, Hash)]
+enum Tab {
+    #[default]
+    Result,
+    Original,
+    Polish,
+    Recognition,
+}
+struct Polished {
+    text: SharedString,
+    pack: String,
+    title: SharedString,
+}
+#[derive(Default)]
+struct Polishing {
+    pack: String,
+    results: Vec<Polished>,
+    error: Option<SharedString>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Polish,
+    Recognition,
+    Apply,
+}
+#[derive(Default)]
+pub struct History {
+    tab: Tab,
+    tab_dir: i8,
+    originals: Option<HashSet<String>>,
+    visible: Vec<usize>,
+    query: String,
+    notes: bool,
+    dirty: bool,
+    detail: bool,
+    list: Option<ListState>,
+    reveal: bool,
+    playing: Option<Clip>,
+    polish: Option<Polishing>,
+    recognition: Option<Result<SharedString, SharedString>>,
+    pending: Option<Pending>,
+    generation: u64,
+    audio_missing: bool,
+    inspected: bool,
+    audio_duration: Option<u64>,
+    learning: Option<(String, String, LearningResult)>,
+    content: ScrollHandle,
+    panels: crate::motion::Surface,
+    document: crate::motion::Surface,
+}
+impl History {
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+    pub fn leave(&mut self, core: &openless_core::OpenLessBackend) {
+        self.originals = None;
+        self.detail = false;
+        self.reveal = true;
+        self.reset_record(core);
+    }
+    fn reset_record(&mut self, core: &OpenLessBackend) {
+        self.playing = None;
+        self.polish = None;
+        self.recognition = None;
+        self.pending = None;
+        self.audio_missing = false;
+        self.inspected = false;
+        self.audio_duration = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.tab = Tab::Result;
+        self.content.set_offset(Point::default());
+        if let Some((_, token, _)) = self.learning.take() {
+            core.cancel_history_learning(&token);
+        }
+    }
+    fn filter(&mut self, records: &[DictationSession], query: String, notes: bool) {
+        if self.dirty || self.query != query || self.notes != notes {
+            let reset = self.query != query || self.notes != notes;
+            self.dirty = false;
+            self.visible = records
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    (!notes || r.source == HistorySource::QuickNote)
+                        && (query.is_empty()
+                            || r.raw_transcript.to_lowercase().contains(&query)
+                            || r.final_text.to_lowercase().contains(&query)
+                            || r.references
+                                .iter()
+                                .flat_map(|reference| {
+                                    [&reference.text, &reference.url, &reference.name]
+                                })
+                                .flatten()
+                                .any(|s| s.to_lowercase().contains(&query)))
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let list = self
+                .list
+                .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, px(180.)));
+            let old = list.logical_scroll_top();
+            list.reset(self.visible.len());
+            if !reset && old.item_ix < self.visible.len() {
+                list.scroll_to(old);
+            }
+            self.query = query;
+            self.notes = notes;
+            if let Some(selected) = self.originals.as_mut().filter(|s| !s.is_empty()) {
+                let visible = self
+                    .visible
+                    .iter()
+                    .map(|&i| records[i].id.as_str())
+                    .collect::<HashSet<_>>();
+                selected.retain(|id| visible.contains(id.as_str()));
+            }
+        }
+    }
+}
+fn source_available(record: &DictationSession) -> bool {
+    matches!(
+        record.source,
+        HistorySource::SelectionPolish | HistorySource::SelectionVoiceEdit
+    ) && !record.raw_transcript.is_empty()
+}
+
+fn image_label(l: Language, n: u32) -> SharedString {
+    let digit = |i: u32| {
+        "零一二三四五六七八九"
+            .chars()
+            .nth(i as usize)
+            .unwrap_or_default()
+    };
+    let index = if l.code.starts_with("zh") && (1..100).contains(&n) {
+        if n < 10 {
+            digit(n).to_string()
+        } else {
+            format!(
+                "{}十{}",
+                if n / 10 == 1 {
+                    String::new()
+                } else {
+                    digit(n / 10).to_string()
+                },
+                if n % 10 == 0 {
+                    String::new()
+                } else {
+                    digit(n % 10).to_string()
+                }
+            )
+        }
+    } else {
+        n.to_string()
+    };
+    l.fmt("history.copiedImageLabel", &[("index", index)])
+}
+
+pub fn display_text(r: &DictationSession, l: Language) -> String {
+    let mut text = r.final_text.clone();
+    let mut image = 0;
+    for reference in &r.references {
+        if reference.kind != openless_core::types::HistoryReferenceKind::Image {
+            continue;
+        }
+        image += 1;
+        if let Some(token) = reference
+            .rendered_token
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            text = text.replace(
+                token,
+                &format!(
+                    "[{}]",
+                    image_label(l, reference.image_index.filter(|n| *n > 0).unwrap_or(image))
+                ),
+            );
+        }
+    }
+    text
+}
+
+impl Workspace {
+    pub fn history_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.p;
+        let notes = self.page == Page::QuickNote;
+        let narrow = self.size.width < 964.;
+        let prefix = if notes { "quickNote" } else { "history" };
+        let search = self.input_search(
+            "search",
+            self.lang.fmt(
+                "history.searchPlaceholder",
+                &[(
+                    "shortcut",
+                    if cfg!(target_os = "macos") {
+                        "⌘K"
+                    } else {
+                        "Ctrl+K"
+                    }
+                    .into(),
+                )],
+            ),
+            window,
+            cx,
+        );
+        self.history.filter(
+            &self.records,
+            self.input_value("search", cx).trim().to_lowercase(),
+            notes,
+        );
+        let selected = self
+            .selected
+            .as_ref()
+            .and_then(|id| {
+                self.history
+                    .visible
+                    .iter()
+                    .copied()
+                    .find(|&i| self.records[i].id == *id)
+            })
+            .or_else(|| self.history.visible.first().copied());
+        let visible = selected.map(|i| self.records[i].id.clone());
+        if visible != self.selected {
+            self.history.reset_record(&self.desktop.core);
+            self.selected = visible;
+            if selected.is_some_and(|i| {
+                source_available(&self.records[i]) && self.records[i].final_text.trim().is_empty()
+            }) {
+                self.history.tab = Tab::Original;
+            }
+        }
+        if let Some(i) = selected
+            && (!narrow || self.history.detail)
+            && !self.history.inspected
+            && self.records[i].has_audio_recording == Some(true)
+        {
+            self.inspect_audio(self.records[i].id.clone(), cx)
+        }
+        if std::mem::take(&mut self.history.reveal)
+            && let Some(selected) = selected
+            && let Some(index) = self.history.visible.iter().position(|i| *i == selected)
+            && let Some(list) = &self.history.list
+        {
+            list.scroll_to_reveal_item(index);
+        }
+        let title = self.t(&format!("{prefix}.title"));
+        let can_clear = self
+            .records
+            .iter()
+            .any(|r| r.source != HistorySource::QuickNote);
+        let action = p
+            .control("clear-history")
+            .px(dp(10.))
+            .h(dp(32.))
+            .child(icon("trash", 14., p.secondary))
+            .child(self.t("common.clear"))
+            .when(!can_clear, |d| d.opacity(0.42).cursor_default())
+            .when(can_clear, |d| {
+                d.on_press(self.click(cx, |s, w, cx| s.delete_history(None, w, cx)))
+            });
+        let heading = row()
+            .items_start()
+            .flex_shrink_0()
+            .gap(dp(12.))
+            .mb(dp(24.))
+            .child(p.heading(
+                self.t(&format!("{prefix}.kicker")),
+                title,
+                self.t(&format!("{prefix}.desc")),
+            ))
+            .when(!notes, |d| d.child(action));
+        let detail = narrow && self.history.detail && selected.is_some();
+        let mut panels = div().flex().gap(dp(16.)).flex_1().min_h_0();
+        if !detail {
+            let rows = self.history.visible.len();
+            let mut list = p
+                .card()
+                .p(dp(12.))
+                .gap(dp(12.))
+                .rounded(dp(28.))
+                .overflow_hidden()
+                .when_else(narrow, |d| d.flex_1(), |d| d.w(relative(0.323)))
+                .child(search);
+            if !notes
+                && (self.history.originals.is_some()
+                    || self
+                        .history
+                        .visible
+                        .iter()
+                        .any(|&i| source_available(&self.records[i])))
+            {
+                list = list.child(self.original_buttons(cx));
+            }
+            if rows > 0 {
+                list = list.child(
+                    gpui::list(
+                        self.history.list.clone().expect("filtered list"),
+                        cx.processor(|s, position: usize, _, cx| {
+                            s.history
+                                .visible
+                                .get(position)
+                                .and_then(|&i| s.records.get(i).map(|r| s.history_row(r, i, cx)))
+                                .map(|row| row.into_any_element())
+                                .unwrap_or_else(|| div().into_any_element())
+                        }),
+                    )
+                    .flex_1()
+                    .min_h_0(),
+                );
+            } else if self.history_unavailable {
+                list = list.child(
+                    p.empty(
+                        "alert",
+                        self.t("emptyStates.failed.historyTitle"),
+                        self.t("emptyStates.failed.historyDesc"),
+                    )
+                    .child(
+                        p.button("retry-history", self.t("common.retry")).on_press(
+                            self.click(cx, |s, _, cx| {
+                                s.refresh(crate::shell::Refresh::History, cx)
+                            }),
+                        ),
+                    ),
+                );
+            } else {
+                let search_empty = !self.history.query.is_empty();
+                let (title, desc) = if search_empty {
+                    (
+                        self.lang.fmt(
+                            "emptyStates.noResults.historyTitle",
+                            &[("query", self.history.query.clone())],
+                        ),
+                        self.t("emptyStates.noResults.historyDesc"),
+                    )
+                } else if notes {
+                    (
+                        self.t("emptyStates.firstUse.quickNotesTitle"),
+                        self.t("emptyStates.firstUse.quickNotesDesc"),
+                    )
+                } else {
+                    let binding = &self.prefs.dictation_hotkey;
+                    let hotkey = self.lang.shortcut(binding);
+                    (
+                        self.t("emptyStates.firstUse.historyTitle"),
+                        self.lang
+                            .fmt("emptyStates.firstUse.historyDesc", &[("trigger", hotkey)]),
+                    )
+                };
+                list = list.child(p.empty(
+                    if search_empty { "search" } else { "history" },
+                    title,
+                    desc,
+                ));
+            }
+            panels = panels.child(list);
+        }
+        if !narrow || detail {
+            panels = if let Some(i) = selected {
+                panels.child(self.history_detail(&self.records[i], narrow, window, cx))
+            } else {
+                panels.child(p.card().flex_1().child(p.empty(
+                    "doc",
+                    self.t("emptyStates.firstUse.historyDetailTitle"),
+                    self.t("emptyStates.firstUse.historyDetailDesc"),
+                )))
+            };
+        }
+        let panels = self.history.panels.show(
+            (self.page, narrow, detail),
+            if narrow {
+                crate::motion::Effect::Section(if detail { 1 } else { -1 })
+            } else {
+                crate::motion::Effect::Direct
+            },
+            panels,
+            window,
+        );
+        col().size_full().child(heading).child(panels)
+    }
+
+    fn original_buttons(&self, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let selecting = self.history.originals.is_some();
+        row()
+            .gap(dp(5.))
+            .flex_wrap()
+            .child(
+                p.button(
+                    "toggle-originals",
+                    self.t(if selecting {
+                        "common.cancel"
+                    } else {
+                        "history.selectOriginals"
+                    }),
+                )
+                .on_press(self.click(cx, move |s, _, cx| {
+                    s.history.originals = (!selecting).then(HashSet::new);
+                    cx.notify();
+                })),
+            )
+            .when(selecting, |d| {
+                d.child(
+                    p.button("select-originals", self.t("history.selectAllOriginals"))
+                        .on_press(self.click(cx, |s, _, cx| {
+                            s.history.originals = Some(
+                                s.history
+                                    .visible
+                                    .iter()
+                                    .map(|&i| &s.records[i])
+                                    .filter(|r| source_available(r))
+                                    .map(|r| r.id.clone())
+                                    .collect(),
+                            );
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    p.primary("copy-originals", self.t("history.copyOriginals"))
+                        .on_press(self.click(cx, |s, _, cx| {
+                            let text = s
+                                .history
+                                .visible
+                                .iter()
+                                .map(|&i| &s.records[i])
+                                .filter(|r| {
+                                    s.history
+                                        .originals
+                                        .as_ref()
+                                        .is_some_and(|ids| ids.contains(&r.id))
+                                })
+                                .map(|r| r.raw_transcript.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n\n");
+                            if !text.is_empty() {
+                                s.copy(text, cx);
+                                s.history.originals = None;
+                            }
+                        })),
+                )
+            })
+    }
+
+    fn history_row(&self, r: &DictationSession, i: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let p = self.p;
+        let id = r.id.clone();
+        let selected = self.selected.as_ref() == Some(&id);
+        let stamp = self.history_stamp(r);
+        let raw = if r.references.is_empty() {
+            std::borrow::Cow::Borrowed(r.final_text.as_str())
+        } else {
+            std::borrow::Cow::Owned(display_text(r, self.lang))
+        };
+        let summary = if raw.trim().is_empty() {
+            r.raw_transcript.as_str()
+        } else {
+            &raw
+        };
+        let summary: SharedString = if let Some(line) = summary.trim().lines().next() {
+            line.chars().take(240).collect::<String>().into()
+        } else {
+            self.t(match r.error_code.as_deref() {
+                Some("recording") => "quickNote.recording",
+                Some("cancelled") => "quickNote.cancelledTitle",
+                Some(_) => "quickNote.failedTitle",
+                None => "quickNote.emptyTitle",
+            })
+        };
+        let check = self
+            .history
+            .originals
+            .as_ref()
+            .filter(|_| source_available(r))
+            .map(|ids| {
+                let checked = ids.contains(&id);
+                let key = id.clone();
+                p.control(("original", i))
+                    .rounded(dp(5.))
+                    .size(dp(18.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.bg)
+                    .when(checked, |d| d.bg(p.blue).child(icon("check", 13., p.bg)))
+                    .on_press(self.click(cx, move |s, _, cx| {
+                        if let Some(ids) = s.history.originals.as_mut() {
+                            if !ids.remove(&key) {
+                                ids.insert(key.clone());
+                            }
+                            cx.notify();
+                        }
+                    }))
+            });
+        row()
+            .id(("history", i))
+            .w_full()
+            .gap(dp(8.))
+            .mb(dp(4.))
+            .rounded(dp(16.))
+            .border_1()
+            .border_color(transparent_black())
+            .px(dp(12.))
+            .py(dp(10.))
+            .when_else(
+                selected,
+                |d| d.bg(p.surface).border_color(p.line),
+                |d| d.hover(move |s| s.bg(p.hover.opacity(0.7))),
+            )
+            .children(check)
+            .child(
+                col()
+                    .flex_1()
+                    .gap(dp(4.))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(p.numeric(stamp, 11., p.secondary))
+                            .child(p.numeric(
+                                self.lang.duration(r.duration_ms.unwrap_or_default()),
+                                10.,
+                                p.muted,
+                            )),
+                    )
+                    .child(
+                        p.body(summary, 12., p.text)
+                            .line_height(dp(17.4))
+                            .line_clamp(2)
+                            .max_h(dp(35.))
+                            .overflow_hidden(),
+                    )
+                    .child(
+                        row().child(
+                            p.badge(self.history_style(r))
+                                .max_w_full()
+                                .overflow_hidden(),
+                        ),
+                    ),
+            )
+            .on_press(self.click(cx, move |s, w, cx| {
+                let target = s
+                    .records
+                    .get(i)
+                    .filter(|r| r.id == id)
+                    .map(|_| i)
+                    .or_else(|| s.records.iter().position(|r| r.id == id));
+                if let Some(index) = target {
+                    w.focus(&s.focus);
+                    s.select_record(index, false, cx)
+                }
+            }))
+    }
+
+    pub(crate) fn open_recent(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.go(Page::History, cx);
+        if self.page == Page::History
+            && let Some(i) = self.records.iter().position(|r| r.id == id)
+        {
+            self.select_record(i, true, cx);
+        }
+    }
+
+    pub(crate) fn show_history_list(&mut self) {
+        self.history.detail = false;
+        self.history.reveal = true;
+    }
+
+    fn select_record(&mut self, index: usize, reveal: bool, cx: &mut Context<Self>) {
+        let Some(r) = self.records.get(index) else {
+            return;
+        };
+        if self.selected.as_ref() != Some(&r.id) {
+            self.history.reset_record(&self.desktop.core);
+            self.selected = Some(r.id.clone());
+            if source_available(r) && r.final_text.trim().is_empty() {
+                self.history.tab = Tab::Original
+            }
+        }
+        self.history.reveal = reveal;
+        self.history.detail = true;
+        cx.notify()
+    }
+    pub(crate) fn history_key(
+        &mut self,
+        key: &str,
+        held: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(self.page, Page::History | Page::QuickNote) {
+            return false;
+        }
+        let searching = self.input_focused("search", w, cx);
+        if searching {
+            if key == "escape" {
+                self.reset_input("search");
+                w.focus(&self.focus);
+                cx.notify();
+                return true;
+            }
+            if key == "enter" {
+                w.focus(&self.focus)
+            } else if !matches!(key, "up" | "down") {
+                return false;
+            }
+        } else if !self.focus.is_focused(w) {
+            return false;
+        }
+        let Some(slot) = self.history.visible.iter().position(|&index| {
+            self.records
+                .get(index)
+                .is_some_and(|r| Some(&r.id) == self.selected.as_ref())
+        }) else {
+            return false;
+        };
+        let i = self.history.visible[slot];
+        let r = &self.records[i];
+        let playable = r.has_audio_recording == Some(true) && !self.history.audio_missing;
+        match key {
+            "down" | "up" | "enter" => {
+                let next = match key {
+                    "down" => (slot + 1).min(self.history.visible.len() - 1),
+                    "up" => slot.saturating_sub(1),
+                    _ => slot,
+                };
+                self.select_record(self.history.visible[next], true, cx);
+                if searching && key != "enter" {
+                    self.show_history_list();
+                }
+            }
+            "space" | " " if playable => {
+                if !held {
+                    let id = r.id.clone();
+                    self.toggle_playback(&id, cx)
+                }
+            }
+            "left" | "right" if playable => {
+                let Some(clip) = &self.history.playing else {
+                    return false;
+                };
+                let pos = clip
+                    .controls
+                    .position
+                    .load(std::sync::atomic::Ordering::Acquire);
+                let target = if key == "right" {
+                    pos.saturating_add(2000)
+                } else {
+                    pos.saturating_sub(2000)
+                };
+                clip.controls.seek_ms(target);
+                cx.notify()
+            }
+            "escape" if self.history.originals.is_some() => {
+                self.history.originals = None;
+                cx.notify()
+            }
+            "escape" if self.history.playing.is_some() => {
+                self.history.playing = None;
+                cx.notify()
+            }
+            "escape" if self.history.detail && self.size.width < 964. => {
+                self.show_history_list();
+                cx.notify()
+            }
+            _ => return false,
+        }
+        true
+    }
+    pub(crate) fn history_stamp(&self, r: &DictationSession) -> String {
+        use chrono::{Datelike, Local};
+        let Some(time) = local_time(r) else {
+            return r.created_at.clone();
+        };
+        let today = Local::now().date_naive();
+        let clock = time
+            .format(if self.lang.code == "en" {
+                "%I:%M %p"
+            } else {
+                "%H:%M"
+            })
+            .to_string();
+        if time.date_naive() == today {
+            return clock;
+        }
+        let year = time.year() != today.year();
+        let pattern = match (self.lang.code, year) {
+            ("en", true) => "%-m/%-d/%Y,",
+            ("en", false) => "%-m/%-d,",
+            ("de", true) => "%-d.%-m.%Y,",
+            ("de", false) => "%-d.%-m.,",
+            ("fr" | "es", true) => "%d/%m/%Y",
+            ("fr" | "es", false) => "%d/%m",
+            ("ko", true) => "%Y. %-m. %-d.",
+            ("ko", false) => "%-m. %-d.",
+            (_, true) => "%Y/%-m/%-d",
+            (_, false) => "%-m/%-d",
+        };
+        format!("{} {clock}", time.format(pattern))
+    }
+    pub(crate) fn history_style(&self, r: &DictationSession) -> SharedString {
+        let pack = r
+            .style_pack_id
+            .as_ref()
+            .and_then(|id| self.styles.iter().find(|s| s.id == *id));
+        let style = pack.map_or_else(|| self.lang.mode(r.mode), |v| self.style_label(v));
+        match r.source {
+            HistorySource::SelectionPolish if pack.is_none() => self.t("history.selectionPolish"),
+            HistorySource::SelectionPolish => self.lang.fmt(
+                "history.selectionPolishStyle",
+                &[("style", style.to_string())],
+            ),
+            HistorySource::SelectionVoiceEdit => self.t("history.selectionVoiceEdit"),
+            HistorySource::VoiceEdit => self.t("history.voiceEdit"),
+            _ => style,
+        }
+    }
+}

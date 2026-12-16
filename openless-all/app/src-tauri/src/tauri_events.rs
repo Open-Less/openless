@@ -74,15 +74,6 @@ pub fn start(app: AppHandle, backend: Arc<OpenLessBackend>) {
             return;
         }
         let preferences = backend.get_preferences();
-        #[cfg(target_os = "windows")]
-        {
-            let target = openless_core::WindowsKeyboardRuntimeTarget::from(&preferences);
-            if let Err(error) = crate::windows_ime_profile::apply_windows_openless_keyboard_list(
-                target.openless_language_profile_enabled,
-            ) {
-                log::warn!("[windows-ime] startup keyboard visibility failed: {error}");
-            }
-        }
         if let Err(error) = backend
             .services()
             .remote_input
@@ -131,18 +122,6 @@ async fn forward_legacy_event(
     kind: BackendEventKind,
     capsule_owners: &mut CapsuleOwners,
 ) {
-    if matches!(
-        kind,
-        BackendEventKind::QaLevel(_) | BackendEventKind::QaState(_)
-    ) {
-        if let Ok(qa) = backend.services().qa.snapshot().await {
-            if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
-                coordinator
-                    .tauri_host()
-                    .set_qa_voice_active(qa_owns_voice_surface(qa.phase));
-            }
-        }
-    }
     if matches!(
         kind,
         BackendEventKind::QaLevel(_) | BackendEventKind::QaState(_)
@@ -199,22 +178,30 @@ async fn forward_legacy_event(
             let _ = app.emit("vocab:updated", ());
         }
         BackendEventKind::DictationStateChanged(snapshot) => {
-            if matches!(snapshot.phase, DictationPhase::Failed | DictationPhase::Cancelled | DictationPhase::Completed) {
-                if let Some(id) = snapshot.session_id { crate::dictation_references::retire(id); }
+            if matches!(
+                snapshot.phase,
+                DictationPhase::Failed | DictationPhase::Cancelled | DictationPhase::Completed
+            ) {
+                if let Some(id) = snapshot.session_id {
+                    crate::dictation_references::retire(id);
+                }
             }
             let current = backend.snapshot();
-            if current.dictation.session_id.is_some_and(|id| Some(id) != snapshot.session_id) {
+            if current
+                .dictation
+                .session_id
+                .is_some_and(|id| Some(id) != snapshot.session_id)
+            {
                 return;
             }
             if current.dictation.session_id.is_none()
-                && current.processing_dictations.first().is_some_and(|job| job.session_id != snapshot.session_id)
-            { return; }
-            #[cfg(not(mobile))]
-            let snapshot = {
-                let mut snapshot = snapshot;
-                crate::capsule_style_menu::project_current_style(&mut snapshot, &current.dictation);
-                snapshot
-            };
+                && current
+                    .processing_dictations
+                    .first()
+                    .is_some_and(|job| job.session_id != snapshot.session_id)
+            {
+                return;
+            }
             capsule_owners.transcription_notice = None;
             if snapshot.phase != DictationPhase::Idle {
                 capsule_owners.qa_voice = None;
@@ -284,14 +271,15 @@ async fn forward_legacy_event(
             });
         }
         BackendEventKind::InsertFallback(fallback) => {
-            if backend.snapshot().dictation.session_id.is_some_and(|id| Some(id) != session_id) {
+            if backend
+                .snapshot()
+                .dictation
+                .session_id
+                .is_some_and(|id| Some(id) != session_id)
+            {
                 return;
             }
-            if let Some(text) = fallback.copied_text {
-                if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
-                    coordinator.show_core_insert_fallback(text, &fallback.reason);
-                }
-            }
+            let _ = app.emit_to("main", "insert:fallback", &fallback);
         }
         BackendEventKind::CodingAgentTest(event) => {
             let _ = app.emit("coding-agent:test", event);
@@ -350,7 +338,7 @@ async fn forward_legacy_event(
                     }
                 }
             }
-            let _ = app.emit_to("less-computer", "less-computer:event", event);
+            let _ = app.emit_to("main", "less-computer:event", event);
         }
         BackendEventKind::LocalAsrPrepareProgress(progress) => {
             let event_name = match progress.runtime {
@@ -497,12 +485,8 @@ async fn forward_legacy_event(
             // Concurrent producers can enqueue an older snapshot after a
             // dismissal. Present current Core state, never resurrect that card.
             let suggestions = backend.pending_corrections();
-            #[cfg(target_os = "android")]
             crate::android::edit_observation::show_suggestions(&suggestions);
-            if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
-                coordinator.refresh_vocab_suggestion_presentation(!suggestions.is_empty());
-            }
-            let _ = app.emit_to("capsule", "vocab:suggested", suggestions);
+            let _ = app.emit_to("main", "vocab:suggested", suggestions);
         }
         // These domains either have no legacy push event or require a
         // window-specific payload that remains owned by the compatibility host.
@@ -543,7 +527,6 @@ fn emit_dictation_state(
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.emit("capsule:state", &payload);
     }
-    #[cfg(target_os = "android")]
     crate::android::notify_capsule_state(&payload);
 }
 
@@ -568,7 +551,9 @@ fn map_dictation_state(
     let message = match snapshot.phase {
         DictationPhase::Failed => Some(match snapshot.message.as_deref() {
             Some("empty_transcript") => "未识别到语音，录音已保留，可在历史中重新转录".to_string(),
-            Some("input_target_changed") => "输入位置已变化或无法确认，未自动输入；结果已保留在历史记录".to_string(),
+            Some("input_target_changed") => {
+                "输入位置已变化或无法确认，未自动输入；结果已保留在历史记录".to_string()
+            }
             Some("PermissionDenied") => "请允许麦克风权限后重试".to_string(),
             Some("Busy") => "另一个语音任务正在进行".to_string(),
             Some("Cancelled") => "已取消".to_string(),
@@ -621,8 +606,6 @@ fn emit_preferences(app: &AppHandle, backend: &OpenLessBackend) {
                 .try_state::<Arc<OpenLessBackend>>()
                 .is_some_and(|backend| backend.ensure_testing_features_enabled().is_err())
             {
-                crate::hide_less_computer_window(&app_for_hide);
-                crate::hide_less_computer_glow(&app_for_hide);
             }
         });
     }
@@ -632,12 +615,6 @@ fn emit_preferences(app: &AppHandle, backend: &OpenLessBackend) {
         coordinator.sync_capsule_style_from_preferences();
     }
     let _ = app.emit("prefs:changed", &preferences);
-    #[cfg(not(mobile))]
-    let _ = app.emit_to(
-        tauri::EventTarget::webview_window(crate::ask_window::LABEL),
-        "ask:window",
-        serde_json::json!({"type": "themeChanged", "themeMode": preferences.theme_mode}),
-    );
 }
 
 fn transcription_notice_payload(
@@ -896,9 +873,19 @@ async fn emit_resync(app: &AppHandle, backend: &OpenLessBackend, owners: &mut Ca
             });
         }
     } else {
-        emit_dictation_state(app, backend, if snapshot.dictation.session_id.is_none() {
-            snapshot.processing_dictations.first().cloned().unwrap_or_else(|| snapshot.dictation.clone())
-        } else { snapshot.dictation.clone() });
+        emit_dictation_state(
+            app,
+            backend,
+            if snapshot.dictation.session_id.is_none() {
+                snapshot
+                    .processing_dictations
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| snapshot.dictation.clone())
+            } else {
+                snapshot.dictation.clone()
+            },
+        );
     }
     let _ = app.emit("credentials:changed", snapshot.credentials);
     let _ = app.emit("vocab:updated", ());

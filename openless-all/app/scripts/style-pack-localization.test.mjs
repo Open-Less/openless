@@ -3,14 +3,14 @@ register();
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createInstance } from 'i18next';
-const { zhCN } = await import('../src/i18n/zh-CN.ts');
-const { zhTW } = await import('../src/i18n/zh-TW.ts');
-const { en } = await import('../src/i18n/en.ts');
-const { de } = await import('../src/i18n/de.ts');
-const { es } = await import('../src/i18n/es.ts');
-const { fr } = await import('../src/i18n/fr.ts');
-const { ja } = await import('../src/i18n/ja.ts');
-const { ko } = await import('../src/i18n/ko.ts');
+import zhCN from '../shared/locales/zh-CN.json' with { type: 'json' };
+import zhTW from '../shared/locales/zh-TW.json' with { type: 'json' };
+import en from '../shared/locales/en.json' with { type: 'json' };
+import de from '../shared/locales/de.json' with { type: 'json' };
+import es from '../shared/locales/es.json' with { type: 'json' };
+import fr from '../shared/locales/fr.json' with { type: 'json' };
+import ja from '../shared/locales/ja.json' with { type: 'json' };
+import ko from '../shared/locales/ko.json' with { type: 'json' };
 const { getStylePackPresentation } = await import('../src/lib/stylePackPresentation.ts');
 const core = readFileSync(
   new URL('../crates/openless-core/src/style_packs.rs', import.meta.url),

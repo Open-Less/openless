@@ -15,28 +15,6 @@ body,
   overflow: hidden;
 }
 
-/* Only the main Linux window paints a full-page surface. Auxiliary windows
-   share a translucent native surface; painting html/body/root hides its alpha. */
-html[data-ol-platform='linux']:not([data-ol-aux]),
-html[data-ol-platform='linux']:not([data-ol-aux]) body,
-html[data-ol-platform='linux']:not([data-ol-aux]) #root {
-  background: var(--ol-surface);
-}
-
-html[data-ol-platform='linux'][data-ol-aux] {
-  /* Prevent the WebEngine canvas from supplying its default white/dark backing. */
-  color-scheme: only light;
-}
-
-/* Native Qt/GTK decorations already provide the outer window corners. The
-   continuous-corners rule must not round the web content beneath the titlebar. */
-html[data-ol-platform='linux']:not([data-ol-aux]) .ol-winchrome {
-  border-radius: 0 !important;
-  corner-shape: round !important;
-  border: 0 !important;
-  box-shadow: none !important;
-}
-
 html[data-ol-platform='android'],
 html[data-ol-platform='android'] body,
 html[data-ol-platform='android'] #root {
@@ -241,14 +219,6 @@ a {
   background-size: 100px 100px;
   opacity: 0.32;
   pointer-events: none;
-}
-
-html[data-ol-platform='linux'] .ol-frost {
-  background: var(--ol-surface);
-}
-
-html[data-ol-platform='linux'] .ol-frost::before {
-  content: none;
 }
 
 html[data-ol-platform='android'] .ol-frost {
@@ -1250,16 +1220,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
 .ol-settings-surface[data-ol-mobile='true'] {
   --ol-settings-inset: 16px;
   border-radius: var(--ol-dialog-radius) var(--ol-dialog-radius) 0 0;
-}
-
-.ol-capsule-pill:not(.ol-default-capsule) {
-  background: var(--ol-capsule-pill-bg) !important;
-  border-color: var(--ol-capsule-pill-border) !important;
-}
-
-html[data-ol-platform='linux'] .ol-capsule-pill:not(.ol-default-capsule),
-html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
-  background: var(--ol-capsule-pill-bg) !important;
 }
 
 /* Scroll-driven edge fade masks using registered --ol-sf-t/--ol-sf-b lengths. */

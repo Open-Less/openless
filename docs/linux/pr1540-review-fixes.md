@@ -70,9 +70,9 @@ Commands:
 
 ```sh
 cargo test --offline --manifest-path openless-all/app/Cargo.toml \
-  -p openless-linux-host -p openless-linux-web -p openless-core
+  -p openless-linux-host -p openless-linux-runtime -p openless-core
 cargo clippy --offline --manifest-path openless-all/app/Cargo.toml \
-  -p openless-linux-host -p openless-linux-web -p openless-core \
+  -p openless-linux-host -p openless-linux-runtime -p openless-core \
   --all-targets -- -D warnings
 PATH=/usr/lib/llvm-21/bin:$PATH cargo xwin check --offline \
   --manifest-path openless-all/app/src-tauri/Cargo.toml \

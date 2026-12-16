@@ -99,7 +99,7 @@ preserved in local commit `7b6e2f33`. Nothing is pushed by this workflow.
 
 ```sh
 cargo test --manifest-path openless-all/app/Cargo.toml \
-  -p openless-linux-host -p openless-linux-web
+  -p openless-linux-host -p openless-linux-runtime
 cd openless-all/app && npx tsc --noEmit
 # repository root:
 git diff --check

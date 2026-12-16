@@ -1,5 +1,3 @@
-//! Desktop-only, owner-pinned logind delay lease. Waiting concerns native stream
-//! destructors, never ASR/models/wallets. Always releases by a bounded deadline.
 use super::*;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 pub(super) struct SleepDelay {
@@ -74,9 +72,7 @@ impl SleepDelay {
         };
         if sleeping == Some(true) && !self.sleeping {
             self.sleeping = true;
-            fence_capture(true); // Admission closes before scheduling cleanup.
-                                 // FD ownership moves to the deadline worker before invoking Host
-                                 // callbacks. Even a regressed/stuck callback cannot extend its lease.
+            fence_capture(true);
             let waiter = self.release_async(wait_for_capture_close);
             notify(event);
             let closed = waiter.is_some_and(|waiter| waiter.join().unwrap_or(false));
@@ -120,9 +116,6 @@ mod tests {
         }));
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(delay.fd.is_none());
-        // Concurrent helper processes can briefly inherit the CLOEXEC socket
-        // between fork and exec. Keep the short pre-release probe above, but
-        // allow scheduler latency when observing the final EOF.
         reader.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         assert_eq!(reader.read(&mut [0]).unwrap(), 0);
         assert!(stop.load(Ordering::Acquire));
@@ -147,7 +140,6 @@ mod tests {
         let worker = delay
             .release_async(move |budget| wait_closed(states, budget))
             .unwrap();
-        // No join/ack/callback completion is required to release the inhibitor.
         assert_eq!(reader.read(&mut [0]).unwrap(), 0);
         assert!(!worker.join().unwrap());
     }

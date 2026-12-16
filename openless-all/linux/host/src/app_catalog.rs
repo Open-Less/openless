@@ -1,5 +1,3 @@
-//! Reviewed Linux identifiers. No matching against display names, arbitrary
-//! substrings, window titles or Windows executable names.
 use openless_core::app_catalog::{
     AppCatalog, AppCatalogEnricher, CatalogCategory, CatalogClient, ClientIdentifiers,
 };
@@ -210,8 +208,6 @@ pub fn enrich(catalog: &mut AppCatalog) {
             ..Default::default()
         };
         if let Some(client) = catalog.clients.iter_mut().find(|client| client.id == id) {
-            // Remote category, name and guidance always win. Supplement only the
-            // explicitly reviewed Linux aliases; never copy a Windows stem.
             for name in identifiers.linux_program_names {
                 if !client.identifiers.linux_program_names.contains(&name) {
                     client.identifiers.linux_program_names.push(name);

@@ -17,7 +17,8 @@ import { ensureFrontendDist, runFrontendChecks } from './lib/platforms/frontend.
 import { buildHarmony, checkHarmony } from './lib/platforms/harmony.mjs';
 import { buildIos, checkIos } from './lib/platforms/ios.mjs';
 import { buildLinux, checkLinux } from './lib/platforms/linux.mjs';
-import { buildMacos, checkCapsule, checkMacos } from './lib/platforms/macos.mjs';
+import { checkCapsule } from './lib/platforms/desktop.mjs';
+import { buildMacos, checkMacos } from './lib/platforms/macos.mjs';
 import { buildWindows, checkWindows } from './lib/platforms/windows.mjs';
 import { prepareDraftRelease, publishReleaseAssets } from './lib/release/github-release.mjs';
 import { syncHomebrewCask } from './lib/release/homebrew.mjs';
@@ -70,13 +71,16 @@ Usage:
   ./build <platform> [options]              Build package(s) locally (or with --cloud on GitHub Actions)
   ./build cloud <platform> [options]        Trigger a cloud build on GitHub Actions (default ref: current/beta)
   ./build check [area] [options]            Run quality, unit, contract, and integration checks
-  ./build version <check|sync|set <ver>>    Single-source version management (updates VERSION + 5 synced files)
+  ./build version <check|sync|set <ver>>    Sync the canonical app and platform package versions
   ./build impact [options]                  Compute affected CI areas from Cargo & platform dependency graph
   ./build release <prepare|publish|...>     Release staging, signing consolidation, OSS mirror & Homebrew sync
   ./build cache <report|prune> [options]    Inspect or enforce the GitHub Actions cache budget
 
 Platforms:
   frontend | macos | macos-aarch64 | macos-x86_64 | windows | linux | android | ios | harmony
+
+Native checks:
+  check macos | check windows | check linux --no-package | check capsule
 
 Common Options:
   --mode <fast|release|debug>   Build optimization profile (default: release locally, fast on cloud branch)
@@ -140,7 +144,6 @@ async function handlePlatformBuild(platformArg, flags) {
         mode,
         install: asBool(flags.install),
         smoke,
-        prebuiltDist,
         dryRun,
       });
     }
@@ -151,7 +154,6 @@ async function handlePlatformBuild(platformArg, flags) {
         bundles: typeof flags.bundles === 'string' ? flags.bundles : 'all',
         diagnostics: asBool(flags.diagnostics),
         smoke,
-        prebuiltDist,
         dryRun,
       });
     case 'linux':
@@ -159,7 +161,6 @@ async function handlePlatformBuild(platformArg, flags) {
         mode,
         packageArtifacts: !asBool(flags['no-package']),
         format: flags.format ?? 'all',
-        prebuiltLinuxDist: asBool(flags['prebuilt-linux-dist']),
         dryRun,
       });
     case 'android':
@@ -219,14 +220,10 @@ async function handleCheck(areaArg, flags) {
       });
     case 'macos':
       return checkMacos({
-        prebuiltDist,
-        runFrontend: asBool(flags['with-frontend']),
         dryRun,
       });
     case 'windows':
       return checkWindows({
-        prebuiltDist,
-        runPlatformContracts: !asBool(flags['skip-contracts']),
         dryRun,
       });
     case 'linux':
@@ -242,7 +239,7 @@ async function handleCheck(areaArg, flags) {
     case 'harmony':
       return checkHarmony({ dryRun });
     case 'capsule':
-      return checkCapsule({ dryRun });
+      return checkCapsule({ dryRun, sharedOnly: asBool(flags['shared-only']) });
     default:
       throw new Error(`Unknown check area "${area}".`);
   }

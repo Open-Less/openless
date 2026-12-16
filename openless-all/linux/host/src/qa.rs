@@ -22,6 +22,7 @@ pub(crate) fn bind_backend(slot: &LinuxBackendSlot, backend: &Arc<OpenLessBacken
 #[derive(Clone)]
 pub struct LinuxQaRuntime {
     backend: LinuxBackendSlot,
+    pub(crate) selection: Arc<crate::LinuxSelectionRuntime>,
     credentials: Arc<dyn CredentialStore>,
     sessions: Arc<Mutex<HashMap<SessionId, Arc<LinuxQaSession>>>>,
 }
@@ -31,6 +32,7 @@ struct LinuxQaSession {
     voice_capture: Mutex<Option<Arc<openless_core::QaVoiceCaptureSession>>>,
     audio_wav: Mutex<Option<Vec<u8>>>,
     selection_text: Option<String>,
+    prebound_target: Option<SessionId>,
     duration_ms: AtomicU64,
     voice_turn: bool,
     cancelled: Arc<AtomicBool>,
@@ -69,6 +71,7 @@ impl LinuxQaRuntime {
     pub(crate) fn new(backend: LinuxBackendSlot, credentials: Arc<dyn CredentialStore>) -> Self {
         Self {
             backend,
+            selection: Arc::new(crate::LinuxSelectionRuntime::new()),
             credentials,
             sessions: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -148,12 +151,15 @@ impl LinuxQaRuntime {
     async fn capture_text_session(
         &self,
         session_id: SessionId,
+        selection_text: Option<String>,
+        prebound_target: Option<SessionId>,
     ) -> Result<Arc<LinuxQaSession>, BackendError> {
         let session = Arc::new(LinuxQaSession {
             context: Mutex::new(None),
             voice_capture: Mutex::new(None),
             audio_wav: Mutex::new(None),
-            selection_text: Self::selection_text(session_id),
+            selection_text,
+            prebound_target,
             duration_ms: AtomicU64::new(0),
             voice_turn: false,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -198,10 +204,6 @@ impl LinuxQaRuntime {
 }
 
 impl QaRuntimeAdapter for LinuxQaRuntime {
-    fn questions_available(&self) -> bool {
-        crate::ASK_ANYTHING_AVAILABLE
-    }
-
     fn prepare_text(
         &self,
         session_id: SessionId,
@@ -209,11 +211,47 @@ impl QaRuntimeAdapter for LinuxQaRuntime {
     ) -> BoxFuture<'static, Result<QaInput, BackendError>> {
         let runtime = self.clone();
         Box::pin(async move {
-            let session = runtime.capture_text_session(session_id).await?;
+            let session = runtime
+                .capture_text_session(session_id, Self::selection_text(session_id), None)
+                .await?;
             Ok(QaInput {
                 text,
                 selection_text: session.selection_text.clone(),
                 selection_source_app: None,
+            })
+        })
+    }
+
+    fn prepare_captured_text(
+        &self,
+        session_id: SessionId,
+        input: QaInput,
+    ) -> BoxFuture<'static, Result<QaInput, BackendError>> {
+        let runtime = self.clone();
+        Box::pin(async move {
+            runtime
+                .capture_text_session(session_id, input.selection_text.clone(), None)
+                .await?;
+            Ok(input)
+        })
+    }
+
+    fn prepare_selection_edit(
+        &self,
+        session_id: SessionId,
+        target: SessionId,
+        capture: openless_core::SelectionCapture,
+        instruction: String,
+    ) -> BoxFuture<'static, Result<QaInput, BackendError>> {
+        let runtime = self.clone();
+        Box::pin(async move {
+            runtime
+                .capture_text_session(session_id, Some(capture.text.clone()), Some(target))
+                .await?;
+            Ok(QaInput {
+                text: instruction,
+                selection_text: Some(capture.text),
+                selection_source_app: capture.source_app,
             })
         })
     }
@@ -231,6 +269,7 @@ impl QaRuntimeAdapter for LinuxQaRuntime {
                 voice_capture: Mutex::new(None),
                 audio_wav: Mutex::new(None),
                 selection_text: selection_text.clone(),
+                prebound_target: None,
                 duration_ms: AtomicU64::new(0),
                 voice_turn: true,
                 cancelled: Arc::new(AtomicBool::new(false)),
@@ -341,19 +380,20 @@ impl QaRuntimeAdapter for LinuxQaRuntime {
         })
     }
 
+    fn has_audio_payload(&self, session_id: SessionId) -> bool {
+        self.session(session_id).is_ok_and(|s| {
+            s.audio_wav
+                .lock()
+                .expect("QA audio lock poisoned")
+                .is_some()
+        })
+    }
+
     fn answer(
         &self,
         request: QaTurnRequest,
         progress: Arc<dyn QaProgressSink>,
     ) -> BoxFuture<'static, Result<QaTurnResult, BackendError>> {
-        if !self.questions_available() {
-            return Box::pin(async {
-                Err(BackendError::new(
-                    BackendErrorCode::Unsupported,
-                    "Ask is unavailable in this build.",
-                ))
-            });
-        }
         let session = self.session(request.session_id);
         let credentials = Arc::clone(&self.credentials);
         let sessions = Arc::clone(&self.sessions);
@@ -394,10 +434,30 @@ impl QaRuntimeAdapter for LinuxQaRuntime {
         qa_session_id: SessionId,
         selection_voice_session_id: SessionId,
     ) -> Result<(), BackendError> {
-        crate::fcitx5::rekey_selection_target(
-            &qa_session_id.to_string(),
-            &selection_voice_session_id.to_string(),
-        )
+        let session = self.session(qa_session_id)?;
+        if let Some(target) = session.prebound_target {
+            return if target == selection_voice_session_id {
+                Ok(())
+            } else {
+                Err(Self::cancelled_error())
+            };
+        }
+        let source = session
+            .selection_text
+            .clone()
+            .ok_or_else(Self::cancelled_error)?;
+        let backend = self.backend()?;
+        self.selection
+            .transfer_qa_target(qa_session_id, selection_voice_session_id, source)?;
+        if let Err(error) = backend
+            .services()
+            .selection_voice
+            .attach_native_target(selection_voice_session_id)
+        {
+            self.selection.release_target(selection_voice_session_id)?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn complete(

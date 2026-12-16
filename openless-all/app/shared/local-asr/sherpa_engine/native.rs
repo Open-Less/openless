@@ -33,7 +33,14 @@ mod ffi;
 
 static API: OnceLock<ffi::Api> = OnceLock::new();
 
+pub(super) fn loaded() -> bool {
+    API.get().is_some()
+}
+
 pub(super) fn load(dir: &Path) -> Result<()> {
+    if loaded() {
+        return Ok(());
+    }
     fn open(path: &Path) -> Result<Library> {
         #[cfg(target_os = "windows")]
         let library = unsafe {

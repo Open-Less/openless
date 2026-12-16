@@ -35,7 +35,7 @@ fn project_addon_is_not_mistaken_for_a_system_library() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("libopenless.so"), b"fixture").unwrap();
     assert!(gate(directory.path()));
-    let package = include_str!("../../scripts/package-linux-qt.sh");
+    let package = include_str!("../../scripts/package-linux.sh");
     assert!(package.contains("check-system-libs.sh\" \"$DEB_ROOT"));
     assert!(package.contains("check-system-libs.sh\" \"$RPM_ROOT"));
 }

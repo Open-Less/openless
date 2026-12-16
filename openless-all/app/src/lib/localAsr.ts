@@ -7,11 +7,7 @@ export function isLocalAsrModelSupportedOnOs(
   model: Pick<LocalAsrModelStatus, 'runtime' | 'family'>,
   os: OS,
 ): boolean {
-  if (model.runtime === 'foundry' || model.runtime === 'sherpa_onnx') return os === 'win';
-  if (model.runtime !== 'generic') return false;
-  if (model.family === 'whisper') return os === 'mac';
-  if (model.family === 'qwen3' || model.family === 'qwen3_asr') return os === 'mac';
-  return false;
+  return os === 'android' && model.runtime === 'sherpa_onnx';
 }
 
 export type LocalAsrMirror = 'huggingface' | 'hf-mirror' | 'modelscope';

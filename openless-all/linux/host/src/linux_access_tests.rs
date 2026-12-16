@@ -1,5 +1,3 @@
-//! Exercise the real Secret.Service.Unlock(ao) and Prompt protocol on a private
-//! session bus. No access to the developer's wallet and no interactive dialogs.
 use super::*;
 use dbus::{
     arg::Variant,
@@ -87,9 +85,6 @@ fn private_bus_child() {
     let delayed = crate::secret_backend::SecretBackend::open_with_tool(delayed_directory.path(), std::path::Path::new("/bin/false"));
     assert!(delayed.read("test", "key").is_err());
     assert!(!delayed_directory.path().join("credential-backend").exists(), "failed machine encryption must not pin a new store");
-    // A persisted Keyring identity is not permission to use the machine store
-    // when the service temporarily has no owner, including E2EE recovery and
-    // deletion (which must not falsely report success against an empty store).
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("credential-backend"), "keyring\n").unwrap();
     let backend = crate::secret_backend::SecretBackend::open(directory.path());
@@ -100,8 +95,6 @@ fn private_bus_child() {
     }
     assert!(!directory.path().join("credentials.encrypted").exists());
     assert_eq!(std::fs::read_to_string(directory.path().join("credential-backend")).unwrap(), "keyring\n");
-    // A service may also appear while a *successful* machine-encryption
-    // preflight is in flight. Its late owner must win before binding is durable.
     let racing_directory = tempfile::tempdir().unwrap();
     let helper = racing_directory.path().join("probe-fixture");
     std::fs::write(&helper, r#"#!/bin/sh
@@ -135,7 +128,7 @@ esac
         hold.recv_timeout(Duration::from_secs(4)).unwrap();
     });
     let racing = crate::secret_backend::SecretBackend::open_with_tool(racing_directory.path(), &helper);
-    assert!(racing.read("test", "key").is_err()); // late owner is not yet serving its wallet
+    assert!(racing.read("test", "key").is_err());
     assert_eq!(std::fs::read_to_string(racing_directory.path().join("credential-backend")).unwrap(), "keyring\n");
     release.send(()).unwrap();
     late_owner.join().unwrap();
@@ -170,8 +163,6 @@ esac
                     .method_return()
                     .append1(Variant(l.load(Ordering::SeqCst))),
                 "Unlock" => {
-                    // Assert the standard signature, and pin unlock to the default
-                    // persistent collection rather than all wallets or arbitrary items.
                     assert_eq!(message.get_items()[0].signature(), "ao");
                     let (paths,): (Vec<Path<'static>>,) =
                         message.read1().map(|paths| (paths,)).unwrap();
@@ -292,7 +283,6 @@ esac
         let count = prompts.load(Ordering::SeqCst);
         let dismissed = dismissals.load(Ordering::SeqCst);
         let task = tokio::spawn(unlock_default_vault_async(Duration::from_secs(30)));
-        // A current-thread runtime must keep ticking while Unlock awaits a user.
         tokio::time::timeout(Duration::from_secs(2), async {
             while prompts.load(Ordering::SeqCst) == count {
                 tokio::time::sleep(Duration::from_millis(5)).await;

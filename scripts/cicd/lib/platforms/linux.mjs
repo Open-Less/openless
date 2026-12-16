@@ -1,30 +1,19 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { APP_ROOT, LINUX_ROOT, runCommand } from '../context.mjs';
+import { APP_ROOT, LINUX_ROOT, REPO_ROOT, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
+import { checkRuntime } from './desktop.mjs';
 import { readPackageRevision } from '../version.mjs';
-import { ensureNodeModules } from './frontend.mjs';
 
 export function readLinuxPackageVersion() {
-  const { version } = JSON.parse(readFileSync(join(APP_ROOT, 'package.json'), 'utf8'));
+  const version = readFileSync(join(REPO_ROOT, 'VERSION'), 'utf8').trim();
   return `${version.split('+')[0]}-${readPackageRevision()}`;
-}
-
-export function buildLinuxFrontend({ dryRun = false, env = process.env } = {}) {
-  ensureNodeModules({ dryRun, env });
-  runCommand('npx', ['--no-install', 'vite', 'build', '--outDir', '../linux/web/dist', '--emptyOutDir'], {
-    cwd: APP_ROOT,
-    env: { ...env, VITE_OPENLESS_PLATFORM: 'gtk' },
-    dryRun,
-    title: 'Build the shared Linux frontend',
-  });
 }
 
 export function buildLinux({
   mode = 'release',
   packageArtifacts = true,
   format = 'all',
-  prebuiltLinuxDist = false,
   dryRun = false,
   env = process.env,
 } = {}) {
@@ -35,18 +24,13 @@ export function buildLinux({
 
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'linux', mode });
 
-  // Release packaging builds both host and web backend itself for the current
-  // source tree. Avoid compiling the web backend twice in that path.
+  checkRuntime('linux', cargoEnv, dryRun);
   if (!packageArtifacts || mode === 'debug') {
     runCommand(
       'cargo',
-      ['build', '--locked', ...(mode === 'debug' ? [] : ['--release']), '-p', 'openless-linux-web'],
-      {
-        cwd: APP_ROOT,
-        env: cargoEnv,
-        dryRun,
-        title: `Build Linux web backend (${mode})`,
-      },
+      ['build', '--locked', '--manifest-path', '../desktop/linux/Cargo.toml', '--bin', 'openless',
+        ...(mode === 'debug' ? [] : ['--release'])],
+      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: `Build Linux GPUI desktop (${mode})` },
     );
   }
 
@@ -81,11 +65,7 @@ export function buildLinux({
       ...cargoEnv,
       OPENLESS_LINUX_VERSION: linuxVersion,
     };
-    if (!prebuiltLinuxDist) {
-      buildLinuxFrontend({ dryRun, env: pkgEnv });
-    } else if (!dryRun && !existsSync(join(LINUX_ROOT, 'web/dist/index.html'))) {
-      throw new Error('Missing prebuilt GTK frontend in openless-all/linux/web/dist');
-    }
+    if (format !== 'rpm') pkgEnv.OPENLESS_SKIP_FCITX5_PLUGIN = '1';
     runCommand('bash', [join(LINUX_ROOT, 'scripts', 'build-linux-packages.sh'), format], {
       cwd: APP_ROOT,
       env: pkgEnv,
@@ -109,8 +89,8 @@ export function checkLinux({ dryRun = false, packageArtifacts = true, env = proc
   );
   runCommand(
     'cargo',
-    ['test', '--locked', '-p', 'openless-linux-host', '-p', 'openless-linux-web', '--all-targets'],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Test Linux host and web backend' },
+    ['test', '--locked', '-p', 'openless-linux-host', '-p', 'openless-linux-runtime', '--all-targets'],
+    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Test Linux host and runtime' },
   );
   runCommand(
     'cargo',
@@ -118,5 +98,5 @@ export function checkLinux({ dryRun = false, packageArtifacts = true, env = proc
     { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Lint Linux host with clippy' },
   );
 
-  if (packageArtifacts) buildLinux({ mode: 'release', dryRun, env: cargoEnv });
+  buildLinux({ mode: packageArtifacts ? 'release' : 'debug', packageArtifacts, dryRun, env: cargoEnv });
 }

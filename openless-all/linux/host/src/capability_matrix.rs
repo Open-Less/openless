@@ -1,5 +1,3 @@
-//! Runtime capability facts, independent of build support. Discovery does not
-//! request permission or imply that an insertion target currently exists.
 use serde::Serialize;
 #[derive(Serialize)]#[serde(rename_all="camelCase")]
 struct Capability { compiled:bool,discoverable:Option<bool>,authorized:Option<bool>,available:bool }

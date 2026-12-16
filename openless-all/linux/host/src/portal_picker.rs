@@ -1,10 +1,3 @@
-//! XDG Desktop Portal `FileChooser` adapter (`org.freedesktop.portal.FileChooser`).
-//!
-//! Provides native file/directory open & save dialogs across KDE, GNOME, Sway,
-//! and Hyprland without requiring `kdialog` or `zenity`. Distinguishes explicit
-//! user cancellation (`response == 1` -> `Ok(None)`) from portal unavailability
-//! (`Err(PortalPickerError::Unavailable)`), so callers only fall back to CLI
-//! dialogs when the portal itself is absent.
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -43,8 +36,6 @@ pub enum PortalPickerError {
 }
 
 fn method_error(error: dbus::Error) -> PortalPickerError {
-    // Only absent/unsupported APIs permit another dialog backend. Denial,
-    // timeout or an ambiguous failure may already have opened a portal request.
     let absent = matches!(
         error.name(),
         Some(
@@ -70,14 +61,11 @@ fn token() -> String {
 }
 
 fn filter_option(label: &str, glob: &str) -> Variant<Box<dyn RefArg>> {
-    // Portal FileChooser filters type: a(sa(us)) where u=0 means glob pattern.
     let filters: Vec<(String, Vec<(u32, String)>)> =
         vec![(label.to_string(), vec![(0u32, glob.to_string())])];
     Variant(Box::new(filters))
 }
 
-/// Invokes `org.freedesktop.portal.FileChooser` and waits for the user's choice.
-/// Returns `Ok(None)` when the user cancels the dialog.
 pub fn pick_via_portal(mode: PortalPickerMode<'_>) -> Result<Option<PathBuf>, PortalPickerError> {
     let connection = SyncConnection::new_session().map_err(|error| {
         PortalPickerError::Unavailable(format!("session bus unavailable: {error}"))
@@ -209,8 +197,6 @@ fn first_uri(results: &PropMap) -> Option<String> {
     None
 }
 
-/// Decodes a local `file:///...` URI (including UTF-8 percent-encoding) into an
-/// absolute `PathBuf`. Rejects non-file schemes and non-local hosts.
 pub fn decode_file_uri(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let path_part = if let Some(local) = rest.strip_prefix("localhost/") {

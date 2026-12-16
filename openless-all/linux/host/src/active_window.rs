@@ -1,5 +1,3 @@
-//! Passive compositor metadata and bounded native probes. Titles are fetched
-//! only for an explicit active-app request, never for routing or cursor context.
 use openless_core::app_style_routing::InputApp;
 use serde_json::Value;
 use std::io::Read;
@@ -16,7 +14,6 @@ fn bounded_probe(command: &mut Command, timeout: Duration, limit: usize) -> Opti
     output.status.success().then_some(output.stdout)
 }
 
-/// Optional helpers cannot stall capture or leave children holding their pipes.
 pub(crate) fn bounded_probe_output(
     command: &mut Command,
     timeout: Duration,
@@ -111,8 +108,6 @@ impl ActiveApp {
         name: Option<&str>,
         title: Option<&str>,
     ) -> Option<Self> {
-        // If either trusted identity points at OpenLess, don't relabel ourselves
-        // using a renderer class, desktop name or a generic /proc executable.
         if [id, program].into_iter().flatten().any(is_openless) {
             return None;
         }
@@ -146,7 +141,7 @@ fn is_openless(id: &str) -> bool {
         "openless"
             | "openless-qt"
             | "openless-gtk"
-            | "openless-linux-web"
+            | "openless-cli"
             | "top.openless.openless"
     )
 }
@@ -227,8 +222,6 @@ fn desktop_name(text: &str) -> Option<String> {
     None
 }
 
-/// Inventory is deliberately separate from active-app routing: the ext list
-/// has no activation state, even when exactly one toplevel exists.
 pub fn window_inventory() -> Option<Vec<crate::foreign_toplevel::WindowIdentity>> { crate::foreign_toplevel::inventory() }
 pub fn detect_active_program() -> Option<String> {
     detect_active_input_app().and_then(|app| app.id.strip_prefix("linux:").map(str::to_owned))
@@ -239,9 +232,6 @@ pub fn detect_active_input_app() -> Option<InputApp> {
 pub(crate) fn input_app_from_program(program: &str) -> Option<InputApp> {
     ActiveApp::from_metadata(None, Some(program), None, None).map(|app| app.input_app())
 }
-/// Prefer compositor/window-manager focus, then an already opted-in AT-SPI lease
-/// and finally Fcitx5's focused-context metadata. Never use XWayland root focus
-/// for a native Wayland session; it may still point at the last X11 window.
 pub fn active_app_metadata(access: &crate::TextAccess) -> Option<ActiveApp> {
     detect_compositor(true)
         .or_else(|| access.focused_app(true))
@@ -299,9 +289,6 @@ fn detect_compositor(include_title: bool) -> Option<ActiveApp> {
     }
     if has_env("WAYLAND_DISPLAY") || std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s == "wayland")
     {
-        // GNOME exposes focus metadata where Introspect authorizes the caller.
-        // KDE and permission-denied GNOME fall through to AT-SPI/Fcitx;
-        // do not install extensions, execute KWin scripts or prompt the user.
         return std::env::var("XDG_CURRENT_DESKTOP")
             .ok()
             .filter(|value| {
@@ -350,8 +337,6 @@ fn parse_hyprland(
 }
 fn parse_niri(value: Value, title: bool, lookup: impl Fn(u32) -> Option<String>) -> Option<ActiveApp> {
     if !value.is_object() || value["is_focused"].as_bool() == Some(false) { return None; }
-    // The command is a focused-window snapshot, not a window enumeration. Null
-    // or an unidentifiable app is Unknown; never cache the previous window.
     let program = window_program(&value,lookup);
     ActiveApp::from_metadata(value["app_id"].as_str(),program.as_deref(),None,
         title.then(|| value["title"].as_str()).flatten())
@@ -362,7 +347,6 @@ fn parse_sway(
     lookup: impl Fn(u32) -> Option<String>,
 ) -> Option<ActiveApp> {
     fn focused(node: &Value) -> Option<&Value> {
-        // Prefer the focused leaf, including XWayland and floating windows.
         for child in ["nodes", "floating_nodes"]
             .into_iter()
             .filter_map(|k| node[k].as_array())
@@ -569,8 +553,6 @@ mod tests {
         assert_eq!(
             bounded_probe(
                 Command::new("/bin/sh").args(["-c", "printf ok"]),
-                // Allow shell scheduling on a loaded CI host. The negative
-                // cases below still exercise the strict 100 ms deadline.
                 Duration::from_secs(2),
                 64
             )

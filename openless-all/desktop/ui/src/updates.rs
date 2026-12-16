@@ -1,0 +1,325 @@
+use crate::{shell::Workspace, widgets::*};
+use futures_util::future::BoxFuture;
+use gpui::{prelude::*, *};
+use openless_core::shared_types::UpdateChannel;
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use tokio::sync::watch;
+
+pub type Finalize = Box<dyn FnOnce() -> anyhow::Result<()> + Send>;
+pub type Progress = watch::Sender<(u64, Option<u64>)>;
+pub trait Package: Send + Sync {
+    fn prepare(&self, progress: Progress) -> BoxFuture<'static, anyhow::Result<Finalize>>;
+}
+
+pub struct Release {
+    pub version: String,
+    pub notes: String,
+    pub package: Option<Arc<dyn Package>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Updates {
+    checking: Option<UpdateChannel>,
+    serial: u64,
+    offer: Option<(Release, bool, UpdateChannel)>,
+    transfer: Option<(u64, Option<u64>)>,
+    current: Option<UpdateChannel>,
+}
+
+impl Workspace {
+    pub(crate) fn schedule_updates(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            Timer::after(Duration::from_secs(4)).await;
+            loop {
+                if view
+                    .update(cx, |s, cx| {
+                        if s.prefs.auto_update_check
+                            && !s.has_dialog()
+                            && !s.guide_open()
+                            && s.updates.offer.is_none()
+                        {
+                            s.check_update(s.update_channel(), true, cx)
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                Timer::after(Duration::from_secs(3600)).await;
+            }
+        })
+        .detach();
+    }
+    pub(crate) fn check_update(
+        &mut self,
+        channel: UpdateChannel,
+        background: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.updates.transfer.is_some()
+            || (self.updates.checking.is_some()
+                && (background || self.updates.checking == Some(channel)))
+        {
+            return;
+        }
+        self.updates.serial += 1;
+        let serial = self.updates.serial;
+        self.updates.checking = Some(channel);
+        self.updates.current = None;
+        self.updates.offer = None;
+        self.work(
+            cx,
+            self.desktop.platform.check_release(channel),
+            move |s, result, cx| {
+                if s.updates.serial != serial {
+                    return;
+                }
+                s.updates.checking = None;
+                if background && (!s.prefs.auto_update_check || s.update_channel() != channel) {
+                    return;
+                }
+                match result {
+                    Ok(Some(release)) if !background || release.package.is_some() => {
+                        s.updates.offer = Some((release, background, channel))
+                    }
+                    Ok(None) if !background => {
+                        s.updates.current = Some(channel);
+                        s.toast(s.t("settings.about.upToDate"), false, cx);
+                        cx.spawn(async move |view, cx| {
+                            Timer::after(Duration::from_millis(2500)).await;
+                            let _ = view.update(cx, |s, cx| {
+                                if s.updates.serial == serial {
+                                    s.updates.current = None;
+                                    cx.notify()
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    Err(_) if !background => s.toast(s.t("settings.about.updateError"), true, cx),
+                    _ => {}
+                }
+            },
+        );
+        cx.notify()
+    }
+    pub(crate) fn update_button(
+        &self,
+        channel: UpdateChannel,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> crate::widgets::MorphButton {
+        let p = self.p;
+        let beta = channel == UpdateChannel::Beta;
+        let checking = self.updates.checking == Some(channel);
+        let current = self.updates.current == Some(channel);
+        let settled = self.t(if beta {
+            "settings.about.checkBetaUpdateBtn"
+        } else {
+            "settings.about.checkStableUpdateBtn"
+        });
+        let tip_text = if checking {
+            self.t("settings.about.checkingUpdate")
+        } else {
+            settled.clone()
+        };
+        let key = if beta { "check-beta" } else { "check-stable" };
+        let glyph = if current { "check" } else { "refresh" };
+        let icon_color = if current { p.green } else { p.text };
+        let shell = p
+            .control(key)
+            .named(tip_text.clone())
+            .when(!beta, |d| d.bg(p.surface))
+            .hover_label(tip_text)
+            .when(checking, |d| d.opacity(0.65).cursor_default())
+            .when(!checking, |d| {
+                d.on_press(self.click(cx, move |s, _, cx| s.check_update(channel, false, cx)))
+            });
+        p.morph((key, usize::from(compact)), shell, settled, p.text)
+            .pad_x(11.)
+            .leading(glyph, 13., icon_color)
+            .compact(compact)
+            .busy(checking)
+    }
+    pub(crate) fn offer_update(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.updates.offer.is_none()
+            || self.has_dialog()
+            || !w.is_window_active()
+            || !self.can_restart()
+        {
+            return;
+        }
+        let Some((release, background, channel)) = self.updates.offer.take() else {
+            return;
+        };
+        if background && (!self.prefs.auto_update_check || self.update_channel() != channel) {
+            return;
+        }
+        let current = env!("CARGO_PKG_VERSION");
+        let id = if current.contains('-') && channel == UpdateChannel::Stable {
+            "stableChannelSwitch"
+        } else {
+            "available"
+        };
+        let message = if release.package.is_some() {
+            self.lang.fmt(
+                &format!("settings.about.updateDialog.{id}.desc"),
+                &[
+                    ("version", release.version.clone()),
+                    ("currentVersion", current.into()),
+                ],
+            )
+        } else {
+            self.lang.fmt(
+                "desktop.manualRelease",
+                &[("version", release.version.clone())],
+            )
+        };
+        let title = self.t(&format!("settings.about.updateDialog.{id}.title"));
+        let action = self.t(if release.package.is_some() {
+            "settings.about.updateDialog.install"
+        } else {
+            "settings.about.openReleases"
+        });
+        let notes = release.notes;
+        self.dialog(title, message, action, vec![], w, cx, move |s, _, w, cx| {
+            if let Some(package) = &release.package {
+                s.stage_update(package.clone(), release.version.clone(), w, cx)
+            } else {
+                cx.open_url("https://github.com/Open-Less/openless/releases");
+                s.confirmed(cx)
+            }
+        });
+        self.dialog_content(move |s, _| {
+            if let Some((bytes, total)) = s.updates.transfer {
+                let downloaded = format!("{:.1} MiB", bytes as f64 / 1048576.);
+                let percent = total.map(|t| (bytes as f64 / t.max(1) as f64).min(1.) as f32);
+                let message = if let (Some(t), Some(f)) = (total, percent) {
+                    s.lang.fmt(
+                        "settings.about.updateDialog.progress",
+                        &[
+                            ("progress", format!("{:.0}", f * 100.)),
+                            ("downloaded", downloaded),
+                            ("total", format!("{:.1} MiB", t as f64 / 1048576.)),
+                        ],
+                    )
+                } else {
+                    s.lang.fmt(
+                        "settings.about.updateDialog.progressUnknown",
+                        &[("downloaded", downloaded)],
+                    )
+                };
+                return col()
+                    .gap(dp(9.))
+                    .child(label(
+                        s.t("settings.about.updateDialog.downloading.title"),
+                        13.,
+                        s.p.ink,
+                    ))
+                    .when_some(percent, |d, part| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .h(dp(6.))
+                                .rounded_full()
+                                .bg(s.p.line)
+                                .child(div().rounded_full().h_full().w(relative(part)).bg(s.p.ink)),
+                        )
+                    })
+                    .child(label(message, 12., s.p.secondary));
+            }
+            col().when(!notes.is_empty(), |d| {
+                d.child(paragraph(notes.clone(), 13., s.p.secondary))
+            })
+        });
+        self.dialog_options(510., false, true)
+    }
+    fn stage_update(
+        &mut self,
+        package: Arc<dyn Package>,
+        version: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_restart() {
+            return self.problem(self.t("desktop.updateBusy"), cx);
+        }
+        self.dialog_busy(true);
+        self.updates.transfer = Some((0, None));
+        let (tx, mut rx) = watch::channel((0, None));
+        let id = self.modal_id();
+        cx.spawn(async move |view, cx| {
+            while rx.changed().await.is_ok() {
+                let status = *rx.borrow_and_update();
+                if view
+                    .update(cx, |s, cx| {
+                        if s.modal_id() == id && s.updates.transfer.is_some() {
+                            s.updates.transfer = Some(status);
+                            cx.notify()
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let handle = tokio::spawn(package.prepare(tx));
+        cx.spawn_in(w, async move |view, cx| {
+            let result = handle.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = view.update_in(cx, |s, w, cx| {
+                s.updates.transfer = None;
+                if !s.has_dialog() || s.modal_id() != id {
+                    return;
+                }
+                match result {
+                    Err(_) => s.problem(s.t("settings.about.updateError"), cx),
+                    Ok(finalize) => s.update_ready(version, finalize, w, cx),
+                }
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn update_ready(
+        &mut self,
+        version: String,
+        finalize: Finalize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let action = Rc::new(RefCell::new(Some(finalize)));
+        self.dialog(
+            self.t("settings.about.updateDialog.downloaded.title"),
+            self.lang
+                .fmt("desktop.updatePrepared", &[("version", version)]),
+            self.t("settings.about.updateDialog.restartNow"),
+            vec![],
+            w,
+            cx,
+            move |s, _, _, cx| {
+                if !s.can_restart() {
+                    return s.problem(s.t("desktop.updateBusy"), cx);
+                }
+                let Some(finish) = action.borrow_mut().take() else {
+                    return;
+                };
+                match finish() {
+                    Ok(()) => {
+                        s.confirmed(cx);
+                        #[cfg(target_os = "macos")]
+                        cx.restart();
+                        #[cfg(windows)]
+                        cx.quit();
+                    }
+                    Err(_) => {
+                        s.problem(s.t("settings.about.updateError"), cx);
+                        s.dialog_options(450., false, false)
+                    }
+                }
+            },
+        );
+        self.dialog_options(450., false, true)
+    }
+}

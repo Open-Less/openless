@@ -5,7 +5,7 @@ mod host_profiles;
 use host_profiles::HostProfiles as P;
 
 #[test]
-fn host_assembly_preserves_all_legacy_policy_outputs() {
+fn host_profiles_preserve_legacy_policies_and_enable_desktop_ask() {
     let rows = [
         P::macos(false),
         P::macos(true),
@@ -52,8 +52,12 @@ fn host_assembly_preserves_all_legacy_policy_outputs() {
             })
         })
         .collect();
-    let baseline: serde_json::Value =
+    let mut baseline: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/host-profiles-v1.json")).unwrap();
+    // The new desktop supports the Ask shortcut on both Mac profiles and Windows.
+    for profile in &mut baseline.as_array_mut().unwrap()[..3] {
+        profile["hotkeys"]["qa"] = true.into();
+    }
     assert_eq!(serde_json::json!(values), baseline);
 }
 

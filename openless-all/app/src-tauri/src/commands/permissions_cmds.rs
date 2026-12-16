@@ -29,7 +29,6 @@ pub fn show_android_overlay() -> Result<(), String> {
 
 #[tauri::command]
 pub fn open_android_local_migration() -> Result<(), String> {
-    #[cfg(target_os = "android")]
     {
         return crate::android::jni::android::with_android_env(|env, context| {
             crate::android::jni::android::start_activity_class(
@@ -40,10 +39,6 @@ pub fn open_android_local_migration() -> Result<(), String> {
         });
     }
 
-    #[cfg(not(target_os = "android"))]
-    {
-        Err("Android local migration is unavailable on this platform".to_string())
-    }
 }
 
 #[tauri::command]
@@ -110,8 +105,6 @@ pub async fn check_accessibility_permission(
 pub async fn request_accessibility_permission(
     core: CoreState<'_>,
 ) -> Result<PermissionStatus, String> {
-    #[cfg(target_os = "macos")]
-    crate::reset_tcc_service_for_restart("Accessibility", "guided authorization retry");
     if let Err(error) = core
         .services()
         .platform
@@ -165,66 +158,6 @@ fn map_core_permission(state: openless_core::PermissionState) -> PermissionStatu
 /// Jumps to the given privacy pane in macOS System Settings. pane: "accessibility" | "microphone".
 #[tauri::command]
 pub fn open_system_settings(pane: String) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let url = match pane.as_str() {
-            "accessibility" => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-            }
-            "microphone" => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-            }
-            _ => "x-apple.systempreferences:com.apple.preference.security?Privacy",
-        };
-        std::process::Command::new("open")
-            .arg(url)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        if pane == "accessibility" {
-            extern "C" {
-                fn openless_show_accessibility_guide();
-            }
-            unsafe { openless_show_accessibility_guide() };
-        }
-        Ok(())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use windows::core::PCWSTR;
-        use windows::Win32::UI::Shell::ShellExecuteW;
-        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-        fn wide_null(value: &str) -> Vec<u16> {
-            value.encode_utf16().chain(std::iter::once(0)).collect()
-        }
-
-        let uri = match pane.as_str() {
-            "microphone" => "ms-settings:privacy-microphone",
-            "sound" => "ms-settings:sound",
-            "accessibility" => "ms-settings:easeofaccess",
-            _ => "ms-settings:",
-        };
-
-        let operation = wide_null("open");
-        let target = wide_null(uri);
-        let result = unsafe {
-            ShellExecuteW(
-                None,
-                PCWSTR(operation.as_ptr()),
-                PCWSTR(target.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-
-        if result.0 as isize <= 32 {
-            Err(format!("ShellExecuteW failed: {}", result.0 as isize))
-        } else {
-            Ok(())
-        }
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = pane;
         Err("open_system_settings is only supported on macOS and Windows".to_string())
