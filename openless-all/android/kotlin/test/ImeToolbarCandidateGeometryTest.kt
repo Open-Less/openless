@@ -51,6 +51,7 @@ class ImeToolbarCandidateGeometryTest {
                         assertTrue(hide.left >= slots.right)
                         assertTrue(hide.right <= bar.width - bar.paddingRight)
                         assertEquals(hide.width, hide.height)
+                        assertTrue(hide.width <= 36 * c.resources.displayMetrics.density)
                         var previousRight = 0
                         for (i in 0 until slots.childCount) {
                             val key = slots.getChildAt(i)
@@ -60,6 +61,7 @@ class ImeToolbarCandidateGeometryTest {
                             assertEquals(0f, (key.layoutParams as LinearLayout.LayoutParams).weight, 0f)
                             assertNotEquals("ime-toolbar-voice", key.tag)
                             assertEquals(key.height, key.width)
+                            assertEquals(hide.width, key.width)
                             key.performClick()
                             assertEquals(key.tag.toString().removePrefix("ime-toolbar-"), actions.last())
                             previousRight = key.right

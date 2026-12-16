@@ -54,7 +54,7 @@ internal class ImeToolbarEditor(
         val top = object : FrameLayout(context) {
             init { clipChildren=false; clipToPadding=false }
             override fun onMeasure(w: Int, h: Int) {
-                val scale = MeasureSpec.getSize(w) / 1080f
+                val scale = toolbarScale(w)
                 slots.sizeSlots(scale)
                 for (index in 1..2) getChildAt(index).layoutParams.width = (240 * scale).toInt()
                 super.onMeasure(w, h)

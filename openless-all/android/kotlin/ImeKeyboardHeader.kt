@@ -195,7 +195,7 @@ internal class ImeKeyboardHeader(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val scale = View.MeasureSpec.getSize(widthMeasureSpec) / 1080f
+        val scale = toolbarScale(widthMeasureSpec)
         setPadding((68 * scale).toInt(), 0, (68 * scale).toInt(), 0)
         for (i in 0 until childCount) {
             val child = getChildAt(i)
@@ -324,3 +324,7 @@ internal class ImeKeyboardHeader(
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 }
+
+// Keep live and editor slots aligned, capping the 90-unit boxes at 36dp.
+internal fun View.toolbarScale(widthSpec: Int) =
+    minOf(View.MeasureSpec.getSize(widthSpec) / 1080f, resources.displayMetrics.density * 36f / 90f)

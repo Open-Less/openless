@@ -4,6 +4,8 @@ import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
@@ -150,13 +152,37 @@ internal class ImeClipboardPanel(
                 isBaselineAligned = false
                 setPadding(dp(2), 0, dp(2), 0)
             }
-            fun action(name: String, title: String, weight: Float = 1f, run: () -> Unit) {
-                actions.addView(button(title, "$id-$name-$index") {
+            fun action(name: String, title: String, run: () -> Unit) {
+                val click = {
                     if (rowCurrent(rendered) && actions.isShown) {
                         opened?.close()
                         run()
                     }
-                }.apply {
+                }
+                if (entry == null) {
+                    val icon = object : View(context) {
+                        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (name == "delete") palette.error else palette.text
+                        }
+                        override fun onDraw(canvas: Canvas) {
+                            ImeIcons.tool(canvas, paint, name, width / 2f, height / 2f, dp(22).toFloat())
+                        }
+                    }.apply {
+                        tag = "$id-$name-$index"
+                        contentDescription = title
+                        isFocusable = true
+                        background = RippleDrawable(ColorStateList.valueOf(palette.pressed), null, capsule(dp(10), -1))
+                        setOnClickListener {
+                            if (!blocked) {
+                                onFeedback()
+                                click()
+                            }
+                        }
+                    }
+                    actions.addView(icon, LayoutParams(0, -1, 1f))
+                    return
+                }
+                actions.addView(button(title, "$id-$name-$index", click).apply {
                     textSize = 13f
                     gravity = Gravity.CENTER
                     includeFontPadding = false
@@ -167,15 +193,16 @@ internal class ImeClipboardPanel(
                     // as separated buttons instead of one overlapping text run.
                     background = RippleDrawable(ColorStateList.valueOf(palette.pressed), capsule(dp(12), palette.key), null)
                     if (name == "delete") setTextColor(palette.error)
-                }, LayoutParams(0, -1, weight).apply { marginStart = dp(3); marginEnd = dp(3) })
+                }, LayoutParams(0, -1, 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
             }
             if (entry == null) {
+                actions.background = capsule(dp(10), ArgbEvaluator().evaluate(.16f, palette.key, palette.text) as Int)
                 action("delete", ui("删除", "Delete")) {
                     OpenLessClipboardHistory.delete(context, text)
                     render(token, clips.filterNot { it == text })
                 }
                 action("polish", ui("润色", "Polish")) { if (!polishBusy()) showPolishMenu(text, rendered) }
-                action("save", ui("保存为常用语", "Save phrase"), 1.9f) {
+                action("save", ui("保存为常用语", "Save phrase")) {
                     if (phrases.save(text)) {
                         switch(true)
                         android.widget.Toast.makeText(context, ui("已保存为常用语", "Phrase saved"), android.widget.Toast.LENGTH_SHORT).show()
@@ -192,7 +219,7 @@ internal class ImeClipboardPanel(
                     render(token, clips)
                 }
             }
-            val row = ImeSwipeCard(card, actions) {
+            val row = ImeSwipeCard(card, actions, compact = entry == null) {
                 if (opened !== it) opened?.close()
                 opened = it
             }
@@ -383,8 +410,7 @@ internal class ImeClipboardPanel(
         gravity = Gravity.CENTER
         includeFontPadding = false
         textSize = 14f
-        background = RippleDrawable(ColorStateList.valueOf(palette.pressed), null,
-            capsule(dp(14), 0xFFFFFFFF.toInt()))
+        background = null
         setOnClickListener {
             if (!blocked) {
                 onFeedback()

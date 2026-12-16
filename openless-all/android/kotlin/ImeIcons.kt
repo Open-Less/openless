@@ -42,6 +42,20 @@ internal object ImeIcons {
         fun line(x:Float,y:Float,a:Float,b:Float)=canvas.drawLine(x,y,a,b,paint)
         fun box(l:Float,t:Float,r:Float,b:Float)=canvas.drawRoundRect(RectF(l,t,r,b),2f,2f,paint)
         when(id) {
+            "delete" -> {
+                line(3f, 6f, 21f, 6f); line(9f, 3f, 15f, 3f)
+                canvas.drawPath(Path().apply {
+                    moveTo(6f, 6f); lineTo(7f, 21f); lineTo(17f, 21f); lineTo(18f, 6f)
+                }, paint)
+                line(10f, 10f, 10f, 17f); line(14f, 10f, 14f, 17f)
+            }
+            "save" -> {
+                canvas.drawPath(Path().apply {
+                    moveTo(5f, 3f); lineTo(19f, 3f); lineTo(19f, 21f)
+                    lineTo(12f, 16f); lineTo(5f, 21f); close()
+                }, paint)
+                line(9f, 10f, 15f, 10f); line(12f, 7f, 12f, 13f)
+            }
             "dock" -> { box(2f,15f,22f,21f); line(12f,2f,12f,11f); line(8f,7f,12f,11f); line(16f,7f,12f,11f) }
             "hide" -> { line(4f,8f,12f,16f); line(12f,16f,20f,8f) }
             "erase" -> {

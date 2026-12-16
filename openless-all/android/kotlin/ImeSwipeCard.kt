@@ -12,6 +12,7 @@ import kotlin.math.abs
 internal class ImeSwipeCard(
     private val card: View,
     private val actions: LinearLayout,
+    private val compact: Boolean,
     private val opening: (ImeSwipeCard) -> Unit,
 ) : FrameLayout(card.context) {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -28,9 +29,8 @@ internal class ImeSwipeCard(
     }
 
     override fun onMeasure(w: Int, h: Int) {
-        // Wider than the old 84% / 240dp tray: three labelled actions plus their
-        // own rounded cards need real breathing room instead of a squeezed run.
-        actions.layoutParams.width = minOf(MeasureSpec.getSize(w) * .94f, resources.displayMetrics.density * 330).toInt()
+        val trayDp = if (compact) 168 else 330
+        actions.layoutParams.width = minOf(MeasureSpec.getSize(w) * .94f, resources.displayMetrics.density * trayDp).toInt()
         super.onMeasure(w, h)
         actions.measure(MeasureSpec.makeMeasureSpec(actions.layoutParams.width, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY))
@@ -73,7 +73,8 @@ internal class ImeSwipeCard(
             MotionEvent.ACTION_MOVE -> slide(e.x)
             MotionEvent.ACTION_UP -> {
                 slide(e.x)
-                if (-card.translationX >= extent * .3f) card.translationX = -extent.toFloat() else close()
+                val threshold = if (compact && offset == 0f) minOf(extent * .3f, 20f * resources.displayMetrics.density) else extent * .3f
+                if (-card.translationX >= threshold) card.translationX = -extent.toFloat() else close()
                 dragging = false
             }
             MotionEvent.ACTION_CANCEL -> close()
