@@ -747,16 +747,18 @@ impl Workspace {
         }
         let Some(first) = m.engines.first() else {
             return content.child(
-                p.empty(
-                    "mic",
+                self.empty_state(
+                    "local-models-unsupported",
+                    EmptySize::Card,
+                    EmptyKind::NoAccess,
                     self.t("emptyStates.noAccess.localModelsUnsupportedTitle"),
-                    self.t("localAsr.engineUnavailable"),
                 )
-                .min_h(dp(200.))
-                .child(
-                    p.button("retry", self.t("common.retry"))
-                        .on_press(self.click(cx, |s, _, cx| s.fetch_models(cx))),
-                ),
+                .icon("cpu")
+                .primary(EmptyAction::new(
+                    "configure-cloud-from-models",
+                    self.t("emptyStates.noAccess.configureCloud"),
+                    self.click(cx, |s, _, cx| s.route_settings("services", "asr", cx)),
+                )),
             );
         };
         let mirrors = [
@@ -854,8 +856,25 @@ impl Workspace {
                 count += 1
             }
             if count == 0 {
-                section =
-                    section.child(paragraph(self.t("localAsr.libraryEmptyDesc"), 13., p.muted))
+                section = section.child(
+                    self.empty_state(
+                        format!("local-models-empty-{index}"),
+                        EmptySize::Page,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.localModelsTitle"),
+                    )
+                    .description(self.t("emptyStates.firstUse.localModelsDesc"))
+                    .wireframe(Wireframe::LocalModels)
+                    .min_h(dp(210.))
+                    .primary(EmptyAction::new(
+                        ("browse-models", index),
+                        self.t("emptyStates.firstUse.localModelsDownload"),
+                        self.click(cx, |s, _, cx| {
+                            s.settings.models.library = false;
+                            cx.notify();
+                        }),
+                    )),
+                );
             }
             content = content.child(section)
         }

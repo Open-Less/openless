@@ -172,13 +172,16 @@ impl Workspace {
         }
         let status = self.desktop.core.services().remote_input.status();
         if let Some(reason) = &state.error {
-            return card.child(paragraph(
-                self.lang.fmt(
-                    "settings.remoteInput.startError",
-                    &[("reason", reason.clone())],
-                ),
-                13.,
-                p.red,
+            return card.child(self.empty_failed(
+                "remote-input-failed",
+                EmptySize::Card,
+                ErrorScope::RemoteInput,
+                reason,
+                state.applying,
+                self.click(cx, |s, _, cx| {
+                    s.settings.remote.error = None;
+                    s.update_remote(cx);
+                }),
             ));
         }
         let Ok(status) = status else {

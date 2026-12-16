@@ -395,34 +395,32 @@ impl Workspace {
             .child(top)
             .children(self.backup_channels(kind, active, cx));
         if !state.loaded {
-            return card.child(label(self.t("common.loading"), 13., p.muted));
+            return card.child(crate::skeleton::settings_rows("channels-skel", p, 3));
         }
         if let Some(message) = &state.problem {
-            return card.child(
-                p.empty(
-                    "alert",
-                    self.t("emptyStates.failed.channelsTitle"),
-                    message.clone(),
-                )
-                .min_h(dp(220.))
-                .child(
-                    p.button("retry", self.t("common.retry"))
-                        .on_press(self.click(cx, |s, _, cx| s.refresh_channels(cx))),
-                ),
-            );
+            return card.child(self.empty_failed(
+                "channels-failed",
+                EmptySize::Card,
+                ErrorScope::Channels,
+                message,
+                false,
+                self.click(cx, |s, _, cx| s.refresh_channels(cx)),
+            ));
         }
         if rows.is_empty() {
             return card.child(
-                p.empty(
-                    if kind == Kind::Llm { "sparkle" } else { "mic" },
+                self.empty_state(
+                    "channels-empty",
+                    EmptySize::Card,
+                    EmptyKind::FirstUse,
                     self.t("emptyStates.firstUse.channelsTitle"),
-                    self.t("settings.channels.empty"),
                 )
-                .min_h(dp(230.))
-                .child(
-                    p.button("create", self.t("emptyStates.firstUse.channelsAdd"))
-                        .on_press(self.click(cx, add)),
-                ),
+                .icon("layers")
+                .primary(EmptyAction::new(
+                    "create",
+                    self.t("emptyStates.firstUse.channelsAdd"),
+                    self.click(cx, add),
+                )),
             );
         }
         for (i, row_data) in rows.iter().enumerate() {

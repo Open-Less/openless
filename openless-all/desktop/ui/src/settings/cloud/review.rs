@@ -317,7 +317,14 @@ impl Workspace {
                     )
                 }
             }
-            _ => {}
+            RestoreMode::Merge => {
+                contents = contents.child(self.empty_state(
+                    "cloud-merge-no-conflicts",
+                    EmptySize::Row,
+                    EmptyKind::AllDone,
+                    self.t("emptyStates.allDone.mergeNoConflictsTitle"),
+                ));
+            }
         }
         contents
             .when(!review.current(&self.desktop.core), |d| {

@@ -262,8 +262,8 @@ impl Panel {
         }
         .to_string()
     }
-    fn control(&self, action: Action, alpha: f32, cx: &Context<Self>) -> Stateful<Div> {
-        let (face, hover) = control_face(action);
+    fn control(&self, action: Action, p: Palette, alpha: f32, cx: &Context<Self>) -> Stateful<Div> {
+        let (face, hover) = control_face(action, p);
         let active = self.frame.interactive
             && self.frame.state.phase == "recording"
             && !self.frame.leaving
@@ -273,7 +273,7 @@ impl Panel {
             self.regions
                 .mark(d)
                 .cursor_pointer()
-                .hover(move |d| d.bg(rgba(hover)))
+                .hover(move |d| d.bg(hover))
                 .active(|d| d.opacity(0.74))
                 .on_click(self.activate(action, false, cx))
         })
@@ -363,18 +363,18 @@ impl Panel {
             )
     }
 
-    fn pill(&self, now: f64, heights: [f32; 11], cx: &Context<Self>) -> Stateful<Div> {
+    fn pill(&self, p: Palette, now: f64, heights: [f32; 11], cx: &Context<Self>) -> Stateful<Div> {
         let state = &self.frame.state;
         let running = processing(&state.phase);
-        let ink = rgb(if state.phase == "error" {
-            0xc92d36
+        let ink = if state.phase == "error" {
+            if p.dark { p.red } else { rgb(0xc92d36).into() }
         } else {
-            WAVE_INK
-        });
+            wave_ink(p)
+        };
         let width = self.motion.width.value(now);
-        let mut pill = pill_surface(width);
+        let mut pill = pill_surface(width, p);
         if let Some((value, alpha)) = self.motion.sweep.sample(now) {
-            pill = pill.child(draw::sweep(value, now as f32, alpha));
+            pill = pill.child(draw::sweep(value, now as f32, alpha, p.dark));
         }
         let layer = self.motion.layer.value(now);
         let entrance = self.motion.entrance.value(now);
@@ -384,23 +384,19 @@ impl Panel {
             * (motion::TOOLBAR_BUTTON_OPACITY_FROM
                 + (1. - motion::TOOLBAR_BUTTON_OPACITY_FROM) * entrance);
         if layer > 0. {
-            pill = pill.child(
-                div()
-                    .opacity(layer)
-                    .child(draw::waveform(heights, ink.into())),
-            );
+            pill = pill.child(div().opacity(layer).child(draw::waveform(heights, ink)));
         }
         if controls > 0. {
             let edge = 3. + (width - 116.) / 2.;
             pill = pill
                 .child(
-                    self.control(Action::Cancel, controls, cx)
+                    self.control(Action::Cancel, p, controls, cx)
                         .absolute()
                         .left(px(edge - shift))
                         .top(px(3.)),
                 )
                 .child(
-                    self.control(Action::Confirm, controls, cx)
+                    self.control(Action::Confirm, p, controls, cx)
                         .absolute()
                         .right(px(edge + shift))
                         .top(px(3.)),
@@ -435,21 +431,21 @@ impl Panel {
                         .left(px(-offset))
                         .gap(px(26.))
                         .flex_shrink_0()
-                        .child(line(title.clone(), 12., ink.into()))
-                        .child(line(title.clone(), 12., ink.into())),
+                        .child(line(title.clone(), 12., ink))
+                        .child(line(title.clone(), 12., ink)),
                 );
             } else if running && !self.lens.is_empty() && !self.reduced {
                 let elapsed = self
                     .started
                     .map_or(0., |start| start.elapsed().as_secs_f32());
-                let peak = Hsla::from(rgb(0x2563eb));
+                let peak = Hsla::from(rgb(if p.dark { 0x93c5fd } else { 0x2563eb }));
                 message = message.children(self.lens.iter().map(|(text, delay)| {
                     let t = ((elapsed - delay) / 0.68).clamp(0., 1.);
-                    let ease = openless_capsule::motion::Ease(0.42, 0., 0.58, 1.);
+                    let ease = openless_capsule::motion::EASE_IN_OUT;
                     let rise = ease.at(t / 0.32);
                     let fall = ease.at((t - 0.32) / 0.68);
                     let scale = 1. + 0.22 * rise - 0.16 * fall;
-                    let color = Hsla::from(ink).blend(peak.opacity(rise - fall));
+                    let color = ink.blend(peak.opacity(rise - fall));
                     motion::project(
                         line(text.clone(), 12., color),
                         scale,
@@ -774,7 +770,7 @@ impl Render for Panel {
             stage = stage.children(self.satellite.hide(w));
         }
         stage = stage.child(motion::project(
-            self.pill(now, heights, cx),
+            self.pill(p, now, heights, cx),
             scale,
             offset,
             opacity,
@@ -805,14 +801,31 @@ impl Render for Panel {
     }
 }
 
-pub(super) const WAVE_INK: u32 = 0x1d4ed8;
-
-pub(super) fn control_face(action: Action) -> (Stateful<Div>, u32) {
-    let confirm = action == Action::Confirm;
-    let (bg, hover) = if confirm {
-        (0x2563ebff, 0x1d4ed8ff)
+pub(super) fn wave_ink(p: Palette) -> Hsla {
+    if p.dark {
+        p.blue
     } else {
-        (0x66748b1a, 0x66748b2e)
+        rgb(0x1d4ed8).into()
+    }
+}
+
+pub(super) fn control_face(action: Action, p: Palette) -> (Stateful<Div>, Hsla) {
+    let confirm = action == Action::Confirm;
+    let (bg, hover): (Hsla, Hsla) = if confirm {
+        if p.dark {
+            (p.accent(), rgb(0x2563eb).into())
+        } else {
+            (rgba(0x2563ebff).into(), rgba(0x1d4ed8ff).into())
+        }
+    } else if p.dark {
+        (white().opacity(0.11), white().opacity(0.20))
+    } else {
+        (rgba(0x66748b1a).into(), rgba(0x66748b2e).into())
+    };
+    let close_ink: Hsla = if p.dark {
+        p.text
+    } else {
+        rgb(0x525d6e).into()
     };
     let face = row()
         .id(if confirm { "confirm" } else { "cancel" })
@@ -820,16 +833,21 @@ pub(super) fn control_face(action: Action) -> (Stateful<Div>, u32) {
         .rounded_full()
         .justify_center()
         .flex_shrink_0()
-        .bg(rgba(bg))
+        .bg(bg)
         .child(if confirm {
             icon("check", 17., white())
         } else {
-            icon("close", 15., rgb(0x525d6e).into())
+            icon("close", 15., close_ink)
         });
     (face, hover)
 }
 
-pub(super) fn pill_surface(width: f32) -> Stateful<Div> {
+pub(super) fn pill_surface(width: f32, p: Palette) -> Stateful<Div> {
+    let (bg, border): (Hsla, Hsla) = if p.dark {
+        (p.bg.opacity(0.95), white().opacity(0.14))
+    } else {
+        (rgba(0xffffffeb).into(), rgba(0x4f5b733d).into())
+    };
     row()
         .id("capsule")
         .relative()
@@ -838,9 +856,9 @@ pub(super) fn pill_surface(width: f32) -> Stateful<Div> {
         .w(px(width))
         .h(px(32.))
         .border_1()
-        .border_color(rgba(0x4f5b733d))
-        .bg(rgba(0xffffffeb))
+        .border_color(border)
+        .bg(bg)
         .rounded_full()
-        .shadow(vec![shadow(false)])
+        .shadow(vec![shadow(p.dark)])
         .overflow_hidden()
 }

@@ -22,7 +22,7 @@ pub(super) fn waveform(heights: [f32; 11], ink: Hsla) -> impl IntoElement {
     .h(px(18.))
 }
 
-pub(super) fn sweep(progress: f32, clock: f32, alpha: f32) -> impl IntoElement {
+pub(super) fn sweep(progress: f32, clock: f32, alpha: f32, dark: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, w, _| {
@@ -60,10 +60,20 @@ pub(super) fn sweep(progress: f32, clock: f32, alpha: f32) -> impl IntoElement {
             }
             water.close();
             if let Ok(path) = water.build() {
-                w.paint_path(path, Hsla::from(rgb(0x3b82f6)).opacity(alpha * 0.14));
+                let water_color = if dark {
+                    Hsla::from(rgb(0x60a5fa)).opacity(alpha * 0.22)
+                } else {
+                    Hsla::from(rgb(0x3b82f6)).opacity(alpha * 0.14)
+                };
+                w.paint_path(path, water_color);
             }
             if let Ok(path) = crest.build() {
-                w.paint_path(path, white().opacity(0.72 * alpha));
+                let crest_color = if dark {
+                    Hsla::from(rgb(0x93c5fd)).opacity(0.45 * alpha)
+                } else {
+                    white().opacity(0.72 * alpha)
+                };
+                w.paint_path(path, crest_color);
             }
             for (x, y, diameter, delay, period) in [
                 (0.18, 0.58, 3.5, 0., 2.8),
@@ -72,16 +82,22 @@ pub(super) fn sweep(progress: f32, clock: f32, alpha: f32) -> impl IntoElement {
                 (0.82, 0.44, 2.5, 0.3, 2.9),
             ] {
                 let f = (clock - delay).max(0.) % period / period;
-                let x = x * width + 5. * f;
-                let y = y * 32. - 5. * f;
+                let drift = openless_capsule::motion::EASE_OUT.at(f);
+                let x = x * width + 5. * drift;
+                let y = y * 32. - 5. * drift;
                 if x + diameter < edge(y) {
+                    let bubble = if dark {
+                        Hsla::from(rgb(0x93c5fd)).opacity(0.40 * (f * PI).sin() * alpha)
+                    } else {
+                        white().opacity(0.55 * (f * PI).sin() * alpha)
+                    };
                     w.paint_quad(
                         fill(
                             Bounds::new(
                                 origin + point(px(x), px(y)),
                                 size(px(diameter), px(diameter)),
                             ),
-                            white().opacity(0.55 * (f * PI).sin() * alpha),
+                            bubble,
                         )
                         .corner_radii(px(diameter / 2.)),
                     );

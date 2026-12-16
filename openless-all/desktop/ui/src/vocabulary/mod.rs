@@ -77,6 +77,7 @@ impl Store {
 pub struct Vocabulary {
     data: Store,
     loading: bool,
+    error: Option<SharedString>,
     dirty: bool,
     loaded: bool,
     selecting: bool,
@@ -117,6 +118,7 @@ impl Workspace {
                             s.ui.clear_search();
                         }
                         v.data = data;
+                        v.error = None;
                         v.loaded = true;
                         v.previous = None;
                         let ids = v
@@ -127,7 +129,12 @@ impl Workspace {
                             .collect::<HashSet<_>>();
                         v.selected.retain(|key| ids.contains(key.as_str()));
                     }
-                    Err(error) => s.toast(error.to_string(), true, cx),
+                    Err(error) => {
+                        let raw = error.to_string();
+                        v.error = Some(raw.clone().into());
+                        let msg = crate::error_map::map_toast(&s.lang, ErrorScope::Vocab, &raw);
+                        s.toast(msg, true, cx);
+                    }
                 }
                 if std::mem::take(&mut s.vocabulary.dirty) {
                     s.refresh_vocabulary(cx);
@@ -250,6 +257,9 @@ impl Workspace {
         );
         self.dialog_content(|s, cx| {
             let p = s.p;
+            if s.vocabulary.data.official.is_empty() {
+                return col();
+            }
             col()
                 .gap(dp(8.))
                 .child(label(s.t("vocab.newWordTemplates"), 13., p.secondary))
@@ -895,44 +905,98 @@ impl Workspace {
                     }),
             );
         if v.visible.is_empty() {
-            let empty = v.data.words.is_empty() && query.is_empty();
-            let title = if v.loading {
-                self.t("common.loading")
-            } else if empty {
-                self.t("emptyStates.firstUse.vocabTitle")
+            if v.loading && v.error.is_none() {
+                return page.child(
+                    div()
+                        .flex_1()
+                        .pt(dp(4.))
+                        .child(crate::skeleton::card_grid(
+                            "vocab-skel",
+                            p,
+                            columns,
+                            columns * 3,
+                            42.,
+                        )),
+                );
+            }
+            if let Some(raw) = &v.error {
+                return page.child(self.empty_failed(
+                    "vocab-failed",
+                    EmptySize::Page,
+                    ErrorScope::Vocab,
+                    raw,
+                    v.loading,
+                    self.click(cx, |s, _, cx| s.refresh_vocabulary(cx)),
+                ));
+            }
+            let first_use = v.data.words.is_empty() && query.is_empty() && v.filter == 0;
+            if first_use {
+                let mut state = self
+                    .empty_state(
+                        "vocab-first-use",
+                        EmptySize::Page,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.vocabTitle"),
+                    )
+                    .description(self.t("emptyStates.firstUse.vocabDesc"))
+                    .wireframe(Wireframe::VocabGrid)
+                    .primary(EmptyAction::new(
+                        "add-first",
+                        self.t("emptyStates.firstUse.vocabAdd"),
+                        self.click(cx, |s, w, cx| s.add_word(w, cx)),
+                    ));
+                if !v.data.official.is_empty() {
+                    state = state.secondary(EmptyAction::new(
+                        "import-preset-first",
+                        self.t("emptyStates.firstUse.vocabPreset"),
+                        self.click(cx, |s, w, cx| s.import_words(w, cx)),
+                    ));
+                }
+                return page.child(state);
+            }
+            let title = if !query.is_empty() {
+                self.lang.fmt(
+                    "emptyStates.noResults.vocabSearchTitle",
+                    &[("query", query.clone())],
+                )
             } else {
-                self.t("vocab.searchEmpty")
+                self.t("emptyStates.noResults.vocabFilterTitle")
             };
-            let desc = self.t(if empty {
-                "emptyStates.firstUse.vocabDesc"
+            let primary_label = self.t(if !query.is_empty() {
+                "emptyStates.clearSearch"
             } else {
-                "emptyStates.noResults.vocabDesc"
+                "emptyStates.clearFilters"
             });
-            return page.child(
-                p.empty("vocab", title, desc).child(
-                    row().h(dp(33.)).justify_center().when(!v.loading, |d| {
-                        d.child(
-                            p.primary(
-                                "add-first",
-                                self.t(if empty {
-                                    "emptyStates.firstUse.vocabAdd"
-                                } else {
-                                    "emptyStates.clearFilters"
-                                }),
-                            )
-                            .on_press(self.click(cx, move |s, w, cx| {
-                                if empty {
-                                    s.add_word(w, cx);
-                                } else {
-                                    s.vocabulary.filter = 0;
-                                    s.reset_input("search");
-                                    cx.notify();
-                                }
-                            })),
-                        )
+            let has_both = !query.is_empty() && v.filter != 0;
+            let mut state = self
+                .empty_state("vocab-no-results", EmptySize::Page, EmptyKind::NoResults, title)
+                .description(self.t("emptyStates.noResults.vocabDesc"))
+                .wireframe(Wireframe::NoResults)
+                .primary(EmptyAction::new(
+                    "clear-vocab-filter",
+                    primary_label,
+                    self.click(cx, move |s, _, cx| {
+                        if has_both {
+                            s.reset_input("search");
+                        } else {
+                            s.vocabulary.filter = 0;
+                            s.reset_input("search");
+                        }
+                        cx.notify();
                     }),
-                ),
-            );
+                ));
+            if has_both {
+                state = state.secondary(EmptyAction::new(
+                    "show-all-vocab",
+                    self.t("emptyStates.showAll"),
+                    self.click(cx, |s, _, cx| {
+                        s.vocabulary.filter = 0;
+                        s.reset_input("search");
+                        cx.notify();
+                    }),
+                ));
+            }
+            return page.child(state);
         }
         let row_count = v.visible.len().div_ceil(columns);
         page.child(

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    motion::{Effect, MD, MenuOrigin, MotionKind, OUT_CURVE, Scalar, Surface, chevron, replay_epoch},
-    widgets::{Palette, col, dp, icon, label, row as hrow},
+    motion::{EASE_IN_OUT, Effect, MD, MenuOrigin, MotionKind, Scalar, Surface, chevron, replay_epoch},
+    widgets::{Palette, col, dp, icon, row as hrow},
 };
 use gpui::{
     AnyElement, BoxShadow, Bounds, Corner, ElementId, Entity, FocusHandle, FontWeight, Hsla,
@@ -42,6 +42,7 @@ pub(crate) struct Menu {
     pub anchor: Corner,
     pub search_placeholder: SharedString,
     pub empty_label: SharedString,
+    pub empty_query_label: SharedString,
     pub choices: Vec<Choice>,
     pub select: Rc<dyn Fn(usize, &mut Window, &mut App)>,
 }
@@ -396,6 +397,7 @@ impl Menu {
             anchor,
             search_placeholder,
             empty_label,
+            empty_query_label,
             choices,
             select,
         } = self;
@@ -507,7 +509,7 @@ impl Menu {
                         let target = s.width_target;
                         s.width_motion
                             .get_or_insert_with(|| Scalar::at(target))
-                            .value(target, MD, OUT_CURVE, w)
+                            .value(target, MD, EASE_IN_OUT, w)
                     })
                 });
                 let idle_bg = bg.unwrap_or_else(|| {
@@ -679,14 +681,22 @@ impl Menu {
                 .gap(dp(2.));
 
             if visible_indices.is_empty() {
-                list = list.child(
-                    hrow()
-                        .w_full()
-                        .justify_center()
-                        .py(dp(16.))
-                        .px(dp(10.))
-                        .child(label(empty_label.clone(), 12.5, p.muted)),
-                );
+                let trimmed = query.trim();
+                let (kind, msg): (crate::empty::EmptyKind, SharedString) = if !trimmed.is_empty() {
+                    (
+                        crate::empty::EmptyKind::NoResults,
+                        empty_query_label.replace("{{query}}", trimmed).into(),
+                    )
+                } else {
+                    (crate::empty::EmptyKind::FirstUse, empty_label.clone())
+                };
+                list = list.child(crate::empty::EmptyState::new(
+                    format!("menu-empty-{id:?}"),
+                    crate::empty::EmptySize::Menu,
+                    kind,
+                    p,
+                    msg,
+                ));
             } else {
                 for &i in &visible_indices {
                     let choice = &choices[i];

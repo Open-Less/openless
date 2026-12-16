@@ -193,12 +193,8 @@ impl Workspace {
                 if !controls.stopped.load(Ordering::Acquire) {
                     s.history.playing = None;
                     if let Err(error) = result {
-                        s.toast(
-                            s.lang
-                                .fmt("history.audioDecodeFailed", &[("err", error.to_string())]),
-                            true,
-                            cx,
-                        );
+                        log::warn!("[openless:audio] {error}");
+                        s.history.audio_error = Some(error.to_string().into());
                     }
                     cx.notify();
                 }
@@ -209,6 +205,20 @@ impl Workspace {
     }
     pub(super) fn player(&self, r: &DictationSession, cx: &Context<Self>) -> Div {
         let id = r.id.clone();
+        if let Some(raw) = &self.history.audio_error {
+            let retry_id = id.clone();
+            return col().flex_shrink_0().child(self.empty_failed(
+                "history-audio-failed",
+                EmptySize::Card,
+                ErrorScope::Audio,
+                raw,
+                false,
+                self.click(cx, move |s, _, cx| {
+                    s.history.audio_error = None;
+                    s.toggle_playback(&retry_id, cx);
+                }),
+            ));
+        }
         let clip = self.history.playing.as_ref().filter(|p| p.id == id);
         let ms = clip.map_or(0, |v| v.controls.position.load(Ordering::Relaxed));
         let total = clip.map_or(0, |v| v.controls.duration.load(Ordering::Acquire));

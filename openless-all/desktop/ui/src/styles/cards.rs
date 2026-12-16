@@ -360,7 +360,7 @@ impl RenderOnce for ExpandClip {
                     } else {
                         cfg.accordion_collapse_ms()
                     },
-                    crate::motion::OUT_CURVE,
+                    crate::motion::EASE_IN_OUT,
                     w,
                 );
                 let full_cell = state.full.clone();

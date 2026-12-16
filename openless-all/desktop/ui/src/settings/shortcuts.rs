@@ -866,7 +866,36 @@ impl Workspace {
             }
         }
         if count == 0 {
-            list = list.child(paragraph(self.t("uiRefinement.noResults"), 14., p.muted).p(dp(18.)))
+            let raw_query = self.input_value("settings-filter", cx);
+            let trimmed = raw_query.trim();
+            let title = if !trimmed.is_empty() {
+                self.lang.fmt(
+                    "emptyStates.noResults.shortcutsQueryTitle",
+                    &[("query", trimmed.to_owned())],
+                )
+            } else {
+                self.t("emptyStates.noResults.shortcutsTitle")
+            };
+            list = list.child(
+                div().p(dp(8.)).child(
+                    self.empty_state(
+                        "shortcuts-no-results",
+                        EmptySize::Row,
+                        EmptyKind::NoResults,
+                        title,
+                    )
+                    .primary(EmptyAction::new(
+                        "clear-shortcuts-filter",
+                        self.t("emptyStates.clearFilters"),
+                        self.click(cx, |s, _, cx| {
+                            s.reset_input("settings-filter");
+                            s.settings.keys.category = 0;
+                            s.settings.keys.status = 0;
+                            cx.notify();
+                        }),
+                    )),
+                ),
+            );
         }
         if matches!(filter.category, 0 | 2) {
             let packs: Vec<_> = self

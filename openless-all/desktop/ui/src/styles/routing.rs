@@ -186,14 +186,30 @@ impl Workspace {
             );
         let mut page = col().size_full().gap(dp(20.)).child(header);
         let Some(r) = self.packs.routing.as_ref() else {
-            return page.child(label(
-                self.t(if self.packs.route_busy {
-                    "common.loading"
-                } else {
-                    "appStyles.catalogUnavailable"
-                }),
-                14.,
-                p.muted,
+            if self.packs.route_busy {
+                return page.child(
+                    row()
+                        .flex_1()
+                        .gap(dp(16.))
+                        .child(
+                            p.card()
+                                .flex_1()
+                                .child(crate::skeleton::list_rows("routing-left-skel", p, 4)),
+                        )
+                        .child(
+                            p.card()
+                                .flex_1()
+                                .child(crate::skeleton::list_rows("routing-right-skel", p, 4)),
+                        ),
+                );
+            }
+            return page.child(self.empty_failed(
+                "routing-initial-failed",
+                EmptySize::Page,
+                ErrorScope::AppRouting,
+                "",
+                self.packs.route_busy,
+                self.click(cx, |s, _, cx| s.routing(true, cx)),
             ));
         };
         let mut members = BTreeMap::new();
@@ -244,15 +260,31 @@ impl Workspace {
             label(self.t("appStyles.byCategory"), 16., p.ink).font_weight(FontWeight::SEMIBOLD),
         );
         if self.packs.route_error {
-            left = left.child(paragraph(
-                self.t(if r.catalog.categories.is_empty() {
-                    "appStyles.catalogUnavailable"
-                } else {
-                    "appStyles.cachedCatalog"
-                }),
-                13.,
-                p.muted,
-            ));
+            if r.catalog.categories.is_empty() {
+                left = left.child(
+                    self.empty_state(
+                        "routing-catalog-failed",
+                        EmptySize::Card,
+                        EmptyKind::Failed,
+                        self.t("emptyStates.failed.appStyleCatalogTitle"),
+                    )
+                    .icon("wifi-off")
+                    .primary(
+                        EmptyAction::new(
+                            "retry-catalog",
+                            self.t("emptyStates.tryAgain"),
+                            self.click(cx, |s, _, cx| s.routing(true, cx)),
+                        )
+                        .retry(self.packs.route_busy),
+                    ),
+                );
+            } else {
+                left = left.child(paragraph(
+                    self.t("appStyles.cachedCatalog"),
+                    12.5,
+                    p.muted,
+                ));
+            }
         }
         if let Some(category) = self.packs.member.clone() {
             let query = self.input_value("members", cx).to_lowercase();
@@ -280,6 +312,7 @@ impl Workspace {
             sorted.sort_by_cached_key(|(_, (name, group))| {
                 (group.as_ref() != Some(&category), name.to_lowercase())
             });
+            let members_empty = sorted.is_empty();
             for (i, (member_id, (name, prior))) in sorted.into_iter().enumerate() {
                 let checked = prior.as_ref() == Some(&category);
                 let assignment = Assignment::Membership {
@@ -340,7 +373,55 @@ impl Workspace {
                         })),
                 );
             }
-            left = left.child(list);
+            if members_empty {
+                let raw_query = self.input_value("members", cx);
+                let trimmed = raw_query.trim();
+                let empty_row = if !trimmed.is_empty() {
+                    self.empty_state(
+                        "routing-members-no-results",
+                        EmptySize::Row,
+                        EmptyKind::NoResults,
+                        self.lang.fmt(
+                            "emptyStates.noResults.appsTitle",
+                            &[("query", trimmed.to_owned())],
+                        ),
+                    )
+                    .primary(EmptyAction::new(
+                        "clear-member-search",
+                        self.t("emptyStates.clearSearch"),
+                        self.click(cx, |s, w, cx| {
+                            s.reset_input("members");
+                            s.focus_input("members", w, cx);
+                            cx.notify();
+                        }),
+                    ))
+                } else {
+                    self.empty_state(
+                        "routing-members-empty",
+                        EmptySize::Row,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.appCategoryEmptyTitle"),
+                    )
+                };
+                left = left.child(empty_row);
+            } else {
+                left = left.child(list);
+            }
+        } else if r.catalog.categories.is_empty() && !self.packs.route_error {
+            left = left.child(
+                self.empty_state(
+                    "routing-categories-empty",
+                    EmptySize::Card,
+                    EmptyKind::FirstUse,
+                    self.t("emptyStates.firstUse.appCategoryEmptyTitle"),
+                )
+                .icon("app-window")
+                .primary(EmptyAction::new(
+                    "reload-categories",
+                    self.t("common.refresh"),
+                    self.click(cx, |s, _, cx| s.routing(true, cx)),
+                )),
+            );
         } else {
             left = left.child(
                 col()
@@ -467,16 +548,47 @@ impl Workspace {
         }
         right = if found {
             right.child(list)
+        } else if needle.is_empty() {
+            right.child(
+                div().flex_1().flex().items_center().child(
+                    self.empty_state(
+                        "routing-apps-first-use",
+                        EmptySize::Card,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.appRoutingTitle"),
+                    )
+                    .icon("app-window")
+                    .primary(EmptyAction::new(
+                        "refresh-apps",
+                        self.t("common.refresh"),
+                        self.click(cx, |s, _, cx| s.routing(true, cx)),
+                    )),
+                ),
+            )
         } else {
-            right.child(p.empty(
-                "layout",
-                self.t(if needle.is_empty() {
-                    "emptyStates.firstUse.appRoutingTitle"
-                } else {
-                    "appStyles.noApps"
-                }),
-                self.t("appStyles.empty"),
-            ))
+            let raw_query = self.input_value("search", cx);
+            right.child(
+                self.empty_state(
+                    "routing-apps-no-results",
+                    EmptySize::Page,
+                    EmptyKind::NoResults,
+                    self.lang.fmt(
+                        "emptyStates.noResults.appsTitle",
+                        &[("query", raw_query.trim().to_owned())],
+                    ),
+                )
+                .description(self.t("emptyStates.noResults.appsDesc"))
+                .wireframe(Wireframe::NoResults)
+                .primary(EmptyAction::new(
+                    "clear-app-search",
+                    self.t("emptyStates.clearSearch"),
+                    self.click(cx, |s, w, cx| {
+                        s.reset_input("search");
+                        s.focus_input("search", w, cx);
+                        cx.notify();
+                    }),
+                )),
+            )
         };
         page = page.child(
             div()

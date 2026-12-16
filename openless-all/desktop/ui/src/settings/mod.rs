@@ -515,17 +515,23 @@ impl Workspace {
             let results = self.matching_targets(&query);
             let desc = self.lang.count("modal.searchCount", results.len());
             let list = if results.is_empty() {
-                p.empty(
-                    "search",
-                    self.lang.fmt(
-                        "emptyStates.noResults.settingsTitle",
-                        &[("query", query.clone())],
-                    ),
-                    self.t("emptyStates.noResults.settingsDesc"),
-                )
-                .child(
-                    p.button("clear-search", self.t("emptyStates.clearSearch"))
-                        .on_press(self.click(cx, |s, w, cx| s.settings_back(w, cx))),
+                col().flex_1().child(
+                    self.empty_state(
+                        "settings-search-no-results",
+                        EmptySize::Page,
+                        EmptyKind::NoResults,
+                        self.lang.fmt(
+                            "emptyStates.noResults.settingsTitle",
+                            &[("query", query.clone())],
+                        ),
+                    )
+                    .description(self.t("emptyStates.noResults.settingsDesc"))
+                    .wireframe(Wireframe::NoResults)
+                    .primary(EmptyAction::new(
+                        "clear-search",
+                        self.t("emptyStates.clearSearch"),
+                        self.click(cx, |s, w, cx| s.settings_back(w, cx)),
+                    )),
                 )
             } else {
                 self.category_list(results, true, w, cx)
@@ -549,11 +555,14 @@ impl Workspace {
                 ("cloudServices", _) => self.cloud_page(w, cx),
                 ("about", _) => self.about_page(cx),
                 ("general", id) => self.general_settings(id, w, cx),
-                _ => p.empty(
-                    "alert",
-                    self.t("common.settingsLoadFailed"),
-                    self.t("common.retry"),
-                ),
+                _ => col().flex_1().child(self.empty_failed(
+                    "settings-route-failed",
+                    EmptySize::Page,
+                    ErrorScope::Settings,
+                    "",
+                    false,
+                    self.click(cx, |s, _, cx| s.route_settings("general", "", cx)),
+                )),
             };
             (
                 self.t(active.title_key),

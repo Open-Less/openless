@@ -261,24 +261,34 @@ impl Workspace {
         let p = self.p;
         let mut body = col().gap(dp(12.));
         if let Some(text) = &state.error {
-            body = body.child(
-                row()
-                    .gap(dp(8.))
-                    .child(paragraph(text.clone(), 13., p.red).flex_1())
-                    .child(
-                        p.button("retry-models", self.t("common.retry"))
-                            .on_press(self.click(cx, |s, _, cx| {
-                                s.settings.models.error = None;
-                                s.fetch_models(cx)
-                            })),
-                    ),
-            )
+            let size = if state.engines.is_empty() && state.experimental.is_empty() {
+                EmptySize::Page
+            } else {
+                EmptySize::Card
+            };
+            body = body.child(self.empty_failed(
+                "models-failed",
+                size,
+                ErrorScope::Models,
+                text,
+                state.loading,
+                self.click(cx, |s, _, cx| {
+                    s.settings.models.error = None;
+                    s.fetch_models(cx)
+                }),
+            ));
+            if size == EmptySize::Page {
+                return body;
+            }
         }
         if let Some(support) = &state.support {
             body = body.child(self.library_controls(support, cx));
         }
         if state.loading && state.engines.is_empty() && state.experimental.is_empty() {
-            return body.child(label(self.t("common.loading"), 13., p.muted));
+            return body.child(
+                self.group_card("")
+                    .child(crate::skeleton::settings_rows("models-skel", p, 4)),
+            );
         }
         if cfg!(target_os = "macos") {
             body.child(self.experimental_models(cx))
@@ -287,7 +297,6 @@ impl Workspace {
         }
     }
     pub(crate) fn local_model_choice(&self, provider: &str, cx: &Context<Self>) -> Div {
-        let p = self.p;
         let Some(engine) = self.settings.models.engines.iter().find(|v| {
             v.settings.provider_id == provider || v.settings.runtime.provider_id() == provider
         }) else {
@@ -303,7 +312,25 @@ impl Workspace {
             targets.push(item.target.clone())
         }
         if options.is_empty() {
-            return paragraph(self.t("settings.providers.localModelEmpty"), 13., p.muted);
+            return col().child(
+                self.empty_state(
+                    "local-picker-empty",
+                    EmptySize::Row,
+                    EmptyKind::FirstUse,
+                    self.t("emptyStates.firstUse.localPickerTitle"),
+                )
+                .primary(EmptyAction::new(
+                    "manage-local-models",
+                    self.t("emptyStates.firstUse.localPickerManage"),
+                    self.click(cx, |s, _, cx| {
+                        if cfg!(target_os = "macos") {
+                            s.route_settings("advanced", "localModels", cx)
+                        } else {
+                            s.route_settings("services", "models", cx)
+                        }
+                    }),
+                )),
+            );
         }
         let name = options
             .iter()

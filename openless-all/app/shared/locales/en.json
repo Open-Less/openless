@@ -3105,7 +3105,11 @@
       "voiceEditStart": "Start voice edit",
       "repolishNoPacksTitle": "No enabled style packs",
       "repolishNoTranscriptTitle": "No transcript to repolish",
-      "repolishManagePacks": "Manage packs"
+      "repolishManagePacks": "Manage packs",
+      "overviewActivityTitle": "No activity yet",
+      "repolishEmptyTitle": "No polished versions yet",
+      "appCategoryEmptyTitle": "No apps in this category yet",
+      "hotwordWaitingTitle": "Waiting for the next dictation to log hotword matches…"
     },
     "noResults": {
       "historyTitle": "No entries match \"{{query}}\"",
@@ -3121,10 +3125,13 @@
       "shortcutsDesc": "Clear the search or show all categories.",
       "appsTitle": "No apps match \"{{query}}\"",
       "languagesTitle": "No languages match \"{{query}}\"",
-      "optionsQuery": "No options match \"{{query}}\""
+      "optionsQuery": "No options match \"{{query}}\"",
+      "shortcutsQueryTitle": "No shortcuts match \"{{query}}\"",
+      "appsDesc": "Check the spelling, or clear the search to see all apps."
     },
     "allDone": {
-      "historyLearningTitle": "Nothing new to learn here"
+      "historyLearningTitle": "Nothing new to learn here",
+      "mergeNoConflictsTitle": "No conflicts to resolve — ready to merge and restore"
     },
     "failed": {
       "genericTitle": "Couldn't load this view",
@@ -3169,7 +3176,18 @@
       "remoteInputTitle": "Couldn't start Remote Input",
       "remoteInputDesc": "Check local network settings and try again.",
       "remoteInputPortTitle": "Remote Input port is already in use",
-      "remoteInputPortDesc": "Choose another port or close the conflicting app, then try again."
+      "remoteInputPortDesc": "Choose another port or close the conflicting app, then try again.",
+      "overviewAppsTitle": "Couldn't load top apps",
+      "repolishTitle": "Couldn't re-polish this record",
+      "repolishDesc": "The polish request didn't complete. Your original text is safe.",
+      "retranscribeTitle": "Couldn't re-transcribe this recording",
+      "retranscribeDesc": "Transcription didn't complete. Your recording and text are safe.",
+      "videoTitle": "Couldn't play tutorial video",
+      "videoDesc": "Video decoding failed. Try again.",
+      "startupTitle": "Couldn't start OpenLess",
+      "startupDesc": "Local startup hit an error. Your local data is safe.",
+      "cloudSyncUnavailableTitle": "Cloud sync is unavailable right now",
+      "cloudSyncUnavailableDesc": "Couldn't read sync status. Your local data is safe."
     },
     "noAccess": {
       "myPacksTitle": "Sign in to view My Packs",
@@ -3189,7 +3207,10 @@
       "siwcRequiredTitle": "ChatGPT account required",
       "siwcReauthTitle": "Reauthorization required",
       "siwcConnect": "Continue with ChatGPT",
-      "siwcReauth": "Reauthorize"
+      "siwcReauth": "Reauthorize",
+      "marketplaceLikedSignInTitle": "Sign in to view liked style packs",
+      "marketplaceLikedSignInDesc": "Sign in with GitHub to view the style packs you've liked.",
+      "micCheckingTitle": "Checking microphones…"
     }
   },
   "vocabGroups": {

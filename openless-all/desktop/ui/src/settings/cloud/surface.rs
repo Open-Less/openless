@@ -237,14 +237,17 @@ impl Workspace {
         let p = self.p;
         let mut card = self.group_card("settings.marketplace.title");
         let Some(active) = self.settings.cloud.marketplace else {
-            return card.child(
-                self.setting(
-                    "settings.marketplace.github.signedOut",
-                    "",
-                    p.tool("try-auth", "refresh", self.t("common.retry"))
-                        .on_press(self.click(cx, |s, _, cx| s.refresh_cloud(cx))),
-                ),
-            );
+            if self.settings.cloud.busy {
+                return card.child(crate::skeleton::settings_rows("cloud-market-skel", p, 1));
+            }
+            return card.child(self.empty_failed(
+                "cloud-market-failed",
+                EmptySize::Card,
+                ErrorScope::Marketplace,
+                "",
+                self.settings.cloud.busy,
+                self.click(cx, |s, _, cx| s.refresh_cloud(cx)),
+            ));
         };
         if active {
             let login = self.prefs.marketplace_dev_login.trim();
@@ -319,11 +322,25 @@ impl Workspace {
             d.child(self.marketplace_account(cx))
         });
         let Ok(status) = self.desktop.core.cloud_sync_e2ee_status() else {
-            return root.child(self.group_card("cloudSyncE2ee.title").child(paragraph(
-                self.t("cloudSyncE2ee.errors.unavailable"),
-                13.,
-                p.red,
-            )));
+            return root.child(
+                self.group_card("cloudSyncE2ee.title").child(
+                    self.empty_state(
+                        "cloud-sync-unavailable",
+                        EmptySize::Card,
+                        EmptyKind::Failed,
+                        self.t("emptyStates.failed.cloudSyncUnavailableTitle"),
+                    )
+                    .icon("circle-alert")
+                    .primary(
+                        EmptyAction::new(
+                            "retry-cloud-sync-status",
+                            self.t("emptyStates.tryAgain"),
+                            self.click(cx, |s, _, cx| s.refresh_cloud(cx)),
+                        )
+                        .retry(self.settings.cloud.busy),
+                    ),
+                ),
+            );
         };
         if let Some(account) = status.account.as_ref() {
             self.prefetch_avatar(&account.login, Some(&account.github_id), cx);
@@ -411,18 +428,24 @@ impl Workspace {
             );
         if !signed {
             card = card.child(
-                self.setting(
-                    "emptyStates.noAccess.cloudSyncSignedOutTitle",
-                    "",
-                    p.button("authorize", self.t("emptyStates.noAccess.cloudSyncSignIn"))
-                        .on_press(self.click(cx, |s, w, cx| {
-                            if s.prefs.sync_custom_server_origin.is_some() {
-                                s.edit_sync_server(w, cx)
-                            } else {
-                                s.sign_in(w, cx)
-                            }
-                        })),
-                ),
+                self.empty_state(
+                    "cloud-sync-signed-out",
+                    EmptySize::Card,
+                    EmptyKind::NoAccess,
+                    self.t("emptyStates.noAccess.cloudSyncSignedOutTitle"),
+                )
+                .icon("lock")
+                .primary(EmptyAction::new(
+                    "authorize",
+                    self.t("emptyStates.noAccess.cloudSyncSignIn"),
+                    self.click(cx, |s, w, cx| {
+                        if s.prefs.sync_custom_server_origin.is_some() {
+                            s.edit_sync_server(w, cx)
+                        } else {
+                            s.sign_in(w, cx)
+                        }
+                    }),
+                )),
             );
         } else {
             let title = if status.service_origin == DEFAULT_SYNC_SERVICE_ORIGIN {

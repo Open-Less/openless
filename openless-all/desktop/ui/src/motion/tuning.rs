@@ -1,9 +1,10 @@
 use super::{
-    ACCORDION_CONTENT_DELAY_MS, ACCORDION_DURATION_MS, ACCORDION_OFFSET, LIST_DURATION_MS,
-    LIST_OFFSET, LIST_STAGGER_MS, MENU_BOUNCE_Y1, MENU_DURATION_MS, MENU_OFFSET, MENU_SQUASH,
-    MotionConfig, MotionKind, OUT_CURVE, PAGE_DURATION_MS, PAGE_OFFSET, PANEL_DAMPING_RATIO,
-    PANEL_DURATION_MS, PANEL_START_SCALE, PREVIEW_DAMPING, PREVIEW_START_SCALE, SUBMENU_BOUNCE_Y1,
-    SUBMENU_OFFSET, SUBMENU_SQUASH, TOAST_DAMPING, TOAST_OFFSET, TOOLBAR_LAG_MS, TOOLBAR_SLIDE_PX,
+    ACCORDION_CONTENT_DELAY_MS, ACCORDION_DURATION_MS, ACCORDION_OFFSET, EASE_IN_OUT, EASE_OUT,
+    LIST_DURATION_MS, LIST_OFFSET, LIST_STAGGER_MS, MENU_BOUNCE_Y1, MENU_DURATION_MS, MENU_OFFSET,
+    MENU_SQUASH, MotionConfig, MotionKind, PAGE_DURATION_MS, PAGE_OFFSET, PANEL_DAMPING_RATIO,
+    PANEL_DURATION_MS, PANEL_START_SCALE, PREVIEW_DAMPING, PREVIEW_DURATION_MS,
+    PREVIEW_START_SCALE, SUBMENU_BOUNCE_Y1, SUBMENU_OFFSET, SUBMENU_SQUASH, TOAST_DAMPING,
+    TOAST_DURATION_MS, TOAST_OFFSET, TOOLBAR_LAG_MS, TOOLBAR_SLIDE_PX,
     TOOLBAR_SURFACE_TRANSFORM_MS, TOOLTIP_DURATION_MS, TOOLTIP_OFFSET, bezier_peak, config,
     trigger_replay, update_config,
 };
@@ -418,91 +419,25 @@ fn rows_for(kind: MotionKind) -> Vec<RowSpec> {
 
 fn sample_curve(kind: MotionKind, cfg: &MotionConfig) -> (Vec<f32>, f32, f32, f32) {
     let steps = 64usize;
-    match kind {
-        MotionKind::Menu => {
-            let ease = Ease(0.2, cfg.menu_bounce_y1, 0.35, 1.0);
-            let dur = cfg.scale_ms(MENU_DURATION_MS);
-            let (over, peak_ms) = bezier_peak(ease, dur);
-            let pts = (0..=steps)
-                .map(|i| ease.at(i as f32 / steps as f32))
-                .collect();
-            (pts, over, peak_ms, dur)
-        }
-        MotionKind::Submenu => {
-            let ease = Ease(0.2, cfg.submenu_bounce_y1, 0.35, 1.0);
-            let dur = cfg.scale_ms(MENU_DURATION_MS);
-            let (over, peak_ms) = bezier_peak(ease, dur);
-            let pts = (0..=steps)
-                .map(|i| ease.at(i as f32 / steps as f32))
-                .collect();
-            (pts, over, peak_ms, dur)
-        }
-        MotionKind::Panel => {
-            let spring = cfg.panel_spring();
-            let raw_dur = spring.settle_ms().max(PANEL_DURATION_MS);
-            let dur = cfg.scale_ms(raw_dur);
-            let (over, raw_peak) = spring.peak();
-            let pts = (0..=steps)
-                .map(|i| spring.eval(raw_dur * i as f32 / steps as f32))
-                .collect();
-            (pts, over, cfg.scale_ms(raw_peak), dur)
-        }
-        MotionKind::Preview => {
-            let spring = cfg.preview_spring();
-            let raw_dur = spring.settle_ms();
-            let dur = cfg.scale_ms(raw_dur);
-            let (over, raw_peak) = spring.peak();
-            let pts = (0..=steps)
-                .map(|i| spring.eval(raw_dur * i as f32 / steps as f32))
-                .collect();
-            (pts, over, cfg.scale_ms(raw_peak), dur)
-        }
-        MotionKind::Toast => {
-            let spring = cfg.toast_spring();
-            let raw_dur = spring.settle_ms();
-            let dur = cfg.scale_ms(raw_dur);
-            let (over, raw_peak) = spring.peak();
-            let pts = (0..=steps)
-                .map(|i| spring.eval(raw_dur * i as f32 / steps as f32))
-                .collect();
-            (pts, over, cfg.scale_ms(raw_peak), dur)
-        }
-        MotionKind::Toolbar => {
-            let dur = cfg.scale_ms(TOOLBAR_SURFACE_TRANSFORM_MS + cfg.toolbar_lag_ms);
-            let pts = (0..=steps)
-                .map(|i| OUT_CURVE.at(i as f32 / steps as f32))
-                .collect();
-            (pts, 0.0, 0.0, dur)
-        }
-        MotionKind::Tooltip => {
-            let dur = cfg.scale_ms(cfg.tooltip_duration_ms);
-            let pts = (0..=steps)
-                .map(|i| OUT_CURVE.at(i as f32 / steps as f32))
-                .collect();
-            (pts, 0.0, 0.0, dur)
-        }
-        MotionKind::Accordion => {
-            let dur = cfg.scale_ms(cfg.accordion_duration_ms);
-            let pts = (0..=steps)
-                .map(|i| OUT_CURVE.at(i as f32 / steps as f32))
-                .collect();
-            (pts, 0.0, 0.0, dur)
-        }
-        MotionKind::List => {
-            let dur = cfg.scale_ms(cfg.list_duration_ms);
-            let pts = (0..=steps)
-                .map(|i| OUT_CURVE.at(i as f32 / steps as f32))
-                .collect();
-            (pts, 0.0, 0.0, dur)
-        }
-        MotionKind::Page => {
-            let dur = cfg.scale_ms(cfg.page_duration_ms);
-            let pts = (0..=steps)
-                .map(|i| OUT_CURVE.at(i as f32 / steps as f32))
-                .collect();
-            (pts, 0.0, 0.0, dur)
-        }
-    }
+    let (curve, raw_dur) = match kind {
+        MotionKind::Menu | MotionKind::Submenu => (EASE_OUT, MENU_DURATION_MS),
+        MotionKind::Panel => (EASE_OUT, PANEL_DURATION_MS),
+        MotionKind::Preview => (EASE_OUT, PREVIEW_DURATION_MS),
+        MotionKind::Toast => (EASE_OUT, TOAST_DURATION_MS),
+        MotionKind::Toolbar => (
+            EASE_OUT,
+            TOOLBAR_SURFACE_TRANSFORM_MS + cfg.toolbar_lag_ms,
+        ),
+        MotionKind::Tooltip => (EASE_OUT, cfg.tooltip_duration_ms),
+        MotionKind::Accordion => (EASE_IN_OUT, cfg.accordion_duration_ms),
+        MotionKind::List => (EASE_OUT, cfg.list_duration_ms),
+        MotionKind::Page => (EASE_OUT, cfg.page_duration_ms),
+    };
+    let dur = cfg.scale_ms(raw_dur);
+    let pts = (0..=steps)
+        .map(|i| curve.at(i as f32 / steps as f32))
+        .collect();
+    (pts, 0.0, 0.0, dur)
 }
 
 impl Workspace {

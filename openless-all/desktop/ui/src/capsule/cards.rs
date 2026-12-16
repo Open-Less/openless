@@ -560,7 +560,6 @@ impl Card {
 impl Render for Card {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cfg = crate::motion::config();
-        let spring = cfg.toast_spring();
         let elapsed_ms = self.created.elapsed().as_secs_f32() * 1000.;
         let (scale, dy, alpha) = if crate::capsule::transitions_disabled() {
             (1., px(0.), 1.)
@@ -570,20 +569,17 @@ impl Render for Card {
             if t < 1. {
                 w.request_animation_frame();
             }
-            (1., px(0.), crate::motion::OUT_CURVE.at(t))
+            (1., px(0.), crate::motion::EASE_OUT.at(t))
         } else {
-            let total_ms = cfg.scale_ms(spring.settle_ms());
+            let total_ms = cfg.scale_ms(crate::motion::TOAST_DURATION_MS);
             if elapsed_ms < total_ms {
                 w.request_animation_frame();
             }
             let unscaled = elapsed_ms * cfg.effective_speed();
-            let progress = if elapsed_ms >= total_ms {
-                1.
-            } else {
-                spring.eval(unscaled)
-            };
+            let progress = crate::motion::EASE_OUT
+                .at((unscaled / crate::motion::TOAST_DURATION_MS).clamp(0., 1.));
             let hidden = 1. - progress;
-            let opacity = crate::motion::OUT_CURVE
+            let opacity = crate::motion::EASE_OUT
                 .at((unscaled / crate::motion::TOAST_OPACITY_MS).clamp(0., 1.));
             let scale = 1. - (1. - crate::motion::TOAST_START_SCALE) * hidden;
             let dy = dp(cfg.toast_offset * hidden).to_pixels(w.rem_size());

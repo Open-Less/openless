@@ -1083,13 +1083,14 @@ impl Render for Preview {
         if !reduced && time < 2. && w.is_window_active() {
             w.request_animation_frame();
         }
+        let p = crate::widgets::Palette::new(gpui_component::Theme::global(cx).is_dark());
         row()
             .id("recording-sample")
             .w(dp(256.))
             .max_w_full()
             .h(dp(86.))
             .rounded(dp(20.))
-            .bg(crate::widgets::Palette::new(gpui_component::Theme::global(cx).is_dark()).surface)
+            .bg(p.surface)
             .justify_center()
             .overflow_hidden()
             .on_hover(cx.listener(|s, on, _, cx| {
@@ -1100,9 +1101,9 @@ impl Render for Preview {
                 }
             }))
             .child(
-                panel::pill_surface(116.)
+                panel::pill_surface(116., p)
                     .child(
-                        panel::control_face(Action::Cancel)
+                        panel::control_face(Action::Cancel, p)
                             .0
                             .absolute()
                             .left(px(3.))
@@ -1110,10 +1111,10 @@ impl Render for Preview {
                     )
                     .child(draw::waveform(
                         self.waveform.heights(time, 0.2, true, reduced),
-                        rgb(panel::WAVE_INK).into(),
+                        panel::wave_ink(p),
                     ))
                     .child(
-                        panel::control_face(Action::Confirm)
+                        panel::control_face(Action::Confirm, p)
                             .0
                             .absolute()
                             .right(px(3.))

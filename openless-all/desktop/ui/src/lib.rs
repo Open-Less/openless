@@ -17,8 +17,11 @@ mod x11;
 mod access;
 mod actions;
 mod avatars;
+mod empty;
+mod error_map;
 mod hover;
 mod motion;
+mod skeleton;
 mod widgets;
 
 mod capsule;

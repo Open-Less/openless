@@ -93,23 +93,23 @@ impl Branch {
         if raw_t >= 1. || crate::capsule::reduced_motion() || crate::capsule::transitions_disabled() {
             return (target, target, 0., false);
         }
-        let eased = motion::OUT_CURVE.at(raw_t);
+        let eased = motion::EASE_IN_OUT.at(raw_t);
         let height = self.from + (target - self.from) * eased;
         let unscaled = ms * cfg.effective_speed();
         let (alpha, offset) = if self.open {
             let content_t = ((unscaled - cfg.accordion_delay_ms) / cfg.accordion_duration_ms.max(1.))
                 .clamp(0., 1.);
-            let alpha_t = ((unscaled - cfg.accordion_delay_ms) / (cfg.accordion_duration_ms * 0.55).max(1.))
+            let alpha_t = ((unscaled - cfg.accordion_delay_ms) / (cfg.accordion_duration_ms * 0.6).max(1.))
                 .clamp(0., 1.);
             (
-                motion::OUT_CURVE.at(alpha_t),
-                -cfg.accordion_offset * (1. - motion::OUT_CURVE.at(content_t)),
+                motion::EASE_OUT.at(alpha_t),
+                -cfg.accordion_offset * (1. - motion::EASE_OUT.at(content_t)),
             )
         } else {
-            let fade_t = (unscaled / (cfg.accordion_collapse_ms() * 0.5).max(1.)).clamp(0., 1.);
+            let fade_t = (unscaled / (cfg.accordion_collapse_ms() * 0.6).max(1.)).clamp(0., 1.);
             (
-                1. - motion::IN_CURVE.at(fade_t),
-                -cfg.accordion_offset * motion::IN_CURVE.at(raw_t),
+                1. - motion::EASE_IN.at(fade_t),
+                -cfg.accordion_offset * motion::EASE_IN.at(raw_t),
             )
         };
         (height, alpha.clamp(0., 1.), offset, true)
@@ -130,7 +130,7 @@ struct ToastEntry {
     error: bool,
     dismissed: bool,
     surface: motion::Surface,
-    offset_y: motion::SpringScalar,
+    offset_y: motion::Scalar,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -643,7 +643,7 @@ impl Workspace {
                 error,
                 dismissed: false,
                 surface: motion::Surface::default(),
-                offset_y: motion::SpringScalar::at(0.),
+                offset_y: motion::Scalar::at(0.),
             },
         );
         let mut active = 0usize;
@@ -700,7 +700,6 @@ impl Workspace {
             return None;
         }
         let p = self.p;
-        let spring = motion::config().toast_spring();
         let mut active_slot = 0usize;
         let mut items: Vec<AnyElement> = Vec::with_capacity(self.toasts.len());
         let mut alive = vec![false; self.toasts.len()];
@@ -715,7 +714,10 @@ impl Workspace {
             alive[idx] = true;
             let target_y = active_slot as f32 * 68.;
             active_slot += 1;
-            let current_y = entry.offset_y.value(target_y, spring, w);
+            let current_y =
+                entry
+                    .offset_y
+                    .value(target_y, motion::DURATION_MD_MS, motion::EASE_IN_OUT, w);
             let tone = Hsla::from(rgb(match (entry.error, p.dark) {
                 (true, false) => 0xff3b30,
                 (true, true) => 0xff453a,

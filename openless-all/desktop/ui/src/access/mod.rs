@@ -346,6 +346,32 @@ pub fn text(view: Div, label: &SharedString, heading: bool) -> Div {
     })
 }
 
+pub fn status_text(view: Div, label: &SharedString, alert: bool) -> Div {
+    if !active() || label.trim().is_empty() {
+        return view;
+    }
+    let label = label.clone();
+    view.on_children_prepainted(move |bounds, w, cx| {
+        let (Some(bridge), Some(bounds)) = (bridge(w, cx), bounds.first()) else {
+            return;
+        };
+        let bounds = bounds.intersect(&w.content_mask().bounds);
+        if bounds.size.width <= gpui::px(0.) || bounds.size.height <= gpui::px(0.) {
+            return;
+        }
+        let mut node = Node::new(if alert { Role::Alert } else { Role::Status });
+        node.set_live(accesskit::Live::Polite);
+        node.set_label(label.as_ref());
+        bridge.snapshot.borrow_mut().items.push(Item {
+            id: None,
+            bounds,
+            node,
+            callback: None,
+            focused: false,
+        });
+    })
+}
+
 pub trait Accessible {
     fn named(self, name: impl Into<SharedString>) -> Self;
     fn described(self, description: impl Into<SharedString>) -> Self;

@@ -33,7 +33,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let v = &self.prefs;
-        let p = self.p;
         match id {
             "customSyncServer" => self.custom_sync_page(w, cx),
             "dictationReferences" => self
@@ -72,11 +71,14 @@ impl Workspace {
                     ),
                 ),
             "localModels" => self.model_content(cx),
-            _ => p.empty(
-                "alert",
-                self.t("common.settingsLoadFailed"),
-                self.t("common.retry"),
-            ),
+            _ => col().flex_1().child(self.empty_failed(
+                "advanced-route-failed",
+                EmptySize::Page,
+                ErrorScope::Settings,
+                "",
+                false,
+                self.click(cx, |s, _, cx| s.route_settings("advanced", "", cx)),
+            )),
         }
     }
     fn read_expression(&mut self, cx: &mut Context<Self>) {

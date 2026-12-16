@@ -1,4 +1,8 @@
 pub(crate) use crate::access::Accessible;
+pub(crate) use crate::empty::{
+    ActionStyle, EmptyAction, EmptyKind, EmptySize, EmptyState, Wireframe,
+};
+pub(crate) use crate::error_map::ErrorScope;
 pub(crate) use crate::hover::{HoverExt, Placement};
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
@@ -9,11 +13,21 @@ impl AssetSource for Artwork {
         static GLYPHS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
             serde_json::from_str(include_str!("../assets/icons.json")).expect("Lucide artwork")
         });
+        static DUOTONE: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../assets/duotone-icons.json"))
+                .expect("Kubai duotone artwork")
+        });
         if let Some(name) = path
             .strip_prefix("app/")
             .and_then(|n| n.strip_suffix(".svg"))
         {
             return Ok(GLYPHS.get(name).map(|s| Cow::Borrowed(s.as_bytes())));
+        }
+        if let Some(name) = path
+            .strip_prefix("duotone/")
+            .and_then(|n| n.strip_suffix(".svg"))
+        {
+            return Ok(DUOTONE.get(name).map(|s| Cow::Borrowed(s.as_bytes())));
         }
         if path == "app/logo.png" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../../icons/icon.png"))));
@@ -125,6 +139,12 @@ impl Palette {
     }
     pub fn accent(self) -> Hsla {
         rgb(if self.dark { 0x3b82f6 } else { 0x2563eb }).into()
+    }
+
+    /// Quiet slate accent reserved for empty-state illustrations so the real
+    /// brand accent stays dedicated to interactive buttons.
+    pub fn empty_accent(self) -> Hsla {
+        rgb(if self.dark { 0x9aa4b8 } else { 0x7a869d }).into()
     }
 
     pub fn line_strong(self) -> Hsla {
@@ -271,6 +291,13 @@ pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
         .flex_shrink_0()
         .text_color(color)
 }
+pub fn duotone(name: &str, size: f32, color: Hsla) -> Svg {
+    svg()
+        .path(format!("duotone/{name}.svg"))
+        .size(dp(size))
+        .flex_shrink_0()
+        .text_color(color)
+}
 pub fn drag_bar() -> Div {
     div()
         .absolute()
@@ -299,43 +326,6 @@ pub fn paragraph(text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
         .child(text)
 }
 
-impl Palette {
-    pub fn empty(
-        self,
-        glyph: &str,
-        title: impl Into<SharedString>,
-        description: impl Into<SharedString>,
-    ) -> Div {
-        col()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .p(dp(18.))
-            .gap(dp(9.))
-            .text_center()
-            .child(
-                row()
-                    .justify_center()
-                    .size(dp(48.))
-                    .rounded(dp(16.))
-                    .bg(self.surface)
-                    .child(icon(glyph, 24., self.muted)),
-            )
-            .child(
-                paragraph(title, 15., self.ink)
-                    .flex_shrink_0()
-                    .font_family(self.fonts.title)
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(
-                col()
-                    .w(dp(320.))
-                    .max_w_full()
-                    .flex_shrink_0()
-                    .child(self.body(description, 13., self.muted).flex_shrink_0()),
-            )
-    }
-}
 impl Palette {
     pub fn heading(
         self,
@@ -400,11 +390,12 @@ impl Indicator {
         let Some(start) = self.started else {
             return (self.target, false);
         };
-        let t = now.duration_since(start).as_secs_f32() * 1000. / crate::motion::SM;
+        let dur = crate::motion::config().scale_ms(crate::motion::DURATION_SM_MS);
+        let t = now.duration_since(start).as_secs_f32() * 1000. / dur;
         if t >= 1. {
             return (self.target, false);
         }
-        let f = crate::motion::OUT_CURVE.at(t);
+        let f = crate::motion::EASE_IN_OUT.at(t);
         (
             Bounds::new(
                 self.from.origin + (self.target.origin - self.from.origin) * f,
@@ -448,7 +439,8 @@ impl Segments {
                                 let mut next = match prior {
                                     Some(old)
                                         if old.id != selected
-                                            && !crate::capsule::reduced_motion() =>
+                                            && !crate::capsule::reduced_motion()
+                                            && !crate::capsule::transitions_disabled() =>
                                     {
                                         Indicator {
                                             id: selected,
@@ -711,12 +703,15 @@ impl RenderOnce for MorphButton {
                 let width_dp = state.width.value(
                     target_width,
                     crate::motion::MD,
-                    crate::motion::OUT_CURVE,
+                    crate::motion::EASE_IN_OUT,
                     w,
                 );
-                let fade = state
-                    .fade
-                    .value(1., crate::motion::MD, crate::motion::OUT_CURVE, w);
+                let fade = state.fade.value(
+                    1.,
+                    crate::motion::SM,
+                    crate::motion::EASE_OUT_STRONG,
+                    w,
+                );
                 if fade >= 1. {
                     state.from_label = None;
                     state.from_leading = None;
