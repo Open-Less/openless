@@ -1,6 +1,9 @@
 {
   "name": "openless-installer-tools",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
     "@tauri-apps/cli": "2.12.3"
   }

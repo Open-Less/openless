@@ -3,6 +3,9 @@
   "private": true,
   "version": "2.0.5-Beta.1",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "pretest": "npm run build",
     "test": "node scripts/frontend-test-runner.mjs",

@@ -312,7 +312,9 @@ impl Workspace {
                                     w,
                                     cx,
                                     |s, values, _, cx| {
-                                        if values[0].chars().count() > 32768 {
+                                        if values[0].len()
+                                            > openless_core::polish_strategy::MAX_SCRIPT_BYTES
+                                        {
                                             return s.problem("32,768", cx);
                                         }
                                         s.confirmed(cx);

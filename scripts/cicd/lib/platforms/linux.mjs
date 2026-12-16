@@ -97,6 +97,16 @@ export function checkLinux({ dryRun = false, packageArtifacts = true, env = proc
     ['clippy', '--locked', '-p', 'openless-linux-host', '--all-targets', '--', '-D', 'warnings'],
     { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Lint Linux host with clippy' },
   );
+  runCommand(
+    'cargo',
+    ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features'],
+    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime without default features' },
+  );
+  runCommand(
+    'cargo',
+    ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features', '--features', 'x11-clipboard'],
+    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime with x11-clipboard only' },
+  );
 
   buildLinux({ mode: packageArtifacts ? 'release' : 'debug', packageArtifacts, dryRun, env: cargoEnv });
 }

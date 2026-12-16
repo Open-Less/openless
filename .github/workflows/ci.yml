@@ -408,8 +408,10 @@ jobs:
         working-directory: openless-all/app
         run: |
           cargo test --locked -p openless-core
+          cargo test --locked -p openless-ask-host
           cargo clippy --locked -p openless-core --all-targets -- -D warnings
           cargo test --locked --manifest-path crates/openless-desktop-host/Cargo.toml --target-dir target --test remote_tls
+          node scripts/filesystem-native-crosscheck.mjs --host-only
           pwsh -NoProfile -File scripts/check-core-deps.ps1
           pwsh -NoProfile -File scripts/check-core-deps.ps1 openless-linux-host
           pwsh -NoProfile -File scripts/check-core-secret-surface.ps1

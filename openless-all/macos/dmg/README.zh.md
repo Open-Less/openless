@@ -6,7 +6,7 @@
 
 - `installer-background@2x.png`：1536 × 1024，生成图像的交付资源。
 - `installer-background.tiff`：包含 768 × 512（72 dpi）和 1536 × 1024（144 dpi）两种表示，供 Finder Retina 背景使用。
-- `layout.json`：真实图标 128 pt、文字 14 pt；窗口及图标位置以 `../src-tauri/tauri.conf.json` 为准。
+- `layout.json`：真实图标 128 pt、文字 14 pt；窗口及图标位置以 `../../desktop/tauri.conf.json` 为准。
 
 在 `openless-all/macos` 下运行 `INSTALL=0 ./scripts/build-mac.sh` 打包。ARM 构建使用 `scripts/macos-dmg-layout.py` 在 Tauri 压缩和签名之前写入 Finder 布局，无需在无头打包中依赖 Finder 或 AppleScript。最终镜像必须通过 helper 的 `verify` 检查；图像只用于安装盘，不进入应用运行时。
 

@@ -327,7 +327,7 @@ fn rejected_before_attempt() -> BackendError {
     error
 }
 impl NativeRecorder {
-    pub fn rejected_before_attempt(error: &BackendError) -> bool {
+    pub(crate) fn rejected_before_attempt(error: &BackendError) -> bool {
         error.code == BackendErrorCode::Busy
             && error.details.as_ref()
                 == Some(&serde_json::json!({"openlessNativeRecorder": {

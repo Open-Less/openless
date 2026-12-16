@@ -2,12 +2,13 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-Android 应用通过 Tauri WebView 提供设置，键盘、悬浮球和无障碍集成由原生 Kotlin 服务提供。运行行为见 [移动端输入法调用链](../../docs/architecture.md#mobile-and-reference-clients)。
+Android 应用通过 Tauri WebView 提供设置，键盘、悬浮球和无障碍集成由原生 Kotlin 服务提供（独立原生宿主位于 [`app/`](app/) 与 [`rust/`](rust/)）。客户端形态见 [Mobile clients](../../docs/architecture.md#mobile-clients)。
 
 ## 源码定位
 
 | 路径 | 职责 |
 | --- | --- |
+| [`app/`](app/) 与 [`rust/`](rust/) | 独立原生 Android 宿主、采集准入说明（[`NATIVE_CAPTURE_ADMISSION.md`](NATIVE_CAPTURE_ADMISSION.md)）与 Rust JNI 宿主（[`rust/PORTING.md`](rust/PORTING.md)） |
 | [`kotlin/`](kotlin/) | 键盘、常驻运行时、预热 Activity、悬浮球、无障碍、Shizuku 和原生测试 |
 | [`aidl/`](aidl/) 与 [`manifests/`](manifests/) | Binder 接口、Android 权限与服务、XML 资源 |
 | [`frontend/`](frontend/) | 权限、麦克风和悬浮球控件，通过 Vite `@android` 别名导入 |
