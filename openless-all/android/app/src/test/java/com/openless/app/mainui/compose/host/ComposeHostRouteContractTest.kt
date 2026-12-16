@@ -125,30 +125,31 @@ class ComposeHostRouteContractTest {
     }
 
     @Test
-    fun styleAndSettingsBranchesReserveDockClearanceForHostChrome() {
-        val source = locateComposeRoot().resolve("host/ComposeMochiShell.kt").readText()
-        val stylesBranch = source.substringAfter(
-            "if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES)",
-        ).substringBefore(
-            "} else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS)",
-        )
-        val settingsBranch = source.substringAfter(
-            "} else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS)",
-        ).substringBefore("} else {")
-        listOf(
-            "StyleRoute(" to stylesBranch,
-            "SettingsRoute(" to settingsBranch,
-        ).forEach { (routeCall, branch) ->
-            assertTrue(branch.contains(routeCall))
+    fun dockOwnsOnlyOneRootTailOutsideRoutesAndChrome() {
+        val root = locateComposeRoot()
+        val shell = root.resolve("host/ComposeMochiShell.kt").readText()
+        val page = root.resolve("components/dock/DockRootPage.kt").readText()
+        val owner = shell.indexOf("DockRootPage(state.primaryNavigation.selectedDockItem.takeIf { primary })")
+        assertTrue(owner in 0 until shell.indexOf("key(state.bridge.route"))
+        assertTrue(shell.indexOf("floating = { if (primary) FloatingChrome(") in 0 until owner)
+        assertEquals(1, page.split(".padding(bottom = PrimaryDockLayout.clearance)").size - 1)
+        assertTrue(page.indexOf("if (item == null)") in 0 until page.indexOf("PrimaryDockLayout.clearance"))
+        assertTrue(page.contains("pages.SaveableStateProvider(item.stableId)"))
+        assertTrue(page.contains("if (reduced) progress.snapTo(1f)"))
+        assertTrue(page.contains("translationX = PrimaryDockLayout.pageShift"))
+        assertTrue(page.contains("alpha = 0.45f"))
+        val body = shell.substringAfter("private fun PrimaryContent(").substringBefore("private fun FloatingChrome(")
+        assertEquals(1, body.split("tokens.spacing.dockClearance").size - 1)
+        assertTrue(body.contains("if (registeredRoute == PrimaryRouteId.HISTORY) tokens.spacing.dockClearance else 0.dp"))
+        for ((folder, route) in listOf("styles" to "StyleRoute", "settings" to "SettingsRoute",
+            "home" to "HomeRoute", "vocab" to "VocabularyRoute")) {
+            assertTrue(body.contains("$route("))
+            val branch = body.substringAfter("$route(")
+            assertTrue(branch.substringBefore("state =").contains("reserveDockClearance = false"))
             assertTrue(branch.contains("ComposeHostChrome(state = state, onIntent = onIntent)"))
-            assertTrue(branch.contains(".padding(bottom = tokens.spacing.dockClearance)"))
-            assertTrue(
-                branch.indexOf("tokens.spacing.dockClearance") < branch.indexOf(routeCall),
-            )
-            assertTrue(
-                branch.indexOf("tokens.spacing.dockClearance") <
-                    branch.indexOf("ComposeHostChrome(state = state, onIntent = onIntent)"),
-            )
+            val standalone = root.resolve("routes/$folder/$route.kt").readText()
+            assertTrue(standalone.contains("reserveDockClearance: Boolean = true"))
+            assertTrue(standalone.indexOf("if (reserveDockClearance)") in 0 until standalone.indexOf("tokens.spacing.dockClearance"))
         }
     }
 

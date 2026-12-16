@@ -1,35 +1,36 @@
 package com.openless.app.mainui.compose.components.dock
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.matchParentSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.invisibleToUser
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -38,10 +39,9 @@ import com.openless.app.mainui.components.DockLabels
 import com.openless.app.mainui.compose.accessibility.AccessibilityRole
 import com.openless.app.mainui.compose.accessibility.OpenLessAccessibilitySemantics
 import com.openless.app.mainui.compose.components.fab.GlobalNavigationFab
-import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
+import com.openless.app.mainui.compose.designsystem.OpenLessPrimaryDock
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
-import com.openless.app.mainui.compose.motion.MotionPolicy
-import com.openless.app.mainui.compose.motion.MotionTokens
+import com.openless.app.mainui.compose.designsystem.PrimaryDockLayout
 import com.openless.app.mainui.compose.navigation.GlobalDockContract
 import com.openless.app.mainui.compose.navigation.GlobalDockItem
 import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
@@ -68,111 +68,73 @@ fun GlobalDock(
     onIntent: (PrimaryNavigationIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = OpenLessTheme.tokens
+    val frame = modifier.height(PrimaryDockLayout.height).fillMaxWidth().testTag(GlobalDockSemantics.ROOT)
     if (!state.visible) {
-        Box(
-            modifier = modifier
-                .height(tokens.spacing.tabBar)
-                .fillMaxWidth()
-                .testTag(GlobalDockSemantics.ROOT)
-                .semantics(mergeDescendants = true) { invisibleToUser() },
-        ) {}
+        Box(frame.semantics(mergeDescendants = true) { invisibleToUser() }) {}
         return
     }
-
+    val items = GlobalDockContract.items
+    val titles = remember(labels) { items.map { GlobalDockContract.label(it, labels) } }
     val selectedIndex = GlobalDockContract.selectedIndex(state.route)
-    val motionPolicy = remember(tokens.motion.reduced) {
-        MotionPolicy.from(reduceMotion = tokens.motion.reduced)
+    val select: (Int) -> Unit = { index ->
+        if (state.enabled && index in items.indices && index != selectedIndex) {
+            onIntent(PrimaryNavigationIntent.SelectDock(items[index]))
+        }
     }
-
-    BoxWithConstraints(
-        modifier = modifier
-            .height(tokens.spacing.tabBar)
-            .fillMaxWidth()
-            .testTag(GlobalDockSemantics.ROOT),
-    ) {
-        val tabWidth = maxWidth / GlobalDockContract.items.size
-        val animatedIndex by animateFloatAsState(
-            targetValue = selectedIndex?.toFloat() ?: 0f,
-            animationSpec = if (motionPolicy.isReducedMotion) {
-                snap()
-            } else {
-                spring(
-                    stiffness = MotionTokens.DefaultSpringStiffness,
-                    dampingRatio = Spring.DampingRatioLowBouncy,
+    Box(frame.semantics { contentDescription = accessibilityLabels.dock }) {
+        OpenLessPrimaryDock(titles, selectedIndex, state.enabled, select)
+        // The fork owns all visuals and pointer gestures. Its cell slots do not
+        // expose a Modifier; align keyboard and TalkBack targets to the same grid.
+        Row(Modifier.matchParentSize().padding(PrimaryDockLayout.inset).selectableGroup()) {
+            items.forEachIndexed { index, item ->
+                val action = OpenLessAccessibilitySemantics.action(
+                    label = titles[index],
+                    role = AccessibilityRole.TAB,
+                    enabled = state.enabled,
+                    selected = index == selectedIndex,
                 )
-            },
-            label = "global-dock-active-indicator",
-        )
-
-        OpenLessGlassSurface(
-            modifier = Modifier.fillMaxSize(),
-            contentDescription = accessibilityLabels.dock,
-        ) {
-            Box(Modifier.fillMaxSize()) {
+                val activate = { select(index) }
                 Box(
-                    modifier = Modifier
-                        .offset(x = 4.dp + tabWidth * animatedIndex)
-                        .width(tabWidth - 8.dp)
-                        .fillMaxHeight()
-                        .padding(vertical = 4.dp)
-                        .alpha(if (selectedIndex == null) 0f else 1f)
-                        .background(tokens.colors.dockSelection, tokens.shapes.pill),
-                )
-                Row(Modifier.fillMaxSize()) {
-                    GlobalDockContract.items.forEach { item ->
-                        val label = GlobalDockContract.label(item, labels)
-                        val selected = item == state.selectedDockItem
-                        val semantics = OpenLessAccessibilitySemantics.action(
-                            label = label,
-                            role = AccessibilityRole.TAB,
-                            enabled = state.enabled,
-                            selected = selected,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .defaultMinSize(minWidth = tokens.spacing.touchTarget)
-                                .testTag(GlobalDockSemantics.item(item))
-                                .clickable(
-                                    enabled = semantics.enabled,
-                                    role = Role.Tab,
-                                    onClick = {
-                                        if (!selected) onIntent(PrimaryNavigationIntent.SelectDock(item))
-                                    },
-                                )
-                                .semantics {
-                                    role = Role.Tab
-                                    this.selected = semantics.selected
-                                    contentDescription = semantics.contentDescription
-                                    if (!semantics.enabled) disabled()
-                                }
-                                .padding(horizontal = 2.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BasicText(
-                                text = label,
-                                style = tokens.typography.captionSmall.copy(
-                                    color = if (selected) {
-                                        tokens.colors.accent
-                                    } else {
-                                        tokens.colors.contentSecondary
-                                    },
-                                ),
-                            )
+                    Modifier.weight(1f).fillMaxHeight()
+                        .testTag(GlobalDockSemantics.item(item))
+                        .semantics {
+                            role = Role.Tab
+                            selected = action.selected
+                            contentDescription = action.contentDescription
+                            if (action.enabled) onClick { activate(); true } else disabled()
                         }
-                    }
-                }
+                        .dockKeyboardTarget(action.enabled, activate),
+                ) {}
             }
         }
     }
 }
 
-/** Reserve the wireframe's 80dp overlay tail without moving dock items. */
 @Composable
-fun GlobalDockClearance(modifier: Modifier = Modifier) {
-    Spacer(modifier.height(OpenLessTheme.tokens.spacing.dockClearance))
+private fun Modifier.dockKeyboardTarget(enabled: Boolean, activate: () -> Unit): Modifier {
+    val tokens = OpenLessTheme.tokens
+    var focused by remember { mutableStateOf(false) }
+    var armed by remember(enabled) { mutableStateOf<Key?>(null) }
+    return then(if (focused) Modifier.border(2.dp, tokens.colors.focusIndicator, tokens.shapes.pill) else Modifier)
+        .onFocusChanged {
+            focused = it.isFocused
+            if (!focused) armed = null
+        }
+        .onKeyEvent { event ->
+            if (!enabled || !focused) return@onKeyEvent false
+            when (event.key) {
+                Key.Enter, Key.NumPadEnter, Key.Spacebar, Key.DirectionCenter -> {
+                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) armed = event.key
+                    if (event.type == KeyEventType.KeyUp && armed == event.key) {
+                        armed = null
+                        if (!event.nativeKeyEvent.isCanceled) activate()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        .focusable(enabled = enabled)
 }
 
 /** Dock and FAB share a fixed row; FAB menu content is drawn above it as an overlay. */
@@ -188,7 +150,7 @@ fun GlobalDockAndFab(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(tokens.spacing.tabBar),
+            .height(PrimaryDockLayout.height),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GlobalDock(
@@ -198,11 +160,11 @@ fun GlobalDockAndFab(
             onIntent = onIntent,
             modifier = Modifier.weight(1f),
         )
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(PrimaryDockLayout.gap))
         Box(
             modifier = Modifier
                 .width(tokens.spacing.fab)
-                .height(tokens.spacing.tabBar),
+                .height(PrimaryDockLayout.height),
             contentAlignment = Alignment.Center,
         ) {
             GlobalNavigationFab(

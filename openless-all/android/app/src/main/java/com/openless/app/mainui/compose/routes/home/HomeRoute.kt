@@ -59,6 +59,7 @@ fun HomeRoute(
     initialScrollPosition: ScrollPositionPx = ScrollPositionPx(0),
     onScrollPositionChanged: (ScrollPositionPx) -> Unit = {},
     modifier: Modifier = Modifier,
+    reserveDockClearance: Boolean = true,
 ) {
     val tokens = OpenLessTheme.tokens
     val scroll = rememberScrollState(initialScrollPosition.value)
@@ -81,7 +82,7 @@ fun HomeRoute(
             HomeAvailability(state, onIntent)
             HomeHistoryCard(state.history, onIntent)
             HomeActivityCard(state.activity, onIntent)
-            Spacer(modifier = Modifier.height(tokens.spacing.dockClearance))
+            if (reserveDockClearance) Spacer(modifier = Modifier.height(tokens.spacing.dockClearance))
         }
     }
 }

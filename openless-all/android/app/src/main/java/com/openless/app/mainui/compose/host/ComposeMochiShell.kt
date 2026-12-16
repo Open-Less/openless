@@ -22,9 +22,11 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.invisibleToUser
@@ -32,7 +34,9 @@ import androidx.compose.ui.semantics.semantics
 import com.openless.app.mainui.components.DockLabels
 import com.openless.app.mainui.compose.assembly.*
 import com.openless.app.mainui.compose.bridge.ConnectionState
+import com.openless.app.mainui.compose.components.dock.DockRootPage
 import com.openless.app.mainui.compose.components.dock.GlobalDockAndFab
+import com.openless.app.mainui.compose.designsystem.PrimaryDockLayout
 import com.openless.app.mainui.compose.designsystem.OpenLessCanvas
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
@@ -109,8 +113,10 @@ fun ComposeMochiShell(
         floating = { if (primary) FloatingChrome(state, onIntent) },
     ) {
         OpenLessPageLayer(transparent = !wordPage) {
-            key(state.bridge.route, state.bridge.section, state.historySecondary != null) {
-                ComposeMochiShellContent(state, onIntent, Modifier.fillMaxSize().safeDrawingPadding(), words, preferences)
+            DockRootPage(state.primaryNavigation.selectedDockItem.takeIf { primary }) {
+                key(state.bridge.route, state.bridge.section, state.historySecondary != null) {
+                    ComposeMochiShellContent(state, onIntent, Modifier.fillMaxSize().safeDrawingPadding(), words, preferences)
+                }
             }
         }
     }
@@ -271,11 +277,10 @@ private fun PrimaryContent(
         val registeredRoute = state.primaryNavigation.route.id
         if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = tokens.spacing.dockClearance),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 StyleRoute(
+                    reserveDockClearance = false,
                     state = state.style,
                     onIntent = { value -> onIntent(ComposeHostIntent.Style(value)) },
                     modifier = Modifier.weight(1f),
@@ -284,11 +289,10 @@ private fun PrimaryContent(
             }
         } else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = tokens.spacing.dockClearance),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 SettingsRoute(
+                    reserveDockClearance = false,
                     state = state.settings,
                     onIntent = { value -> onIntent(ComposeHostIntent.Settings(value)) },
                     modifier = Modifier.weight(1f),
@@ -304,13 +308,14 @@ private fun PrimaryContent(
                         start = tokens.spacing.page,
                         top = tokens.spacing.section,
                         end = tokens.spacing.page,
-                        bottom = tokens.spacing.dockClearance,
+                        bottom = if (registeredRoute == PrimaryRouteId.HISTORY) tokens.spacing.dockClearance else 0.dp,
                     ),
                 verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
             ) {
                 when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id) {
                     PrimaryRouteId.HOME -> key(state.bridge.route, state.bridge.section) {
                         HomeRoute(
+                            reserveDockClearance = false,
                             state = overviewUiStateForHost(state.bridge, state.history),
                             onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
                             initialScrollPosition = scrollPositionForRoute(state.bridge),
@@ -334,6 +339,7 @@ private fun PrimaryContent(
                             state.bridge.connection == ConnectionState.CONNECTING || state.bridge.vocabulary.isEmpty()
                         val render: @Composable (ScrollPositionPx) -> Unit = { initial ->
                             VocabularyRoute(
+                                reserveDockClearance = false,
                                 state = state.bridge,
                                 filter = state.vocabularyFilter,
                                 onIntent = { value ->
@@ -408,20 +414,27 @@ private fun PrimaryContent(
 
 @Composable
 private fun FloatingChrome(state: ComposeHostState, onIntent: (ComposeHostIntent) -> Unit) {
-    val tokens = OpenLessTheme.tokens
+    val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
+    val labels = ComposeHostGlobalNavigationContract.labels
+    val descriptions = ComposeHostGlobalNavigationContract.accessibilityLabels
     Box(Modifier.fillMaxSize().safeDrawingPadding()) {
         Box(primaryLayer(state.primaryNavigation.fabMenuOpen)) {
             GlobalDockAndFab(
-                state = state.primaryNavigation.copy(fabMenuOpen = false),
-                labels = ComposeHostGlobalNavigationContract.labels,
-                accessibilityLabels = ComposeHostGlobalNavigationContract.accessibilityLabels,
+                state = state.primaryNavigation.copy(
+                    fabMenuOpen = false,
+                    enabled = state.primaryNavigation.enabled && !state.primaryNavigation.fabMenuOpen,
+                ),
+                labels = if (chinese) labels.copy(
+                    overview = "概览", vocabulary = "词典", style = "风格", settings = "设置",
+                ) else labels,
+                accessibilityLabels = if (chinese) descriptions.copy(dock = "主导航", openFab = "打开更多菜单") else descriptions,
                 onIntent = { value -> onIntent(ComposeHostIntent.PrimaryNavigation(value)) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
-                        start = tokens.spacing.page,
-                        end = tokens.spacing.page,
-                        bottom = tokens.spacing.page,
+                        start = PrimaryDockLayout.side,
+                        end = PrimaryDockLayout.side,
+                        bottom = PrimaryDockLayout.bottom,
                     ),
             )
         }
