@@ -1,11 +1,52 @@
 package com.openless.app
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.inputmethodservice.InputMethodService
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ScrollView
 
+
+// Also copied by the non-Compose Android build. Only the standalone candidate
+// installs a factory; never retain an Activity, window, editor or service here.
+internal fun interface ImeControlFactory {
+    fun create(context: Context, palette: ImePalette): ImeControlSlot
+}
+
+internal abstract class ImeControlSlot(context: Context) : FrameLayout(context) {
+    abstract fun render(content: ImeControlContent)
+    abstract fun cancelInteractions()
+}
+
+internal sealed interface ImeControlContent {
+    class Brand(val bitmap: Bitmap?, val settings: () -> Unit, val keyboardSettings: () -> Unit) : ImeControlContent
+    class Modes(val labels: List<String>, val selected: Int, val select: (Int) -> Unit) : ImeControlContent
+    class Preedit(val text: String, val clearLabel: String, val enabled: Boolean,
+        val commit: () -> Unit, val clear: () -> Unit) : ImeControlContent
+    class Keys(val faces: List<Face>, val enabled: Boolean, val activate: (ImeKeySpec) -> Unit) : ImeControlContent
+    data class Face(val spec: ImeKeySpec, val label: String, val description: String,
+        val hint: String?, val selected: Boolean, val pressed: Boolean,
+        val left: Int, val top: Int, val width: Int, val height: Int)
+    class Candidates(val cells: List<Cell>, val enabled: Boolean, val expanded: Boolean,
+        val preedit: String?, val hint: String, val chip: String?, val dismissLabel: String,
+        val paste: () -> Unit, val dismiss: () -> Unit, val toggleLabel: String,
+        val toggle: () -> Unit) : ImeControlContent
+    class Expanded(val cells: List<Cell>, val enabled: Boolean, val showFilter: Boolean,
+        val single: Boolean, val labels: List<String>, val filter: (Boolean) -> Unit) : ImeControlContent
+    class Cell(val index: Int, val label: String, val select: () -> Unit, val forget: (() -> Unit)?)
+}
+
+/** Stable system input-view root; only its presentation children are replaced. */
 internal class ImeSurfaceHost(context: Context) : ViewGroup(context) {
+    companion object {
+        var candidate: ImeControlFactory? = null
+
+        fun controls(context: Context, palette: ImePalette): ImeControlSlot? =
+            if (context is InputMethodService) candidate?.create(context, palette) else null
+    }
+
     private val draftScroll = ScrollView(context).apply {
         isFillViewport = false
         isVerticalScrollBarEnabled = true

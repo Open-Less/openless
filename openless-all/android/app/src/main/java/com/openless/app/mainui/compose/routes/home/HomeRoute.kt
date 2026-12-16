@@ -1,41 +1,44 @@
 package com.openless.app.mainui.compose.routes.home
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.designsystem.OpenLessBrandBar
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
+import com.openless.app.mainui.compose.designsystem.OpenLessEmptyState
+import com.openless.app.mainui.compose.designsystem.OpenLessGlyph
+import com.openless.app.mainui.compose.designsystem.OpenLessHomeShortcutCard
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
+import com.openless.app.mainui.compose.designsystem.OpenLessStatistic
+import com.openless.app.mainui.compose.designsystem.OpenLessStatisticsCard
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
-import com.openless.app.mainui.compose.overview.OverviewActivityState
 import com.openless.app.mainui.compose.overview.OverviewBackendState
 import com.openless.app.mainui.compose.overview.OverviewCapabilityState
 import com.openless.app.mainui.compose.overview.OverviewDistributionState
-import com.openless.app.mainui.compose.overview.OverviewHistoryState
 import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.overview.OverviewShortcutDestination
+import com.openless.app.mainui.compose.overview.OverviewStatisticsState
 import com.openless.app.mainui.compose.overview.OverviewUiState
 import com.openless.app.mainui.compose.overview.overviewErrorDisplay
+import com.openless.app.mainui.compose.overview.overviewStatisticsState
 
 /** Stable semantics for the P01 overview root route. */
 object HomeRouteSemantics {
@@ -45,20 +48,26 @@ object HomeRouteSemantics {
     const val STAGE = "home.hero.stage"
     const val PAGES = "home.hero.pages"
     const val AVAILABILITY = "home.availability"
-    const val HISTORY_CARD = "home.history.card"
-    const val ACTIVITY_CARD = "home.activity.card"
+    const val STATISTICS_CARD = "home.statistics.card"
+    const val STATISTICS_EMPTY = "home.statistics.empty"
+    const val STATISTICS_UNAVAILABLE = "home.statistics.unavailable"
+    const val SHORTCUTS = "home.shortcuts"
     const val RETRY_STARTUP = "home.retry.startup"
     const val RETRY_HISTORY = "home.retry.history"
-    const val RETRY_ACTIVITY = "home.retry.activity"
+
+    fun shortcut(destination: OverviewShortcutDestination): String =
+        "home.shortcut.${destination.stableId}"
 }
 
 @Composable
 fun HomeRoute(
     state: OverviewUiState,
     onIntent: (OverviewIntent) -> Unit,
+    onShortcut: (OverviewShortcutDestination) -> Unit = {},
     initialScrollPosition: ScrollPositionPx = ScrollPositionPx(0),
     onScrollPositionChanged: (ScrollPositionPx) -> Unit = {},
     modifier: Modifier = Modifier,
+    reserveDockClearance: Boolean = true,
 ) {
     val tokens = OpenLessTheme.tokens
     val scroll = rememberScrollState(initialScrollPosition.value)
@@ -79,9 +88,9 @@ fun HomeRoute(
         ) {
             HomePosters()
             HomeAvailability(state, onIntent)
-            HomeHistoryCard(state.history, onIntent)
-            HomeActivityCard(state.activity, onIntent)
-            Spacer(modifier = Modifier.height(tokens.spacing.dockClearance))
+            HomeStatistics(state, onIntent, onShortcut)
+            HomeShortcutGrid(onShortcut)
+            if (reserveDockClearance) Spacer(modifier = Modifier.height(tokens.spacing.dockClearance))
         }
     }
 }
@@ -123,91 +132,115 @@ private fun HomeAvailability(state: OverviewUiState, onIntent: (OverviewIntent) 
     }
 }
 
+/**
+ * P01 lower half: one statistics card with three equal columns. Only the retained-record
+ * column has an authoritative snapshot; lifetime characters and saved time stay visibly
+ * unavailable rather than borrowing today's row or the wireframe sample values.
+ */
 @Composable
-private fun HomeHistoryCard(
-    state: OverviewHistoryState,
+private fun HomeStatistics(
+    state: OverviewUiState,
     onIntent: (OverviewIntent) -> Unit,
+    onShortcut: (OverviewShortcutDestination) -> Unit,
 ) {
-    val tokens = OpenLessTheme.tokens
-    HomeCard(tag = HomeRouteSemantics.HISTORY_CARD, contentDescription = "Retained records") {
-        BasicText("Retained records", style = tokens.typography.headline)
-        when (state) {
-            OverviewHistoryState.Loading -> BasicText("Loading…", style = tokens.typography.footnote)
-            is OverviewHistoryState.Loaded -> {
-                BasicText(state.count.toString(), style = tokens.typography.largeTitle)
-                OpenLessSemanticButton(
-                    label = "Open history",
-                    state = OpenLessComponentState(),
-                    onClick = { onIntent(OverviewIntent.OpenHistory) },
-                )
-            }
-            is OverviewHistoryState.Error -> {
-                BasicText(
-                    overviewErrorDisplay(state.message, "Retained records are unavailable."),
-                    style = tokens.typography.footnote.copy(color = tokens.colors.error),
-                )
-                if (state.canRetry) {
-                    OpenLessSemanticButton(
-                        label = "Retry history",
-                        state = OpenLessComponentState(contentDescription = "Retry history"),
-                        modifier = Modifier.testTag(HomeRouteSemantics.RETRY_HISTORY),
-                        onClick = { onIntent(OverviewIntent.RetryHistory) },
-                    )
-                }
-            }
-        }
+    when (val statistics = overviewStatisticsState(state)) {
+        OverviewStatisticsState.Loading -> OpenLessStatisticsCard(
+            statistics = homeStatisticsColumns(null, loading = true),
+            onClick = { onIntent(OverviewIntent.OpenHistory) },
+            modifier = Modifier.testTag(HomeRouteSemantics.STATISTICS_CARD),
+        )
+        is OverviewStatisticsState.Error -> HomeStatisticsUnavailable(statistics, onIntent)
+        OverviewStatisticsState.FirstUse -> OpenLessEmptyState(
+            title = "还没有输入数据",
+            iconName = "chart-column",
+            actionLabel = "开始使用",
+            onAction = { onShortcut(OverviewShortcutDestination.Installation) },
+            modifier = Modifier.testTag(HomeRouteSemantics.STATISTICS_EMPTY),
+        )
+        is OverviewStatisticsState.Loaded -> OpenLessStatisticsCard(
+            statistics = homeStatisticsColumns(statistics.statistics.records),
+            onClick = { onIntent(OverviewIntent.OpenHistory) },
+            modifier = Modifier.testTag(HomeRouteSemantics.STATISTICS_CARD),
+        )
     }
 }
 
-@Composable
-private fun HomeActivityCard(
-    state: OverviewActivityState,
-    onIntent: (OverviewIntent) -> Unit,
-) {
-    val tokens = OpenLessTheme.tokens
-    HomeCard(tag = HomeRouteSemantics.ACTIVITY_CARD, contentDescription = "Today's activity") {
-        BasicText("Today", style = tokens.typography.headline)
-        when (state) {
-            OverviewActivityState.Loading -> BasicText("Loading…", style = tokens.typography.footnote)
-            OverviewActivityState.Empty -> BasicText("No recorded activity today", style = tokens.typography.footnote)
-            is OverviewActivityState.Loaded -> BasicText(
-                "${state.metrics.count} records · ${state.metrics.chars} characters · ${state.metrics.durationMs / 1000}s",
-                style = tokens.typography.body,
-            )
-            is OverviewActivityState.Error -> {
-                BasicText(
-                    overviewErrorDisplay(state.message, "Today's activity is unavailable."),
-                    style = tokens.typography.footnote.copy(color = tokens.colors.error),
-                )
-                if (state.canRetry) {
-                    OpenLessSemanticButton(
-                        label = "Retry activity",
-                        state = OpenLessComponentState(contentDescription = "Retry activity"),
-                        modifier = Modifier.testTag(HomeRouteSemantics.RETRY_ACTIVITY),
-                        onClick = { onIntent(OverviewIntent.RetryActivity) },
-                    )
-                }
-            }
-        }
-    }
-}
+private fun homeStatisticsColumns(records: Long?, loading: Boolean = false): List<OpenLessStatistic> = listOf(
+    OpenLessStatistic(label = "输入总字数", value = null, unit = "字", loading = loading),
+    OpenLessStatistic(label = "累计记录", value = records, unit = "条", loading = loading),
+    OpenLessStatistic(label = "节省时间", value = null, unit = "分钟", loading = loading),
+)
 
 @Composable
-private fun HomeCard(
-    tag: String,
-    contentDescription: String,
-    content: @Composable ColumnScope.() -> Unit,
+private fun HomeStatisticsUnavailable(
+    state: OverviewStatisticsState.Error,
+    onIntent: (OverviewIntent) -> Unit,
 ) {
     val tokens = OpenLessTheme.tokens
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(tokens.colors.surface, tokens.shapes.card)
-            .border(1.dp, tokens.colors.outline, tokens.shapes.card)
-            .testTag(tag)
-            .semantics { this.contentDescription = contentDescription }
-            .padding(tokens.spacing.card),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        content = content,
-    )
+        Modifier.fillMaxWidth().testTag(HomeRouteSemantics.STATISTICS_UNAVAILABLE),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BasicText(
+            overviewErrorDisplay(state.message, "统计数据暂不可用。"),
+            style = tokens.typography.footnote.copy(color = tokens.colors.error),
+        )
+        if (state.canRetry) {
+            OpenLessSemanticButton(
+                label = "重新加载统计",
+                state = OpenLessComponentState(contentDescription = "重新加载统计"),
+                modifier = Modifier.testTag(HomeRouteSemantics.RETRY_HISTORY),
+                onClick = { onIntent(OverviewIntent.RetryHistory) },
+            )
+        }
+    }
+}
+
+/** P01 settings group: four independent shortcut cards in a two-column grid. */
+@Composable
+private fun HomeShortcutGrid(onShortcut: (OverviewShortcutDestination) -> Unit) {
+    val tokens = OpenLessTheme.tokens
+    Column(
+        Modifier.fillMaxWidth().testTag(HomeRouteSemantics.SHORTCUTS),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        BasicText(
+            "设置",
+            style = tokens.typography.subhead.copy(
+                color = tokens.colors.contentSecondary,
+                fontWeight = FontWeight.Medium,
+            ),
+            modifier = Modifier.padding(start = 6.dp),
+        )
+        OverviewShortcutDestination.entries.chunked(2).forEach { row ->
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                row.forEach { destination ->
+                    OpenLessHomeShortcutCard(
+                        label = homeShortcutLabel(destination),
+                        icon = { tint -> OpenLessGlyph(homeShortcutIcon(destination), 24.dp, tint) },
+                        onClick = { onShortcut(destination) },
+                        modifier = Modifier.weight(1f).testTag(HomeRouteSemantics.shortcut(destination)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun homeShortcutLabel(destination: OverviewShortcutDestination): String = when (destination) {
+    OverviewShortcutDestination.SpeechMethod -> "语音设置"
+    OverviewShortcutDestination.KeyboardPrefs -> "键盘设置"
+    OverviewShortcutDestination.TypingPrefs -> "打字设置"
+    OverviewShortcutDestination.Installation -> "添加键盘"
+}
+
+/** Fork Lucide ids for the wireframe shortcut glyphs; keyboardPlus resolves to add-circle. */
+internal fun homeShortcutIcon(destination: OverviewShortcutDestination): String = when (destination) {
+    OverviewShortcutDestination.SpeechMethod -> "mic"
+    OverviewShortcutDestination.KeyboardPrefs -> "keyboard"
+    OverviewShortcutDestination.TypingPrefs -> "pencil"
+    OverviewShortcutDestination.Installation -> "circle-plus"
 }

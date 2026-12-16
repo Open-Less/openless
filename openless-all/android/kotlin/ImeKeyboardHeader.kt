@@ -36,6 +36,8 @@ internal class ImeKeyboardHeader(
     var onTranslation: (() -> Unit)? = null
     // Use a dedicated square brand asset, never an OEM-masked launcher icon or
     // the nearly white, horizontal wordmark passed by legacy callers.
+    private val brandControls = ImeSurfaceHost.controls(context, palette)
+    private val modes = modeBar as? ImeModeBar
     private val brandIcon = requireNotNull(context.getDrawable(R.drawable.ime_openless_logo)).mutate()
     private var toolsPopup: android.widget.PopupWindow? = null
     private var expanded = false
@@ -133,6 +135,12 @@ internal class ImeKeyboardHeader(
                         canvas.clipPath(android.graphics.Path().apply { addRoundRect(bounds, radius, radius, android.graphics.Path.Direction.CW) })
                         brandIcon.setBounds(0, 0, width, height)
                         brandIcon.draw(canvas)
+                        // Keep the thin blue dash legible after mdpi downsampling.
+                        if (width <= 36) {
+                            iconPaint.color = Color.rgb(53, 121, 246)
+                            canvas.drawRoundRect(width * .65f, height * .51f - 1.5f,
+                                width * .91f, height * .51f + 1.5f, 1f, 1f, iconPaint)
+                        }
                         canvas.restoreToCount(save)
                     }
                 }
@@ -162,6 +170,11 @@ internal class ImeKeyboardHeader(
             orientation = VERTICAL
             setPadding(dp(12), dp(12), dp(12), dp(12))
             background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(palette.surface) }
+            brandControls?.let { slot ->
+                slot.render(ImeControlContent.Brand(null, { toolsPopup?.dismiss(); onSettings() },
+                    { toolsPopup?.dismiss(); onKeyboardSettings() }))
+                addView(slot, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
+            }
             addView(modeBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
             addView(TextView(context).apply {
                 text = "输入法设置"; textSize = 16f; gravity = Gravity.CENTER; setTextColor(palette.text)
@@ -245,6 +258,10 @@ internal class ImeKeyboardHeader(
         }
     }
 
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        if (brandControls == null || !disallowIntercept) super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (event.pointerCount != 1 || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             cancelInteractions()
@@ -291,6 +308,8 @@ internal class ImeKeyboardHeader(
     fun cancelInteractions() {
         ++dispatchGeneration
         toolsPopup?.dismiss()
+        brandControls?.cancelInteractions()
+        modes?.cancelInteractions()
         gesture.cancel()
         pulse?.cancel()
         pulse = null

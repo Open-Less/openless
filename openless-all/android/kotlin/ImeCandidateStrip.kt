@@ -108,6 +108,7 @@ internal class ImeCandidateStrip(
         if (isExpanded) reconcileExpanded()
         uiTrace.record(ImeUiTrace.Event.CACHE_CLEAR)
     }
+    private val candidateControls = ImeSurfaceHost.controls(context, palette)
     private val scroll = ImeFractionalScrollView(context)
     private val row = LinearLayout(context)
     // During a scroll the track already has exact bounds. A recycled TextView's
@@ -225,6 +226,7 @@ internal class ImeCandidateStrip(
             setOnScrollChangeListener { _, _, _, _, _ -> if (!isExpanded) { bindWindow(); loadNearEnd() } }
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (!isExpanded) { reconcileRow(); loadNearEnd() } }
         }
+        candidateControls?.let { it.visibility = GONE; addView(it, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)) }
         addView(scroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
         expand.apply {
@@ -360,9 +362,34 @@ internal class ImeCandidateStrip(
         super.onAttachedToWindow()
         scheduleRender()
     }
+    // Cursor editing, paging and the expanded filter need the native leased viewport.
+    private fun renderControls() {
+        val slot = candidateControls ?: return
+        val simple = !composing && preedit.isNullOrEmpty() && loadMore == null &&
+            dismissPrediction == null && quickChipLabel == null && items.isNotEmpty() && !isExpanded
+        slot.visibility = if (simple) VISIBLE else GONE
+        scroll.visibility = if (simple) GONE else VISIBLE
+        expand.visibility = scroll.visibility
+        if (!simple) { slot.cancelInteractions(); return }
+        fun active() = slot.visibility == VISIBLE && !interactionDisabled && !isBlocked
+        val cells = items.mapIndexed { index, item ->
+            val label = item.label
+            val canForget = item.forget != null
+            fun current() = items.getOrNull(index)?.takeIf {
+                active() && it.authorized && it.identity == item.identity &&
+                    it.label == label && (it.forget != null) == canForget
+            }
+            ImeControlContent.Cell(index, label, { current()?.select?.invoke() },
+                if (canForget) ({ current()?.forget?.invoke(); Unit }) else null)
+        }
+        slot.render(ImeControlContent.Candidates(cells, active(), false, null, emptyHintText ?: defaultHint(),
+            null, "", {}, {}, expandDescription(false)) { if (active()) setExpanded(true) })
+    }
+
     private fun renderLatest() {
         val wasEmpty = !hadItems
         renderRow()
+        renderControls()
         hadItems = items.isNotEmpty()
         if (wasEmpty && items.isNotEmpty()) scroll.scrollTo(0, 0)
 
@@ -377,6 +404,7 @@ internal class ImeCandidateStrip(
     }
 
     fun setEmptyHint(text: String) {
+        if (emptyHintText == text) return
         emptyHintText = text
         if (items.isEmpty() && preedit.isNullOrEmpty()) updateHint()
     }
@@ -391,6 +419,8 @@ internal class ImeCandidateStrip(
     fun setBlocked(blocked: Boolean) {
         if (isBlocked == blocked) return
         isBlocked = blocked
+        if (blocked) candidateControls?.cancelInteractions()
+        renderControls()
         if (blocked) {
             setExpanded(false)
             row.isPressed = false
@@ -410,6 +440,7 @@ internal class ImeCandidateStrip(
         uiTrace.cancel(reason)
         if (reason == ImeUiTrace.CancelReason.GEOMETRY) releaseDisplay() else displayLease.cancel()
         setExpanded(false)
+        candidateControls?.cancelInteractions()
         if (reason != ImeUiTrace.CancelReason.GEOMETRY) interactionDisabled = true
         row.isPressed = false
         expand.isPressed = false
@@ -915,6 +946,7 @@ internal class ImeCandidateStrip(
         val wanted = show && !isBlocked && !interactionDisabled && items.isNotEmpty()
         if (wanted == isExpanded) return
         isExpanded = wanted
+        renderControls()
         expandedView.visibility = if (wanted) View.VISIBLE else View.GONE
         expandedScroll.visibility = expandedView.visibility
         expand.expanded = wanted

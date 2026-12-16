@@ -1,5 +1,4 @@
 package com.openless.app.mainui.compose.routes.settings
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -10,20 +9,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
+import com.openless.app.mainui.compose.designsystem.OpenLessLargeTitlePage
 import com.openless.app.mainui.compose.designsystem.OpenLessSearchField
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
@@ -53,21 +51,13 @@ fun SettingsRoute(
     state: SettingsRouteState,
     onIntent: (SettingsRouteIntent) -> Unit,
     modifier: Modifier = Modifier,
+    reserveDockClearance: Boolean = true,
 ) {
     val tokens = OpenLessTheme.tokens
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(tokens.colors.canvas)
-            .testTag(SettingsRouteSemantics.ROOT)
-            .padding(tokens.spacing.page),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+    OpenLessLargeTitlePage(
+        title = "Settings",
+        modifier = modifier.fillMaxSize().testTag(SettingsRouteSemantics.ROOT),
     ) {
-        BasicText(
-            text = "Settings",
-            modifier = Modifier.semantics { heading() },
-            style = tokens.typography.largeTitle,
-        )
         OpenLessSearchField(
             query = state.query,
             onQueryChange = { onIntent(SettingsRouteIntent.SearchChanged(it)) },
@@ -76,7 +66,7 @@ fun SettingsRoute(
             modifier = Modifier.testTag(SettingsRouteSemantics.SEARCH),
         )
         SettingsRouteContent(state, onIntent, Modifier.weight(1f))
-        Spacer(
+        if (reserveDockClearance) Spacer(
             modifier = Modifier
                 .height(tokens.spacing.dockClearance)
                 .testTag(SettingsRouteSemantics.DOCK_CLEARANCE),
@@ -131,18 +121,12 @@ private fun SettingsReadyContent(
 
     Column(
         modifier = modifier
-            .verticalScroll(rememberScrollState())
             .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
     ) {
         if (matchedSections.input.isNotEmpty()) SettingsSection("input", "Input & voice", matchedSections.input)
         SettingsAppearanceSection(state, draft, onIntent, visible = matchedSections.appearance.isNotEmpty())
-        SettingsRetentionSection(
-            state = state,
-            draft = draft,
-            onIntent = onIntent,
-            visible = matchedSections.retention.isNotEmpty(),
-        )
+        SettingsRetentionSection(state, draft, onIntent, visible = matchedSections.retention.isNotEmpty())
         if (matchedSections.about.isNotEmpty()) SettingsSection("about", "Help & about", matchedSections.about)
         if (!matchedSections.hasVisibleSections) {
             BasicText("No settings match this search.", style = tokens.typography.body)
@@ -293,6 +277,7 @@ private fun SettingsSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag(SettingsRouteSemantics.row(row.id))
+                            .semantics { contentDescription = "${row.title}; ${row.destination.name}" }
                             .padding(tokens.spacing.card),
                         horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
                     ) {

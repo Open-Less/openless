@@ -277,7 +277,7 @@ class AssemblyContractTest {
         val root = generateSequence(Path.of(System.getProperty("user.dir")).toAbsolutePath()) { it.parent }
             .map { it.resolve("app/src/main/java/com/openless/app/mainui/compose") }
             .first { Files.isDirectory(it) }
-        fun source(path: String) = Files.readString(root.resolve("$path.kt"))
+        fun source(path: String) = Files.readString(root.resolve("$path.kt")).replace("\r\n", "\n")
         val shell = source("host/ComposeMochiShell")
         val switch = shell.substringAfter("private fun ComposeMochiShellContent(").substringBefore("private fun PrimaryContent(")
         // The earlier layout modifier also has a when expression. Check the route switch.
@@ -305,21 +305,52 @@ class AssemblyContractTest {
         assertTrue(frame.substringBefore("ChildPage(").contains("val historyList = rememberSaveableStateHolder()"))
         assertTrue(frame.contains("editing -> ({ editing = false })"))
         assertTrue(frame.contains("if (first != start || last != end) historyList.removeState(\"history\")"))
-        assertTrue(frame.substringAfter("if (editing && idle)").substringAfter("} else {")
+        assertTrue(frame.substringAfter("ShellLevel(open = editing && idle, push = true, source = {").substringAfter("key(start, end) {")
             .contains("historyList.SaveableStateProvider(\"history\") { content(records, send) }"))
-        val secondary = switch.substringAfter("ComposeHostFallbackNotice(state, onIntent, modifier)")
-            .replace("\r\n", "\n").substringBefore("\n        return\n")
+        val secondary = switch.substringAfter("ComposeHostFallbackNotice(state, onIntent, Modifier.fillMaxSize())", "")
+            .substringBefore("return@Box")
         assertTrue(secondary.contains("HistoryFrame("))
         assertTrue(secondary.substringAfter("HistoryFrame(").contains("HistorySecondaryScreen("))
         assertFalse(secondary.contains("var words by wordState"))
         assertTrue(source("secondary/history/HistorySecondaryScreen").substringAfter("LazyColumn(").contains("items(visibleRecords"))
     }
 
+    @Test fun onlyTheShellCanCommitAnEdgeReleaseAndListenersLeaveWithTheHost() {
+        val root = generateSequence(Path.of(System.getProperty("user.dir")).toAbsolutePath()) { it.parent }
+            .map { it.resolve("app/src/main/java/com/openless/app/mainui/compose") }
+            .first { Files.isDirectory(it) }
+        fun source(path: String) = Files.readString(root.resolve("$path.kt")).replace("\r\n", "\n")
+        val shell = source("host/ComposeMochiShell")
+        val stage = source("assembly/ShellNavigation")
+        val page = source("assembly/AssemblyFrame")
+        assertEquals(1, shell.split("ShellStage {").size - 1)
+        assertEquals(1, stage.split("OpenLessEdgeBackController(").size - 1)
+        assertFalse(page.contains("pointerInput") || page.contains("addCallback("))
+        assertTrue(page.contains("LocalBack(enabled = true, pop = popsPage, action = onBack)"))
+        assertTrue(page.contains("OpenLessBackButton") && page.contains("dispatcher.onBackPressed()"))
+        val edge = stage.substringAfter("private fun Modifier.edgeReturn(")
+        assertTrue(edge.indexOf("change.isConsumed") in 0 until edge.indexOf("controller.end("))
+        assertTrue(edge.indexOf("!change.changedToUp()") in 0 until edge.indexOf("controller.end("))
+        assertTrue(edge.contains("owner.finish(page, pose.decision == EdgeBackDecision.COMMIT)"))
+        val cancel = edge.substringAfter("finally {").substringBefore("/**")
+        assertTrue(cancel.contains("owner.finish(page, commit = false)"))
+        assertFalse(cancel.contains("controller.end(") || cancel.contains("dispatcher.onBackPressed()"))
+        assertTrue(stage.contains("if (pop && active && target === page && !imeVisible())"))
+        assertTrue(stage.contains("slide.move(0f, 380)") && stage.contains("slide.move(1f, 320)"))
+        assertTrue(stage.contains("slide.move(0f, 280)") && stage.contains(".focusRestorer()"))
+        assertTrue(shell.contains("val hierarchy = !detail"))
+        assertTrue(shell.contains("WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)"))
+        val chrome = shell.substringAfter("private fun ComposeHostChrome(")
+        val error = chrome.indexOf("if (state.hostError != null || state.migrationNotice != null || state.bridge.error != null)")
+        assertTrue(error in 0 until chrome.indexOf("ComposeHostIntent.ReturnToViews"))
+        assertTrue(source("assembly/SecondarySettings").contains("open = developer && renderer && !overlay"))
+    }
+
     @Test fun productionEdgesAndCredentialRejectionStayConnected() {
         val root = generateSequence(Path.of(System.getProperty("user.dir")).toAbsolutePath()) { it.parent }
             .map { it.resolve("app/src/main/java/com/openless/app/mainui/compose") }
             .first { Files.isDirectory(it) }
-        fun source(path: String) = Files.readString(root.resolve("$path.kt"))
+        fun source(path: String) = Files.readString(root.resolve("$path.kt")).replace("\r\n", "\n")
         val shell = source("host/ComposeMochiShell")
         val primary = source("assembly/PrimaryAssembly")
         val portal = primary.substringAfter("internal fun FabPortal(")
@@ -329,7 +360,7 @@ class AssemblyContractTest {
         assertTrue(primary.contains("modifier.focusRequester(targets[index])"))
         assertTrue(primary.contains(".focusProperties { fabTraversal(targets, index) }"))
         assertTrue(portal.contains("FabAction(label, targets, index,"))
-        assertTrue(portal.contains("FabAction(\"Close\", targets, targets.lastIndex)"))
+        assertTrue(portal.contains("FabAction(accessibilityLabels.closeFab, targets, targets.lastIndex)"))
         assertTrue(portal.contains("Lifecycle.Event.ON_RESUME) targets.first().requestFocus()"))
         assertTrue(portal.contains("lifecycle.addObserver(observer)"))
         assertTrue(portal.contains("onDispose { lifecycle?.removeObserver(observer) }"))
@@ -340,7 +371,7 @@ class AssemblyContractTest {
         assertFalse(source("assembly/SettingsLinks").contains("OverviewShortcuts("))
         listOf("HistoryFrame(", "HistorySecondaryScreen(",
             "VocabularyRouteIntent.Add -> openWords", "VocabularyRouteIntent.Menu -> openWords",
-            "VocabularyPage(state", "SettingsLinks(openSettings)", "SecondarySettings(section)",
+            "VocabularyPage(state", "SettingsLinks(openSettings)", "SecondarySettings(section, { onIntent(ComposeHostIntent.ReturnToViews) })",
             "FabPortal(", "FabRoute.MARKET -> MarketPage()", "FabRoute.TRANSLATION -> TranslationPage()")
             .forEach { assertTrue(it, shell.contains(it)) }
         val settings = source("assembly/SecondarySettings")
@@ -350,7 +381,11 @@ class AssemblyContractTest {
         assertTrue(settings.contains("SettingsSecondaryCredentialOutcome.Rejected("))
         assertFalse(settings.contains("request.credential"))
         assertTrue(settings.contains("copy(toast = null)"))
-        assertTrue(settings.indexOf("session.state.overlay is") < settings.indexOf("session.state.isOverlayOpen"))
+        val back = settings.substringAfter("ChildPage(").substringAfter("onBack = {").substringBefore("popsPage =")
+        val picker = back.indexOf("session.state.overlay is SettingsSecondaryOverlay.ProviderPickerPortal")
+        val overlay = back.indexOf("session.state.isOverlayOpen -> send(SettingsSecondaryIntent.CloseOverlay)")
+        assertTrue(picker in 0 until overlay && overlay < back.indexOf("else -> close()"))
+        assertTrue(back.substringBefore("session.state.isOverlayOpen").contains("send(SettingsSecondaryIntent.CancelProviderPicker)"))
         assertTrue(source("assembly/VocabularyPage").contains("VocabularyEvent.Reply(pending, result)"))
         val page = source("assembly/VocabularyPage")
         val port = source("assembly/VocabularyPort")
@@ -390,7 +425,10 @@ class AssemblyContractTest {
         assertTrue(port.contains("VocabularySecondaryState.open(projectWords(rows, filter)"))
         assertTrue(port.contains("filterVocabularyRows(rows, filter)"))
         assertTrue(port.contains("fun close() = scope.close()"))
-        assertTrue(source("assembly/AssemblyFrame").contains("callback.remove()"))
+        val stage = source("assembly/ShellNavigation")
+        assertTrue(stage.contains("host.onBackPressedDispatcher.addCallback(host, owner)"))
+        assertTrue(stage.substringAfter("onDispose {\n            owner.invalidate()").contains("owner.remove()"))
+        assertTrue(stage.contains("host.lifecycle.removeObserver(observer)"))
         assertNull(day("2025-02-29"))
         assertNotNull(day("2024-02-29"))
     }

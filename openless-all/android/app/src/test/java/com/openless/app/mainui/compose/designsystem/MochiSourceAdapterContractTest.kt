@@ -28,8 +28,11 @@ class MochiSourceAdapterContractTest {
             "OpenLessSearchField(", "OpenLessSemanticButton(", "Save settings", "busy = state.feedback",
         )
         compose.resolve("components/dock/GlobalDock.kt").readText().requireParts("GlobalNavigationFab(")
-        compose.resolve("components/fab/GlobalNavigationFab.kt").readText().requireParts(
-            "OpenLessSemanticButton(", "content = {", "OpenLessFloatingActionButton(",
+        compose.resolve("components/fab/GlobalNavigationFab.kt").readText()
+            .requireParts("OpenLessFloatingActionButton(")
+        compose.resolve("assembly/PrimaryAssembly.kt").readText().requireParts(
+            "OpenLessSemanticButton(", "OpenLessGlassSurface(", "FabRoute.CURRENT_PAGE",
+            "accessibilityLabels.fabMenu", "accessibilityLabels.closeFab",
         )
         val button = api.substringAfter("fun OpenLessSemanticButton(").substringBefore("fun OpenLessSearchField(")
         button.requireParts("RowScope.()", "MochiButtonContent(label, state, content)", "tokens.spacing.touchTarget",
@@ -42,7 +45,8 @@ class MochiSourceAdapterContractTest {
             "if (!enabled || !focused)", "KeyEventType.KeyUp && armed == event.key", "if (!focused) armed = null")
         assertFalse(target.contains(".clickable(") || target.contains(".pointerInput(") || target.contains(".mochiAction("))
         api.requireParts("OpenLessComponentState.interactive: Boolean get() = enabled && !busy",
-            "if (state.selected) colors.accentContainer", "disabledInk = colors.disabledContent")
+            "state.selected || state.accent", "state.selected -> colors.onAccentContainer",
+            "state.accent -> colors.accent", "disabledInk = colors.disabledContent")
         actionsSource.requireParts("MochiButton(", "MochiIconButton(", "MochiProgressRing(", "yieldToScroll = true")
         for (name in listOf("MochiTextAction", "MochiIconAction")) {
             val implementation = actionsSource.substringAfter("fun $name(").substringBefore("\n}")
@@ -98,6 +102,25 @@ class MochiSourceAdapterContractTest {
     }
 
     @Test
+    fun vocabularyAddUsesVisualAccentWithoutSelectionSemantics() {
+        val route = compose.resolve("routes/vocab/VocabularyRoute.kt").readText()
+        val topButton = route.substringAfter("private fun VocabularyTopButton(")
+            .substringBefore("private fun vocabularyError(")
+        val addButton = route.substringAfter("label = \"+\"")
+            .substringBefore("Spacer(modifier")
+        addButton.requireParts("accent = true")
+        topButton.requireParts("accent: Boolean = false", "accent = accent", "contentDescription = description")
+        assertFalse(topButton.contains("selected = accent"))
+        api.requireParts(
+            "val accent: Boolean = false",
+            "state.selected || state.accent",
+            "state.accent -> colors.accent",
+            "selected = state.selected",
+        )
+        controls.requireParts("state.selected -> tokens.colors.onAccentContainer", "state.accent -> tokens.colors.accent")
+    }
+
+    @Test
     fun persistentSceneRecordsOnlyTheBackgroundAndPageBeforeFloatingChrome() {
         val shell = compose.resolve("host/ComposeMochiShell.kt").readText()
         val rootCall = shell.substringAfter("fun ComposeMochiShell(").substringBefore("fun ComposeHostFallbackNotice(")
@@ -108,7 +131,20 @@ class MochiSourceAdapterContractTest {
         assertTrue(rootCall.indexOf("key(state.bridge.route") < rootCall.indexOf("safeDrawingPadding()"))
         assertFalse(rootCall.contains("fabMenuOpen") || rootCall.contains("graphicsLayer") || rootCall.contains("220.dp"))
         shell.substringAfter("private fun FloatingChrome(").requireParts("GlobalDockAndFab(", "FabPortal(")
-        compose.resolve("components/dock/GlobalDock.kt").readText().requireParts("OpenLessGlassSurface(")
+        compose.resolve("components/dock/GlobalDock.kt").readText().requireParts("OpenLessPrimaryDock(",
+            "GlobalDockContract.label", "GlobalDockSemantics.item", "if (action.enabled) onClick")
+        design.resolve("OpenLessPrimaryDock.kt").readText().requireParts("MochiDockBar(",
+            "height = PrimaryDockLayout.height", "sampled = tokens.glass.enabled", "itemWidth = maxWidth / labels.size")
+        val bar = adapter.resolve("DockBar.kt").readText()
+        bar.requireParts("MochiTabBar(", "MochiTabItem(label = label)", "MochiLucideIcon(",
+            "items = items", "selectedIndex = selectedIndex ?: 0", "onSelect = select", "enabled = enabled",
+            "indicator = if (selectedIndex == null) Color.Transparent else selection", "showLabels = true",
+            "windowInsets = WindowInsets(0, 0, 0, 0)", "sampled && hasBackdropSource()", "MochiTheme.materials.bar",
+            "enabled && release.allowed", "change.id == release.owner && change.changedToUp()",
+            "PointerEventPass.Initial", "PointerEventPass.Final", "onCancelPointerInput()")
+        assertFalse(bar.contains("rememberMochiTabScaffoldState") || bar.contains(".clickable("))
+        shell.substringAfter("private fun FloatingChrome(").requireParts("start = PrimaryDockLayout.side",
+            "end = PrimaryDockLayout.side", "bottom = PrimaryDockLayout.bottom")
         compose.resolve("assembly/PrimaryAssembly.kt").readText().requireParts("OpenLessGlassSurface(",
             "OpenLessFloatingRole.MENU", "inherited.motion.reducedTransparency", "lightCanvas = lightCanvas")
         val canvas = design.resolve("OpenLessCanvas.kt").readText()
@@ -168,6 +204,9 @@ class MochiSourceAdapterContractTest {
             "floating = { VocabularyOverlays(", "list.layoutInfo.visibleItemsInfo", "Modifier.deletionTrack(")
         vocabulary.resolve("VocabularyOverlays.kt").source().requireParts("OpenLessCornerMenu(", "OpenLessSheet(",
             "OpenLessActionSheet(", "OpenLessTopNotice(", "onUndo = if (state.canUndo)")
+        vocabulary.resolve("VocabularyOverlays.kt").source().requireParts(
+            "MenuAction(\"Sync to keyboard (unavailable)\", false)",
+        )
         val port = compose.resolve("assembly/VocabularyPort.kt").source()
         port.requireParts("supportsUndo = false", "is VocabularyEffect.Delete -> \"remove_vocab\"",
             "is VocabularyEffect.Share, is VocabularyEffect.Sync, is VocabularyEffect.Undo ->\n                return VocabularyResult.RejectedBeforeDispatch")
@@ -203,5 +242,17 @@ class MochiSourceAdapterContractTest {
         compose.walkTopDown().onEnter { it != design }.filter { it.extension == "kt" }.forEach {
             assertFalse(it.path, it.readText().contains("designsystem.mochi."))
         }
+    }
+
+    @Test
+    fun vocabularyVisibleControlsCrossTheOpenLessBoundaryIntoThePinnedFork() {
+        val route = compose.resolve("routes/vocab/VocabularyRoute.kt").readText()
+        route.requireParts("OpenLessSegmentedControl(", "OpenLessListRow(", "OpenLessSwitch(")
+        api.requireParts("OpenLessListRow", "OpenLessSegmentedControl", "OpenLessSwitch")
+        actionsSource.requireParts(
+            "MochiSegmentedControl(", "MochiListRow(", "MochiSwitch(",
+            "fun OpenLessSegmentedControl(", "fun OpenLessListRow(", "fun OpenLessSwitch(",
+        )
+        assertEquals("ab16d1a2b8e2c348c0196e7762ce9e39e2694ad3", OpenLessMochiAdapter.PINNED_SOURCE_REVISION)
     }
 }
