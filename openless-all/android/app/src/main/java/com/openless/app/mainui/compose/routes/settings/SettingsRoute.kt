@@ -9,13 +9,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
@@ -118,25 +121,25 @@ private fun SettingsReadyContent(
     val query = state.query.trim()
     val matchedSections = settingsRouteSearchSections(snapshot, query, draft)
 
-    Column(
+    LazyColumn(
         modifier = modifier
-            .verticalScroll(rememberScrollState())
             .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
     ) {
-        if (matchedSections.input.isNotEmpty()) SettingsSection("input", "Input & voice", matchedSections.input)
-        SettingsAppearanceSection(state, draft, onIntent, visible = matchedSections.appearance.isNotEmpty())
-        SettingsRetentionSection(
-            state = state,
-            draft = draft,
-            onIntent = onIntent,
-            visible = matchedSections.retention.isNotEmpty(),
-        )
-        if (matchedSections.about.isNotEmpty()) SettingsSection("about", "Help & about", matchedSections.about)
-        if (!matchedSections.hasVisibleSections) {
+        item {
+            if (matchedSections.input.isNotEmpty()) SettingsSection("input", "Input & voice", matchedSections.input)
+        }
+        item { SettingsAppearanceSection(state, draft, onIntent, visible = matchedSections.appearance.isNotEmpty()) }
+        item {
+            SettingsRetentionSection(state, draft, onIntent, visible = matchedSections.retention.isNotEmpty())
+        }
+        item {
+            if (matchedSections.about.isNotEmpty()) SettingsSection("about", "Help & about", matchedSections.about)
+        }
+        if (!matchedSections.hasVisibleSections) item {
             BasicText("No settings match this search.", style = tokens.typography.body)
         }
-        if (query.isBlank()) {
+        if (query.isBlank()) item {
             BasicText(
                 text = SETTINGS_ROUTE_VERSION,
                 modifier = Modifier
@@ -146,7 +149,7 @@ private fun SettingsReadyContent(
                 style = tokens.typography.caption.copy(color = tokens.colors.contentSecondary),
             )
         }
-        SettingsFeedback(state, onIntent)
+        item { SettingsFeedback(state, onIntent) }
     }
 }
 
@@ -282,6 +285,7 @@ private fun SettingsSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag(SettingsRouteSemantics.row(row.id))
+                            .semantics { contentDescription = "${row.title}; ${row.destination.name}" }
                             .padding(tokens.spacing.card),
                         horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
                     ) {
