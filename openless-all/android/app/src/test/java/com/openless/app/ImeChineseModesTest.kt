@@ -88,6 +88,72 @@ class ImeChineseModesTest {
             } finally { session.close() }
         }
     }
+    @Config(qualifiers = "w1080dp-h1920dp-mdpi")
+    @Test fun toolsCoverHandwritingAndEveryPageHasClickableTiles() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val c = host.get()
+            val palette = ImePalette.resolve(false)
+            val header = ImeKeyboardHeader(c, palette, TextView(c), null, {}, {}, {}, {})
+            val selected = mutableListOf<String>()
+            val panel = ImeTypingPanel(c, palette, header, {}, {}, { false }, {}, onToolbarRoute = { selected.add(it) })
+            c.setContentView(panel)
+            panel.showLocalChinese("handwriting", emptyList()) {}
+            panel.sizePanel()
+            val logo = panel.findViewWithTag<View>("ime-toolbar-more")
+            assertEquals("OpenLess 工具", logo.contentDescription)
+            logo.performClick()
+            panel.sizePanel()
+            val pager = panel.findViewWithTag<ImeToolPager>("ime-tool-pager")
+            repeat(pager.pageCount) { index ->
+                pager.showPage(index, false)
+                panel.sizePanel()
+                pager.showPage(index, false)
+                ImeToolbarConfig.tools.keys.drop(index * 8).take(8).forEach { id ->
+                    val tile = pager.findViewWithTag<View>("ime-toolbar-$id")
+                    val bounds = android.graphics.Rect(0, 0, tile.width, tile.height)
+                    panel.offsetDescendantRectToMyCoords(tile, bounds)
+                    assertTrue("$id $bounds, pager ${pager.width}x${pager.height}, scroll ${pager.scroll.scrollX}",
+                        tile.isShown && !bounds.isEmpty && tile.getGlobalVisibleRect(android.graphics.Rect()))
+                    val now = android.os.SystemClock.uptimeMillis()
+                    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                        val event = MotionEvent.obtain(now, now, action, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                        panel.dispatchTouchEvent(event)
+                        event.recycle()
+                    }
+                    shadowOf(Looper.getMainLooper()).idle()
+                    assertEquals(id, selected.lastOrNull())
+                }
+            }
+            assertEquals(ImeToolbarConfig.tools.keys.toList(), selected)
+            logo.performClick()
+            assertFalse(pager.isShown)
+        }
+    }
+    @Test fun t9LongPressConsumesReleaseForAllDigits() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val c = host.get()
+            val actions = mutableListOf<ImeKeyAction>()
+            val panel = ImeTypingPanel(c, ImePalette.resolve(false), View(c), { actions.add(it) }, {}, { false }, {})
+            c.setContentView(panel)
+            panel.showLocalChinese("pinyin9", emptyList()) {}
+            panel.sizePanel()
+            for (digit in 1..9) {
+                val name = if (digit == 1) "分词" else "$digit ${ImeChineseCodes.groups[digit - 2].lowercase()}"
+                val key = panel.findViewWithTag<View>("ime-key-t9-$name")
+                val start = android.os.SystemClock.uptimeMillis()
+                fun send(action: Int) {
+                    val e = MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action, 10f, 10f, 0)
+                    key.dispatchTouchEvent(e); e.recycle()
+                }
+                send(MotionEvent.ACTION_DOWN)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(800))
+                send(MotionEvent.ACTION_UP)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(listOf(ImeKeyAction.Text("$digit", true)), actions)
+                actions.clear()
+            }
+        }
+    }
     @Test fun inkWaitsForPenPauseAndStrokePanelUsesSameHeight() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val activity = host.get()
@@ -95,27 +161,42 @@ class ImeChineseModesTest {
             activity.setContentView(panel)
             val results = mutableListOf<String>()
             val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
-            val session = ImeLocalChineseSession(activity, { "handwriting" }, { panel }, worker = worker) { results.add(it) }
+            val session = ImeLocalChineseSession(activity, { "handwriting" }, { panel }, worker = worker, autoWrite = { first ->
+                results.add(first)
+                val replace: (String) -> Unit = { results[results.lastIndex] = it }
+                replace
+            }) { results.add(it) }
             session.render()
             panel.sizePanel()
             val canvas = panel.tree().filterIsInstance<ImeHandwritingView>().single()
             assertTrue(canvas.width > 900 && canvas.height > 400)
-            for (line in ImeHandwritingRecognizerTest.fixtures.first().second) {
-                line.forEachIndexed { i, (x, y) ->
-                    val action = when (i) { 0 -> MotionEvent.ACTION_DOWN; line.lastIndex -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
-                    val event = MotionEvent.obtain(0, i * 12L, action, x * canvas.width, y * canvas.height, 0)
-                    canvas.feed(event); event.recycle()
+            fun writeCharacter() {
+                for (line in ImeHandwritingRecognizerTest.fixtures.first().second) {
+                    line.forEachIndexed { i, (x, y) ->
+                        val action = when (i) { 0 -> MotionEvent.ACTION_DOWN; line.lastIndex -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
+                        val event = MotionEvent.obtain(0, i * 12L, action, x * canvas.width, y * canvas.height, 0)
+                        canvas.feed(event); event.recycle()
+                    }
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
                 }
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+                assertFalse(session.composing)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(240))
+                assertTrue(session.composing)
+                worker.submit {}.get(15, java.util.concurrent.TimeUnit.SECONDS)
+                shadowOf(Looper.getMainLooper()).idle()
+                panel.sizePanel()
             }
-            assertFalse(session.composing)
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(240))
-            assertTrue(session.composing)
-            worker.submit {}.get(15, java.util.concurrent.TimeUnit.SECONDS)
-            shadowOf(Looper.getMainLooper()).idle()
-            panel.sizePanel()
-            panel.tree().first { it.isShown && it.contentDescription == "你" }.performClick()
+            writeCharacter()
             assertEquals(listOf("你"), results)
+            assertTrue(canvas.acceptsCandidatesFor(emptyList()))
+            val other = ImeHandwritingRecognizer.get(activity).recognize(ImeHandwritingRecognizerTest.fixtures.first().second)[1].text
+            panel.tree().first { it.isShown && it.contentDescription == other }.performClick()
+            assertEquals(listOf(other), results)
+            writeCharacter()
+            writeCharacter()
+            assertEquals(listOf(other, "你", "你"), results)
+            panel.tree().first { it.isShown && it.contentDescription == other }.performClick()
+            assertEquals(listOf(other, "你", other), results)
             assertFalse(session.composing)
             session.close()
             val stroke = ImeStrokePanel(activity, ImePalette.resolve(false), View(activity), false, {}, {}, {})

@@ -167,9 +167,9 @@ internal class ImeTypingPanel(
         super.onLayout(changed, l, t, r, b)
         (localPanel as? ImeDockedPositionEditor)?.layout(0, 0, width, height)
     }
-    private fun hasSubPanel(ignoreHandwriting: Boolean = false) = toolsPanel.visibility == VISIBLE || localPanel != null ||
+    private fun hasSubPanel() = toolsPanel.visibility == VISIBLE || localPanel != null ||
         body.findViewWithTag<View>("ime-kaomoji-panel") != null || aiPanelFrame.visibility == VISIBLE ||
-        (studioInkFrame.visibility == VISIBLE && !(ignoreHandwriting && localMode == "handwriting")) ||
+        (studioInkFrame.visibility == VISIBLE && localMode != "handwriting") ||
         studioControls.visibility == VISIBLE || experimentHistory.visibility == VISIBLE
     private fun coversCandidates() = currentLayer != ImeKeyboardLayer.LETTERS || toolsPanel.visibility == VISIBLE || localPanel != null ||
         body.findViewWithTag<View>("ime-kaomoji-panel") != null || experimentHistory.visibility == VISIBLE
@@ -489,7 +489,7 @@ internal class ImeTypingPanel(
     fun resetLocalInk() { if (localMode == "handwriting") studioCanvas?.reset() }
     fun acceptsLocalInk(ink: List<List<Pair<Float, Float>>>) =
         localMode == "handwriting" && studioCanvas?.acceptsCandidatesFor(ink) == true
-    fun showLocalChinese(mode: String, ink: List<List<Pair<Float, Float>>>, changed: (List<List<Pair<Float, Float>>>) -> Unit) {
+    fun showLocalChinese(mode: String, ink: List<List<Pair<Float, Float>>>, start: () -> Unit = {}, changed: (List<List<Pair<Float, Float>>>) -> Unit) {
         if (localMode != mode) {
             localMode = mode
             // Local sessions can switch without a service layout pass. Never let a
@@ -504,7 +504,7 @@ internal class ImeTypingPanel(
                 showHandwritingKeyboard(true)
             }
         }
-        if (mode == "handwriting") studioCanvas?.setInk(ink)
+        if (mode == "handwriting") studioCanvas?.apply { onStrokeStart = start; setInk(ink) }
     }
     fun showHandwritingKeyboard(enabled: Boolean) {
         // A false keyboard-choice flag must not close a temporary handwriting tool.
@@ -516,7 +516,15 @@ internal class ImeTypingPanel(
         studioControls.visibility = GONE
         studioInkFrame.visibility = VISIBLE
         if (studioInkFrame.findViewWithTag<View>("ime-handwriting-language") == null) {
-            (studioCanvas?.layoutParams as? FrameLayout.LayoutParams)?.let { it.setMargins(dp(5), dp(4), dp(5), dp(48)); studioCanvas?.layoutParams = it }
+            studioCanvas?.freeWriting = true
+            (studioCanvas?.layoutParams as? FrameLayout.LayoutParams)?.let { it.setMargins(dp(4), 0, dp(56), dp(48)); studioCanvas?.layoutParams = it }
+            studioInkFrame.addView(label("自由手写", 12f).apply {
+                setTextColor(0xff545962.toInt())
+                setPadding(dp(9), dp(3), dp(9), dp(3))
+                background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dpf(7f); setColor(Color.WHITE) }
+            }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.LEFT).apply { setMargins(dp(12), dp(8), 0, 0) })
+            val side = LinearLayout(context).apply { orientation = VERTICAL; tag = "ime-handwriting-side" }
+            studioInkFrame.addView(side, FrameLayout.LayoutParams(dp(56), -1, Gravity.RIGHT).apply { bottomMargin = dp(48) })
             val row = LinearLayout(context).apply { tag = "ime-handwriting-controls" }
             fun control(title: String, weight: Float = 1f, action: () -> Unit): TextView {
                 val key = label(title, 15f).apply {
@@ -534,19 +542,41 @@ internal class ImeTypingPanel(
             }
             fun send(action: ImeKeyAction) { studioCanvas?.flushRecognition(); onAction(action) }
             control("符号") { send(ImeKeyAction.ToggleSymbols) }
-            control("清空") { studioCanvas?.clear() }
-            control("，", .75f) { send(ImeKeyAction.Text("，")) }
-            control("空格", 1.65f) { send(ImeKeyAction.Space) }.apply {
-                tag = "ime-handwriting-space"
-                bindSpace(this)
+            var fullWidth = true
+            val marks = listOf("，", "。", "？", "！")
+            val ascii = listOf(",", ".", "?", "!")
+            (listOf("⌫") + marks).forEachIndexed { index, title ->
+                side.addView(label(title, 21f).apply {
+                    setOnClickListener {
+                        if (listening || processing) return@setOnClickListener
+                        if (index != 0) send(ImeKeyAction.Text(text.toString()))
+                        else if (studioCanvas?.backstroke() != true) onAction(ImeKeyAction.Backspace)
+                    }
+                }, LayoutParams(-1, 0, 1f))
             }
-            control("。", .75f) { send(ImeKeyAction.Text("。")) }
-            control("中/EN", 1.15f) { onAction(ImeKeyAction.Language) }.apply {
+            control("中/英", 1.1f) { onAction(ImeKeyAction.Language) }.apply {
                 tag = "ime-handwriting-language"
                 keyboardSwipe.bind(this)
             }
-            control("⌫") { if (studioCanvas?.backstroke() != true) onAction(ImeKeyAction.Backspace) }
-            control("回车") { send(ImeKeyAction.Enter) }
+            control("空格", 2f) { send(ImeKeyAction.Space) }.apply {
+                val mic = context.getDrawable(android.R.drawable.ic_btn_speak_now)?.mutate()?.apply {
+                    setTint(palette.secondaryText)
+                    setBounds(0, 0, dp(18), dp(18))
+                }
+                setCompoundDrawables(mic, null, null, null)
+                setPadding(dp(6), 0, dp(6), 0)
+                tag = "ime-handwriting-space"
+                bindSpace(this)
+            }
+            control("半/全") {
+                fullWidth = !fullWidth
+                (if (fullWidth) marks else ascii).forEachIndexed { i, mark -> (side.getChildAt(i + 1) as TextView).text = mark }
+            }
+            control("123") { send(ImeKeyAction.ToggleNumbers) }
+            control(if (lastEnterLabel == "前往") "开始" else "回车", 1.15f) { send(ImeKeyAction.Enter) }.apply {
+                setTextColor(Color.WHITE)
+                (background as android.graphics.drawable.GradientDrawable).setColor(0xff2878ed.toInt())
+            }
             studioInkFrame.addView(row, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM))
         }
         updateGridAccessibility()
@@ -656,7 +686,7 @@ internal class ImeTypingPanel(
             values.forEach { value ->
                 val action = when (value) { "⌫" -> ImeKeyAction.Backspace; "空格" -> ImeKeyAction.Space; "中/EN" -> ImeKeyAction.Language; "分词" -> ImeKeyAction.Text("'"); "符号" -> ImeKeyAction.ToggleSymbols; "回车" -> ImeKeyAction.Enter; "重输" -> ImeKeyAction.Text(""); else -> ImeKeyAction.Text(value.take(1)) }
                 val spec = ImeKeySpec("t9-${value.lowercase()}", if (value.contains(' ')) value.substringAfter(' ') else value, action,
-                    secondary = value.firstOrNull()?.takeIf { it.isDigit() }?.toString(), auxiliary = value in listOf("⌫", "重输", "回车", "符号"))
+                    secondary = if (value == "分词") "1" else value.firstOrNull()?.takeIf { it.isDigit() }?.toString(), auxiliary = value in listOf("⌫", "重输", "回车", "符号"))
                 row.addView(KeyCapView(context, spec).apply {
                     if (value == "⌫") bindT9Delete(this)
                     if (action == ImeKeyAction.Space) { tag = "ime-t9-space"; bindSpace(this) }
@@ -816,7 +846,7 @@ internal class ImeTypingPanel(
         val space=if(keyboardForm==ImeKeyboardForm.Right)paddingLeft else paddingRight
         if(space>0)handControls.layoutParams?.let { it.width=space; handControls.layoutParams=it }
     }
-    private val toolsPanel = LinearLayout(context).apply { orientation = VERTICAL; visibility = GONE; isClickable = true; setBackgroundColor(palette.surface); tag = "ime-tools-panel" }
+    private val toolsPanel = FrameLayout(context).apply { visibility = GONE; isClickable = true; setBackgroundColor(palette.surface); tag = "ime-tools-panel" }
     private val grid = KeyGrid(context)
     private fun applyKeyInset() {
         val inset = dp(context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).getInt("keyboard_side_inset_dp", 0).coerceIn(0, 64))
@@ -1118,7 +1148,7 @@ internal class ImeTypingPanel(
                 }, LayoutParams(LayoutParams.MATCH_PARENT, dp(24)))
                 setOnClickListener { if (!listening && !processing) { action() } }
             }
-        }, uiTrace), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        }, uiTrace), FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     private fun createVoiceSheet() = ImeVoiceOverlay(context, palette).also {
@@ -1215,12 +1245,12 @@ internal class ImeTypingPanel(
     }
 
     fun restoreHardwareTyping() {
-        if (hasSubPanel(ignoreHandwriting = true) || candidateExpanded) closePanels()
+        if (hasSubPanel() || candidateExpanded) closePanels()
         if (preeditExpanded) { preeditExpanded = false; updatePreeditEditing() }
         grid.dismissChoices()
     }
 
-    fun canCollapseKeys() = !hasSubPanel(ignoreHandwriting = true) && !candidateExpanded && !preeditExpanded &&
+    fun canCollapseKeys() = !hasSubPanel() && !candidateExpanded && !preeditExpanded &&
         currentLayer == ImeKeyboardLayer.LETTERS && !listening && !processing
 
     fun handleHardwareCandidateKey(keyCode: Int): Boolean =
@@ -1300,7 +1330,7 @@ internal class ImeTypingPanel(
             composition = composition,
             displayFrame = true,
         )
-        if (hasPreedit && quickChipVisible) setClipboardSuggestion(null, {}, {})
+        if ((hasPreedit || (localMode == "handwriting" && items.isNotEmpty())) && quickChipVisible) setClipboardSuggestion(null, {}, {})
         syncCandidateVisibility()
         renderKeyboard(currentLayer, currentLanguage, currentLetterCase, lastEnterLabel, english, hintMode)
         candidateStrip.setBlocked(listening || processing)
@@ -1335,7 +1365,8 @@ internal class ImeTypingPanel(
     }
     fun setClipboardSuggestion(label: String?, onPaste: () -> Unit, onDismiss: () -> Unit, equation: String? = null) {
         val revision = ++chipRevision
-        val visible = label?.takeIf { it.isNotBlank() && candidatePreedit.isNullOrEmpty() }
+        val visible = label?.takeIf { it.isNotBlank() && candidatePreedit.isNullOrEmpty() &&
+            !(localMode == "handwriting" && candidates.isNotEmpty()) }
         quickChipVisible = visible != null
         if (compactHeader != null) compactHeader?.setClipboardCapsule(visible, equation) {
             if (revision != chipRevision) return@setClipboardCapsule
@@ -1614,11 +1645,19 @@ internal class ImeTypingPanel(
             if (isLongClickable && isShown && !listening && !processing) {
                 info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
                     android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK,
-                    if (english) "Show alternate characters" else "显示副字符备选"))
+                    if (spec.id.startsWith("t9-")) "输入 ${spec.secondary}"
+                    else if (english) "Show alternate characters" else "显示副字符备选"))
             }
         }
 
-        override fun performLongClick(): Boolean = grid.openAccessibleChoices(this)
+        override fun performLongClick(): Boolean {
+            if (!spec.id.startsWith("t9-")) return grid.openAccessibleChoices(this)
+            val digit = spec.secondary ?: return false
+            if (isAttachedToWindow && isShown && !listening && !processing && physicalPointerCount <= 1) {
+                onAction(ImeKeyAction.Text(digit, literalDecimal = true))
+            }
+            return true // View consumes the following up without a phonetic click.
+        }
 
         override fun setPressed(pressed: Boolean) {
             val changed = isPressed != pressed

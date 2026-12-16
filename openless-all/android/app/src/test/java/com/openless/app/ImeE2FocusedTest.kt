@@ -186,7 +186,12 @@ class ImeE2FocusedTest {
             val canvas = tree(panel).filterIsInstance<ImeHandwritingView>().single { it.isShown }
             assertTrue(canvas.width > 900 && canvas.height > 400)
             val labels = tree(panel).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }
-            assertTrue(labels.containsAll(listOf("，", "。", "符号", "空格", "⌫", "回车", "中/EN")))
+            assertTrue(labels.contains("自由手写"))
+            fun row(tag: String) = tree(panel.findViewWithTag<View>(tag)).filterIsInstance<TextView>().map { it.text.toString() }
+            assertEquals(listOf("⌫", "，", "。", "？", "！"), row("ime-handwriting-side"))
+            assertEquals(listOf("符号", "中/英", "空格", "半/全", "123", "回车"), row("ime-handwriting-controls"))
+            tree(panel).filterIsInstance<TextView>().single { it.text == "半/全" }.performClick()
+            assertEquals(listOf("⌫", ",", ".", "?", "!"), row("ime-handwriting-side"))
             fun event(action: Int, x: Float, y: Float) {
                 val e = MotionEvent.obtain(0, 1, action, x, y, 0)
                 if (action == MotionEvent.ACTION_MOVE) e.addBatch(5, x + 40, y + 40, 1f, 1f, 0)

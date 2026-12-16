@@ -18,6 +18,12 @@ internal class ImeHandwritingView(context:Context, private val overlay:Boolean=f
     private val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply{style=Paint.Style.STROKE;strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND}
     private val guide=Paint().apply{color=0xffbbbbbb.toInt();strokeWidth=1f}
     private fun baseWidth()=prefs.getInt("ime_ink_width",3).coerceIn(1,8)*resources.displayMetrics.density
+    var onStrokeStart: (() -> Unit)? = null
+    var freeWriting = false
+        set(value) {
+            field = value
+            if (value) setBackgroundColor(0xffe6e8ec.toInt())
+        }
     var recognitionDelayMs = 0L
     private var waiting = false
     // The preceding recognition may finish while the next stroke is still in flight.
@@ -52,7 +58,7 @@ internal class ImeHandwritingView(context:Context, private val overlay:Boolean=f
     fun reset(){stopTimer();drawing=false;pointer=-1;pauses.clear();strokes.clear();display.clear();invalidate()}
     fun clear(){reset();changed(emptyList())}
     fun backstroke():Boolean{if(strokes.isEmpty())return false;stopTimer();drawing=false;pointer=-1;strokes.removeAt(strokes.lastIndex);if(display.isNotEmpty())display.removeAt(display.lastIndex);pauses.remove(strokes.size);invalidate();changed(snapshot());return true}
-    override fun onDraw(canvas:Canvas){super.onDraw(canvas);if(!overlay){canvas.drawLine(width/2f,0f,width/2f,height.toFloat(),guide);canvas.drawLine(0f,height/2f,width.toFloat(),height/2f,guide)}
+    override fun onDraw(canvas:Canvas){super.onDraw(canvas);if(!overlay && !freeWriting){canvas.drawLine(width/2f,0f,width/2f,height.toFloat(),guide);canvas.drawLine(0f,height/2f,width.toFloat(),height/2f,guide)}
         pen.color=prefs.getInt("ime_ink_color",0xff2865ba.toInt());val now=android.os.SystemClock.uptimeMillis();val fade=prefs.getBoolean("ime_ink_fade",true);var animate=false
         val visibleFrom = pauses.filter { it < display.size }.maxOrNull() ?: 0
         display.forEachIndexed{index,s->
@@ -73,6 +79,7 @@ internal class ImeHandwritingView(context:Context, private val overlay:Boolean=f
         if(!isEnabled||width==0||height==0)return false
         when(event.actionMasked){
             MotionEvent.ACTION_DOWN->{if(strokes.size>=32||strokes.sumOf{it.size}>=4096)return false
+                onStrokeStart?.invoke()
                 pauses.remove(strokes.size)
                 val last = display.lastOrNull()?.lastOrNull()
                 if (last != null && event.eventTime - last.time >= 700 && prefs.getBoolean(ImeInkOptions.STACK, false)) pauses.add(strokes.size)

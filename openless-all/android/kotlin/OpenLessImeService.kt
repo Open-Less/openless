@@ -126,8 +126,34 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("ime_keyboard_choice", null)
             ?.takeIf { it in ImeChineseCodes.modes }
     }
+    private fun writeInk(first: String): ((String) -> Unit)? {
+        if (dictationEditingLocked() || pendingKeyboardChoice != null || localChineseMode() != "handwriting") return null
+        if (commitPinyinText(first) != ImePendingWrite.Outcome.APPLIED) {
+            updateStatus("上屏未确认，请检查输入框")
+            return null
+        }
+        val output = outputScript(first)
+        val anchor = runCatching { currentEnglishWordAnchor(output) }.getOrNull()
+        return correct@{ alternative ->
+            if (dictationEditingLocked() || pendingKeyboardChoice != null || liveQuarantined || localChineseMode() != "handwriting") return@correct
+            // Select only the last committed code point. Never backspace at a moved cursor.
+            if (anchor == null || anchor != runCatching { currentEnglishWordAnchor(output) }.getOrNull()) {
+                updateStatus("输入框已变化，未替换手写字")
+                return@correct
+            }
+            val connection = anchor.editor.connection
+            val end = anchor.editor.offset
+            val start = end - Character.charCount(output.codePointBefore(output.length))
+            connection.beginBatchEdit()
+            try {
+                if (connection.setSelection(start, end)) {
+                    commitPinyinText(alternative.takeLast(Character.charCount(alternative.codePointBefore(alternative.length))))
+                }
+            } finally { connection.endBatchEdit() }
+        }
+    }
     private val localChinese by lazy {
-        ImeLocalChineseSession(this, ::localChineseMode, { typingPanel }) { text ->
+        ImeLocalChineseSession(this, ::localChineseMode, { typingPanel }, autoWrite = ::writeInk) { text ->
             if (!dictationEditingLocked() && pendingKeyboardChoice == null && localChineseMode() != null) {
                 if (commitPinyinText(text) != ImePendingWrite.Outcome.APPLIED) updateStatus("上屏未确认，请检查输入框")
             }

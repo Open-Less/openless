@@ -59,6 +59,20 @@ class ImeLegacyEditingRegressionTest {
     private fun chooseEnglish(service:OpenLessImeService) {
         OpenLessImeService::class.java.getDeclaredMethod("selectEnglishCandidate",String::class.java).apply{isAccessible=true}.invoke(service,"hello")
     }
+    @Test fun handwritingCorrectionReplacesOneCodePointOnlyAtTheOriginalCursor() = fixture("前文") { service, editor ->
+        service.getSharedPreferences("openless_ime_ui", 0).edit().putString("ime_keyboard_choice", "handwriting").commit()
+        service.javaClass.getDeclaredField("latinInputMode").apply { isAccessible = true }
+            .set(service, OpenLessImeService.LatinInputMode.PINYIN)
+        val write = service.javaClass.getDeclaredMethod("writeInk", String::class.java).apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        fun ink(text: String) = write.invoke(service, text) as (String) -> Unit
+        ink("𠀀")("你")
+        assertEquals("前文你", editor.document.toString())
+        val correct = ink("好")
+        editor.setSelection(1, 1)
+        correct("号")
+        assertEquals("前文你好", editor.document.toString())
+    }
     @Test fun englishCandidateCannotMigrateToANewCursorOrOnlyMatchAShortSuffix() = fixture("hel xx l") {service,editor ->
         editor.setSelection(3,3);prepareEnglish(service,"hel")
         editor.setSelection(8,8);chooseEnglish(service)

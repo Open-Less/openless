@@ -12,6 +12,7 @@ internal class ImeLocalChineseSession(
     private val panel: () -> ImeTypingPanel?,
     private val dictionary: (String) -> java.io.InputStream = { context.applicationContext.assets.open(it) },
     private val worker: java.util.concurrent.ExecutorService = Executors.newSingleThreadExecutor(),
+    private val autoWrite: ((String) -> ((String) -> Unit)?)? = null,
     private val commit: (String) -> Unit,
 ) {
     private val app = context.applicationContext
@@ -26,9 +27,18 @@ internal class ImeLocalChineseSession(
     val composing get() = code.isNotEmpty() || strokes.isNotEmpty()
     private var strokes = emptyList<List<Pair<Float, Float>>>()
 
+    private var correction: ((String) -> Unit)? = null
+    private fun finishCorrection() {
+        if (correction == null) return
+        correction = null
+        generation++
+        words = emptyList()
+        render()
+    }
     fun close() { reset(); worker.shutdownNow() }
     fun reset() {
         generation++
+        correction = null
         code = ""; spelling = null; words = emptyList(); strokes = emptyList(); pending = false; deferred.clear()
         panel()?.resetLocalInk()
     }
@@ -37,12 +47,19 @@ internal class ImeLocalChineseSession(
         val mode = active() ?: return
         val ticket = generation
         panel()?.apply {
-            showLocalChinese(mode, strokes, ::ink)
+            showLocalChinese(mode, strokes, ::finishCorrection, ::ink)
             setCandidatePagination(null)
             val annotate = mode == "handwriting" && ImeInkOptions.read(app.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)).pinyin
             submitCandidates(words.map { text -> ImeTypingPanel.Candidate(if (annotate) ImeInkReader.label(text) else text, {
                 if (generation == ticket && active() == mode &&
-                    (mode != "handwriting" || acceptsLocalInk(strokes))) choose(text)
+                    (mode != "handwriting" || acceptsLocalInk(strokes))) {
+                    val replace = correction
+                    if (replace == null) choose(text) else {
+                        val first = words.firstOrNull()
+                        finishCorrection()
+                        if (text != first) replace(text)
+                    }
+                }
             }) }, code.ifEmpty { null }, error ?: mode, composition = ticket, displayFrame = true, formatted = spelling)
         }
     }
@@ -62,6 +79,20 @@ internal class ImeLocalChineseSession(
                 pending = false
                 words = result.getOrNull()?.words.orEmpty()
                 spelling = result.getOrNull()?.spelling?.takeIf { it.isNotBlank() }
+                if (mode == "handwriting" && words.isNotEmpty()) {
+                    val surface = panel() ?: return@post
+                    if (!surface.acceptsLocalInk(strokes)) return@post
+                    val first = words.first()
+                    val replace = if (autoWrite != null) autoWrite.invoke(first) else {
+                        commit(first)
+                        null
+                    }
+                    if (ticket != generation || active() != mode) return@post
+                    correction = replace
+                    if (replace == null) words = emptyList()
+                    strokes = emptyList()
+                    surface.resetLocalInk()
+                }
                 render(if (result.isFailure) "本地词典或模板不可用" else null)
                 val actions = deferred.toList()
                 deferred.clear()
@@ -77,6 +108,7 @@ internal class ImeLocalChineseSession(
     }
     fun handle(action: ImeKeyAction): Boolean {
         val mode = active() ?: return false
+        finishCorrection()
         val fullWubi = mode == "wubi" && code.length == 4
         val boundary = action is ImeKeyAction.Text && (fullWubi || action.literalDecimal ||
             (action.value.singleOrNull()?.isLetterOrDigit() != true && action.value != "'"))
