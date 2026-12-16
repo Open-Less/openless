@@ -1,0 +1,16 @@
+# GPUI for OpenLess
+
+This is the desktop source of the Apache-2.0 `gpui` 0.2.2 crate. The SHA-256 of the crates.io archive is `979b45cfa6ec723b6f42330915a1b3769b930d02b2d505f9697f8ca602bee707`.
+The two desktop workspaces use the same path override. The manifest excludes examples and development dependencies. Native renderer sources, build scripts, shaders and the license are included.
+
+## Local changes
+
+- `window/layers.rs`, `window.rs` and `scene.rs` expose an axis-aligned paint transform and a one-frame range in the existing display list. Replay uses the original geometry and never re-registers event handlers. The range expires on the next frame, a resize, a scale change or an atlas eviction. Input regions and accessibility bounds use the same transform as painting.
+- The Metal, Direct3D and Blade renderers use the same normalized Gaussian weights for modal backdrops. A scene barrier separates foreground controls from the two filter passes. The GPU reuses the path texture between path batches. Windows copies from its swap chain. Metal and Blade allocate a source only while a filter is active.
+- macOS detaches the frame callback and display link before deferred native window closure. A next-frame callback that removes its window ends the draw cycle immediately.
+- macOS respects `LSUIElement` in `Info.plist` during launch so menu-bar mode avoids Dock activation until a regular window opens, and forwards reopen requests whenever no main window is active.
+- X11 supplies raw handles and applies override-redirect and an empty input shape before mapping the popup. Wayland uses layer-shell for nonfocused popups when advertised. Other windows use xdg-shell. The target monitor and input region follow the renderer.
+- Both Linux backends implement `Window::set_input_regions`. Empty regions pass all pointer events through the panel. The existing XDG portal connection tracks the desktop animation preference when available.
+- Grid fractions in `taffy.rs` have explicit precision for the current Rust compiler.
+
+When updating GPUI, retain the upstream license and repeat the native window checks on macOS, Windows, X11 and Wayland. Exercise interrupted transitions, resized windows and the capsule input regions.
