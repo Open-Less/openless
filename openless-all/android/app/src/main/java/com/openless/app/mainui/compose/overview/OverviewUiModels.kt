@@ -218,6 +218,18 @@ data class OverviewUiState(
     val recording: MainRecordingState = MainRecordingState(),
 )
 
+/**
+ * P01 lower-half shortcut destinations. Four independent entries with the wireframe
+ * stable ids; each one resolves to its own settings destination. Never rotate or reuse
+ * a single placeholder destination for several shortcuts.
+ */
+enum class OverviewShortcutDestination(val stableId: String) {
+    SpeechMethod("speechMethod"),
+    KeyboardPrefs("keyboardPrefs"),
+    TypingPrefs("typingPrefs"),
+    Installation("installation"),
+}
+
 /** User intent only. Every side effect is performed by the host/port, never by a Composable. */
 sealed interface OverviewIntent {
     data object RetryStartup : OverviewIntent
