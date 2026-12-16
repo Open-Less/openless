@@ -224,7 +224,7 @@ private fun ComposeMochiShellContent(
         key(state.bridge.route, state.bridge.section, history, section, entry) {
             Box(modifier = modifier) {
                 if (state.historySecondary != null) {
-                    ComposeHostFallbackNotice(state, onIntent, modifier) {
+                    ComposeHostFallbackNotice(state, onIntent, Modifier.fillMaxSize()) {
                         val tokens = OpenLessTheme.tokens
                         HistoryFrame(
                         state = state.historySecondary,
