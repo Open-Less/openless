@@ -38,8 +38,36 @@ object OpenLessClipboardHistory {
 
     private fun file(context: Context): File = File(context.filesDir, FILE_NAME)
 
+    private val pending = java.util.concurrent.ConcurrentLinkedQueue<ClipboardEntry>()
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    // Never wait for an earlier fsync on the clipboard notification thread.
+    fun enqueueCopy(context: Context, text: String, completed: () -> Unit) {
+        if (text.isBlank() || ImeStructuredClipboard.ephemeral(text)) return
+        val app = context.applicationContext
+        pending.add(ClipboardEntry(text, System.currentTimeMillis()))
+        writer.execute {
+            synchronized(this) { if (pending.isNotEmpty()) load(app) }
+            completed()
+        }
+    }
+
+    // Synchronous edits must see earlier notifications, even before the writer runs.
     @Synchronized
     fun load(context: Context): List<ClipboardEntry> {
+        val current = readHistory(context)
+        val first = pending.poll() ?: return current
+        val entries = current.toMutableList()
+        var next = first
+        do {
+            prepend(entries, next)
+            next = pending.poll() ?: break
+        } while (true)
+        save(context, entries)
+        return entries
+    }
+
+    private fun readHistory(context: Context): List<ClipboardEntry> {
         unsavedEntries?.let { return it }
         return try {
             val target = file(context)
@@ -91,11 +119,15 @@ object OpenLessClipboardHistory {
     fun recordCopy(context: Context, text: String): Boolean {
         if (text.isBlank() || ImeStructuredClipboard.ephemeral(text)) return false
         val current = load(context).toMutableList()
-        val wasFavorite = current.any { it.text == text && it.favorite }
-        current.removeAll { it.text == text }
-        current.add(0, ClipboardEntry(text, System.currentTimeMillis(), wasFavorite))
-        while (current.size > MAX_ENTRIES) current.removeAt(current.lastIndex)
+        prepend(current, ClipboardEntry(text, System.currentTimeMillis()))
         return save(context, current)
+    }
+
+    private fun prepend(current: MutableList<ClipboardEntry>, entry: ClipboardEntry) {
+        val favorite = current.any { it.text == entry.text && it.favorite }
+        current.removeAll { it.text == entry.text }
+        current.add(0, entry.copy(favorite = favorite))
+        while (current.size > MAX_ENTRIES) current.removeAt(current.lastIndex)
     }
 
     @Synchronized

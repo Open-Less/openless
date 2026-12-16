@@ -34,6 +34,7 @@ internal class ImeClipboardPanel(
     private val rows = LinearLayout(context).apply { orientation = VERTICAL }
     private val history = ScrollView(context).apply {
         tag = "ime-clipboard-list"
+        isVerticalScrollBarEnabled = false
         addView(rows, FrameLayout.LayoutParams(-1, -2))
     }
     private var generation = 0L

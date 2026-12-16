@@ -114,6 +114,7 @@ class ImePanelRefinementTest {
             panel.render(1, entries)
             layout(panel, 360, 290)
             val scroll = panel.findViewWithTag<ScrollView>("ime-clipboard-list")
+            assertFalse(scroll.isVerticalScrollBarEnabled)
             assertTrue(scroll.isShown && scroll.height > 0)
             assertEquals(9, (scroll.getChildAt(0) as ViewGroup).childCount)
             for (i in entries.indices) {
@@ -129,6 +130,16 @@ class ImePanelRefinementTest {
             panel.render(2, emptyList())
             assertNull(panel.findViewWithTag<View>("ime-clip-item-0"))
         }
+    }
+
+    @Test fun rapidCopiesPersistInOrderWithoutTimestampThrottling() {
+        val service = Robolectric.buildService(OpenLessImeService::class.java).get()
+        val texts = (1..64).map { "rapid copy $it" } + "rapid copy 3"
+        val done = java.util.concurrent.CountDownLatch(texts.size)
+        texts.forEach { text -> OpenLessClipboardHistory.enqueueCopy(service, text) { done.countDown() } }
+        assertTrue(done.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        val disk = org.json.JSONArray(service.filesDir.resolve("openless_clipboard_history.json").readText())
+        assertEquals(texts.asReversed().distinct(), (0 until disk.length()).map { disk.getJSONObject(it).getString("text") })
     }
 
     @Test fun explicitHistoryImportAcceptsPlainTextButNotSecretsOrPrivateEditors() {

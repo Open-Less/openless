@@ -1161,19 +1161,28 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private val clipboardManager by lazy { getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager }
     // Restoring a saved keyboard mode must not silently resume clipboard reads.
     private var clipboardReaderEpoch: Long? = null
-    private var handledClipTimestamp = 0L
+    private var privateClipTimestamp = 0L
+    private var clipboardImportSequence = 0L
     private val clipboardHistoryListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
         structuredClipboard = emptyList()
         clipboardChangedAtMs = System.currentTimeMillis()
         if (isInputViewShown && isSensitiveField(currentInputEditorInfo)) {
             consumedClip = runCatching { clipboardManager.primaryClipDescription?.timestamp }.getOrNull()?.takeIf { it > 0 } ?: clipboardChangedAtMs
-            handledClipTimestamp = consumedClip
+            privateClipTimestamp = consumedClip
+        }
+        // Snapshot before preview work: the notification itself carries no ClipData.
+        val epoch = sessionEpoch
+        if (clipboardReaderEpoch == epoch && clipboardPanel?.isShown == true) {
+            panelClipText()?.let { text ->
+                val sequence = ++clipboardImportSequence
+                OpenLessClipboardHistory.enqueueCopy(this, text) {
+                    handler.post {
+                        if (sequence == clipboardImportSequence && clipboardActionCurrent(epoch)) renderClipboardPanel()
+                    }
+                }
+            }
         }
         refreshClipOffer()
-        // Automatic previews are ephemeral; history import remains panel-only.
-        if (clipboardReaderEpoch == sessionEpoch && clipboardPanel?.isShown == true && importPanelClip()) {
-            renderClipboardPanel()
-        }
     }
 
     private var learningMigrationComplete = false
@@ -1574,7 +1583,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         keyboardHeader = it
         it.onToolbarAction=::routeToolbarAction
         if(inputMode != InputMode.ENGLISH) {
-            it.setPanelExpanded(true)
+            it.setPanelExpanded(inputMode != InputMode.CLIPBOARD)
             it.onTools={selectInputMode(InputMode.ENGLISH)}
         }
         backendLinkIndicator = it.indicator
@@ -2680,18 +2689,20 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         epoch == sessionEpoch && inputMode == InputMode.CLIPBOARD && isInputViewShown && !dictationEditingLocked() &&
             !isSensitiveField(currentInputEditorInfo) && !liveQuarantined
 
-    private fun importPanelClip(): Boolean {
-        if (!clipboardActionCurrent(sessionEpoch) || currentInputConnection == null || clipboardSourceSensitive()) return false
-        val clip = runCatching { clipboardManager.primaryClip }.getOrNull() ?: return false
+    private fun panelClipText(): String? {
+        if (!clipboardActionCurrent(sessionEpoch) || currentInputConnection == null) return null
+        val clip = runCatching { clipboardManager.primaryClip }.getOrNull() ?: return null
         val description = clip.description
         // Check the description on the same snapshot, not a racy second read.
         if (description.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true ||
-            !description.hasMimeType("text/*") || clip.itemCount == 0) return false
-        val stamp = description.timestamp
-        if (stamp > 0 && stamp == handledClipTimestamp) return false
-        val text = clip.getItemAt(0).text?.toString() ?: return false
-        if (text.isBlank() || ImeStructuredClipboard.ephemeral(text)) return false
-        handledClipTimestamp = stamp
+            !description.hasMimeType("text/*") || clip.itemCount == 0) return null
+        if (description.timestamp > 0 && description.timestamp == privateClipTimestamp) return null
+        val text = clip.getItemAt(0).text?.toString() ?: return null
+        return text.takeUnless { it.isBlank() || ImeStructuredClipboard.ephemeral(it) }
+    }
+
+    private fun importPanelClip(): Boolean {
+        val text = panelClipText() ?: return false
         if (OpenLessClipboardHistory.load(this).firstOrNull()?.text == text) return false
         OpenLessClipboardHistory.recordCopy(this, text)
         return true
