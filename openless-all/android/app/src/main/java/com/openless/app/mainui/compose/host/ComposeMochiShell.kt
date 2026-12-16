@@ -2,6 +2,7 @@ package com.openless.app.mainui.compose.host
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -154,23 +155,28 @@ private fun <T : Enum<T>> rememberPageEntry(state: ComposeHostState, entries: Li
 private fun ComposeHostFallbackNotice(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
+    modifier: Modifier,
+    content: @Composable BoxScope.() -> Unit,
 ) {
-    val hasRecovery = state.migrationNotice != null || state.hostError != null || state.connectionNotice != null
-    if (!hasRecovery) return
     val tokens = OpenLessTheme.tokens
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(tokens.spacing.page),
-        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-    ) {
-        HostRecovery(state, onIntent)
-        OpenLessSemanticButton(
-            label = "Return to Views",
-            state = OpenLessComponentState(),
-            onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
-        )
+    val history = state.historySecondary
+    val covered = state.history.detail != HistoryDetailPhase.Closed ||
+        history?.detailOpen == true || history?.menuOpen == true ||
+        history?.liftedRecordId != null || history?.selection?.isSelecting == true
+    Column(modifier) {
+        Box(Modifier.weight(1f).fillMaxWidth(), content = content)
+        if (!covered && (state.migrationNotice != null || state.connectionNotice != null)) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(tokens.spacing.page),
+                verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+            ) {
+                HostRecovery(state, onIntent)
+                OpenLessSemanticButton(
+                    label = "Return to Views",
+                    onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
+                )
+            }
+        }
     }
 }
 
@@ -218,8 +224,9 @@ private fun ComposeMochiShellContent(
         key(state.bridge.route, state.bridge.section, history, section, entry) {
             Box(modifier = modifier) {
                 if (state.historySecondary != null) {
-                    val tokens = OpenLessTheme.tokens
-                    HistoryFrame(
+                    ComposeHostFallbackNotice(state, onIntent, modifier) {
+                        val tokens = OpenLessTheme.tokens
+                        HistoryFrame(
                         state = state.historySecondary,
                         items = state.history.items,
                         detailMounted = detail,
@@ -266,11 +273,6 @@ private fun ComposeMochiShellContent(
                             )
                         }
                     }
-                    val history = state.historySecondary
-                    val covered = state.history.detail != HistoryDetailPhase.Closed ||
-                        history?.detailOpen == true || history?.menuOpen == true ||
-                        history?.liftedRecordId != null || history?.selection?.isSelecting == true
-                    if (!covered) ComposeHostFallbackNotice(state, onIntent)
                     return@Box
                 }
                 when {
