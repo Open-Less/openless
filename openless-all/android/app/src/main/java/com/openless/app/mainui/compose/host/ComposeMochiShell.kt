@@ -155,15 +155,17 @@ private fun ComposeHostFallbackNotice(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
 ) {
-    val notice = state.migrationNotice ?: state.hostError ?: return
+    val hasRecovery = state.migrationNotice != null || state.hostError != null || state.connectionNotice != null
+    if (!hasRecovery) return
     val tokens = OpenLessTheme.tokens
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(tokens.spacing.page),
-        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.card),
+        verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
-        BasicText(notice, style = tokens.typography.body)
+        HostRecovery(state, onIntent)
         OpenLessSemanticButton(
             label = "Return to Views",
             state = OpenLessComponentState(),
