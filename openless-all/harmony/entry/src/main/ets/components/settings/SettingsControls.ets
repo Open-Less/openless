@@ -1,7 +1,7 @@
 import { ComposeListItem } from '@kit.ArkUI';
 import { I18n } from '../../common/I18n';
 import { Palette, Size, Space } from '../../common/Theme';
-import { stopButtonKeyBubbling } from '../Kit';
+import { CheckMark, stopButtonKeyBubbling } from '../Kit';
 
 /** API 23 native picker owns popup placement, scrolling, focus and dismissal. */
 @Component
@@ -59,8 +59,12 @@ export struct SettingsNavRow {
   build() {
     Column() {
       Button({ type: ButtonType.Normal }) {
-        ComposeListItem({ contentItem: { primaryText: this.title },
-          operateItem: { text: this.selected ? '✓' : '' } })
+        Row() {
+          ComposeListItem({ contentItem: { primaryText: this.title } }).layoutWeight(1)
+          if (this.selected) {
+            CheckMark({ ink: Palette.accent() }).margin({ right: Space.md })
+          }
+        }.width('100%')
       }
       .width('100%').padding(0).backgroundColor(Color.Transparent)
       .accessibilityText(this.title).accessibilitySelected(this.selected)

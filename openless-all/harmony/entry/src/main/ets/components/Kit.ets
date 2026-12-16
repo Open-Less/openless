@@ -241,7 +241,9 @@ export struct RowItem {
           }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
 
-        if (this.value.length > 0) {
+        if (this.value === '✓') {
+          CheckMark({ ink: this.valueAccent ? Palette.accent() : Palette.text2() })
+        } else if (this.value.length > 0) {
           Text(this.localize ? I18n.t(this.value, this.uiLanguage) : this.value)
             .fontSize(Type.label)
             .lineHeight(Leading.label)
@@ -330,7 +332,9 @@ export struct TonalButton {
   build() {
     Button({ type: ButtonType.Capsule }) {
       Row({ space: Space.xs }) {
-        if (this.symbol.length > 0) {
+        if (this.symbol === 'check') {
+          CheckMark({ iconSize: Size.iconSmall, ink: Palette.accent() })
+        } else if (this.symbol.length > 0) {
           SymbolGlyph(symbolOf(this.symbol))
             .fontSize(Size.iconSmall)
             .fontColor([Palette.accent()])
@@ -380,7 +384,9 @@ export struct TextButton {
   build() {
     Button({ type: ButtonType.Normal }) {
       Row({ space: Space.xxs }) {
-        if (this.symbol.length > 0) {
+        if (this.symbol === 'check') {
+          CheckMark({ iconSize: Size.iconSmall, ink: this.ink() })
+        } else if (this.symbol.length > 0) {
           SymbolGlyph(symbolOf(this.symbol))
             .fontSize(Size.iconSmall)
             .fontColor([this.ink()])
@@ -409,6 +415,22 @@ export struct TextButton {
   }
 }
 
+/** KUBAI_LINE.check in a 24-unit viewBox. Tint the stroke, never the interior. */
+@Component
+export struct CheckMark {
+  @Prop iconSize: number = 18;
+  @Prop ink: ResourceColor = Color.White;
+
+  build() {
+    Polyline({ width: this.iconSize, height: this.iconSize })
+      .points([[4 * this.iconSize / 24, 11.785 * this.iconSize / 24], [9.617 * this.iconSize / 24, 17.402 * this.iconSize / 24],
+        [20 * this.iconSize / 24, 5.998 * this.iconSize / 24]])
+      .fill(Color.Transparent).stroke(this.ink).strokeWidth(1.85 * this.iconSize / 24)
+      .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round)
+      .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+  }
+}
+
 /** Square icon-only action. */
 function toolbarImage(symbol: string): Resource {
   if (symbol === 'chevron_left') return $r('app.media.translation_back');
@@ -429,22 +451,45 @@ export struct IconButton {
   @State private press: PressFeedback = new PressFeedback();
   @Prop symbol: string;
   @Prop tint: string = 'neutral';
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
+  @State private rotation: number = 0;
   onTap: () => void = () => {
   };
 
   build() {
     Button({ type: ButtonType.Circle }) {
-      Image(toolbarImage(this.symbol)).width(20).height(20).accessibilityLevel('no')
-        .fillColor(this.tint === 'accent' ? Palette.accent() : $r('app.color.subpage_ink'))
+      if (this.symbol === 'check' && this.tint === 'accent') {
+        CheckMark({ iconSize: 20, ink: Palette.accent() })
+      } else if (this.symbol === 'edit' || this.symbol === 'close') {
+        Stack() {
+          ForEach(['edit', 'close'], (name: string) => {
+            Image(toolbarImage(name)).width(20).height(20).accessibilityLevel('no')
+              .opacity(this.symbol === name ? 1 : 0)
+              .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
+              .rotate({ angle: this.symbol === name ? 0 : (name === 'edit' ? 90 : -90) })
+              .scale({ x: this.symbol === name ? 1 : 0.45, y: this.symbol === name ? 1 : 0.45 })
+              .animation({ duration: this.reduceMotion ? 0 : 280, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
+          }, (name: string) => name)
+        }
+      } else if (this.symbol === 'chevron_left' || this.symbol === 'refresh' || this.symbol === 'check') {
+        Image(toolbarImage(this.symbol)).width(20).height(20).accessibilityLevel('no')
+          .rotate({ angle: this.symbol === 'refresh' ? this.rotation : 0 })
+      } else {
+        Image(toolbarImage(this.symbol)).width(20).height(20).accessibilityLevel('no')
+          .fillColor(this.tint === 'accent' ? Palette.accent() : $r('app.color.subpage_ink'))
+      }
     }
     .width(44).height(44).padding(0)
     .backgroundColor($r('app.color.subpage_glass')).borderWidth(0.75).borderColor(Palette.glassEdge())
-    .scale({ x: this.press.scale, y: this.press.scale })
-    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.94))
+    .scale({ x: 1 - (1 - this.press.scale) * 0.8, y: this.press.scale })
+    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.90))
     .hoverEffect(HoverEffect.Highlight)
     .accessibilityText(this.symbol)
     .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
     .onClick((event: ClickEvent) => {
+      if (this.symbol === 'refresh' && !this.reduceMotion) {
+        this.getUIContext().animateTo({ duration: 580, curve: Curve.Linear }, () => { this.rotation += 360; });
+      }
       this.onTap();
     })
   }

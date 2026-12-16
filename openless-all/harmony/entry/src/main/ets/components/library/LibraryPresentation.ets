@@ -1,6 +1,6 @@
 import { KeyCode } from '@kit.InputKit';
 import { cardShadow, Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
-import { activateOnKey, CardPressModifier, Tag, TextButton } from '../Kit';
+import { activateOnKey, CardPressModifier, CheckMark, Tag, TextButton } from '../Kit';
 import { symbolOf } from '../Icons';
 
 /**
@@ -200,9 +200,7 @@ export struct StyleSummaryCard {
     Button({ type: ButtonType.Capsule }) {
       Row({ space: Space.xxs }) {
         if (this.selected) {
-          SymbolGlyph(symbolOf('check'))
-            .fontSize(Type.caption2)
-            .fontColor([Palette.onAccent()])
+          CheckMark({ iconSize: Type.caption2, ink: Palette.onAccent() })
         }
         Text(this.primaryLabel)
           .fontSize(Type.caption)

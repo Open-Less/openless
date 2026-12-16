@@ -861,11 +861,8 @@ export struct HistoryPage {
         Text('选择记录').fontSize(17).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
           .fontColor($r('app.color.subpage_ink')).layoutWeight(1)
       } else {
-        Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.translation_back')).width(20).height(20)
-        }.width(44).height(44).backgroundColor($r('app.color.subpage_glass'))
-          .borderWidth(0.75).borderColor(Palette.glassEdge()).accessibilityText('返回')
-          .onClick(() => { if (this.tab === 1) this.tab = 0; else Nav.back(); })
+        IconButton({ symbol: 'chevron_left', onTap: () => { if (this.tab === 1) this.tab = 0; else Nav.back(); } })
+          .accessibilityText('返回')
         Text('历史').fontSize(17).fontWeight(600).textAlign(TextAlign.Center).layoutWeight(1)
           .fontColor($r('app.color.subpage_ink')).opacity(this.historyScrolled && this.tab === 0 ? 1 : 0)
           .translate({ y: this.historyScrolled ? 0 : 4 })
@@ -878,12 +875,11 @@ export struct HistoryPage {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.subpage_check')).width(19).height(19)
         }.width(44).height(44).backgroundColor(this.allSelected() ? $r('app.color.subpage_soft') : $r('app.color.subpage_glass'))
+          .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
           .accessibilityText(this.allSelected() ? '取消全选' : '全选')
           .onClick(() => { this.selectedIds = this.allSelected() ? [] : this.filteredEntries().map((entry: HistoryEntry) => entry.id); })
-        Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.subpage_close')).width(18).height(18)
-        }.width(44).height(44).backgroundColor($r('app.color.subpage_glass')).accessibilityText('退出选择')
-          .onClick(() => { this.selecting = false; this.selectedIds = []; })
+        IconButton({ symbol: 'close', onTap: () => { this.selecting = false; this.selectedIds = []; } })
+          .accessibilityText('退出选择')
       } else {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.history_more')).width(19).height(19).fillColor($r('app.color.subpage_ink'))

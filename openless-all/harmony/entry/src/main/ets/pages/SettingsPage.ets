@@ -29,6 +29,7 @@ import {
   ErrorNote,
   Group,
   IconButton,
+  CheckMark,
   PageScaffold,
   PrimaryButton,
   RowItem,
@@ -1705,7 +1706,7 @@ export struct SettingsPage {
           Text(title).fontSize(16).fontWeight(500).fontColor(Palette.text1())
           Text(hint).fontSize(13).fontColor(Palette.text2())
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Image($r('app.media.subpage_check')).width(18).height(18).fillColor(Palette.accent())
+        CheckMark({ ink: Palette.accent() })
           .opacity(this.systemSelected() === system ? 1 : 0)
           .scale({ x: this.systemSelected() === system ? 1 : 0.65, y: this.systemSelected() === system ? 1 : 0.65 })
           .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
@@ -1800,7 +1801,7 @@ export struct SettingsPage {
           Text(hint).fontSize(Type.caption2).fontColor(Palette.text2())
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (selected) {
-          SymbolGlyph(symbolOf('check')).fontSize(Type.section).fontColor([Palette.accent()])
+          CheckMark({ iconSize: Type.section, ink: Palette.accent() })
         }
       }.width('100%')
     }.width('100%').padding(12).borderRadius(10)
@@ -2096,8 +2097,11 @@ export struct SettingsPage {
         }.width('100%')
         Row() {
           ForEach(ACCENT_COLORS, (color: string, index: number) => {
-            Button(this.accentIndex === index ? '✓' : '', { type: ButtonType.Circle })
-              .width(36).height(36).backgroundColor(color).fontColor(Color.White)
+            Button({ type: ButtonType.Circle }) {
+              if (this.accentIndex === index) {
+                CheckMark()
+              }
+            }.width(36).height(36).padding(0).backgroundColor(color)
               .stateEffect(false)
               .scale({ x: this.reduceMotion ? 1 : (this.accentIndex === index ? 1.1 : 1) * this.accentPress.value(color),
                 y: this.reduceMotion ? 1 : (this.accentIndex === index ? 1.1 : 1) * this.accentPress.value(color) })

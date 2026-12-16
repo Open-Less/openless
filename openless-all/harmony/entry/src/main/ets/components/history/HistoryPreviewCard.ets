@@ -1,5 +1,5 @@
 import { Radius, Palette } from '../../common/Theme';
-import { activateOnKey, PressFeedback, stopButtonKeyBubbling } from '../Kit';
+import { activateOnKey, CheckMark, PressFeedback, stopButtonKeyBubbling } from '../Kit';
 
 /** mobile-ui-wireframe renderNav2HistoryCardHTML: metadata and right-aligned
  * copy/delete ABOVE the transcript, with no navigation chevron or audio footer. */
@@ -36,8 +36,9 @@ export struct HistoryPreviewCard {
       Column({ space: 10 }) {
         Row({ space: 8 }) {
           if (this.selecting) {
-            Checkbox()
-              .select(this.selected).selectedColor(Palette.accent())
+            Stack() {
+              Checkbox()
+              .select(this.selected).selectedColor(Palette.accent()).mark({ strokeColor: Color.Transparent })
               .width(20).height(20).margin(0).enabled(this.usable)
               .accessibilityText('选择记录：' + this.timestamp)
               .onKeyEvent(stopButtonKeyBubbling)
@@ -46,6 +47,10 @@ export struct HistoryPreviewCard {
               .onChange((checked: boolean) => {
                 if (checked !== this.selected && this.usable) this.onSelect();
               })
+              if (this.selected) {
+                CheckMark({ iconSize: 13 })
+              }
+            }
           }
           Text(this.timestamp).fontSize(12.5).fontWeight(600).fontColor($r('app.color.subpage_secondary')).fontFeature('"tnum" 1')
           if (this.styleName.length > 0) {

@@ -8,6 +8,8 @@ import { Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/T
 import {
   Banner,
   CardPressModifier,
+  CheckMark,
+  IconButton,
   EmptyHint,
   ErrorNote,
   Group,
@@ -280,10 +282,7 @@ export struct TranslationPage {
   build() {
     Column({ space: Space.sm }) {
       Row({ space: Space.sm }) {
-        Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.translation_back')).width(20).height(20)
-        }.width(44).height(44).backgroundColor($r('app.color.subpage_glass')).borderWidth(0.75).borderColor(Palette.glassEdge()).accessibilityText('返回')
-          .onClick(() => Nav.back())
+        IconButton({ symbol: 'chevron_left', onTap: () => Nav.back() }).accessibilityText('返回')
         Text('翻译').fontSize(17).fontWeight(600).textAlign(TextAlign.Center).layoutWeight(1)
           .fontColor($r('app.color.subpage_ink')).opacity(this.translationScrolled ? 1 : 0)
           .translate({ y: this.translationScrolled ? 0 : 4 })
@@ -294,7 +293,7 @@ export struct TranslationPage {
         }
         Button({ type: ButtonType.Circle }) {
           Stack() {
-            Image($r('app.media.style_edit')).width(18).height(18).fillColor($r('app.color.subpage_ink'))
+            Image($r('app.media.style_edit')).width(18).height(18)
               .opacity(this.editing ? 0 : 1).animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
               .rotate({ angle: this.editing ? 90 : 0 })
               .scale({ x: this.editing ? 0.45 : 1, y: this.editing ? 0.45 : 1 })
@@ -306,7 +305,7 @@ export struct TranslationPage {
               .animation({ duration: this.reduceMotion ? 0 : 280, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
           }.accessibilityLevel('no')
         }.width(44).height(44).backgroundColor($r('app.color.subpage_glass')).borderWidth(0.75).borderColor(Palette.glassEdge()).stateEffect(false)
-          .attributeModifier(new CardPressModifier(1, false))
+          .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
           .id('translation-edit').accessibilityText(this.editing ? '完成编辑' : '编辑目标语言')
           .enabled(!this.busy && this.loaded && this.config.writable)
           .onClick(() => this.toggleEditing())
@@ -459,7 +458,7 @@ export struct TranslationPage {
             Text(name).fontSize(Type.label).fontWeight(FontWeight.Medium).layoutWeight(1)
               .fontColor(this.config.targetLanguage === name ? Palette.accent() : Palette.text1())
             if (this.config.targetLanguage === name) {
-              SymbolGlyph(symbolOf('check')).fontSize(Type.label).fontColor([Palette.accent()])
+              CheckMark({ iconSize: Type.label, ink: Palette.accent() })
             }
           }.width('100%')
         }.width('100%').height(40).padding({ left: 12, right: 12 }).borderRadius(14)
@@ -480,6 +479,7 @@ export struct TranslationPage {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.subpage_close')).width(18).height(18)
         }.width(44).height(44).backgroundColor(Palette.cardAlt()).accessibilityText('关闭')
+          .attributeModifier(new CardPressModifier(1, false, 0.93, 0.90))
           .enabled(!this.busy).onClick(() => this.cancelPicker())
         Text('添加目标语言').fontSize(Type.body).fontWeight(FontWeight.Bold).fontColor(Palette.text1())
           .layoutWeight(1).textAlign(TextAlign.Center)
@@ -495,7 +495,7 @@ export struct TranslationPage {
                   .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 Row() {
                   if (this.targets.indexOf(language.nativeName) >= 0) {
-                    Image($r('app.media.subpage_check')).width(13).height(13).fillColor(Color.White)
+                    CheckMark({ iconSize: 13 })
                   }
                 }.width(22).height(22).borderRadius(11).justifyContent(FlexAlign.Center)
                   .backgroundColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Color.Transparent)

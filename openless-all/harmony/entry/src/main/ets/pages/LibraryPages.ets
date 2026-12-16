@@ -11,6 +11,7 @@ import {
   Banner,
   CardPressModifier,
   IconButton,
+  CheckMark,
   CapsuleChip,
   CapsuleTrack,
   EmptyHint,
@@ -637,11 +638,15 @@ export struct VocabPage {
       Row({ space: 12 }) {
         if (this.selecting) {
           // The enclosing native Button owns the single row selection action.
-          Checkbox().select(this.selectedIds.indexOf(entry.id) >= 0)
-            .shape(CheckBoxShape.CIRCLE).selectedColor(Palette.accent())
-            .unselectedColor(Palette.lineStrong()).mark({ strokeColor: Palette.onAccent() })
-            .width(24).height(24).margin(0)
-            .hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
+          Stack() {
+            Checkbox().select(this.selectedIds.indexOf(entry.id) >= 0)
+              .shape(CheckBoxShape.CIRCLE).selectedColor(Palette.accent())
+              .unselectedColor(Palette.lineStrong()).mark({ strokeColor: Color.Transparent })
+              .width(24).height(24).margin(0).focusable(false).accessibilityLevel('no')
+            if (this.selectedIds.indexOf(entry.id) >= 0) {
+              CheckMark({ iconSize: 13, ink: Palette.onAccent() })
+            }
+          }.hitTestBehavior(HitTestMode.None)
         }
         Text(entry.phrase).fontSize(Type.body).fontColor(entry.enabled === true ? Palette.text1() : Palette.text2())
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
