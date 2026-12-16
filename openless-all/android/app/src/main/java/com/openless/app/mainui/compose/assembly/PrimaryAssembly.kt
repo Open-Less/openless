@@ -91,11 +91,12 @@ private fun FabAction(
     targets: List<FocusRequester>,
     index: Int,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     OpenLessSemanticButton(
-        label, state = OpenLessComponentState(focused = focused), onClick = onClick,
+        label, state = OpenLessComponentState(enabled = enabled, focused = focused), onClick = onClick,
         modifier = modifier.focusRequester(targets[index]).onFocusChanged { focused = it.isFocused }
             .focusProperties { fabTraversal(targets, index) },
     )
@@ -103,9 +104,15 @@ private fun FabAction(
 
 /** The fixed FAB slot cannot measure or hit-test a full flyout. Mount it at viewport scope. */
 @Composable
-internal fun FabPortal(labels: DockLabels, send: (PrimaryNavigationIntent) -> Unit) {
+internal fun FabPortal(
+    labels: DockLabels,
+    accessibilityLabels: GlobalNavigationAccessibilityLabels,
+    enabled: Boolean,
+    send: (PrimaryNavigationIntent) -> Unit,
+) {
     val tokens = OpenLessTheme.tokens
-    val targets = remember { List(FabRoute.entries.size + 1) { FocusRequester() } }
+    val menuRoutes = remember { FabRoute.entries }
+    val targets = remember { List(menuRoutes.size + 1) { FocusRequester() } }
     val progress = remember { Animatable(0f) }
     LaunchedEffect(tokens.motion.reduced) {
         if (tokens.motion.reduced) progress.snapTo(1f)
@@ -115,28 +122,38 @@ internal fun FabPortal(labels: DockLabels, send: (PrimaryNavigationIntent) -> Un
         Box(Modifier.fillMaxSize().background(tokens.colors.canvas.copy(alpha =
             if (tokens.motion.reducedTransparency) 1f else 0.72f,
         )).focusProperties { canFocus = false }
-            .clickable(onClickLabel = "Close navigation actions") { send(PrimaryNavigationIntent.CloseFab) })
+            .clickable(onClickLabel = accessibilityLabels.closeFab) { send(PrimaryNavigationIntent.CloseFab) }
+            .semantics { invisibleToUser() })
         OpenLessGlassSurface(
             modifier = Modifier.align(Alignment.BottomEnd).padding(tokens.spacing.page).graphicsLayer {
                 alpha = progress.value
                 translationY = (1f - progress.value) * tokens.spacing.fab.toPx()
             },
-            contentDescription = "Navigation actions",
+            contentDescription = accessibilityLabels.fabMenu,
             role = OpenLessFloatingRole.MENU,
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(tokens.spacing.card),
                 verticalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
-                FabRoute.entries.forEachIndexed { index, route ->
+                menuRoutes.forEachIndexed { index, route ->
                     val label = when (route) {
+                        FabRoute.CURRENT_PAGE -> labels.currentPage
                         FabRoute.MARKET -> labels.marketplace
                         FabRoute.TRANSLATION -> labels.translation
                         FabRoute.HISTORY -> labels.history
                     }
-                    FabAction(label, targets, index, Modifier.testTag(GlobalFabSemantics.route(route))) {
+                    FabAction(
+                        label = label,
+                        targets = targets,
+                        index = index,
+                        modifier = Modifier.testTag(GlobalFabSemantics.route(route)),
+                        enabled = enabled,
+                    ) {
                         send(PrimaryNavigationIntent.OpenFabRoute(route))
                     }
                 }
-                FabAction("Close", targets, targets.lastIndex) { send(PrimaryNavigationIntent.CloseFab) }
+                FabAction(accessibilityLabels.closeFab, targets, targets.lastIndex) {
+                    send(PrimaryNavigationIntent.CloseFab)
+                }
             }
         }
     }
