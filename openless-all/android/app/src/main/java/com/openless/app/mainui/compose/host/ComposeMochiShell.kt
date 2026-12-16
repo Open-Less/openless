@@ -266,7 +266,10 @@ private fun ComposeMochiShellContent(
                             )
                         }
                     }
-                    ComposeHostFallbackNotice(state, onIntent)
+                    val history = state.historySecondary
+                    val covered = state.history.detail != HistoryDetailPhase.Closed ||
+                        history?.detailOpen == true || history?.menuOpen == true || history?.liftedRecordId != null
+                    if (!covered) ComposeHostFallbackNotice(state, onIntent)
                     return@Box
                 }
                 when {
