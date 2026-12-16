@@ -1182,8 +1182,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return learningMigrationComplete && ImeLearningPolicy.allowsLearning(editor.inputType, editor.imeOptions)
     }
 
+    private val codePaste = ImeCodePaste(handler)
+    private val codeChanged: () -> Unit = { if (isInputViewShown) renderClipboardQuickChip() }
+
     override fun onCreate() {
         super.onCreate()
+        ImeSystemCode.changed = codeChanged
         microphoneGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         learningMigrationComplete = ImeLearningPolicy.migrate(this)
         refreshLanguage()
@@ -1202,6 +1206,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onDestroy() {
+        codePaste.cancel()
+        if (ImeSystemCode.changed === codeChanged) ImeSystemCode.changed = null
         keyFeedbackWorker.shutdownNow()
         stopFrameMetrics()
         stopLiveIme(); liveImeSerial++
@@ -2491,8 +2497,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
     private fun requestSystemCode(model:ImeLiveSession) {
         if(liveIme!==model||model.blocked||isSensitiveField(currentInputEditorInfo)||liveImePort?.readNow()==null)return
-        val code=ImeSystemCode.take()
-        if(code!=null)model.offerSuggestions("验证码 $code")
+        if (ImeSystemCode.peek() != null) renderClipboardQuickChip()
         else runCatching{startActivity(android.content.Intent(this,ImeSmsConsentActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))}.onFailure{updateStatus("系统短信授权界面不可用，请手动输入验证码")}
     }
     private fun inlineAllowed(): Boolean = isInputViewShown && !liveQuarantined && !dictationEditingLocked() &&
@@ -2517,7 +2522,23 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             model.insertLiteral(value)
             return true
         }
+        fun pasteCode(digits: String): Boolean {
+            val connection = currentInputConnection ?: return false
+            fun valid() = epoch == sessionEpoch && panel === typingPanel && liveIme === model &&
+                connection === currentInputConnection && inlineAllowed() && (model == null || liveImePort != null)
+            if (!valid()) return false
+            codePaste.start(digits) { valid() && connection.commitText(it, 1) }
+            return true
+        }
         if (inlineAllowed() && !quickChipIsUndoDelete) {
+            ImeSystemCode.peek()?.takeIf { model == null || liveImePort != null }?.let { offer ->
+                panel.setClipboardSuggestion("验证码：${offer.digits}（点击填入）", {
+                    if (epoch == sessionEpoch && panel === typingPanel && model === liveIme && inlineAllowed()) {
+                        ImeSystemCode.take(offer)?.let { pasteCode(it) }
+                    }
+                }, { ImeSystemCode.take(offer) })
+                return
+            }
             calculation?.let { math ->
                 panel.setClipboardSuggestion(math.suffix, {
                     // Both labels complete the expression already in the editor, never duplicate it.
@@ -2529,8 +2550,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 return
             }
             clipOffer?.takeIf { clipRemaining(it.timestamp) > 0 }?.let { offer ->
-                panel.setClipboardSuggestion(offer.preview, {
-                    if (clipOffer === offer && readFreshClip() == offer && insert(offer.text)) {
+                val otp = ImeSystemCode.extract(offer.text) ?: offer.text.takeIf { it.matches(Regex("[0-9]{4,8}")) }
+                panel.setClipboardSuggestion(if (otp != null) "验证码：$otp（点击填入）" else offer.preview, {
+                    if (clipOffer === offer && readFreshClip() == offer &&
+                        (if (otp != null) pasteCode(otp) else insert(offer.text))) {
                         consumedClip = offer.timestamp
                         clipOffer = null
                         clipboardExpiry.clear()
@@ -2557,7 +2580,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 if (sessionEpoch == epoch && isInputViewShown && !isSensitiveField(currentInputEditorInfo) &&
                     !liveQuarantined && liveIme == null && !rimePinyinController.hasCompositionWork() && englishComposingWord.isEmpty() &&
                     android.os.SystemClock.elapsedRealtime() < quickChipExpiresAtMs && suggestion in structuredClipboard) {
-                    if (currentInputConnection?.commitText(value, 1) == true) { performSemanticHaptic(ImeFeedbackIntent.SELECTION); dismissQuickChip() }
+                    val accepted = if (suggestion.kind == ImeStructuredClipboard.Kind.OTP) pasteCode(value)
+                        else currentInputConnection?.commitText(value, 1) == true
+                    if (accepted) { performSemanticHaptic(ImeFeedbackIntent.SELECTION); dismissQuickChip() }
                 }
             })
             listOf(chip("填入 ${suggestion.preview}", suggestion.value)) +
@@ -3230,6 +3255,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:$latinInputMode:${localChineseMode()}:${personalizedLearningAllowed()}:$isDarkTheme:$englishUi:draft=$draftToken:${draftEdit != null}"
 
     override fun onWindowHidden() {
+        codePaste.cancel()
         clipboardReaderEpoch = null
         clipOffer = null
         calculation = null
@@ -3251,6 +3277,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        codePaste.cancel()
         closeHardwareAccessory()
         lastFeedbackAt = -100L
         keyFeedbackWorker.queue.clear()

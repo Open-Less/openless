@@ -16,7 +16,7 @@ import com.google.android.gms.auth.api.phone.SmsRetriever
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Status
 
-/** User-initiated Google SMS User Consent. No READ_SMS/RECEIVE_SMS, history query or background service. */
+/** Single-message consent remains available without the optional incoming SMS permission. */
 class ImeSmsConsentActivity:Activity(){
     private val handler=Handler(Looper.getMainLooper())
     private var registered=false
@@ -35,13 +35,27 @@ class ImeSmsConsentActivity:Activity(){
     }}
     override fun onCreate(state:Bundle?){super.onCreate(state);ImeSystemCode.clear();deadline=android.os.SystemClock.elapsedRealtime()+300_000
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,24,24,24)}
-        status=TextView(this).apply{text="仅接收随后5分钟内的一条系统验证码。收到后还需系统逐条授权。仅提取带验证码关键词且唯一的4–8位数字码，内存有效期120秒；返回键盘后须再点‘系统验证码’生成一次性芯片；不会自动上屏。"};layout.addView(status)
+        layout.addView(TextView(this).apply { text = "只提取新短信中唯一的 4–8 位数字验证码，在内存中保留最多 120 秒。返回键盘后点击提示填入，不读取历史短信。" })
+        val permission = android.Manifest.permission.RECEIVE_SMS
+        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            finish()
+            return
+        }
+        layout.addView(Button(this).apply {
+            text = "允许接收新短信，自动提示验证码"
+            setOnClickListener { requestPermissions(arrayOf(permission), 74) }
+        })
+        status=TextView(this).apply{text="也可不授予短信权限，等待 Google 系统在 5 分钟内对一条新短信请求单次授权。"};layout.addView(status)
         layout.addView(Button(this).apply{text="取消并清除";setOnClickListener{ImeSystemCode.clear();finish()}});setContentView(layout)
         try{
             ContextCompat.registerReceiver(this,receiver,IntentFilter(SmsRetriever.SMS_RETRIEVED_ACTION),SmsRetriever.SEND_PERMISSION,null,ContextCompat.RECEIVER_EXPORTED)
             registered=true;handler.postDelayed(timeout,300_000)
             SmsRetriever.getClient(this).startSmsUserConsent(null).addOnFailureListener{if(!isFinishing&&!isDestroyed)status.text="Google Play 系统短信授权通道不可用；未读取短信。请取消并手动输入。"}
         }catch(_:Exception){status.text="系统短信授权通道不可用；不回退到全量短信权限。请手动输入。"}
+    }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 74 && grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) finish()
     }
     override fun onActivityResult(request:Int,result:Int,data:Intent?){super.onActivityResult(request,result,data)
         if(request==73&&consentStarted&&!isFinishing&&!isDestroyed){consentStarted=false;if(result==RESULT_OK&&android.os.SystemClock.elapsedRealtime()<deadline)ImeSystemCode.publish(data?.getStringExtra(SmsRetriever.EXTRA_SMS_MESSAGE)?:"")else ImeSystemCode.clear();finish()}

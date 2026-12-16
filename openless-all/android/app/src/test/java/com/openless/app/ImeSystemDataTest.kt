@@ -69,7 +69,44 @@ class ImeSystemDataTest {
         assertEquals(listOf("😀".repeat(64)),ImeContactNames.normalize(listOf("😀".repeat(64),"😀".repeat(65),"\uD800")))
         val base=(0..15).map{"候选$it"};val bounded=ImeContactNames.complete("张",base,(0..20).map{"张$it"});assertEquals(24,bounded.size);assertEquals(base,bounded.take(base.size))
     }
+    @Test fun smsOffersAreBoundToOneMessageAndIgnoreUntrustedExtras() {
+        ImeSystemCode.publish("【服务】动态码为0123，请勿泄露")
+        val first = ImeSystemCode.peek()!!
+        assertEquals("0123", first.digits)
+        ImeSystemCode.publish("Your security code is 87654321")
+        ImeSystemCode.publish("普通短信 4321")
+        assertNull(ImeSystemCode.take(first))
+        val intent = Intent(android.provider.Telephony.Sms.Intents.SMS_RECEIVED_ACTION)
+            .putExtra(SmsRetriever.EXTRA_SMS_MESSAGE, "验证码 9999")
+        shadowOf(app).denyPermissions(Manifest.permission.RECEIVE_SMS)
+        ImeSmsReceiver().onReceive(app, intent)
+        shadowOf(app).grantPermissions(Manifest.permission.RECEIVE_SMS)
+        ImeSmsReceiver().onReceive(app, intent)
+        assertEquals("87654321", ImeSystemCode.take())
+        ImeSystemCode.publish("OTP 4321", 500)
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertNull(ImeSystemCode.peek())
+    }
+
+    @Test fun pasteCommitsOneDigitEvery65msAndStopsOnRejectionOrCancellation() {
+        val main = android.os.Looper.getMainLooper()
+        val paste = ImeCodePaste(android.os.Handler(main))
+        val output = mutableListOf<String>()
+        paste.start("0123") { output.add(it) }
+        shadowOf(main).idleFor(Duration.ofMillis(64))
+        assertEquals(listOf("0"), output)
+        shadowOf(main).idleFor(Duration.ofMillis(131))
+        assertEquals(listOf("0", "1", "2", "3"), output)
+        paste.start("4567") { output.add(it); false }
+        shadowOf(main).idleFor(Duration.ofMillis(200))
+        paste.start("8901") { output.add(it) }
+        paste.cancel()
+        shadowOf(main).idleFor(Duration.ofMillis(300))
+        assertEquals("012348", output.joinToString(""))
+    }
+
     @Test fun consentActivityIgnoresIntentInjectionAndUnsolicitedOrLateResults(){
+        shadowOf(app).denyPermissions(Manifest.permission.RECEIVE_SMS)
         val data=Intent().putExtra(SmsRetriever.EXTRA_SMS_MESSAGE,"验证码 123456")
         val controller=Robolectric.buildActivity(ImeSmsConsentActivity::class.java,Intent(app,ImeSmsConsentActivity::class.java).putExtra(SmsRetriever.EXTRA_SMS_MESSAGE,"验证码 654321")).create().start().resume()
         val activity=controller.get();assertNull(ImeSystemCode.take())

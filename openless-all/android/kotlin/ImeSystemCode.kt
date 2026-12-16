@@ -1,22 +1,87 @@
 package com.openless.app
 
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.provider.Telephony
 
-/** Consent result only, memory-only, single-use. Never accepts external broadcasts or Intent text. */
+private const val CODE_TTL = 120_000L
+
+/** Manifest requires BROADCAST_SMS from the sender. No inbox access or raw text extras. */
+class ImeSmsReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION ||
+            context.checkSelfPermission(Manifest.permission.RECEIVE_SMS) != PackageManager.PERMISSION_GRANTED) return
+        runCatching {
+            val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
+            val sender = parts.firstOrNull()?.originatingAddress?.takeIf { it.isNotBlank() } ?: return
+            if (parts.any { it.originatingAddress != sender || it.messageBody == null }) return
+            val age = System.currentTimeMillis() - parts.minOf { it.timestampMillis }
+            if (age !in -30_000L until CODE_TTL) return
+            ImeSystemCode.publish(parts.joinToString("") { it.messageBody }, CODE_TTL - age.coerceAtLeast(0))
+        }
+    }
+}
+
+/** Main-thread, memory-only. Identity binds clicks to the exact offer, even for repeated digits. */
 internal object ImeSystemCode {
-    private var code:String?=null
-    private var expires=0L
-    private var generation=0L
-    private var expiryTask:Runnable?=null
-    private val handler by lazy{android.os.Handler(android.os.Looper.getMainLooper())}
-    fun extract(message:String):String? {
-        if(message.length>4096||!Regex("验证码|校验码|verification|\\botp\\b|\\bcode\\b",RegexOption.IGNORE_CASE).containsMatchIn(message))return null
-        val values=Regex("(?<![0-9])[0-9]{4,8}(?![0-9])").findAll(message).map{it.value}.distinct().take(2).toList()
-        return values.singleOrNull()
+    class Offer(val digits: String, val expires: Long)
+    private var current: Offer? = null
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
+    private val expiry = Runnable { clear() }
+    var changed: (() -> Unit)? = null
+
+    fun extract(message: String) = ImeStructuredClipboard.parse(message).singleOrNull()
+        ?.takeIf { it.kind == ImeStructuredClipboard.Kind.OTP }?.value
+
+    fun clear() {
+        if (current == null) return
+        current = null
+        handler.removeCallbacks(expiry)
+        changed?.invoke()
     }
-    @Synchronized fun clear(){generation++;code=null;expires=0;expiryTask?.let{handler.removeCallbacks(it)};expiryTask=null}
-    @Synchronized fun publish(message:String){clear();code=extract(message);if(code==null)return;expires=SystemClock.elapsedRealtime()+120_000
-        val current=generation;val task=Runnable{synchronized(this){if(current==generation)clear()}};expiryTask=task;handler.postDelayed(task,120_000)
+
+    fun publish(message: String, lifetime: Long = CODE_TTL) {
+        val digits = extract(message) ?: return
+        current = Offer(digits, SystemClock.elapsedRealtime() + lifetime)
+        handler.removeCallbacks(expiry)
+        handler.postDelayed(expiry, lifetime)
+        changed?.invoke()
     }
-    @Synchronized fun take():String? {val value=code.takeIf{SystemClock.elapsedRealtime()<expires};clear();return value}
+
+    fun peek() = current?.takeIf { SystemClock.elapsedRealtime() < it.expires }
+    fun take(expected: Offer? = current): String? {
+        if (expected !== current) return null
+        val value = peek()?.digits
+        clear()
+        return value
+    }
+}
+
+internal class ImeCodePaste(private val handler: Handler) {
+    private var pending: Runnable? = null
+    fun cancel() {
+        pending?.let { handler.removeCallbacks(it) }
+        pending = null
+    }
+
+    fun start(digits: String, commit: (String) -> Boolean) {
+        cancel()
+        var index = 0
+        val step = object : Runnable {
+            override fun run() {
+                if (pending !== this) return
+                val accepted = runCatching { commit(digits[index++].toString()) }.getOrDefault(false)
+                if (pending !== this) return
+                if (accepted && index < digits.length) handler.postDelayed(this, 65L) else pending = null
+            }
+        }
+        pending = step
+        step.run()
+    }
 }

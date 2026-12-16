@@ -4,8 +4,8 @@ package com.openless.app
 internal object ImeStructuredClipboard {
     enum class Kind { OTP, URL, TRACKING, PHONE, EMAIL }
     data class Suggestion(val kind: Kind, val value: String, val preview: String, val redacted: String?)
-    private val otpCue = Regex("验证码|校验码|动态码|\\b(?:verification code|otp|security code)\\b", RegexOption.IGNORE_CASE)
-    private val digits = Regex("(?<![\\p{L}\\d])\\d{4,8}(?![\\p{L}\\d])")
+    private val otpCue = Regex("验证码|校验码|动态码|动态密码|确认码|\\b(?:verification|otp|(?:security |login |verification )?code|one[- ]time (?:password|passcode))\\b", RegexOption.IGNORE_CASE)
+    private val digits = Regex("(?<![a-zA-Z0-9])[0-9]{4,8}(?![a-zA-Z0-9])")
     private val tracking = Regex("(?:快递单号|运单号|物流单号|tracking(?: number)?)\\s*[:：#]?\\s*([A-Za-z0-9]{10,24})(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
     private val phone = Regex("(?<![\\dA-Za-z])(?:\\+86[ -]?)?1[3-9]\\d{9}(?![\\dA-Za-z])")
     private val email = Regex("^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$")
