@@ -20,7 +20,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "OpenLessNativeAndroid"
-include(":app")
+include(":app", ":mochi-adapter", ":mochi-compose", ":mochi-icons")
 
 val cacheBase = providers.environmentVariable("OPENLESS_CACHE_ROOT").orNull
     ?: if (java.io.File("/data-win/openless-cache").let { it.isDirectory && it.canWrite() }) "/data-win/openless-cache"

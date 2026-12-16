@@ -51,6 +51,8 @@ class OpenLessTokensTest {
         assertEquals(48.dp, dark.spacing.touchTarget)
         assertEquals(designDark.shapes.card, dark.shapes.card)
         assertEquals(RoundedCornerShape(26.dp), dark.shapes.card)
+        assertEquals(RoundedCornerShape(32.dp), dark.shapes.sheet)
+        assertEquals(designDark.shapes.sheet, dark.shapes.sheet)
         assertEquals(light.colors.text, light.typography.heading.color)
         assertEquals(dark.colors.text, dark.typography.heading.color)
         assertEquals(light.colors.onAccent, light.typography.action.color)
@@ -82,5 +84,11 @@ class OpenLessTokensTest {
         assertTrue(standard.motion.reducedMotion)
         assertEquals(false, standard.motion.reducedTransparency)
         assertEquals(true, reducedTransparency.motion.reducedTransparency)
+        for (available in listOf(true, false)) for (reduce in listOf(true, false)) {
+            val preferences = OpenLessAccessibilityPreferences(reduceTransparency = reduce)
+            val design = OpenLessMochiAdapter.tokens(OpenLessAppearance(accessibility = preferences), available)
+            assertEquals(reduce, OpenLessTokens.from(design).motion.reducedTransparency)
+            assertEquals(available && !reduce, design.glass.enabled)
+        }
     }
 }

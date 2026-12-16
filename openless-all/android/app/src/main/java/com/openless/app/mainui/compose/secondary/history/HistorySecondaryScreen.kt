@@ -30,10 +30,10 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.openless.app.mainui.compose.designsystem.OpenLessComponentState as ButtonState
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
 import com.openless.app.mainui.compose.designsystem.OpenLessSearchField
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
-import com.openless.app.mainui.compose.designsystem.OpenLessComponentState as ButtonState
 import com.openless.app.mainui.compose.foundation.OpenLessComponentState
 import com.openless.app.mainui.compose.foundation.OpenLessSemanticAction
 import com.openless.app.mainui.compose.foundation.OpenLessTheme
@@ -227,7 +227,9 @@ private fun HistorySecondaryRecord(
             .testTag(HistorySecondarySemantics.record(record.id))
             .semantics {
                 contentDescription = record.preview.ifEmpty { "Empty record" }
-                if (selected || selecting) stateDescription = if (selected) "Selected" else "Not selected"
+                if (selected || selecting) {
+                    stateDescription = if (selected) "Selected" else "Not selected"
+                }
             }
             .padding(tokens.spacing.card),
         verticalAlignment = Alignment.CenterVertically,

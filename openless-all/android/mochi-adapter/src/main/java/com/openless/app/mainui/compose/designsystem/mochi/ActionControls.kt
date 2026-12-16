@@ -1,0 +1,159 @@
+package com.openless.app.mainui.compose.designsystem.mochi
+
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonColors
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiIconButton
+import ui.feice.mochi.basic.MochiProgressRing
+import ui.feice.mochi.haptic.MochiHapticScope
+import ui.feice.mochi.haptic.MochiHapticSpec
+import ui.feice.mochi.theme.MochiTheme
+
+@Immutable
+data class ActionPalette(
+    val fill: Color,
+    val ink: Color,
+    val disabledFill: Color,
+    val disabledInk: Color,
+    val pressed: Color,
+    val flat: Boolean,
+)
+
+private fun ActionPalette.colors() = MochiButtonColors(
+    container = fill,
+    content = ink,
+    outline = Color.Transparent,
+    pressedContainer = pressed,
+    glow = if (flat) Color.Transparent else Color.White.copy(alpha = 0.18f),
+    disabledContainer = disabledFill,
+    disabledContent = disabledInk,
+)
+
+// ButtonCore calls the same callback for semantics and touch. Its Main pass
+// consumes even a normal up, so only inspect release eligibility in Initial.
+private class ReleaseGate {
+    var allowed = true // No pointer: leave the fork's accessibility action available.
+}
+
+private data class ObserveRelease(val gate: ReleaseGate) : ModifierNodeElement<ReleaseObserver>() {
+    override fun create() = ReleaseObserver(gate)
+    override fun update(node: ReleaseObserver) { node.gate = gate }
+}
+
+private class ReleaseObserver(var gate: ReleaseGate) : Modifier.Node(), PointerInputModifierNode {
+    private var owner: PointerId? = null
+    private var yielded = false
+
+    override fun interceptOutOfBoundsChildEvents() = true // Include the fork's expanded touch target.
+
+    override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+        if (pass == PointerEventPass.Initial && owner == null) {
+            owner = pointerEvent.changes.firstOrNull { it.changedToDownIgnoreConsumed() }?.id
+        }
+        val change = pointerEvent.changes.firstOrNull { it.id == owner } ?: return
+        if (pass == PointerEventPass.Initial) {
+            gate.allowed = !yielded && change.changedToUp()
+        } else if (pass == PointerEventPass.Final) {
+            if (!change.pressed) reset()
+            else if (change.previousPressed && change.isConsumed) yielded = true
+        }
+    }
+
+    // HitPathTracker cancels children FIRST. During the fork's synthetic Main
+    // release we are still closed: no real up tunneled through this ancestor.
+    override fun onCancelPointerInput() = reset()
+    override fun onDetach() = reset()
+
+    private fun reset() {
+        owner = null
+        yielded = false
+        gate.allowed = true
+    }
+}
+
+@Composable
+fun MochiTextAction(
+    modifier: Modifier,
+    palette: ActionPalette,
+    enabled: Boolean,
+    target: Dp,
+    radius: Dp,
+    onClick: () -> Unit,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val gate = remember { ReleaseGate() }
+    val feedback = MochiTheme.feedback
+    MochiHapticScope(MochiHapticSpec.Off) {
+        MochiButton(
+            modifier = modifier.then(ObserveRelease(gate)),
+            enabled = enabled,
+            onClick = {
+                if (enabled && gate.allowed) {
+                    feedback.tap()
+                    onClick()
+                }
+            },
+            style = MochiButtonStyle.Filled,
+            colors = palette.colors(),
+            cornerRadius = radius,
+            minHeight = target,
+            behavior = MochiButtonDefaults.behavior(yieldToScroll = true),
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun MochiIconAction(
+    modifier: Modifier,
+    palette: ActionPalette,
+    enabled: Boolean,
+    target: Dp,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val gate = remember { ReleaseGate() }
+    val feedback = MochiTheme.feedback
+    MochiHapticScope(MochiHapticSpec.Off) {
+        MochiIconButton(
+            modifier = modifier.then(ObserveRelease(gate)),
+            enabled = enabled,
+            onClick = {
+                if (enabled && gate.allowed) {
+                    feedback.tap()
+                    onClick()
+                }
+            },
+            size = target,
+            colors = palette.colors(),
+            behavior = MochiButtonDefaults.behavior(yieldToScroll = true),
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun MochiProgress(value: Float?, modifier: Modifier, size: Dp, color: Color, reduced: Boolean) {
+    // The fork stops indeterminate spin via LocalMochiReduceMotion, but still
+    // interpolates determinate updates. Start at the new value in snap mode.
+    key(if (reduced) value else null) {
+        MochiProgressRing(progress = value, modifier = modifier, size = size, color = color)
+    }
+}

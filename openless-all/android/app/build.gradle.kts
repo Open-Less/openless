@@ -173,6 +173,7 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
+    androidResources { noCompress += "wav" } // Preserve the fork's sound asset policy in the final APK.
     packaging {
         jniLibs.useLegacyPackaging = true
         // Prefer the native stage's Sherpa runtime over the matching ORT Java AAR copy.
@@ -186,6 +187,7 @@ kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_1_8) }
 
 dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+    implementation(project(":mochi-adapter"))
     implementation("androidx.core:core:1.13.1")
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.annotation:annotation:1.9.1")

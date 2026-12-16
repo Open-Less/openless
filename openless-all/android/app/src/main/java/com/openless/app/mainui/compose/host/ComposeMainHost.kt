@@ -117,6 +117,7 @@ data class ComposeHostState(
     val migrationNotice: String? = null,
     val nativeControlsUnavailableNotice: String =
         "Recording, microphone permission, and overlay controls are unavailable in this shell candidate. Return to Views for the existing native surface.",
+    val recoveryClosed: Boolean = false,
 )
 
 /** Owns only the Compose candidate's lifecycle-bound typed presentation adapter. */
@@ -229,6 +230,7 @@ class ComposeMainHost(
             if (!canRetryAfterStartFailure(stopFailure)) closed = true
             stateHolder.value = stateHolder.value.copy(
                 hostError = diagnostic(error, closeFailure ?: stopFailure),
+                recoveryClosed = closed,
             )
         }
     }
@@ -259,6 +261,7 @@ class ComposeMainHost(
             if (shouldFailClosedAfterStopFailure(error)) closed = true
             stateHolder.value = stateHolder.value.copy(
                 hostError = diagnostic(error, closeFailure, restorationFailure),
+                recoveryClosed = closed,
             )
         }
     }
@@ -292,6 +295,7 @@ class ComposeMainHost(
         if (closed && !allowsClosedHostIntent(intent)) return
         when (intent) {
             ComposeHostIntent.Retry -> {
+                if (!state.canRetryConnection) return
                 stateHolder.value = stateHolder.value.copy(hostError = null)
                 if (started) {
                     val restorationFailure = captureTrustedActiveRestoration()
@@ -396,13 +400,12 @@ class ComposeMainHost(
             is ComposeHostIntent.History -> {
                 historyHolder.dispatch(intent.value)
                 if (intent.value == HistoryIntent.CloseDetail || intent.value == HistoryIntent.Back) {
+                    val current = state.historySecondary ?: return
                     stateHolder.value = stateHolder.value.copy(
-                        historySecondary = state.historySecondary?.let { secondary ->
-                            secondary.copy(
-                                route = HistorySecondaryRoute.List(secondary.route.entry),
-                                detailOpen = false,
-                            )
-                        },
+                        historySecondary = current.copy(
+                            route = HistorySecondaryRoute.List(current.route.entry),
+                            detailOpen = false,
+                        ),
                     )
                 }
             }
@@ -582,6 +585,7 @@ class ComposeMainHost(
         (closeFailure ?: snapshotFailure)?.let {
             stateHolder.value = stateHolder.value.copy(
                 hostError = "Compose host cleanup failed: ${it.message ?: it::class.java.simpleName}",
+                recoveryClosed = closed,
             )
         }
     }
@@ -611,6 +615,7 @@ class ComposeMainHost(
         }
         closed = true
         stateHolder.value = stateHolder.value.copy(
+            recoveryClosed = closed,
             hostError = diagnostic(
                 error,
                 cleanupFailure = cleanupFailure,

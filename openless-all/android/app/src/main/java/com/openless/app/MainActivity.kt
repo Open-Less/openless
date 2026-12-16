@@ -167,7 +167,6 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var active = false
     private var uncertainMutation = false
     private var voiceEditNotice = false
-    private var noticeDialog: NativeSheetDialog? = null
     private var hostMode = HostMode.VIEWS
     private var composeHost: ComposeMainHost? = null
     private var composeHistoryRestoration = HistoryRestoration("history", 0L, null)
@@ -180,6 +179,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var settingsReconciliationInFlight = false
     private var settingsReconciliationRequestId = 0L
     private var settingsReconciliationOwnerId: Long? = null
+    private var noticeDialog: android.app.Dialog? = null
+    private var forceViews = false
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
     private val refresh = Runnable {
@@ -245,6 +246,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             savedInstanceState?.getBoolean(KEY_SETTINGS_SAVE_RECONCILIATION, false) ?: false
         if (savedInstanceState == null) readEntryIntent(intent)
         hostMode = HostModeResolver.resolve(intent, BuildConfig.DEBUG)
+        forceViews = intent?.getBooleanExtra(HostModeResolver.EXTRA_FORCE_VIEWS, false) == true
+        // Process-local opt-in only. Never retain the Activity or issue a recording command.
+        ImeVoicePanel.controlFactory = if (hostMode == HostMode.COMPOSE) ::ComposeImeVoiceControls else null
         if (hostMode == HostMode.COMPOSE) {
             installComposeHost(composeRestoration)
             installComposeBackHandler()
@@ -383,6 +387,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         historyDeleteScope?.close(); historyDeleteScope = null; historyDeleting = false
         historyDeleteDialog?.dismiss(); historyDeleteDialog = null
         noticeDialog?.dismiss(); noticeDialog = null
+        modalVisible = false
         super.onStop()
     }
     override fun onDestroy() {
@@ -818,6 +823,21 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         styleDetailView?.dispose(); styleDetailView = null
         invalidateSettingsReconciliation()
         screen?.dispose(); screen = null
+        // Keep the explicit rollback entirely Views-only, including a failed cold start.
+        if (!forceViews) {
+            val status = body.getChildAt(0) as? ComposeView ?: ComposeView(this).also {
+                it.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+                body.removeAllViews()
+                body.addView(it, FrameLayout.LayoutParams(-1, -1))
+            }
+            val attempt = epoch
+            val onRetry: (() -> Unit)? = if (!retry) null else fun() {
+                if (active && epoch == attempt && status.parent === body) beginStartup()
+            }
+            status.bindStartup(message, t("重试连接", "Retry connection"), onRetry)
+            updateDock()
+            return
+        }
         body.removeAllViews()
         val column = MainUiViews.column(this, 24)
         column.addView(MainUiViews.text(this, message, 16f))
@@ -1199,15 +1219,27 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         }
         if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
             modalVisible = true
-            noticeDialog = NativeSheetDialog.Builder(this, currentTheme)
-                .setTitle(t("麦克风权限", "Microphone permission"))
-                .setMessage(t("仅在你点按录音时采集声音。授权后不会自动录音，需要再次点按开始。", "Audio is captured only when you start recording. Allowing permission does not automatically start capture; tap Start again."))
-                .setNegativeButton(t("暂不", "Not now"), null)
-                .setPositiveButton(t("继续授权", "Continue")) { _, _ -> launchMicrophonePermission() }
-                .create().also { dialog ->
-                    dialog.setOnDismissListener { noticeDialog = null; modalVisible = false; updateDock() }
-                    dialog.show()
+            val title = t("麦克风权限", "Microphone permission")
+            val message = t("仅在你点按录音时采集声音。授权后不会自动录音，需要再次点按开始。", "Audio is captured only when you start recording. Allowing permission does not automatically start capture; tap Start again.")
+            val cancel = t("暂不", "Not now")
+            val confirm = t("继续授权", "Continue")
+            val dialog = if (forceViews) {
+                android.app.AlertDialog.Builder(this).setTitle(title).setMessage(message)
+                    .setNegativeButton(cancel, null)
+                    .setPositiveButton(confirm) { _, _ -> launchMicrophonePermission() }
+                    .create()
+            } else {
+                permissionExplanation(this, title, message, cancel, confirm, ::launchMicrophonePermission)
+            }
+            noticeDialog = dialog
+            dialog.setOnDismissListener {
+                if (noticeDialog === dialog) {
+                    noticeDialog = null
+                    modalVisible = false
+                    updateDock()
                 }
+            }
+            dialog.show()
             updateDock()
         } else launchMicrophonePermission()
     }

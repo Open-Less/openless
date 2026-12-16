@@ -1,10 +1,13 @@
 # Mochi third-party notices and boundaries
 
-OpenLess does not copy Mochi source, shader text, proprietary assets, secrets,
-or `mochi-ime` implementation code. This file records the upstream notices
-needed to review a future adapter dependency. M1 has no hard implementation
-dependency, so these notices define the future adapter boundary rather than
-claiming that the current product bundles these materials.
+The complete fork Android main sets are build inputs, not vendored sources.
+The fork's THIRD_PARTY_NOTICES.md and mochi-icons/ASSET_NOTICES.md are staged
+under META-INF/mochi-compose alongside Cresto notices. Lucide and Feather
+terms travel in assets/mochi-icons/LICENSE-lucide.txt. See META-INF/openless-mochi
+for the Apache license, modification credits and MaterialKolor MIT text.
+The glass engine is part of the source dependency even with glass disabled.
+Confirm downstream redistribution rights before distributing a build; upstream
+permission to port is not itself evidence of a downstream sublicense.
 
 ## Mochi Compose
 
