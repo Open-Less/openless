@@ -282,12 +282,17 @@ export class Nav {
     Nav.initializeDestination(id);
     Store.put<string>('navDetail-' + current, AppStorage.get<string>('detailId') ?? '');
     // Credentials is a transient setup flow, not a sticky Settings tab path.
-    if (current !== Nav.CREDENTIALS) Store.put<string>('navPath-' + Nav.rootOf(current), current);
+    if (current !== Nav.CREDENTIALS && !(current === 'settings-advanced' && id === Nav.TRANSLATION)) {
+      Store.put<string>('navPath-' + Nav.rootOf(current), current);
+    }
     Store.put<string>('detailId', AppStorage.get<string>('navDetail-' + id) ?? '');
     Nav.returningRoute = returning && !userTabSwitch ? id : '';
     Nav.dockSwitchRoute = userTabSwitch ? id : '';
     Store.put<string>('route', id);
-    if (id !== Nav.CREDENTIALS) Store.put<string>('navPath-' + Nav.rootOf(id), id);
+    // Translation borrows the developer screen without changing the Settings tab's saved path.
+    if (id !== Nav.CREDENTIALS && !(current === Nav.TRANSLATION && id === 'settings-advanced')) {
+      Store.put<string>('navPath-' + Nav.rootOf(id), id);
+    }
     if (id === Nav.STYLE || id === Nav.TRANSLATION) Store.put<string>('navStyleDestination', id);
   }
 

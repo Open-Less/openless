@@ -4,7 +4,6 @@ import { usesSystemDictation } from '../common/DictationRoute';
 import { ModelConfiguration } from '../data/ModelConfiguration';
 import { Nav } from '../components/Nav';
 import { ModelFormField } from '../components/models/ModelFormField';
-import { AppearanceSegment } from '../components/settings/AppearanceSegment';
 import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings/SettingsOverlays';
 import { Labels } from '../common/Labels';
 import { SettingsSection } from '../components/settings/SettingsSection';
@@ -97,6 +96,7 @@ export struct CredentialsPage {
   @State private error: string = '';
   @State private loading: boolean = false;
   @State private pageBusy: boolean = false;
+  @State private pendingPipeline: string = '';
 
   @StorageLink('overlayOpen') overlayFlag: boolean = false;
   @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
@@ -228,15 +228,16 @@ export struct CredentialsPage {
     if (this.pageBusy || this.loading || this.editorOpen || this.status.pipelineMode === mode) return;
     this.pageBusy = true;
     try {
+      this.pendingPipeline = mode;
       const snapshot: SettingsSnapshot = await Api.writePipelineMode(mode);
       this.onPreferencesChanged();
       this.prefs = snapshot.preferences;
       this.status = await Api.credentialStatus();
       this.error = '';
-      notify(this.t(multimodal ? '已切换为全模态管线' : '已切换为两段式管线'));
     } catch (error) {
       this.error = (error as Error).message;
     } finally {
+      this.pendingPipeline = '';
       this.pageBusy = false;
     }
   }
@@ -928,6 +929,19 @@ export struct CredentialsPage {
 
   }
 
+  private pipelineSelected(multimodal: boolean): boolean {
+    return ((this.pendingPipeline || this.status.pipelineMode) === 'multimodal') === multimodal;
+  }
+
+  @Builder
+  pipelineChoice(multimodal: boolean) {
+    Button(this.t(multimodal ? '多模态模型' : '传统模式'), { type: ButtonType.Normal })
+      .layoutWeight(1).height(36).borderRadius(18).backgroundColor(Color.Transparent)
+      .fontSize(Type.caption).fontColor(this.pipelineSelected(multimodal) ? Palette.text1() : Palette.text2())
+      .accessibilitySelected(this.pipelineSelected(multimodal))
+      .onClick(() => this.switchPipeline(multimodal))
+  }
+
   @Builder
   statusCard() {
     SettingsSection({ title: this.t('处理管线') }) {
@@ -936,11 +950,16 @@ export struct CredentialsPage {
           Text(this.t('当前为 DeepSeek 管线，请先选择传统模式或多模态模型以切换。'))
             .fontSize(Type.caption).fontColor(Palette.text2())
         }
-        // Tab SegmentButton normalizes [] to [0]. Feeding -1 back through the
-        // controlled selection watcher would continually undo that normalization.
         if (this.isMultimodal() || this.status.pipelineMode === 'traditional') {
-          AppearanceSegment({ items: ['传统模式', '多模态模型'], selected: this.isMultimodal() ? 1 : 0,
-            onSelect: (index: number) => this.switchPipeline(index === 1) })
+          Stack({ alignContent: Alignment.Start }) {
+            Column().width('50%').height(36).borderRadius(18).backgroundColor(Palette.controlSelected())
+              .translate({ x: this.pipelineSelected(true) ? '100%' : '0%' })
+              .animation({ duration: this.reduceMotion ? 0 : 220, curve: Curve.EaseOut })
+            Row() {
+              this.pipelineChoice(false)
+              this.pipelineChoice(true)
+            }.width('100%')
+          }.width('100%').padding(3).borderRadius(21).backgroundColor(Palette.control())
             .enabled(!this.pageBusy && !this.loading)
             .id('credentials-pipeline-mode')
         } else if (this.loading) {

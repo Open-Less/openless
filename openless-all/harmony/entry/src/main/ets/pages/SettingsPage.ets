@@ -145,6 +145,7 @@ export struct SettingsPage {
   @StorageLink('voiceMirrorPending') voiceMirrorPending: boolean = false;
   private settingsGeneration: number = 0;
   private advancedOpen: boolean = false;
+  @State private deferredSettingsLoad: boolean = false;
   @State private audioPointer: string = '';
   @State private audioPreview: number = 0;
   private readonly frequencies: string[] = ['31.25 Hz', '62.5 Hz', '125 Hz', '250 Hz', '500 Hz', '1 kHz', '2 kHz', '4 kHz', '8 kHz', '16 kHz'];
@@ -255,6 +256,9 @@ export struct SettingsPage {
   aboutToAppear(): void {
     this.viewActive = true;
     this.advancedOpen = this.route === 'settings-advanced';
+    // Direct entry from Translation needs only CredentialsPage's data, not history, devices or sync.
+    this.deferredSettingsLoad = this.advancedOpen;
+    if (this.deferredSettingsLoad) return;
     this.onLoginSnapshot();
     LoginSession.resume();
     this.reload();
@@ -331,7 +335,18 @@ export struct SettingsPage {
     const leavingModels = this.advancedOpen && this.route !== 'settings-advanced';
     this.advancedOpen = this.route === 'settings-advanced';
     this.audioPointer = '';
-    if (leavingModels) this.onModelChange();
+    if (leavingModels && Nav.isSettings(this.route)) {
+      if (this.deferredSettingsLoad) {
+        this.deferredSettingsLoad = false;
+        if (this.route !== 'settings-account') {
+          this.onLoginSnapshot();
+          LoginSession.resume();
+        }
+        this.reload();
+      } else {
+        this.onModelChange();
+      }
+    }
     this.themeGeneration++;
     if (this.themeChanging || this.themePersisting) {
       this.reconcileTheme(this.getUIContext().getHostContext() as common.UIAbilityContext);
@@ -1341,7 +1356,9 @@ export struct SettingsPage {
             // Visibility keeps L1 mounted: popping L2 restores its query and
             // scroll without reconstruction. Reflow never changes the route.
             Column({ space: Space.sm }) {
-              this.rootBody()
+              if (!this.deferredSettingsLoad) {
+                this.rootBody()
+              }
             }
             .width('100%').layoutWeight(1)
             .visibility(this.isRoot() ? Visibility.Visible : Visibility.None)

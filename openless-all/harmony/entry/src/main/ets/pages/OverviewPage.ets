@@ -103,15 +103,27 @@ export struct OverviewPage {
     }
   }
 
+  private homeScroller: Scroller = new Scroller();
+  @State private homeScrolled: boolean = false;
+
   build() {
-    Column() {
+    Stack({ alignContent: Alignment.Top }) {
       Row({ space: Space.xs }) {
         Image($r('app.media.openless_icon')).width(32).height(32).objectFit(ImageFit.Contain)
           .accessibilityLevel('no')
         Text('OpenLess').fontSize(Type.section).fontWeight(FontWeight.Bold).fontColor(Palette.text1())
       }
-      .width('100%').padding({ top: Space.xs, bottom: Space.sm })
-      Scroll() {
+      .width('100%').height(52).padding({ left: Space.md }).zIndex(2)
+      .hitTestBehavior(HitTestMode.None)
+      Column().width('100%').height(92).translate({ y: -8 }).zIndex(1)
+        .backdropBlur(this.homeScrolled ? 22 : 0)
+        .linearGradient({ direction: GradientDirection.Bottom, colors: [
+          [Palette.bg(), 0], [Palette.bg(), 0.48], [Palette.bgTransparent(), 1]
+        ] })
+        .opacity(this.homeScrolled ? 0.9 : 0)
+        .animation({ duration: this.reduceMotion ? 0 : 200, curve: Curve.EaseOut })
+        .hitTestBehavior(HitTestMode.None)
+      Scroll(this.homeScroller) {
         Column({ space: Space.md }) {
           this.heroCarousel()
           if (this.error.length > 0) {
@@ -129,13 +141,13 @@ export struct OverviewPage {
           this.shortcuts()
         }
         .width('100%')
-        .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
+        .padding({ top: 52, left: Space.md, right: Space.md, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
       }
-      .width('100%').layoutWeight(1).align(Alignment.Top)
+      .width('100%').height('100%').align(Alignment.Top)
+      .onDidScroll(() => { this.homeScrolled = this.homeScroller.currentOffset().yOffset > 0; })
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
     }
     .width('100%').height('100%')
-    .padding({ left: Space.md, right: Space.md })
   }
 
   @Builder
