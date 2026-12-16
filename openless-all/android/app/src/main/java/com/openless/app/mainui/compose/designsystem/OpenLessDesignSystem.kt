@@ -435,6 +435,8 @@ object OpenLessTheme {
 data class OpenLessComponentState(
     val enabled: Boolean = true,
     val selected: Boolean = false,
+    /** Visual accent only; unlike [selected], this does not publish selection semantics. */
+    val accent: Boolean = false,
     val busy: Boolean = false,
     val focused: Boolean = false,
     val error: String? = null,
@@ -453,8 +455,12 @@ object OpenLessSemantics {
 private val OpenLessComponentState.interactive: Boolean get() = enabled && !busy
 
 private fun OpenLessTokens.palette(state: OpenLessComponentState) = ActionPalette(
-    fill = if (state.selected) colors.accentContainer else colors.accent,
-    ink = if (state.selected) colors.onAccentContainer else colors.onAccent,
+    fill = if (state.selected || state.accent) colors.accentContainer else colors.accent,
+    ink = when {
+        state.selected -> colors.onAccentContainer
+        state.accent -> colors.accent
+        else -> colors.onAccent
+    },
     disabledFill = colors.disabledContainer,
     disabledInk = colors.disabledContent,
     pressed = colors.contentPrimary.copy(alpha = 0.16f),

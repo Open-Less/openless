@@ -408,7 +408,7 @@ private fun VocabularyTopButton(
 ) {
     OpenLessSemanticButton(
         label = label,
-        state = OpenLessComponentState(contentDescription = description, selected = accent),
+        state = OpenLessComponentState(contentDescription = description, accent = accent),
         modifier = Modifier.testTag(tag),
         onClick = onClick,
     )

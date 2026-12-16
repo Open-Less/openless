@@ -45,7 +45,8 @@ class MochiSourceAdapterContractTest {
             "if (!enabled || !focused)", "KeyEventType.KeyUp && armed == event.key", "if (!focused) armed = null")
         assertFalse(target.contains(".clickable(") || target.contains(".pointerInput(") || target.contains(".mochiAction("))
         api.requireParts("OpenLessComponentState.interactive: Boolean get() = enabled && !busy",
-            "if (state.selected) colors.accentContainer", "disabledInk = colors.disabledContent")
+            "state.selected || state.accent", "state.selected -> colors.onAccentContainer",
+            "state.accent -> colors.accent", "disabledInk = colors.disabledContent")
         actionsSource.requireParts("MochiButton(", "MochiIconButton(", "MochiProgressRing(", "yieldToScroll = true")
         for (name in listOf("MochiTextAction", "MochiIconAction")) {
             val implementation = actionsSource.substringAfter("fun $name(").substringBefore("\n}")
@@ -98,6 +99,25 @@ class MochiSourceAdapterContractTest {
             "!tokens.motion.reduced", "!tokens.colors.isFlat", "Role.Button", "selected = state.selected",
             "if (!enabled) disabled()", "ProgressBarRangeInfo.Indeterminate")
         assertFalse(controls.contains("rememberInfiniteTransition"))
+    }
+
+    @Test
+    fun vocabularyAddUsesVisualAccentWithoutSelectionSemantics() {
+        val route = compose.resolve("routes/vocab/VocabularyRoute.kt").readText()
+        val topButton = route.substringAfter("private fun VocabularyTopButton(")
+            .substringBefore("private fun vocabularyError(")
+        val addButton = route.substringAfter("label = \"+\"")
+            .substringBefore("Spacer(modifier")
+        addButton.requireParts("accent = true")
+        topButton.requireParts("accent: Boolean = false", "accent = accent", "contentDescription = description")
+        assertFalse(topButton.contains("selected = accent"))
+        api.requireParts(
+            "val accent: Boolean = false",
+            "state.selected || state.accent",
+            "state.accent -> colors.accent",
+            "selected = state.selected",
+        )
+        controls.requireParts("state.selected -> tokens.colors.onAccentContainer", "state.accent -> tokens.colors.accent")
     }
 
     @Test
