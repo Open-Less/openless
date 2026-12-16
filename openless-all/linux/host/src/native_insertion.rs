@@ -1,5 +1,3 @@
-//! Prefer a focused fcitx5 ticket; otherwise use an explicitly enabled AT-SPI
-//! editable target. No synthetic Ctrl+A/Ctrl+V, IME switching or focus stealing.
 use crate::{
     text_access::{InsertionTarget, TextAccess},
     Fcitx5TextInserter,
@@ -14,8 +12,6 @@ use std::sync::{
     Arc,
 };
 
-// Do not let a failed Fcitx capture redirect output into another IME's
-// retained context. A readable AT-SPI proof is independent; a second IME is not.
 fn second_ime<T>(fcitx_ready: bool, capture: impl FnOnce() -> Option<T>) -> Option<T> {
     if fcitx_ready { None } else { capture() }
 }
@@ -63,15 +59,8 @@ impl TextInserter for LinuxTextInserter {
                 host_context: target,
             });
         }
-        // IBus is usable only when our explicitly registered engine owns a
-        // verified input context. A running daemon alone is not a write grant.
         if let Some(target) = second_ime(fcitx_ready,crate::ibus::capture) { return Some(target); }
-        // Authorized Portal keyboard input is last, and still needs a live
-        // readable AT-SPI field proof; a session grant alone is never focus.
         if let Some(target) = crate::remote_desktop::capture(&self.accessibility) { return Some(target); }
-        // Neither Fcitx5 nor AT-SPI/IBus captured a direct target: still capture the
-        // active front-app identity (Hyprland / Sway / X11) so automatic app
-        // style routing continues working alongside clipboard fallback delivery.
         let app = crate::active_window::active_input_app(&self.accessibility)?;
         Some(CapturedTextTarget {
             inserter: Arc::new(FrozenInserter(None)),
@@ -83,7 +72,6 @@ impl TextInserter for LinuxTextInserter {
         session: SessionId,
         context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
-        // Core already attempted capture. Never query current focus a second time.
         let _ = (session, context);
         Box::pin(async {
             Ok(Arc::new(AccessibilitySession::new(None)) as Arc<dyn TextInsertionSession>)
@@ -159,7 +147,6 @@ impl AccessibilitySession {
                 })??;
             return Ok(InsertOutcome::Inserted);
         }
-        // No native write was dispatched: clipboard fallback cannot duplicate it.
         self.copy_text(text).await?;
         Ok(InsertOutcome::CopiedFallback)
     }

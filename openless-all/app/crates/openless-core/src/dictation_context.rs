@@ -86,15 +86,7 @@ impl Default for DictationStartOptions {
     }
 }
 
-/// User intent that is only known when a recording is stopped.
-///
-/// Android's overlay keeps the existing gesture contract where a left swipe
-/// while recording means "finish and translate". All mutable settings remain
-/// frozen at start; this option may only select between the already captured
-/// normal and translation polish paths. `raw_requested` follows the same
-/// contract for the IME keyboard's own swipe-up-on-mic gesture: `Some(true)`
-/// switches the already-captured context to PolishMode::Raw ("原文") instead
-/// of whatever style pack/mode the session actually started with.
+/// On release, gestures may select raw output or translation from the settings frozen at capture time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DictationStopOptions {
     pub translation_requested: Option<bool>,
@@ -190,7 +182,7 @@ pub use crate::settings::DictationInsertionContext;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingPlan {
     pub microphone_device_name: Option<String>,
-    /// AEC 的扬声器参考源：空字符串 = 自动选默认监听源，`"off"` = 不采集参考。
+    /// An empty device name selects the default monitor. `off` disables reference capture.
     pub aec_reference_device_name: String,
     /// The physical hotkey generation that owns a provisional capture, when
     /// this context is promoted from the native staging path.
@@ -202,10 +194,9 @@ pub struct RecordingPlan {
     /// keep PCM in memory; successful-recording retention is a separate policy.
     pub archive_enabled: bool,
     pub archive_successful_recording: bool,
-    /// 主档案（`<session>.wav`）写「处理后」的 PCM。调试录音两个开关都关时为
-    /// false；quick note / undecided 这类功能必需档案永远为 true。
+    /// Quick notes and undecided captures always require processed PCM.
     pub archive_processed: bool,
-    /// 额外再写一份「处理前」的 `<session>.raw.wav` 供 A/B 对照。
+    /// Save audio before processing for comparison.
     pub archive_raw: bool,
     /// A quick-note or undecided Android capture must not silently continue
     /// without a disk archive when its path cannot be created.
@@ -245,6 +236,7 @@ pub struct DictationContext {
     pub asr_fallback: Option<ProviderInvocation>,
     /// Automatic recovery must not replace a healthy cloud result in a race.
     pub asr_fallback_on_failure_only: bool,
+    pub(crate) failover: crate::channel_failover::Plan,
     pub llm: ProviderInvocation,
     /// Raw may start without an LLM. If translation is requested at stop,
     /// preserve the start-time resolution failure instead of using a disabled
@@ -401,9 +393,7 @@ impl DictationContext {
             eligible_polish_context_turns(recent_history, &style_pack.id, translation_active);
         let asr_fallback =
             local_asr_fallback(preferences, &asr, profile.supports_sherpa_fallback);
-        // 老版本只有总开关 `recordAudioForDebug`，两个子开关是后加的。升级后这两个
-        // 字段都是 false，如果直接按「两个都没开就不落盘」处理，已经打开调试录音的
-        // 用户会突然一段都录不到。所以两个子开关都没开时按「保存处理后」算。
+        // Before separate archive options existed, the master switch saved processed audio.
         let debug_both_off =
             !preferences.debug_archive_processed && !preferences.debug_archive_raw;
         let debug_keep_processed =
@@ -477,6 +467,7 @@ impl DictationContext {
             asr,
             asr_fallback,
             asr_fallback_on_failure_only: false,
+            failover: Default::default(),
             llm,
             deferred_llm_error: None,
             unconfigured_llm_raw: None,
@@ -884,12 +875,7 @@ impl DictationContext {
         updated
     }
 
-    /// Switches to the built-in Raw ("原文") style at stop time, the same
-    /// way with_translation_requested() switches translation on — matches
-    /// the exact mode+prompt pair uses_llm_polisher() checks for the
-    /// "untouched built-in Raw style" passthrough case, so this genuinely
-    /// skips the LLM polish step (not just prompts it to pass the text
-    /// through unchanged).
+    /// Use the exact built-in raw prompt so the polisher can bypass the model.
     pub(crate) fn with_raw_requested(&self, requested: bool) -> Self {
         if !requested {
             return self.clone();
@@ -922,6 +908,11 @@ impl ProviderInvocation {
 }
 
 pub fn build_asr_prompt(phrases: &[String]) -> Option<String> {
+    let included = asr_prompt_phrases(phrases);
+    (!included.is_empty()).then(|| format!("{}.", included.join(", ")))
+}
+
+pub(crate) fn asr_prompt_phrases(phrases: &[String]) -> Vec<&str> {
     let mut included = Vec::new();
     let mut used_chars = 0_usize;
     for phrase in phrases {
@@ -936,10 +927,7 @@ pub fn build_asr_prompt(phrases: &[String]) -> Option<String> {
         included.push(phrase);
         used_chars += added;
     }
-    if included.is_empty() {
-        return None;
-    }
-    Some(format!("{}.", included.join(", ")))
+    included
 }
 
 /// Keep only recent successful turns from the same style pack. The input and
@@ -1353,13 +1341,6 @@ mod tests {
         assert!(prompt.chars().count() <= ASR_PROMPT_CHAR_BUDGET);
     }
 
-    // 调试录音的两个开关独立生效：
-    // - 总开关关 → 不落盘
-    // - 总开关开、子开关都关（老版本只有总开关的配置）→ 主档案存处理后
-    // - 只开处理后 → 主档案存处理后
-    // - 只开处理前 → 主档案存原始（功能不减），不额外多一份
-    // - 都开 → 主档案 + `<session>.raw.wav`
-    // quick note 这类功能必需档案不受开关影响。
     #[test]
     fn debug_archive_switches_decide_what_the_host_writes() {
         fn plan(processed: bool, raw: bool) -> (bool, bool, bool) {
@@ -1390,13 +1371,12 @@ mod tests {
             )
         }
 
-        // 老配置迁移：只有总开关，两个子开关都没开 → 仍然保存处理后。
         assert_eq!(plan(false, false), (true, true, false));
         assert_eq!(plan(true, false), (true, true, false));
         assert_eq!(plan(false, true), (true, false, true));
         assert_eq!(plan(true, true), (true, true, true));
 
-        // quick note 必须始终有处理后档案，否则播放与本地回退会失去 PCM。
+        // Quick notes need processed PCM for playback and local fallback.
         let preferences = UserPreferences {
             record_audio_for_debug: false,
             debug_archive_processed: false,

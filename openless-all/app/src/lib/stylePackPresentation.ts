@@ -4,14 +4,14 @@ import type { PolishMode, StylePack } from './types';
 type DisplayPack = Pick<StylePack, 'id' | 'kind' | 'baseMode' | 'name' | 'description'> &
   Partial<Pick<StylePack, 'tags'>>;
 
-const DEFAULT_NAMES: Record<PolishMode, string> = {
+export const DEFAULT_NAMES: Record<PolishMode, string> = {
   raw: '原文',
   light: '轻度润色',
   structured: '清晰结构',
   formal: '正式表达',
 };
 
-const DEFAULT_DESCRIPTIONS: Record<PolishMode, readonly string[]> = {
+export const DEFAULT_DESCRIPTIONS: Record<PolishMode, readonly string[]> = {
   raw: [
     '尽量保留原话的顺序、语气和信息密度，只做必要断句与标点整理。',
     '尽量保留原话顺序和语气，只做必要的断句与标点整理。',
@@ -39,7 +39,7 @@ const DEFAULT_DESCRIPTIONS: Record<PolishMode, readonly string[]> = {
   ],
 };
 
-const DEFAULT_TAG_KEYS: Record<PolishMode, Readonly<Record<string, string>>> = {
+export const DEFAULT_TAG_KEYS: Record<PolishMode, Readonly<Record<string, string>>> = {
   raw: {
     原文: 'style.modes.raw.name',
     最小改写: 'style.pack.builtinTags.minimalEdits',

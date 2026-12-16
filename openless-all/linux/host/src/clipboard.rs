@@ -1,5 +1,3 @@
-//! Native CLIPBOARD access. Wayland requires the compositor's data-control
-//! protocol; X11 uses selection-owner timestamps. PRIMARY is never collected.
 use openless_core::dictation_references::ClipboardContent;
 use std::sync::{mpsc, OnceLock, Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::time::{Duration,Instant};
@@ -64,7 +62,7 @@ fn start_service() -> Option<Service> {
                     Ok(Request::Image(path,reply)) => { let _ = reply.send(acknowledged(native.image(&path),generation)); }
                     Ok(Request::WriteIfOwned(text,expected,reply)) => {
                         let result = match original(expected,generation) {
-                            None => Ok(None), // A stale generation cannot touch this worker.
+                            None => Ok(None),
                             Some(expected) => acknowledged(native.write_if_owned(text,&expected),generation),
                         };
                         let _ = reply.send(result);
@@ -151,7 +149,6 @@ fn write_offer(request: impl FnOnce(mpsc::Sender<Result<Option<Receipt>, openles
     let Some(service) = service().filter(|service| service.live.load(Ordering::Acquire)) else { return Ok(None); };
     let (tx, rx) = mpsc::channel();
     if service.tx.send(request(tx)).is_err() { return Ok(None); }
-    // The worker may already own the selection even if the receipt was lost.
     rx.recv_timeout(std::time::Duration::from_secs(1)).map_err(|_| openless_core::BackendError::new(
         openless_core::BackendErrorCode::OutcomeUnknown,
         "Clipboard ownership could not be confirmed; inspect the clipboard before retrying",

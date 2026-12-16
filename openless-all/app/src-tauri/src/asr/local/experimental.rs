@@ -17,14 +17,6 @@ use std::sync::{
     Arc, Mutex,
 };
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-#[path = "experimental/textstream.rs"]
-mod textstream;
-
-#[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
-#[path = "experimental/acceptance.rs"]
-pub(crate) mod acceptance;
-
 fn failure(e: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Provider, e.to_string())
 }
@@ -34,19 +26,12 @@ struct Loaded {
     engine: Engine,
 }
 enum Engine {
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     Unavailable,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    Sense(super::sherpa_engine::native::OfflineRecognizer),
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    Gemma(gemma::Handle),
 }
 pub struct ExperimentalNativeRuntime {
     work: Arc<Mutex<()>>,
     loaded: [Arc<Mutex<Option<Loaded>>>; Model::ALL.len()],
     generation: [Arc<AtomicU64>; Model::ALL.len()],
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    textstream: textstream::Runtime,
 }
 fn index(model: Model) -> usize {
     match model {
@@ -61,8 +46,6 @@ impl ExperimentalNativeRuntime {
             work: Arc::new(Mutex::new(())),
             loaded: std::array::from_fn(|_| Arc::new(Mutex::new(None))),
             generation: std::array::from_fn(|_| Arc::new(AtomicU64::new(0))),
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            textstream: textstream::Runtime::default(),
         })
     }
     pub fn unavailable(model: Model) -> Option<String> {
@@ -72,23 +55,6 @@ impl ExperimentalNativeRuntime {
             Model::SenseVoice if cfg!(target_os = "macos") => None,
             Model::SenseVoice => Some("desktopRuntimeRequired".into()),
             Model::EmbeddingGemma => {
-                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-                {
-                    static MAJOR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-                    let major = MAJOR.get_or_init(|| {
-                        std::process::Command::new("/usr/bin/sw_vers")
-                            .arg("-productVersion")
-                            .output()
-                            .ok()
-                            .filter(|o| o.status.success())
-                            .and_then(|o| String::from_utf8(o.stdout).ok())
-                            .and_then(|s| s.trim().split('.').next()?.parse().ok())
-                            .unwrap_or(0)
-                    });
-                    if *major >= 15 {
-                        return None;
-                    }
-                }
                 Some("appleSiliconMac15Required".into())
             }
         }
@@ -137,35 +103,7 @@ impl ExperimentalNativeRuntime {
                     .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
                     .collect::<Vec<_>>();
                 let text = match &mut ready.engine {
-                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                     Engine::Unavailable => return Err(failure("Unsupported experimental runtime")),
-                    #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    Engine::Sense(recognizer) => {
-                        let mut parts = Vec::new();
-                        for chunk in samples.chunks(16_000 * 20) {
-                            check()?;
-                            let stream = recognizer.create_stream().map_err(failure)?;
-                            stream.accept_waveform(16_000, chunk);
-                            let decode_started = std::time::Instant::now();
-                            recognizer.decode(&stream);
-                            log::info!("[experimental-asr] model=sensevoice stage=decode audio_ms={} elapsed_ms={}", chunk.len() / 16, decode_started.elapsed().as_millis());
-                            let text = stream
-                                .get_result()
-                                .ok_or_else(|| failure("SenseVoice returned no result"))?
-                                .text;
-                            parts.push(text);
-                            if !pacer.checkpoint(|| check().is_err()) {
-                                check()?;
-                            }
-                        }
-                        openless_core::asr::whisper::join_transcript_chunks(&parts)
-                    }
-                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-                    Engine::Gemma(handle) => {
-                        let result = handle.transcribe(&samples, budget, &|| check().is_err());
-                        check()?;
-                        result?
-                    }
                 };
                 check()?;
                 Ok(text)
@@ -186,10 +124,6 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
     }
     fn ensure_engine(&self, model: Model) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async move {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            if model == Model::SenseVoice {
-                super::sherpa_engine::prepare().await.map_err(failure)?;
-            }
             let _ = model;
             Ok(())
         })
@@ -199,18 +133,11 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
         model: Model,
         directory: PathBuf,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        if model == Model::TextStream {
-            return Box::pin(textstream::install(directory));
-        }
         let _ = (model, directory);
         Box::pin(async { Ok(()) })
     }
     fn installed(&self, model: Model, directory: &std::path::Path) -> bool {
         if model == Model::TextStream {
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            return textstream::installed(directory);
-            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
             return false;
         }
         let _ = directory;
@@ -249,21 +176,6 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
                 *slot = None;
                 let loading = std::time::Instant::now();
                 let engine = match model {
-                    #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    Model::SenseVoice => {
-                        Engine::Sense(
-                            super::sherpa_engine::native::OfflineRecognizer::create(
-                                openless_core::SherpaModelFamily::SenseVoice,
-                                &directory,
-                            ).map_err(failure)?,
-                        )
-                    }
-                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-                    Model::EmbeddingGemma => {
-                        Engine::Gemma(gemma::Handle::load(&directory, budget, &|| {
-                            generation.load(Ordering::Acquire) != expected
-                        })?)
-                    }
                     #[allow(unreachable_patterns)]
                     _ => return Err(failure("Unsupported experimental runtime")),
                 };
@@ -290,10 +202,6 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
         })
     }
     fn release(&self, model: Model) -> BoxFuture<'static, Result<(), BackendError>> {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        if model == Model::TextStream {
-            return self.textstream.stop();
-        }
         self.generation[index(model)].fetch_add(1, Ordering::AcqRel);
         let loaded = Arc::clone(&self.loaded[index(model)]);
         Box::pin(async move {
@@ -324,13 +232,6 @@ impl TranscriptionEngine for ExperimentalTranscriptionEngine {
             let model = Model::from_provider(context.asr.provider_type.as_str())
                 .ok_or_else(|| failure("Unknown experimental provider"))?;
             let (directory, generation) = models.lease(model)?;
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            if model == Model::TextStream {
-                return runtime
-                    .textstream
-                    .start(directory, models, generation, _partials)
-                    .await;
-            }
             runtime.prepare(model, directory.clone()).await?;
             models.check_lease(model, generation)?;
             Ok(Arc::new(ExperimentalSession {
@@ -424,110 +325,3 @@ impl TranscriptionSession for ExperimentalSession {
         Box::pin(async { Ok(()) })
     }
 }
-
-#[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
-mod tests {
-    use super::*;
-    async fn smoke(model: Model, variable: &str) {
-        if model == Model::SenseVoice {
-            super::super::sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
-                .await
-                .unwrap();
-        }
-        let directory = PathBuf::from(
-            std::env::var_os(variable)
-                .expect("set the model-directory environment variable for this ignored smoke test"),
-        );
-        let runtime = ExperimentalNativeRuntime::new();
-        let started = std::time::Instant::now();
-        runtime.prepare(model, directory.clone()).await.unwrap();
-        let load = started.elapsed();
-        let warm_started = std::time::Instant::now();
-        runtime.prepare(model, directory.clone()).await.unwrap();
-        let warm_prepare = warm_started.elapsed();
-        let wav = std::fs::read(
-            std::env::var_os("OPENLESS_ASR_ENGLISH_TEST_WAV")
-                .expect("provide the English 16kHz PCM smoke-test WAV"),
-        )
-        .unwrap();
-        let samples = super::super::test_run::decode_wav_16k_mono(&wav).unwrap();
-        let pcm = samples
-            .iter()
-            .flat_map(|s| ((s * 32768.0).clamp(-32768.0, 32767.0) as i16).to_le_bytes())
-            .collect();
-        let inference = std::time::Instant::now();
-        let text = runtime
-            .transcribe(model, directory, pcm, Arc::new(AtomicBool::new(false)))
-            .await
-            .unwrap();
-        println!(
-            "{model:?}: load={load:?} warm_prepare={warm_prepare:?} inference={:?} audio={:.3}s text={text}",
-            inference.elapsed(),
-            samples.len() as f64 / 16000.0
-        );
-        let normalized = text.to_lowercase();
-        assert!(
-            normalized.contains("hello")
-                && normalized.contains("test")
-                && normalized.contains("system"),
-            "unexpected fixture transcription: {text}"
-        );
-        runtime.release(model).await.unwrap();
-    }
-    #[tokio::test]
-    #[ignore = "requires pinned SenseVoice package; no download in the test"]
-    async fn sensevoice_recognizes_public_fixture() {
-        smoke(Model::SenseVoice, "OPENLESS_SENSEVOICE_MODEL_DIR").await;
-    }
-    #[tokio::test]
-    #[ignore = "requires the pinned SenseVoice package and a 16 kHz Mandarin fixture"]
-    async fn sensevoice_recognizes_mandarin() {
-        super::super::sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
-            .await
-            .unwrap();
-        let directory = PathBuf::from(
-            std::env::var_os("OPENLESS_SENSEVOICE_MODEL_DIR").expect("model directory"),
-        );
-        let wav = std::fs::read(
-            std::env::var_os("OPENLESS_SENSEVOICE_CHINESE_WAV").expect("Mandarin WAV path"),
-        )
-        .unwrap();
-        let samples = super::super::test_run::decode_wav_16k_mono(&wav).unwrap();
-        let pcm = samples
-            .iter()
-            .flat_map(|s| ((s * 32768.0).clamp(-32768.0, 32767.0) as i16).to_le_bytes())
-            .collect();
-        let runtime = ExperimentalNativeRuntime::new();
-        runtime
-            .prepare(Model::SenseVoice, directory.clone())
-            .await
-            .unwrap();
-        let text = runtime
-            .transcribe(
-                Model::SenseVoice,
-                directory,
-                pcm,
-                Arc::new(AtomicBool::new(false)),
-            )
-            .await
-            .unwrap();
-        println!("SenseVoice Mandarin: {text}");
-        assert!(
-            text.chars()
-                .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
-                .count()
-                >= 4
-        );
-        runtime.release(Model::SenseVoice).await.unwrap();
-    }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    #[tokio::test]
-    #[ignore = "requires pinned English Core ML package and macOS 15+"]
-    async fn gemma_recognizes_public_fixture() {
-        smoke(Model::EmbeddingGemma, "OPENLESS_GEMMA_MODEL_DIR").await;
-    }
-}
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-#[path = "experimental/gemma.rs"]
-mod gemma;

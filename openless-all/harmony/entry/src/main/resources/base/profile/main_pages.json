@@ -1,9 +1,6 @@
 {
   "src": [
     "pages/Index",
-    "pages/InputMethodPanel",
-    "pages/ImeSystemDataPage",
-    "pages/ImeTextCardPage",
-    "pages/RemoteMicrophonePage"
+    "pages/InputMethodPanel"
   ]
 }

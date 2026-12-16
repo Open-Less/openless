@@ -1,26 +1,5 @@
 import type { AudioDspConfig } from './types';
 
-// Match AudioProcessor::new and AudioDspConfig::normalized's effect precedence.
-// Keep numeric bounds and processing-order validation in the core.
-export function resolveAudioDspEffects(config: AudioDspConfig, playbackEchoEnabled = false) {
-  const aecBlockedBy = config.androidAecEnabled ? 'systemAec'
-    : config.androidNoiseSuppressionEnabled ? 'systemNoise'
-    : playbackEchoEnabled ? 'playbackEcho' : null;
-  const aecMode = aecBlockedBy ? 'off' : config.aecMode;
-  const noiseBlockedBy = config.androidNoiseSuppressionEnabled ? 'systemNoise'
-    : aecMode === 'model' ? 'modelAec' : null;
-  return {
-    aecBlockedBy,
-    noiseBlockedBy,
-    config: {
-      ...config,
-      aecMode,
-      noiseReduction: noiseBlockedBy ? 'off' : config.noiseReduction,
-      agcEnabled: !config.androidAgcEnabled && config.agcEnabled,
-    } satisfies AudioDspConfig,
-  };
-}
-
 export const defaultAudioDsp: AudioDspConfig = {
   aecMode: 'off',
   androidAecEnabled: false,

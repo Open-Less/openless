@@ -33,6 +33,23 @@ impl QaRuntimeAdapter for QaPlatform {
         panic!("text edit must not start a microphone")
     }
 
+    fn prepare_selection_edit(
+        &self,
+        _: SessionId,
+        _: SessionId,
+        capture: openless_core::SelectionCapture,
+        instruction: String,
+    ) -> BoxFuture<'static, Result<QaInput, BackendError>> {
+        assert_eq!(capture.text, "source");
+        Box::pin(async move {
+            Ok(QaInput {
+                text: instruction,
+                selection_text: Some(capture.text),
+                selection_source_app: capture.source_app,
+            })
+        })
+    }
+
     fn finish_recording(&self, _: SessionId) -> BoxFuture<'static, Result<QaInput, BackendError>> {
         panic!("text edit must not finish a microphone")
     }

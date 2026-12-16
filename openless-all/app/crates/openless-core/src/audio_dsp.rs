@@ -11,7 +11,6 @@ pub enum NoiseReduction {
     Spectral,
 }
 
-/// 回声消除算法：`Off`、`Light`（NLMS）或 `Model`（神经网络）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AecMode {
@@ -24,7 +23,7 @@ pub enum AecMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioDspStage {
-    /// 声学回声消除（链路第一级，需要 far-end 参考信号）。
+    /// Requires playback reference samples.
     AcousticEchoCancellation,
     NoiseReduction,
     Dereverb,
@@ -51,7 +50,6 @@ impl AudioDspStage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AudioDspConfig {
-    /// 声学回声消除算法（反序列化兼容老布尔配置 `aecEnabled`）。
     #[serde(default, deserialize_with = "deserialize_aec_mode")]
     pub aec_mode: AecMode,
     pub noise_reduction: NoiseReduction,
@@ -69,7 +67,7 @@ pub struct AudioDspConfig {
     pub equalizer_enabled: bool,
     pub equalizer_preamp_db: i8,
     pub equalizer_bands_db: [i8; 10],
-    /// 7 级处理链路顺序（兼容补齐老 6 级配置中缺失的 AEC）。
+    /// Older saved chains omit the echo canceller.
     #[serde(
         default = "default_processing_order",
         deserialize_with = "deserialize_processing_order"
@@ -107,7 +105,7 @@ where
     Ok(order)
 }
 
-/// 接受三种写法：新枚举名（`off`/`light`/`model`）、老布尔值（`true`→`light`）。
+/// Legacy `aecEnabled: true` selects the lightweight filter.
 fn deserialize_aec_mode<'de, D>(deserializer: D) -> Result<AecMode, D::Error>
 where
     D: serde::Deserializer<'de>,

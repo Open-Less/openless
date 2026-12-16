@@ -1,0 +1,640 @@
+use super::*;
+use gpui_component::input::Input as TextInput;
+
+fn control(
+    state: &Input,
+    name: SharedString,
+    index: usize,
+    height: f32,
+    e: &Editor,
+    p: Palette,
+) -> Div {
+    let busy = e.saving;
+    let field = TextInput::new(state)
+        .appearance(false)
+        .disabled(busy)
+        .tab_index(index as isize)
+        .w_full()
+        .h(dp(height))
+        .min_h(dp(height))
+        .border_1()
+        .border_color(if e.focused == Some(state.entity_id()) {
+            p.blue
+        } else {
+            transparent_black()
+        })
+        .rounded(dp(15.))
+        .text_size(dp(13.))
+        .line_height(dp(21.))
+        .px(dp(12.))
+        .bg(if height > 36. { p.bg } else { p.surface })
+        .when(height > 36., |d| d.py(dp(11.)))
+        .text_color(p.ink);
+    let mut container = div().w_full().min_w_0().child(field);
+    if e.reveal.get() == Some(state.entity_id()) {
+        e.reveal.set(None);
+        let scroll = e.scroll.clone();
+        container = container.on_children_prepainted(move |bounds, w, cx| {
+            let Some(field) = bounds.first().copied() else {
+                return;
+            };
+            let scroll = scroll.clone();
+            w.defer(cx, move |w, _| {
+                let viewport = scroll.bounds();
+                let top = viewport.top() + w.rem_size() * 1.75;
+                let bottom = viewport.bottom() - w.rem_size() * 4.5;
+                let shift = if field.top() < top || field.size.height > bottom - top {
+                    field.top() - top
+                } else {
+                    (field.bottom() - bottom).max(px(0.))
+                };
+                if shift.abs() > px(1.) {
+                    let mut offset = scroll.offset();
+                    offset.y -= shift;
+                    scroll.set_offset(offset);
+                    w.refresh();
+                }
+            });
+        });
+    }
+    crate::access::input(container, state, name, false, busy)
+}
+
+fn field_title(text: SharedString, p: Palette) -> Div {
+    label(text, 12., p.ink)
+        .font_weight(FontWeight::SEMIBOLD)
+        .line_height(dp(18.))
+}
+
+fn group(p: Palette) -> Div {
+    col()
+        .flex_shrink_0()
+        .p(dp(16.))
+        .gap(dp(12.))
+        .rounded(dp(16.))
+        .border_1()
+        .border_color(p.line)
+        .bg(p.ink.opacity(0.04))
+}
+
+impl Workspace {
+    pub(crate) fn style_editor_layer(&self, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let layer = &self.motion.drawer;
+        let Some(e) = self.packs.editor.as_ref() else {
+            return layer.fade_out(w);
+        };
+        let p = self.p;
+        let columns = if self.prefs.stacked_row_layout || self.size.width <= 720. {
+            1
+        } else {
+            2
+        };
+        let item = |(i, (property, state)): (usize, &(Property, Input))| {
+            let title = self.t(property.field());
+            let prompt = match property {
+                Property::Dictation => Some((
+                    "style.pack.dictationPromptHint",
+                    "style.pack.promptChars",
+                    &e.draft.prompt,
+                )),
+                Property::Selection => Some((
+                    "style.pack.selectionPromptHint",
+                    "style.pack.selectionChars",
+                    &e.draft.selection_prompt,
+                )),
+                Property::Voice => Some((
+                    "style.pack.voiceEditPromptHint",
+                    "style.pack.selectionChars",
+                    &e.draft.voice_edit_prompt,
+                )),
+                _ => None,
+            };
+            let mut field = col().w_full().gap(dp(6.)).flex_shrink_0();
+            if let Some((hint, count, value)) = prompt {
+                field = field
+                    .child(
+                        row()
+                            .justify_between()
+                            .gap(dp(8.))
+                            .child(field_title(title.clone(), p))
+                            .child(
+                                p.badge(self.lang.count(count, value.encode_utf16().count()))
+                                    .rounded_full()
+                                    .bg(p.ink.opacity(0.06)),
+                            ),
+                    )
+                    .child(paragraph(self.t(hint), 11.5, p.secondary));
+            } else {
+                field = field.child(field_title(title.clone(), p));
+            }
+            field
+                .child(control(state, title, i, property.height(), e, p))
+                .when(*property == Property::Model, |d| {
+                    d.child(paragraph(
+                        self.t("style.pack.fieldModelHint"),
+                        11.5,
+                        p.secondary,
+                    ))
+                })
+        };
+        let fields = || e.fields.iter().enumerate();
+        let grid = || {
+            div()
+                .grid()
+                .grid_cols(columns)
+                .w_full()
+                .gap(dp(16.))
+                .flex_shrink_0()
+        };
+        let meta = grid().children(fields().take(4).map(item));
+        let model = grid().children(fields().skip(5).take(2).map(item));
+        let body = col()
+            .id("editor-content")
+            .track_scroll(&e.scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(dp(16.))
+            .p(dp(18.))
+            .pb(dp(120.))
+            .child(meta)
+            .children(fields().skip(4).take(1).map(item))
+            .child(model)
+            .children(fields().skip(7).map(item))
+            .when(!self.packs.selection, |d| {
+                d.child(self.runtime_directives(e))
+            })
+            .child(self.style_metadata(e, columns))
+            .child(self.example_list(e, columns, cx));
+        let panel = col()
+            .id("style-editor")
+            .relative()
+            .h_full()
+            .w(dp(760.))
+            .max_w_full()
+            .bg(p.card)
+            .rounded(dp(30.))
+            .shadow_xl()
+            .occlude()
+            .overflow_hidden()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(self.editor_header(e, cx))
+            .child(body)
+            .child(self.motion.drawer_dock.show(
+                e.opened,
+                crate::motion::Effect::DrawerContent,
+                self.editor_dock(e, cx),
+                w,
+            ));
+        Some(
+            row()
+                .id("style-backdrop")
+                .map(crate::access::modal)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .justify_end()
+                .occlude()
+                .p(px(16.))
+                .on_click(self.click(cx, |s, w, cx| s.close_style_editor(false, w, cx)))
+                .child(layer.scrim(
+                    Hsla::from(rgb(0x03050a)).opacity(if p.dark { 0.58 } else { 0.26 }),
+                    w,
+                ))
+                .child(
+                    layer
+                        .panel
+                        .show(e.opened, crate::motion::Effect::Drawer, panel, w),
+                )
+                .into_any_element(),
+        )
+    }
+    fn editor_header(&self, e: &Editor, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let pack = &e.draft;
+        let active = if self.packs.selection {
+            self.prefs.selection_polish_style_pack_id == pack.id
+        } else {
+            self.prefs.active_style_pack_id == pack.id
+        };
+        let badge = |text| {
+            p.badge(text)
+                .bg(p.ink.opacity(0.06))
+                .rounded_full()
+                .px(dp(8.))
+                .h(dp(24.))
+                .flex_shrink_0()
+        };
+        let title = row()
+            .gap(dp(8.))
+            .w_full()
+            .flex_wrap()
+            .child(
+                label(self.t("style.pack.editorTitle"), 15., p.ink)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex_shrink_0(),
+            )
+            .child(
+                badge(self.t("style.pack.imported"))
+                    .bg(p.subtle)
+                    .text_color(p.blue),
+            )
+            .child(badge(self.lang.mode(pack.base_mode)))
+            .when(active, |d| {
+                d.child(
+                    badge(self.t("style.pack.active"))
+                        .bg(p.ink)
+                        .text_color(p.bg),
+                )
+            })
+            .when(e.dirty(), |d| d.child(badge(self.t("style.pack.unsaved"))));
+        let description = self.t(if self.packs.selection {
+            "style.pack.selectionPromptEditorDesc"
+        } else {
+            "style.pack.dictationPromptEditorDesc"
+        });
+        let action = self.t(if active {
+            "style.pack.active"
+        } else if self.packs.selection {
+            "style.pack.useForSelection"
+        } else {
+            "style.pack.activate"
+        });
+        let key = pack.id.clone();
+        let activate = p
+            .solid(
+                "editor-activate",
+                if active { p.surface } else { p.accent() },
+            )
+            .named(action.clone())
+            .h(dp(27.))
+            .px(dp(12.))
+            .child(icon("check", 14., if active { p.text } else { white() }))
+            .child(action)
+            .when_else(
+                active || e.saving || self.packs.activating,
+                |d| d.opacity(0.55).cursor_default(),
+                |d| d.on_press(self.click(cx, move |s, _, cx| s.activate_style(key.clone(), cx))),
+            );
+        col()
+            .flex_shrink_0()
+            .gap(dp(6.))
+            .px(dp(18.))
+            .py(dp(16.))
+            .border_b_1()
+            .border_color(p.line)
+            .child(
+                row()
+                    .gap(dp(10.))
+                    .items_start()
+                    .child(col().flex_1().gap(dp(4.)).child(title).child(paragraph(
+                        description,
+                        12.,
+                        p.secondary,
+                    )))
+                    .child(activate)
+                    .child(
+                        p.tool("editor-close", "x", self.t("style.pack.closeEditor"))
+                            .size(dp(27.))
+                            .on_press(
+                                self.click(cx, |s, w, cx| s.close_style_editor(false, w, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .min_h(dp(18.))
+                    .flex_shrink_0()
+                    .when_some(e.problem.clone(), |d, text| {
+                        d.child(paragraph(text, 12., p.red))
+                    }),
+            )
+    }
+
+    fn runtime_directives(&self, e: &Editor) -> Div {
+        let p = self.p;
+        let mut card = group(p).child(
+            col()
+                .gap(dp(4.))
+                .child(field_title(self.t("style.pack.runtimeTitle"), p))
+                .child(paragraph(
+                    self.t("style.pack.runtimeDesc"),
+                    12.,
+                    p.secondary,
+                )),
+        );
+        if let Some(error) = &e.preview_error {
+            return card.child(paragraph(error.clone(), 12., p.red));
+        }
+        if let Some(preview) = &e.preview {
+            for (key, body, enabled) in [
+                (
+                    "Context",
+                    &preview.context_premise,
+                    preview.includes_context_premise,
+                ),
+                (
+                    "Hotword",
+                    &preview.hotword_block,
+                    preview.includes_hotword_block,
+                ),
+                (
+                    "History",
+                    &preview.history_instruction,
+                    preview.includes_history_instruction,
+                ),
+            ] {
+                let t = |suffix| self.t(&format!("style.pack.runtime{key}{suffix}"));
+                let status = self.t(if enabled {
+                    "style.pack.runtimeActive"
+                } else {
+                    "style.pack.runtimeInactive"
+                });
+                card = card.child(
+                    col()
+                        .gap(dp(5.))
+                        .p(dp(12.))
+                        .bg(p.bg)
+                        .rounded(dp(14.))
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(field_title(t("Title"), p))
+                                .child(
+                                    p.badge(status)
+                                        .text_color(if enabled { p.green } else { p.secondary })
+                                        .bg(p.surface)
+                                        .rounded_full(),
+                                ),
+                        )
+                        .child(paragraph(t("Desc"), 11.5, p.secondary))
+                        .child(paragraph(
+                            if enabled && !body.is_empty() {
+                                SharedString::from(body.clone())
+                            } else {
+                                t("Empty")
+                            },
+                            12.,
+                            if enabled { p.text } else { p.secondary },
+                        )),
+                );
+            }
+        } else {
+            card = card.child(label(self.t("common.loading"), 12., p.muted));
+        }
+        card.child(paragraph(
+            self.t("style.pack.runtimePreviewOmittedFrontApp"),
+            11.5,
+            p.secondary,
+        ))
+    }
+
+    fn style_metadata(&self, e: &Editor, columns: u16) -> Div {
+        let p = self.p;
+        let pack = &e.initial;
+        let updated = pack
+            .updated_at
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|date| {
+                date.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|| pack.updated_at.clone().unwrap_or_else(|| "—".into()));
+        col()
+            .gap(dp(10.))
+            .flex_shrink_0()
+            .child(field_title(self.t("style.pack.metaTitle"), p))
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(if columns == 1 { 1 } else { 3 })
+                    .w_full()
+                    .gap(dp(12.))
+                    .children(
+                        [
+                            ("style.pack.metaSource", self.t("style.pack.imported")),
+                            ("style.pack.metaBaseMode", self.lang.mode(pack.base_mode)),
+                            ("style.pack.metaUpdatedAt", updated.into()),
+                        ]
+                        .map(|(name, value)| {
+                            col()
+                                .gap(dp(4.))
+                                .p(dp(12.))
+                                .rounded(dp(14.))
+                                .bg(p.bg)
+                                .child(paragraph(self.t(name), 11.5, p.secondary))
+                                .child(paragraph(value, 13., p.ink))
+                        }),
+                    ),
+            )
+    }
+
+    fn example_list(&self, e: &Editor, columns: u16, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let add = |id: &'static str| {
+            p.button(id, self.t("style.pack.addExample"))
+                .h(dp(28.))
+                .when(!e.saving, |d| {
+                    d.on_press(self.click(cx, |s, w, cx| s.add_style_example(w, cx)))
+                })
+        };
+        col()
+            .gap(dp(12.))
+            .flex_shrink_0()
+            .child(
+                row()
+                    .gap(dp(12.))
+                    .child(
+                        col()
+                            .gap(dp(4.))
+                            .flex_1()
+                            .child(field_title(self.t("style.pack.examplesTitle"), p))
+                            .child(paragraph(
+                                self.t("style.pack.examplesDesc"),
+                                12.,
+                                p.secondary,
+                            )),
+                    )
+                    .child(add("add-example")),
+            )
+            .when(e.examples.is_empty(), |d| {
+                d.child(
+                    self.empty_state(
+                        "style-examples-empty",
+                        EmptySize::Row,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.examplesTitle"),
+                    )
+                    .primary(EmptyAction::new(
+                        "first-example",
+                        self.t("emptyStates.firstUse.examplesAdd"),
+                        self.click(cx, |s, w, cx| s.add_style_example(w, cx)),
+                    )),
+                )
+            })
+            .children(e.examples.iter().enumerate().map(|(i, fields)| {
+                let key = fields[0].entity_id();
+                let start = e.fields.len() + i * 3;
+                let heading = row()
+                    .gap(dp(8.))
+                    .child(label(format!("#{}", i + 1), 12., p.secondary))
+                    .child(
+                        control(&fields[0], example_title(self.lang, i), start, 36., e, p).flex_1(),
+                    )
+                    .child(
+                        p.tool(("remove-example", key), "trash", self.t("common.delete"))
+                            .when(!e.saving, |d| {
+                                d.on_press(
+                                    self.click(cx, move |s, w, cx| {
+                                        s.remove_style_example(key, w, cx)
+                                    }),
+                                )
+                            }),
+                    );
+                let text = div()
+                    .grid()
+                    .grid_cols(columns)
+                    .gap(dp(12.))
+                    .w_full()
+                    .children(
+                        [
+                            ("style.pack.exampleInput", 1),
+                            ("style.pack.exampleOutput", 2),
+                        ]
+                        .map(|(name, n)| {
+                            col()
+                                .gap(dp(6.))
+                                .child(field_title(self.t(name), p))
+                                .child(control(&fields[n], self.t(name), start + n, 110., e, p))
+                        }),
+                    );
+                group(p).child(heading).child(text)
+            }))
+    }
+
+    fn editor_dock(&self, e: &Editor, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let active = e.dirty();
+        let pill = |id: &'static str| {
+            row()
+                .id(id)
+                .gap(dp(4.))
+                .p(dp(5.))
+                .flex_shrink_0()
+                .rounded(dp(24.))
+                .shadow_md()
+                .occlude()
+                .bg(p.card.opacity(0.97))
+                .border_1()
+                .border_color(p.ink.opacity(0.14))
+        };
+        let ghost = |key: &'static str, glyph: &str, ink: Hsla| {
+            let name = self.t(key);
+            p.control(key)
+                .named(name.clone())
+                .px(dp(10.))
+                .h(dp(27.))
+                .rounded_full()
+                .text_color(ink)
+                .child(icon(glyph, 14., ink))
+                .child(name)
+        };
+        let id = e.initial.id.clone();
+        let remove = id.clone();
+        let publish = self.packs.market.signed_in;
+        let left = pill("style-share")
+            .child(
+                ghost("style.pack.exportZip", "archive", p.text).when(!e.saving, |d| {
+                    d.on_press(self.click(cx, move |s, _, cx| {
+                        if s.packs.editor.as_ref().is_some_and(Editor::dirty) {
+                            s.toast(s.t("style.pack.exportDirtyFirst"), true, cx);
+                        } else {
+                            s.export_style(&id, cx);
+                        }
+                    }))
+                }),
+            )
+            .child(
+                ghost(
+                    if e.initial.origin_pack_id.is_some() {
+                        "style.pack.updateMarketplace"
+                    } else {
+                        "style.pack.publishMarketplace"
+                    },
+                    "cloud",
+                    p.text,
+                )
+                .when_else(
+                    publish && !e.saving,
+                    |d| d.on_press(self.click(cx, |s, w, cx| s.save_style(true, w, cx))),
+                    |d| {
+                        let hint = self.t("style.pack.publishDisabledHint");
+                        d.opacity(0.55).cursor_default().hover_label(hint)
+                    },
+                ),
+            );
+        let save_label = self.t("style.pack.save");
+        let save_name = self.t(if e.saving {
+            "common.saving"
+        } else {
+            "style.pack.save"
+        });
+        let save_fg = if active { white() } else { p.text };
+        let right = pill("style-changes")
+            .child(
+                ghost("style.pack.revert", "refresh", p.text).when_else(
+                    active && !e.saving,
+                    |d| d.on_press(self.click(cx, |s, w, cx| s.restore_style(w, cx))),
+                    |d| d.opacity(0.4).cursor_default(),
+                ),
+            )
+            .child(
+                ghost("style.pack.deleteImported", "trash", p.red).when_else(
+                    !e.saving,
+                    |d| {
+                        d.on_press(self.click(cx, move |s, w, cx| s.remove_style(&remove, w, cx)))
+                    },
+                    |d| d.opacity(0.4).cursor_default(),
+                ),
+            )
+            .child(
+                p.morph(
+                    "save-style",
+                    p.solid(
+                        "save-style",
+                        if active {
+                            p.accent()
+                        } else {
+                            p.ink.opacity(0.08)
+                        },
+                    )
+                    .named(save_name)
+                    .rounded_full()
+                    .text_color(save_fg)
+                    .when_else(
+                        active && !e.saving,
+                        |d| d.on_press(self.click(cx, |s, w, cx| s.save_style(false, w, cx))),
+                        |d| d.opacity(0.55).cursor_default(),
+                    ),
+                    save_label,
+                    save_fg,
+                )
+                .height(27.)
+                .pad_x(12.)
+                .leading("check", 14., save_fg)
+                .busy(e.saving),
+            );
+        row()
+            .absolute()
+            .bottom(dp(16.))
+            .left(dp(16.))
+            .right(dp(16.))
+            .gap(dp(10.))
+            .flex_wrap()
+            .justify_between()
+            .child(left)
+            .child(right)
+    }
+}

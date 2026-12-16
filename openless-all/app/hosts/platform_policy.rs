@@ -8,9 +8,9 @@ use openless_core::{
     shared_types::{MacosNewlineMode, UserPreferences},
 };
 
-#[path = "../../windows/src-tauri/src/keyboard_policy.rs"]
+#[path = "../../windows/host/src/keyboard_policy.rs"]
 mod keyboard_policy;
-#[path = "../../macos/src-tauri/src/newline_policy.rs"]
+#[path = "../../macos/host/src/newline_policy.rs"]
 mod newline_policy;
 
 pub struct HostPlatformPolicy;

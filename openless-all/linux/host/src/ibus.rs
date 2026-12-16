@@ -1,5 +1,3 @@
-//! Optional IBus Engine bridge. Explicit registration only; never writes to a
-//! foreign InputContext or silently switches the user's selected input method.
 use futures_util::future::BoxFuture;
 use openless_core::{
     ports::{CapturedTextTarget, NoopHostContextAdapter},
@@ -154,8 +152,6 @@ pub fn enable() -> Result<Value, BackendError> {
     };
     nonblocking(bridge.input.as_raw_fd()).map_err(|_| failure(false))?;
     nonblocking(bridge.output.as_raw_fd()).map_err(|_| failure(false))?;
-    // GI/IBus initialization may need more than one scheduling slice. No auto-retry
-    // after this explicit attempt and no daemon/default-engine manipulation.
     let value = bridge.call("status", None, None)?;
     if value["registered"] != true {
         return Err(failure(false));
@@ -311,7 +307,6 @@ mod tests {
     #[test]
     fn disabled_engine_never_activates_or_switches_a_daemon() {
         assert!(failure(true).code == BackendErrorCode::OutcomeUnknown);
-        // The bridge is absent unless the enable API was explicitly requested.
         assert!(slot().lock().unwrap().is_none());
         assert!(capture().is_none());
     }

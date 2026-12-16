@@ -88,7 +88,7 @@ export function Overview({ onOpenHistory, onOpenSettings }: OverviewProps) {
   return (
     <div
       className="ol-overview-dashboard"
-      data-mobile={mobile || undefined}
+      data-mobile={true}
       data-ol-overview-pending={
         (history.data === null && history.error === null) ||
         (activity.data === null && activity.error === null) ||
@@ -127,10 +127,7 @@ export function Overview({ onOpenHistory, onOpenSettings }: OverviewProps) {
         history={history.data ?? emptyHistory}
         historyError={history.error !== null && history.data === null}
       />
-      <section
-        className="ol-grid-12 ol-grid-fill ol-overview-lower"
-        data-columns={mobile ? '1' : undefined}
-      >
+      <section className="ol-grid-12 ol-grid-fill ol-overview-lower" data-columns={'1'}>
         <PeriodMetricsCard
           series={series}
           period={period}

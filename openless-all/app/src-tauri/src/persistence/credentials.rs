@@ -9,24 +9,10 @@ use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 mod macos_vault;
 
-#[cfg(target_os = "macos")]
-mod macos_keychain;
-
-#[cfg(target_os = "macos")]
-static MACOS_SINGLE_ITEM_VAULT: OnceLock<Mutex<macos_vault::SingleItemVault>> = OnceLock::new();
-
-#[cfg(target_os = "macos")]
-fn macos_single_item_vault() -> &'static Mutex<macos_vault::SingleItemVault> {
-    MACOS_SINGLE_ITEM_VAULT.get_or_init(|| Mutex::new(Default::default()))
-}
-
 pub use openless_core::{ChannelKind, ChannelSummary, ChannelTestSummary};
-
-#[cfg(not(target_os = "android"))]
-use anyhow::anyhow;
 
 const LEGACY_CREDS_DIR: &str = env!("OPENLESS_BUILD_LEGACY_DIR");
 const LEGACY_CREDS_FILE: &str = "credentials.json";
@@ -34,7 +20,6 @@ const LEGACY_CREDS_FILE: &str = "credentials.json";
 const KEYRING_CREDENTIALS_ACCOUNT: &str = "credentials.v1";
 const KEYRING_CREDENTIALS_CHUNK_PREFIX: &str = "credentials.v1.chunk.";
 const KEYRING_SINGLE_CREDENTIALS_ACCOUNT: &str = "credentials.v2";
-#[cfg(target_os = "android")]
 const ANDROID_CREDENTIALS_FILE: &str = "credentials.enc.json";
 const RESERVED_EXTRA_HEADER_NAMES: &[&str] = &[
     "authorization",
@@ -43,7 +28,7 @@ const RESERVED_EXTRA_HEADER_NAMES: &[&str] = &[
     "host",
     "content-length",
 ];
-#[cfg(any(not(any(target_os = "macos", target_os = "android")), test))]
+#[cfg(test)]
 const KEYRING_CHUNK_MAX_UTF16_UNITS: usize = 1000;
 
 static CREDENTIALS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -51,19 +36,13 @@ static SYNC_WRITE_GATE: OnceLock<
     Mutex<Option<std::sync::Arc<openless_core::credentials::SyncWriteGate>>>,
 > = OnceLock::new();
 
-#[cfg(not(target_os = "android"))]
-static SINGLE_ITEM_MIGRATION_ATTEMPTED: AtomicBool = AtomicBool::new(false);
-#[cfg(not(target_os = "android"))]
-static LEGACY_KEYRING_PROBE: OnceLock<Result<Option<CredsRoot>, String>> = OnceLock::new();
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(test)]
 static VAULT_SOURCE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 static MARKETPLACE_TOKEN_REJECTED: AtomicBool = AtomicBool::new(false);
 
-#[cfg(target_os = "android")]
 static ANDROID_MARKETPLACE_TOKEN: OnceLock<Mutex<Option<MarketplaceGithubToken>>> = OnceLock::new();
 
-#[cfg(target_os = "android")]
 static ANDROID_MARKETPLACE_LEGACY_SCRUBBED: OnceLock<Mutex<bool>> = OnceLock::new();
 
 fn credentials_lock() -> &'static Mutex<()> {
@@ -207,108 +186,11 @@ fn validate_sync_key(value: &openless_core::SecretValue) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "macos")))]
-fn read_sync_secret_raw(
-    account: &openless_core::credentials::SyncSecretAccount,
-) -> Result<Option<openless_core::SecretValue>> {
-    get_keyring_password(account.as_str())?
-        .map(|raw| {
-            let value = openless_core::SecretValue::new(raw);
-            validate_sync_key(&value)?;
-            Ok(value)
-        })
-        .transpose()
-}
-
-#[cfg(not(any(target_os = "android", target_os = "macos")))]
-fn write_sync_secret_raw(
-    account: &openless_core::credentials::SyncSecretAccount,
-    value: &openless_core::SecretValue,
-) -> Result<()> {
-    set_keyring_password(account.as_str(), value.expose_secret())
-}
-
-#[cfg(not(any(target_os = "android", target_os = "macos")))]
-fn remove_sync_secret_raw(account: &openless_core::credentials::SyncSecretAccount) -> Result<()> {
-    remove_sync_secret_native(account)
-}
-
-#[cfg(not(target_os = "android"))]
-fn remove_sync_secret_native(
-    account: &openless_core::credentials::SyncSecretAccount,
-) -> Result<()> {
-    match keyring_entry_for(account.as_str())?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => anyhow::bail!("could not remove encrypted sync key from system credential store"),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn read_sync_secret_raw(
-    account: &openless_core::credentials::SyncSecretAccount,
-) -> Result<Option<openless_core::SecretValue>> {
-    macos_single_item_vault().lock().read_sync_secret(
-        account,
-        &mut get_keyring_password_native,
-        &mut set_keyring_password_native,
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn write_sync_secret_raw(
-    account: &openless_core::credentials::SyncSecretAccount,
-    value: &openless_core::SecretValue,
-) -> Result<()> {
-    macos_single_item_vault().lock().write_sync_secret(
-        account,
-        value,
-        bootstrap_macos_credentials,
-        &mut get_keyring_password_native,
-        &mut set_keyring_password_native,
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn remove_sync_secret_raw(account: &openless_core::credentials::SyncSecretAccount) -> Result<()> {
-    macos_single_item_vault().lock().remove_sync_secret(
-        account,
-        &mut get_keyring_password_native,
-        &mut set_keyring_password_native,
-        |_| remove_sync_secret_native(account),
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn bootstrap_macos_credentials() -> Result<String> {
-    let root = load_desktop_credentials_readonly_with(
-        get_keyring_password_native,
-        || {
-            let path = credentials_path()?;
-            match std::fs::read(path) {
-                Ok(bytes) => {
-                    let bytes = zeroize::Zeroizing::new(bytes);
-                    decode_single_credentials(
-                        std::str::from_utf8(&bytes)
-                            .context("invalid legacy credential encoding")?,
-                    )
-                    .map(Some)
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(_) => anyhow::bail!("could not read legacy credential source"),
-            }
-        },
-        false,
-    )?;
-    serde_json::to_string(&root).context("encode macOS credential envelope")
-}
-
-#[cfg(any(target_os = "android", test))]
 struct SyncSecretCrypto<C> {
     inner: C,
     account: String,
 }
 
-#[cfg(any(target_os = "android", test))]
 impl<C> SyncSecretCrypto<C> {
     fn aad(&self, original: &[u8]) -> Vec<u8> {
         let mut aad = b"openless-e2ee-local-keystore\0v1\0".to_vec();
@@ -319,7 +201,6 @@ impl<C> SyncSecretCrypto<C> {
     }
 }
 
-#[cfg(any(target_os = "android", test))]
 impl<C: super::android_credentials::AndroidCredentialsCrypto>
     super::android_credentials::AndroidCredentialsCrypto for SyncSecretCrypto<C>
 {
@@ -357,7 +238,6 @@ impl<C: super::android_credentials::AndroidCredentialsCrypto>
     }
 }
 
-#[cfg(any(target_os = "android", test))]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AndroidSyncKeyRecord {
@@ -366,7 +246,6 @@ struct AndroidSyncKeyRecord {
     value: String,
 }
 
-#[cfg(any(target_os = "android", test))]
 impl Drop for AndroidSyncKeyRecord {
     fn drop(&mut self) {
         use zeroize::Zeroize;
@@ -374,7 +253,6 @@ impl Drop for AndroidSyncKeyRecord {
     }
 }
 
-#[cfg(any(target_os = "android", test))]
 fn read_android_sync_key_with_crypto(
     path: &Path,
     account: &openless_core::credentials::SyncSecretAccount,
@@ -411,7 +289,6 @@ fn read_android_sync_key_with_crypto(
     Ok(Some(value))
 }
 
-#[cfg(any(target_os = "android", test))]
 fn write_android_sync_key_with_crypto(
     path: &Path,
     account: &openless_core::credentials::SyncSecretAccount,
@@ -432,7 +309,6 @@ fn write_android_sync_key_with_crypto(
         .map_err(|_| anyhow::anyhow!("could not save Android Keystore sync key"))
 }
 
-#[cfg(target_os = "android")]
 fn android_sync_key_path(
     account: &openless_core::credentials::SyncSecretAccount,
 ) -> Result<PathBuf> {
@@ -445,7 +321,6 @@ fn android_sync_key_path(
         .join(format!("{}.json", account.as_str())))
 }
 
-#[cfg(target_os = "android")]
 fn read_sync_secret_raw(
     account: &openless_core::credentials::SyncSecretAccount,
 ) -> Result<Option<openless_core::SecretValue>> {
@@ -456,7 +331,6 @@ fn read_sync_secret_raw(
     read_android_sync_key_with_crypto(&android_sync_key_path(account)?, account, &mut crypto)
 }
 
-#[cfg(target_os = "android")]
 fn write_sync_secret_raw(
     account: &openless_core::credentials::SyncSecretAccount,
     value: &openless_core::SecretValue,
@@ -473,7 +347,6 @@ fn write_sync_secret_raw(
     )
 }
 
-#[cfg(target_os = "android")]
 fn remove_sync_secret_raw(account: &openless_core::credentials::SyncSecretAccount) -> Result<()> {
     let path = android_sync_key_path(account)?;
     for item in [
@@ -487,12 +360,10 @@ fn remove_sync_secret_raw(account: &openless_core::credentials::SyncSecretAccoun
     Ok(())
 }
 
-#[cfg(target_os = "android")]
 fn android_marketplace_token() -> &'static Mutex<Option<MarketplaceGithubToken>> {
     ANDROID_MARKETPLACE_TOKEN.get_or_init(|| Mutex::new(None))
 }
 
-#[cfg(target_os = "android")]
 fn android_marketplace_legacy_scrubbed() -> &'static Mutex<bool> {
     ANDROID_MARKETPLACE_LEGACY_SCRUBBED.get_or_init(|| Mutex::new(false))
 }
@@ -532,7 +403,6 @@ fn record_vault_read_failure(error: &anyhow::Error) {
     }
 }
 
-#[cfg(any(target_os = "android", test))]
 fn android_credentials_root_for_update(
     loader: impl FnOnce() -> Result<Option<CredsRoot>>,
 ) -> Result<CredsRoot> {
@@ -606,11 +476,6 @@ impl Default for CredsActive {
 }
 
 fn creds_default_asr() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        return crate::asr::local::foundry::PROVIDER_ID.into();
-    }
-    #[cfg(not(target_os = "windows"))]
     {
         "volcengine".into()
     }
@@ -1078,26 +943,6 @@ fn migrate_channels(root: &mut CredsRoot) -> bool {
 
 /// Seeds default Foundry ASR channel on fresh Windows installs (`version < 2`).
 fn seed_default_channels(root: &mut CredsRoot) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        if root.providers.asr.is_empty() {
-            let id = crate::asr::local::foundry::PROVIDER_ID.to_string();
-            root.providers.asr.insert(
-                id.clone(),
-                CredsAsrEntry {
-                    channel: ChannelMeta {
-                        providerType: Some(id.clone()),
-                        order: Some(0),
-                        enabled: true,
-                        lastTest: None,
-                    },
-                    ..Default::default()
-                },
-            );
-            root.active.asr = id;
-            return true;
-        }
-    }
     let _ = root;
     false
 }
@@ -1370,14 +1215,6 @@ fn is_reserved_extra_header_name(name: &str) -> bool {
 }
 
 fn credentials_path() -> Result<PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        let appdata = std::env::var("APPDATA").context("APPDATA not set")?;
-        return Ok(PathBuf::from(appdata)
-            .join(crate::build_identity::DIRECTORY)
-            .join(LEGACY_CREDS_FILE));
-    }
-    #[cfg(not(target_os = "windows"))]
     {
         let home = std::env::var("HOME").context("HOME not set")?;
         Ok(PathBuf::from(home)
@@ -1386,18 +1223,6 @@ fn credentials_path() -> Result<PathBuf> {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "macos")))]
-fn keyring_entry() -> Result<keyring::Entry> {
-    keyring_entry_for(KEYRING_CREDENTIALS_ACCOUNT)
-}
-
-#[cfg(not(target_os = "android"))]
-fn keyring_entry_for(account: &str) -> Result<keyring::Entry> {
-    keyring::Entry::new(CredentialsVault::SERVICE_NAME, account)
-        .context("open system credential vault")
-}
-
-#[cfg(target_os = "android")]
 fn android_credentials_path() -> Result<PathBuf> {
     let files_dir = crate::android::jni::android::app_files_dir()
         .map_err(|error| anyhow::anyhow!("resolve Android credential directory: {error}"))?;
@@ -1406,7 +1231,6 @@ fn android_credentials_path() -> Result<PathBuf> {
         .join(ANDROID_CREDENTIALS_FILE))
 }
 
-#[cfg(target_os = "android")]
 fn android_legacy_credentials_paths(current_path: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut add_path = |path: PathBuf| {
@@ -1429,7 +1253,6 @@ fn android_legacy_credentials_paths(current_path: &Path) -> Vec<PathBuf> {
     paths
 }
 
-#[cfg(target_os = "android")]
 fn remove_migrated_android_legacy_credentials(current_path: &Path) -> Result<()> {
     for legacy_path in android_legacy_credentials_paths(current_path) {
         super::android_credentials::secure_remove(&legacy_path)
@@ -1444,7 +1267,6 @@ fn remove_migrated_android_legacy_credentials(current_path: &Path) -> Result<()>
     Ok(())
 }
 
-#[cfg(target_os = "android")]
 fn load_android_credentials() -> Result<Option<CredsRoot>> {
     let path = android_credentials_path()?;
     let mut crypto = super::android_credentials::AndroidKeystoreCrypto;
@@ -1472,19 +1294,11 @@ fn load_android_credentials() -> Result<Option<CredsRoot>> {
     Ok(loaded)
 }
 
-#[cfg(target_os = "android")]
 fn load_android_credentials_from_path(path: &Path) -> Result<Option<CredsRoot>> {
     let mut crypto = super::android_credentials::AndroidKeystoreCrypto;
     load_android_credentials_from_path_with_crypto(path, &mut crypto)
 }
 
-#[cfg(all(test, not(target_os = "android")))]
-fn load_android_credentials_from_path(path: &Path) -> Result<Option<CredsRoot>> {
-    let mut crypto = super::android_credentials::TestCrypto::default();
-    load_android_credentials_from_path_with_crypto(path, &mut crypto)
-}
-
-#[cfg(any(target_os = "android", test))]
 fn load_android_credentials_from_path_with_crypto(
     path: &Path,
     crypto: &mut impl super::android_credentials::AndroidCredentialsCrypto,
@@ -1492,7 +1306,6 @@ fn load_android_credentials_from_path_with_crypto(
     load_android_credentials_from_source_with_crypto(path, path, crypto)
 }
 
-#[cfg(any(target_os = "android", test))]
 fn load_android_credentials_from_source_with_crypto(
     source_path: &Path,
     destination_path: &Path,
@@ -1536,7 +1349,6 @@ fn load_android_credentials_from_source_with_crypto(
     Ok(Some(cleaned))
 }
 
-#[cfg(any(target_os = "android", test))]
 fn ensure_android_marketplace_legacy_scrubbed_at(
     path: &Path,
     completed: &Mutex<bool>,
@@ -1550,7 +1362,6 @@ fn ensure_android_marketplace_legacy_scrubbed_at(
     Ok(())
 }
 
-#[cfg(any(target_os = "android", test))]
 fn get_android_marketplace_token_at(
     path: &Path,
     completed: &Mutex<bool>,
@@ -1560,25 +1371,21 @@ fn get_android_marketplace_token_at(
     Ok(memory_token.lock().as_ref().map(|token| token.0.clone()))
 }
 
-#[cfg(target_os = "android")]
 fn ensure_android_marketplace_legacy_scrubbed() -> Result<()> {
     let _ = load_android_credentials()?;
     Ok(())
 }
 
-#[cfg(target_os = "android")]
 fn save_android_credentials(root: &CredsRoot) -> Result<()> {
     let path = android_credentials_path()?;
     write_android_credentials_envelope(&path, root)
 }
 
-#[cfg(target_os = "android")]
 fn write_android_credentials_envelope(path: &Path, root: &CredsRoot) -> Result<()> {
     let mut crypto = super::android_credentials::AndroidKeystoreCrypto;
     write_android_credentials_envelope_with_crypto(path, root, &mut crypto)
 }
 
-#[cfg(any(target_os = "android", test))]
 fn write_android_credentials_envelope_with_crypto(
     path: &Path,
     root: &CredsRoot,
@@ -1591,7 +1398,6 @@ fn write_android_credentials_envelope_with_crypto(
         .context("write Android credential envelope")
 }
 
-#[cfg(any(target_os = "android", test))]
 fn android_persistable_credentials(root: &CredsRoot) -> CredsRoot {
     let mut cleaned = clean_credentials(root);
     write_marketplace_github_token(&mut cleaned, None);
@@ -1653,7 +1459,6 @@ fn invalidate_marketplace_token_process_local() {
     if let Some(root) = credentials_cache().lock().as_mut() {
         write_marketplace_github_token(root, None);
     }
-    #[cfg(target_os = "android")]
     {
         *android_marketplace_token().lock() = None;
     }
@@ -1668,7 +1473,7 @@ fn mark_marketplace_token_verified() {
     MARKETPLACE_TOKEN_REJECTED.store(false, Ordering::SeqCst);
 }
 
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(test)]
 fn set_marketplace_token_with(
     gate: Option<std::sync::Arc<openless_core::credentials::SyncWriteGate>>,
     value: &str,
@@ -1695,7 +1500,7 @@ fn set_marketplace_token_with(
     )
 }
 
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(test)]
 fn remove_marketplace_token_with(
     gate: Option<std::sync::Arc<openless_core::credentials::SyncWriteGate>>,
     load: impl FnOnce() -> Result<CredsRoot>,
@@ -1774,7 +1579,7 @@ pub(crate) enum VaultCommitFailure {
     Unknown,
 }
 
-#[cfg(any(not(any(target_os = "macos", target_os = "android")), test))]
+#[cfg(test)]
 fn save_chunked_credentials_with(
     json: &str,
     mut read: impl FnMut(&str) -> Result<Option<String>>,
@@ -1859,7 +1664,7 @@ fn chunk_account(generation: Option<&str>, index: usize) -> String {
     }
 }
 
-#[cfg(any(not(any(target_os = "macos", target_os = "android")), test))]
+#[cfg(test)]
 fn chunk_json_payload(json: &str) -> Vec<String> {
     let mut chunks = Vec::new();
     let mut current = String::new();
@@ -1888,137 +1693,14 @@ fn read_chunk_manifest(json: &str) -> Option<CredsChunkManifest> {
     }
 }
 
-#[cfg(target_os = "windows")]
-const KEYRING_READ_RETRY_ATTEMPTS: usize = 4;
-#[cfg(target_os = "windows")]
-const KEYRING_READ_RETRY_BACKOFF_MS: u64 = 60;
-
-#[cfg(not(target_os = "android"))]
-fn get_keyring_password(account: &str) -> Result<Option<String>> {
-    #[cfg(target_os = "macos")]
-    if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
-        return macos_single_item_vault()
-            .lock()
-            .read_credentials(&mut get_keyring_password_native);
-    }
-    get_keyring_password_native(account)
-}
-
-#[cfg(not(target_os = "android"))]
-fn get_keyring_password_native(account: &str) -> Result<Option<String>> {
-    #[cfg(target_os = "macos")]
-    log::info!(
-        "[vault-access] macOS native read kind={}",
-        if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
-            "credentials"
-        } else if account.starts_with("cloud-sync.e2ee.local.") {
-            "legacy-local-sync-key"
-        } else if account.starts_with("cloud-sync.e2ee.key.") {
-            "legacy-remembered-sync-key"
-        } else {
-            "legacy-credentials"
-        }
-    );
-    #[cfg(target_os = "macos")]
-    if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
-        return macos_keychain::read_primary();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let mut attempt = 0usize;
-        loop {
-            match keyring_entry_for(account)?.get_password() {
-                Ok(value) => return Ok(Some(value)),
-                Err(keyring::Error::NoEntry) => return Ok(None),
-                Err(e) => {
-                    attempt += 1;
-                    if attempt >= KEYRING_READ_RETRY_ATTEMPTS {
-                        return Err(anyhow!(e))
-                            .with_context(|| format!("read system credential vault {account}"));
-                    }
-                    log::warn!(
-                        "[vault] transient credential read for {account} failed \
-                         (attempt {attempt}/{KEYRING_READ_RETRY_ATTEMPTS}): {e}; retrying"
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(
-                        KEYRING_READ_RETRY_BACKOFF_MS * attempt as u64,
-                    ));
-                }
-            }
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        match keyring_entry_for(account)?.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => {
-                Err(anyhow!(e)).with_context(|| format!("read system credential vault {account}"))
-            }
-        }
-    }
-}
-
-#[cfg(not(target_os = "android"))]
-fn delete_keyring_password(account: &str) {
-    match keyring_entry_for(account).and_then(|entry| {
-        entry
-            .delete_credential()
-            .with_context(|| format!("delete system credential vault {account}"))
-    }) {
-        Ok(()) | Err(_) => {}
-    }
-}
-
-#[cfg(not(target_os = "android"))]
-fn load_keyring_credentials() -> Result<Option<CredsRoot>> {
-    load_keyring_credentials_with(
-        get_keyring_password,
-        set_keyring_password_for_migration,
-        cfg!(target_os = "macos"),
-    )
-}
-
-#[cfg(not(target_os = "android"))]
-fn set_keyring_password_for_migration(account: &str, value: &str) -> Result<()> {
-    if SINGLE_ITEM_MIGRATION_ATTEMPTED.swap(true, Ordering::SeqCst) {
-        return Ok(());
-    }
-    set_keyring_password(account, value)
-}
-
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(test)]
 fn log_vault_source_once(source: &str) {
     if !VAULT_SOURCE_LOGGED.swap(true, Ordering::SeqCst) {
         log::info!("[vault] credential source: {source}");
     }
 }
 
-#[cfg(not(target_os = "android"))]
-fn set_keyring_password(account: &str, value: &str) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
-        return macos_single_item_vault().lock().write_credentials(
-            value,
-            &mut get_keyring_password_native,
-            &mut set_keyring_password_native,
-        );
-    }
-    set_keyring_password_native(account, value)
-}
-
-#[cfg(not(target_os = "android"))]
-fn set_keyring_password_native(account: &str, value: &str) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    if account == KEYRING_SINGLE_CREDENTIALS_ACCOUNT {
-        return macos_keychain::write_primary(value);
-    }
-    keyring_entry_for(account)?
-        .set_password(value)
-        .with_context(|| format!("write system credential vault {account}"))
-}
-
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(test)]
 fn load_keyring_credentials_with(
     mut read: impl FnMut(&str) -> Result<Option<String>>,
     mut write: impl FnMut(&str, &str) -> Result<()>,
@@ -2077,27 +1759,6 @@ fn decode_single_credentials(json: &str) -> Result<CredsRoot> {
     serde_json::from_value(payload).context("decode system credential vault payload")
 }
 
-#[cfg(not(target_os = "android"))]
-fn load_legacy_keyring_credentials_for_update() -> Result<CredsRoot> {
-    let mut root = CredsRoot::default();
-    for account in CredentialAccount::all() {
-        let legacy_account = account.keyring_account();
-        match get_keyring_password(legacy_account) {
-            Ok(Some(value)) => write_account(&mut root, *account, Some(value)),
-            Ok(None) => {}
-            Err(e) => return Err(e.context(format!("read legacy vault {legacy_account}"))),
-        }
-    }
-    Ok(clean_credentials(&root))
-}
-
-#[cfg(not(target_os = "android"))]
-fn remove_legacy_keyring_credentials() {
-    for account in CredentialAccount::all() {
-        delete_keyring_password(account.keyring_account());
-    }
-}
-
 fn legacy_vault_has_credentials(root: &CredsRoot) -> bool {
     !root.providers.asr.is_empty() || !root.providers.llm.is_empty()
 }
@@ -2113,41 +1774,10 @@ fn migrate_legacy_sources_for_update() -> Result<CredsRoot> {
             .as_ref()
             .cloned()
             .unwrap_or(legacy);
-        #[cfg(not(target_os = "android"))]
-        remove_legacy_keyring_credentials();
         return Ok(persisted);
     }
 
-    #[cfg(not(target_os = "android"))]
-    {
-        let probe = LEGACY_KEYRING_PROBE.get_or_init(|| {
-            migrate_legacy_keyring_accounts().map_err(|error| format!("{error:#}"))
-        });
-        return match probe {
-            Ok(Some(root)) => Ok(root.clone()),
-            Ok(None) => Ok(CredsRoot::default()),
-            Err(message) => Err(anyhow!(message.clone())),
-        };
-    }
-
-    #[cfg(target_os = "android")]
     Ok(CredsRoot::default())
-}
-
-#[cfg(not(target_os = "android"))]
-fn migrate_legacy_keyring_accounts() -> Result<Option<CredsRoot>> {
-    let legacy_vault = load_legacy_keyring_credentials_for_update()?;
-    if !legacy_vault_has_credentials(&legacy_vault) {
-        return Ok(None);
-    }
-    save_credentials(&legacy_vault)?;
-    let persisted = credentials_cache()
-        .lock()
-        .as_ref()
-        .cloned()
-        .unwrap_or(legacy_vault);
-    remove_legacy_keyring_credentials();
-    Ok(Some(persisted))
 }
 
 fn load_credentials_into_cache_with(
@@ -2180,25 +1810,6 @@ fn load_credentials_for_update() -> Result<CredsRoot> {
 }
 
 fn load_credentials_for_recovery_readonly() -> Result<CredsRoot> {
-    #[cfg(not(target_os = "android"))]
-    let mut root = load_desktop_credentials_readonly_with(
-        get_keyring_password,
-        || {
-            let path = credentials_path()?;
-            match std::fs::read(path) {
-                Ok(bytes) => {
-                    let bytes = zeroize::Zeroizing::new(bytes);
-                    let json = std::str::from_utf8(&bytes)
-                        .context("invalid legacy credential encoding")?;
-                    decode_single_credentials(json).map(Some)
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(_) => anyhow::bail!("could not read legacy credential source"),
-            }
-        },
-        cfg!(target_os = "macos"),
-    )?;
-    #[cfg(target_os = "android")]
     let mut root = {
         let path = android_credentials_path()?;
         let mut crypto = super::android_credentials::AndroidKeystoreCrypto;
@@ -2217,7 +1828,7 @@ fn load_credentials_for_recovery_readonly() -> Result<CredsRoot> {
     Ok(root)
 }
 
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(test)]
 fn load_desktop_credentials_readonly_with(
     mut read: impl FnMut(&str) -> Result<Option<String>>,
     legacy_file: impl FnOnce() -> Result<Option<CredsRoot>>,
@@ -2248,7 +1859,6 @@ fn load_desktop_credentials_readonly_with(
     Ok(clean_credentials(&root))
 }
 
-#[cfg(any(target_os = "android", test))]
 fn load_android_credentials_readonly_at(
     path: &Path,
     crypto: &mut impl super::android_credentials::AndroidCredentialsCrypto,
@@ -2308,21 +1918,10 @@ fn load_credentials_raw() -> CredsRoot {
             .unwrap_or_default();
     }
 
-    #[cfg(target_os = "android")]
     {
         return load_credentials_into_cache_with(load_android_credentials);
     }
 
-    #[cfg(not(target_os = "android"))]
-    load_credentials_into_cache_with(|| {
-        match load_keyring_credentials()? {
-            Some(root) => {
-                remove_legacy_credentials_file_best_effort();
-                Ok(Some(root))
-            }
-            None => migrate_legacy_sources_for_update().map(Some),
-        }
-    })
 }
 
 fn load_credentials_for_update_raw() -> Result<CredsRoot> {
@@ -2338,30 +1937,10 @@ fn load_credentials_for_update_raw() -> Result<CredsRoot> {
 }
 
 fn load_credentials_for_update_unbound() -> Result<CredsRoot> {
-    #[cfg(target_os = "android")]
     {
         return android_credentials_root_for_update(load_android_credentials);
     }
 
-    #[cfg(not(target_os = "android"))]
-    match load_keyring_credentials() {
-        Ok(Some(root)) => {
-            remove_legacy_credentials_file_best_effort();
-            clear_vault_read_error();
-            store_credentials_cache(&root);
-            Ok(root)
-        }
-        Ok(None) => {
-            let root = migrate_legacy_sources_for_update()?;
-            clear_vault_read_error();
-            store_credentials_cache(&root);
-            Ok(root)
-        }
-        Err(e) => {
-            record_vault_read_failure(&e);
-            Err(e)
-        }
-    }
 }
 
 fn finish_credential_write(root: &CredsRoot, outcome: Result<()>) -> Result<()> {
@@ -2394,39 +1973,11 @@ fn save_credentials(root: &CredsRoot) -> Result<()> {
     }
     let cleaned = cleaned;
 
-    #[cfg(target_os = "android")]
     {
         finish_credential_write(&cleaned, save_android_credentials(&cleaned))?;
         return Ok(());
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        let json = serde_json::to_string(&cleaned).context("encode credentials failed")?;
-        finish_credential_write(
-            &cleaned,
-            set_keyring_password(KEYRING_SINGLE_CREDENTIALS_ACCOUNT, &json),
-        )?;
-        remove_legacy_credentials_file_best_effort();
-        return Ok(());
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
-    {
-        let json = serde_json::to_string(&cleaned).context("encode credentials failed")?;
-        let outcome = save_chunked_credentials_with(
-            &json,
-            get_keyring_password,
-            set_keyring_password,
-            |account| {
-                delete_keyring_password(account);
-                Ok(())
-            },
-        );
-        finish_credential_write(&cleaned, outcome)?;
-        remove_legacy_credentials_file_best_effort();
-        Ok(())
-    }
 }
 
 fn lookup_account(root: &CredsRoot, account: CredentialAccount) -> Option<String> {
@@ -3110,19 +2661,6 @@ fn sync_io_error_code(kind: std::io::ErrorKind) -> &'static str {
 }
 
 fn sync_keyring_error_code(_cause: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
-    #[cfg(not(target_os = "android"))]
-    if let Some(error) = _cause.downcast_ref::<keyring::Error>() {
-        return Some(match error {
-            keyring::Error::NoStorageAccess(_) => "keyring_access_denied",
-            keyring::Error::NoEntry => "keyring_no_entry",
-            keyring::Error::BadEncoding(_) => "keyring_bad_encoding",
-            keyring::Error::TooLong(_, _) => "keyring_attribute_too_long",
-            keyring::Error::Invalid(_, _) => "keyring_invalid_attribute",
-            keyring::Error::Ambiguous(_) => "keyring_ambiguous",
-            keyring::Error::PlatformFailure(_) => "keyring_platform_failure",
-            _ => "keyring_other",
-        });
-    }
     None
 }
 
@@ -3465,33 +3003,13 @@ impl CredentialsVault {
         last_vault_read_error_slot().lock().clone()
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn retire_macos_local_asr() -> Result<()> {
-        mutate_credentials(
-            openless_core::credentials::ChangeOrigin::LocalOnly,
-            |root| {
-                let mut metadata = credential_metadata(root);
-                let changed =
-                    metadata.retire_asr_providers(crate::build_identity::RETIRED_ASR_PROVIDERS);
-                if changed {
-                    apply_credential_metadata(root, metadata)?;
-                }
-                Ok(changed)
-            },
-        )
-    }
-
     pub fn load_metadata() -> Result<openless_core::CredentialMetadata> {
         let _guard = credentials_lock().lock();
         let metadata = credential_metadata(&load_credentials_for_update()?);
-        #[cfg(target_os = "macos")]
-        let metadata = metadata.retired_asr_view(crate::build_identity::RETIRED_ASR_PROVIDERS);
         Ok(metadata)
     }
 
     pub fn save_metadata(metadata: openless_core::CredentialMetadata) -> Result<()> {
-        #[cfg(target_os = "macos")]
-        let metadata = metadata.retired_asr_view(crate::build_identity::RETIRED_ASR_PROVIDERS);
         mutate_credentials(
             openless_core::credentials::ChangeOrigin::User,
             move |root| {
@@ -3559,7 +3077,6 @@ impl CredentialsVault {
         if marketplace_token_is_rejected() {
             return Ok(None);
         }
-        #[cfg(target_os = "android")]
         {
             let path = android_credentials_path()?;
             return get_android_marketplace_token_at(
@@ -3568,14 +3085,9 @@ impl CredentialsVault {
                 android_marketplace_token(),
             );
         }
-        #[cfg(not(target_os = "android"))]
-        Ok(lookup_marketplace_github_token(
-            &load_credentials_for_update()?,
-        ))
     }
 
     pub fn set_marketplace_github_token(value: &str) -> Result<()> {
-        #[cfg(target_os = "android")]
         {
             let _guard = credentials_lock().lock();
             ensure_android_marketplace_legacy_scrubbed()?;
@@ -3588,28 +3100,14 @@ impl CredentialsVault {
             }
             Ok(())
         }
-        #[cfg(not(target_os = "android"))]
-        set_marketplace_token_with(
-            sync_write_gate(),
-            value,
-            load_credentials_for_update,
-            save_credentials,
-        )
     }
 
     pub fn remove_marketplace_github_token() -> Result<()> {
-        #[cfg(target_os = "android")]
         {
             invalidate_marketplace_token_process_local();
             let _guard = credentials_lock().lock();
             invalidate_marketplace_token_with(ensure_android_marketplace_legacy_scrubbed)
         }
-        #[cfg(not(target_os = "android"))]
-        remove_marketplace_token_with(
-            sync_write_gate(),
-            load_credentials_for_update,
-            save_credentials,
-        )
     }
 
     pub fn get_cloud_sync_custom_token() -> Result<Option<String>> {
@@ -3985,7 +3483,6 @@ impl CredentialsVault {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(windows))]
     use super::load_android_credentials_from_source_with_crypto;
     use super::{
         android_credentials_root_for_update, android_persistable_credentials, chunk_json_payload,
@@ -4564,7 +4061,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn android_legacy_root_migrates_to_private_destination_and_is_erased() {
         use base64::Engine;
@@ -5582,7 +5078,6 @@ mod encrypted_sync_tests {
         assert!(empty.providers.asr.is_empty());
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn recovery_android_vault_read_is_strict_and_does_not_scrub_or_migrate() {
         use base64::Engine;
@@ -6026,7 +5521,6 @@ mod encrypted_sync_tests {
         mark_marketplace_token_verified();
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn sync_key_write_does_not_complete_or_delete_main_vault_migration() {
         use super::super::android_credentials::{AndroidCredentialsCrypto, ReadOutcome};
@@ -6074,7 +5568,6 @@ mod encrypted_sync_tests {
         assert!(wrapper.inner.migration_complete().unwrap());
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn android_sync_key_envelope_is_account_bound_and_never_plaintext() {
         use base64::Engine;
@@ -6147,42 +5640,6 @@ mod sync_capture_diagnostic_tests {
             let code = sync_capture_read_error_code(&error);
             assert_eq!(code, expected);
             assert!(!code.contains(private));
-        }
-    }
-    #[cfg(not(target_os = "android"))]
-    #[test]
-    fn keyring_causes_are_classified_without_formatting_secret_material() {
-        let private = "fixture-private-value-never-log";
-        let cases: Vec<(keyring::Error, &str)> = vec![
-            (
-                keyring::Error::NoStorageAccess(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    private,
-                ))),
-                "keyring_access_denied",
-            ),
-            (
-                keyring::Error::PlatformFailure(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    private,
-                ))),
-                "io_timed_out",
-            ),
-            (
-                keyring::Error::BadEncoding(private.as_bytes().to_vec()),
-                "keyring_bad_encoding",
-            ),
-            (
-                keyring::Error::Invalid(private.into(), private.into()),
-                "keyring_invalid_attribute",
-            ),
-            (keyring::Error::NoEntry, "keyring_no_entry"),
-        ];
-        for (error, expected) in cases {
-            assert_eq!(
-                sync_capture_read_error_code(&anyhow::Error::new(error).context(private)),
-                expected
-            );
         }
     }
     #[test]

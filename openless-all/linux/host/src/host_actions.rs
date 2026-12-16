@@ -3,36 +3,30 @@ use std::sync::{Arc, Mutex};
 
 use openless_core::{BackendError, HostAction, HostActions};
 
-/// Thread-safe bridge from core semantic actions to the Linux UI event loop.
-///
-/// A host may install a wake callback that calls the windowing system's wake or
-/// repaint primitive.  Draining is non-blocking and never calls the UI directly.
+type Forward = dyn Fn(HostAction) -> Result<(), BackendError> + Send + Sync;
+
 #[derive(Default)]
 pub struct LinuxHostActions {
     presentation_disabled: bool,
+    forward: Option<Arc<Forward>>,
     pending: Mutex<VecDeque<HostAction>>,
-    wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl LinuxHostActions {
-    pub fn new(wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
+    pub fn direct(
+        forward: impl Fn(HostAction) -> Result<(), BackendError> + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            presentation_disabled: false,
-            pending: Mutex::new(VecDeque::new()),
-            wake,
+            forward: Some(Arc::new(forward)),
+            ..Self::default()
         }
     }
 
-    /// No window, notification, or external-URL presentation in CLI-only mode.
-    /// Requests are harmless no-ops and cannot accumulate an undrained queue.
     pub fn headless() -> Self {
-        Self { presentation_disabled: true, ..Self::default() }
-    }
-
-    /// 设置唤醒回调：core 每推一个 action 就调用一次，宿主据此立即 drain，
-    /// 不需要定时轮询。
-    pub fn set_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
-        self.wake = Some(wake);
+        Self {
+            presentation_disabled: true,
+            ..Self::default()
+        }
     }
 
     pub fn drain(&self, mut apply: impl FnMut(HostAction)) -> usize {
@@ -61,14 +55,16 @@ impl LinuxHostActions {
 
 impl HostActions for LinuxHostActions {
     fn request(&self, action: HostAction) -> Result<(), BackendError> {
-        if self.presentation_disabled { return Ok(()); }
+        if let Some(forward) = &self.forward {
+            return forward(action);
+        }
+        if self.presentation_disabled {
+            return Ok(());
+        }
         self.pending
             .lock()
             .expect("host action queue poisoned")
             .push_back(action);
-        if let Some(wake) = &self.wake {
-            wake();
-        }
         Ok(())
     }
 }
@@ -82,7 +78,9 @@ mod tests {
         let actions = LinuxHostActions::headless();
         for _ in 0..1000 {
             actions.request(HostAction::ShowMain).unwrap();
-            actions.request(HostAction::Notify("private".into())).unwrap();
+            actions
+                .request(HostAction::Notify("private".into()))
+                .unwrap();
         }
         assert!(actions.is_empty());
     }

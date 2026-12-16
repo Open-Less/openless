@@ -6,7 +6,7 @@ rewritten. Implementation boundaries: `p1-concurrency-safety.md`.
 
 Final commands executed successfully:
 
-- `cargo test --offline --manifest-path openless-all/app/Cargo.toml -p openless-linux-host -p openless-linux-web`
+- `cargo test --offline --manifest-path openless-all/app/Cargo.toml -p openless-linux-host -p openless-linux-runtime`
   - Host unit suite: 256 passed, 5 ignored.
   - Host integration suites: 8 passed, 4 ignored.
   - Web suite: 82 passed, none ignored.

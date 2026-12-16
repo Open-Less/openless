@@ -80,7 +80,7 @@ export function CheckUpdateButton({
             name={iconName}
             size={12}
             style={{
-              transition: 'color 0.18s var(--ol-motion-quick)',
+              transition: 'color var(--duration-hover) var(--ease-out)',
               animation: checking ? 'ol-spin 0.8s linear infinite' : undefined,
             }}
           />

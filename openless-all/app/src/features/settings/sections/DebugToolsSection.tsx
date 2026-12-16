@@ -1,9 +1,9 @@
+import { HotwordInspector } from './HotwordInspector';
 import { TextField } from '../../../ui/controls/TextField';
 
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { debugReadCursorContext, exportErrorLog } from '../../../api/files';
-import { useMobileLayout } from '../../../lib/useMobileLayout';
 import type { HostDocumentReadResult } from '../../../api/contracts';
 import { useHotkeySettings } from '../../../data/preferences';
 import { Button as Btn } from '../../../ui/controls/Button';
@@ -15,7 +15,6 @@ const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(ma
 
 export function DebugToolsSection() {
   const { t } = useTranslation();
-  const mobile = useMobileLayout();
   const { prefs, updatePrefs: savePrefs } = useHotkeySettings();
   const [exportStatus, setExportStatus] = useState<'idle' | 'busy' | 'ok' | 'err'>('idle');
   const [exportMessage, setExportMessage] = useState<string>('');
@@ -145,9 +144,9 @@ export function DebugToolsSection() {
         <div
           style={{
             display: 'flex',
-            flexDirection: mobile ? 'column' : 'row',
+            flexDirection: 'column',
             gap: 8,
-            alignItems: mobile ? 'stretch' : 'center',
+            alignItems: 'stretch',
             width: '100%',
           }}
         >
@@ -158,10 +157,11 @@ export function DebugToolsSection() {
             placeholder="200"
             value={prefs.audioRecordingMaxEntries ?? ''}
             onChange={(e) => onAudioRecordingMaxEntriesChange(e.target.value)}
-            style={{ width: mobile ? '100%' : 80, textAlign: 'right' }}
+            style={{ width: '100%', textAlign: 'right' }}
           />
         </div>
       </SettingRow>
+      <HotwordInspector />
       {/* Cursor context probe. Milestone 1's deliverable "see with your own eyes what it reads in
           each app" — without this entry point, that command might as well not exist. */}
       <SettingRow
@@ -231,11 +231,11 @@ export function DebugToolsSection() {
               style={{
                 fontSize: 11,
                 color: 'var(--ol-ok)',
-                whiteSpace: mobile ? 'normal' : 'nowrap',
-                overflow: mobile ? 'visible' : 'hidden',
-                textOverflow: mobile ? 'clip' : 'ellipsis',
+                whiteSpace: 'normal',
+                overflow: 'visible',
+                textOverflow: 'clip',
                 overflowWrap: 'anywhere',
-                maxWidth: mobile ? '100%' : 220,
+                maxWidth: '100%',
               }}
               title={exportMessage}
             >
@@ -250,7 +250,7 @@ export function DebugToolsSection() {
                 color: 'var(--ol-err)',
                 lineHeight: 1.45,
                 overflowWrap: 'anywhere',
-                maxWidth: mobile ? '100%' : 280,
+                maxWidth: '100%',
               }}
               title={exportMessage}
             >

@@ -13,13 +13,11 @@
 //!   `drop`ped inside that thread.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-#[cfg(target_os = "android")]
 #[path = "recorder/android_capture.rs"]
 pub(crate) mod android_capture;
 
 struct CaptureStream {
     _cpal: Option<cpal::Stream>,
-    #[cfg(target_os = "android")]
     _android: Option<android_capture::AndroidCapture>,
 }
 
@@ -27,7 +25,6 @@ impl From<cpal::Stream> for CaptureStream {
     fn from(stream: cpal::Stream) -> Self {
         Self {
             _cpal: Some(stream),
-            #[cfg(target_os = "android")]
             _android: None,
         }
     }
@@ -84,77 +81,6 @@ pub(crate) fn voice_diagnostic(
     outcome: &'static str,
     safe: serde_json::Value,
 ) {
-    #[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
-    {
-        crate::issue1266_debug::legacy(event, outcome);
-        let _ = (probe_id, hypothesis_ids, safe);
-    }
-    #[cfg(all(
-        target_os = "windows",
-        not(feature = "issue-1266-diagnostics"),
-        not(test)
-    ))]
-    {
-        use std::io::Write;
-        static WRITER: OnceLock<Option<SyncSender<serde_json::Value>>> = OnceLock::new();
-        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        static DROPPED: AtomicU64 = AtomicU64::new(0);
-        static RUN: OnceLock<String> = OnceLock::new();
-        let run = RUN.get_or_init(|| {
-            format!(
-                "r{:x}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos()
-            )
-        });
-        let writer = WRITER.get_or_init(|| {
-            let (tx, rx) = sync_channel::<serde_json::Value>(4096);
-            std::thread::Builder::new()
-                .name("voice-1003-diagnostics".into())
-                .spawn(move || {
-                    let path = std::env::temp_dir().join("openless-1003-3c02ffc1.ndjson");
-                    let Ok(mut file) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(path)
-                    else {
-                        return;
-                    };
-                    for record in rx {
-                        let Ok(mut line) = serde_json::to_vec(&record) else {
-                            continue;
-                        };
-                        line.push(b'\n');
-                        if file.write_all(&line).is_err() {
-                            break;
-                        }
-                    }
-                })
-                .ok()
-                .map(|_| tx)
-        });
-        if let Some(writer) = writer {
-            let record = serde_json::json!({
-                "schema": "diagnosing-bugs.v1", "session_id": "voice-1003-3c02ffc1",
-                "attempt_id": "A2-terminal-tail", "change_id": "C2-terminal-padding",
-                "run_id": run, "probe_id": probe_id, "hypothesis_ids": hypothesis_ids,
-                "event": event, "outcome": outcome, "safe": safe,
-                "seq": SEQUENCE.fetch_add(1, Ordering::Relaxed),
-                "dropped": DROPPED.load(Ordering::Relaxed),
-                "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default().as_millis().to_string(),
-            });
-            if writer.try_send(record).is_err() {
-                DROPPED.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    }
-    #[cfg(any(
-        not(target_os = "windows"),
-        all(test, not(feature = "issue-1266-diagnostics"))
-    ))]
     let _ = (probe_id, hypothesis_ids, event, outcome, safe);
 }
 
@@ -543,11 +469,6 @@ impl Drop for WavArchiveWriter {
     }
 }
 
-/// 调试录音要落哪几份盘（与 Linux 宿主侧同名同义）。
-///
-/// - `processed`：主档案 `<session>.wav`，`write_processed` 时写降噪/增益之后的
-///   PCM，否则写原始 PCM（只勾「处理前」时用，回退/播放功能不变）。
-/// - `raw`：额外的 `<session>.raw.wav`，只在同时要两份时创建，用于 A/B 对照。
 #[derive(Clone, Default)]
 pub(crate) struct ArchiveTargets {
     pub processed: Option<PathBuf>,
@@ -569,12 +490,9 @@ impl ArchiveTargets {
     }
 }
 
-/// 「处理前」音频的落盘通道：DSP 线程在处理每一帧之前先按这里落原始 PCM。
 #[derive(Clone)]
 pub(crate) struct RawTap {
-    /// 额外的 `<session>.raw.wav`（只在两份都要时存在）。
     raw_writer: Option<Arc<WavArchiveWriter>>,
-    /// 主档案；`write_processed == false` 时原始 PCM 直接写进这里。
     canonical: Option<Arc<WavArchiveWriter>>,
     write_processed: bool,
 }
@@ -628,12 +546,10 @@ struct CaptureSink {
     state: Mutex<CaptureSinkState>,
     delivery_gate: Mutex<()>,
     max_bytes: usize,
-    /// 处理前音频的落盘通道，由 `promote` 设置；DSP 线程每帧读一次。
     raw_tap: Arc<Mutex<Option<Arc<RawTap>>>>,
 }
 
 impl CaptureSink {
-    /// DSP 线程用它读「处理前」落盘通道；`promote` 时写入。
     fn raw_tap_slot(&self) -> Arc<Mutex<Option<Arc<RawTap>>>> {
         Arc::clone(&self.raw_tap)
     }
@@ -664,7 +580,6 @@ impl CaptureSink {
         archive: Option<Arc<WavArchiveWriter>>,
         raw_tap: Option<Arc<RawTap>>,
     ) -> Result<(), RecorderError> {
-        // 只要处理前时，主档案由 DSP 线程写原始 PCM，这里就不能再写处理后。
         let write_processed = raw_tap.as_ref().map_or(true, |tap| tap.write_processed);
         let raw_archive = raw_tap.as_ref().and_then(|tap| tap.raw_writer.clone());
         let mut tap_slot = self.raw_tap.lock();
@@ -785,7 +700,6 @@ struct WarmCaptureSink {
     activation_fault_handler: Mutex<Option<(u64, Arc<dyn Fn(RecorderError) + Send + Sync>)>>,
     activation_vad: Mutex<ActivationVad>,
     max_bytes: usize,
-    /// 处理前音频通道：与 `CaptureSink` 同样的机制，热麦克风路径也要能落原始 PCM。
     raw_tap: Arc<Mutex<Option<Arc<RawTap>>>>,
 }
 
@@ -2058,8 +1972,6 @@ impl Recorder {
         )
     }
 
-    /// 由调用方决定主档案写哪份 PCM、是否额外写一份处理前的 `<session>.raw.wav`，
-    /// 以及 AEC 的扬声器参考来源。
     pub fn start_with_archive_targets(
         microphone_device_name: Option<String>,
         consumer: Arc<dyn AudioConsumer>,
@@ -2092,7 +2004,6 @@ impl Recorder {
                         None
                     }
                 });
-        // 只有两份都要时才创建第二份档案。
         let raw_writer = archives
             .raw
             .as_ref()
@@ -2108,7 +2019,6 @@ impl Recorder {
         let archive_active = archive_writer.is_some();
         let archive_for_thread = archive_writer.clone();
         let raw_for_thread = raw_writer.clone();
-        // AEC 的扬声器参考：与录音同生命周期，Drop 时停流。
         let far_end = (!processing.echo_cancellation_enabled
             && processing.enhancement_enabled
             && processing.dsp.aec_mode != openless_core::AecMode::Off)
@@ -2424,85 +2334,6 @@ pub fn list_input_devices() -> Result<Vec<MicrophoneDevice>, RecorderError> {
     Ok(result)
 }
 
-/// 打开「扬声器回环」参考采集，供 AEC 使用。
-///
-/// 走的是宿主默认**输出**设备：Windows 的 WASAPI 允许在 render 设备上开 capture
-/// 流（loopback），Linux 的 PulseAudio/PipeWire 会把输出映射到 monitor 源，macOS
-/// 走 CoreAudio 的同一设备。没有可用回环源时返回错误，调用方记一条 warn 后继续
-/// 录音（AEC 退化为无参考），绝不让整次录音失败。
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn start_reference_stream(
-    stop_flag: &Arc<AtomicBool>,
-    queue: &openless_core::FarEndQueue,
-) -> Result<cpal::Stream, RecorderError> {
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-
-    let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| RecorderError::EngineFailed("no default output device".into()))?;
-    let supported = device
-        .default_output_config()
-        .map_err(|error| RecorderError::EngineFailed(format!("default output config: {error}")))?;
-    let config = supported.config();
-    let channels = usize::from(config.channels);
-    let rate = config.sample_rate.0;
-    let device_name = device.name().unwrap_or_default();
-    let queue = queue.clone();
-    let stop_for_callback = Arc::clone(stop_flag);
-
-    macro_rules! make_reference_stream {
-        ($t:ty, $to_f32:expr) => {{
-            let queue = queue.clone();
-            let stop_for_callback = Arc::clone(&stop_for_callback);
-            device.build_input_stream(
-                &config,
-                move |data: &[$t], _: &cpal::InputCallbackInfo| {
-                    if stop_for_callback.load(Ordering::Acquire) {
-                        return;
-                    }
-                    let samples: Vec<f32> = data.iter().copied().map($to_f32).collect();
-                    queue.push(&samples, channels, rate);
-                },
-                |error| log::warn!("[recorder] speaker reference stream error: {error}"),
-                None,
-            )
-        }};
-    }
-
-    let stream = match supported.sample_format() {
-        SampleFormat::F32 => make_reference_stream!(f32, |sample: f32| sample),
-        SampleFormat::I16 => {
-            make_reference_stream!(i16, |sample: i16| sample as f32 / i16::MAX as f32)
-        }
-        SampleFormat::I32 => {
-            make_reference_stream!(i32, |sample: i32| sample as f32 / i32::MAX as f32)
-        }
-        SampleFormat::I8 => make_reference_stream!(i8, |sample: i8| sample as f32 / i8::MAX as f32),
-        SampleFormat::U8 => {
-            make_reference_stream!(u8, |sample: u8| (sample as f32 - 128.0) / 128.0)
-        }
-        other => {
-            return Err(RecorderError::EngineFailed(format!(
-                "unsupported speaker reference sample format: {other:?}"
-            )))
-        }
-    }
-    .map_err(|error| {
-        RecorderError::EngineFailed(format!("build speaker reference stream: {error}"))
-    })?;
-    stream
-        .play()
-        .map_err(|error| RecorderError::EngineFailed(format!("play speaker reference: {error}")))?;
-    log::info!(
-        "[recorder] speaker reference capturing outputDevice={} rate={} channels={channels}",
-        device_name,
-        rate
-    );
-    Ok(stream)
-}
-
-#[cfg(any(target_os = "android", target_os = "ios"))]
 fn start_reference_stream(
     _stop_flag: &Arc<AtomicBool>,
     _queue: &openless_core::FarEndQueue,
@@ -2798,7 +2629,6 @@ fn build_input_stream(
     runtime_error_tx: Sender<RecorderError>,
     _processing: openless_core::AudioProcessingConfig,
 ) -> Result<(CaptureStream, Arc<StreamState>), RecorderError> {
-    #[cfg(target_os = "android")]
     if _processing.enhancement_enabled {
         let config = _processing.dsp;
         if config.android_aec_enabled
@@ -2895,7 +2725,6 @@ fn start_device_stream(
 ) -> Result<(cpal::Stream, Arc<StreamState>), RecorderError> {
     // Android DSP and neural denoisers share a 48 kHz capture contract.
     // Keep native fallback for devices that cannot open this rate.
-    #[cfg(target_os = "android")]
     if let Ok(ranges) = device.supported_input_configs() {
         for range in ranges.filter(|range| {
             range.min_sample_rate().0 <= 48_000 && range.max_sample_rate().0 >= 48_000
@@ -2999,24 +2828,6 @@ fn start_native_config(
         config.channels,
         supported.sample_format()
     );
-    #[cfg(target_os = "macos")]
-    {
-        let mic_mode = crate::macos_mic_mode::snapshot();
-        log::info!(
-            "[recorder] capture={} macos_mic_mode active={} preferred={}",
-            state.capture_id,
-            mic_mode.active.label(),
-            mic_mode.preferred.label(),
-        );
-        if mic_mode.voice_isolation_active {
-            log::warn!(
-                "[recorder] capture={} macOS Voice Isolation is active (active={} preferred={}); short or rapid captures may be gated before entering OpenLess",
-                state.capture_id,
-                mic_mode.active.label(),
-                mic_mode.preferred.label(),
-            );
-        }
-    }
     Ok((stream, Arc::clone(state)))
 }
 
@@ -3391,20 +3202,6 @@ impl WorkerAudioSummary {
                 || (peak_abs_i16 <= 96 && nonzero.saturating_mul(5) < samples)
                 || (peak_abs_i16 < 800 && mostly_zero));
         if upstream_suppressed {
-            #[cfg(target_os = "macos")]
-            {
-                let mic_mode = crate::macos_mic_mode::snapshot();
-                log::warn!(
-                    "[recorder] capture={} upstream audio gated/suppressed before pipeline (nonzero={}/{} peak_i16={} macos_mic_mode={} preferred={})",
-                    state.capture_id,
-                    nonzero,
-                    samples,
-                    peak_abs_i16,
-                    mic_mode.active.label(),
-                    mic_mode.preferred.label(),
-                );
-            }
-            #[cfg(not(target_os = "macos"))]
             log::warn!(
                 "[recorder] capture={} upstream audio gated/suppressed before pipeline (nonzero={}/{} peak_i16={})",
                 state.capture_id,
@@ -3442,8 +3239,6 @@ impl AudioProcessingWorker {
         )
     }
 
-    /// `write_processed = false` 时主档案写原始 PCM；`raw_archiver` 是额外的
-    /// 「处理前」档案（只在两份都要时给出）。`far_end` 是 AEC 的扬声器参考队列。
     #[allow(clippy::too_many_arguments)]
     fn start_with_targets(
         processing: openless_core::AudioProcessingConfig,
@@ -3466,7 +3261,6 @@ impl AudioProcessingWorker {
         let join_handle = thread::Builder::new()
             .name("openless-audio-processor".into())
             .spawn(move || {
-                #[cfg(target_os = "android")]
                 android_capture::prioritize_current_thread();
                 let mut processor = openless_core::AudioProcessor::new(processing);
                 let mut raw_normalizer = openless_core::audio::PcmNormalizer::default();
@@ -3493,7 +3287,6 @@ impl AudioProcessingWorker {
                     match message {
                         AudioProcessingMessage::Frame(frame) => {
                             update_peak(&state.peak_input_rms_milli, rms(&frame.samples));
-                            #[cfg(target_os = "android")]
                             processor.set_monitoring_enabled(android_capture::monitoring_enabled());
                             // Raw means before enhancement, still canonical 16 kHz mono PCM.
                             // Hold promotion ownership across raw and processed delivery so a
@@ -3531,7 +3324,6 @@ impl AudioProcessingWorker {
                                 deliver(chunk);
                             }
                             drop(tap_slot);
-                            #[cfg(target_os = "android")]
                             android_capture::publish_monitor(&processor);
                         }
                         AudioProcessingMessage::Flush(done) => {

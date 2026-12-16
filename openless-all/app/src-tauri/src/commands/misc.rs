@@ -93,42 +93,18 @@ pub async fn get_hotkey_status(core: CoreState<'_>) -> Result<HotkeyStatus, Stri
 
 #[tauri::command]
 pub fn get_hotkey_capability(coord: CoordinatorState<'_>) -> HotkeyCapability {
-    #[cfg(mobile)]
     {
         let _ = coord;
         return HotkeyCapability::for_profile(&crate::build_identity::platform_profile());
     }
-    #[cfg(not(mobile))]
-    coord.hotkey_capability()
 }
 
 #[tauri::command]
 pub fn set_shortcut_recording_active(coord: CoordinatorState<'_>, active: bool) {
-    #[cfg(mobile)]
     {
         let _ = (coord, active);
         return;
     }
-    #[cfg(not(mobile))]
-    coord.set_shortcut_recording_active(active);
-}
-
-#[tauri::command]
-#[cfg(not(mobile))]
-pub fn get_windows_ime_status() -> WindowsImeStatus {
-    crate::windows_ime_profile::get_windows_ime_status()
-}
-
-#[tauri::command]
-#[cfg(not(mobile))]
-pub fn get_macos_microphone_mode() -> crate::macos_mic_mode::MacosMicrophoneModeSnapshot {
-    crate::macos_mic_mode::snapshot()
-}
-
-#[tauri::command]
-#[cfg(not(mobile))]
-pub fn open_macos_microphone_mode_picker() -> Result<(), String> {
-    crate::macos_mic_mode::open_picker()
 }
 
 #[tauri::command]
@@ -152,7 +128,6 @@ pub async fn list_microphone_devices(
 }
 
 #[tauri::command]
-#[cfg(mobile)]
 pub async fn start_microphone_level_monitor(
     _app: AppHandle,
     _device_name: String,
@@ -161,119 +136,10 @@ pub async fn start_microphone_level_monitor(
 }
 
 #[tauri::command]
-#[cfg(not(mobile))]
-pub async fn start_microphone_level_monitor(
-    app: AppHandle,
-    device_name: String,
-) -> Result<(), String> {
-    let warm_hub = crate::recorder::warm_capture_hub();
-    if !warm_hub.begin_preview() {
-        return Err("dictation is using the microphone".into());
-    }
-    if let Some(backend) = app.try_state::<Arc<openless_core::OpenLessBackend>>() {
-        if let Err(error) = backend
-            .stop_voice_activation(openless_core::VoiceActivationStopReason::Disabled)
-            .await
-        {
-            warm_hub.end_preview();
-            return Err(error.to_string());
-        }
-    }
-    let warm_hub_for_error = Arc::clone(&warm_hub);
-    let app_for_error = app.clone();
-    let backend_for_resume = app
-        .try_state::<Arc<openless_core::OpenLessBackend>>()
-        .map(|state| Arc::clone(&*state));
-    let result = match tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<MicrophoneMonitorState>();
-        let _operation = state.operation.lock();
-        if let Some(existing) = state.recorder.lock().take() {
-            existing.stop();
-        }
-
-        let selected = device_name.trim().to_string();
-        let microphone_device_name = if selected.is_empty() {
-            None
-        } else {
-            Some(selected)
-        };
-        let consumer: Arc<dyn AudioConsumer> = Arc::new(LevelProbeConsumer);
-        let level_app = app.clone();
-        let level_handler: Arc<dyn Fn(f32) + Send + Sync> = Arc::new(move |level| {
-            let _ = level_app.emit("microphone:level", serde_json::json!({ "level": level }));
-        });
-        let (recorder, _runtime_errors, _archive_active) =
-            match Recorder::start(microphone_device_name, consumer, level_handler, None) {
-                Ok(started) => started,
-                Err(error) => {
-                    warm_hub.end_preview();
-                    return Err(error.to_string());
-                }
-            };
-        *state.recorder.lock() = Some(recorder);
-        Ok(())
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => {
-            let state = app_for_error.state::<MicrophoneMonitorState>();
-            let _operation = state.operation.lock();
-            if state.recorder.lock().is_none() {
-                warm_hub_for_error.end_preview();
-            }
-            Err(format!("start microphone monitor task failed: {error}"))
-        }
-    };
-    if result.is_err() {
-        if let Some(backend) = backend_for_resume {
-            let _ = backend.configure_voice_activation().await;
-        }
-    }
-    result
-}
-
-#[tauri::command]
 pub async fn stop_microphone_level_monitor(app: AppHandle) {
-    #[cfg(mobile)]
     {
         let _ = app;
         return;
-    }
-    #[cfg(not(mobile))]
-    let warm_hub = crate::recorder::warm_capture_hub();
-    #[cfg(not(mobile))]
-    let warm_hub_for_error = Arc::clone(&warm_hub);
-    #[cfg(not(mobile))]
-    let app_for_error = app.clone();
-    #[cfg(not(mobile))]
-    let backend_for_resume = app
-        .try_state::<Arc<openless_core::OpenLessBackend>>()
-        .map(|state| Arc::clone(&*state));
-    #[cfg(not(mobile))]
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<MicrophoneMonitorState>();
-        let _operation = state.operation.lock();
-        let recorder = state.recorder.lock().take();
-        if let Some(recorder) = recorder {
-            recorder.stop();
-        }
-        warm_hub.end_preview();
-    })
-    .await;
-    #[cfg(not(mobile))]
-    if result.is_err() {
-        let state = app_for_error.state::<MicrophoneMonitorState>();
-        let _operation = state.operation.lock();
-        if state.recorder.lock().is_none() {
-            warm_hub_for_error.end_preview();
-        }
-    }
-    #[cfg(not(mobile))]
-    let _ = result;
-    #[cfg(not(mobile))]
-    if let Some(backend) = backend_for_resume {
-        let _ = backend.configure_voice_activation().await;
     }
 }
 
@@ -282,7 +148,6 @@ pub async fn stop_microphone_level_monitor(app: AppHandle) {
 pub fn export_error_log(target_path: String) -> Result<(), String> {
     let src = resolve_openless_log_path()?;
 
-    #[cfg(target_os = "android")]
     {
         if target_path.starts_with("content://") {
             let bytes = std::fs::read(&src).map_err(|e| format!("读取日志失败：{e}"))?;
@@ -297,16 +162,8 @@ pub fn export_error_log(target_path: String) -> Result<(), String> {
             .map_err(|e| format!("复制日志失败：{e}"));
     }
 
-    #[cfg(not(target_os = "android"))]
-    {
-        std::fs::copy(&src, std::path::Path::new(&target_path))
-            .map(|_| ())
-            .map_err(|e| format!("复制日志失败：{e}"))
-    }
 }
 
-/// Android：将当前会话日志直接写入公共 Downloads 目录。
-#[cfg(target_os = "android")]
 #[tauri::command]
 pub fn export_error_log_to_downloads(file_name: String) -> Result<String, String> {
     let src = resolve_openless_log_path()?;
@@ -317,7 +174,6 @@ pub fn export_error_log_to_downloads(file_name: String) -> Result<String, String
 
 fn resolve_openless_log_path() -> Result<std::path::PathBuf, String> {
     let mut candidates = Vec::new();
-    #[cfg(target_os = "android")]
     {
         candidates.extend(crate::persistence::android_openless_log_candidates());
     }
@@ -375,4 +231,14 @@ pub async fn debug_read_cursor_context(
         result.elapsed_ms,
     );
     result
+}
+
+#[tauri::command]
+pub fn debug_asr_hotwords(
+    window: Window,
+    action: String,
+    capture_id: String,
+) -> Result<Option<Vec<openless_core::asr::hotword_trace::Request>>, String> {
+    ensure_main_window(&window)?;
+    openless_core::asr::hotword_trace::control(&action, &capture_id)
 }

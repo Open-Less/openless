@@ -1,0 +1,769 @@
+pub(crate) use crate::access::Accessible;
+pub(crate) use crate::empty::{
+    ActionStyle, EmptyAction, EmptyKind, EmptySize, EmptyState, Wireframe,
+};
+pub(crate) use crate::error_map::ErrorScope;
+pub(crate) use crate::hover::{HoverExt, Placement};
+use gpui::{prelude::*, *};
+use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
+
+pub struct Artwork;
+impl AssetSource for Artwork {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        static GLYPHS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../assets/icons.json")).expect("Lucide artwork")
+        });
+        static DUOTONE: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../assets/duotone-icons.json"))
+                .expect("Kubai duotone artwork")
+        });
+        if let Some(name) = path
+            .strip_prefix("app/")
+            .and_then(|n| n.strip_suffix(".svg"))
+        {
+            return Ok(GLYPHS.get(name).map(|s| Cow::Borrowed(s.as_bytes())));
+        }
+        if let Some(name) = path
+            .strip_prefix("duotone/")
+            .and_then(|n| n.strip_suffix(".svg"))
+        {
+            return Ok(DUOTONE.get(name).map(|s| Cow::Borrowed(s.as_bytes())));
+        }
+        if path == "app/logo.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../../icons/icon.png"))));
+        }
+        gpui_component_assets::Assets.load(path)
+    }
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        gpui_component_assets::Assets.list(path)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Typefaces {
+    pub ui: &'static str,
+    pub title: &'static str,
+    pub body: &'static str,
+    pub code: &'static str,
+    pub numbers: &'static str,
+}
+impl Default for Typefaces {
+    fn default() -> Self {
+        let system = ".SystemUIFont";
+        let code = if cfg!(target_os = "macos") {
+            "Menlo"
+        } else if cfg!(windows) {
+            "Consolas"
+        } else {
+            "DejaVu Sans Mono"
+        };
+        Self {
+            ui: system,
+            body: system,
+            title: system,
+            numbers: system,
+            code,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub fonts: Typefaces,
+    pub dark: bool,
+    pub bg: Hsla,
+    pub card: Hsla,
+    pub surface: Hsla,
+    pub line: Hsla,
+    pub ink: Hsla,
+    pub text: Hsla,
+    pub secondary: Hsla,
+    pub muted: Hsla,
+    pub side: Hsla,
+    pub idle: Hsla,
+    pub hover: Hsla,
+    pub active: Hsla,
+    pub blue: Hsla,
+    pub subtle: Hsla,
+    pub green: Hsla,
+    pub red: Hsla,
+}
+
+impl Palette {
+    pub fn new(dark: bool) -> Self {
+        let pair = |light, night| Hsla::from(rgb(if dark { night } else { light }));
+        Self {
+            fonts: Default::default(),
+            dark,
+            bg: pair(0xffffff, 0x1c1c1f),
+            card: pair(0xf8f8f8, 0x242427),
+            surface: pair(0xf4f4f5, 0x2a2a2e),
+            line: pair(0xe4e4e7, 0x27272a),
+            ink: pair(0x09090b, 0xfafafa),
+            text: pair(0x3f3f46, 0xd4d4d8),
+            secondary: pair(0x52525b, 0xa1a1aa),
+            muted: pair(0x71717a, 0x93939d),
+            side: pair(0xf0f0f1, 0x141417),
+            idle: pair(0x85858e, 0x85858e),
+            hover: pair(0xe6e6e7, 0x1c1c1f),
+            active: pair(0xdededf, 0x2c2c2e),
+            blue: pair(0x2563eb, 0x74b7ff),
+            subtle: pair(0xeff4ff, 0x74b7ff).opacity(if dark { 0.16 } else { 1. }),
+            green: pair(0x47965c, 0x71cd89),
+            red: pair(0xdc353e, 0xfd8187),
+        }
+    }
+
+    pub fn text_width(self, w: &Window, text: SharedString, font: f32, weight: FontWeight) -> f32 {
+        let mut style = w.text_style();
+        style.font_family = self.fonts.ui.into();
+        style.font_weight = weight;
+        let run = style.to_run(text.len());
+        let size = dp(font).to_pixels(w.rem_size());
+        f32::from(w.text_system().shape_line(text, size, &[run], None).width) * 16.
+            / f32::from(w.rem_size())
+    }
+
+    pub fn numeric(self, text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
+        static TABULAR: LazyLock<FontFeatures> =
+            LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
+        let mut value = label(text, size, color).font_family(self.fonts.numbers);
+        value
+            .text_style()
+            .get_or_insert_with(Default::default)
+            .font_features = Some(TABULAR.clone());
+        value
+    }
+    pub fn body(self, text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
+        paragraph(text, size, color).font_family(self.fonts.body)
+    }
+    pub fn accent(self) -> Hsla {
+        rgb(if self.dark { 0x3b82f6 } else { 0x2563eb }).into()
+    }
+
+    /// Quiet slate accent reserved for empty-state illustrations so the real
+    /// brand accent stays dedicated to interactive buttons.
+    pub fn empty_accent(self) -> Hsla {
+        rgb(if self.dark { 0x9aa4b8 } else { 0x7a869d }).into()
+    }
+
+    pub fn line_strong(self) -> Hsla {
+        rgb(if self.dark { 0x3f3f46 } else { 0xd4d4d8 }).into()
+    }
+
+    pub fn card(self) -> Div {
+        col().rounded(dp(24.)).bg(self.card).p(dp(16.))
+    }
+
+    pub fn control(self, id: impl Into<ElementId>) -> Stateful<Div> {
+        row()
+            .id(id)
+            .justify_center()
+            .gap(dp(6.))
+            .rounded(dp(10.))
+            .cursor_pointer()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .text_size(dp(13.))
+            .text_color(self.text)
+            .font_weight(FontWeight::MEDIUM)
+            .hover(move |s| s.bg(self.hover).text_color(self.ink))
+            .active(move |s| s.bg(self.active))
+    }
+
+    pub fn button(self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+        let label = label.into();
+        self.control(id)
+            .named(label.clone())
+            .px(dp(12.))
+            .h(dp(33.))
+            .bg(self.surface)
+            .child(label)
+    }
+
+    pub fn solid(self, id: impl Into<ElementId>, color: Hsla) -> Stateful<Div> {
+        row()
+            .id(id)
+            .justify_center()
+            .gap(dp(6.))
+            .rounded(dp(10.))
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .flex_shrink_0()
+            .text_size(dp(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .bg(color)
+            .text_color(if color == self.ink { self.bg } else { white() })
+            .hover(|s| s.opacity(0.86))
+            .active(|s| s.opacity(0.7))
+    }
+    pub fn primary(
+        self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        self.solid(id, self.ink)
+            .named(label.clone())
+            .px(dp(14.))
+            .h(dp(33.))
+            .child(label)
+    }
+
+    pub fn tool(
+        self,
+        id: impl Into<ElementId>,
+        glyph: &str,
+        hint: impl Into<SharedString>,
+    ) -> Stateful<Div> {
+        let hint = hint.into();
+        self.control(id)
+            .named(hint.clone())
+            .size(dp(30.))
+            .child(icon(glyph, 15., self.text))
+            .hover_label(hint)
+    }
+
+    pub fn tool_in(
+        self,
+        id: impl Into<ElementId>,
+        glyph: &str,
+        hint: impl Into<SharedString>,
+        group: impl Into<SharedString>,
+        placement: Placement,
+    ) -> Stateful<Div> {
+        let hint = hint.into();
+        self.control(id)
+            .named(hint.clone())
+            .size(dp(30.))
+            .child(icon(glyph, 15., self.text))
+            .hover_label_in(group, placement, hint)
+    }
+    pub fn badge(self, label: impl Into<SharedString>) -> Div {
+        row()
+            .whitespace_nowrap()
+            .rounded(dp(10.))
+            .px(dp(7.))
+            .py(dp(3.))
+            .text_size(dp(11.))
+            .text_color(self.text)
+            .bg(self.bg)
+            .child(label.into())
+    }
+    pub fn header(self, name: impl Into<SharedString>) -> Div {
+        row().justify_between().gap(dp(10.)).flex_shrink_0().child(
+            label(name, 26., self.ink)
+                .font_family(self.fonts.title)
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(dp(33.)),
+        )
+    }
+    pub fn segments(self) -> Segments {
+        Segments {
+            palette: self,
+            selected: Default::default(),
+        }
+    }
+}
+pub fn dp(value: f32) -> Rems {
+    rems(value / 16.)
+}
+pub fn row() -> Div {
+    div().flex().flex_row().items_center().min_w_0()
+}
+pub fn col() -> Div {
+    div().flex().flex_col().min_w_0().min_h_0()
+}
+pub fn label(text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
+    let text = text.into();
+    crate::access::text(div(), &text, size >= 18.)
+        .flex()
+        .whitespace_nowrap()
+        .text_color(color)
+        .text_size(dp(size))
+        .line_height(dp(size * 1.45))
+        .child(text)
+}
+pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
+    svg()
+        .path(format!("app/{name}.svg"))
+        .size(dp(size))
+        .flex_shrink_0()
+        .text_color(color)
+}
+pub fn duotone(name: &str, size: f32, color: Hsla) -> Svg {
+    svg()
+        .path(format!("duotone/{name}.svg"))
+        .size(dp(size))
+        .flex_shrink_0()
+        .text_color(color)
+}
+pub fn drag_bar() -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(dp(27.))
+        .on_mouse_down(MouseButton::Left, |ev, window, _| {
+            if ev.click_count == 2 {
+                window.zoom_window()
+            } else {
+                window.start_window_move()
+            }
+        })
+}
+
+pub fn paragraph(text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
+    let text = text.into();
+    crate::access::text(div(), &text, size >= 18.)
+        .w_full()
+        .min_w_0()
+        .whitespace_normal()
+        .text_color(color)
+        .text_size(dp(size))
+        .line_height(dp(size * 1.55))
+        .child(text)
+}
+
+impl Palette {
+    pub fn heading(
+        self,
+        kicker: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        desc: impl Into<SharedString>,
+    ) -> Div {
+        let kicker = kicker.into();
+        let desc = desc.into();
+        col()
+            .flex_auto()
+            .gap(dp(7.))
+            .when(!kicker.is_empty(), |d| {
+                d.child(label(kicker, 11., self.muted).font_weight(FontWeight::SEMIBOLD))
+            })
+            .child(
+                label(title, 26., self.ink)
+                    .font_family(self.fonts.title)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(dp(33.)),
+            )
+            .when(!desc.is_empty(), |d| {
+                d.child(self.body(desc, 13., self.secondary).max_w(dp(640.)))
+            })
+    }
+    pub fn check(self, checked: bool) -> Div {
+        row()
+            .size(dp(16.))
+            .flex_shrink_0()
+            .rounded(dp(5.))
+            .justify_center()
+            .border_1()
+            .when_else(
+                checked,
+                |d| {
+                    d.bg(self.accent()).border_color(self.accent()).child(icon(
+                        "check",
+                        12.,
+                        white(),
+                    ))
+                },
+                |d| d.bg(self.bg).border_color(self.line),
+            )
+    }
+}
+
+type SelectedBounds = std::rc::Rc<std::cell::Cell<Option<(ElementId, Bounds<Pixels>)>>>;
+
+pub struct Segments {
+    palette: Palette,
+    selected: SelectedBounds,
+}
+
+struct Indicator {
+    id: ElementId,
+    from: Bounds<Pixels>,
+    target: Bounds<Pixels>,
+    started: Option<std::time::Instant>,
+}
+impl Indicator {
+    fn pose(&self, now: std::time::Instant) -> (Bounds<Pixels>, bool) {
+        let Some(start) = self.started else {
+            return (self.target, false);
+        };
+        let dur = crate::motion::config().scale_ms(crate::motion::DURATION_SM_MS);
+        let t = now.duration_since(start).as_secs_f32() * 1000. / dur;
+        if t >= 1. {
+            return (self.target, false);
+        }
+        let f = crate::motion::EASE_IN_OUT.at(t);
+        (
+            Bounds::new(
+                self.from.origin + (self.target.origin - self.from.origin) * f,
+                size(
+                    self.from.size.width + (self.target.size.width - self.from.size.width) * f,
+                    self.from.size.height + (self.target.size.height - self.from.size.height) * f,
+                ),
+            ),
+            true,
+        )
+    }
+}
+
+impl Segments {
+    #[track_caller]
+    pub fn track(&self) -> Div {
+        let id = ElementId::CodeLocation(*std::panic::Location::caller());
+        let target = self.selected.clone();
+        let p = self.palette;
+        row()
+            .relative()
+            .p(dp(3.))
+            .gap(dp(4.))
+            .bg(p.bg)
+            .border_1()
+            .border_color(p.line_strong())
+            .rounded(dp(14.))
+            .flex_shrink_0()
+            .max_w_full()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        let Some((selected, mut to)) = target.take() else {
+                            return;
+                        };
+                        to.origin -= bounds.origin;
+                        let now = std::time::Instant::now();
+                        let mut pose = w.with_global_id(id, |id, w| {
+                            w.with_element_state(id, |prior: Option<Indicator>, w| {
+                                let mut next = match prior {
+                                    Some(old)
+                                        if old.id != selected
+                                            && !crate::capsule::reduced_motion()
+                                            && !crate::capsule::transitions_disabled() =>
+                                    {
+                                        Indicator {
+                                            id: selected,
+                                            from: old.pose(now).0,
+                                            target: to,
+                                            started: Some(now),
+                                        }
+                                    }
+                                    Some(old) if old.id == selected && old.target == to => old,
+                                    _ => Indicator {
+                                        id: selected,
+                                        from: to,
+                                        target: to,
+                                        started: None,
+                                    },
+                                };
+                                let (pose, moving) = next.pose(now);
+                                if moving {
+                                    w.request_animation_frame();
+                                } else {
+                                    next.started = None;
+                                }
+                                (pose, next)
+                            })
+                        });
+                        pose.origin += bounds.origin;
+                        w.paint_quad(
+                            fill(pose, p.surface).corner_radii(dp(10.).to_pixels(w.rem_size())),
+                        );
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+    }
+
+    pub fn item(
+        &self,
+        id: impl Into<ElementId>,
+        text: impl Into<SharedString>,
+        selected: bool,
+    ) -> Stateful<Div> {
+        let text = text.into();
+        self.option(id, text.clone(), selected).child(text)
+    }
+
+    #[track_caller]
+    pub fn equal_track(&self) -> Div {
+        let mut track = self.track();
+        track.style().align_items = Some(AlignItems::Stretch);
+        track
+    }
+
+    pub fn equal_item(
+        &self,
+        id: impl Into<ElementId>,
+        text: SharedString,
+        selected: bool,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        self.option(id, text.clone(), selected)
+            .flex_1()
+            .min_w_0()
+            .h_auto()
+            .min_h(dp(26.))
+            .px(dp(5.))
+            .py(dp(4.))
+            .child(
+                paragraph(text, 12., if selected { p.ink } else { p.muted })
+                    .line_height(dp(18.))
+                    .flex_1()
+                    .text_center(),
+            )
+    }
+
+    pub fn option(
+        &self,
+        id: impl Into<ElementId>,
+        text: SharedString,
+        selected: bool,
+    ) -> Stateful<Div> {
+        let id = id.into();
+        let p = self.palette;
+        row()
+            .id(id.clone())
+            .tab(text, selected)
+            .justify_center()
+            .cursor_pointer()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .h(dp(26.))
+            .gap(dp(4.))
+            .px(dp(10.))
+            .text_size(dp(12.))
+            .rounded(dp(10.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if selected { p.ink } else { p.muted })
+            .when_else(
+                selected,
+                |d| {
+                    let target = self.selected.clone();
+                    d.child(
+                        canvas(
+                            move |bounds, _, _| target.set(Some((id, bounds))),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                },
+                |d| {
+                    d.hover(move |s| s.bg(p.hover).text_color(p.ink))
+                        .active(move |s| s.bg(p.active))
+                },
+            )
+    }
+}
+
+struct MorphState {
+    label: SharedString,
+    leading: Option<(&'static str, f32, Hsla)>,
+    from_label: Option<SharedString>,
+    from_leading: Option<(&'static str, f32, Hsla)>,
+    width: crate::motion::Scalar,
+    settled_width: f32,
+    fade: crate::motion::Scalar,
+    was_busy: bool,
+}
+
+#[derive(IntoElement)]
+pub struct MorphButton {
+    state_id: ElementId,
+    palette: Palette,
+    shell: Stateful<Div>,
+    label: SharedString,
+    busy: bool,
+    fg: Hsla,
+    px: f32,
+    height: f32,
+    leading: Option<(&'static str, f32, Hsla)>,
+    compact: bool,
+}
+
+impl Palette {
+    pub fn morph(
+        self,
+        state_id: impl Into<ElementId>,
+        shell: Stateful<Div>,
+        label: impl Into<SharedString>,
+        fg: Hsla,
+    ) -> MorphButton {
+        MorphButton {
+            state_id: state_id.into(),
+            palette: self,
+            shell,
+            label: label.into(),
+            busy: false,
+            fg,
+            px: 12.,
+            height: 33.,
+            leading: None,
+            compact: false,
+        }
+    }
+}
+
+impl MorphButton {
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
+    pub fn pad_x(mut self, px: f32) -> Self {
+        self.px = px;
+        self
+    }
+
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+
+    pub fn leading(mut self, glyph: &'static str, size: f32, color: Hsla) -> Self {
+        self.leading = Some((glyph, size, color));
+        self
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+}
+
+impl RenderOnce for MorphButton {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        use gpui_component::{Sizable, Size, spinner::Spinner};
+
+        let Self {
+            state_id,
+            palette,
+            shell,
+            label: next_label,
+            busy,
+            fg,
+            px: pad_x,
+            height,
+            leading,
+            compact,
+        } = self;
+
+        w.with_global_id(state_id, |id, w| {
+            w.with_element_state(id, |prior: Option<MorphState>, w| {
+                let measure = |text: &SharedString, icon_spec: Option<(&'static str, f32, Hsla)>| {
+                    if compact {
+                        let icon_w = icon_spec.map_or(13., |(_, sz, _)| sz);
+                        (icon_w + pad_x * 2.).max(height)
+                    } else {
+                        let text_w = palette.text_width(w, text.clone(), 13., FontWeight::MEDIUM);
+                        let icon_w = icon_spec.map_or(0., |(_, sz, _)| sz + 6.);
+                        (text_w + icon_w + pad_x * 2. + 2.).max(height)
+                    }
+                };
+
+                let mut state = prior.unwrap_or_else(|| {
+                    let initial = measure(&next_label, leading);
+                    MorphState {
+                        label: next_label.clone(),
+                        leading,
+                        from_label: None,
+                        from_leading: None,
+                        width: crate::motion::Scalar::at(initial),
+                        settled_width: initial,
+                        fade: crate::motion::Scalar::at(1.),
+                        was_busy: busy,
+                    }
+                });
+
+                let target_width = if busy {
+                    state.from_label = None;
+                    state.from_leading = None;
+                    state.fade = crate::motion::Scalar::at(1.);
+                    state.was_busy = true;
+                    state.settled_width.max(height)
+                } else {
+                    let measured = measure(&next_label, leading);
+                    if state.label != next_label {
+                        if !state.was_busy && !compact {
+                            state.from_label = Some(state.label.clone());
+                            state.from_leading = state.leading;
+                            state.fade = crate::motion::Scalar::at(0.);
+                        }
+                        state.label = next_label.clone();
+                    }
+                    state.leading = leading;
+                    state.settled_width = measured;
+                    state.was_busy = false;
+                    measured
+                };
+
+                let width_dp = state.width.value(
+                    target_width,
+                    crate::motion::MD,
+                    crate::motion::EASE_IN_OUT,
+                    w,
+                );
+                let fade = state.fade.value(
+                    1.,
+                    crate::motion::SM,
+                    crate::motion::EASE_OUT_STRONG,
+                    w,
+                );
+                if fade >= 1. {
+                    state.from_label = None;
+                    state.from_leading = None;
+                }
+
+                let face = |text: SharedString, icon_spec: Option<(&'static str, f32, Hsla)>| {
+                    row()
+                        .justify_center()
+                        .gap(dp(6.))
+                        .whitespace_nowrap()
+                        .when_some(icon_spec, |d, (glyph, sz, color)| {
+                            d.child(icon(glyph, sz, color))
+                        })
+                        .when(!compact, |d| d.child(text))
+                };
+
+                let body = if busy {
+                    if crate::capsule::reduced_motion() {
+                        icon("refresh", 13., fg).into_any_element()
+                    } else {
+                        Spinner::new()
+                            .with_size(Size::XSmall)
+                            .color(fg)
+                            .into_any_element()
+                    }
+                } else if let Some(old_label) = state.from_label.clone() {
+                    let old_leading = state.from_leading;
+                    div()
+                        .relative()
+                        .size_full()
+                        .overflow_hidden()
+                        .child(
+                            face(old_label, old_leading)
+                                .absolute()
+                                .inset_0()
+                                .opacity(1. - fade),
+                        )
+                        .child(face(next_label, leading).absolute().inset_0().opacity(fade))
+                        .into_any_element()
+                } else {
+                    face(next_label, leading).into_any_element()
+                };
+
+                let el = shell
+                    .px_0()
+                    .w(dp(width_dp))
+                    .h(dp(height))
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(body);
+                (el, state)
+            })
+        })
+    }
+}

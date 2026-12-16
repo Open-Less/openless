@@ -1,13 +1,13 @@
 import { createInstance } from 'i18next';
 import { providerValidationCopy } from './providerValidation';
-import { zhCN } from '../i18n/zh-CN';
-import { zhTW } from '../i18n/zh-TW';
-import { en } from '../i18n/en';
-import { ja } from '../i18n/ja';
-import { ko } from '../i18n/ko';
-import { es } from '../i18n/es';
-import { fr } from '../i18n/fr';
-import { de } from '../i18n/de';
+import zhCN from '../../shared/locales/zh-CN.json' with { type: 'json' };
+import zhTW from '../../shared/locales/zh-TW.json' with { type: 'json' };
+import en from '../../shared/locales/en.json' with { type: 'json' };
+import ja from '../../shared/locales/ja.json' with { type: 'json' };
+import ko from '../../shared/locales/ko.json' with { type: 'json' };
+import es from '../../shared/locales/es.json' with { type: 'json' };
+import fr from '../../shared/locales/fr.json' with { type: 'json' };
+import de from '../../shared/locales/de.json' with { type: 'json' };
 
 const realtime = providerValidationCopy('omni', 'openai-realtime');
 for (const provider of ['dashscope-realtime', 'dashscope-realtime-legacy']) {

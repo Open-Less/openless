@@ -1,25 +1,25 @@
 export const motionCurve = {
-  out: [0.22, 1, 0.36, 1],
+  out: [0, 0, 0.58, 1],
   strong: [0.22, 1, 0.36, 1],
   in: [0.42, 0, 1, 1],
-  move: [0.22, 1, 0.36, 1],
-  overshoot: [0.2, 1.45, 0.35, 1],
-  backdrop: [0.2, 0.9, 0.1, 1],
+  move: [0.42, 0, 0.58, 1],
+  overshoot: [0.34, 1.56, 0.64, 1],
+  backdrop: [0.42, 0, 0.58, 1],
 } satisfies Record<string, [number, number, number, number]>;
 
 export const motionDuration = {
-  sm: 180,
-  md: 240,
-  lg: 360,
+  sm: 200,
+  md: 300,
+  lg: 400,
   hover: 120,
   exitSm: 140,
-  exitMd: 150,
-  exitLg: 160,
-  pageEnter: 240,
-  pageExit: 120,
-  settingsEnter: 240,
-  settingsExit: 150,
-  reduced: 120,
+  exitMd: 200,
+  exitLg: 240,
+  pageEnter: 360,
+  pageExit: 220,
+  settingsEnter: 360,
+  settingsExit: 220,
+  reduced: 150,
 } as const;
 
 export function motionEasing(role: keyof typeof motionCurve) {

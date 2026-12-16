@@ -1,9 +1,4 @@
-//! Stable host-facing interfaces for application domains that have platform or
-//! transport implementations.
-//!
-//! The traits in this module are deliberately grouped by use-case instead of
-//! mirroring Tauri command names.  Linux host code only depends on these DTOs
-//! and traits; Tauri remains a compatibility adapter for the legacy IPC names.
+//! Application services and native platform contracts shared by all hosts.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -219,7 +214,48 @@ pub struct LocalAsrActivationResult {
     pub prepared_model: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SherpaPhase {
+    Idle,
+    Checking,
+    Downloading,
+    Verifying,
+    Extracting,
+    Loading,
+    Ready,
+    Removed,
+    Cancelled,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SherpaStatus {
+    pub revision: u64,
+    pub phase: SherpaPhase,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f64,
+    pub repository_url: &'static str,
+    pub error: Option<String>,
+}
+
+/// One verified runtime installation, independent of the local ASR model files.
+pub trait SherpaLibrary: Send + Sync {
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<SherpaStatus>;
+    /// Verify the existing installation without downloading or loading native code.
+    fn inspect(&self) -> BoxFuture<'static, Result<(), BackendError>>;
+    fn prepare(&self) -> BoxFuture<'static, Result<(), BackendError>>;
+    fn cancel(&self);
+    fn remove(&self) -> BoxFuture<'static, Result<(), BackendError>>;
+}
+
 pub trait LocalAsrApi: Send + Sync {
+    fn sherpa_library(&self) -> Option<Arc<dyn SherpaLibrary>> {
+        None
+    }
+
     fn activate(
         &self,
         _request: LocalAsrActivationRequest,
@@ -418,6 +454,15 @@ pub trait SelectionRuntimeAdapter: Send + Sync {
         session_id: SessionId,
         supplied_text: Option<String>,
     ) -> BoxFuture<'static, Result<SelectionCapture, BackendError>>;
+    /// Bind a voice command to the current native selection before a tool
+    /// window can change focus. Editors with a verified caret may also compose.
+    fn capture_for_voice(
+        &self,
+        session_id: SessionId,
+    ) -> BoxFuture<'static, Result<SelectionCapture, BackendError>> {
+        self.capture(session_id, None)
+    }
+
     /// Copy the already-persisted complete original before any model or write.
     /// Failure must abort the operation. Returns an opaque clipboard ownership
     /// revision when the host has one. Supplied-text-only preview hosts may
@@ -836,6 +881,24 @@ pub trait SelectionVoiceApi: Send + Sync {
         unsupported("selection voice")
     }
     fn snapshot(&self) -> BoxFuture<'static, Result<SelectionVoiceSnapshot, BackendError>>;
+    /// Capture, protect and later apply through the same native target.
+    fn begin_at_focus(&self) -> BoxFuture<'static, Result<SessionId, BackendError>> {
+        unsupported("native selection voice")
+    }
+    /// A host that transferred a captured Ask target to its selection runtime
+    /// may enable native delivery only for the matching, unclaimed preview.
+    fn attach_native_target(&self, _session_id: SessionId) -> Result<(), BackendError> {
+        Err(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "selection target transfer is unavailable",
+        ))
+    }
+    fn apply_at_focus(
+        &self,
+        _ticket_id: SessionId,
+    ) -> BoxFuture<'static, Result<SelectionVoiceApplyOutcome, BackendError>> {
+        unsupported("native selection delivery")
+    }
     fn begin(
         &self,
         capture: SelectionCapture,
@@ -1070,6 +1133,9 @@ pub trait QaProgressSink: Send + Sync {
 /// implementations only capture host context, operate recording resources and
 /// execute the provider request described by [`QaTurnRequest`].
 pub trait QaRuntimeAdapter: Send + Sync {
+    /// Discard selection data captured for a previous Ask window invocation.
+    fn clear_pending_input(&self) {}
+
     /// Whether this adapter supports questions in addition to selection editing.
     fn questions_available(&self) -> bool {
         true
@@ -1113,6 +1179,10 @@ pub trait QaRuntimeAdapter: Send + Sync {
         &self,
         session_id: SessionId,
     ) -> BoxFuture<'static, Result<QaInput, BackendError>>;
+    /// Audio-only multimodal turns need the recording held by this adapter.
+    fn has_audio_payload(&self, _session_id: SessionId) -> bool {
+        false
+    }
     fn answer(
         &self,
         request: QaTurnRequest,
@@ -1141,10 +1211,67 @@ pub trait QaRuntimeAdapter: Send + Sync {
     fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct QaTextOptions {
+    pub attachment_ids: Vec<uuid::Uuid>,
+    pub deep_thinking: bool,
+}
+
+/// Optional native conversation backend. Core still reserves the turn, owns
+/// recording and publishes the only user-visible message history.
+pub trait QaTextResponder: Send + Sync {
+    fn delivery(&self, _session_id: SessionId) -> Option<crate::ask::AskDeliveryStatus> {
+        None
+    }
+
+    /// A temporary reference is bound to one turn and excluded from history.
+    fn has_turn_reference(&self) -> bool {
+        false
+    }
+    fn reset(&self, reference: Option<String>) -> Result<(), BackendError> {
+        if reference.is_some() {
+            return Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "askReferenceUnavailable",
+            ));
+        }
+        self.dismiss();
+        Ok(())
+    }
+    fn auto_voice_on_open(&self) -> bool {
+        true
+    }
+    fn answer(
+        &self,
+        request: QaTurnRequest,
+        options: QaTextOptions,
+        progress: Arc<dyn QaProgressSink>,
+    ) -> BoxFuture<'static, Result<QaTurnResult, BackendError>>;
+    fn cancel(&self, session_id: SessionId);
+    fn dismiss(&self);
+}
+
 pub trait QaApi: Send + Sync {
+    /// Replace an idle conversation without closing or refocusing its window.
+    fn new_conversation(
+        &self,
+        _expected: Option<SessionId>,
+        _reference: Option<String>,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "askReferenceUnavailable",
+        ))
+    }
     /// Reject an explicitly requested question before a host changes state.
     fn ensure_questions_available(&self) -> Result<(), BackendError> {
         Ok(())
+    }
+
+    fn bind_text_responder(&self, _responder: std::sync::Weak<dyn QaTextResponder>) {}
+
+    fn default_shortcut_behavior(&self) -> crate::shared_types::QaShortcutBehavior {
+        crate::shared_types::QaShortcutBehavior::Record
     }
 
     fn ask_history_sink(&self) -> Option<Arc<crate::ask::AskHistorySink>> {
@@ -1205,6 +1332,17 @@ pub trait QaApi: Send + Sync {
                 "scoped QA submission is unavailable",
             ))
         })
+    }
+    fn submit_text_with_options(
+        &self,
+        text: String,
+        expected_session: Option<SessionId>,
+        options: QaTextOptions,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        if options != QaTextOptions::default() {
+            return unsupported("Ask attachments and thinking");
+        }
+        self.submit_text_in_context(text, expected_session)
     }
     fn submit_captured_text(
         &self,

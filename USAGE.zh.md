@@ -32,11 +32,9 @@ brew update && brew upgrade openless
 
 ### Linux
 
-Linux 使用 Rust 常驻宿主配合 Qt6 WebEngine 前端（`openless-all/linux/host` + `openless-all/linux/qt` + `openless-all/linux/web`，支持 GTK 与 CLI 回退）及 Fcitx5 插件。
-
-1. 可按 [openless-all/README.zh.md#共享后端与-linux-宿主](openless-all/README.zh.md#共享后端与-linux-宿主) 与 [Linux CLI 与回退链路](docs/linux-cli-and-fallbacks.md) 从源码构建或打包 `.deb`/`.rpm`。
-2. 需 glibc ≥ 2.39（如 Ubuntu 24.04 及同等发行版）。
-3. 全局快捷键由 `fcitx5` 插件提供：在 `fcitx5` 中启用 OpenLess 插件并绑定按键。Linux 不提供 AppImage 或应用内自动更新。
+1. 按[构建指南](openless-all/README.md#packages)选择 GPUI 桌面版或命令行版的 DEB、RPM 包。两个版本共用本地数据。
+2. 在设置中检查快捷键状态。使用 Fcitx5 时，启用 OpenLess 插件。
+3. 使用系统包管理器更新。命令行用法见 [Linux CLI 指南](docs/linux-cli-and-fallbacks.md)。
 
 ### Android（8.0 及以上）
 

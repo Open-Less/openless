@@ -8,9 +8,8 @@ case "$MODE" in
       gcc gcc-c++ clang clang-devel cmake make pkgconf-pkg-config curl ca-certificates \
       openssl-devel alsa-lib-devel dbus-devel pipewire-devel pulseaudio-libs-devel \
       libX11-devel libxkbcommon-devel wayland-devel xz-devel \
-      fcitx5-devel qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebengine-devel \
-      qt6-qtwayland-devel layer-shell-qt-devel gtk4-devel webkitgtk6.0-devel \
-      gtk4-layer-shell-devel libsoup3-devel rpm-build
+      fcitx5-devel libxcb-devel libxkbcommon-x11-devel fontconfig-devel \
+      vulkan-loader-devel nodejs rpm-build
     # Fedora 43's distro Rust predates the workspace MSRV. Use the same stable
     # toolchain as CI, but install and execute it inside Fedora (not on Ubuntu).
     curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
@@ -22,8 +21,8 @@ case "$MODE" in
     export CARGO_TARGET_DIR=/build/target
     export OPENLESS_FCITX5_PLUGIN_ROOT=/build/fcitx5-plugin
     export OPENLESS_PACKAGE_OUTPUT=/build/packages
-    unset OPENLESS_HOST_BINARY OPENLESS_QT_BINARY OPENLESS_GTK_BINARY
-    bash /src/openless-all/linux/scripts/package-linux-qt.sh --formats rpm
+    unset OPENLESS_HOST_BINARY OPENLESS_DESKTOP_BINARY OPENLESS_NOTICES_DIR
+    bash /src/openless-all/linux/scripts/package-linux.sh --formats rpm
     cp "$OPENLESS_PACKAGE_OUTPUT"/*.rpm "$OPENLESS_PACKAGE_OUTPUT/SHA256SUMS" /artifacts/
     ;;
   verify)
@@ -31,15 +30,12 @@ case "$MODE" in
     # dnf performs a real RPM transaction with dependency resolution; no --nodeps.
     export OPENLESS_PACKAGE_OUTPUT=/artifacts
     dnf install -y --setopt=max_parallel_downloads=10 /artifacts/*.rpm file binutils findutils diffutils \
-      cpio desktop-file-utils appstream gtk4 webkitgtk6.0 gtk4-layer-shell libsoup3
+      cpio desktop-file-utils appstream
     bash /src/openless-all/linux/scripts/verify-linux-host-packages.sh --formats rpm
     /usr/bin/openless --version
     /usr/bin/openless --help
-    # Run the real Rust executable, not just the shell launcher's metadata path.
-    /usr/lib/openless/openless-linux-web --ctl --help
-    # Qt has no help-only mode. Smoke-check its loader in this display-less
-    # container; interactive rendering/Wayland acceptance remains a separate gate.
-    /lib64/ld-linux-x86-64.so.2 --list /usr/lib/openless/openless-qt
+    /usr/lib/openless/openless --ctl --help
+    /lib64/ld-linux-x86-64.so.2 --list /usr/lib/openless/openless
     ;;
   *) echo "Unknown mode: $MODE" >&2; exit 2 ;;
 esac

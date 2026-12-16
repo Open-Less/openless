@@ -1147,12 +1147,12 @@ const StylePackGrid = memo(function StylePackGrid({
                     opacity: {
                       duration: Math.min(enterDuration, enterDuration * 0.65),
                       delay,
-                      ease: 'easeOut',
+                      ease: motionCurve.out,
                     },
-                    y: { duration: enterDuration, delay, ease: motionCurve.strong },
+                    y: { duration: enterDuration, delay, ease: motionCurve.out },
                     layout: {
                       duration: scaledDuration(motionTokens.list.collapseMs, 'list', motionTokens) / 1000,
-                      ease: motionCurve.strong,
+                      ease: motionCurve.move,
                     },
                   }}
                 style={{

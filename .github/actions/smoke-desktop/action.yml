@@ -1,0 +1,281 @@
+name: Verify native desktop
+description: Exercise the GPUI build from the current job on the host platform.
+runs:
+  using: composite
+  steps:
+    - name: Install the headless desktop
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get install --no-install-recommends -y mesa-vulkan-drivers \
+          xvfb xauth openbox dbus-x11 pulseaudio fonts-noto-cjk fonts-noto-core xdotool imagemagick xcompmgr x11-utils sway grim \
+          at-spi2-core python3-pyatspi libglib2.0-bin
+    - name: Package the Linux binary and verify installed files
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        export OPENLESS_SKIP_FCITX5_PLUGIN=1
+        export OPENLESS_LINUX_VERSION="$(cut -d+ -f1 VERSION)-$(cat openless-all/linux/host/package-revision)"
+        export OPENLESS_DESKTOP_BINARY="$PWD/openless-all/desktop/linux/target/debug/openless"
+        export OPENLESS_PACKAGE_OUTPUT="$RUNNER_TEMP/packages"
+        bash openless-all/linux/scripts/package-linux.sh --formats deb
+        bash openless-all/linux/scripts/verify-linux-host-packages.sh --formats deb
+        dpkg-deb -x "$OPENLESS_PACKAGE_OUTPUT"/*.deb "$RUNNER_TEMP/installed"
+    - name: Launch with a private Linux session
+      if: runner.os == 'Linux'
+      working-directory: openless-all/desktop
+      shell: bash
+      run: |
+        set -euo pipefail
+        export XDG_RUNTIME_DIR=$(mktemp -d)
+        export OPENLESS_DATA_DIR=$(mktemp -d)
+        export APP="$RUNNER_TEMP/installed/usr/bin/openless"
+        dbus-run-session -- xvfb-run -a bash -euo pipefail <<'SH'
+        gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+          --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
+        openbox >/dev/null 2>&1 &
+        xcompmgr -n >/dev/null 2>&1 &
+        pulseaudio --start --exit-idle-time=-1
+        OPENLESS_PREVIEW_CAPSULE=classic "$APP" > /tmp/openless-native.log 2>&1 &
+        app=$!
+        trap 'cat /tmp/openless-native.log' EXIT
+        for i in {1..90}; do
+          kill -0 "$app"
+          if "$APP" ctl status --json >status.json 2>/dev/null; then break; fi
+          sleep 0.4
+        done
+        python3 -c 'import json; s=json.load(open("status.json")); assert s["ok"] and not s["headless"]'
+        window=$(timeout 30 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+        sleep 2
+        capture() {
+          import -window "$window" -resize '1200x900>' "$RUNNER_TEMP/native-$1.png"
+        }
+        capture guide
+        import -window root -resize '1200x900>' "$RUNNER_TEMP/native-capsule.png"
+        python3 - <<'PY'
+        import subprocess
+        def query(*args):
+            return subprocess.check_output(['xdotool', *args], text=True).strip()
+        width, height = map(int, query('getdisplaygeometry').split())
+        found = False
+        for native in query('search','--onlyvisible','--class','^openless$').splitlines():
+            geo = dict(line.split('=',1) for line in query('getwindowgeometry','--shell',native).splitlines())
+            x, y, w, h = (int(geo[key]) for key in ['X','Y','WIDTH','HEIGHT'])
+            if w == 460 and h == 172:
+                assert abs(x*2+w-width)<=2 and abs(y+h-height)<=1, geo
+                found = True
+        assert found, 'No visible recording capsule'
+        assert query('getactivewindow','getwindowname') == 'OpenLess', 'Capsule took focus'
+        PY
+        /usr/bin/python3 - <<'PY'
+        import pyatspi, time
+        desktop = pyatspi.Registry.getDesktop(0)
+        def find(root):
+            for child in root:
+                if child.name == 'Explore first':
+                    return child
+                found = find(child)
+                if found is not None:
+                    return found
+        for _ in range(40):
+            action = find(desktop)
+            if action is not None:
+                print('AT-SPI', action.getRoleName(), action.name)
+                assert action.queryAction().doAction(0)
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError('No onboarding action in the AT-SPI session')
+        PY
+        sleep 1
+        capture overview
+        control() { printf '%s\n' "$2" | "$APP" ctl config call "$1"; }
+        if control chat_panel_focus_keyboard '{}'; then echo 'Disabled Ask window still accepted focus'; exit 1; fi
+        if control set_capsule_style_menu '{"open":true,"sessionId":"00000000-0000-0000-0000-000000000000"}'; then exit 1; fi
+        control get_capsule_snapshot '{}'
+        control sherpa_engine_status '{}'
+        xdotool windowactivate --sync "$window"
+        for step in history:ctrl+2 dialog:ctrl+3,ctrl+n styles:Escape,ctrl+4 translation:ctrl+8 settings:ctrl+comma; do
+          IFS=, read -ra keys <<<"${step#*:}"
+          xdotool key --delay 90 "${keys[@]}"
+          sleep 0.5
+          capture "${step%%:*}"
+        done
+        for page in "shortcuts:shortcuts" "models:models"; do
+          xdotool key --delay 80 ctrl+k
+          xdotool type --delay 25 "${page#*:}"
+          xdotool key Return
+          sleep 0.7
+          capture "${page%%:*}"
+        done
+        xdotool key alt+F4
+        sleep 1
+        kill -0 "$app"
+        if xdotool search --onlyvisible --name '^OpenLess$'; then echo 'Window still visible after close'; exit 1; fi
+        "$APP" ctl status --json
+        timeout 10 "$APP" --frontend=auto
+        window=$(timeout 15 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+        sleep 0.5
+        capture reopened
+        kill -0 "$app"
+        "$APP" ctl quit
+        wait "$app"
+        if grep -Eq 'panicked at' /tmp/openless-native.log; then exit 1; fi
+        SH
+    - name: Exercise the Wayland layer in a headless compositor
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        export XDG_RUNTIME_DIR=$(mktemp -d)
+        export OPENLESS_DATA_DIR=$(mktemp -d)
+        export APP="$RUNNER_TEMP/installed/usr/bin/openless"
+        dbus-run-session -- bash -euo pipefail <<'SH'
+        export XDG_SESSION_TYPE=wayland WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+        printf 'output HEADLESS-1 resolution 1280x900\nseat * hide_cursor 500\nxwayland disable\n' > "$XDG_RUNTIME_DIR/compositor.conf"
+        sway -c "$XDG_RUNTIME_DIR/compositor.conf" > /tmp/openless-sway.log 2>&1 &
+        compositor=$!
+        trap 'kill "$compositor" 2>/dev/null || true; tail -20 /tmp/openless-sway.log; tail -25 /tmp/openless-wayland.log 2>/dev/null || true' EXIT
+        for i in {1..60}; do
+          kill -0 "$compositor"
+          if test -S "$XDG_RUNTIME_DIR/wayland-1"; then export WAYLAND_DISPLAY=wayland-1; break; fi
+          if test -S "$XDG_RUNTIME_DIR/wayland-0"; then export WAYLAND_DISPLAY=wayland-0; break; fi
+          sleep 0.2
+        done
+        test -n "$WAYLAND_DISPLAY"
+        pulseaudio --start --exit-idle-time=-1
+        WAYLAND_DEBUG=client OPENLESS_PREVIEW_CAPSULE=classic "$APP" >/tmp/openless-wayland.log 2>&1 &
+        app=$!
+        for i in {1..120}; do
+          kill -0 "$app"
+          if grep -q 'zwlr_layer_surface_v1.*ack_configure' /tmp/openless-wayland.log; then break; fi
+          sleep 0.2
+        done
+        sleep 1
+        grim "$RUNNER_TEMP/native-wayland.png"
+        grep -E 'zwlr_layer_surface_v1.*(set_anchor|set_size|set_keyboard_interactivity|ack_configure)' /tmp/openless-wayland.log | head -25
+        grep -q 'zwlr_layer_surface_v1.*set_keyboard_interactivity(0)' /tmp/openless-wayland.log
+        grep -q 'zwlr_layer_surface_v1.*ack_configure' /tmp/openless-wayland.log
+        kill -0 "$app"
+        "$APP" ctl quit
+        wait "$app"
+        SH
+    - name: Verify the macOS bundle
+      if: runner.os == 'macOS'
+      working-directory: openless-all/desktop
+      shell: bash
+      run: ./scripts/bundle-macos.sh "$PWD/target/debug/openless" "$RUNNER_TEMP"
+    - name: Launch the Windows executable
+      if: runner.os == 'Windows'
+      shell: powershell
+      working-directory: openless-all/desktop
+      run: |
+        Add-Type -AssemblyName System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes
+        Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class AppPreview {
+            [StructLayout(LayoutKind.Sequential)]
+            public struct Bounds { public int Left,Top,Right,Bottom; }
+            delegate bool Visit(IntPtr h, IntPtr data);
+            [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr data);
+            [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr h, int index);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Bounds bounds);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            public static IntPtr Find(int id, bool overlay) {
+              IntPtr result = IntPtr.Zero;
+              EnumWindows(delegate(IntPtr h, IntPtr p) {
+                int pid;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid != id || !IsWindowVisible(h)) return true;
+                const int mask = 0x08000080;
+                if (overlay != ((GetWindowLongW(h, -20) & mask) == mask)) return true;
+                Bounds rect;
+                if (!GetWindowRect(h, out rect) || rect.Right - rect.Left < 300) return true;
+                result = h;
+                return false;
+              }, IntPtr.Zero);
+              return result;
+            }
+          }
+        '@
+        function Save-OpenLessWindow($handle, $file) {
+          $bounds = [AppPreview+Bounds]::new()
+          if (![AppPreview]::GetWindowRect($handle, [ref]$bounds)) { throw 'Window bounds missing' }
+          $image = [System.Drawing.Bitmap]::new(($bounds.Right - $bounds.Left), ($bounds.Bottom - $bounds.Top))
+          $graphics = [System.Drawing.Graphics]::FromImage($image)
+          try {
+            $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $image.Size)
+            $image.Save((Join-Path $env:RUNNER_TEMP $file), [System.Drawing.Imaging.ImageFormat]::Png)
+          } finally { $graphics.Dispose(); $image.Dispose() }
+          return $bounds
+        }
+        $env:RUST_LOG = 'openless_ui::capsule=trace,gpui=error'
+        $env:OPENLESS_PREVIEW_CAPSULE = 'classic'
+        $app = Start-Process target/debug/openless.exe -PassThru
+        try {
+          if (!$app.WaitForInputIdle(30000)) { throw 'UI did not initialize' }
+          for ($attempt = 0; $attempt -lt 150; $attempt++) {
+            $main = [AppPreview]::Find($app.Id, $false)
+            $overlay = [AppPreview]::Find($app.Id, $true)
+            if ($main -ne [IntPtr]::Zero -and $overlay -ne [IntPtr]::Zero) { break }
+            if ($app.HasExited) { throw 'Application exited during startup' }
+            Start-Sleep -Milliseconds 100
+          }
+          if ($main -eq [IntPtr]::Zero -or $overlay -eq [IntPtr]::Zero) { throw 'Missing main window or nonactivating capsule' }
+          Start-Sleep -Milliseconds 1600
+          $bounds = Save-OpenLessWindow $overlay 'native-capsule.png'
+          $work = [System.Windows.Forms.Screen]::FromHandle($overlay).WorkingArea
+          if ([AppPreview]::GetForegroundWindow() -eq $overlay) { throw 'Capsule took focus' }
+          if ([Math]::Abs($bounds.Bottom - $work.Bottom) -gt 2) { throw 'Capsule outside work area' }
+          Save-OpenLessWindow $main 'native-guide.png'
+          $image = [System.Drawing.Bitmap]::FromFile((Join-Path $env:RUNNER_TEMP 'native-capsule.png'))
+          try {
+            $scale = $image.Width / 460.0
+            $x = [int]($image.Width / 2 + 42 * $scale)
+            $y = [int]($image.Height - 32 * $scale)
+            $blue = 0
+            for ($i = -9; $i -le 9; $i++) {
+              for ($j = -9; $j -le 9; $j++) {
+                $color = $image.GetPixel($x + $i, $y + $j)
+                if ($color.B -gt 180 -and $color.B - $color.R -gt 90 -and $color.B - $color.G -gt 50) { $blue++ }
+              }
+            }
+            Write-Host "Pixels matching the confirm control at ($x, $y): $blue"
+            if ($blue -lt 65) { throw 'The classic capsule did not paint the confirm control' }
+          } finally { $image.Dispose() }
+          $window = [System.Windows.Automation.AutomationElement]::FromHandle($main)
+          $name = [System.Windows.Automation.AutomationElement]::NameProperty
+          $condition = [System.Windows.Automation.PropertyCondition]::new($name, 'Explore first')
+          $scope = [System.Windows.Automation.TreeScope]::Descendants
+          for ($attempt = 0; $attempt -lt 40; $attempt++) {
+            $skip = $window.FindFirst($scope, $condition)
+            if ($skip) { break }
+            Start-Sleep -Milliseconds 250
+          }
+          if (!$skip) { throw 'No onboarding action in Windows UI Automation' }
+          $skip.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+          $history = [System.Windows.Automation.PropertyCondition]::new($name, 'History')
+          Start-Sleep -Seconds 1
+          if (!$window.FindFirst($scope, $history)) { throw 'No navigation after onboarding' }
+          Write-Host 'Windows UI Automation reached the workspace'
+          if ([AppPreview]::GetForegroundWindow() -eq $main) {
+            [System.Windows.Forms.SendKeys]::SendWait('^3')
+            Start-Sleep -Milliseconds 350
+            [System.Windows.Forms.SendKeys]::SendWait('^n')
+            Start-Sleep -Milliseconds 600
+            $null = Save-OpenLessWindow $main 'native-dialog.png'
+          }
+        } finally {
+          if (!$app.HasExited) { Stop-Process -Id $app.Id }
+        }
+    - uses: actions/upload-artifact@v6
+      if: always() && runner.os != 'macOS'
+      with:
+        name: native-window-${{ runner.os }}
+        path: ${{ runner.temp }}/native-*.png
+        retention-days: 3
+        if-no-files-found: warn

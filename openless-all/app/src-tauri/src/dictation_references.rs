@@ -3,10 +3,8 @@ use openless_core::{dictation_references::*, SessionId};
 use parking_lot::Mutex;
 use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::{Arc, OnceLock, atomic::{AtomicBool, Ordering}}, time::{Instant, SystemTime, UNIX_EPOCH}};
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(test)]
 mod windows_formats;
-#[cfg(target_os = "windows")]
-mod windows;
 
 #[derive(Default)]
 struct OwnWrites { depth: usize, revisions: VecDeque<u64> }
@@ -111,12 +109,6 @@ fn freeze_clipboard(session: &Session, mut sequence: impl FnMut() -> Option<u64>
 impl RecordingLease {
     pub(crate) fn stop(self) -> Option<StoppedCollection> {
         let session = session(self.id)?;
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let snapshot = if authorized(&session) {
-            freeze_clipboard(&session, crate::insertion::clipboard_sequence, clipboard_content)
-                .filter(|_| authorized(&session))
-        } else { session.collecting.store(false, Ordering::Release); None };
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let snapshot = { session.collecting.store(false, Ordering::Release); None };
         Some(StoppedCollection { session, snapshot })
     }
@@ -160,8 +152,6 @@ pub(crate) fn start(id: SessionId, backend: &Arc<openless_core::OpenLessBackend>
             if !backend.get_preferences().dictation_references_enabled { break; }
             let live = backend.snapshot().dictation;
             if live.session_id != Some(id) || !matches!(live.phase, openless_core::DictationPhase::Starting | openless_core::DictationPhase::Recording) { break; }
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            poll(&s);
         }
         s.collecting.store(false, Ordering::Release);
     });
@@ -217,84 +207,6 @@ pub(crate) fn status() -> Status { Status { supported: cfg!(any(target_os = "mac
 
 use openless_core::dictation_references::ClipboardContent as Content;
 
-#[cfg(target_os = "macos")]
-fn clipboard_content() -> Result<Option<Content>, &'static str> {
-    if crate::insertion::owned_clipboard::is_own_offer() { return Ok(None); }
-    use objc2::{msg_send, runtime::{AnyClass, AnyObject}, rc::autoreleasepool};
-    use objc2_foundation::NSString;
-    autoreleasepool(|_| unsafe {
-        let class = AnyClass::get("NSPasteboard").ok_or("captureFailed")?;
-        let board: *mut AnyObject = msg_send![class, generalPasteboard];
-        if board.is_null() { return Err("captureFailed"); }
-        let items: *mut AnyObject = msg_send![board, pasteboardItems];
-        let mut files = Vec::new();
-        if !items.is_null() {
-            let count: usize = msg_send![items, count];
-            for i in 0..count {
-                let item: *mut AnyObject = msg_send![items, objectAtIndex: i];
-                let value: *mut NSString = msg_send![item, stringForType: &*NSString::from_str("public.file-url")];
-                if !value.is_null() {
-                    if let Ok(url) = url::Url::parse(&(&*value).to_string()) { if let Ok(path) = url.to_file_path() { files.push(path); } }
-                    if files.len() > MAX_REFERENCES { return Ok(Some(Content::TooLarge)); }
-                }
-            }
-        }
-        if !files.is_empty() { return Ok(Some(Content::Files(files))); }
-        for (ty, ext) in [("public.png", "png"), ("public.tiff", "tiff"), ("public.jpeg", "jpg")] {
-            let data: *mut AnyObject = msg_send![board, dataForType: &*NSString::from_str(ty)];
-            if data.is_null() { continue; }
-            let length: usize = msg_send![data, length];
-            if length as u64 > MAX_BYTES { return Ok(Some(Content::TooLarge)); }
-            let bytes: *const std::ffi::c_void = msg_send![data, bytes];
-            if !bytes.is_null() && length > 0 { return Ok(Some(Content::Image(std::slice::from_raw_parts(bytes.cast::<u8>(), length).to_vec(), ext))); }
-            return Err("captureFailed");
-        }
-        let ty = NSString::from_str("public.utf8-plain-text");
-        let data: *mut AnyObject = msg_send![board, dataForType: &*ty];
-        if !data.is_null() {
-            let length: usize = msg_send![data, length];
-            if length as u64 > MAX_BYTES { return Ok(Some(Content::TooLarge)); }
-        }
-        let text: *mut NSString = msg_send![board, stringForType: &*ty];
-        Ok(if text.is_null() { None } else { Some(Content::Text((&*text).to_string())) })
-    })
-}
-#[cfg(target_os = "windows")]
-fn clipboard_content() -> Result<Option<Content>, &'static str> {
-    if crate::insertion::owned_clipboard::is_own_offer() { return Ok(None); }
-    windows::read()
-}
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn poll(session: &Session) {
-    let Some(revision) = crate::insertion::clipboard_sequence() else { return; };
-    poll_revision(session, revision, false);
-}
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn poll_revision(session: &Session, revision: u64, stopped: bool) {
-    let transcript_chars = anchor(session);
-    let mut s = session.data.lock();
-    if !authorized(session) || (!stopped && !session.collecting.load(Ordering::Acquire)) || s.filter.revision_seen(revision) { return; }
-    if crate::insertion::clipboard_sequence() != Some(revision) { return; }
-    let own = writes().lock();
-    if own.depth > 0 { return; }
-    drop(own);
-    if crate::insertion::owned_clipboard::is_own_offer() { s.filter.observe(revision, 0, 0, true); return; }
-    let content = clipboard_content();
-    let own = writes().lock();
-    if own.depth > 0 || crate::insertion::clipboard_sequence() != Some(revision) { return; }
-    drop(own);
-    if !authorized(session) || !stopped && !session.collecting.load(Ordering::Acquire) { return; }
-    let elapsed_ms = s.started.elapsed().as_millis() as u64;
-    let previous = s.collector.references.len();
-    admit_content(session, &mut s, revision, elapsed_ms, content, stopped);
-    for reference in &mut s.collector.references[previous..] { reference.transcript_chars = transcript_chars; }
-    if s.collector.references.len() != previous {
-        let _ = ReferenceStore::save_references(&s.dir, &s.collector.references);
-        drop(s);
-        refresh(session);
-    }
-}
 fn admit_content(session: &Session, data: &mut Collection, revision: u64, elapsed_ms: u64, content: Result<Option<Content>, &'static str>, stopped: bool) -> bool {
     if !authorized(session) || !stopped && !session.collecting.load(Ordering::Acquire) { return false; }
     apply_content(data, revision, elapsed_ms, content);

@@ -1,6 +1,3 @@
-//! Local credential routing. A locked or broken wallet is never a reason to
-//! switch stores. Resolve lazily off startup and durably bind the configuration
-//! directory before accessing secrets. Backend changes require explicit migration.
 use openless_core::{credentials::CredentialKey, BackendError, SecretValue};
 use std::{
     path::{Path, PathBuf},
@@ -35,8 +32,6 @@ impl SecretBackend {
             if crate::sandbox_secret::sandboxed() { return Ok(false); }
             if !crate::linux_access::secret_service_absent()? { return Ok(false); }
             self.0.machine.ensure_available()?;
-            // Encryption preflight can take time. Recheck both ownership and
-            // activation before making a new machine-store binding durable.
             crate::linux_access::secret_service_absent()
         }, || self.0.machine.ensure_available())
     }
@@ -61,16 +56,12 @@ impl SecretBackend {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(_) => return Err(failed()),
         }
-        // Existing machine ciphertext proves its backend even if metadata exists.
-        // Existing legacy metadata without ciphertext stays on Keyring.
         let machine_exists = match std::fs::read_dir(self.0.directory.join("credentials.encrypted")) {
             Ok(mut entries) => entries.next().transpose().map_err(|_| failed())?.is_some(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(_) => return Err(failed()),
         };
         let mut legacy_keyring = self.0.legacy_keyring || self.0.directory.join("siwc-transaction.lock").exists();
-        // Wrapping keys may exist without any provider metadata. Encrypted
-        // local E2EE documents are evidence of a legacy vault, not a new store.
         for root in ["encrypted-sync", "encrypted-sync-limited-v1"] {
             match std::fs::read_dir(self.0.directory.join(root)) {
                 Ok(entries) => for entry in entries {
@@ -170,7 +161,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let helper = temp.path().join("fixture");
-        // Protocol-only fixture; production uses systemd's authenticated cipher.
         std::fs::write(&helper, "#!/bin/sh\ncase \"$1\" in\n--version) exit 0;;\nencrypt) printf '%s\\n' \"$5\"; base64;;\ndecrypt) read -r name; test \"$name\" = \"$5\" || exit 1; base64 -d;;\n*) exit 1;;\nesac\n").unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
         let open = || {
@@ -201,7 +191,6 @@ mod tests {
             assert!(unavailable.write("test", account, None).is_err());
             assert_eq!(restarted.read("test", account).unwrap().unwrap().expose_secret(), "original-secret");
         }
-        // Local wrapping-key recovery still sees the original key after restart.
         restarted.write("test", "provider", None).unwrap();
         assert!(open().read("test", "provider").unwrap().is_none());
         assert!(open().read("test", wrapping.as_str()).unwrap().is_some());

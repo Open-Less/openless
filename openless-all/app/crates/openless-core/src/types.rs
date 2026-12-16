@@ -326,11 +326,21 @@ pub struct TranscriptDelta {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TranscriptAccumulator {
     text: String,
+    // The wire protocol counts Unicode scalar values, independent of UTF-8 bytes.
+    chars: usize,
 }
 
 impl TranscriptAccumulator {
+    pub(crate) fn from_text(text: String) -> Self {
+        Self { chars: text.chars().count(), text }
+    }
+
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn char_len(&self) -> usize {
+        self.chars
     }
 
     pub fn apply(&mut self, delta: &TranscriptDelta) -> Result<(), crate::errors::BackendError> {
@@ -340,15 +350,27 @@ impl TranscriptAccumulator {
                 "transcript offset exceeds this platform's address space",
             )
         })?;
-        if offset > self.text.chars().count() {
+        if offset > self.chars {
             return Err(crate::errors::BackendError::new(
                 crate::errors::BackendErrorCode::InvalidArgument,
                 "transcript delta starts after the current text",
             ));
         }
-        let mut next = self.text.chars().take(offset).collect::<String>();
-        next.push_str(&delta.text);
-        self.text = next;
+        // Appends never walk the prefix. Revisions typically touch only
+        // the last words, so locate their boundary from the nearer end.
+        if offset < self.chars {
+            let removed = self.chars - offset;
+            let byte = if offset == 0 || self.text.len() == self.chars {
+                offset
+            } else if removed <= offset {
+                self.text.char_indices().nth_back(removed - 1).unwrap().0
+            } else {
+                self.text.char_indices().nth(offset).unwrap().0
+            };
+            self.text.truncate(byte);
+        }
+        self.text.push_str(&delta.text);
+        self.chars = offset + delta.text.chars().count();
         Ok(())
     }
 }
@@ -472,6 +494,8 @@ mod tests {
                 is_final: false,
             })
             .is_err());
+        assert_eq!(transcript.text(), "你们");
+        assert_eq!(transcript.char_len(), 2);
     }
 
     #[test]

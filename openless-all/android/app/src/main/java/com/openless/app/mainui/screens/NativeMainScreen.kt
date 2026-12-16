@@ -7,6 +7,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import com.openless.app.mainui.components.*
 import com.openless.app.mainui.capture.MainRecordingPort
@@ -102,6 +103,13 @@ class NativeMainScreen(
         content.addView(MainUiViews.action(activity, label, theme, false, onClick),
             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
     }
+    private fun emptyRow(title: String, subtitle: String = "", actionLabel: String? = null, onTap: (() -> Unit)? = null) {
+        val box = MainProductRow(activity, theme).apply { bind(title, subtitle, onClick = onTap) }
+        content.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
+        if (actionLabel != null && onTap != null) {
+            action(actionLabel, onTap)
+        }
+    }
     private fun unavailable(zh: String, en: String) { line(t(zh, en)) }
     private fun <T> load(command: String, args: JSONObject = JSONObject(), decode: (Any) -> T,
                          result: (T) -> Unit) {
@@ -109,7 +117,15 @@ class NativeMainScreen(
             unavailable("此功能尚在原生迁移中，未执行操作。", "This feature is still being ported; no operation was performed.")
             return
         }
-        val loading = MainUiViews.text(activity, t("正在读取…", "Loading…"), 14f, theme.secondaryText)
+        val loading = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, activity.dp(8), 0, activity.dp(12))
+            addView(ProgressBar(activity, null, android.R.attr.progressBarStyleSmall).apply {
+                isIndeterminate = true
+            }, LinearLayout.LayoutParams(activity.dp(18), activity.dp(18)).apply { marginEnd = activity.dp(10) })
+            addView(MainUiViews.text(activity, t("正在读取…", "Loading…"), 14f, theme.secondaryText))
+        }
         content.addView(loading)
         val epoch = viewEpoch
         pendingReads++
@@ -117,8 +133,11 @@ class NativeMainScreen(
             if (disposed || epoch != viewEpoch) return@invoke
             content.removeView(loading)
             reply.fold(onSuccess = result, onFailure = {
-                line(t("读取失败，请重试。", "Could not load. Please retry."))
-                action(t("重新读取", "Retry")) { render() }
+                emptyRow(
+                    t("无法加载内容", "Couldn't load this section"),
+                    t("请稍后重试，已有数据未丢失。", "Try again shortly. Your saved data is safe."),
+                    t("重试", "Try again")
+                ) { render() }
             })
             pendingReads--
             applyScrollRestore()
@@ -165,7 +184,10 @@ class NativeMainScreen(
         load("get_activity_stats", decode = NativeScreenData::activity) { days ->
             val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
             val day = days.firstOrNull { it.date == today }
-            if (day == null) line(t("今日暂无活动记录", "No recorded activity today"))
+            if (day == null) emptyRow(
+                t("还没有活动记录", "No activity yet"),
+                t("完成一次语音输入后，今日统计会出现在这里。", "Today's stats will appear here after your first dictation.")
+            )
             else {
                 card(t("今日输入", "Today"), t("${day.count} 次 · ${day.chars} 字符", "${day.count} sessions · ${day.chars} characters"))
                 card(t("今日录音时长", "Recorded duration today"), t("${day.durationMs / 1000} 秒", "${day.durationMs / 1000} seconds"))
@@ -192,7 +214,10 @@ class NativeMainScreen(
             load(command, args, decode) { page ->
                 loaded = offset + page.items.size
                 line(t("已显示 $loaded / ${page.total} 项", "Showing $loaded of ${page.total} items"))
-                if (offset == 0 && page.items.isEmpty()) line(t("暂无保留记录", "No retained records"))
+                if (offset == 0 && page.items.isEmpty()) emptyRow(
+                    t("还没有听写记录", "No dictation history yet"),
+                    t("完成一次语音输入后，记录会自动出现在这里。", "Your recordings and transcripts will appear here.")
+                )
                 page.items.forEach { row ->
                     card(NativeScreenData.preview(row.finalText.ifBlank { row.raw }.ifBlank { t("空记录", "Empty record") }), row.createdAt) { historyDetail(row) }
                 }
@@ -234,7 +259,10 @@ class NativeMainScreen(
         load("list_vocab", decode = NativeScreenData::vocabulary) { page ->
             pageSummary(page.total, page.items.size)
             val rows = page.items
-            if (rows.isEmpty()) line(t("还没有词条", "No phrases yet"))
+            if (rows.isEmpty()) emptyRow(
+                t("还没有词条", "No phrases yet"),
+                t("添加常用术语、人名或品牌名，听写时会优先准确识别。", "Add names or terms so dictation recognizes them accurately.")
+            )
             rows.forEach { row -> card(row.phrase, listOf(row.note,
                 if (row.enabled) t("已启用", "Enabled") else t("已停用", "Disabled")).filter { it.isNotBlank() }.joinToString(" · ")) { vocabularyMenu(row) } }
         }
@@ -322,7 +350,10 @@ class NativeMainScreen(
         load("list_style_packs", decode = NativeScreenData::styles) { page ->
             pageSummary(page.total, page.items.size)
             val rows = page.items
-            if (rows.isEmpty()) line(t("暂无风格包", "No style packs"))
+            if (rows.isEmpty()) emptyRow(
+                t("还没有风格包", "No style packs yet"),
+                t("风格包加载后会显示在这里。", "Style packs will appear here once added.")
+            )
             rows.forEach { card(it.name, it.description + " · " + if (it.enabled) t("已启用", "Enabled") else t("已停用", "Disabled")) }
             unavailable("风格编辑、启用和导入尚未接入；本页只读。", "Style editing, activation and import are not connected; this page is read-only.")
         }
@@ -404,7 +435,10 @@ class NativeMainScreen(
                 pageSummary(page.total, page.items.size)
                 val channels = page.items
                 line(if (kind == "asr") t("已添加转写渠道", "Added transcription channels") else t("已添加润色渠道", "Added polishing channels"), true)
-                if (channels.isEmpty()) line(t("没有已添加渠道", "No added channels"))
+                if (channels.isEmpty()) emptyRow(
+                    t("还没有配置渠道", "No channels configured yet"),
+                    t("前往设置配置服务渠道后即可使用。", "Configure a service channel to get started.")
+                )
                 val preferred=channels.firstOrNull{it.enabled}?.id
                 channels.forEach { row ->
                     val state=if(!row.enabled)t("已停用", "Disabled") else if(row.id==preferred)t("首选", "Preferred") else t("已启用", "Enabled")

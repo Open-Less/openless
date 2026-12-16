@@ -35,13 +35,3 @@ pub fn handle_side_modifier(_side: SideModifier, _pressed: bool) {}
 pub fn handle_primary_key(_primary: &str, _pressed: bool) {}
 
 pub fn handle_companion_key_down() {}
-
-#[cfg(target_os = "macos")]
-pub mod platform {
-    pub fn dispatch_keycode(_keycode: i64, _flags_changed: bool, _flags: u64, _pressed: bool) {}
-}
-
-#[cfg(target_os = "windows")]
-pub mod platform {
-    pub fn dispatch_vk(_vk_code: u32, _pressed: bool) {}
-}

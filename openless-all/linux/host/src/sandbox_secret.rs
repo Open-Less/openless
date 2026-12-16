@@ -1,6 +1,3 @@
-//! Explicit Secret Portal unlock, epoch-fenced reads and serialized mutations.
-//! lock invalidates immediately, then drains physical writes before returning.
-//! No detached timed-out write can land after that barrier.
 use crate::commit_epoch::{CommitEpoch, Ticket};
 use openless_core::{BackendError, BackendErrorCode, SecretValue};
 use std::sync::{
@@ -83,9 +80,6 @@ impl Sandbox {
             started.set(true);
             let result = write();
             if result.is_err() {
-                // oo7 mutates memory before persisting. Never let a later write
-                // flush that failed mutation. Invalidate queued snapshots too;
-                // do not call lock() here (it would reacquire the commit lock).
                 self.gate.invalidate();
                 self.state.lock().unwrap().vault = None;
             }
@@ -114,8 +108,6 @@ pub fn lock() {
     sandbox().lock();
     crate::linux_access::invalidate_status();
 }
-/// Immediate revocation followed by a movable drain; lifecycle observers queue
-/// the drain off-thread instead of waiting for secure-storage IO.
 pub struct LockDrain {
     pending: bool,
 }
@@ -221,8 +213,6 @@ pub(crate) fn read(service: &str, account: &str) -> Result<Option<SecretValue>, 
 pub(crate) fn write(service: &str, account: &str, value: &SecretValue) -> Result<(), BackendError> {
     let store = sandbox();
     let (ticket, vault) = store.snapshot()?;
-    // Do not race a cancelled async file write with lock: once a mutation is
-    // admitted it is drained, including its atomic rename, under the barrier.
     store.mutate(&ticket, || {
         runtime().block_on(async {
             vault
@@ -363,8 +353,6 @@ mod tests {
             store.publish(&store.gate.ticket(), vault, &AtomicBool::new(false)).unwrap();
             let (ticket, vault) = store.snapshot().unwrap();
             let queued = ticket.clone();
-            // A file in place of the parent directory makes oo7's persistence
-            // fail even as root, after its in-memory item has already changed.
             std::fs::rename(&live, &saved).unwrap();
             std::fs::write(&live, b"fault injection").unwrap();
             assert!(store.mutate(&ticket, || runtime().block_on(async {

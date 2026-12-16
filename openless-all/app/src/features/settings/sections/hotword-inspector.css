@@ -1,0 +1,22 @@
+@media (min-width: 720px) {
+  .ol-setting-row.ol-hotword-toggle[data-description-placement='inline'] {
+    --ol-row-label-width: 65%;
+  }
+}
+.ol-hotword-inspector {
+  padding: 8px 16px 12px;
+  font-size: 12px;
+  color: var(--ol-ink-3);
+  line-height: 1.65;
+  max-height: 280px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.ol-hotword-inspector summary {
+  cursor: pointer;
+  color: var(--ol-ink);
+  padding: 5px 0;
+}
+.ol-hotword-inspector details > div {
+  padding: 4px 0 8px;
+}

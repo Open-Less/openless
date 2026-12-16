@@ -1,22 +1,12 @@
-// Main window shell: sidebar navigation, page switching, and settings modal.
-
 import { Suspense, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { afterPaint } from '../../lib/startupMetrics';
-import { guideFinishedThisSession } from '../../lib/desktopOnboarding';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
-import { WindowChrome } from './WindowChrome';
-import { DesktopSidebar } from './DesktopSidebar';
 import './shell-navigation.css';
-import { getRuntimeOS, getShortcutPlatform, type OS } from '../../runtime/environment';
+import { getRuntimeOS, type OS } from '../../runtime/environment';
 import { SettingsModal, type SettingsSectionId } from '../../features/settings/shell/SettingsModal';
 import type { ServiceViewId } from '../../features/settings/shell/navigation';
 import { CloudSyncSetupPrompt } from '../../features/cloud-sync/CloudSyncSetupPrompt';
-import {
-  HOTKEY_MODE_MIGRATION_ACK_KEY,
-  HOTKEY_MODE_MIGRATION_DEFERRED_KEY,
-  shouldShowHotkeyModeMigrationPrompt,
-} from '../../lib/hotkeyMigration';
 import { useExitMount } from '../../lib/useExitMount';
 import { SETTINGS_EXIT_MS } from '../../lib/motion';
 import { Modal } from '../../ui/overlays/Modal';
@@ -30,17 +20,17 @@ import { MobileMoreSheet } from './MobileMoreSheet';
 import { MobileStyleSheet } from './MobileStyleSheet';
 import { applyStackedLayoutFromPrefs } from '../../lib/stackedLayout';
 import { applyConservativeLayout } from '../../lib/conservativeLayout';
-import { useMobileLayout, useConservativeLayout } from '../../lib/useMobileLayout';
+import { useConservativeLayout } from '../../lib/useMobileLayout';
 import { useHotkeySettings } from '../../data/preferences';
 import {
   MOBILE_BOTTOM_TABS,
   MORE_TABS,
   STYLE_TABS,
   subItemLabelKey,
-  useNavigation,
+  useAppState,
   type AppTab,
 } from './navigation';
-import { getPage, preloadAllPages, preloadPage, Overview } from './pages';
+import { getPage, Overview } from './pages';
 import { Button } from '../../ui/controls/Button';
 
 interface FloatingShellProps {
@@ -55,45 +45,20 @@ export function FloatingShell({
   initialSettings = false,
 }: FloatingShellProps) {
   const os = osProp ?? getRuntimeOS();
-  const mobile = useMobileLayout();
-  return (
-    <WindowChrome os={os} mobile={mobile} title="OpenLess" height="100%">
-      <FloatingShellBody
-        os={os}
-        mobile={mobile}
-        initialTab={initialTab}
-        initialSettings={initialSettings}
-      />
-    </WindowChrome>
-  );
-}
-
-function FloatingShellBody({
-  os,
-  mobile,
-  initialTab,
-  initialSettings,
-}: {
-  os: OS;
-  mobile: boolean;
-  initialTab: AppTab;
-  initialSettings: boolean;
-}) {
   const { t } = useTranslation();
-  const { isMac } = getShortcutPlatform();
   const conservative = useConservativeLayout();
   const { prefs } = useHotkeySettings();
-  const { currentTab, setCurrentTab, settingsOpen, setSettingsOpen, openGroups, toggleGroup } =
-    useNavigation(initialTab, initialSettings);
+  const { currentTab, setCurrentTab, settingsOpen, setSettingsOpen } = useAppState(
+    initialTab,
+    initialSettings,
+  );
   const [settingsInitialSection, setSettingsInitialSection] = useState<
     SettingsSectionId | undefined
   >();
   const [settingsInitialServiceView, setSettingsInitialServiceView] = useState<ServiceViewId>();
   const [providerPromptOpen, setProviderPromptOpen] = useState(false);
-  const [hotkeyModePromptOpen, setHotkeyModePromptOpen] = useState(false);
   const settingsMount = useExitMount(settingsOpen, SETTINGS_EXIT_MS);
   const providerPromptMount = useExitMount(providerPromptOpen);
-  const hotkeyPromptMount = useExitMount(hotkeyModePromptOpen);
   const [moreOpen, setMoreOpen] = useState(false);
   const [styleOpen, setStyleOpen] = useState(false);
   const pageRef = useRef<HTMLDivElement>(null);
@@ -102,20 +67,6 @@ function FloatingShellBody({
   useEffect(() => {
     if (prefs) return afterPaint('interactive');
   }, [!!prefs]);
-
-  useEffect(() => {
-    if (mobile) return;
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof win.requestIdleCallback === 'function') {
-      const id = win.requestIdleCallback(preloadAllPages, { timeout: 600 });
-      return () => win.cancelIdleCallback?.(id);
-    }
-    const timer = window.setTimeout(preloadAllPages, 250);
-    return () => window.clearTimeout(timer);
-  }, [mobile]);
 
   useEffect(() => {
     applyStackedLayoutFromPrefs(prefs?.stackedRowLayout);
@@ -144,22 +95,9 @@ function FloatingShellBody({
     };
   }, []);
 
-  useEffect(() => {
-    const acknowledgedValue = window.localStorage.getItem(HOTKEY_MODE_MIGRATION_ACK_KEY);
-    const deferredValue = window.sessionStorage.getItem(HOTKEY_MODE_MIGRATION_DEFERRED_KEY);
-    if (shouldShowHotkeyModeMigrationPrompt(acknowledgedValue, deferredValue)) {
-      setHotkeyModePromptOpen(true);
-    }
-  }, []);
-
   const rememberProviderPrompt = () => {
     window.sessionStorage.setItem(PROVIDER_SETUP_PROMPT_DEFERRED_KEY, '1');
     setProviderPromptOpen(false);
-  };
-
-  const deferHotkeyModePrompt = () => {
-    window.sessionStorage.setItem(HOTKEY_MODE_MIGRATION_DEFERRED_KEY, '1');
-    setHotkeyModePromptOpen(false);
   };
 
   const openSettings = (section?: SettingsSectionId, serviceView?: ServiceViewId) => {
@@ -170,26 +108,9 @@ function FloatingShellBody({
     setStyleOpen(false);
   };
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((isMac ? e.metaKey : e.ctrlKey) && e.key === ',') {
-        e.preventDefault();
-        openSettings();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [isMac]);
-
   const openProviderSettings = () => {
     rememberProviderPrompt();
     openSettings('services');
-  };
-
-  const openHotkeyRecordingSettings = () => {
-    window.localStorage.setItem(HOTKEY_MODE_MIGRATION_ACK_KEY, '1');
-    setHotkeyModePromptOpen(false);
-    openSettings('general');
   };
 
   const mobileTitle = settingsOpen ? t('shell.footer.settings') : t(subItemLabelKey(currentTab));
@@ -208,17 +129,13 @@ function FloatingShellBody({
         background: 'var(--ol-app-shell-bg)',
       }}
     >
-      {mobile && (
-        <div style={{ display: 'contents' }}>
-          <MobileTopBar
-            title={mobileTitle}
-            onOpenSettings={() => openSettings()}
-            settingsActive={settingsOpen}
-          />
-        </div>
-      )}
-
-      {/* Main shell — flush with the frosted backplate (no separate float). */}
+      <div style={{ display: 'contents' }}>
+        <MobileTopBar
+          title={mobileTitle}
+          onOpenSettings={() => openSettings()}
+          settingsActive={settingsOpen}
+        />
+      </div>
       <div
         data-ol-settings-open={settingsOpen ? 'true' : undefined}
         className="ol-app-shell-bg ol-shell-depth"
@@ -231,24 +148,6 @@ function FloatingShellBody({
           zIndex: 1,
         }}
       >
-        {!mobile && (
-          <DesktopSidebar
-            os={os}
-            currentTab={currentTab}
-            settingsOpen={settingsOpen}
-            openGroups={openGroups}
-            onSelectTab={setCurrentTab}
-            onPreloadTab={preloadPage}
-            onToggleGroup={toggleGroup}
-            onOpenSettings={openSettings}
-          />
-        )}
-
-        {/* Main content — one flat solid block (feedback: the right side is a single
-            slab, no rounding, not a floating card). Solid surface, no margin, no
-            rounding, no shadow, flush to the window edge, separated from the sidebar
-            only by the sidebar's border-right. mac rounding comes from the native
-            window clip. */}
         <div style={{ flex: 1, minWidth: 0, padding: 0, display: 'flex' }}>
           <main
             className="ol-console-main"
@@ -275,27 +174,15 @@ function FloatingShellBody({
               contentKey={displayTab}
               page={displayTab}
               className={
-                (displayTab === 'overview' || displayTab === 'appStyles') && !mobile
-                  ? 'ol-thinscroll ol-page-fixed'
-                  : displayTab === 'overview'
-                    ? 'ol-thinscroll'
-                    : 'ol-thinscroll ol-scroll-fade'
+                displayTab === 'overview' ? 'ol-thinscroll' : 'ol-thinscroll ol-scroll-fade'
               }
               style={{
                 flex: 1,
                 minHeight: 0,
-                overflow:
-                  (displayTab === 'overview' || displayTab === 'appStyles') && !mobile
-                    ? 'hidden'
-                    : 'auto',
+                overflow: 'auto',
                 boxSizing: 'border-box',
-                padding: mobile
-                  ? '16px var(--ol-grid-margin-compact) calc(16px + env(safe-area-inset-bottom, 0px) + 56px)'
-                  : `${
-                      os === 'mac'
-                        ? 'calc(var(--ol-shell-mac-top-inset) - 6px)'
-                        : 'max(8px, calc(var(--ol-window-titlebar-height, 0px) / var(--ol-interface-scale, 1)))'
-                    } var(--ol-grid-margin) ${displayTab === 'overview' ? 'var(--ol-grid-margin)' : '32px'}`,
+                padding:
+                  '16px var(--ol-grid-margin-compact) calc(16px + env(safe-area-inset-bottom, 0px) + 56px)',
                 position: 'relative',
                 display: 'flex',
                 flexDirection: 'column',
@@ -324,55 +211,48 @@ function FloatingShellBody({
         </div>
       </div>
 
-      {mobile && (
-        <>
-          {!settingsOpen && (
-            <MobileBottomNav
-              currentTab={currentTab}
-              moreOpen={moreOpen}
-              moreTabActive={moreTabActive}
-              styleOpen={styleOpen}
-              styleTabActive={styleTabActive}
-              settingsOpen={settingsOpen}
-              onSelectTab={(id) => {
-                setMoreOpen(false);
-                setStyleOpen(false);
-                setCurrentTab(id);
-              }}
-              onOpenStyle={() => {
-                setMoreOpen(false);
-                setStyleOpen(true);
-              }}
-              onOpenMore={() => {
-                setStyleOpen(false);
-                setMoreOpen(true);
-              }}
-            />
-          )}
-          <MobileStyleSheet
-            open={styleOpen}
-            currentTab={currentTab}
-            onClose={() => setStyleOpen(false)}
-            onSelectTab={(id) => {
-              setStyleOpen(false);
-              setCurrentTab(id);
-            }}
-          />
-          <MobileMoreSheet
-            open={moreOpen}
-            currentTab={currentTab}
-            onClose={() => setMoreOpen(false)}
-            onSelectTab={setCurrentTab}
-            onOpenSettings={() => openSettings()}
-          />
-        </>
+      {!settingsOpen && (
+        <MobileBottomNav
+          currentTab={currentTab}
+          moreOpen={moreOpen}
+          moreTabActive={moreTabActive}
+          styleOpen={styleOpen}
+          styleTabActive={styleTabActive}
+          settingsOpen={settingsOpen}
+          onSelectTab={(id) => {
+            setMoreOpen(false);
+            setStyleOpen(false);
+            setCurrentTab(id);
+          }}
+          onOpenStyle={() => {
+            setMoreOpen(false);
+            setStyleOpen(true);
+          }}
+          onOpenMore={() => {
+            setStyleOpen(false);
+            setMoreOpen(true);
+          }}
+        />
       )}
+      <MobileStyleSheet
+        open={styleOpen}
+        currentTab={currentTab}
+        onClose={() => setStyleOpen(false)}
+        onSelectTab={(id) => {
+          setStyleOpen(false);
+          setCurrentTab(id);
+        }}
+      />
+      <MobileMoreSheet
+        open={moreOpen}
+        currentTab={currentTab}
+        onClose={() => setMoreOpen(false)}
+        onSelectTab={setCurrentTab}
+        onOpenSettings={() => openSettings()}
+      />
 
-      {/* Settings modal — rendered inside this window; settingsMount gates the exit animation */}
       {settingsMount.mounted && (
-        <Suspense
-          fallback={<div className="ol-settings-placeholder" aria-hidden="true" />}
-        >
+        <Suspense fallback={<div className="ol-settings-placeholder" aria-hidden="true" />}>
           <SettingsModal
             key={`${settingsInitialSection ?? 'default'}:${settingsInitialServiceView ?? 'default'}`}
             os={os}
@@ -394,20 +274,9 @@ function FloatingShellBody({
             openSettings('cloudServices');
           }}
         />
-      ) : hotkeyPromptMount.mounted ? (
-        <HotkeyModeMigrationPrompt
-          closing={hotkeyPromptMount.closing}
-          onLater={deferHotkeyModePrompt}
-          onOpenSettings={openHotkeyRecordingSettings}
-        />
       ) : null}
       <CloudSyncSetupPrompt
-        blocked={
-          guideFinishedThisSession() ||
-          settingsMount.mounted ||
-          providerPromptMount.mounted ||
-          hotkeyPromptMount.mounted
-        }
+        blocked={settingsMount.mounted || providerPromptMount.mounted}
         onSetup={() => openSettings('cloudServices')}
       />
     </div>
@@ -627,127 +496,51 @@ function ProviderSetupPrompt({
       style={{ padding: 20 }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
-          <div
-            style={{
-              width: 34,
-              height: 34,
-              borderRadius: 8,
-              background: 'rgba(37,99,235,0.10)',
-              color: 'var(--ol-blue)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <Icon name="settings" size={17} />
-          </div>
-          <div
-            style={{
-              fontSize: 14,
-              fontWeight: 'var(--ol-font-weight-semibold)',
-              color: 'var(--ol-ink)',
-            }}
-          >
-            {t('shell.providerPrompt.title')}
-          </div>
-        </div>
-        <div style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.55 }}>
-          {t('shell.providerPrompt.body')}
-        </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          className="ol-tool-button"
-          onClick={onRestore}
-          style={{ marginTop: 16, width: '100%' }}
+        <div
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 8,
+            background: 'rgba(37,99,235,0.10)',
+            color: 'var(--ol-blue)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+          }}
         >
-          {t('cloudSync.restore')}
+          <Icon name="settings" size={17} />
+        </div>
+        <div
+          style={{
+            fontSize: 14,
+            fontWeight: 'var(--ol-font-weight-semibold)',
+            color: 'var(--ol-ink)',
+          }}
+        >
+          {t('shell.providerPrompt.title')}
+        </div>
+      </div>
+      <div style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.55 }}>
+        {t('shell.providerPrompt.body')}
+      </div>
+      <Button
+        variant="secondary"
+        size="sm"
+        className="ol-tool-button"
+        onClick={onRestore}
+        style={{ marginTop: 16, width: '100%' }}
+      >
+        {t('cloudSync.restore')}
+      </Button>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
+        <Button variant="secondary" size="sm" onClick={onLater}>
+          {t('shell.providerPrompt.later')}
         </Button>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={onLater}
-          >
-            {t('shell.providerPrompt.later')}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={onOpenSettings}
-          >
-            {t('shell.providerPrompt.openSettings')}
-          </Button>
-        </div>
-    </Modal>
-  );
-}
-
-function HotkeyModeMigrationPrompt({
-  closing = false,
-  onLater,
-  onOpenSettings,
-}: {
-  closing?: boolean;
-  onLater: () => void;
-  onOpenSettings: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <Modal
-      onClose={onLater}
-      closing={closing}
-      zIndex={70}
-      width="380px"
-      motionVariant="pop"
-      style={{ padding: 20 }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
-          <div
-            style={{
-              width: 34,
-              height: 34,
-              borderRadius: 8,
-              background: 'rgba(37,99,235,0.10)',
-              color: 'var(--ol-blue)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <Icon name="mic" size={17} />
-          </div>
-          <div
-            style={{
-              fontSize: 14,
-              fontWeight: 'var(--ol-font-weight-semibold)',
-              color: 'var(--ol-ink)',
-            }}
-          >
-            {t('shell.hotkeyModePrompt.title')}
-          </div>
-        </div>
-        <div style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.55 }}>
-          {t('shell.hotkeyModePrompt.body')}
-        </div>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={onLater}
-          >
-            {t('shell.hotkeyModePrompt.later')}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={onOpenSettings}
-          >
-            {t('shell.hotkeyModePrompt.openSettings')}
-          </Button>
-        </div>
+        <Button variant="primary" size="sm" onClick={onOpenSettings}>
+          {t('shell.providerPrompt.openSettings')}
+        </Button>
+      </div>
     </Modal>
   );
 }

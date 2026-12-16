@@ -55,6 +55,10 @@ fn unsupported<T>(operation: &'static str) -> BoxFuture<'static, Result<T, Backe
 
 /// Host seam for native Local ASR engines.
 pub trait ModelRuntimeAdapter: Send + Sync {
+    fn sherpa_library(&self) -> Option<Arc<dyn crate::SherpaLibrary>> {
+        None
+    }
+
     fn engine_available(&self, _runtime: LocalAsrRuntime) -> bool {
         false
     }
@@ -586,6 +590,10 @@ fn restore_activation_preferences(
 }
 
 impl LocalAsrApi for LocalAsrService {
+    fn sherpa_library(&self) -> Option<Arc<dyn crate::SherpaLibrary>> {
+        self.runtime.sherpa_library()
+    }
+
     fn engine_available(&self, runtime: LocalAsrRuntime) -> bool {
         self.runtime.engine_available(runtime)
     }

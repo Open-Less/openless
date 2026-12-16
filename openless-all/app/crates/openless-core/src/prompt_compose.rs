@@ -402,13 +402,8 @@ fn select_matched_overflow_hotwords(
         .collect()
 }
 
-/// Smart hotword gating and ranking:
-/// - `EditPlan` / `DirectSystem`: empty.
-/// - `SelectedText`: only hotwords lexically/fuzzily matching the written selection.
-/// - `SpeechTranscript`: matched hotwords prioritized first + compact single-line
-///   dictionary fallback (up to `MAX_GLOSSARY_ENTRIES`) so short mid-document
-///   Chinese phonetic transliterations (e.g. `麦派` → `Magpie`) retain recall.
-/// - `AudioStream`: compact full list (no transcript yet).
+/// Use only matching terms for selected text. For speech, retain a bounded glossary
+/// for phonetic matches even when the transcript is short.
 pub fn select_relevant_hotwords(
     all_hotwords: &[String],
     input_text: &str,

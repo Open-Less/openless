@@ -130,7 +130,7 @@ recording meter, spinner or indicator is added.
 
 ```sh
 cargo test --offline --manifest-path openless-all/app/Cargo.toml \
-  -p openless-linux-host -p openless-linux-web
+  -p openless-linux-host -p openless-linux-runtime
 cd openless-all/app && npx tsc --noEmit
 # repository root:
 git diff --check

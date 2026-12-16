@@ -13,27 +13,6 @@ const compiled = ts.transpileModule(stripImports(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 
-const ownerExports = {};
-vm.runInNewContext(ts.transpileModule(readFileSync(
-  new URL('../../harmony/entry/src/main/ets/imeactor/ImeWriterOwner.ts', import.meta.url), 'utf8'),
-  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
-).outputText, { exports: ownerExports });
-
-const lease = {};
-vm.runInNewContext(ts.transpileModule(readFileSync(
-  new URL('../../harmony/entry/src/main/ets/inputmethod/CandidateLease.ts', import.meta.url), 'utf8'),
-  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
-).outputText, { exports: lease });
-
-function candidateState(candidates, offset = 0) {
-  return {
-    candidates,
-    structuredCandidates: candidates.map((text, i) => ({
-      text, index: offset + i, source: null, consumeStart: null, consumeEnd: null,
-    })),
-  };
-}
-
 const clipboardExports = {};
 vm.runInNewContext(
   ts.transpileModule(
@@ -105,7 +84,6 @@ function host(
       return voiceResult;
     }
     async cancel() {}
-    revokeDraft() {}
   }
   const exports = {};
   vm.runInNewContext(compiled, {
@@ -113,19 +91,6 @@ function host(
     console,
     LocalStorage: Storage,
     VoiceClient: Voice,
-    ...lease,
-    ImeWriterOwner: ownerExports.ImeWriterOwner,
-    // Dedicated speech delivery requires independent complete-document readback.
-    // This OS fixture exposes the host-applied document, not insertText's receipt.
-    HarmonyImeLivePort: class {
-      constructor(client, editor, alive, normal) { this.alive = alive; this.normal = normal; }
-      readNow() {
-        if (!this.alive() || !this.normal()) return undefined;
-        const document = inserted.join('');
-        const caret = Array.from(document).length;
-        return { state: { document, selection: { start: caret, end: caret } } };
-      }
-    },
     ClipboardHistory: clipboardExports.ClipboardHistory,
     pasteboard: {
       getSystemPasteboard: () => board,
@@ -155,8 +120,6 @@ function host(
     initializeRime: async () => {},
     testRime: async () => {},
     inputMethodEngine: {
-      SecurityMode: { FULL: 1 },
-      getInputMethodAbility: () => ({ getSecurityMode: () => 1 }),
       ENTER_KEY_TYPE_UNSPECIFIED: 0,
       ENTER_KEY_TYPE_SEND: 1,
       ENTER_KEY_TYPE_SEARCH: 2,
@@ -188,7 +151,7 @@ function host(
           revision: 1,
           input: pending ? '' : 'ni',
           preedit: 'ni',
-          ...candidateState(rows, offset),
+          candidates: rows,
           commit: pending,
           page: 0,
           candidateOffset: offset,
@@ -200,7 +163,7 @@ function host(
         schemas.push(argument);
         pending = '';
       }
-      if (operation === 'select_absolute') pending = '测试';
+      if (operation === 'select') pending = '测试';
       if (operation === 'external') pending = argument.slice(argument.indexOf('@') + 1);
       if (operation === 'ack') {
         acknowledgements++;
@@ -212,7 +175,7 @@ function host(
         revision: 1,
         input: '',
         preedit: '',
-        ...candidateState(['测试']),
+        candidates: ['测试'],
         commit: pending,
         page: 0,
         hasNext: false,
@@ -235,9 +198,7 @@ function host(
     client,
   );
   const pump = async () => {
-    // Preferences are loaded serially before clipboard setup. Allow the full
-    // settings chain to settle without firing unrelated candidate-page timers.
-    for (let i = 0; i < 128; i++) await Promise.resolve();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
   };
   const drain = async () => {
     await pump();
@@ -289,7 +250,7 @@ assert.equal(normal.state.get('enterLabel'), '搜索');
 assert.equal(normal.watching(), false, 'the default build must not subscribe to clipboard updates');
 normal.session.refreshClipboard();
 assert.equal(normal.state.get('clipboardAutoRead'), false);
-normal.session.selectCandidate(normal.state.get('candidates')[0]);
+normal.session.selectCandidate(0);
 await normal.drain();
 assert.equal(normal.acknowledgements(), 1);
 assert.equal(normal.state.get('pendingCommit'), false);
@@ -434,16 +395,16 @@ await scrolling.drain();
 scrolling.session.loadMoreCandidates();
 scrolling.session.loadMoreCandidates();
 await scrolling.drain();
-assert.deepEqual(Array.from(scrolling.state.get('candidates'), row => row.text), ['甲', '乙', '丙', '丁', '戊']);
+assert.deepEqual(Array.from(scrolling.state.get('candidates')), ['甲', '乙', '丙', '丁', '戊']);
 assert.equal(scrolling.operations.filter(([op]) => op === 'candidates').length, 1);
 scrolling.session.loadMoreCandidates();
 await scrolling.drain();
-assert.deepEqual(Array.from(scrolling.state.get('candidates'), row => row.text), ['甲', '乙', '丙', '丁', '戊']);
+assert.deepEqual(Array.from(scrolling.state.get('candidates')), ['甲', '乙', '丙', '丁', '戊']);
 assert.equal(scrolling.state.get('hasNext'), false);
 scrolling.session.loadMoreCandidates();
 await scrolling.drain();
 assert.equal(scrolling.operations.filter(([op]) => op === 'candidates').length, 1);
-scrolling.session.selectCandidate(scrolling.state.get('candidates')[3]);
+scrolling.session.selectCandidate(3, '丁');
 await scrolling.drain();
 assert(scrolling.operations.some(([op, arg]) => op === 'select_absolute' && arg === '3@1'));
 assert.deepEqual(scrolling.inserted, ['丁']);
@@ -484,7 +445,7 @@ const oldCandidate = host(
 await oldCandidate.drain();
 oldCandidate.session.loadMoreCandidates();
 await oldCandidate.drain();
-oldCandidate.session.selectCandidate(oldCandidate.state.get('candidates')[0]);
+oldCandidate.session.selectCandidate(0, '甲');
 await oldCandidate.drain();
 assert(oldCandidate.operations.some(([op, arg]) => op === 'select_absolute' && arg === '0@1'));
 assert.deepEqual(oldCandidate.inserted, ['甲']);
@@ -492,21 +453,18 @@ assert.deepEqual(oldCandidate.inserted, ['甲']);
 const scrollCloud = host(
   async () => ({ inputPattern: 0, enterKeyType: 0, bundleName: 'native.test' }),
   {},
-  async () => ['云'],
+  async () => [],
   [
     ['甲', '乙'],
     ['丙', '丁'],
   ],
 );
 await scrollCloud.drain();
-scrollCloud.state.setOrCreate('cloudEnabled', true);
-scrollCloud.session.scheduleCloud();
-scrollCloud.cloudTimers.shift()();
-await scrollCloud.pump();
+scrollCloud.session.cloudChoices = ['云'];
 scrollCloud.session.loadMoreCandidates();
 await scrollCloud.drain();
-assert.deepEqual(Array.from(scrollCloud.state.get('candidates'), row => row.text), ['甲', '乙', '云', '丙', '丁']);
-scrollCloud.session.selectCandidate(scrollCloud.state.get('candidates')[4]);
+assert.deepEqual(Array.from(scrollCloud.state.get('candidates')), ['甲', '云', '乙', '丙', '丁']);
+scrollCloud.session.selectCandidate(4, '丁');
 await scrollCloud.drain();
 assert.deepEqual(
   scrollCloud.inserted,
@@ -529,14 +487,13 @@ staleScroll.session.publish({
   revision: 99,
   input: 'hao',
   preedit: 'hao',
-  session: 'test',
-  ...candidateState(['好']),
+  candidates: ['好'],
   page: 0,
   hasNext: false,
   commit: '',
 });
 await staleScroll.drain();
-assert.deepEqual(Array.from(staleScroll.state.get('candidates'), row => row.text), ['好']);
+assert.deepEqual(Array.from(staleScroll.state.get('candidates')), ['好']);
 assert.equal(staleScroll.state.get('candidatesLoading'), false);
 assert.equal(
   staleScroll.operations.filter(([op]) => op === 'candidates').length,
@@ -564,7 +521,7 @@ const bridge = host(
   },
 );
 await bridge.drain();
-bridge.session.selectCandidate(bridge.state.get('candidates')[0]);
+bridge.session.selectCandidate(0);
 await bridge.drain();
 assert.equal(syncWrites, 0, 'never block the UI through synchronous IPC');
 assert.equal(asyncWrites, 1);
@@ -589,7 +546,7 @@ const failedWrite = host(
   },
 );
 await failedWrite.drain();
-failedWrite.session.selectCandidate(failedWrite.state.get('candidates')[0]);
+failedWrite.session.selectCandidate(0);
 await failedWrite.drain();
 assert.equal(failedWrite.state.get('pendingCommit'), true);
 assert.equal(failedWrite.acknowledgements(), 0);
@@ -607,7 +564,7 @@ assert.equal(
   1,
   'manual confirmation of an applied write must not insert it again',
 );
-failedWrite.session.selectCandidate(failedWrite.state.get('candidates')[0]);
+failedWrite.session.selectCandidate(0);
 await failedWrite.drain();
 failedWrite.session.cancelPendingCommit();
 await failedWrite.drain();
@@ -630,7 +587,7 @@ const syncFailure = host(
   },
 );
 await syncFailure.drain();
-syncFailure.session.selectCandidate(syncFailure.state.get('candidates')[0]);
+syncFailure.session.selectCandidate(0);
 await syncFailure.drain();
 assert.equal(syncFailure.state.get('pendingCommit'), true);
 assert.equal(syncFailure.acknowledgements(), 0);
@@ -643,7 +600,7 @@ const anonymousBridge = host(async () => ({ inputPattern: 0, enterKeyType: 0, bu
   },
 });
 await anonymousBridge.drain();
-anonymousBridge.session.selectCandidate(anonymousBridge.state.get('candidates')[0]);
+anonymousBridge.session.selectCandidate(0);
 await anonymousBridge.drain();
 assert.equal(anonymousSyncWrites, 0);
 assert.equal(anonymousBridge.state.get('pendingCommit'), false);
@@ -662,7 +619,7 @@ const observed = host(
 await observed.drain();
 observed.session.observeText('原文字');
 observed.session.observeSelection(1, 2);
-observed.session.selectCandidate(observed.state.get('candidates')[0]);
+observed.session.selectCandidate(0);
 await observed.pump();
 observed.session.observeText('原错误字');
 await observed.pump();
@@ -685,7 +642,7 @@ const noReceipt = host(
   },
 );
 await noReceipt.drain();
-noReceipt.session.selectCandidate(noReceipt.state.get('candidates')[0]);
+noReceipt.session.selectCandidate(0);
 await noReceipt.drain();
 assert.equal(noReceipt.state.get('writeInFlight'), false, 'unresponsive IPC has a bounded UI wait');
 assert.equal(noReceipt.state.get('pendingCommit'), true);
@@ -704,7 +661,7 @@ assert.equal(
 );
 noReceipt.session.acknowledgePendingCommit();
 await noReceipt.drain();
-noReceipt.session.selectCandidate(noReceipt.state.get('candidates')[0]);
+noReceipt.session.selectCandidate(0);
 await noReceipt.pump();
 noReceipt.session.observeText('测试测试');
 noReceipt.session.observeSelection(4, 4);
@@ -729,7 +686,7 @@ const continuous = host(async () => ({ inputPattern: 0, enterKeyType: 0, bundleN
   },
 });
 await continuous.drain();
-continuous.session.selectCandidate(continuous.state.get('candidates')[0]);
+continuous.session.selectCandidate(0);
 await continuous.drain();
 assert.equal(
   continuous.state.get('pendingCommit'),
@@ -737,7 +694,7 @@ assert.equal(
   'missing bridge replies must not lock the first commit',
 );
 assert.equal(continuous.state.get('commitNeedsConfirmation'), false);
-for (let i = 0; i < 3; i++) continuous.session.selectCandidate(continuous.state.get('candidates')[0]);
+for (let i = 0; i < 3; i++) continuous.session.selectCandidate(0);
 await continuous.drain();
 assert.equal(dispatchedWrites, 4, 'one and only one dispatch per selected word');
 assert.equal(continuous.state.get('pendingCommit'), false);
@@ -765,7 +722,7 @@ continuous.session.attach(
   },
 );
 await continuous.drain();
-continuous.session.selectCandidate(continuous.state.get('candidates')[0]);
+continuous.session.selectCandidate(0);
 await continuous.drain();
 assert.equal(
   continuous.state.get('pendingCommit'),
@@ -794,7 +751,7 @@ const actions = host(async () => ({ inputPattern: 0, enterKeyType: 2, bundleName
 });
 await actions.drain();
 actions.session.enter();
-actions.session.selectCandidate(actions.state.get('candidates')[0]);
+actions.session.selectCandidate(0);
 await actions.drain();
 assert.equal(actionCalls, 1, 'editor action must be dispatched once');
 assert.equal(postActionWrites, 1, 'a missing action reply must not block further input');
@@ -815,7 +772,7 @@ const hanging = host(
   },
 );
 await hanging.drain();
-hanging.session.selectCandidate(hanging.state.get('candidates')[0]);
+hanging.session.selectCandidate(0);
 await hanging.pump();
 assert.equal(hanging.state.get('pendingCommit'), true);
 assert.equal(hanging.state.get('writeInFlight'), true);
@@ -828,7 +785,7 @@ hanging.session.acknowledgePendingCommit();
 await hanging.drain();
 assert.equal(hanging.state.get('pendingCommit'), false);
 assert.equal(hanging.state.get('commitNeedsConfirmation'), false);
-hanging.session.selectCandidate(hanging.state.get('candidates')[0]);
+hanging.session.selectCandidate(0);
 await hanging.drain();
 assert.equal(hangingAttempts, 2);
 assert.equal(hanging.acknowledgements(), 2);
@@ -852,7 +809,7 @@ const rebound = host(
   },
 );
 await rebound.drain();
-rebound.session.selectCandidate(rebound.state.get('candidates')[0]);
+rebound.session.selectCandidate(0);
 await rebound.pump();
 rebound.session.attach(
   { filesDir: '/test', resourceManager: {} },
@@ -954,10 +911,10 @@ const cloud = host(
 await cloud.drain();
 const composition = {
   session: 'test',
-  revision: 2,
+  revision: 1,
   input: 'nihao',
   preedit: 'ni hao',
-  ...candidateState(['你好', '你号']),
+  candidates: ['你好', '你号'],
   commit: '',
   page: 0,
   hasNext: true,
@@ -965,26 +922,26 @@ const composition = {
 cloud.session.publish(composition);
 assert.equal(cloud.cloudTimers.length, 0, 'cloud is off by default');
 cloud.state.setOrCreate('cloudEnabled', true);
-cloud.session.publish({ ...composition, revision: 3 });
+cloud.session.publish(composition);
 cloud.cloudTimers.shift()();
 assert.equal(cloudQueries, 1);
 resolveCloud(['你好', '你好世界']);
 await cloud.pump();
-assert.deepEqual(Array.from(cloud.state.get('candidates'), row => row.text), ['你好', '你号', '你好世界']);
-cloud.session.selectCandidate(cloud.state.get('candidates')[1]);
+assert.deepEqual(Array.from(cloud.state.get('candidates')), ['你好', '你好世界', '你号']);
+cloud.session.selectCandidate(1, '你号');
 await cloud.drain();
 assert(
-  cloud.operations.some(([op, arg]) => op === 'select_absolute' && arg === '1@3'),
+  cloud.operations.some(([op, arg]) => op === 'select' && arg === '1@1'),
   'cloud insertion must not shift the native selection index',
 );
 cloud.session.publish(composition);
 cloud.cloudTimers.shift()();
 resolveCloud(['你好', '你好世界']);
 await cloud.pump();
-cloud.session.selectCandidate(cloud.state.get('candidates')[2]);
+cloud.session.selectCandidate(1);
 await cloud.drain();
 assert.deepEqual(cloud.inserted, ['测试', '你好世界']);
-assert(cloud.operations.some(([op, arg]) => op === 'external' && arg === '2@你好世界'));
+assert(cloud.operations.some(([op, arg]) => op === 'external' && arg === '1@你好世界'));
 cloud.session.publish(composition);
 cloud.cloudTimers.shift()();
 cloud.session.detach();
@@ -1017,22 +974,22 @@ serialCloud.session.publish(composition);
 serialCloud.cloudTimers.shift()();
 serialCloud.session.publish({
   ...composition,
-  revision: 3,
+  revision: 2,
   input: 'nihaoma',
-  ...candidateState(['你好吗']),
+  candidates: ['你好吗'],
 });
 serialCloud.cloudTimers.shift()();
 assert.equal(queryCount, 1, 'only one cloud IPC may occupy the worker pool');
 finishQuery(['过期回复']);
 await serialCloud.pump();
-assert.deepEqual(Array.from(serialCloud.state.get('candidates'), row => row.text), ['你好吗']);
+assert.deepEqual(Array.from(serialCloud.state.get('candidates')), ['你好吗']);
 serialCloud.cloudTimers.shift()();
 assert.equal(queryCount, 2, 'after a slow reply, query the latest composition only');
 serialCloud.session.toggleCloudCandidates();
 finishQuery(['你好么']);
 await serialCloud.pump();
 assert.deepEqual(
-  Array.from(serialCloud.state.get('candidates'), row => row.text),
+  Array.from(serialCloud.state.get('candidates')),
   ['你好吗'],
   'switching cloud off discards in-flight results',
 );

@@ -169,41 +169,6 @@ pub fn quick_note_recording_path_for_session(session_id: &str) -> Result<PathBuf
     Ok(quick_note_recordings_root()?.join(format!("{session_id}.wav")))
 }
 
-#[cfg(target_os = "windows")]
-pub fn foundry_local_root() -> Result<PathBuf> {
-    let dir = models_root()?.join("foundry-local");
-    ensure_dir(&dir)?;
-    Ok(dir)
-}
-
-#[cfg(target_os = "windows")]
-pub fn foundry_native_runtime_root() -> Result<PathBuf> {
-    let dir = foundry_local_root()?.join("runtime");
-    ensure_dir(&dir)?;
-    Ok(dir)
-}
-
-#[cfg(target_os = "windows")]
-pub fn foundry_model_cache_root() -> Result<PathBuf> {
-    let dir = foundry_local_root()?;
-    ensure_dir(&dir)?;
-    Ok(dir)
-}
-
-#[cfg(target_os = "windows")]
-pub fn foundry_app_data_root() -> Result<PathBuf> {
-    let dir = foundry_local_root()?.join("app-data");
-    ensure_dir(&dir)?;
-    Ok(dir)
-}
-
-#[cfg(target_os = "windows")]
-pub fn foundry_logs_root() -> Result<PathBuf> {
-    let dir = foundry_local_root()?.join("logs");
-    ensure_dir(&dir)?;
-    Ok(dir)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{

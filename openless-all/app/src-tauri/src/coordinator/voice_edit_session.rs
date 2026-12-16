@@ -22,12 +22,7 @@ pub(crate) struct VoiceEditHostState {
 
 #[derive(Clone)]
 pub(crate) enum VoiceEditNativeTarget {
-    #[cfg(target_os = "android")]
     Android { generation: i64 },
-    #[cfg(not(target_os = "android"))]
-    Desktop {
-        target: crate::host_document::NativeVoiceEditTarget,
-    },
 }
 
 fn current_session(
@@ -157,7 +152,6 @@ async fn start_with_recording(
             Ok(session) if session.snapshot().phase == VoiceEditPhase::Dictating => {
                 let snapshot = session.snapshot();
                 host.dictation_session_id = Some(recording_id);
-                inner.host.set_voice_edit_interactive(true);
                 Some(snapshot)
             }
             _ => None,
@@ -396,14 +390,12 @@ pub(super) async fn commit(inner: &Arc<Inner>, id: SessionId) -> Result<VoiceEdi
         Ok(status) => status,
         Err(error) => {
             let _ = session.recover_commit();
-            #[cfg(target_os = "android")]
             let _ = inner.host.show_voice_edit();
             return Err(error);
         }
     };
     session.complete_commit().map_err(|e| e.to_string())?;
     let snapshot = session.snapshot();
-    inner.host.set_voice_edit_interactive(false);
     drop(host);
     persist_history(&inner.backend, ticket.session_id, &raw, &ticket.text, duration, insert_status)?;
     Ok(snapshot)
@@ -429,7 +421,6 @@ pub(super) async fn cancel(
         host.pending_start_id = None;
         let snapshot = host.session.as_ref().map(VoiceEditSession::snapshot);
         host.target = None;
-        inner.host.set_voice_edit_interactive(false);
         (host.dictation_session_id, snapshot)
     };
     if let Some(recording_id) = recording_id {
@@ -474,7 +465,6 @@ pub(super) fn snapshot(inner: &Arc<Inner>) -> Option<VoiceEditSnapshot> {
 }
 
 fn capture_target() -> Result<(String, Option<TextSelection>, VoiceEditNativeTarget), String> {
-    #[cfg(target_os = "android")]
     {
         let raw = crate::android::capture_voice_edit_target()
             .map_err(|e| format!("voiceEditTargetCaptureFailed:{e}"))?
@@ -486,14 +476,8 @@ fn capture_target() -> Result<(String, Option<TextSelection>, VoiceEditNativeTar
             VoiceEditNativeTarget::Android { generation },
         ));
     }
-    #[cfg(not(target_os = "android"))]
-    {
-        let (text, selection, target) = crate::host_document::capture_voice_edit_target()?;
-        Ok((text, selection, VoiceEditNativeTarget::Desktop { target }))
-    }
 }
 
-#[cfg(target_os = "android")]
 fn parse_android_target(raw: &str) -> Result<(i64, String, u32, u32), String> {
     let mut parts = raw.splitn(6, '|');
     let generation = parts
@@ -551,7 +535,6 @@ fn apply_native_target(
     text: &str,
 ) -> Result<HistoryInsertStatus, String> {
     match target {
-        #[cfg(target_os = "android")]
         VoiceEditNativeTarget::Android { generation } => {
             let backgrounded = crate::android::jni::android::with_android_env(|env, context| {
                 crate::android::jni::android::background_voice_edit_host(env, context)
@@ -572,31 +555,6 @@ fn apply_native_target(
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-        }
-        #[cfg(not(target_os = "android"))]
-        VoiceEditNativeTarget::Desktop { target } => {
-            let mut status = HistoryInsertStatus::Inserted;
-            crate::host_document::apply_voice_edit_target(target, text, |text, still_current| {
-                let preferences = inner.backend.get_preferences();
-                match inner.inserter.insert_guarded(
-                    text,
-                    preferences.restore_clipboard_after_paste,
-                    preferences.paste_shortcut,
-                    None,
-                    still_current,
-                ) {
-                    InsertStatus::Inserted => Ok(()),
-                    InsertStatus::PasteSent => {
-                        status = HistoryInsertStatus::PasteSent;
-                        Ok(())
-                    }
-                    InsertStatus::CopiedFallback => Err("voiceEditInsertFallback".into()),
-                    InsertStatus::Failed | InsertStatus::NotRequested => {
-                        Err("voiceEditInsertFailed".into())
-                    }
-                }
-            })?;
-            Ok(status)
         }
     }
 }

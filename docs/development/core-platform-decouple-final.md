@@ -77,7 +77,7 @@ Commands run from the isolated worktree (no source changes to other worktrees):
 | `cargo test --workspace --locked` in `openless-all/app` | 2439 passed, 21 ignored, 0 failed |
 | `cargo check --workspace --tests --locked` in `openless-all/app` | passed |
 | `cargo test --manifest-path openless-all/android/rust/Cargo.toml --locked` | 138 passed, 0 failed |
-| `cargo test --manifest-path openless-all/app/crates/openless-tauri-shared/Cargo.toml --locked` | 188 passed, 0 failed |
+| `cargo test --manifest-path openless-all/app/crates/openless-desktop-host/Cargo.toml --locked` | 188 passed, 0 failed |
 | `node openless-all/app/scripts/desktop-platform-isolation-contract.test.mjs` | passed |
 | `git diff --check` | passed |
 | Parse changed Rust sources with `rustfmt --emit stdout` | passed |

@@ -1,28 +1,16 @@
-import { useEffect, useState } from 'react';
-import { getShortcutPlatform, isLinuxHost, isNativeDesktopHost } from '../../runtime/environment';
+import { useState } from 'react';
 
 export type AppTab =
   | 'overview'
-  | 'ask'
   | 'history'
   | 'usage'
   | 'vocab'
   | 'style'
-  | 'appStyles'
   | 'marketplace'
   | 'translation'
   | 'quickNote'
   | 'corrections'
   | 'localAsr';
-
-export function isTabAvailable(tab: AppTab): boolean {
-  if (tab === 'ask') return isNativeDesktopHost();
-  if (tab === 'appStyles') {
-    const platform = getShortcutPlatform();
-    return platform.isMac || platform.isWindows || isLinuxHost();
-  }
-  return true;
-}
 
 export interface AppState {
   currentTab: AppTab;
@@ -32,24 +20,18 @@ export interface AppState {
 }
 
 export function useAppState(initialTab: AppTab = 'overview', initialSettings = false): AppState {
-  const [currentTab, setCurrentTab] = useState<AppTab>(() =>
-    isTabAvailable(initialTab) ? initialTab : 'overview',
-  );
+  const [currentTab, setCurrentTab] = useState(initialTab);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(initialSettings);
   return {
     currentTab,
-    setCurrentTab: (tab) => {
-      if (isTabAvailable(tab)) setCurrentTab(tab);
-    },
+    setCurrentTab,
     settingsOpen,
     setSettingsOpen,
   };
 }
 
 export function subItemLabelKey(id: AppTab): string {
-  if (id === 'ask') return 'selectionAsk.title';
   if (id === 'style') return 'nav.polishMode';
-  if (id === 'appStyles') return 'appStyles.title';
   return `nav.${id}`;
 }
 
@@ -74,50 +56,3 @@ export const MOBILE_BOTTOM_TABS: NavItem[] = [
   { id: 'overview', icon: 'overview' },
   { id: 'history', icon: 'history' },
 ];
-
-type NavNode =
-  | { kind: 'item'; id: AppTab; icon: string }
-  | { kind: 'group'; key: string; icon: string; children: Array<{ id: AppTab }> };
-
-export const NAV_TREE: NavNode[] = [
-  { kind: 'item', id: 'overview', icon: 'overview' },
-  { kind: 'item', id: 'history', icon: 'history' },
-  { kind: 'item', id: 'vocab', icon: 'vocab' },
-  {
-    kind: 'group',
-    key: 'style',
-    icon: 'style',
-    children: [{ id: 'style' }, { id: 'marketplace' }, { id: 'appStyles' }],
-  },
-  {
-    kind: 'group',
-    key: 'tools',
-    icon: 'selectionAsk',
-    children: [
-      { id: 'ask' },
-      { id: 'corrections' },
-      { id: 'translation' },
-      { id: 'quickNote' },
-    ],
-  },
-];
-
-function groupOfTab(tab: AppTab): string | undefined {
-  for (const node of NAV_TREE) {
-    if (node.kind === 'group' && node.children.some((child) => child.id === tab)) return node.key;
-  }
-  return undefined;
-}
-
-export function useNavigation(initialTab: AppTab, initialSettings: boolean) {
-  const state = useAppState(initialTab, initialSettings);
-  const group = groupOfTab(state.currentTab);
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() =>
-    group ? { [group]: true } : {},
-  );
-  useEffect(() => {
-    if (group) setOpenGroups((open) => (open[group] ? open : { ...open, [group]: true }));
-  }, [state.currentTab, group]);
-  const toggleGroup = (key: string) => setOpenGroups((open) => ({ ...open, [key]: !open[key] }));
-  return { ...state, openGroups, toggleGroup };
-}

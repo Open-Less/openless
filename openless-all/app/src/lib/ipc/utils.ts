@@ -1,11 +1,11 @@
 import { isTauri, invokeOrMock, requireBackendReady } from './shared';
-import { isHarmonyRuntime, isLinuxHost, isPreviewHost } from '../../runtime/environment';
+import { isHarmonyRuntime, isPreviewHost } from '../../runtime/environment';
 import { isAndroid } from '../../runtime/platform';
 
 export { isTauri };
 
 export async function openExternal(url: string): Promise<void> {
-  if (isHarmonyRuntime() || isLinuxHost()) {
+  if (isHarmonyRuntime()) {
     await invokeOrMock<void>('open_external_url', { url }, () => undefined);
     return;
   }
@@ -39,16 +39,6 @@ export async function exportErrorLog(suggestedFileName: string): Promise<string 
       { fileName: suggestedFileName },
       () => null,
     );
-  if (isLinuxHost()) {
-    const result = await invokeOrMock<{ written: string }>(
-      'export_error_log',
-      { fileName: suggestedFileName },
-      () => {
-        throw new Error('Linux bridge unavailable');
-      },
-    );
-    return result.written;
-  }
   if (isPreviewHost()) {
     return `~/Downloads/${suggestedFileName}`;
   }
@@ -87,4 +77,21 @@ export async function debugReadCursorContext(
   return invokeOrMock('debug_read_cursor_context', { delayMs }, () => {
     throw new Error('Host document access is unavailable in browser preview');
   });
+}
+
+export interface HotwordRequest {
+  id: string;
+  provider: string;
+  sentAt: number;
+  candidates: number;
+  fields: { name: string; count: number; words: string[] }[];
+}
+
+export function debugAsrHotwords(
+  action: 'start' | 'read' | 'stop',
+  captureId: string,
+): Promise<HotwordRequest[] | null> {
+  return invokeOrMock('debug_asr_hotwords', { action, captureId }, () =>
+    action === 'stop' ? null : [],
+  );
 }

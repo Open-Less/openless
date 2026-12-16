@@ -222,14 +222,24 @@ impl DictionaryStore {
     }
 
     pub fn remove(&self, id: &str) -> Result<(), BackendError> {
+        self.remove_many([id])
+    }
+
+    pub(crate) fn remove_many<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                self.doc
-                    .store(|tx| crate::store::dictionary_rows::delete(tx, id))?;
-                Ok(())
+                self.doc.store(|tx| {
+                    for id in ids {
+                        crate::store::dictionary_rows::delete(tx, id)?;
+                    }
+                    Ok(())
+                })
             },
         )
     }
@@ -468,6 +478,32 @@ pub(crate) fn write_vocab_group(
                 "vocabulary group changed since it was opened",
             )),
         }
+    })
+}
+
+/// A delete must not overwrite a newer edit or replace unrelated groups.
+pub(crate) fn remove_vocab_group(data_dir: &Path, expected: VocabPreset) -> Result<(), BackendError> {
+    mutate_vocab_presets(data_dir, |store| {
+        let Some(index) = store.custom.iter().position(|item| item.id == expected.id) else {
+            return Err(group_missing());
+        };
+        if store.custom[index] != expected {
+            return Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "vocabulary group changed since it was opened",
+            ));
+        }
+        store.custom.remove(index);
+        Ok(((), true))
+    })?;
+    // selected_group already falls back to the default if the id is missing.
+    // Only clear our own id, even if selection changed during the operation.
+    active_group_doc(data_dir).update_document(|raw| {
+        let value = raw.unwrap_or("null");
+        let id: Option<String> = serde_json::from_str(value)
+            .map_err(|_| persistence_error("read active vocabulary group"))?;
+        let next = if id.as_deref() == Some(expected.id.as_str()) { "null" } else { value };
+        Ok((next.to_string(), ()))
     })
 }
 

@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getDictationReferencesStatus } from '../../../api/dictationReferences';
 import { ensureLocaleLoaded, SUPPORTED_LOCALES } from '../../../i18n';
 import { isTauriHost, type OS } from '../../../runtime/environment';
 import { getCachedPlatformCapabilities, getPlatformCapabilities } from '../../../runtime/platform';
@@ -42,17 +41,23 @@ export function useSettingsNavigation({
     let active = true;
     void Promise.all(SUPPORTED_LOCALES.map(ensureLocaleLoaded)).then(() => {
       if (!active) return;
-      setSearchAliases(Object.fromEntries(SETTINGS_SECTIONS.map(({ id }) => [
-        id,
-        SUPPORTED_LOCALES.flatMap((locale) => {
-          const translate = i18n.getFixedT(locale);
-          return ['sections', 'descriptions', 'searchKeywords'].map((part) =>
-            translate(`modal.${part}.${id}`),
-          );
-        }).join(' '),
-      ])));
+      setSearchAliases(
+        Object.fromEntries(
+          SETTINGS_SECTIONS.map(({ id }) => [
+            id,
+            SUPPORTED_LOCALES.flatMap((locale) => {
+              const translate = i18n.getFixedT(locale);
+              return ['sections', 'descriptions', 'searchKeywords'].map((part) =>
+                translate(`modal.${part}.${id}`),
+              );
+            }).join(' '),
+          ]),
+        ),
+      );
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [i18n]);
   const [section, setSection] = useState(initialSettingsSection ?? 'general');
   const [generalPage, setGeneralPage] = useState<GeneralPageId | 'root'>('root');
@@ -62,7 +67,7 @@ export function useSettingsNavigation({
   const [asrNavigation, setAsrNavigation] = useState(0);
   const [query, setQuery] = useState('');
   const [platformCaps, setPlatformCaps] = useState(getCachedPlatformCapabilities);
-  const [referencesSupported, setReferencesSupported] = useState(false);
+  const [referencesSupported] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -70,7 +75,7 @@ export function useSettingsNavigation({
   const pendingQuery = useRef('');
   const returnEntry = useRef<GeneralPageId | AdvancedPageId | null>(null);
   const focusHeading = useRef(false);
-  const supportsShortcuts = platformCaps?.supportsDesktopHotkey ?? (os === 'mac' || os === 'win');
+  const supportsShortcuts = platformCaps?.supportsDesktopHotkey ?? false;
   const sections = visibleSettingsSections(supportsShortcuts, platformCaps?.platform).map(
     (item) => ({
       ...item,
@@ -81,7 +86,7 @@ export function useSettingsNavigation({
   );
   const generalPages = visibleGeneralPages(platformCaps?.platform, os, isTauriHost());
   const advancedPages = visibleAdvancedPages(platformCaps?.platform, os, referencesSupported);
-  const serviceViews = availableServiceViews(platformCaps?.supportsLocalAsr === true, os);
+  const serviceViews = availableServiceViews(platformCaps?.supportsLocalAsr === true);
   const serviceViewMeta: Record<ServiceViewId, { icon: string; titleKey: string }> = {
     llm: { icon: 'sparkle', titleKey: 'settings.providers.llmTitle' },
     asr: { icon: 'mic', titleKey: 'settings.providers.asrTitle' },
@@ -138,7 +143,8 @@ export function useSettingsNavigation({
     section === 'advanced' && !searching
       ? advancedPages.find((page) => page.id === advancedPage)
       : undefined;
-  const advancedDescriptionKey = activeAdvancedPage && advancedPageDescriptionKey(activeAdvancedPage.id);
+  const advancedDescriptionKey =
+    activeAdvancedPage && advancedPageDescriptionKey(activeAdvancedPage.id);
   const activeGeneralPage =
     section === 'general' && !searching
       ? generalPages.find((page) => page.id === generalPage)
@@ -158,7 +164,9 @@ export function useSettingsNavigation({
     : showingVoiceSettings
       ? t('settings.recording.dsp.description')
       : activeAdvancedPage
-        ? advancedDescriptionKey ? t(advancedDescriptionKey) : ''
+        ? advancedDescriptionKey
+          ? t(advancedDescriptionKey)
+          : ''
         : activeGeneralPage
           ? t(activeGeneralPage.descriptionKey)
           : t(`modal.descriptions.${section}`);
@@ -169,10 +177,6 @@ export function useSettingsNavigation({
       .then(async (caps) => {
         if (!active) return;
         setPlatformCaps(caps);
-        if (caps.platform === 'desktop') {
-          const { supported } = await getDictationReferencesStatus();
-          if (active) setReferencesSupported(supported);
-        }
       })
       .catch((error) => {
         if (active) console.warn('[settings] capability read failed', error);

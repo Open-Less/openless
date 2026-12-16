@@ -213,7 +213,7 @@ export function ChannelCredentialFields({
   };
 
   if (!descriptor) {
-    return <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>;
+    return <SettingsRowsSkeleton rows={3} label={t('common.loading')} />;
   }
 
   if (kind === 'llm' && providerType === 'chatgpt_siwc') {

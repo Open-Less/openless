@@ -1,20 +1,11 @@
-//! Read-only desktop session diagnostics. Never read secrets, unlock a wallet,
-//! create a collection, or capture audio/text as part of a settings refresh.
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
-/// 门槛：等用户解锁钥匙串的最长时间（系统密码框由 kwalletd / gcr 负责弹）。
 pub const VAULT_UNLOCK_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// 钥匙串被锁定时的统一文案。
-///
-/// 以前「锁定」和「服务不可用」共用一句「无法检查默认保险库，请恢复原来的钱包」——
-/// 用户拿这句话什么都做不了：钱包没丢，只是开机后还没解锁。锁定是可恢复状态，
-/// 所以单独成句、标成 retryable，并且由 UI 提供「解锁钥匙串」按钮。
 pub const VAULT_LOCKED_MESSAGE: &str =
     "The keyring is locked: unlock it in the system dialog and retry. Saved keys were not deleted.";
 
-/// 解锁请求被用户取消或超时。
 pub const VAULT_UNLOCK_CANCELLED_MESSAGE: &str =
     "The keyring is still locked (cancelled or timed out). Unlock it and retry; saved keys were not lost.";
 
@@ -57,7 +48,6 @@ pub enum KeyringState {
     Locked,
     MissingService,
     MissingCollection,
-    /// A session-only default cannot safely hold persistent channel credentials.
     TemporaryVault,
     Unavailable,
     RestartRequired,
@@ -72,8 +62,6 @@ pub struct LinuxAccessSnapshot {
     pub network_latency_ms: Option<u64>,
 }
 
-/// Same bounded GET probe as Tauri's `check_network`. Any HTTP response proves
-/// reachability to this OpenLess endpoint, NOT ASR/LLM authentication or health.
 pub async fn probe_network() -> (CheckState, Option<u64>) {
     let start = Instant::now();
     let url = format!("{}/packs?limit=1", openless_core::MARKETPLACE_BASE_URL);
@@ -116,8 +104,6 @@ fn inspect_session() -> (KeyringState, CheckState) {
         "/org/freedesktop/DBus",
         Duration::from_secs(1),
     );
-    // Resolve unique owners so a disappeared service isn't auto-started by a
-    // later properties/introspection query, and we don't mix two daemon owners.
     let owner = |name: &str| -> Result<String, dbus::Error> {
         let (owner,): (String,) =
             bus.method_call("org.freedesktop.DBus", "GetNameOwner", (name,))?;
@@ -150,8 +136,6 @@ fn inspect_session() -> (KeyringState, CheckState) {
                     match locked {
                         Err(_) => KeyringState::Unavailable,
                         Ok(true) => KeyringState::Locked,
-                        // Diagnostics must never initialize keyring's lazy adapter:
-                        // even store_status() may open a session without a timeout.
                         Ok(false) => KeyringState::Ready,
                     }
                 }
@@ -179,8 +163,6 @@ fn inspect_session() -> (KeyringState, CheckState) {
     )
 }
 
-/// Only proven absence selects machine encryption. A timeout/broken service,
-/// missing collection or locked wallet must never silently switch backends.
 #[cfg(target_os = "linux")]
 pub(crate) fn secret_service_absent() -> Result<bool, openless_core::BackendError> {
     let connection = dbus::blocking::Connection::new_session()
@@ -193,8 +175,6 @@ pub(crate) fn secret_service_absent() -> Result<bool, openless_core::BackendErro
             let (names,): (Vec<String>,) = bus.method_call("org.freedesktop.DBus", "ListActivatableNames", ())
                 .map_err(|_| vault_probe_error("Cannot determine Secret Service activation; credential backend was not changed"))?;
             if names.iter().any(|name| name == "org.freedesktop.secrets") { return Ok(false); }
-            // Cover a daemon taking ownership during the activation query. This
-            // probe never calls StartServiceByName or prompts/unlocks a wallet.
             let again: Result<(String,), _> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.secrets",));
             match again {
                 Ok(_) => Ok(false),
@@ -206,8 +186,6 @@ pub(crate) fn secret_service_absent() -> Result<bool, openless_core::BackendErro
     }
 }
 
-// Serialize cancellation with the sandbox's final publication check. No Portal
-// IO is performed under this mutex, so dropping a future never waits for a prompt.
 #[cfg(target_os = "linux")]
 pub(crate) static UNLOCK_PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(target_os = "linux")]
@@ -219,7 +197,6 @@ impl Drop for UnlockCancel {
         self.0.store(true, std::sync::atomic::Ordering::Release);
     }
 }
-/// Dropping the async request cancels the physical prompt, not just its waiter.
 #[cfg(target_os = "linux")]
 pub async fn unlock_default_vault_async(timeout: Duration) -> Result<(), openless_core::BackendError> {
     let cancelled = UnlockCancel(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
@@ -228,8 +205,6 @@ pub async fn unlock_default_vault_async(timeout: Duration) -> Result<(), openles
         .map_err(|_| vault_probe_error("Keyring unlock worker failed"))?
 }
 
-/// Called only after a desktop document has loaded; never during HTTP/backend
-/// startup or by CLI configuration reads. Duplicate surfaces cannot prompt twice.
 pub fn request_desktop_unlock() -> bool {
     static REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if REQUESTED.swap(true, std::sync::atomic::Ordering::AcqRel) { return false; }
@@ -238,13 +213,6 @@ pub fn request_desktop_unlock() -> bool {
     }).is_ok()
 }
 
-/// 请系统把默认钥匙串解锁（会弹出 kwalletd / gcr 的密码框）。
-///
-/// 设计边界：
-/// - 只在桌面 GUI 就绪后或用户明确要求时调用，绝不在启动/首屏探测中调用。
-/// - 只解锁**默认集合**，绝不新建集合、绝不换默认、绝不删除任何条目。
-/// - 全程有上限：`VAULT_UNLOCK_TIMEOUT` 到点就返回「已取消或超时」，不挂死调用方。
-/// - 已经解锁时立刻返回 `Ok(())`，不打扰用户。
 #[cfg(target_os = "linux")]
 pub fn unlock_default_vault(timeout: Duration) -> Result<(), openless_core::BackendError> {
     unlock_cancellable(timeout, &std::sync::atomic::AtomicBool::new(false))
@@ -313,7 +281,6 @@ fn unlock_cancellable(timeout: Duration, cancelled: &std::sync::atomic::AtomicBo
     if started.elapsed() >= timeout || cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return Err(vault_unlock_cancelled_error());
     }
-    // 先订阅 Completed，再触发 Prompt：顺序反了会漏掉信号。
     let outcome: std::sync::Arc<std::sync::Mutex<Option<bool>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let (_unlocked, prompt): (Vec<dbus::Path<'static>>, dbus::Path<'static>) = service
@@ -325,7 +292,6 @@ fn unlock_cancellable(timeout: Duration, cancelled: &std::sync::atomic::AtomicBo
             ))
         })?;
     if prompt == "/" {
-        // 服务直接处理完了，没有交互流程。
         let locked: bool = collection
             .get("org.freedesktop.Secret.Collection", "Locked")
             .unwrap_or(true);
@@ -335,8 +301,6 @@ fn unlock_cancellable(timeout: Duration, cancelled: &std::sync::atomic::AtomicBo
             Ok(())
         };
     }
-    // Also dismiss if subscribing/showing the prompt fails, or the async
-    // caller disappears while the dialog is open.
     struct PromptGuard<'a> {
         connection: &'a Connection,
         owner: &'a str,
@@ -364,7 +328,6 @@ fn unlock_cancellable(timeout: Duration, cancelled: &std::sync::atomic::AtomicBo
                 move |args: std::collections::VecDeque<Box<dyn dbus::arg::RefArg>>,
                       _connection: &Connection,
                       _message: &dbus::Message| {
-                    // body: (bool dismissed, Variant<...> result)
                     let dismissed = args
                         .front()
                         .and_then(|value| value.as_i64())
@@ -373,7 +336,7 @@ fn unlock_cancellable(timeout: Duration, cancelled: &std::sync::atomic::AtomicBo
                     if let Ok(mut slot) = flag.lock() {
                         *slot = Some(dismissed);
                     }
-                    false // 收到一次就摘掉这个匹配
+                    false
                 },
             )
             .map_err(|error| {
@@ -421,8 +384,6 @@ fn temporary_collection(path: &str) -> bool {
     path == "/org/freedesktop/secrets/collection/session"
 }
 
-/// Refuse to read/write persistent channel configuration through an ephemeral
-/// default. Never unlock, create a collection, or choose a different daemon.
 #[cfg(target_os = "linux")]
 pub(crate) fn ensure_persistent_vault() -> Result<(), openless_core::BackendError> {
     if crate::sandbox_secret::sandboxed() { return if crate::sandbox_secret::ready() { Ok(()) } else { Err(vault_locked_error()) }; }
@@ -463,7 +424,6 @@ pub(crate) fn ensure_persistent_vault() -> Result<(), openless_core::BackendErro
     };
     match inspect() {
         Ok(KeyringState::Ready) => Ok(()),
-        // 锁定是**可恢复**状态：单独一类错误，UI 据此给出「解锁钥匙串」按钮。
         Ok(KeyringState::Locked) => Err(vault_locked_error()),
         Ok(KeyringState::TemporaryVault) => Err(openless_core::BackendError::new(openless_core::BackendErrorCode::Persistence,
             "The Secret Service default vault is temporary (session-only). Existing credentials may be in another wallet. Select the original persistent Secret Service vault and restart OpenLess; credentials have not been deleted or migrated.")),
@@ -494,9 +454,6 @@ pub fn probe_session() -> (KeyringState, CheckState) {
 
 #[cfg(target_os = "linux")]
 fn input_interface_ready(xml: &str) -> bool {
-    // fcitx5 的 introspection XML 带 DOCTYPE（D-Bus 标准格式），roxmltree 默认
-    // 拒绝 DTD，解析失败会让这里永远返回 false——「权限与数据」页就会把正常的
-    // 插件报成「不可用」。必须显式允许 DTD。
     let Ok(document) = roxmltree::Document::parse_with_options(
         xml,
         roxmltree::ParsingOptions {
@@ -545,8 +502,6 @@ mod tests {
         assert!(input_interface_ready("<node><interface name='org.fcitx.Fcitx.OpenLess1'><method name='CommitText'/><method name='GetSelectionText'/></interface></node>"));
     }
 
-    /// fcitx5 的 introspection 回复自带 DOCTYPE。解析器默认拒绝 DTD，一旦这里
-    /// 静默失败，「权限与数据」页就会把正常工作的插件报成「不可用」。
     #[test]
     fn the_standard_dbus_doctype_does_not_break_the_probe() {
         let xml = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
@@ -564,9 +519,6 @@ mod tests {
         );
     }
 
-    /// 锁定的钥匙串是可恢复状态：消息必须能被 UI 认出来并翻译，
-    /// 而且标成 retryable —— 以前它和「保险库丢了」挤在同一句里，
-    /// 用户被要求「恢复原来的钱包」，实际上只是没解锁。
     #[test]
     fn a_locked_vault_reports_a_distinct_retryable_error() {
         let error = super::vault_locked_error();
@@ -576,10 +528,8 @@ mod tests {
         assert_ne!(error.message, super::VAULT_UNLOCK_CANCELLED_MESSAGE);
     }
 
-    /// 这两句话在五种语言里都有译文；漏翻会让界面直接显示英文原句。
     #[test]
     fn the_locked_vault_messages_are_localized() {
-        // 英文本来就是原文，不需要"翻译成英文"；其余语言都必须有译文。
         for lang in [Lang::ZhCn, Lang::ZhTw, Lang::Ja, Lang::Ko, Lang::Es, Lang::Fr, Lang::De] {
             let locked = crate::provider_error_text(lang, super::VAULT_LOCKED_MESSAGE);
             let cancelled = crate::provider_error_text(lang, super::VAULT_UNLOCK_CANCELLED_MESSAGE);

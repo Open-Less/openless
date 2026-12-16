@@ -1,0 +1,696 @@
+use super::*;
+use crate::actions::MenuEntry;
+use gpui_component::text::TextView;
+
+#[derive(Clone, Copy)]
+enum Action {
+    Play,
+    Export,
+    Transcribe,
+    Polish,
+    Learn,
+    Delete,
+    Directory,
+    Reset,
+}
+
+impl Workspace {
+    fn recording_menu(&self, r: &DictationSession, audio: bool, cx: &Context<Self>) -> AnyElement {
+        let id = r.id.clone();
+        let notes = self.page == Page::QuickNote;
+        let busy = self.history.pending.is_some();
+        let mut menu = Vec::new();
+        if audio {
+            menu.push(MenuEntry::new(
+                Action::Play,
+                "play",
+                self.t("history.playRecording"),
+            ));
+            menu.push(MenuEntry::new(
+                Action::Export,
+                "download",
+                self.t("history.exportRecording"),
+            ));
+            menu.push(
+                MenuEntry::new(
+                    Action::Transcribe,
+                    "refresh",
+                    self.t("history.retranscribe"),
+                )
+                .divider(true)
+                .disabled(busy),
+            );
+        }
+        if r.error_code.as_deref() != Some("qaSession") {
+            menu.push(
+                MenuEntry::new(Action::Polish, "sparkle", self.t("history.repolish.title"))
+                    .disabled(busy || (r.raw_transcript.trim().is_empty() && !notes)),
+            );
+        }
+        if !notes
+            && r.source == HistorySource::Voice
+            && r.error_code.is_none()
+            && !r.translation_active
+            && r.polish_source.as_deref() != Some("translation")
+            && !r.final_text.trim().is_empty()
+            && (self.prefs.expression_learning_enabled || self.prefs.vocabulary_learning_enabled)
+        {
+            menu.push(MenuEntry::new(
+                Action::Learn,
+                "pencil",
+                self.t("historyLearning.title"),
+            ));
+        }
+        menu.push(MenuEntry::new(Action::Delete, "trash", self.t("common.delete")).disabled(busy));
+        if notes {
+            let configured = !self.prefs.quick_note_export_directory.is_empty();
+            menu.push(
+                MenuEntry::new(
+                    Action::Directory,
+                    "folder",
+                    self.t(if configured {
+                        "history.changeSaveDirectory"
+                    } else {
+                        "history.saveDirectory"
+                    }),
+                )
+                .divider(true),
+            );
+            if configured {
+                menu.push(MenuEntry::new(
+                    Action::Reset,
+                    "x",
+                    self.t("history.resetSaveDirectory"),
+                ));
+            }
+        }
+        self.action_menu(
+            "recording-actions",
+            self.t("history.actionMenu"),
+            menu,
+            cx,
+            move |s, action, w, cx| {
+                if s.selected.as_ref() != Some(&id) {
+                    return;
+                }
+                match action {
+                    Action::Play => s.toggle_playback(&id, cx),
+                    Action::Export => s.export_audio(&id, notes, cx),
+                    Action::Transcribe => s.retranscribe(&id, cx),
+                    Action::Learn => s.learn(&id, w, cx),
+                    Action::Delete => s.delete_history(Some(id.clone()), w, cx),
+                    Action::Directory => s.select_recording_directory(cx),
+                    Action::Reset => s.edit("/quickNoteExportDirectory", "", cx),
+                    Action::Polish => {
+                        let original = s
+                            .records
+                            .iter()
+                            .find(|v| v.id == id)
+                            .and_then(|v| v.style_pack_id.as_ref());
+                        let enabled = || s.styles.iter().filter(|pack| pack.enabled);
+                        let pack = enabled()
+                            .find(|pack| Some(&pack.id) == original)
+                            .or_else(|| {
+                                enabled().find(|pack| pack.id == s.prefs.active_style_pack_id)
+                            })
+                            .or_else(|| enabled().next())
+                            .map(|p| p.id.clone())
+                            .unwrap_or_default();
+                        s.history.polish.get_or_insert_with(|| Polishing {
+                            pack,
+                            ..Default::default()
+                        });
+                        s.history.tab = Tab::Polish;
+                        s.history.content.set_offset(Point::default());
+                        cx.notify()
+                    }
+                }
+            },
+        )
+    }
+
+    fn pipeline_step(
+        &self,
+        asr: bool,
+        provider: &Option<String>,
+        model: &Option<String>,
+        ms: Option<u64>,
+    ) -> Option<Stateful<Div>> {
+        if provider.is_none() && model.is_none() && ms.is_none() {
+            return None;
+        }
+        let p = self.p;
+        let title = self.t(if asr {
+            "history.stepAsr"
+        } else {
+            "history.stepPolish"
+        });
+        let channel = match (provider.as_deref(), model.as_deref()) {
+            (Some(a), Some(b)) if a != b && !b.is_empty() => format!("{a} · {b}"),
+            (_, Some(b)) if !b.is_empty() => b.to_owned(),
+            (Some(a), _) => a.to_owned(),
+            _ => "—".into(),
+        };
+        let hint = if asr {
+            format!("{}\n{channel}", self.t("history.stepAsrHint")).into()
+        } else {
+            SharedString::from(channel.clone())
+        };
+        let time = ms.map(|n| {
+            if n < 1000 {
+                self.lang
+                    .fmt("common.durationMillis", &[("value", self.lang.number(n))])
+            } else {
+                self.lang.duration(n)
+            }
+        });
+        Some(
+            row()
+                .id(if asr { "asr-chip" } else { "polish-chip" })
+                .px(dp(11.))
+                .py(dp(7.))
+                .min_h(dp(32.))
+                .gap(dp(8.))
+                .flex_1()
+                .border_1()
+                .border_color(p.line)
+                .rounded(dp(12.))
+                .bg(p.bg)
+                .child(label(title, 11.5, p.muted).flex_shrink_0())
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(dp(11.5))
+                        .font_family(p.fonts.code)
+                        .text_color(p.text)
+                        .truncate()
+                        .child(channel),
+                )
+                .when_some(time, |d, v| {
+                    d.child(p.numeric(v, 11., p.muted).flex_shrink_0())
+                })
+                .hover_label_in("history-pipeline", Placement::Bottom, hint),
+        )
+    }
+    pub(super) fn history_detail(
+        &self,
+        r: &DictationSession,
+        narrow: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.p;
+        let id = &r.id;
+        let style = self.history_style(r);
+        let has_audio = r.has_audio_recording == Some(true) && !self.history.audio_missing;
+        let meta = row()
+            .gap(dp(10.))
+            .flex_wrap()
+            .flex_1()
+            .when(narrow, |d| {
+                d.child(
+                    p.tool("hist-back", "chevLeft", self.t("history.backToList"))
+                        .on_press(self.click(cx, |s, _, cx| {
+                            s.show_history_list();
+                            cx.notify()
+                        })),
+                )
+            })
+            .child(p.numeric(self.history_stamp(r), 13., p.secondary))
+            .child(p.badge(style.clone()).max_w(dp(180.)).overflow_hidden())
+            .when(r.pipeline_mode.as_deref() == Some("multimodal"), |d| {
+                d.child(
+                    p.badge(self.t("history.multimodalPipeline"))
+                        .bg(p.subtle)
+                        .text_color(p.blue),
+                )
+            })
+            .child(label(
+                self.lang.fmt(
+                    "history.recorded",
+                    &[(
+                        "duration",
+                        self.lang
+                            .duration(r.duration_ms.unwrap_or_default())
+                            .to_string(),
+                    )],
+                ),
+                11.5,
+                p.muted,
+            ));
+        let header = row()
+            .px(dp(2.))
+            .gap(dp(8.))
+            .flex_shrink_0()
+            .child(meta)
+            .child(self.recording_menu(r, has_audio, cx));
+        let asr = self.pipeline_step(true, &r.asr_provider, &r.asr_model, r.asr_ms);
+        let polish = self.pipeline_step(false, &r.llm_provider, &r.llm_model, r.polish_ms);
+        let summary = if matches!(
+            r.source,
+            HistorySource::SelectionPolish
+                | HistorySource::SelectionVoiceEdit
+                | HistorySource::VoiceEdit
+        ) {
+            style
+        } else {
+            format!("{} · {style}", self.t("history.stepPolish")).into()
+        };
+        let mut tabs = Vec::with_capacity(4);
+        let latest = self.history.polish.as_ref().and_then(|v| v.results.first());
+        if self.history.polish.is_some() {
+            tabs.push((
+                Tab::Polish,
+                latest
+                    .map(|v| v.title.clone())
+                    .unwrap_or_else(|| self.t("history.repolish.pendingTab")),
+            ));
+        }
+        tabs.push((Tab::Result, summary));
+        if !r.raw_transcript.is_empty() {
+            tabs.push((Tab::Original, self.t("history.rawLabel")))
+        }
+        if self.history.recognition.is_some() || self.history.pending == Some(Pending::Recognition)
+        {
+            tabs.push((Tab::Recognition, self.t("history.retranscribeTab")));
+        }
+        let tab = if tabs.iter().any(|(t, _)| *t == self.history.tab) {
+            self.history.tab
+        } else {
+            Tab::Result
+        };
+        let segments = p.segments();
+        let controls = segments
+            .track()
+            .hover_group("history-tabs")
+            .children(tabs.into_iter().map(|(value, title)| {
+                segments
+                    .option(("content", value as usize), title.clone(), value == tab)
+                    .max_w(dp(186.))
+                    .child(div().truncate().min_w_0().child(title.clone()))
+                    .hover_label_in("history-tabs", Placement::Bottom, title)
+                    .on_press(self.click(cx, move |s, _, cx| {
+                        s.history.tab_dir = if (value as usize) >= (s.history.tab as usize) {
+                            1
+                        } else {
+                            -1
+                        };
+                        s.history.tab = value;
+                        s.history.content.set_offset(Point::default());
+                        cx.notify()
+                    }))
+            }));
+        let mut body = col()
+            .id("detail-content")
+            .flex_1()
+            .overflow_y_scroll()
+            .track_scroll(&self.history.content)
+            .text_size(dp(13.5))
+            .line_height(dp(22.5))
+            .gap(dp(14.))
+            .p(dp(18.));
+        let text: SharedString = match tab {
+            Tab::Original => r.raw_transcript.clone().into(),
+            Tab::Result => {
+                if r.final_text.is_empty() {
+                    r.raw_transcript.clone().into()
+                } else {
+                    display_text(r, self.lang).into()
+                }
+            }
+            Tab::Polish => latest.map(|v| v.text.clone()).unwrap_or_default(),
+            Tab::Recognition => self
+                .history
+                .recognition
+                .as_ref()
+                .and_then(|v| v.as_ref().ok())
+                .cloned()
+                .unwrap_or_default(),
+        };
+        if tab == Tab::Polish {
+            body = body.child(self.polish_panel(r, w, cx));
+        } else if tab == Tab::Recognition && self.history.pending == Some(Pending::Recognition) {
+            body = body.child(crate::skeleton::detail_lines("retranscribe-skel", p));
+        } else if tab == Tab::Recognition
+            && let Some(Err(error)) = &self.history.recognition
+        {
+            let retry_id = r.id.clone();
+            let busy = self.history.pending == Some(Pending::Recognition);
+            let mut failed = self
+                .empty_state(
+                    "history-retranscribe-failed",
+                    EmptySize::Card,
+                    EmptyKind::Failed,
+                    self.t("emptyStates.failed.retranscribeTitle"),
+                )
+                .icon("circle-alert")
+                .details(
+                    Some(error.clone()),
+                    self.t("emptyStates.showDetails"),
+                    self.t("emptyStates.hideDetails"),
+                );
+            if has_audio {
+                failed = failed.primary(
+                    EmptyAction::new(
+                        "retry-retranscribe",
+                        self.t("emptyStates.tryAgain"),
+                        self.click(cx, move |s, _, cx| s.retranscribe(&retry_id, cx)),
+                    )
+                    .retry(busy),
+                );
+            }
+            body = body.child(failed);
+        } else if text.trim().is_empty() {
+            let error = r
+                .error_code
+                .as_deref()
+                .map(|code| match code {
+                    "insertOutcomeUnknown" | "insertTargetChanged" => "insertFailed",
+                    other => other,
+                })
+                .and_then(|code| self.lang.find(&format!("history.failedStatus.{code}")));
+            let mut empty = self
+                .empty_state(
+                    "history-empty-transcript",
+                    EmptySize::Page,
+                    EmptyKind::FirstUse,
+                    error.unwrap_or_else(|| self.t("quickNote.noTranscript")),
+                )
+                .description(self.t(if has_audio {
+                    "history.audioRetranscribeHint"
+                } else {
+                    "history.audioUnavailableHint"
+                }))
+                .icon("mic");
+            if has_audio {
+                let retry_id = r.id.clone();
+                empty = empty.primary(EmptyAction::new(
+                    "empty-retranscribe",
+                    self.t("history.retranscribe"),
+                    self.click(cx, move |s, _, cx| s.retranscribe(&retry_id, cx)),
+                ));
+            }
+            body = body.child(empty);
+        } else {
+            let key = SharedString::from(format!("entry-{}-{}", r.id, tab as usize));
+            let document = if tab == Tab::Original {
+                let escaped = text
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('\n', "<br>");
+                TextView::html(key, escaped, w, cx)
+            } else {
+                TextView::markdown(key, text.clone(), w, cx)
+            };
+            body = body
+                .font_family(p.fonts.body)
+                .child(document.selectable(true));
+        }
+        if !r.references.is_empty() && matches!(tab, Tab::Original | Tab::Result) {
+            body = body.child(self.materials(r, cx))
+        }
+        let content = col()
+            .flex_1()
+            .rounded(dp(15.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.bg)
+            .overflow_hidden()
+            .child(
+                row()
+                    .id("record-tabs")
+                    .overflow_x_scroll()
+                    .px(dp(12.))
+                    .py(dp(10.))
+                    .flex_shrink_0()
+                    .border_b_1()
+                    .border_color(p.line)
+                    .child(controls),
+            )
+            .child(self.history.document.show(
+                (id, tab),
+                crate::motion::Effect::Section(self.history.tab_dir),
+                body,
+                w,
+            ))
+            .when(!text.trim().is_empty(), |d| {
+                d.child(
+                    row()
+                        .justify_end()
+                        .flex_shrink_0()
+                        .px(dp(10.))
+                        .py(dp(7.))
+                        .border_t_1()
+                        .border_color(p.line)
+                        .child(
+                            p.tool(
+                                "copy-result",
+                                "copy",
+                                self.t(if tab == Tab::Original && source_available(r) {
+                                    "history.copyOriginal"
+                                } else {
+                                    "common.copy"
+                                }),
+                            )
+                            .on_press(self.click(cx, move |s, _, cx| s.copy(text.to_string(), cx))),
+                        ),
+                )
+            });
+        p.card()
+            .rounded(dp(28.))
+            .overflow_hidden()
+            .flex_1()
+            .gap(dp(12.))
+            .child(header)
+            .when(has_audio, |d| d.child(self.player(r, cx)))
+            .when(asr.is_some() || polish.is_some(), |d| {
+                d.child(
+                    row()
+                        .hover_group("history-pipeline")
+                        .flex_shrink_0()
+                        .gap(dp(8.))
+                        .children(asr)
+                        .children(polish),
+                )
+            })
+            .child(content)
+            .children(self.learning(id, cx))
+    }
+}
+
+impl Workspace {
+    fn polish_panel(&self, r: &DictationSession, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.p;
+        let Some(state) = &self.history.polish else {
+            return col();
+        };
+        if r.raw_transcript.trim().is_empty() {
+            return col().flex_1().child(
+                self.empty_state(
+                    "repolish-no-transcript",
+                    EmptySize::Page,
+                    EmptyKind::FirstUse,
+                    self.t("emptyStates.firstUse.repolishNoTranscriptTitle"),
+                )
+                .description(self.t("quickNote.noTranscript"))
+                .icon("sparkles"),
+            );
+        }
+        let mut names = Vec::new();
+        let mut ids = Vec::new();
+        let mut title = self.t("history.repolish.pickStyle");
+        for pack in self.styles.iter().filter(|p| p.enabled) {
+            let name = self.style_label(pack);
+            let active = pack.id == state.pack;
+            if active {
+                title = name.clone()
+            }
+            names.push((name, active));
+            ids.push(pack.id.clone())
+        }
+        let has_packs = !names.is_empty();
+        let busy = self.history.pending.is_some();
+        let id = r.id.clone();
+        let bar = row()
+            .flex_wrap()
+            .gap(dp(6.))
+            .flex_shrink_0()
+            .when(has_packs, |d| {
+                d.child(
+                    self.picker("history-style", title, names, cx, move |s, i, _, cx| {
+                        if s.history.pending.is_none()
+                            && let Some(state) = &mut s.history.polish
+                        {
+                            state.pack = ids[i].clone();
+                            cx.notify()
+                        }
+                    }),
+                )
+            })
+            .child(
+                p.morph(
+                    "generate",
+                    p.control("generate")
+                        .bg(p.surface)
+                        .named(self.t(if busy {
+                            "history.repolish.applying"
+                        } else {
+                            "history.repolish.title"
+                        }))
+                        .when_else(
+                            busy,
+                            |d| d.opacity(0.5).cursor_default(),
+                            |d| d.on_press(self.click(cx, move |s, _, cx| s.repolish(&id, cx))),
+                        ),
+                    self.t("history.repolish.title"),
+                    p.text,
+                )
+                .busy(busy),
+            )
+            .when(!state.results.is_empty(), |d| {
+                d.child(
+                    p.tool("clear-versions", "trash", self.t("history.repolish.clear"))
+                        .when_else(
+                            busy,
+                            |d| d.opacity(0.4).cursor_default(),
+                            |d| {
+                                d.on_press(self.click(cx, |s, _, cx| {
+                                    if let Some(state) = &mut s.history.polish {
+                                        state.results.clear();
+                                        cx.notify()
+                                    }
+                                }))
+                            },
+                        ),
+                )
+            });
+        let retry_id = r.id.clone();
+        let start_id = r.id.clone();
+        let error_card = state.error.clone().map(|raw| {
+            let offline = crate::error_map::looks_offline(raw.as_ref());
+            div().pt(dp(10.)).child(
+                self.empty_state(
+                    "repolish-failed",
+                    EmptySize::Card,
+                    EmptyKind::Failed,
+                    self.t("emptyStates.failed.repolishTitle"),
+                )
+                .icon(if offline { "wifi-off" } else { "circle-alert" })
+                .primary(
+                    EmptyAction::new(
+                        "retry-repolish",
+                        self.t("emptyStates.tryAgain"),
+                        self.click(cx, move |s, _, cx| s.repolish(&retry_id, cx)),
+                    )
+                    .retry(busy),
+                )
+                .details(
+                    Some(raw),
+                    self.t("emptyStates.showDetails"),
+                    self.t("emptyStates.hideDetails"),
+                ),
+            )
+        });
+        let mut content = col().flex_shrink_0().gap(dp(12.)).child(
+            col().flex_shrink_0().child(bar).child(crate::motion::Disclosure {
+                id: "repolish-error".into(),
+                body: error_card,
+            }),
+        );
+        if !has_packs && state.results.is_empty() && state.error.is_none() {
+            content = content.child(
+                self.empty_state(
+                    "repolish-no-packs",
+                    EmptySize::Card,
+                    EmptyKind::FirstUse,
+                    self.t("emptyStates.firstUse.repolishNoPacksTitle"),
+                )
+                .icon("sparkles")
+                .primary(EmptyAction::new(
+                    "manage-packs-repolish",
+                    self.t("emptyStates.firstUse.repolishManagePacks"),
+                    self.click(cx, |s, _, cx| s.go(Page::Styles, cx)),
+                )),
+            );
+        } else if state.results.is_empty() && state.error.is_none() {
+            if busy {
+                content = content.child(crate::skeleton::detail_lines("repolish-skel", p));
+            } else {
+                content = content.child(
+                    self.empty_state(
+                        "repolish-empty",
+                        EmptySize::Card,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.repolishEmptyTitle"),
+                    )
+                    .icon("sparkles")
+                    .primary(EmptyAction::new(
+                        "start-repolish",
+                        self.t("history.repolish.title"),
+                        self.click(cx, move |s, _, cx| s.repolish(&start_id, cx)),
+                    )),
+                );
+            }
+        }
+        for (index, result) in state.results.iter().enumerate() {
+            let key = state.results.len() - index;
+            let title = self.lang.fmt(
+                "history.repolish.resultTitle",
+                &[("name", result.title.to_string())],
+            );
+            let copy = result.text.clone();
+            content = content.child(
+                col()
+                    .flex_shrink_0()
+                    .rounded(dp(14.))
+                    .bg(p.card)
+                    .gap(dp(9.))
+                    .p(dp(12.))
+                    .child(
+                        row()
+                            .gap(dp(6.))
+                            .child(label(title, 13., p.secondary).flex_1().overflow_hidden())
+                            .when(!copy.is_empty(), |d| {
+                                d.child(
+                                    p.tool(("copy-version", key), "copy", self.t("common.copy"))
+                                        .on_press(self.click(cx, move |s, _, cx| {
+                                            s.copy(copy.to_string(), cx)
+                                        })),
+                                )
+                            })
+                            .when(
+                                r.source == HistorySource::QuickNote
+                                    && !result.text.trim().is_empty(),
+                                |d| {
+                                    d.child(
+                                        p.button(
+                                            ("apply-version", key),
+                                            self.t("quickNote.applyResult"),
+                                        )
+                                        .when(busy, |d| d.opacity(0.55))
+                                        .on_press(
+                                            self.click(cx, move |s, _, cx| s.apply_note(index, cx)),
+                                        ),
+                                    )
+                                },
+                            ),
+                    )
+                    .child(
+                        TextView::markdown(
+                            ("version", key),
+                            if result.text.trim().is_empty() {
+                                self.t("history.repolish.empty")
+                            } else {
+                                result.text.clone()
+                            },
+                            w,
+                            cx,
+                        )
+                        .selectable(true),
+                    ),
+            );
+        }
+        content
+    }
+}

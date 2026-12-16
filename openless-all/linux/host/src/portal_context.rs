@@ -1,5 +1,3 @@
-//! Short-lived native parent/activation context. Renderer DOM focus is not a
-//! parent-window identity. Native shells report validated exported handles.
 use std::{sync::{Mutex,OnceLock},time::{Duration,Instant}};
 #[derive(Default)]struct Context{parent:String,activation:Option<String>,at:Option<Instant>,sequence:u64}
 fn state()->&'static Mutex<Context>{static STATE:OnceLock<Mutex<Context>>=OnceLock::new();STATE.get_or_init(Default::default)}

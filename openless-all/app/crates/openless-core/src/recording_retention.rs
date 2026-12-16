@@ -21,18 +21,8 @@ pub fn recording_session_key(path: &Path) -> Option<String> {
         .map(|_| session.to_string())
 }
 
-/// Decide which recordings to delete. Returns the files to remove; the caller performs the
-/// I/O so both hosts keep their own error reporting.
-///
-/// `keep_sessions` is how many sessions must **survive this prune**, and it is the
-/// caller's decision because the two call sites run at different moments:
-/// - the Tauri host prunes *before* writing a new recording but clamps the cap to at least
-///   one, so the new file is allowed to be the (n+1)-th until the next prune;
-/// - the remote archive prunes while creating the new file, so the new session is not on
-///   disk yet and the caller must reserve its slot (`keep - 1`).
-///
-/// A session whose newest file is older than `retention_days` (when non-zero) is dropped
-/// whole; then the newest `keep_sessions` of the survivors are kept, also whole.
+/// Prune by the newest file of each session. A raw and processed pair
+/// always occupies a single slot in `keep_sessions`.
 pub fn expired_recordings(
     entries: impl IntoIterator<Item = (PathBuf, SystemTime)>,
     retention_days: u32,

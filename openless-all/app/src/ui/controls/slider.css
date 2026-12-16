@@ -40,7 +40,9 @@
   background: var(--slider-surface);
   box-shadow: 0 1px 3px #0002;
   cursor: pointer;
-  transition: scale 180ms var(--ol-motion-quick), box-shadow 180ms var(--ol-motion-quick);
+  transition:
+    scale var(--duration-hover) var(--ease-out),
+    box-shadow var(--duration-hover) var(--ease-out);
 }
 .ol-slider-thumb::after {
   content: '';
@@ -122,15 +124,15 @@
   pointer-events: none;
   font-variant-numeric: tabular-nums;
   transition:
-    opacity 60ms var(--ease-in) 0ms,
-    visibility 0s linear 60ms;
+    opacity 120ms var(--ease-in) 0ms,
+    visibility 0s linear 120ms;
 }
 .ol-slider-thumb:has(:focus-visible) .ol-slider-tooltip,
 .ol-slider[data-dragging] .ol-slider-tooltip {
   opacity: 1;
   visibility: visible;
   transition:
-    opacity 140ms var(--ease-out) 0ms,
+    opacity 150ms var(--ease-out) 0ms,
     visibility 0s linear 0ms;
 }
 @media (hover: hover) {
@@ -138,7 +140,7 @@
     opacity: 1;
     visibility: visible;
     transition:
-      opacity 140ms var(--ease-out) 500ms,
+      opacity 150ms var(--ease-out) 500ms,
       visibility 0s linear 500ms;
   }
 }

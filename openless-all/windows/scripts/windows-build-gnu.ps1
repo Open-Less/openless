@@ -7,7 +7,7 @@
 $ErrorActionPreference = "Stop"
 
 $appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
-$allRoot = (Resolve-Path (Join-Path $appRoot "..")).Path
+$allRoot = (Resolve-Path (Join-Path $appRoot "..\..")).Path
 $buildRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $usedMirror = $false
 if ([string]::IsNullOrWhiteSpace($ArtifactsRoot)) {
@@ -37,7 +37,7 @@ if ($appRoot -match "\s") {
         throw "Mirror input escapes mirror root: $relative"
       }
       $normalized = $relative -replace '\\', '/'
-      if ($normalized -match '(^|/)node_modules(/|$)|^(?:app/)?(?:target|dist|\.artifacts)(?:/|$)|^(?:macos|windows)/(?:src-tauri|native-capsule)/target(?:/|$)|^(?:ios/CoreHost|linux/egui|harmony/rust)/target(?:/|$)') {
+      if ($normalized -match '(^|/)node_modules(/|$)|^(?:openless-all/)?(?:app/|desktop/|desktop/linux/)?(?:target|dist|\.artifacts)(?:/|$)|^(?:ios/CoreHost|harmony/rust)/target(?:/|$)') {
         throw "Mirror input points to a protected cache: $relative"
       }
       $ancestor = $destination
@@ -76,7 +76,7 @@ if ($appRoot -match "\s") {
   } finally {
     Pop-Location
   }
-  $buildRoot = (Resolve-Path (Join-Path $MirrorRoot "windows")).Path
+  $buildRoot = (Resolve-Path (Join-Path $MirrorRoot "openless-all\windows")).Path
   $usedMirror = $true
 }
 
@@ -84,68 +84,20 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\scoop\persist\rustup\.
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 $env:CARGO_BUILD_TARGET = "x86_64-pc-windows-gnu"
 
-function Resolve-WebView2Loader {
-  $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-  $registrySrc = Join-Path $cargoHome "registry\src"
-  $loader = Get-ChildItem -Path $registrySrc -Recurse -Filter WebView2Loader.dll -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -match "\\x64\\WebView2Loader\.dll$" } |
-    Select-Object -First 1
-  if ($null -eq $loader) {
-    throw "WebView2Loader.dll x64 not found under $registrySrc"
-  }
-  return $loader.FullName
-}
-
 Push-Location $buildRoot
 try {
-  $frontendRoot = (Resolve-Path (Join-Path $buildRoot "..\app")).Path
-  $tauriCli = Join-Path $frontendRoot "node_modules\.bin\tauri.cmd"
-  if (-not (Test-Path $tauriCli)) {
-    npm --prefix $frontendRoot ci
-    if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit $LASTEXITCODE" }
-  }
-  cargo build --locked --manifest-path native-capsule/Cargo.toml --target-dir native-capsule/target --release --target x86_64-pc-windows-gnu
-  if ($LASTEXITCODE -ne 0) { throw "Native capsule build failed with exit $LASTEXITCODE" }
-  & $tauriCli build --target x86_64-pc-windows-gnu --no-bundle -- --locked
-  if ($LASTEXITCODE -ne 0) { throw "Windows host build failed with exit $LASTEXITCODE" }
-  $releaseRoot = Join-Path $buildRoot "src-tauri\target\x86_64-pc-windows-gnu\release"
+  & node '..\..\scripts\cicd\cli.mjs' windows --mode release --toolchain gnu
+  if ($LASTEXITCODE -ne 0) { throw "Windows GNU build failed with exit $LASTEXITCODE" }
+  $target = Join-Path $buildRoot "..\desktop\target"
   $artifactDevRoot = Join-Path $ArtifactsRoot "dev"
   New-Item -ItemType Directory -Force -Path $artifactDevRoot | Out-Null
-  Copy-Item -LiteralPath (Join-Path $releaseRoot "openless.exe") -Destination (Join-Path $artifactDevRoot "openless.exe") -Force
-  Copy-Item -LiteralPath (Join-Path $buildRoot "native-capsule\target\x86_64-pc-windows-gnu\release\openless-native-capsule.exe") -Destination $artifactDevRoot -Force
-  Copy-Item -LiteralPath (Resolve-WebView2Loader) -Destination (Join-Path $artifactDevRoot "WebView2Loader.dll") -Force
-
-  # Build OpenLessIme.dll (x64 + x86) and export OPENLESS_IME_DLL_X64 / _X86 for NSIS/WiX.
-  foreach ($t in @(
-    @{ Platform = 'x64';   Folder = 'x64'; EnvName = 'OPENLESS_IME_DLL_X64' },
-    @{ Platform = 'Win32'; Folder = 'x86'; EnvName = 'OPENLESS_IME_DLL_X86' }
-  )) {
-    $out = Join-Path $buildRoot "src-tauri\target\windows-ime-msvc\$($t.Folder)\Release"
-    $obj = Join-Path $buildRoot "src-tauri\target\windows-ime-msvc\obj\$($t.Folder)\Release"
-    & ./scripts/windows-ime-build.ps1 -Configuration Release -Platform $t.Platform -OutputDirectory $out -IntermediateDirectory $obj
-    if ($LASTEXITCODE -ne 0) {
-      throw "OpenLessIme $($t.Platform) build failed with exit $LASTEXITCODE"
-    }
-    $dll = (Resolve-Path (Join-Path $out 'OpenLessIme.dll')).Path
-    if (-not (Test-Path $dll)) {
-      throw "OpenLessIme.dll not produced at $dll"
-    }
-    Set-Item -Path "Env:$($t.EnvName)" -Value $dll
-    Write-Host "[ok] built $dll (exported $($t.EnvName))"
-  }
-
-  $capsuleConfig = Join-Path $buildRoot "src-tauri\target\build-gnu-capsule-bundle.json"
-  New-Item -ItemType Directory -Force -Path (Split-Path $capsuleConfig -Parent) | Out-Null
-  $capsuleResources = @{ "../native-capsule/target/x86_64-pc-windows-gnu/release/openless-native-capsule.exe" = "openless-native-capsule.exe" }
-  $configJson = @{ bundle = @{ resources = $capsuleResources } } | ConvertTo-Json -Depth 4
-  [IO.File]::WriteAllText($capsuleConfig, $configJson, [Text.UTF8Encoding]::new($false))
-  & $tauriCli build --target x86_64-pc-windows-gnu --config $capsuleConfig --bundles msi,nsis -- --locked
-  if ($LASTEXITCODE -ne 0) { throw "Windows bundle failed with exit $LASTEXITCODE" }
+  Copy-Item -LiteralPath (Join-Path $target "x86_64-pc-windows-gnu\release\openless.exe") -Destination $artifactDevRoot -Force
+  Copy-Item -LiteralPath (Join-Path $target "native-licenses") -Destination $artifactDevRoot -Recurse -Force
 } finally {
   Pop-Location
 }
 
-$releaseRoot = Join-Path $buildRoot "src-tauri\target\x86_64-pc-windows-gnu\release"
+$releaseRoot = Join-Path $buildRoot "..\desktop\target\x86_64-pc-windows-gnu\release"
 $artifactReleaseRoot = Join-Path $ArtifactsRoot "release"
 New-Item -ItemType Directory -Force -Path $artifactReleaseRoot | Out-Null
 Remove-Item -LiteralPath (Join-Path $artifactReleaseRoot "openless.exe") -Force -ErrorAction SilentlyContinue

@@ -761,6 +761,20 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "device_bound",
     },
     PreferenceField {
+        rust_name: "asr_failover_channels",
+        key: "asrFailoverChannels",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::ObjectList,
+        reason: "local_consent",
+    },
+    PreferenceField {
+        rust_name: "llm_failover_channels",
+        key: "llmFailoverChannels",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::ObjectList,
+        reason: "local_consent",
+    },
+    PreferenceField {
         rust_name: "update_channel",
         key: "updateChannel",
         class: PreferenceClass::Portable,

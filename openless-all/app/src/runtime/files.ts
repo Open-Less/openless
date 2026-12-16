@@ -1,4 +1,4 @@
-import { getRuntimeEnvironment, isLinuxHost } from './environment';
+import { getRuntimeEnvironment } from './environment';
 import { invokeOrPreview, requireBackendReady } from './transport';
 
 const zipFilter = [{ name: 'Style Pack ZIP', extensions: ['zip'] }];
@@ -42,9 +42,6 @@ export async function selectDirectory(options: {
   const environment = getRuntimeEnvironment();
   const { host } = environment;
   if (host === 'preview' && options.previewPath !== undefined) return options.previewPath;
-  if (isLinuxHost(environment)) {
-    return invokeOrPreview('pick_directory', { title: options.title }, () => null);
-  }
   if (host !== 'tauri') {
     if (host === 'harmony') await requireBackendReady();
     return options.prompt ? window.prompt(options.prompt.label, options.prompt.value) : null;

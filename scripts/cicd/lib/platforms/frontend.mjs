@@ -13,8 +13,9 @@ export function ensureNodeModules({
   env = process.env,
 } = {}) {
   const nodeModulesDir = join(appRoot, 'node_modules');
+  const label = appRoot === APP_ROOT ? "frontend" : "installer";
   const stampPath = join(nodeModulesDir, STAMP_FILE);
-  const expectedHash = computeNpmDependencyHash();
+  const expectedHash = computeNpmDependencyHash(undefined, join(appRoot, 'package-lock.json'));
 
   if (
     !forceCi &&
@@ -22,7 +23,7 @@ export function ensureNodeModules({
     existsSync(stampPath) &&
     readFileSync(stampPath, 'utf8').trim() === expectedHash
   ) {
-    process.stdout.write('[frontend] node_modules up to date (lockfile dependency hash match)\n');
+    process.stdout.write(`[${label}] dependencies up to date\n`);
     return;
   }
 
@@ -31,7 +32,7 @@ export function ensureNodeModules({
     cwd: appRoot,
     env: buildNpmEnv(env),
     dryRun,
-    title: 'Install frontend dependencies (npm ci)',
+    title: `Install ${label} dependencies (npm ci)`,
   });
 
   if (!dryRun && existsSync(nodeModulesDir)) {

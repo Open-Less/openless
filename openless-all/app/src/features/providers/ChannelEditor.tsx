@@ -25,7 +25,6 @@ import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { SelectLite } from '../../ui/controls/SelectLite';
 import { useOverlayMotion } from '../../lib/motion';
 import { notify } from '../../lib/notifications';
-import { channelEditorMessages } from '../../i18n/channelEditorMessages';
 import { Button as Btn } from '../../ui/controls/Button';
 import { BackButton } from '../../ui/controls/BackButton';
 import { inputStyle } from '../../ui/controls/settingsFieldStyles';
@@ -63,8 +62,7 @@ export function ChannelEditor({
   onChanged: () => void | Promise<void>;
   onUserMutation: () => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const messages = channelEditorMessages(i18n.resolvedLanguage ?? i18n.language);
+  const { t } = useTranslation();
   const form = useProviderForm();
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
@@ -208,7 +206,7 @@ export function ChannelEditor({
       notify({
         id: `channel-save:${kind}:${channel.id}`,
         state: saved ? 'saved' : 'failed',
-        message: saved ? messages.saved : messages.saveFailed,
+        message: saved ? t('channelEditor.saved') : t('channelEditor.saveFailed'),
         durationMs: saved ? undefined : 5000,
       });
       if (saved && request.closeAfterDrain) closeEditor();
@@ -313,13 +311,13 @@ export function ChannelEditor({
         cancelLabel: t('common.cancel'),
         tone: 'danger',
         icon: 'trash',
-        errorMessage: messages.deleteFailed,
+        errorMessage: t('channelEditor.deleteFailed'),
         onConfirm: async () => {
           const id = `channel-delete:${kind}:${channel.id}`;
           try {
             const finished = await form.finish(async () => {
               if (lifetime.current !== owner) return false;
-              notify({ id, state: 'deleting', message: messages.deleting });
+              notify({ id, state: 'deleting', message: t('channelEditor.deleting') });
               await deleteChannel(kind, channel.id);
               notify({ id, state: 'deleted', message: t('common.deleted') });
             });
@@ -329,7 +327,7 @@ export function ChannelEditor({
               id,
               state: 'failed',
               severity: 'warning',
-              message: messages.deleteFailed,
+              message: t('channelEditor.deleteFailed'),
               durationMs: 5000,
             });
             throw error;
@@ -426,7 +424,7 @@ export function ChannelEditor({
               <p className="ol-channel-name-hint">{t('settings.channels.nameHint')}</p>
               {name.status === 'saveError' && (
                 <p role="alert" className="ol-channel-change-error">
-                  {messages.saveFailed}
+                  {t('channelEditor.saveFailed')}
                 </p>
               )}
             </ChannelFormRow>
@@ -466,7 +464,7 @@ export function ChannelEditor({
               onClick={embedded ? requestClose : () => void saveChannel()}
               disabled={form.leaving || deleting}
             >
-              {embedded ? t('settings.channels.done') : messages.save}
+              {embedded ? t('settings.channels.done') : t('channelEditor.save')}
             </Btn>
           </div>
         </footer>

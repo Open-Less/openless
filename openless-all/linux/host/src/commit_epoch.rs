@@ -1,5 +1,3 @@
-//! Revocation invalidates work immediately; a separate serial barrier orders
-//! irreversible commits and drains them before a synchronous forget/lock returns.
 use openless_core::CancellationToken;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -38,8 +36,6 @@ impl CommitEpoch {
         token.cancel();
         *token = CancellationToken::default();
     }
-    /// Does not invalidate again: useful when invalidation must precede queuing
-    /// slow cleanup, while new publications are forbidden by a protocol state.
     pub(crate) fn serialized<T>(&self, work: impl FnOnce() -> T) -> T {
         let _guard = self.serial.lock().unwrap();
         work()

@@ -8,6 +8,7 @@ import { RestoreReview } from './RestoreReview';
 import { matchesRestorePreview } from './restoreContext';
 import { Icon } from '../../components/Icon';
 import { EmptyState } from '../../ui/feedback/EmptyState';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { GithubLoginModal } from '../accounts/GithubLoginModal';
 import { ExitPresence } from '../../ui/overlays/Modal';
 import {
@@ -28,7 +29,7 @@ import { Toggle } from '../../ui/controls/SettingRow';
 import { useHotkeySettings } from '../../data/preferences';
 import { marketplaceAuthStatus } from '../../api/marketplace';
 import { readCredential } from '../../api/providers';
-import { isNativeDesktopHost } from '../../runtime/environment';
+import { isTauriHost } from '../../runtime/environment';
 import { getCloudSyncPreviewScenario } from '../../preview/cloud-sync';
 import {
   CLOUD_SYNC_E2EE_CONSENT_VERSION as CONSENT_VERSION,
@@ -310,7 +311,13 @@ export function CustomSyncServerSection() {
             disabled={working}
           />
         </div>
-        <Btn size="sm" variant="blue" style={{ alignSelf: 'flex-end' }} disabled={working || !prefs || !status} onClick={save}>
+        <Btn
+          size="sm"
+          variant="blue"
+          style={{ alignSelf: 'flex-end' }}
+          disabled={working || !prefs || !status}
+          onClick={save}
+        >
           {t('cloudSyncE2ee.customServerSave')}
         </Btn>
       </div>
@@ -546,7 +553,7 @@ export function CloudSyncSection() {
     window.addEventListener('openless:sync-ui-persistence-failed', uiPersistenceFailed);
     void (async () => {
       try {
-        if (isNativeDesktopHost()) {
+        if (isTauriHost()) {
           const subscriptions = [
             () =>
               listenEncryptedSyncStateChanges((event) => {
@@ -941,7 +948,9 @@ export function CloudSyncSection() {
             <Icon name="cloud" size={21} />
           </span>
           <div>
-            <h3 id="cloud-sync-e2ee-title"><HeadingText>{t('cloudSyncE2ee.title')}</HeadingText></h3>
+            <h3 id="cloud-sync-e2ee-title">
+              <HeadingText>{t('cloudSyncE2ee.title')}</HeadingText>
+            </h3>
             <p>{t('cloudSyncE2ee.description')}</p>
           </div>
           <span className="ol-sync-task-slot">
@@ -958,7 +967,7 @@ export function CloudSyncSection() {
               >
                 <Icon name="close" size={16} />
               </Btn>
-            ) : (loading || working) ? (
+            ) : loading || working ? (
               <Icon name="refresh" size={16} className="ol-loading-spinner" />
             ) : null}
           </span>
@@ -975,7 +984,7 @@ export function CloudSyncSection() {
             onToggle={(next) => (next ? begin('enable') : setDialog({ kind: 'disable' }))}
           />
         </div>
-        {loading && <p role="status">{t('cloudSyncE2ee.loading')}</p>}
+        {loading && <SettingsRowsSkeleton rows={2} label={t('cloudSyncE2ee.loading')} />}
         {!loading && !customServerConfigured && !syncSignedIn && !authSignedIn && (
           <EmptyState
             size="card"
@@ -985,7 +994,7 @@ export function CloudSyncSection() {
             title={t('emptyStates.noAccess.cloudSyncSignedOutTitle')}
             primaryAction={{
               label: t('emptyStates.noAccess.cloudSyncSignIn'),
-              disabled: !isNativeDesktopHost() || !available || working,
+              disabled: !isTauriHost() || !available || working,
               onClick: () => setShowLogin(true),
             }}
           />
@@ -1175,12 +1184,7 @@ export function CloudSyncSection() {
         <Collapse open={!!visibleError}>
           <div className="ol-cloud-sync-status-line">
             {REFRESH_ERRORS.has(visibleError ?? '') && (
-              <Btn
-                size="sm"
-                variant="blue"
-                disabled={loading || working}
-                onClick={retrySync}
-              >
+              <Btn size="sm" variant="blue" disabled={loading || working} onClick={retrySync}>
                 {t('common.retry')}
               </Btn>
             )}
@@ -1640,7 +1644,9 @@ function SyncDialog({
       closing={closing}
     >
       <DialogHeader>
-        <h3 id={titleId}><HeadingText>{title}</HeadingText></h3>
+        <h3 id={titleId}>
+          <HeadingText>{title}</HeadingText>
+        </h3>
         {taskAction ?? (
           <Btn
             variant="ghost"

@@ -970,6 +970,7 @@ async fn build_cloud_transcription_session(
                 ),
             )
             .with_request_format(crate::provider_rules::whisper_request_format(provider_type));
+            provider.trace_dictionary(provider_type, &context.polish.hotwords);
             if provider_type == "deepseek" {
                 provider = provider.with_endpoint_path("/tools/asr");
             }
@@ -1045,15 +1046,18 @@ async fn build_cloud_transcription_session(
                 .collect();
             let label =
                 crate::provider_rules::volc_resource_history_label(&credentials.resource_id);
-            let provider = Arc::new(
-                VolcengineStreamingASR::with_task_spawner(
-                    credentials,
-                    hotwords,
-                    Arc::clone(&task_spawner),
-                )
-                .with_enable_ddc(preparation.advanced_config.enable_ddc)
-                .with_enable_nonstream(preparation.advanced_config.enable_nonstream),
+            let mut provider = VolcengineStreamingASR::with_task_spawner(
+                credentials,
+                hotwords,
+                Arc::clone(&task_spawner),
+            )
+            .with_enable_ddc(preparation.advanced_config.enable_ddc)
+            .with_enable_nonstream(preparation.advanced_config.enable_nonstream);
+            provider.hotword_report = crate::asr::hotword_trace::Reporter::new(
+                provider_type,
+                context.polish.hotwords.len(),
             );
+            let provider = Arc::new(provider);
             provider.set_partial_sink(Arc::clone(&partials));
             provider.open_session().await.map_err(map_asr_error)?;
             (CloudTranscriptionSessionKind::Volcengine(provider), label)
@@ -1300,6 +1304,21 @@ impl TextPolisher for SharedCloudTextPolisher {
             }
             let mut provider =
                 build_cloud_polisher_provider(credentials.as_ref(), context.as_ref()).await?;
+            // The engine already checked the primary. Here the invocation names the
+            // destination, which may be LM Studio even though a local primary cannot fail over.
+            if let Some(backup) = context
+                .failover
+                .llm
+                .iter()
+                .find(|p| p.provider_id == context.llm.provider_id)
+            {
+                if backup.provider_type != context.llm.provider_type
+                    || !context.failover.valid()
+                    || !crate::channel_failover::eligible(&context)
+                {
+                    return Err(cancelled_provider_error());
+                }
+            }
             let usage_label = match &provider {
                 CloudPolisherProvider::OpenAi(provider) => Some(provider.call_label()),
                 CloudPolisherProvider::Gemini(_) => None,
@@ -4990,6 +5009,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn approved_lmstudio_backup_can_receive_polish_after_cloud_failure() {
+        let events = "data: {\"choices\":[{\"delta\":{\"content\":\"local result\"}}]}\n\ndata: [DONE]\n\n";
+        let (endpoint, bodies, server) = serve_omni_responses(vec![("200 OK", events)]).await;
+        let store = Arc::new(InMemoryCredentialStore::default());
+        write_channel_secret(
+            &store,
+            CredentialNamespace::Llm,
+            "local",
+            LLM_ENDPOINT_ACCOUNT,
+            &endpoint,
+        )
+        .await;
+        let mut llm = ProviderInvocation::new("local", "lmstudio");
+        llm.model = Some("local-model".into());
+        let context = DictationContext {
+            failover: crate::channel_failover::Plan::for_test(vec![], vec![llm.clone()]),
+            llm,
+            ..DictationContext::default()
+        };
+        assert!(
+            !context.can_retry_polish(),
+            "local primary cannot start failover"
+        );
+        let result = SharedCloudTextPolisher::new(store)
+            .polish(
+                SessionId::new(),
+                Arc::new(context),
+                "raw text".into(),
+                Arc::new(IgnoreTextStreamSink),
+            )
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(bodies.lock()[0]["model"], "local-model");
+        assert_eq!(result.text, "local result");
     }
 
     #[tokio::test]

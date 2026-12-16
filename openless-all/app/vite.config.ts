@@ -44,9 +44,6 @@ export default defineConfig(async () => ({
     },
   },
   clearScreen: false,
-  ...(!isHarmony && !isMobileDev
-    ? { optimizeDeps: { entries: ['index.html', 'ask-window/index.html'] } }
-    : {}),
   server: {
     fs: { allow: [appRoot, path.resolve(appRoot, '../android/frontend')] },
     port: 1420,
@@ -74,17 +71,8 @@ export default defineConfig(async () => ({
           cssCodeSplit: false,
           rollupOptions: { output: { format: 'iife' as const, inlineDynamicImports: true } },
         }
-      : !isMobileDev
-        ? {
-            rollupOptions: {
-              input: {
-                main: path.join(appRoot, 'index.html'),
-                askWindow: path.join(appRoot, 'ask-window/index.html'),
-              },
-            },
-          }
-        : {}),
-    target: process.env.TAURI_PLATFORM === 'windows' ? 'chrome105' : 'safari13',
+      : {}),
+    target: 'safari13',
     minify: !process.env.TAURI_DEBUG ? 'esbuild' : false,
     sourcemap: !!process.env.TAURI_DEBUG,
   },
