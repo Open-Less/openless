@@ -172,7 +172,7 @@ export struct OverviewPage {
       .width('100%').height(HomeDesign.heroHeight)
       .autoPlay(false).loop(false)
       .indicator(Indicator.dot().itemWidth(6).itemHeight(6).selectedItemWidth(7).selectedItemHeight(7)
-        .color(Palette.text3()).selectedColor(Palette.text1()).bottom(8))
+        .color(Palette.text3()).selectedColor(Palette.text1()).right(18).bottom(8))
       .accessibilityText(Layout.isWide(this.bp) ? '功能介绍，共两张，可横向滑动' : '功能介绍，共三张，可横向滑动')
     }.width('100%').borderRadius(HomeDesign.heroRadius).clip(false).shadow(cardShadow())
   }
@@ -260,7 +260,7 @@ export struct OverviewPage {
                 this.shortcutIcon(shortcut.symbol, shortcut.title)
                 Row({ space: Space.xxs }) {
                   Text(shortcut.title).fontSize(HomeDesign.shortcutLabel).fontColor(Palette.text1())
-                    .fontWeight(500).layoutWeight(1).maxLines(2)
+                    .fontWeight(500).flexShrink(1).maxLines(2)
                   SymbolGlyph(symbolOf('chevron_right')).fontSize(Size.iconSmall).fontColor([Palette.text3()])
                 }.width('100%')
               }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 18, right: 18, top: 18, bottom: 16 })
