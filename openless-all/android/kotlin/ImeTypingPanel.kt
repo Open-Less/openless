@@ -171,6 +171,13 @@ internal class ImeTypingPanel(
         body.findViewWithTag<View>("ime-kaomoji-panel") != null || aiPanelFrame.visibility == VISIBLE ||
         (studioInkFrame.visibility == VISIBLE && localMode != "handwriting") ||
         studioControls.visibility == VISIBLE || experimentHistory.visibility == VISIBLE
+    /**
+     * Only panels that replace the key surface may collapse the header into its
+     * chevron. The polish/translation extension is an upper strip, so the toolbar
+     * row (and the hide button) must stay visible and clickable while it is open.
+     */
+    private fun hasReplacingPanel() =
+        hasSubPanel() && !(aiPanelFrame.visibility == VISIBLE && toolEditor != null)
     private fun coversCandidates() = currentLayer != ImeKeyboardLayer.LETTERS || toolsPanel.visibility == VISIBLE || localPanel != null ||
         body.findViewWithTag<View>("ime-kaomoji-panel") != null || experimentHistory.visibility == VISIBLE
     internal data class Presentation(val tools:Boolean, val feature:Boolean, val ai:Boolean, val ink:Boolean, val position:Boolean, val scroll:Int, val editor:String?=null)
@@ -1435,7 +1442,7 @@ internal class ImeTypingPanel(
 
     private fun updateGridAccessibility() {
         // A nested panel replaces the symbol shortcuts, but keeps the shared back arrow.
-        val nested = hasSubPanel() || candidateExpanded
+        val nested = hasReplacingPanel() || candidateExpanded
         compactHeader?.setPanelExpanded(nested || currentLayer != ImeKeyboardLayer.LETTERS, allowChip = !nested)
         updatePreeditVisibility()
         compactHeader?.visibility = if (preeditExpanded && preeditBar.visibility == VISIBLE) INVISIBLE else VISIBLE

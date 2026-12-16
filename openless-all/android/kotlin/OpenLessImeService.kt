@@ -165,6 +165,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         pendingKeyboardChoice = null
         presentationBeforeConfiguration=presentationBeforeConfiguration?.copy(tools=false,feature=false,ai=false,ink=false)
         temporaryFeature=null
+        keyboardModeBeforeFeature=null
         // Establish closing synchronously, before detaching the old renderer. Completion
         // drains off the UI thread; all writer admission stays barred meanwhile.
         liveIme?.let { liveWriterOwner.retire(it) }
@@ -184,10 +185,18 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return true
     }
     private var temporaryFeature: String? = null
-    private fun exitTypingFeature() {
-        val actor=liveIme ?: return
-        actor.leaveTool(temporaryFeature != null)
+    internal fun exitTypingFeature() {
+        val actor=liveIme
+        val restore=keyboardModeBeforeFeature
+        keyboardModeBeforeFeature=null
+        if (actor == null) { temporaryFeature=null; return }
+        val toolsOnly = temporaryFeature != null
+        actor.leaveTool(toolsOnly)
         temporaryFeature=null
+        // A tool that replaced a local 九键/双拼/五笔/手写/笔画 keyboard must hand the
+        // surface back to that local session, not keep a tool-only actor that would
+        // render the 26-key layout after the panel closes.
+        if (toolsOnly) restoreKeyboardAfterFeature(restore)
     }
     // Only display work is conflated. Decoder operations and
     // every InputConnection/native write remain on their original ordered paths.
@@ -2305,6 +2314,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
     private var dangerousEditorRevision = 0L
+    /** Local keyboard the polish/translation tool temporarily replaced, if any. */
+    private var keyboardModeBeforeFeature: String? = null
+    private fun isLocalKeyboardMode(choice: String?) = choice != null &&
+        (choice in ImeChineseCodes.modes || choice == "stroke")
+    /**
+     * Local keyboard (九键/双拼/五笔/手写/笔画) that a polish/translation actor would
+     * temporarily cover. Local sessions stay silent while a live actor exists, so the
+     * choice has to be captured *before* the tool starts its own actor.
+     */
+    internal fun keyboardModeBeforeTool(id: String): String? {
+        if (id != "polish" && id != "translation") return null
+        if (inputMode != InputMode.ENGLISH) return null
+        return localChineseMode() ?: getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
+            .getString("ime_keyboard_choice", null)
+            ?.takeIf { isLocalKeyboardMode(it) }
+    }
     private fun requestTypingFeature(id:String):ImeLiveSession? {
         if(dictationEditingLocked() || liveQuarantined)return null
         val existing=liveIme
@@ -2312,11 +2337,31 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             temporaryFeature=id
             return existing
         }
+        val previousLocalMode = keyboardModeBeforeTool(id)
         if(!liveHandoff(true))return null
         temporaryFeature=id
+        keyboardModeBeforeFeature = previousLocalMode
         startLiveImeIfAllowed()
-        if(liveIme==null)temporaryFeature=null
+        if(liveIme==null){temporaryFeature=null;keyboardModeBeforeFeature=null}
         return liveIme
+    }
+    /**
+     * Closing polish/translation must restore exactly the keyboard that was active
+     * before it opened. When that was a local mode, the tool-only actor would keep
+     * suppressing it (and leave the 26-key layout), so retire the actor and repaint
+     * the local keyboard instead.
+     */
+    private fun restoreKeyboardAfterFeature(choice: String?) {
+        if (!isLocalKeyboardMode(choice)) return
+        // The saved preference already names the local mode; only the tool-only
+        // actor stands between it and the local session.
+        stopLiveIme()
+        val panel = typingPanel ?: return
+        panel.submitCandidates(emptyList(), null, null)
+        // Repaint this panel in place: a surface rebuild would discard the
+        // pre-feature presentation the user is returning to.
+        renderTypingKeyboard()
+        refreshLatinCandidateBar()
     }
 
     private fun handleTypingDeleteWord() {
