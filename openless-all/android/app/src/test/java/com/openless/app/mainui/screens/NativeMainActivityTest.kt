@@ -18,6 +18,7 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.openless.app.MainActivity
+import com.openless.app.mainui.compose.host.HostModeResolver
 import com.openless.app.mainui.components.FloatingMainDock
 import com.openless.app.mainui.components.MainSettingsGroup
 import com.openless.app.mainui.components.MainSettingsRow
@@ -325,6 +326,7 @@ class NativeMainActivityTest {
     }
     private fun start(destination: String? = null, panel: String? = null): MainActivity {
         val intent = Intent(RuntimeEnvironment.getApplication(), MainActivity::class.java)
+            .putExtra(HostModeResolver.EXTRA_FORCE_VIEWS, true)
         destination?.let { intent.putExtra(NativeEntryPoints.EXTRA_DESTINATION, it) }
         panel?.let { intent.putExtra(NativeEntryPoints.EXTRA_PANEL, it) }
         controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup().visible()
@@ -524,7 +526,9 @@ class NativeMainActivityTest {
         val state = android.os.Bundle()
         controller!!.saveInstanceState(state)
         controller!!.pause().stop().destroy()
-        controller = Robolectric.buildActivity(MainActivity::class.java).create(state).start().resume().visible()
+        val restored = Intent(RuntimeEnvironment.getApplication(), MainActivity::class.java)
+            .putExtra(HostModeResolver.EXTRA_FORCE_VIEWS, true)
+        controller = Robolectric.buildActivity(MainActivity::class.java, restored).create(state).start().resume().visible()
         host.drainWorker(); mainLooper().idle() // initialize -> capability request
         host.drainWorker(); mainLooper().idle() // capabilities -> source and detail reads queued
         val recreated = controller!!.get()

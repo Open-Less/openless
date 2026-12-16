@@ -280,7 +280,9 @@ class AssemblyContractTest {
         fun source(path: String) = Files.readString(root.resolve("$path.kt"))
         val shell = source("host/ComposeMochiShell")
         val switch = shell.substringAfter("private fun ComposeMochiShellContent(").substringBefore("private fun PrimaryContent(")
-        assertTrue(switch.substringBefore("when {").contains("val wordList = rememberSaveableStateHolder()"))
+        // The earlier layout modifier also has a when expression. Check the route switch.
+        val routes = switch.substringAfter("val entry = words", "")
+        assertTrue(routes.substringBefore("when {").contains("val wordList = rememberSaveableStateHolder()"))
         assertTrue(switch.contains("VocabularyPage(state, entry, refresh) { words = null; refresh() }"))
         assertTrue(switch.substringAfter("PrimaryBack(state, onIntent)").contains("{ preferences = it }, wordList)"))
         val words = shell.substringAfter("PrimaryRouteId.VOCABULARY -> key(").substringBefore("GlobalDockAndFab(")

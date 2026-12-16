@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import com.openless.app.MainActivity
 import com.openless.app.mainui.capture.*
 import com.openless.app.mainui.components.FloatingMainDock
+import com.openless.app.mainui.compose.host.HostModeResolver
 import com.openless.app.mainui.core.NativeUiGateway
 import com.openless.app.mainui.core.NativeUiGatewayOwner
 import com.openless.app.mainui.navigation.NativeEntryPoints
@@ -58,7 +59,7 @@ class MainRecordingActivityTest {
     }
     private fun start(openRecording: Boolean = true): MainActivity {
         controller = Robolectric.buildActivity(MainActivity::class.java,
-            Intent(app, MainActivity::class.java)).setup().visible()
+            Intent(app, MainActivity::class.java).putExtra(HostModeResolver.EXTRA_FORCE_VIEWS, true)).setup().visible()
         settle()
         val activity = controller!!.get()
         if (openRecording) {
