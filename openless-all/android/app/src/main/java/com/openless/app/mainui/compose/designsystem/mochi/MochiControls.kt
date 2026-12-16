@@ -85,6 +85,7 @@ internal fun MochiButtonContent(
     val color = when {
         !state.enabled || state.busy -> tokens.colors.disabledContent
         state.selected -> tokens.colors.onAccentContainer
+        state.accent -> tokens.colors.accent
         else -> tokens.colors.onAccent
     }
     Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {

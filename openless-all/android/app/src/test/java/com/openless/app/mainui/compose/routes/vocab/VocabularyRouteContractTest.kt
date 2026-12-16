@@ -62,6 +62,34 @@ class VocabularyRouteContractTest {
         assertEquals(VocabularyRouteIntent.SetFilter(VocabularyFilter.ALL), emitted)
     }
 
+    @Test
+    fun overflowAndGlobalFabRemainDifferentTypedRoutes() {
+        val source = locateComposeRoot().resolve("host/ComposeMochiShell.kt").readText()
+        val mainHost = locateComposeRoot().resolve("host/ComposeMainHost.kt").readText()
+        val host = locateComposeRoot().resolve("host/ComposeHostRoutes.kt").readText()
+        assertTrue(source.contains("VocabularyRouteIntent.Menu"))
+        assertTrue(source.contains("GlobalDockAndFab"))
+        assertTrue(source.contains("FabPortal"))
+        assertTrue(mainHost.contains("ComposeHostIntent.PrimaryNavigation"))
+        assertTrue(host.contains("VocabularyRouteIntent.Menu"))
+    }
+
+    @Test
+    fun filterSelectionIsRetainedByTheRouteOwnerAcrossStateProjection() {
+        var activeFilter = VocabularyFilter.MANUAL
+        var emitted: VocabularyRouteIntent? = null
+        applyVocabularyFilterSelection(
+            candidate = VocabularyFilter.MANUAL,
+            setActiveFilter = { activeFilter = it },
+            onIntent = { emitted = it },
+        )
+
+        val projected = Issue14UiState(vocabulary = rows, vocabularyLoading = false)
+        assertEquals(VocabularyFilter.MANUAL, activeFilter)
+        assertEquals(VocabularyRouteIntent.SetFilter(VocabularyFilter.MANUAL), emitted)
+        assertEquals(listOf("manual"), filterVocabularyRows(projected.vocabulary, activeFilter).map { it.id })
+    }
+
     @Test fun listSemanticsBindToTheRouteLazyColumnWithoutChangingItsLayout() {
         val source = locateComposeRoot().resolve("routes/vocab/VocabularyRoute.kt").readText()
         val list = source.substringAfter("LazyColumn(").substringBefore(") {")
