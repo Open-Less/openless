@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-Android 应用通过 Tauri WebView 提供设置，键盘、悬浮球和无障碍集成由原生 Kotlin 服务提供。运行行为见 [移动端输入法调用链](../../docs/architecture.md#移动端输入法)。
+Android 应用通过 Tauri WebView 提供设置，键盘、悬浮球和无障碍集成由原生 Kotlin 服务提供。运行行为见 [移动端输入法调用链](../../docs/architecture.md#mobile-and-reference-clients)。
 
 ## 源码定位
 

@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SelectLite } from '../../components/ui/SelectLite';
-import { getRuntimeOS } from '../../runtime/environment';
 import type { UserPreferences } from '../../api/contracts';
 import { useHotkeySettings } from '../../data/preferences';
 import { Card } from '../../ui/layout/Card';
@@ -68,33 +67,7 @@ export function VocabularyLearningSection() {
           }
         />
       </SettingRow>
-      {getRuntimeOS() === 'win' && (
-        <SettingRow
-          label={t('settings.vocabularyLearning.suggestionPosition')}
-          desc={t('settings.vocabularyLearning.suggestionPositionHint')}
-        >
-          <SelectLite
-            ariaLabel={t('settings.vocabularyLearning.suggestionPosition')}
-            disabled={busy}
-            value={settings.suggestionPosition ?? defaults.suggestionPosition}
-            style={{ minWidth: 0, width: 200, maxWidth: '100%' }}
-            options={[
-              { value: 'nearInput', label: t('settings.vocabularyLearning.positionNearInput') },
-              { value: 'bottomRight', label: t('settings.vocabularyLearning.positionBottomRight') },
-            ]}
-            onChange={(value) => {
-              if (value !== 'nearInput' && value !== 'bottomRight') return;
-              void save((current) => ({
-                ...current,
-                vocabularyLearningSettings: {
-                  ...(current.vocabularyLearningSettings ?? defaults),
-                  suggestionPosition: value,
-                },
-              }));
-            }}
-          />
-        </SettingRow>
-      )}
+
       {parameters.map(({ key, min, max, unit }) => (
         <SettingRow
           key={key}

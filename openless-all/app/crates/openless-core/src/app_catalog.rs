@@ -106,7 +106,7 @@ pub(crate) struct AppCatalogStore {
     base_url: Option<reqwest::Url>,
     enricher: Option<Arc<dyn AppCatalogEnricher>>,
     current: RwLock<AppCatalog>,
-    refresh_gate: tokio::sync::Mutex<()>,
+    refresh_gate: tokio::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl AppCatalogStore {
@@ -134,7 +134,7 @@ impl AppCatalogStore {
             base_url,
             enricher,
             current: RwLock::new(catalog),
-            refresh_gate: tokio::sync::Mutex::new(()),
+            refresh_gate: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -144,7 +144,7 @@ impl AppCatalogStore {
             base_url: None,
             enricher,
             current: RwLock::new(AppCatalog::default()),
-            refresh_gate: tokio::sync::Mutex::new(()),
+            refresh_gate: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -154,8 +154,26 @@ impl AppCatalogStore {
         catalog
     }
 
+    pub(crate) fn seed(&self, bytes: &[u8]) -> Result<(), BackendError> {
+        if !self.current.read().unwrap().categories.is_empty() {
+            return Ok(());
+        }
+        let bundled: AppCatalog = serde_json::from_slice(bytes)
+            .map_err(|_| catalog_error("invalid bundled application catalog"))?;
+        bundled.validate()?;
+        let mut current = self.current.write().unwrap();
+        if current.categories.is_empty() {
+            *current = bundled;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn refresh(&self) -> Result<AppCatalog, BackendError> {
-        let _refresh = self.refresh_gate.lock().await;
+        let requested = std::time::Instant::now();
+        let mut refreshed = self.refresh_gate.lock().await;
+        if refreshed.is_some_and(|at| at >= requested) {
+            return Ok(self.snapshot());
+        }
         let base = self
             .base_url
             .as_ref()
@@ -163,23 +181,34 @@ impl AppCatalogStore {
         let url = base
             .join("v1/app-catalog")
             .map_err(|_| catalog_error("invalid application catalog URL"))?;
-        let response = crate::net::credential_http_for_url(base.as_str())
+        let mut response = crate::net::credential_http_for_url(base.as_str())
             .get(url)
-            .timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
             .map_err(|_| catalog_error("application catalog download failed"))?
             .error_for_status()
             .map_err(|_| catalog_error("application catalog API unavailable"))?;
-        let catalog: AppCatalog = response
-            .json()
+        const LIMIT: usize = 2 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
             .await
+            .map_err(|_| catalog_error("application catalog download failed"))?
+        {
+            if chunk.len() > LIMIT - bytes.len() {
+                return Err(catalog_error("application catalog exceeds size limit"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let catalog: AppCatalog = serde_json::from_slice(&bytes)
             .map_err(|_| catalog_error("invalid application catalog response"))?;
         catalog.validate()?;
         if let Some(doc) = &self.doc {
             doc.write_object(&catalog)?;
         }
-        *self.current.write().unwrap() = catalog.clone();
+        *self.current.write().unwrap() = catalog;
+        *refreshed = Some(std::time::Instant::now());
         Ok(self.snapshot())
     }
 }

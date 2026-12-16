@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
-#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 const ENVELOPE_FORMAT: &str = "openless-android-credentials";
@@ -310,30 +309,22 @@ fn envelope_for(sealed: &SealedPayload) -> Result<Vec<u8>, StoreError> {
 
 fn ensure_private_dir(path: &Path) -> Result<(), StoreError> {
     fs::create_dir_all(path).map_err(|error| io_error("create directory", error))?;
-    #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
         .map_err(|error| io_error("set directory permissions", error))?;
     Ok(())
 }
 
 fn set_private_file_mode(path: &Path) -> Result<(), StoreError> {
-    #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .map_err(|error| io_error("set file permissions", error))?;
     Ok(())
 }
 
-#[cfg(not(windows))]
 fn sync_parent(path: &Path) -> Result<(), StoreError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     File::open(parent)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| io_error("sync parent directory", error))
-}
-
-#[cfg(windows)]
-fn sync_parent(_path: &Path) -> Result<(), StoreError> {
-    Ok(())
 }
 
 fn remove_if_present(path: &Path) -> Result<(), StoreError> {
@@ -347,7 +338,6 @@ fn remove_if_present(path: &Path) -> Result<(), StoreError> {
 fn open_private_temp(path: &Path) -> Result<File, StoreError> {
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
-    #[cfg(unix)]
     options
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
@@ -554,10 +544,8 @@ pub(super) fn secure_remove(path: &Path) -> Result<(), StoreError> {
     }
 }
 
-#[cfg(target_os = "android")]
 pub(super) struct AndroidKeystoreCrypto;
 
-#[cfg(target_os = "android")]
 impl AndroidCredentialsCrypto for AndroidKeystoreCrypto {
     fn seal(
         &mut self,
@@ -592,7 +580,6 @@ impl AndroidCredentialsCrypto for AndroidKeystoreCrypto {
     }
 }
 
-#[cfg(target_os = "android")]
 fn map_keystore_failure(
     failure: crate::android::jni::android::AndroidKeystoreFailure,
 ) -> CryptoErrorKind {
@@ -606,7 +593,6 @@ fn map_keystore_failure(
     }
 }
 
-#[cfg(target_os = "android")]
 fn split_packet(packet: &[u8]) -> std::result::Result<SealedPayload, CryptoErrorKind> {
     let Some((&nonce_len, body)) = packet.split_first() else {
         return Err(CryptoErrorKind::TemporarilyUnavailable);
@@ -621,7 +607,6 @@ fn split_packet(packet: &[u8]) -> std::result::Result<SealedPayload, CryptoError
     })
 }
 
-#[cfg(target_os = "android")]
 fn join_packet(sealed: &SealedPayload) -> Vec<u8> {
     let mut packet = Vec::with_capacity(1 + sealed.nonce.len() + sealed.ciphertext.len());
     packet.push(sealed.nonce.len() as u8);
@@ -750,7 +735,6 @@ mod tests {
     use super::*;
     use base64::Engine;
     use std::io;
-    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn test_path(name: &str) -> std::path::PathBuf {
@@ -775,7 +759,6 @@ mod tests {
         let sealed = crypto.seal(b"new verified root", ENVELOPE_AAD).unwrap();
         let candidate = envelope_for(&sealed).unwrap();
         fs::write(&pending, &candidate).unwrap();
-        #[cfg(unix)]
         {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         }
@@ -787,7 +770,6 @@ mod tests {
         assert!(crypto.fail_next_mark_migration.is_some());
         assert_eq!(fs::read(&path).unwrap(), old);
         assert_eq!(fs::read(&pending).unwrap(), candidate);
-        #[cfg(unix)]
         {
             assert_eq!(
                 fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -1317,7 +1299,6 @@ mod tests {
         remove_test_parent(&path);
     }
 
-    #[cfg(unix)]
     #[test]
     fn credential_file_is_owner_private() {
         let path = test_path("android-owner-private");

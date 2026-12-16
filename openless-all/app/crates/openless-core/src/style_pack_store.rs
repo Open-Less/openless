@@ -417,6 +417,18 @@ impl StylePackStore {
     }
 
     pub fn update(&self, incoming: StylePack) -> Result<StylePack, BackendError> {
+        self.update_inner(incoming, false)
+    }
+
+    pub(crate) fn update_if_current(&self, incoming: StylePack) -> Result<StylePack, BackendError> {
+        self.update_inner(incoming, true)
+    }
+
+    fn update_inner(
+        &self,
+        incoming: StylePack,
+        check_revision: bool,
+    ) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
             self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
@@ -427,6 +439,18 @@ impl StylePackStore {
                     .iter_mut()
                     .find(|pack| pack.id == incoming.id)
                     .ok_or_else(|| not_found(&incoming.id))?;
+                // Compare under the mutation gate so a sync cannot replace the
+                // record between the editor's revision check and the write.
+                if check_revision
+                    && (slot.updated_at != incoming.updated_at
+                        || slot.created_at != incoming.created_at
+                        || slot.kind != StylePackKind::Imported)
+                {
+                    return Err(BackendError::new(
+                        BackendErrorCode::InvalidState,
+                        "stylePackChanged",
+                    ));
+                }
                 slot.name = required_text(&incoming.name, "style pack name")?;
                 slot.description = incoming.description.trim().to_string();
                 slot.author = normalized_optional(incoming.author);
@@ -891,7 +915,7 @@ impl StylePackStore {
         match &self.doc {
             Some(doc) => doc.store(|tx| {
                 let current = crate::store::style_pack_rows::load_all(tx)?;
-                if serde_json::to_value(&current).ok() != serde_json::to_value(expected).ok() {
+                if current.as_slice() != expected {
                     return Err(persistence_error(
                         "style packs changed in another process; retry the edit",
                     ));
@@ -1346,7 +1370,11 @@ mod tests {
         let mut next = created.clone();
         next.voice_edit_prompt = "edit-plan-v2".into();
         next.selection_prompt = "selection-2".into();
-        let updated = store.update(next).unwrap();
+        let updated = store.update_if_current(next).unwrap();
+        assert_eq!(
+            store.update_if_current(created.clone()).unwrap_err().code,
+            BackendErrorCode::InvalidState
+        );
         assert_eq!(updated.voice_edit_prompt, "edit-plan-v2");
         assert_eq!(updated.selection_prompt, "selection-2");
         assert_eq!(

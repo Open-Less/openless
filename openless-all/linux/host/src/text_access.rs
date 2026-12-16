@@ -1,6 +1,3 @@
-//! Optional AT-SPI text targets. Enabling observes focus metadata only; document
-//! reads require an explicit full-field capture or opted-in cursor context.
-//! Never starts an IME, guesses a field from a window title, or sends Ctrl+A.
 use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
 use openless_core::{BackendError, BackendErrorCode};
 use std::sync::{
@@ -61,8 +58,6 @@ impl TextAccess {
         self.generation.fetch_add(1, Ordering::AcqRel);
         *self.target.lock().unwrap() = None;
     }
-    /// Explicit activation only. Resolve an already running accessibility bus;
-    /// checking status never activates the bus or registers an event listener.
     pub fn enable(&self) -> Result<(), BackendError> {
         if crate::session_lifecycle::capture_blocked() {
             return Err(changed());
@@ -139,8 +134,6 @@ impl TextAccess {
                         if current.as_ref().is_some_and(same) {
                             return true;
                         }
-                        // Revoke immediately, including focus moving to our own window or
-                        // an unreadable widget. Returning to an object grants a new lease.
                         revoke(&mut current);
                     }
                     let bus = metadata_for_events.with_proxy(
@@ -224,9 +217,6 @@ impl TextAccess {
     pub fn capture_field(&self) -> Result<EditableField, BackendError> {
         EditableField::capture(Arc::new(self.focused_target()?))
     }
-    /// Explicit Ask invocation: freeze a verified field before focusing our
-    /// composer. Its detached identity is usable only with an Ask write claim;
-    /// lifecycle generations still revoke it, and contents are never serialized.
     pub(crate) fn capture_ask_field(&self) -> Result<AskField, BackendError> {
         let mut target = self.focused_target()?;
         let before = target.snapshot()?;
@@ -246,8 +236,6 @@ impl TextAccess {
         Ok(KeyboardTarget{target,before})
     }
     pub(crate) fn capture_insertion(&self) -> Result<InsertionTarget, BackendError> {
-        // Capture offsets only. Ordinary dictation must not read the full field
-        // without opt-in; explicit edits below do freeze the entire document.
         let target = self.focused_target()?;
         target.validate()?;
         let position = target.position()?;
@@ -346,8 +334,6 @@ impl NativeTarget {
         let proxy = self.proxy();
         type Address = (String, dbus::Path<'static>);
         let metadata_timeout = Duration::from_millis(125);
-        // Only an Application or top-level Frame/Window/Dialog may supply a
-        // label. Never request an accessible field's Name or text here.
         let application: Option<(Address,)> =
             proxy.method_call(ACCESSIBLE, "GetApplication", ()).ok();
         let name: Option<String> = application.and_then(|((bus, path),)| {
@@ -471,7 +457,7 @@ impl NativeTarget {
                 }
                 (start != end).then_some((start, end))
             }
-            _ => return Err(unavailable()), // No atomic edit for non-contiguous selections.
+            _ => return Err(unavailable()),
         };
         Ok(Position {
             count,
@@ -497,7 +483,7 @@ struct Position {
     caret: i32,
     selection: Option<(i32, i32)>,
 }
-#[derive(PartialEq, Eq)] // Never Debug/Serialize document contents.
+#[derive(PartialEq, Eq)]
 struct Document {
     text: String,
     position: Position,
@@ -548,8 +534,6 @@ impl NativeTarget {
         self.validate_mode(require_focus)?;
         let position = self.position()?;
         let text = self.read_text(position.count)?;
-        // AT-SPI has no document revision or atomic compare-and-swap. Bracket
-        // the content and selection reads and fail closed on inconsistent data.
         if self.read_text(position.count)? != text || self.position()? != position {
             return Err(changed());
         }
@@ -702,8 +686,6 @@ fn replace_span(
         if !target.delete(start, end)? {
             return Err(unavailable());
         }
-        // Deletion is a committed mutation. A failed check or rejected insert
-        // from here on is terminal, not permission to retry/revert automatically.
         verify_write(target, &deleted)?;
     }
     if !replacement.is_empty() {
@@ -722,7 +704,6 @@ fn replace_span(
     }
     verify_write(target, &expected)
 }
-/// Sensitive field contents deliberately have no Debug/Serialize implementation.
 pub struct EditableField {
     target: Arc<dyn EditableTarget>,
     original: Document,
@@ -778,8 +759,6 @@ impl EditableField {
         }
         result
     }
-    /// Undo is compare-and-swap against the entire verified postimage, including
-    /// caret/selection. A lifecycle epoch or intervening user edit rejects it.
     pub fn revert(&self, expected_replacement: &str) -> Result<(), BackendError> {
         self.revert_guarded(expected_replacement,Arc::new(||true))
     }
@@ -814,8 +793,6 @@ impl EditableField {
     }
 }
 
-/// Compare both the selected range and the complete surrounding field before
-/// applying; retain the verified postimage to constrain a later explicit revert.
 pub struct EditableSelection {
     target: Arc<dyn EditableTarget>,
     before: Document,
@@ -992,7 +969,6 @@ impl InsertionTarget {
         if !EditableTarget::insert(&self.target, self.position.caret, text, bytes)? {
             return Err(unavailable());
         }
-        // Verify only the newly inserted span; no read of the surrounding field.
         let proxy = self.target.proxy();
         let count: i32 = proxy
             .get(TEXT, "CharacterCount")
@@ -1222,7 +1198,7 @@ mod tests {
                 let mut state = target.0.lock().unwrap();
                 match edit {
                     0 => state.selection = Some((0, 2)),
-                    1 => state.text = "bね🙂z".into(), // Same count, selected span unchanged.
+                    1 => state.text = "bね🙂z".into(),
                     _ => state.focused = false,
                 }
             }

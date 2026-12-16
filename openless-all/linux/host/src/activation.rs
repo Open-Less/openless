@@ -1,6 +1,3 @@
-//! xdg-activation-v1 token request for explicit user-driven launches. No surface
-//! is guessed: the compositor may refuse a token without an input serial.
-//! Existing native-shell activation tokens are preferred and consumed once.
 use std::{os::fd::AsRawFd,time::{Duration,Instant}};
 use wayland_client::{Connection,Dispatch,QueueHandle,protocol::wl_registry};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_v1 as activation,xdg_activation_token_v1 as token};

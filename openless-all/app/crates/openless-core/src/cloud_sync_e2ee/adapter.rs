@@ -216,10 +216,7 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
                 }
             }
             let id = uuid::Uuid::new_v4().to_string();
-            log::error!(
-                "[e2ee-adapter] device-id missing; durable_create path={}",
-                device_path.display()
-            );
+            log::debug!("[e2ee-adapter] initializing device ID");
             if super::local::durable_create(&device_path, id.as_bytes()).map_err(|error| {
                 log::error!(
                     "[e2ee-adapter] durable_create device-id failed path={} err={error:#}",
@@ -292,6 +289,15 @@ impl ProtectedExtensionStore for LocalStorage {
                     .await
                     .map_err(|_| DocumentError::JournalUnavailable)
             }
+        })
+    }
+
+    fn prepare_device_write(&self) -> BoxFuture<'_, DocumentResult<()>> {
+        Box::pin(async move {
+            self.key()
+                .await
+                .map(|_| ())
+                .map_err(|_| DocumentError::Locked)
         })
     }
 

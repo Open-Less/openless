@@ -21,7 +21,7 @@ import { Icon } from '../../components/Icon';
 import { Tooltip } from '../../components/Tooltip';
 import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import { useHotkeySettings } from '../../data/preferences';
-import { isExperimentalAsrProvider, isRetiredMacAsrProvider } from '../../lib/experimentalAsr';
+import { isExperimentalAsrProvider } from '../../lib/experimentalAsr';
 import { emitSaved } from '../../lib/savedEvent';
 import { useExitMount } from '../../lib/useExitMount';
 import {
@@ -161,8 +161,7 @@ export function ChannelList({
     }
   }, [autoCreateWhenEmpty, loaded, channels.length, startCreate]);
 
-  const isRetired = (channel: Channel) =>
-    kind === 'asr' && os === 'mac' && isRetiredMacAsrProvider(channel.providerType);
+  const isRetired = (_channel: Channel) => false;
   const activeId = channels.find((channel) => channel.enabled && !isRetired(channel))?.id ?? null;
 
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
@@ -231,7 +230,10 @@ export function ChannelList({
       savingOrder.current = true;
       setChannels(next);
       setOrderNotice(t('uiRefinement.reordered'));
-      void reorderChannels(kind, next.map((channel) => channel.id))
+      void reorderChannels(
+        kind,
+        next.map((channel) => channel.id),
+      )
         .then(refresh)
         .then(() => emitSaved('saved', t('common.saved')))
         .catch(async (error) => {
@@ -239,7 +241,9 @@ export function ChannelList({
           emitSaved('failed', t('common.operationFailed'));
           await refresh();
         })
-        .finally(() => { savingOrder.current = false; });
+        .finally(() => {
+          savingOrder.current = false;
+        });
     },
     (channel, neighbor) => !savingOrder.current && channel.enabled === neighbor.enabled,
   );
@@ -316,32 +320,40 @@ export function ChannelList({
       </div>
 
       {loaded && !loadError && (
-        <ChannelFailover kind={kind} channels={channels} activeId={activeId} descriptors={descriptors} />
+        <ChannelFailover
+          kind={kind}
+          channels={channels}
+          activeId={activeId}
+          descriptors={descriptors}
+        />
       )}
       {!loaded && <PageSkeleton />}
       <span className="ol-sr-only" aria-live="polite">
         {orderNotice}
       </span>
-      {loaded && loadError && channels.length === 0 && (() => {
-        const friendly = toUserFacingError(loadError, 'channels');
-        return (
-          <div style={{ paddingTop: 12 }}>
-            <EmptyState
-              size="card"
-              kind="failed"
-              icon="circle-alert"
-              title={friendly.title}
-              details={friendly.details}
-              primaryAction={{
-                label: t('emptyStates.tryAgain'),
-                onClick: () => void refresh(),
-                retry: true,
-                loading: reloading,
-              }}
-            />
-          </div>
-        );
-      })()}
+      {loaded &&
+        loadError &&
+        channels.length === 0 &&
+        (() => {
+          const friendly = toUserFacingError(loadError, 'channels');
+          return (
+            <div style={{ paddingTop: 12 }}>
+              <EmptyState
+                size="card"
+                kind="failed"
+                icon="circle-alert"
+                title={friendly.title}
+                details={friendly.details}
+                primaryAction={{
+                  label: t('emptyStates.tryAgain'),
+                  onClick: () => void refresh(),
+                  retry: true,
+                  loading: reloading,
+                }}
+              />
+            </div>
+          );
+        })()}
       {loaded && !loadError && channels.length === 0 && (
         <div style={{ paddingTop: 12 }}>
           <EmptyState

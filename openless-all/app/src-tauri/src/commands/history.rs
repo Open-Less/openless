@@ -58,29 +58,6 @@ pub async fn get_activity_app_icons(
     core: CoreState<'_>,
     year: u32,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let names: Vec<_> = core
-        .list_activity_apps(year)
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .take(5)
-        .map(|(name, _)| name)
-        .collect();
-    #[cfg(target_os = "macos")]
-    {
-        let recorded_apps = core
-            .list_history()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|record| Some((record.app_name?, record.app_bundle_id?)));
-        Ok(crate::activity_app_icons::macos_icons(&app, names, recorded_apps).await)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = app;
-        Ok(crate::activity_app_icons::windows_icons(names).await)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, core, year);
         Ok(std::collections::BTreeMap::new())
@@ -260,17 +237,8 @@ fn export_recording_to_destination(
     file_path: FilePath,
     source: &std::path::Path,
 ) -> Result<String, String> {
-    #[cfg(target_os = "android")]
     if let FilePath::Url(url) = &file_path {
         if url.scheme() == "content" {
-            copy_recording_to_mobile_url(app, &file_path, source)?;
-            return Ok(url.to_string());
-        }
-    }
-
-    #[cfg(target_os = "ios")]
-    if let FilePath::Url(url) = &file_path {
-        if url.scheme() == "file" {
             copy_recording_to_mobile_url(app, &file_path, source)?;
             return Ok(url.to_string());
         }
@@ -310,7 +278,6 @@ fn copy_recording_to_path(
         .map_err(export_recording_failed)
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
 fn copy_recording_to_mobile_url(
     app: &tauri::AppHandle,
     destination: &FilePath,
@@ -324,10 +291,6 @@ fn copy_recording_to_mobile_url(
     let mut destination_file = match app.fs().open(destination.clone(), options) {
         Ok(file) => file,
         Err(error) => {
-            #[cfg(target_os = "ios")]
-            let _ = app
-                .fs()
-                .stop_accessing_security_scoped_resource(destination.clone());
             return Err(export_recording_failed(error));
         }
     };
@@ -336,20 +299,10 @@ fn copy_recording_to_mobile_url(
         .map(|_| ())
         .map_err(export_recording_failed);
 
-    #[cfg(target_os = "ios")]
-    let stop_result = app
-        .fs()
-        .stop_accessing_security_scoped_resource(destination.clone())
-        .map_err(export_recording_failed);
-
     if let Err(error) = copy_result {
-        #[cfg(target_os = "ios")]
-        let _ = stop_result;
         return Err(error);
     }
 
-    #[cfg(target_os = "ios")]
-    stop_result?;
     Ok(())
 }
 

@@ -170,9 +170,7 @@ pub use crate::types::HistoryInsertStatus as InsertStatus;
 #[serde(rename_all = "camelCase")]
 pub enum SelectionPolishOutputMode {
     #[default]
-    #[serde(alias = "previewConfirm")]
     DirectReplace,
-    #[serde(skip_deserializing)]
     PreviewConfirm,
 }
 
@@ -457,11 +455,7 @@ pub struct UserPreferences {
     /// This is opt-in because the OS microphone indicator remains active while enabled.
     #[serde(default)]
     pub low_latency_dictation_enabled: bool,
-    /// Play an instantly synthesized cue when the recording hotkey enters the
-    /// recording state ("recording started"). Default on; can be disabled in
-    /// the "Recording & Input" settings. The cue is synthesized by the capsule
-    /// window via the Web Audio API and does not depend on show_capsule — it
-    /// still plays while the capsule is hidden.
+    /// Native cue playback is independent of capsule visibility.
     #[serde(default = "default_true")]
     pub audio_cue_on_record: bool,
     /// Toggle-mode "auto-stop after speech" (issue #860): once speech is
@@ -910,23 +904,17 @@ pub struct UserPreferences {
     /// `Some(n)` = a user-defined cap from Settings (5..=200).
     #[serde(default)]
     pub history_max_entries: Option<u32>,
-    /// Whether to keep each session's raw microphone audio (wav) under
-    /// `recordings/` for diagnosing ASR misrecognition / mic sensitivity.
-    /// Default false. When on it consumes disk and follows the same cleanup
-    /// policy as `history_retention_days`.
+    /// Retain debug recordings according to the configured history policy.
     #[serde(default = "default_true")]
     pub record_audio_for_debug: bool,
-    /// 调试录音里保留「处理后」的音频（降噪/增益/AGC 之后）。占用现有档案名
-    /// `<session>.wav`，quick note 播放与本地 ASR 回退都用它。
+    /// The processed WAV is used for quick-note playback and local ASR fallback.
     #[serde(default = "default_true")]
     pub debug_archive_processed: bool,
-    /// 调试录音里额外保留「处理前」的原始音频，写成同目录的
-    /// `<session>.raw.wav`，用于和 `debug_archive_processed` 的那份做 A/B 对照。
-    /// 只选它、不选处理后时，主档案直接存原始 PCM（功能不受影响）。
+    /// When both streams are saved, raw samples go to `<session>.raw.wav`.
+    /// With only raw enabled, they occupy the main archive.
     #[serde(default)]
     pub debug_archive_raw: bool,
-    /// AEC 的扬声器参考源（回环/监听设备名）。空字符串 = 自动选默认扬声器的
-    /// 监听源；`"off"` = 不采集参考（AEC 退化为无参考）。
+    /// An empty name selects the default playback monitor. `off` disables capture.
     #[serde(default)]
     pub aec_reference_device_name: String,
     /// How many recent wav files `recordings/` keeps (newest first by mtime).
@@ -1920,7 +1908,7 @@ pub struct CapsulePayload {
     pub warming: bool,
     /// User's chosen capsule style (siri / classic). Sent with every state
     /// event, so a Settings switch takes effect on the next recording
-    /// without an extra request from the capsule webview.
+    /// without a second request from the capsule.
     #[serde(default)]
     pub capsule_style: CapsuleStyle,
     /// Lightweight feedback flag for selection polish. Shares the same

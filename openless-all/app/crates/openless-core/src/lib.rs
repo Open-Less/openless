@@ -14,7 +14,7 @@ pub mod input_scene;
 pub mod browser_scene;
 pub mod android_types;
 pub mod api;
-pub mod main_dictation_trace;
+mod main_dictation_trace;
 #[cfg(feature = "ask-attachments")]
 pub mod ask_attachment;
 pub mod ask_context;
@@ -144,7 +144,7 @@ pub fn require_backend_contract_version(version: &str) -> Result<(), errors::Bac
     }
 }
 
-/// Versioned host-facing contract used by non-Tauri UI hosts.
+/// Versioned host contract.
 pub mod contract {
     pub use crate::android_types::{
         AndroidInsertStrategy, AndroidOverlayActivationMode, AndroidOverlayCancelSwipeDirection,
@@ -253,7 +253,8 @@ pub mod contract {
 pub use activity::{ActivityDay, ActivityStore, DayStats};
 pub use api::{
     AsrRoute, AsrUsage, BackendRepositories, BackendSnapshot, CliDispatchOutcome,
-    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationTranslationTarget, DictationStyleTarget,
+    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationPickerState, DictationStyleTarget,
+    DictationTranslationTarget,
     LessComputerHotkeyAction, LessComputerVoiceFinish, LessComputerVoiceOptions,
     LessComputerVoiceSession, OpenLessBackend, QaVoiceCaptureResult, QaVoiceCaptureSession,
     StartupSnapshot, VoiceTranscriptionSession,

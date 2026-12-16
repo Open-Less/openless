@@ -1,5 +1,3 @@
-//! Desktop-authorized global shortcuts, independent of the focused IME.
-//! No input-device access or silent authorization. Portal activation is explicit.
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 use dbus::{arg::{PropMap, RefArg, Variant}, blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection}, channel::Sender};
 use openless_core::{BackendError, BackendErrorCode, HotkeyRuntimeTarget, UserPreferences};
@@ -116,7 +114,6 @@ pub struct GlobalShortcuts {
     waker: Arc<Mutex<Option<std::thread::Thread>>>,
     enabling: AtomicBool,
     pending: Mutex<Option<Arc<AtomicBool>>>,
-    // Some(resume) fences concurrent and in-flight authorization during capture.
     capture: Mutex<Option<bool>>,
 }
 #[derive(Default)]
@@ -148,8 +145,6 @@ impl GlobalShortcuts {
         });
         if changed { self.disable(); self.state.lock().unwrap().last_error = Some("Shortcut settings changed; authorize the updated desktop shortcuts again".into()); }
     }
-    /// An edit must release compositor-owned accelerators, not just ignore their actions.
-    /// Wait for the portal's Closed signal before telling the editor it owns the keyboard.
     pub fn suspend_for_capture(&self) -> Result<(), BackendError> {
         let mut capture = self.capture.lock().unwrap();
         if capture.is_none() {
@@ -188,8 +183,6 @@ impl GlobalShortcuts {
         }
         wake(&self.waker);
     }
-    /// May display a desktop-owned authorization dialog. Never called by status,
-    /// settings refresh, startup or headless service initialization.
     pub fn enable(&self, preferences: &UserPreferences) -> Result<(), BackendError> {
         let mut capture = self.capture.lock().unwrap();
         if let Some(resume) = capture.as_mut() { *resume = true; return Err(error("Desktop shortcuts suspended during shortcut capture")); }
@@ -217,7 +210,6 @@ impl GlobalShortcuts {
         let bindings = bindings(&target)?;
         if bindings.is_empty() { return Err(error("Configure at least one shortcut first")); }
         let connection = Arc::new(SyncConnection::new_session().map_err(|_|error("Desktop session bus unavailable"))?);
-        // Explicit enable may activate the desktop portal, never an input method.
         let portal = connection.with_proxy(DEST, PATH, TIMEOUT);
         let _: u32 = portal.get(API, "version").map_err(|_|error("This desktop does not provide the GlobalShortcuts portal"))?;
         let (owner,): (String,) = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", TIMEOUT)
@@ -319,8 +311,6 @@ impl GlobalShortcuts {
         wake(&self.waker); Ok(())
     }
 }
-// Invalidation must cancel a held generation before releasing it; merely
-// emitting Release could latch a short Auto press into a recording.
 fn release_held(held: &Mutex<HashMap<String,u64>>, actions: &HashMap<String,Action>, queue: &Mutex<VecDeque<LinuxHotkeyEvent>>) {
     let mut queue = queue.lock().unwrap();
     for (id,press_id) in held.lock().unwrap().drain() {
@@ -356,8 +346,6 @@ fn request(connection: &SyncConnection, owner: &str, cancelled: &AtomicBool, cal
         if path.to_string()!=expected { return Err(error("Desktop returned an unexpected request handle")); }
         let deadline = Instant::now()+Duration::from_secs(90);
         loop {
-            // Authorization can outlive the old daemon without losing the bus
-            // connection. Do not wait 90 seconds or accept its stale response.
             if !current_owner(connection,owner) { return Err(error("Desktop portal owner changed; authorize shortcuts again")); }
             if let Some((code,values)) = response.lock().unwrap().take() { return if code==0 { Ok(values) } else { Err(error("Desktop shortcut authorization was cancelled or denied")) }; }
             if cancelled.load(Ordering::Acquire) || Instant::now()>=deadline {

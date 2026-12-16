@@ -1,0 +1,631 @@
+use crate::{
+    shell::{Page, Workspace},
+    widgets::*,
+};
+use gpui::{prelude::*, *};
+use openless_core::{
+    HotkeyStatus, PermissionState as Permission,
+    shared_types::{HotkeyAdapterKind, HotkeyStatusState},
+};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(crate) struct Privacy {
+    pub(crate) microphone: Option<Permission>,
+    pub(crate) accessibility: Option<Permission>,
+    pub(crate) checking: bool,
+    pub(crate) requesting: bool,
+    hotkey: Option<HotkeyStatus>,
+    network: Option<(Instant, Option<u64>)>,
+    testing: bool,
+    #[cfg(windows)]
+    ime: Option<openless_core::shared_types::WindowsImeStatus>,
+    #[cfg(target_os = "linux")]
+    system: serde_json::Value,
+    #[cfg(target_os = "linux")]
+    updating: bool,
+}
+impl Privacy {
+    pub(super) fn hotkey_failed(&self) -> bool {
+        self.hotkey
+            .as_ref()
+            .is_some_and(|v| v.state == HotkeyStatusState::Failed)
+    }
+}
+impl Workspace {
+    pub(super) fn hotkey_status(&mut self, status: HotkeyStatus, cx: &mut Context<Self>) {
+        self.settings.privacy.hotkey = Some(status);
+        if self.page == Page::Settings || self.guide_open() {
+            cx.notify()
+        }
+    }
+    pub fn activated(&mut self, cx: &mut Context<Self>) {
+        if self.hidden {
+            self.hidden = false;
+            cx.notify()
+        }
+        if !self.ready {
+            return;
+        }
+        self.check_date(cx);
+        self.schedule_cloud_prompt(cx);
+        if self.page == Page::Settings && self.settings.section == "privacy" {
+            self.check_permissions(cx);
+            if self
+                .settings
+                .privacy
+                .network
+                .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30))
+            {
+                self.check_network(cx)
+            }
+        }
+        if self.page == Page::Settings && self.settings.sub == "recording" {
+            self.load_devices(cx)
+        }
+        if self.guide_open() {
+            self.check_permissions(cx)
+        }
+    }
+    pub(crate) fn check_permissions(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.settings.privacy;
+        if state.checking || state.requesting {
+            return;
+        }
+        state.checking = true;
+        let core = self.desktop.core.clone();
+        #[cfg(windows)]
+        let platform = self.desktop.platform.clone();
+        self.work(
+            cx,
+            async move {
+                let api = &core.services().platform;
+                let microphone = api.microphone_permission().await?.microphone;
+                let accessibility = api.accessibility_permission().await?.accessibility;
+                let hotkey = api.hotkey_status().await.ok();
+                #[cfg(windows)]
+                let ime = tokio::task::spawn_blocking(move || platform.windows_ime()).await?;
+                Ok((
+                    microphone,
+                    accessibility,
+                    hotkey,
+                    #[cfg(windows)]
+                    ime,
+                ))
+            },
+            |s, result, cx| {
+                let state = &mut s.settings.privacy;
+                state.checking = false;
+                match result {
+                    Ok(values) => {
+                        let retry = values.1 == Permission::Granted
+                            && state.accessibility != Some(Permission::Granted)
+                            && values
+                                .2
+                                .as_ref()
+                                .is_some_and(|v| v.state == HotkeyStatusState::Failed);
+                        state.microphone = Some(values.0);
+                        state.accessibility = Some(values.1);
+                        state.hotkey = values.2;
+                        #[cfg(windows)]
+                        {
+                            state.ime = Some(values.3);
+                        }
+                        if retry {
+                            s.retry_shortcuts(cx)
+                        }
+                    }
+                    Err(e) => s.toast(e.to_string(), true, cx),
+                }
+            },
+        );
+        #[cfg(target_os = "linux")]
+        self.update_linux_input(None, cx);
+        cx.notify();
+    }
+    pub fn open_permission(&self, pane: &str, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        {
+            let url = match pane {
+                "microphone" => {
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+                }
+                "accessibility" => {
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+                }
+                _ => "x-apple.systempreferences:com.apple.preference.security?Privacy",
+            };
+            cx.open_url(url);
+            if pane == "accessibility" {
+                self.desktop.platform.permission_guide()
+            }
+        }
+        #[cfg(windows)]
+        cx.open_url(if pane == "microphone" {
+            "ms-settings:privacy-microphone"
+        } else {
+            "ms-settings:easeofaccess"
+        });
+        #[cfg(target_os = "linux")]
+        {
+            let _ = (pane, cx);
+        }
+    }
+    pub(crate) fn request_permission(&mut self, mic: bool, cx: &mut Context<Self>) {
+        let state = &mut self.settings.privacy;
+        if state.requesting {
+            return;
+        }
+        let prior = if mic {
+            state.microphone
+        } else {
+            state.accessibility
+        };
+        if prior == Some(Permission::NoDevice) {
+            self.check_permissions(cx);
+            return;
+        }
+        if mic
+            && !cfg!(target_os = "macos")
+            && !cfg!(target_os = "linux")
+            && matches!(prior, Some(Permission::Denied | Permission::Restricted))
+        {
+            self.open_permission("microphone", cx);
+            return;
+        }
+        if !mic
+            && !cfg!(target_os = "macos")
+            && !cfg!(target_os = "linux")
+            && matches!(prior, Some(Permission::Denied | Permission::Restricted))
+        {
+            self.open_permission("accessibility", cx);
+            return;
+        }
+        state.requesting = true;
+        let core = self.desktop.core.clone();
+        self.work(
+            cx,
+            async move {
+                let platform = &core.services().platform;
+                let granted = if mic {
+                    platform.request_microphone_permission().await?;
+                    platform.microphone_permission().await?.microphone == Permission::Granted
+                } else {
+                    platform.request_accessibility_permission().await?;
+                    platform.accessibility_permission().await?.accessibility == Permission::Granted
+                };
+                Ok(granted)
+            },
+            move |s, result, cx| {
+                s.settings.privacy.requesting = false;
+                match result {
+                    Ok(granted) => {
+                        if cfg!(target_os = "macos") && !granted {
+                            s.open_permission(
+                                if mic { "microphone" } else { "accessibility" },
+                                cx,
+                            );
+                        }
+                    }
+                    Err(e) => s.toast(e.to_string(), true, cx),
+                }
+                s.check_permissions(cx);
+            },
+        );
+        cx.notify()
+    }
+    pub(super) fn retry_shortcuts(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = self.desktop.platform.start(&self.desktop.core) {
+            self.toast(e.to_string(), true, cx)
+        }
+    }
+    pub(super) fn check_network(&mut self, cx: &mut Context<Self>) {
+        if self.settings.privacy.testing {
+            return;
+        }
+        self.settings.privacy.testing = true;
+        self.work(
+            cx,
+            async move {
+                let start = Instant::now();
+                let endpoint = format!("{}/packs?limit=1", openless_core::MARKETPLACE_BASE_URL);
+                openless_core::net::http()
+                    .get(endpoint)
+                    .timeout(Duration::from_secs(8))
+                    .send()
+                    .await?;
+                Ok(start.elapsed().as_millis() as u64)
+            },
+            |s, result, _| {
+                s.settings.privacy.testing = false;
+                s.settings.privacy.network = Some((Instant::now(), result.ok()))
+            },
+        );
+        cx.notify();
+    }
+    pub(crate) fn status_badge(&self, title: impl Into<SharedString>, success: bool) -> Div {
+        let p = self.p;
+        row()
+            .min_w(dp(78.))
+            .justify_center()
+            .flex_shrink_0()
+            .px(dp(10.))
+            .py(dp(5.))
+            .gap(dp(5.))
+            .rounded(dp(13.))
+            .bg(if success {
+                p.green.opacity(0.12)
+            } else {
+                p.surface
+            })
+            .when(success, |d| d.child(icon("check", 12., p.green)))
+            .child(label(
+                title,
+                12.,
+                if success { p.green } else { p.secondary },
+            ))
+    }
+    pub(crate) fn permission_controls(&self, mic: bool, cx: &Context<Self>) -> Div {
+        let state = &self.settings.privacy;
+        let perm = if mic {
+            state.microphone
+        } else {
+            state.accessibility
+        };
+        let (text, button) = match perm {
+            Some(Permission::Granted) => ("granted", None),
+            Some(Permission::Unsupported) => ("notApplicable", None),
+            Some(Permission::NoDevice) => ("micNoDevice", Some("common.retry")),
+            Some(Permission::Denied | Permission::Restricted) => (
+                "denied",
+                Some(if cfg!(target_os = "linux") {
+                    "common.retry"
+                } else {
+                    "settings.permissions.openSystem"
+                }),
+            ),
+            Some(Permission::Unknown) => ("indeterminate", Some("settings.permissions.grant")),
+            None if state.checking => ("checking", None),
+            None => ("indeterminate", Some("common.retry")),
+        };
+        let p = self.p;
+        let show_reset = cfg!(target_os = "macos")
+            && !mic
+            && matches!(perm, Some(Permission::Denied | Permission::Restricted))
+            && self.can_restart();
+        row()
+            .gap(dp(8.))
+            .child(self.status_badge(
+                self.t(&format!("settings.permissions.{text}")),
+                perm == Some(Permission::Granted),
+            ))
+            .when_some(button, |d, name| {
+                d.child(
+                    p.button(
+                        if mic { "allow-mic" } else { "allow-access" },
+                        self.t(if state.requesting {
+                            "settings.permissions.checking"
+                        } else {
+                            name
+                        }),
+                    )
+                    .on_press(self.click(cx, move |s, _, cx| s.request_permission(mic, cx))),
+                )
+            })
+            .when(show_reset, |d| {
+                d.child(
+                    p.button("reset-access", self.t("settings.permissions.restart"))
+                        .on_press(self.click(cx, |s, _, cx| {
+                            s.desktop.platform.reset_accessibility_permission();
+                            s.request_restart(cx);
+                        })),
+                )
+            })
+    }
+    pub(super) fn privacy_page(&self, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let v = &self.prefs;
+        let profile = self.desktop.core.platform_profile();
+        let state = &self.settings.privacy;
+        let top = row()
+            .justify_between()
+            .gap(dp(12.))
+            .child(
+                label(self.t("settings.permissions.title"), 14., p.ink)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                row()
+                    .gap(dp(8.))
+                    .child(
+                        p.button("guide", self.t("desktopGuide.reopen"))
+                            .on_press(self.click(cx, |s, _, cx| s.show_guide(true, cx))),
+                    )
+                    .child(
+                        p.tool("recheck", "refresh", self.t("common.refresh"))
+                            .on_press(self.click(cx, |s, _, cx| {
+                                s.check_permissions(cx);
+                                s.check_network(cx)
+                            })),
+                    ),
+            );
+        let mut card = self
+            .group_card("")
+            .child(top)
+            .child(self.setting(
+                "settings.permissions.micLabel",
+                "settings.permissions.micDesc",
+                self.permission_controls(true, cx),
+            ))
+            .when(
+                profile.hotkeys.capability.requires_accessibility_permission,
+                |d| {
+                    d.child(self.setting(
+                        "settings.permissions.accLabel",
+                        "settings.permissions.accDesc",
+                        self.permission_controls(false, cx),
+                    ))
+                },
+            );
+        #[cfg(target_os = "linux")]
+        {
+            card = card.child(self.linux_permissions(cx));
+        }
+        if !cfg!(target_os = "linux") {
+            let status = state.hotkey.as_ref();
+            let installed = status.is_some_and(|s| s.state == HotkeyStatusState::Installed);
+            let trigger = match status.map(|s| s.state) {
+                Some(HotkeyStatusState::Installed) => "settings.permissions.hotkeyInstalled",
+                Some(HotkeyStatusState::Failed) => "settings.permissions.hotkeyFailed",
+                _ => "settings.permissions.hotkeyStarting",
+            };
+            let adapter = match status.map(|s| &s.adapter) {
+                Some(HotkeyAdapterKind::MacEventTap) => "hotkey.adapter.macEventTap",
+                Some(HotkeyAdapterKind::WindowsLowLevel) => "hotkey.adapter.windowsLowLevel",
+                Some(HotkeyAdapterKind::Fcitx5) => "hotkey.adapter.fcitx5",
+                _ => "hotkey.adapter.unavailable",
+            };
+            let hint = status
+                .and_then(|s| s.message.clone())
+                .unwrap_or_else(|| self.t(adapter).to_string());
+            card = card.child(
+                self.setting_label(
+                    self.t("settings.permissions.hotkeyLabel"),
+                    hint,
+                    row()
+                        .gap(dp(9.))
+                        .child(self.status_badge(self.t(trigger), installed))
+                        .when(
+                            !installed || status.is_some_and(|s| s.last_error.is_some()),
+                            |d| {
+                                d.child(
+                                    p.button("retry-keys", self.t("common.retry"))
+                                        .on_press(self.click(cx, |s, _, cx| s.retry_shortcuts(cx))),
+                                )
+                            },
+                        ),
+                ),
+            )
+        }
+        #[cfg(windows)]
+        if let Some(ime) = &state.ime {
+            use openless_core::shared_types::WindowsImeInstallState as Install;
+            let key = match ime.state {
+                Install::Installed => "settings.permissions.windowsIme.installed",
+                Install::NotInstalled => "settings.permissions.windowsIme.notInstalled",
+                Install::RegistrationBroken => "settings.permissions.windowsIme.registrationBroken",
+                Install::NotWindows => "settings.permissions.windowsIme.notWindows",
+            };
+            card = card.child(self.setting_label(
+                self.t("settings.permissions.windowsImeLabel"),
+                ime.message.clone(),
+                self.status_badge(self.t(key), ime.state == Install::Installed),
+            ));
+        }
+        let latency = state.network.and_then(|(_, ms)| ms);
+        let net = self.t(if state.testing {
+            "settings.permissions.checking"
+        } else if latency.is_some() {
+            "settings.permissions.networkOk"
+        } else {
+            "settings.permissions.networkOffline"
+        });
+        card = card.child(
+            self.setting(
+                "settings.permissions.networkLabel",
+                "settings.permissions.networkDesc",
+                row()
+                    .gap(dp(8.))
+                    .child(
+                        p.numeric(
+                            latency.map(|ms| format!("{ms} ms")).unwrap_or_default(),
+                            12.,
+                            p.muted,
+                        )
+                        .min_w(dp(56.))
+                        .justify_end()
+                        .flex_shrink_0(),
+                    )
+                    .child(self.status_badge(net, !state.testing && latency.is_some()))
+                    .child(
+                        p.tool("network", "refresh", self.t("common.refresh"))
+                            .on_press(self.click(cx, |s, _, cx| s.check_network(cx))),
+                    ),
+            ),
+        );
+        let max = v.history_max_entries;
+        let limit = p
+            .button("history-limit", max.unwrap_or(200).to_string())
+            .on_press(self.click(cx, move |s, w, cx| {
+                let title = s.t("settings.recording.historyMaxEntriesLabel");
+                s.dialog(
+                    title.clone(),
+                    "5 – 200",
+                    s.t("channelEditor.save"),
+                    vec![crate::actions::Field::new(
+                        title,
+                        max.map(|v| v.to_string()).unwrap_or_default(),
+                    )],
+                    w,
+                    cx,
+                    |s, values, _, cx| {
+                        let text = values[0].trim();
+                        let next = if text.is_empty() {
+                            serde_json::Value::Null
+                        } else if let Ok(n) = text.parse::<u32>() {
+                            n.clamp(5, 200).into()
+                        } else {
+                            return s.problem("5 – 200", cx);
+                        };
+                        s.confirmed(cx);
+                        s.edit("/historyMaxEntries", next, cx);
+                    },
+                );
+            }));
+        col().gap(dp(14.)).child(card).child(
+            self.group_card("settings.dataStorage.title")
+                .child(self.number_row(
+                    "/historyRetentionDays",
+                    "settings.recording.historyRetentionLabel",
+                    "",
+                    v.history_retention_days,
+                    0,
+                    365,
+                    cx,
+                ))
+                .child(self.setting("settings.recording.historyMaxEntriesLabel", "", limit))
+                .child(self.number_row(
+                    "/polishContextWindowMinutes",
+                    "settings.recording.polishContextWindowLabel",
+                    "",
+                    v.polish_context_window_minutes,
+                    0,
+                    60,
+                    cx,
+                )),
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Workspace {
+    fn update_linux_input(&mut self, change: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
+        if self.settings.privacy.updating {
+            return;
+        }
+        self.settings.privacy.updating = true;
+        let platform = self.desktop.platform.clone();
+        self.work(
+            cx,
+            async move { tokio::task::spawn_blocking(move || platform.linux_input(change)).await? },
+            move |s, result, cx| {
+                s.settings.privacy.updating = false;
+                match result {
+                    Ok(state) => s.settings.privacy.system = state,
+                    Err(e) => {
+                        s.toast(e.to_string(), true, cx);
+                        if change.is_some() {
+                            s.update_linux_input(None, cx)
+                        }
+                    }
+                }
+            },
+        );
+        cx.notify();
+    }
+    fn linux_permissions(&self, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let state = &self.settings.privacy;
+        let data = &state.system;
+        let plugin = &data["fcitx"];
+        let ready = plugin["hotkeysReady"] == true && plugin["insertionReady"] == true;
+        let status = if plugin.is_null() {
+            "settings.permissions.checking"
+        } else if ready {
+            "settings.permissions.imeBackendReady"
+        } else if plugin["installed"] != true {
+            "settings.permissions.imeBackendPluginMissing"
+        } else if plugin["daemonRunning"] != true {
+            "settings.permissions.imeBackendDaemonDown"
+        } else {
+            "settings.channels.failedPlain"
+        };
+        let mut body = col().flex_shrink_0().child(
+            self.setting(
+                "desktop.fcitx",
+                "",
+                row()
+                    .gap(dp(7.))
+                    .child(self.status_badge(self.t(status), ready))
+                    .child(
+                        p.tool("fcitx-recheck", "refresh", self.t("common.retry"))
+                            .on_press(self.click(cx, |s, _, cx| s.update_linux_input(None, cx))),
+                    ),
+            ),
+        );
+        for (id, key, hint) in [
+            ("global", "desktop.linuxGlobal", "desktop.linuxGlobalHint"),
+            ("text", "desktop.linuxText", "desktop.linuxTextHint"),
+            ("ibus", "desktop.linuxIbus", "desktop.linuxIbusHint"),
+            ("portal", "desktop.linuxPortal", "desktop.linuxPortalHint"),
+        ] {
+            let active = data[id][if id == "ibus" {
+                "registered"
+            } else {
+                "enabled"
+            }] == true;
+            let title = if data[id].is_null() {
+                "settings.permissions.checking"
+            } else if !active {
+                "settings.channels.disabled"
+            } else if id == "ibus" && data[id]["selected"] != true {
+                "desktop.ibusWait"
+            } else if id == "portal" && data[id]["restoreTokenStored"] != true {
+                "desktop.portalTemporary"
+            } else {
+                "settings.channels.enabled"
+            };
+            let button = if active {
+                "settings.shortcuts.disable"
+            } else if id == "portal" || id == "global" {
+                "settings.permissions.grant"
+            } else {
+                "settings.shortcuts.enable"
+            };
+            let row_controls = row()
+                .gap(dp(7.))
+                .child(self.status_badge(self.t(title), active))
+                .when(!(id == "portal" && active), |d| {
+                    d.child(p.button(id, self.t(button)).when_else(
+                        !state.updating,
+                        |d| {
+                            d.on_press(self.click(cx, move |s, _, cx| {
+                                s.update_linux_input(Some((id, !active)), cx)
+                            }))
+                        },
+                        |d| d.opacity(0.5),
+                    ))
+                })
+                .when(id == "portal", |d| {
+                    d.child(
+                        p.button("forget", self.t("desktop.forget"))
+                            .on_press(self.click(cx, |s, w, cx| {
+                                s.destructive(
+                                    s.t("desktop.forget"),
+                                    s.t("desktop.linuxPortalHint"),
+                                    s.t("common.confirmAction"),
+                                    w,
+                                    cx,
+                                    |s, _, cx| {
+                                        s.confirmed(cx);
+                                        s.update_linux_input(Some(("portal", false)), cx)
+                                    },
+                                );
+                            })),
+                    )
+                });
+            body = body.child(self.setting(key, hint, row_controls));
+        }
+        body
+    }
+}

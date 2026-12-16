@@ -1,5 +1,3 @@
-//! ext-foreign-toplevel-list is an identity inventory, NOT a focus protocol.
-//! Never infer activation from window count, event order, a title, or `done`.
 use std::{
     collections::HashMap,
     os::fd::AsRawFd,
@@ -36,7 +34,7 @@ impl Entry {
                 self.done = false;
             }
             handle::Event::Done => self.done = true,
-            _ => {} // Titles deliberately ignored: no focus information here.
+            _ => {}
         }
     }
 }

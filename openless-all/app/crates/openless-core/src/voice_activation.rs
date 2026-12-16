@@ -175,6 +175,24 @@ impl Default for VoiceActivationConfig {
 }
 
 impl VoiceActivationConfig {
+    pub fn from_preferences(
+        preferences: &crate::UserPreferences,
+        activation_generation: u64,
+    ) -> Self {
+        Self {
+            enabled: preferences.voice_activation_enabled,
+            wake_enabled: preferences.voice_activation_wake_enabled,
+            finish_enabled: preferences.voice_activation_finish_enabled,
+            wake_phrase: preferences.voice_activation_wake_phrase.clone(),
+            finish_phrase: preferences.voice_activation_finish_phrase.clone(),
+            timeout_enabled: preferences.voice_activation_timeout_enabled,
+            timeout_seconds: preferences.voice_activation_timeout_seconds,
+            microphone_device_name: (!preferences.microphone_device_name.trim().is_empty())
+                .then(|| preferences.microphone_device_name.clone()),
+            activation_generation,
+        }
+    }
+
     pub fn normalized(&self) -> Result<Self, PhraseValidationError> {
         let wake_phrase = validate_phrase(&self.wake_phrase)?;
         let finish_phrase = validate_phrase(&self.finish_phrase)?;

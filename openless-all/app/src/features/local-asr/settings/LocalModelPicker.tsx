@@ -24,8 +24,7 @@ import {
 import { emitSaved } from '../../../lib/savedEvent';
 import { useLocalModelsNav } from './modelsNav';
 import { EmptyState } from '../../../ui/feedback/EmptyState';
-import { isExperimentalAsrProvider, isRetiredMacAsrProvider } from '../../../lib/experimentalAsr';
-import { getRuntimeOS } from '../../../runtime/environment';
+import { isExperimentalAsrProvider } from '../../../lib/experimentalAsr';
 
 /** Local engine providerType → picker data-source family. */
 function familyOfProviderType(providerType: string): 'generic' | 'sherpa' | 'foundry' | 'apple' {
@@ -48,7 +47,7 @@ export function LocalModelPicker({ providerType }: { providerType: string }) {
   const deleteRequest = useRef(false);
   const openModels = useLocalModelsNav();
   const experimental = isExperimentalAsrProvider(providerType);
-  const retired = getRuntimeOS() === 'mac' && isRetiredMacAsrProvider(providerType);
+  const retired = false;
   const family = familyOfProviderType(providerType);
 
   const [options, setOptions] = useState<ModelOption[] | null>(null);
@@ -58,7 +57,7 @@ export function LocalModelPicker({ providerType }: { providerType: string }) {
 
   const load = useCallback(async () => {
     try {
-      if (experimental || retired) return;
+      if (experimental) return;
       if (family === 'generic') {
         const [settings, models] = await Promise.all([getLocalAsrSettings(), listLocalAsrModels()]);
         setOptions(
@@ -176,7 +175,6 @@ export function LocalModelPicker({ providerType }: { providerType: string }) {
     }
   };
 
-  if (retired) return <p>{t('experimentalAsr.retiredHint')}</p>;
   if (experimental) return <p>{t('experimentalAsr.manageHint')}</p>;
 
   if (family === 'apple') {

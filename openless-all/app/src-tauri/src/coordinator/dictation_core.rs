@@ -51,15 +51,6 @@ pub(super) async fn dispatch(
     dispatch_edge(inner, edge, None).await
 }
 
-#[cfg(not(mobile))]
-pub(super) async fn dispatch_arbitrated_press(
-    inner: &Arc<Inner>,
-    edge: openless_core::DictationHotkeyEdge,
-    still_held: impl Fn() -> bool + Send + Sync + 'static,
-) -> Result<openless_core::CliDispatchOutcome, openless_core::BackendError> {
-    dispatch_edge(inner, edge, Some(Box::new(still_held))).await
-}
-
 async fn dispatch_edge(
     inner: &Arc<Inner>,
     edge: openless_core::DictationHotkeyEdge,
@@ -204,7 +195,6 @@ pub(super) async fn cancel_active_session(inner: &Arc<Inner>) -> bool {
     };
     match result {
         Ok(()) => {
-            inner.host.hide_less_computer_glow();
             true
         }
         Err(error) if error.code == openless_core::BackendErrorCode::InvalidState => false,
@@ -212,14 +202,5 @@ pub(super) async fn cancel_active_session(inner: &Arc<Inner>) -> bool {
             log::warn!("[coord] core dictation cancel failed: {error}");
             false
         }
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub(super) fn windows_sendinput_options_from_prefs(
-    preferences: &crate::types::UserPreferences,
-) -> crate::unicode_keystroke::WindowsSendInputOptions {
-    crate::unicode_keystroke::WindowsSendInputOptions {
-        newline_mode: preferences.windows_sendinput_newline_mode,
     }
 }

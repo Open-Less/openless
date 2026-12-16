@@ -32,11 +32,11 @@ Separately distributed dev builds may use ad-hoc signing.
 
 ### Linux
 
-Linux runs on a Rust host with a Qt6 WebEngine frontend (`openless-all/linux/host` + `openless-all/linux/qt` + `openless-all/linux/web`, with GTK and CLI fallbacks) and Fcitx5 integration.
+Install the desktop DEB or RPM for the GPUI interface and Fcitx5 integration. Use the CLI edition for a headless installation. Both editions use the same profile.
 
-1. Build or package `.deb`/`.rpm` from source using [openless-all/README.md#shared-backend-and-linux-host](openless-all/README.md#shared-backend-and-linux-host) and [docs/linux-cli-and-fallbacks.md](docs/linux-cli-and-fallbacks.md).
-2. Requires glibc ≥ 2.39 (Ubuntu 24.04 or equivalent).
-3. Global hotkeys are handled by the `fcitx5` plugin — enable the OpenLess addon in `fcitx5` and bind a trigger key. Linux has no AppImage and no in-app updater.
+1. Follow the [package guide](openless-all/README.md#packages) or the [Linux CLI instructions](docs/linux-cli-and-fallbacks.md).
+2. Check the shortcut status in Settings. Enable the OpenLess addon if you use Fcitx5.
+3. Update with your distribution's package tools.
 
 ### Android (8.0+)
 

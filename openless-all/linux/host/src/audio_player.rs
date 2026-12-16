@@ -1,11 +1,8 @@
-//! In-app 16 kHz mono WAV playback with linear resampling.
-
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-/// A playing clip. Dropping it stops playback.
 pub struct ClipPlayer {
     _stream: cpal::Stream,
     played_samples: Arc<AtomicUsize>,
@@ -16,7 +13,6 @@ pub struct ClipPlayer {
 }
 
 impl ClipPlayer {
-    /// Play `pcm` (16 kHz mono little-endian i16 bytes).
     pub fn play(pcm: &[u8]) -> Result<Self, String> {
         let mono: Vec<f32> = pcm
             .as_chunks::<2>()
@@ -40,7 +36,6 @@ impl ClipPlayer {
         let sample_format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
 
-        // Linear resample 16 kHz -> device rate and fan out to every channel.
         let ratio = 16_000.0_f64 / sample_rate as f64;
         let out_frames = (mono.len() as f64 / ratio).ceil() as usize;
         let mut interleaved: Vec<f32> = Vec::with_capacity(out_frames * channels);
@@ -107,7 +102,6 @@ impl ClipPlayer {
         self.paused.fetch_xor(true, Ordering::Relaxed);
     }
 
-    /// Seek in whole frames so all output channels stay aligned.
     pub fn seek_ms(&self, ms: u64) {
         let frames = seek_frame(
             ms,

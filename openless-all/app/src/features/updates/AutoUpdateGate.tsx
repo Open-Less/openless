@@ -16,7 +16,7 @@ export function AutoUpdateGate() {
   const [platformCaps, setPlatformCaps] = useState<PlatformCapabilities | null>(null);
   // Linux checks from the native host, including when the window is hidden.
   // Do not offer the Tauri installer for deb/rpm packages.
-  const enabled = prefs?.autoUpdateCheck === true && platformCaps?.supportsAutoUpdate === true && !platformCaps.linuxHost;
+  const enabled = prefs?.autoUpdateCheck === true && platformCaps?.supportsAutoUpdate === true;
 
   useEffect(() => {
     let mounted = true;
@@ -59,7 +59,7 @@ export function AutoUpdateGate() {
     };
   }, [enabled]);
 
-  if (platformCaps?.supportsAutoUpdate !== true || platformCaps.linuxHost) return null;
+  if (platformCaps?.supportsAutoUpdate !== true) return null;
 
   return (
     <UpdateDialog

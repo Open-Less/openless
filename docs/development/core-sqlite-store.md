@@ -178,7 +178,7 @@ The five independent Android/macOS/Windows/app/shared lockfiles now include the
 SQLite dependency graph. Each passed `cargo metadata --locked --offline
 --format-version 1 --filter-platform x86_64-unknown-linux-gnu` and
 `cargo check --locked --offline -p openless-core` using its own manifest/lockfile.
-The entire Android host and `openless-tauri-shared` independent projects also
+The entire Android host and `openless-desktop-host` independent projects also
 passed Linux-host `cargo check --locked --offline`. These checks are not native
 GUI/NDK builds.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the native recorder tests without building Tauri/MLX or fetching ASR submodules.
+"""Run the native recorder tests without the desktop UI or ASR submodules.
 
 The stubs below match the only core interfaces used by recorder.rs and audio.rs:
 `BackendError`/`BackendErrorCode`, `AudioConsumer`, and the `fs_ops` port dispatch
@@ -14,7 +14,9 @@ import sys
 import tempfile
 
 app = Path(__file__).resolve().parents[1]
-recorder = app.parent / "windows/src-tauri/src/recorder.rs"
+recorder = app.parent / "desktop/src/recorder.rs"
+mac_host = app.parent / "macos/host/src"
+win_host = app.parent / "windows/host/src"
 cargo_args = sys.argv[1:]
 check_only = "--check" in cargo_args
 if check_only:
@@ -35,6 +37,31 @@ log = "0.4"
 uuid = { version = "1", features = ["v4"] }
 """ + "cpal = { version = \"=0.15.3\", path = " + json.dumps((app / "vendor/cpal").as_posix()) + " }\n"
         + "micyou-dsp = { path = " + json.dumps((app / "crates/micyou-dsp").as_posix()) + " }\n")
+    with (root / "Cargo.toml").open("a") as manifest:
+        manifest.write("""
+[features]
+issue-1266-diagnostics = []
+[target.'cfg(target_os = "macos")'.dependencies]
+coreaudio-sys = "0.2"
+[build-dependencies]
+cc = "1"
+""")
+    (root / "build.rs").write_text("""
+fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let host = std::path::Path::new(""" + json.dumps(mac_host.as_posix()) + """);
+        cc::Build::new()
+            .file(host.join("macos_mic_mode.m"))
+            .file(host.join("playback_reference_macos.m"))
+            .flag("-fobjc-arc")
+            .flag("-mmacosx-version-min=14.0")
+            .compile("openless_recorder");
+        for framework in ["AVFoundation", "Foundation", "CoreAudio"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
+}
+""")
     (root / "src/lib.rs").write_text(
         "extern crate self as openless_core;\n"
         "#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum BackendErrorCode { InvalidArgument, Persistence }\n"
@@ -54,7 +81,9 @@ uuid = { version = "1", features = ["v4"] }
         + "#[path = " + json.dumps(str(app / "crates/openless-core/src/audio.rs"), ensure_ascii=False) + "]\npub mod audio;\n"
         "pub use audio::{pcm_f32_to_i16_le, AudioProcessingConfig, AudioProcessor, FarEndQueue, ReferenceAudioBuffer};\n"
         "pub trait AudioConsumer: Send + Sync { fn consume_pcm_chunk(&self, pcm: &[u8]); }\n"
-        + "#[path = " + json.dumps(str(recorder.with_name("issue1266_debug.rs")), ensure_ascii=False) + "]\nmod issue1266_debug;\n"
+        + '#[cfg(target_os = "macos")]\n#[path = ' + json.dumps((mac_host / "macos_mic_mode.rs").as_posix()) + "]\nmod macos_mic_mode;\n"
+        + '#[cfg_attr(target_os = "macos", path = ' + json.dumps((mac_host / "issue1266_debug.rs").as_posix()) + ")]\n"
+        + '#[cfg_attr(not(target_os = "macos"), path = ' + json.dumps((win_host / "issue1266_debug.rs").as_posix()) + ")]\nmod issue1266_debug;\n"
         + "#[path = " + json.dumps(str(recorder), ensure_ascii=False) + "]\npub mod recorder;\n"
     )
     subprocess.run(

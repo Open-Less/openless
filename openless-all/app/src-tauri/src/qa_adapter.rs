@@ -24,7 +24,7 @@ pub(crate) type SelectionVoiceTargetBinder = Arc<
 >;
 
 #[derive(Default)]
-pub(crate) struct TauriQaHostContext {
+pub(crate) struct QaHostContext {
     focus_target: Mutex<Option<usize>>,
     external_focus_target: Mutex<Option<usize>>,
     front_app: Mutex<Option<String>>,
@@ -41,7 +41,7 @@ fn retain_external_focus_target(
     captured.or_else(|| was_visible.then_some(existing).flatten())
 }
 
-impl TauriQaHostContext {
+impl QaHostContext {
     pub(crate) fn bind_voice_surface_owner(&self, owner: Arc<dyn Fn(bool) + Send + Sync>) {
         *self.voice_surface_owner.lock() = Some(owner);
     }
@@ -80,11 +80,6 @@ impl TauriQaHostContext {
         *self.focus_target.lock() = None;
         *self.external_focus_target.lock() = None;
         *self.front_app.lock() = None;
-    }
-
-    #[cfg(target_os = "windows")]
-    pub(crate) fn external_focus_target(&self) -> Option<usize> {
-        *self.external_focus_target.lock()
     }
 
     pub(crate) fn set_selection_voice_target_binder(&self, binder: SelectionVoiceTargetBinder) {
@@ -142,7 +137,7 @@ pub(crate) struct TauriQaRuntimeAdapter {
     app: AppHandleSlot,
     backend: BackendSlot,
     credentials: Arc<dyn openless_core::CredentialStore>,
-    host_context: Arc<TauriQaHostContext>,
+    host_context: Arc<QaHostContext>,
     sessions: Arc<Mutex<HashMap<SessionId, Arc<TauriQaRuntimeSession>>>>,
 }
 
@@ -189,7 +184,7 @@ impl TauriQaRuntimeAdapter {
         app: AppHandleSlot,
         backend: BackendSlot,
         credentials: Arc<dyn openless_core::CredentialStore>,
-        host_context: Arc<TauriQaHostContext>,
+        host_context: Arc<QaHostContext>,
     ) -> Self {
         Self {
             app,
@@ -691,7 +686,7 @@ mod tests {
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(Some(Arc::downgrade(&backend)))),
             Arc::new(openless_core::UnsupportedCredentialStore),
-            Arc::new(TauriQaHostContext::default()),
+            Arc::new(QaHostContext::default()),
         );
         let session_id = SessionId::new();
         let preparing = tokio::spawn(adapter.prepare_selection_edit(
@@ -756,7 +751,7 @@ mod tests {
 
     #[test]
     fn host_visibility_follows_show_and_clear() {
-        let context = TauriQaHostContext::default();
+        let context = QaHostContext::default();
         assert!(!context.is_panel_visible());
 
         context.prepare_show();
@@ -784,7 +779,7 @@ mod tests {
 
     #[test]
     fn selection_target_binding_uses_the_narrow_host_callback() {
-        let context = TauriQaHostContext::default();
+        let context = QaHostContext::default();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let observed = Arc::clone(&calls);
         context.set_selection_voice_target_binder(Arc::new(move |session_id, _target| {
@@ -802,7 +797,7 @@ mod tests {
 
     #[test]
     fn prebound_selection_voice_target_is_preserved_and_stale_ids_are_rejected() {
-        let host_context = Arc::new(TauriQaHostContext::default());
+        let host_context = Arc::new(QaHostContext::default());
         let adapter = TauriQaRuntimeAdapter::new(
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(None)),

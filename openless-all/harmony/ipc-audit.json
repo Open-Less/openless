@@ -1,8 +1,8 @@
 {
   "scope": "Static shared IPC and runtime adapter command coverage; excludes event subscriptions and dynamic command names.",
-  "total": 211,
-  "wired": 109,
-  "missing": 102,
+  "total": 195,
+  "wired": 106,
+  "missing": 89,
   "commands": [
     {
       "name": "accept_history_learning",
@@ -502,20 +502,6 @@
       "implementation": "unimplemented"
     },
     {
-      "name": "get_capsule_snapshot",
-      "calledFrom": [
-        "src/lib/ipc/dictation.ts"
-      ],
-      "implementation": "unimplemented"
-    },
-    {
-      "name": "get_capsule_style_menu_request",
-      "calledFrom": [
-        "src/lib/ipc/dictation.ts"
-      ],
-      "implementation": "unimplemented"
-    },
-    {
       "name": "get_credentials",
       "calledFrom": [
         "src/lib/ipc/asr-credentials.ts"
@@ -530,51 +516,9 @@
       "implementation": "rust"
     },
     {
-      "name": "get_dictation_references_status",
-      "calledFrom": [
-        "src/api/dictationReferences.ts"
-      ],
-      "implementation": "unimplemented"
-    },
-    {
-      "name": "get_dictation_style_target",
-      "calledFrom": [
-        "src/lib/ipc/dictation.ts"
-      ],
-      "implementation": "unimplemented"
-    },
-    {
-      "name": "get_dictation_translation_target",
-      "calledFrom": [
-        "src/lib/ipc/dictation.ts"
-      ],
-      "implementation": "unimplemented"
-    },
-    {
       "name": "get_expression_profile",
       "calledFrom": [
         "src/lib/ipc/expression.ts"
-      ],
-      "implementation": "unimplemented"
-    },
-    {
-      "name": "get_hotkey_capability",
-      "calledFrom": [
-        "src/lib/ipc/hotkeys.ts"
-      ],
-      "implementation": "frontend mobile capability adapter"
-    },
-    {
-      "name": "get_hotkey_status",
-      "calledFrom": [
-        "src/lib/ipc/hotkeys.ts"
-      ],
-      "implementation": "frontend mobile capability adapter"
-    },
-    {
-      "name": "get_ime_backend_status",
-      "calledFrom": [
-        "src/lib/ipc/hotkeys.ts"
       ],
       "implementation": "unimplemented"
     },
@@ -670,13 +614,6 @@
       "implementation": "unimplemented"
     },
     {
-      "name": "get_windows_ime_status",
-      "calledFrom": [
-        "src/lib/ipc/hotkeys.ts"
-      ],
-      "implementation": "frontend mobile capability adapter"
-    },
-    {
       "name": "github_device_flow_cancel",
       "calledFrom": [
         "src/lib/ipc/github-oauth.ts"
@@ -696,13 +633,6 @@
         "src/lib/ipc/github-oauth.ts"
       ],
       "implementation": "rust"
-    },
-    {
-      "name": "handle_window_hotkey_event",
-      "calledFrom": [
-        "src/lib/ipc/dictation.ts"
-      ],
-      "implementation": "unimplemented"
     },
     {
       "name": "import_style_pack_from_zip",
@@ -908,13 +838,6 @@
       "implementation": "arkts"
     },
     {
-      "name": "pick_directory",
-      "calledFrom": [
-        "src/runtime/files.ts"
-      ],
-      "implementation": "unimplemented"
-    },
-    {
       "name": "pick_style_pack_zip",
       "calledFrom": [
         "src/runtime/files.ts"
@@ -1097,13 +1020,6 @@
       "implementation": "rust"
     },
     {
-      "name": "select_dictation_translation_target",
-      "calledFrom": [
-        "src/lib/ipc/dictation.ts"
-      ],
-      "implementation": "unimplemented"
-    },
-    {
       "name": "set_active_asr_provider",
       "calledFrom": [
         "src/lib/ipc/asr-credentials.ts"
@@ -1149,27 +1065,6 @@
       "name": "set_app_style_assignment",
       "calledFrom": [
         "src/lib/ipc/style-packs.ts"
-      ],
-      "implementation": "unimplemented"
-    },
-    {
-      "name": "set_capsule_language_menu",
-      "calledFrom": [
-        "src/lib/ipc/dictation.ts"
-      ],
-      "implementation": "unimplemented"
-    },
-    {
-      "name": "set_capsule_style_menu",
-      "calledFrom": [
-        "src/lib/ipc/dictation.ts"
-      ],
-      "implementation": "unimplemented"
-    },
-    {
-      "name": "set_capsule_transcript_visible",
-      "calledFrom": [
-        "src/lib/ipc/dictation.ts"
       ],
       "implementation": "unimplemented"
     },
@@ -1418,13 +1313,6 @@
         "src/lib/ipc/permissions.ts"
       ],
       "implementation": "arkts"
-    },
-    {
-      "name": "update_dictation_style",
-      "calledFrom": [
-        "src/lib/ipc/dictation.ts"
-      ],
-      "implementation": "unimplemented"
     },
     {
       "name": "update_setting_fields",

@@ -1,6 +1,3 @@
-//! Linux CPU ASR. Native libraries are loaded lazily, never at host startup.
-//! The desktop installer downloads and verifies pinned Sherpa/ONNX libraries.
-//! No GUI, GPU SDK, link-time native library or inference download at startup.
 use futures_util::future::BoxFuture;
 use openless_core::ports::{
     AudioConsumer, CapturedPcm, TextStreamSink, TranscriptOutput, TranscriptionSession,
@@ -44,7 +41,7 @@ struct State {
 }
 #[derive(Clone)]
 pub struct LinuxLocalAsrRuntime {
-    #[allow(dead_code)] // Retained for feature-disabled hosts' stable constructor/API.
+    #[allow(dead_code)]
     data_dir: PathBuf,
     root: Arc<Mutex<PathBuf>>,
     state: Arc<Mutex<State>>,
@@ -84,7 +81,6 @@ impl LinuxLocalAsrRuntime {
         if !self.supports_model(&target) {
             return Err(unsupported());
         }
-        // Ordinary use never downloads native code; activation/prepare installs explicitly.
         #[cfg(all(target_os = "linux", feature = "local-asr"))]
         engine::prepare_in(self.data_dir.clone(), false)
             .await
@@ -148,7 +144,6 @@ impl LinuxLocalAsrRuntime {
         if let Ok(executor) = tokio::runtime::Handle::try_current() {
             executor.spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(seconds.into())).await;
-                // Destruction can be expensive; never run it on the host/UI executor.
                 let _ = tokio::task::spawn_blocking(move || {
                     let mut state = this.state.lock().unwrap();
                     if this.generation.load(std::sync::atomic::Ordering::Acquire) == generation {
@@ -168,7 +163,6 @@ impl LinuxLocalAsrRuntime {
         tokio::task::spawn_blocking(move || {
             #[cfg(all(target_os = "linux", feature = "local-asr"))]
             {
-                // Native constructors, decode and destruction share one executor gate.
                 let state = this.state.lock().map_err(failure)?;
                 let recognizer = state
                     .recognizer
@@ -179,7 +173,6 @@ impl LinuxLocalAsrRuntime {
                 match &*recognizer {
                     Recognizer::Offline(r) => {
                         let mut texts = Vec::new();
-                        // Qwen's decoder has a bounded context; match desktop's 30s chunks.
                         let chunk_size = if state
                             .model
                             .as_deref()
@@ -232,6 +225,11 @@ impl LinuxLocalAsrRuntime {
     }
 }
 impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
+    #[cfg(all(target_os = "linux", feature = "local-asr"))]
+    fn sherpa_library(&self) -> Option<Arc<dyn SherpaLibrary>> {
+        Some(Arc::new(engine::Library(self.data_dir.clone())))
+    }
+
     fn engine_available(&self, runtime: LocalAsrRuntime) -> bool {
         AVAILABLE && runtime == LocalAsrRuntime::SherpaOnnx
     }
@@ -483,10 +481,7 @@ impl TranscriptionEngine for LinuxLocalAsrRuntime {
                 .map_err(failure)?
                 .join("sherpa-onnx")
                 .join(target.model_id());
-            // Snapshot under the load lock, not after another channel can replace it.
             let frozen = this.load_snapshot(target, dir, None, None).await?;
-            // Sessions retain the recognizer they started with: channel changes,
-            // release or storage rebind must never substitute another model mid-capture.
             let generation = frozen.generation;
             let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             #[cfg(all(target_os = "linux", feature = "local-asr"))]
@@ -610,8 +605,6 @@ impl TranscriptionSession for Session {
     }
 }
 
-/// Zipformer owns a stream per session. Only the worker touches native handles;
-/// audio callbacks enqueue PCM without taking the recognizer/decode lock.
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
 struct OnlineSession {
     input: Mutex<Option<tokio::sync::mpsc::Sender<Vec<u8>>>>,
@@ -647,7 +640,7 @@ impl OnlineSession {
                     unreachable!();
                 };
                 if cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                    drop(stream); // Native stream destruction shares the recognizer gate.
+                    drop(stream);
                     return Err(BackendError::new(
                         BackendErrorCode::InvalidState,
                         "Local ASR session cancelled",
@@ -713,43 +706,6 @@ impl OnlineSession {
     }
 }
 
-/// Support-library IPC uses the same verified installer as desktop Tauri.
-pub async fn engine_command(
-    operation: &str,
-    data_dir: PathBuf,
-) -> Result<serde_json::Value, BackendError> {
-    #[cfg(all(target_os = "linux", feature = "local-asr"))]
-    {
-        match operation {
-            "status" => {}
-            "prepare" => engine::prepare_in(data_dir, true).await.map_err(failure)?,
-            "cancel" => {
-                engine::cancel();
-                return Ok(serde_json::Value::Null);
-            }
-            "delete" => engine::remove_in(data_dir).await.map_err(failure)?,
-            _ => return Err(unsupported()),
-        }
-        serde_json::to_value(engine::status()).map_err(failure)
-    }
-    #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
-    {
-        let _ = (operation, data_dir);
-        Err(unsupported())
-    }
-}
-
-pub fn listen_engine_progress(listener: impl Fn(serde_json::Value) + Send + Sync + 'static) {
-    #[cfg(all(target_os = "linux", feature = "local-asr"))]
-    engine::listen(move |status| {
-        if let Ok(value) = serde_json::to_value(status) {
-            listener(value);
-        }
-    });
-    #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
-    let _ = listener;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -777,11 +733,11 @@ mod tests {
     #[ignore = "downloads the official pinned Sherpa and ONNX runtime"]
     async fn installs_and_loads_the_official_native_runtime() {
         let temp = tempfile::tempdir().unwrap();
-        let status = engine_command("prepare", temp.path().into()).await.unwrap();
-        assert_eq!(status["phase"], "ready");
-        assert_eq!(status["percent"], 100.0);
-        // Optional real model coverage without making the ordinary test suite
-        // download hundreds of MB or rely on an existing user cache.
+        let library = engine::Library(temp.path().to_owned());
+        library.prepare().await.unwrap();
+        let status = library.subscribe().borrow().clone();
+        assert_eq!(status.phase, SherpaPhase::Ready);
+        assert_eq!(status.percent, 100.0);
         if let Some(model_dir) = std::env::var_os("OPENLESS_TEST_SENSEVOICE_DIR") {
             let runtime = LinuxLocalAsrRuntime::new(temp.path().into(), temp.path().join("models"));
             let target =

@@ -961,9 +961,7 @@ impl PipelineDictationEngine {
 
             let archive = recording.archive();
             if let Err(error) = recording.stop().await {
-                // 录音设备中途掉线（蓝牙麦欠载/节点被挂起时报 "Device disconnected"）
-                // 不应丢掉已经流进 ASR 的内容：这里降级为警告继续转写，
-                // 由后续「未收到有效音频」守卫决定是否真的没有可识别内容。
+                // A disconnected input can still have buffered audio worth transcribing.
                 log::warn!(
                     "[dictation] recorder stop failed; transcribing the captured audio anyway: {error}"
                 );
@@ -1293,7 +1291,6 @@ impl PipelineDictationEngine {
             }
             let asr_elapsed_ms = asr_started.elapsed().as_millis() as u64;
             let asr_ms = Some(asr_elapsed_ms);
-            // 「听写很慢」时要能一句话看出慢在 ASR 还是慢在润色。
             log::info!(
                 "[asr] session_id={} provider={} label={:?} elapsed_ms={} chars={}",
                 session_id,
@@ -3234,8 +3231,6 @@ struct TranscriptProgressForwarder {
 
 impl TextStreamSink for TranscriptProgressForwarder {
     fn publish(&self, chunk: TextStreamChunk) -> Result<(), BackendError> {
-        // 流式转写每来一块就一条；它属于逐事件仪表，走 debug，
-        // 否则一次长听写就能把 info 层刷满。
         log::debug!(
             "[transcript] partial emitted session={} offset={} chars={}",
             self.session_id,

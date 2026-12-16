@@ -1,0 +1,117 @@
+.olchat-caret {
+  display: inline-block;
+  width: 6px;
+  height: 12px;
+  background: var(--color-foreground);
+  animation: olchat-pulse 0.9s var(--ease-in-out) infinite;
+  border-radius: var(--ol-radius);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .olchat-caret {
+    animation: none;
+  }
+}
+
+.olchat-answer {
+  font-family: var(--ol-font-body, var(--ol-font-sans));
+  max-width: var(--ol-reading-width, 72ch);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: inherit;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.olchat-answer .ol-prose-tail {
+  display: inline-block;
+  width: max-content;
+  max-width: 100%;
+  vertical-align: bottom;
+  text-wrap: wrap;
+}
+.olchat-answer pre,
+.olchat-answer pre code {
+  text-wrap: nowrap;
+  overflow-wrap: normal;
+}
+.olchat-answer strong {
+  font-weight: var(--ol-font-weight-semibold);
+}
+.olchat-answer p {
+  margin: 0 0 6px;
+}
+.olchat-answer p:last-child {
+  margin-bottom: 0;
+}
+.olchat-answer h1,
+.olchat-answer h2,
+.olchat-answer h3 {
+  margin: 10px 0 5px;
+  font-weight: var(--ol-font-weight-semibold);
+  line-height: 1.35;
+}
+.olchat-answer h1 {
+  font-size: 0.9375rem;
+}
+.olchat-answer h2 {
+  font-size: 0.875rem;
+}
+.olchat-answer h3 {
+  font-size: 0.8125rem;
+}
+.olchat-answer ul,
+.olchat-answer ol {
+  margin: 0 0 6px;
+  padding-left: 18px;
+}
+.olchat-answer li {
+  margin: 2px 0;
+}
+.olchat-answer code {
+  font-family: var(--ol-font-mono, ui-monospace, monospace);
+  font-size: 0.75rem;
+  padding: 1px 5px;
+  border-radius: var(--ol-radius);
+  background: var(--color-muted);
+}
+.olchat-answer pre {
+  margin: 0 0 6px;
+  padding: 8px 10px;
+  border-radius: var(--ol-control-radius);
+  background: var(--color-muted);
+  overflow-x: auto;
+}
+.olchat-answer pre code {
+  padding: 0;
+  background: transparent;
+}
+.olchat-answer a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.olchat-answer blockquote {
+  margin: 0 0 6px;
+  padding: 4px 0 4px 8px;
+  border-left: 2px solid var(--color-border);
+  color: var(--color-muted-foreground);
+}
+.olchat-answer hr {
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  margin: 8px 0;
+}
+
+@keyframes olchat-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.94);
+  }
+}

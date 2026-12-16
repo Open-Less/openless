@@ -1,4 +1,3 @@
-/// `cubic-bezier(x1, y1, x2, y2)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ease(pub f32, pub f32, pub f32, pub f32);
 
@@ -19,16 +18,27 @@ impl Ease {
             let u = 1.0 - s;
             3.0 * u * u * s * a + 3.0 * u * s * s * b + s * s * s
         };
-        let (mut low, mut high) = (0.0_f32, 1.0_f32);
-        for _ in 0..24 {
-            let mid = (low + high) * 0.5;
-            if bezier(x1, x2, mid) < t {
-                low = mid;
-            } else {
-                high = mid;
+        let (mut low, mut high, mut s) = (0.0_f32, 1.0_f32, t);
+        for _ in 0..16 {
+            let error = bezier(x1, x2, s) - t;
+            if error.abs() <= 1e-7 {
+                break;
             }
+            if error < 0.0 {
+                low = s;
+            } else {
+                high = s;
+            }
+            let u = 1.0 - s;
+            let slope = 3.0 * (u * u * x1 + 2.0 * u * s * (x2 - x1) + s * s * (1.0 - x2));
+            let next = s - error / slope;
+            s = if next > low && next < high {
+                next
+            } else {
+                (low + high) * 0.5
+            };
         }
-        bezier(y1, y2, (low + high) * 0.5)
+        bezier(y1, y2, s)
     }
 }
 
@@ -70,7 +80,6 @@ impl Tween {
         now < self.start + self.delay + self.duration && self.from != self.to
     }
 
-    /// Retarget from the current value; an unchanged target keeps running.
     pub fn set(&mut self, now: f64, to: f32, duration: f64, delay: f64, ease: Ease) {
         if to == self.to {
             return;
@@ -113,14 +122,30 @@ impl Spring {
     }
 
     pub fn step(&mut self, dt: f32) {
-        let mut remaining = dt.clamp(0.0, 0.05);
-        while remaining > 0.0 {
-            let h = remaining.min(1.0 / 240.0);
-            let force = -self.stiffness * (self.value - self.target) - self.damping * self.velocity;
-            self.velocity += force / self.mass * h;
-            self.value += self.velocity * h;
-            remaining -= h;
+        if dt <= 0.0 || (self.value == self.target && self.velocity == 0.0) {
+            return;
         }
+        let displacement = self.value - self.target;
+        let decay = self.damping / (2.0 * self.mass);
+        let frequency2 = self.stiffness / self.mass;
+        let gap = decay * decay - frequency2;
+        let (c, s) = if gap > 1e-5 {
+            let root = gap.sqrt();
+            let slow = ((root - decay) * dt).exp();
+            let fast = ((-root - decay) * dt).exp();
+            ((slow + fast) * 0.5, (slow - fast) / (2.0 * root))
+        } else {
+            let envelope = (-decay * dt).exp();
+            if gap < -1e-5 {
+                let root = (-gap).sqrt();
+                let (sin, cos) = (root * dt).sin_cos();
+                (envelope * cos, envelope * sin / root)
+            } else {
+                (envelope, envelope * dt)
+            }
+        };
+        self.value = self.target + (c + decay * s) * displacement + s * self.velocity;
+        self.velocity = (c - decay * s) * self.velocity - frequency2 * s * displacement;
         if !self.active() {
             self.value = self.target;
             self.velocity = 0.0;
@@ -135,6 +160,152 @@ impl Spring {
         self.value = value;
         self.target = value;
         self.velocity = 0.0;
+    }
+}
+
+pub fn visual_voice(raw: f32) -> f32 {
+    const GATE: f32 = 0.012;
+    const CEILING: f32 = 0.34;
+    let gated = ((raw - GATE) / (CEILING - GATE)).clamp(0.0, 1.0);
+    let eased = gated * gated * (3.0 - 2.0 * gated);
+    eased.max(0.0).powf(0.42)
+}
+
+const ENVELOPE: [f32; 11] = [
+    0.22, 0.34, 0.48, 0.65, 0.82, 1.0, 0.82, 0.65, 0.48, 0.34, 0.22,
+];
+
+#[derive(Default)]
+pub struct Waveform {
+    smoothed: f32,
+    previous: Option<f64>,
+    active: Option<bool>,
+}
+
+impl Waveform {
+    pub fn heights(&mut self, now: f64, level: f32, active: bool, reduced: bool) -> [f32; 11] {
+        if self.active != Some(active) {
+            self.active = Some(active);
+            self.smoothed = 0.0;
+            self.previous = None;
+        }
+        let voice = if active {
+            ((level - 0.008) / 0.32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if reduced {
+            self.smoothed = voice * (1.0 - (-16.0_f32 / 35.0).exp());
+        } else {
+            let dt = self.previous.map_or(16.0, |previous| {
+                ((now - previous) * 1000.0).min(50.0) as f32
+            });
+            self.previous = Some(now);
+            let tau = if voice > self.smoothed { 35.0 } else { 90.0 };
+            self.smoothed += (voice - self.smoothed) * (1.0 - (-dt / tau).exp());
+        }
+        let phase = (now * 1000.0 / 85.0) as f32;
+        let strength = self.smoothed.powf(0.6);
+        std::array::from_fn(|index| {
+            let ripple = if reduced {
+                1.0
+            } else {
+                0.86 + 0.14 * (phase + index as f32 * 0.8).sin()
+            };
+            1.5 + 14.5 * strength * ENVELOPE[index] * ripple
+        })
+    }
+
+    pub fn settling(&self) -> bool {
+        self.smoothed > 0.0001
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ProcessingSweep {
+    session_id: String,
+    started_at: Option<f64>,
+    finishing: Option<(f64, f32)>,
+}
+
+impl ProcessingSweep {
+    const ASYMPTOTIC_CAP: f64 = 0.93;
+    const ADVANCE_SECS: f64 = 4.2;
+    const SURGE_SECS: f64 = 0.22;
+    const FADE_DELAY_SECS: f64 = 0.18;
+    const FADE_DURATION_SECS: f64 = 0.22;
+
+    fn curve(elapsed: f64) -> f32 {
+        let progress = (elapsed / Self::ADVANCE_SECS) as f32;
+        Self::ASYMPTOTIC_CAP as f32 * Ease(0.16, 0.82, 0.3, 1.0).at(progress)
+    }
+
+    pub fn update(
+        &mut self,
+        now: f64,
+        session_id: &str,
+        phase: &str,
+        leaving: bool,
+        reduced: bool,
+    ) {
+        if reduced {
+            self.started_at = None;
+            self.finishing = None;
+            self.session_id.clear();
+            return;
+        }
+        let processing = matches!(phase, "transcribing" | "polishing");
+        if processing && !leaving {
+            if self.started_at.is_none() || self.session_id != session_id {
+                self.session_id.clear();
+                self.session_id.push_str(session_id);
+                self.started_at = Some(now);
+                self.finishing = None;
+            }
+            return;
+        }
+
+        let finished_normally =
+            (phase == "completed" || (processing && leaving)) && self.session_id == session_id;
+        if finished_normally {
+            if let Some(started) = self.started_at.take() {
+                self.finishing = Some((now, Self::curve(now - started)));
+            }
+            if let Some((finish_at, _)) = self.finishing {
+                if (now - finish_at) >= Self::FADE_DELAY_SECS + Self::FADE_DURATION_SECS {
+                    self.finishing = None;
+                }
+            }
+        } else {
+            self.started_at = None;
+            self.finishing = None;
+            self.session_id.clear();
+        }
+    }
+
+    pub fn sample(&self, now: f64) -> Option<(f32, f32)> {
+        if let Some(started) = self.started_at {
+            return Some((Self::curve(now - started), 1.0));
+        }
+        let (finish_at, from) = self.finishing?;
+        let dt = (now - finish_at).max(0.0);
+        if dt >= Self::FADE_DELAY_SECS + Self::FADE_DURATION_SECS {
+            return None;
+        }
+        let u = (dt / Self::SURGE_SECS).clamp(0.0, 1.0) as f32;
+        let eased = MORPH.at(u);
+        let progress = from + (1.0 - from) * eased;
+        let alpha = if dt <= Self::FADE_DELAY_SECS {
+            1.0
+        } else {
+            1.0 - Ease(0.0, 0.0, 0.58, 1.0)
+                .at(((dt - Self::FADE_DELAY_SECS) / Self::FADE_DURATION_SECS) as f32)
+        };
+        Some((progress, alpha))
+    }
+
+    pub fn active(&self, now: f64) -> bool {
+        self.sample(now).is_some()
     }
 }
 

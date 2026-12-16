@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-The Android app uses a Tauri WebView for settings and native Kotlin services for the keyboard, overlay, and Accessibility integration. The [Android runtime flow](../../docs/architecture.md#移动端输入法) describes the runtime behavior.
+The Android app uses a Tauri WebView for settings and native Kotlin services for the keyboard, overlay, and Accessibility integration. The [Android runtime flow](../../docs/architecture.md#mobile-and-reference-clients) describes the runtime behavior.
 
 ## Source map
 

@@ -1,8 +1,5 @@
 import { getRuntimeEnvironment } from './environment';
 import { invokeHarmony } from '../lib/harmonyBridge';
-import { invokeHttp, isHttpBridge } from '../lib/httpBridge';
-import { invokeGtk } from '../lib/gtkBridge';
-import { listenHostEvent } from '../lib/hostEventBus';
 
 export const BACKEND_CONTRACT_VERSION = '2.0.0';
 
@@ -21,8 +18,7 @@ export function validateStartupSnapshot(snapshot: StartupSnapshot): StartupSnaps
   return snapshot;
 }
 
-export async function waitForNativeBridge(host: 'tauri' | 'harmony' | 'linux'): Promise<void> {
-  if (host === 'linux') return;
+export async function waitForNativeBridge(host: 'tauri' | 'harmony'): Promise<void> {
   const isReady = () =>
     host === 'harmony'
       ? typeof globalThis.window?.OpenLessHarmonyApi?.invoke === 'function'
@@ -36,12 +32,11 @@ export async function waitForNativeBridge(host: 'tauri' | 'harmony' | 'linux'): 
 }
 
 async function invokeNative<T>(
-  host: 'tauri' | 'harmony' | 'linux',
+  host: 'tauri' | 'harmony',
   command: string,
   args?: Record<string, unknown>,
 ): Promise<T> {
   if (host === 'harmony') return invokeHarmony<T>(command, args);
-  if (host === 'linux') return isHttpBridge ? invokeHttp<T>(command, args) : invokeGtk<T>(command, args);
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<T>(command, args);
 }
@@ -83,7 +78,6 @@ export async function listenTauriEvent<T>(
   onEvent: (payload: T) => void,
 ): Promise<() => void> {
   const { host } = getRuntimeEnvironment();
-  if (host === 'linux') return listenHostEvent(name, (payload) => onEvent(payload as T));
   if (host !== 'tauri') return () => {};
   await requireBackendReady();
   const { listen } = await import('@tauri-apps/api/event');

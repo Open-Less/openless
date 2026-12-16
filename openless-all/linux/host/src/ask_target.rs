@@ -1,5 +1,3 @@
-//! Invocation-bound standalone Ask writeback. No synthetic paste, focus
-//! stealing, PRIMARY selection or recapture at delivery time.
 #[cfg(test)]
 mod tests;
 use futures_util::future::BoxFuture;
@@ -12,8 +10,6 @@ use std::sync::{
     Arc,
 };
 
-/// Native implementations validate their retained snapshot before claiming the
-/// effect. A false claim is a hard no-write boundary, not a clipboard fallback.
 pub trait AskNativeTarget: Send + Sync {
     fn available(&self) -> bool {
         true
@@ -58,8 +54,6 @@ impl FcitxTarget {
             selection: None,
             used: AtomicBool::new(false),
         };
-        // An old addon lacks this method; do not silently use its weaker
-        // ordinary-dictation entry point. AT-SPI or retained result is safe.
         let captured = crate::fcitx5::send_bool_message("CaptureAskTarget", |message| {
             message.append1(target.ticket.clone())
         })
@@ -78,7 +72,6 @@ impl FcitxTarget {
 impl Drop for FcitxTarget {
     fn drop(&mut self) {
         let ticket = self.ticket.clone();
-        // Cleanup must not hold the coordinator/state lock across D-Bus.
         let _ = std::thread::Builder::new()
             .name("openless-ask-release".into())
             .spawn(move || {

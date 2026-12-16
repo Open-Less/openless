@@ -1,0 +1,325 @@
+mod catalog;
+mod experimental;
+mod library;
+use super::*;
+use openless_core::{
+    BackendEventKind as Event, LocalAsrDownloadPhase as DownloadPhase, LocalAsrModel,
+    LocalAsrModelCard, LocalAsrRemoteInfo, LocalAsrRuntime as Runtime, LocalAsrRuntimeStatus,
+    LocalAsrSettings, LocalAsrStorageSettings, LocalAsrTarget, LocalAsrTestResult,
+    experimental_asr::ExperimentalAsrStatus,
+};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
+
+#[derive(Default)]
+pub(super) struct Models {
+    scan: u64,
+    loading: bool,
+    again: bool,
+    error: Option<SharedString>,
+    experimental: Vec<ExperimentalAsrStatus>,
+    watch: Option<Task<()>>,
+    storage: Option<LocalAsrStorageSettings>,
+    engines: Vec<Engine>,
+    busy: HashSet<String>,
+    download: BTreeMap<String, (u64, u64)>,
+    preparing: Option<String>,
+    detail: Option<Detail>,
+    test: Option<LocalAsrTestResult>,
+    filter: Option<Runtime>,
+    library: bool,
+    pub(super) support: Option<library::Support>,
+}
+struct Engine {
+    settings: LocalAsrSettings,
+    status: Option<LocalAsrRuntimeStatus>,
+    models: Vec<LocalAsrModel>,
+}
+struct Detail {
+    target: LocalAsrTarget,
+    card: Option<LocalAsrModelCard>,
+    info: Option<LocalAsrRemoteInfo>,
+    loading: bool,
+}
+fn bytes(n: u64) -> String {
+    if n >= 1024 * 1024 * 1024 {
+        format!("{:.2} GB", n as f64 / 1073741824.)
+    } else if n >= 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / 1048576.)
+    } else {
+        format!("{} KB", n.div_ceil(1024))
+    }
+}
+fn progress_bar(now: u64, total: u64, p: Palette) -> Div {
+    let percent = (now as f64 / total.max(1) as f64).clamp(0., 1.) as f32;
+    row()
+        .gap(dp(10.))
+        .child(
+            div().h(dp(6.)).flex_1().rounded_full().bg(p.line).child(
+                div()
+                    .w(relative(percent))
+                    .h_full()
+                    .bg(p.blue)
+                    .rounded_full(),
+            ),
+        )
+        .child(
+            p.numeric(
+                if total > 0 {
+                    format!(
+                        "{} / {}  ·  {:.0}%",
+                        bytes(now),
+                        bytes(total),
+                        percent * 100.
+                    )
+                } else {
+                    bytes(now)
+                },
+                12.,
+                p.muted,
+            )
+            .min_w(dp(152.))
+            .justify_end()
+            .flex_shrink_0(),
+        )
+}
+impl Workspace {
+    fn on_models(&self) -> bool {
+        self.page == Page::Settings && matches!(self.settings.sub, "models" | "localModels")
+    }
+    pub(super) fn model_event(&mut self, event: &Event, cx: &mut Context<Self>) {
+        let visible = self.on_models();
+        let models = &mut self.settings.models;
+        match event {
+            Event::LocalAsrDownloadProgress(update) => {
+                let key = &update.model_id;
+                if matches!(
+                    update.phase,
+                    DownloadPhase::Progress | DownloadPhase::Started
+                ) {
+                    models
+                        .download
+                        .insert(key.clone(), (update.bytes_downloaded, update.bytes_total));
+                } else {
+                    models.download.remove(key);
+                    if let Some(error) = &update.error {
+                        models.error = Some(error.clone().into())
+                    }
+                    if visible {
+                        self.fetch_models(cx)
+                    }
+                }
+                if visible {
+                    cx.notify()
+                }
+            }
+            Event::LocalAsrPrepareProgress(update) => {
+                models.preparing = if matches!(
+                    update.phase,
+                    openless_core::LocalAsrPreparePhase::Finished
+                        | openless_core::LocalAsrPreparePhase::Failed
+                ) {
+                    None
+                } else {
+                    Some(update.label.clone())
+                };
+                if visible {
+                    cx.notify()
+                }
+            }
+            Event::LocalAsrEngineChanged(state) => {
+                if let Some(engine) = models
+                    .engines
+                    .iter_mut()
+                    .find(|e| e.settings.runtime == state.runtime)
+                {
+                    engine.status = Some(state.clone())
+                }
+                if visible {
+                    cx.notify()
+                }
+            }
+            _ => {}
+        }
+    }
+    pub(crate) fn fetch_models(&mut self, cx: &mut Context<Self>) {
+        if self.on_models() && self.settings.models.support.is_none() {
+            self.watch_library(cx);
+        }
+        let core = self.desktop.core.clone();
+        let models = &mut self.settings.models;
+        if models.loading {
+            models.again = true;
+            return;
+        }
+        models.loading = true;
+        models.scan += 1;
+        let generation = models.scan;
+        self.work(
+            cx,
+            async move {
+                let mut engines = Vec::new();
+                let mut experimental = Vec::new();
+                let mut storage = None;
+                if cfg!(target_os = "macos") {
+                    if let Some(api) = core.services().experimental_asr.clone() {
+                        experimental = tokio::task::spawn_blocking(move || api.status()).await??;
+                    }
+                } else {
+                    let api = &core.services().local_asr;
+                    storage = api.storage_settings().await.ok();
+                    for runtime in [Runtime::SherpaOnnx, Runtime::Foundry, Runtime::Generic] {
+                        if runtime == Runtime::Foundry && !cfg!(windows) {
+                            continue;
+                        }
+                        let (settings, models, status) = tokio::join!(
+                            api.settings(runtime),
+                            api.list_models(runtime),
+                            api.runtime_status(runtime)
+                        );
+                        if let (Ok(settings), Ok(models)) = (settings, models)
+                            && !models.is_empty()
+                        {
+                            engines.push(Engine {
+                                settings,
+                                models,
+                                status: status.ok(),
+                            })
+                        }
+                    }
+                }
+                Ok((engines, experimental, storage))
+            },
+            move |s, result, cx| {
+                let state = &mut s.settings.models;
+                if generation != state.scan {
+                    return;
+                }
+                state.loading = false;
+                match result {
+                    Ok((engines, experimental, storage)) => {
+                        state.engines = engines;
+                        state.experimental = experimental;
+                        state.storage = storage;
+                    }
+                    Err(e) => state.error = Some(e.to_string().into()),
+                }
+                if std::mem::take(&mut state.again) {
+                    s.fetch_models(cx)
+                } else if s.on_models() {
+                    s.watch_model_progress(cx)
+                }
+            },
+        );
+    }
+    fn watch_model_progress(&mut self, cx: &mut Context<Self>) {
+        use openless_core::experimental_asr::ExperimentalAsrPhase::*;
+        let m = &mut self.settings.models;
+        m.watch = None;
+        if !m
+            .experimental
+            .iter()
+            .any(|v| matches!(v.phase, Downloading | Preparing | Removing))
+        {
+            return;
+        }
+        m.watch = Some(cx.spawn(async move |weak, cx| {
+            Timer::after(Duration::from_millis(650)).await;
+            let _ = weak.update(cx, |s, cx| {
+                if s.on_models() {
+                    s.fetch_models(cx)
+                }
+            });
+        }));
+    }
+    fn model_op<T: Send + 'static>(
+        &mut self,
+        key: String,
+        op: impl Future<Output = anyhow::Result<T>> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settings.models.busy.insert(key.clone()) {
+            return;
+        }
+        self.settings.models.error = None;
+        self.work(cx, op, move |s, result, cx| {
+            s.settings.models.busy.remove(&key);
+            match result {
+                Ok(value) => done(s, value, cx),
+                Err(e) => s.settings.models.error = Some(e.to_string().into()),
+            }
+            s.fetch_models(cx);
+            s.refresh_channels(cx);
+        });
+        cx.notify();
+    }
+    pub(crate) fn model_content(&self, cx: &Context<Self>) -> Div {
+        let state = &self.settings.models;
+        let p = self.p;
+        let mut body = col().gap(dp(12.));
+        if let Some(text) = &state.error {
+            body = body.child(
+                row()
+                    .gap(dp(8.))
+                    .child(paragraph(text.clone(), 13., p.red).flex_1())
+                    .child(
+                        p.button("retry-models", self.t("common.retry"))
+                            .on_press(self.click(cx, |s, _, cx| {
+                                s.settings.models.error = None;
+                                s.fetch_models(cx)
+                            })),
+                    ),
+            )
+        }
+        if let Some(support) = &state.support {
+            body = body.child(self.library_controls(support, cx));
+        }
+        if state.loading && state.engines.is_empty() && state.experimental.is_empty() {
+            return body.child(label(self.t("common.loading"), 13., p.muted));
+        }
+        if cfg!(target_os = "macos") {
+            body.child(self.experimental_models(cx))
+        } else {
+            body.child(self.model_library(cx))
+        }
+    }
+    pub(crate) fn local_model_choice(&self, provider: &str, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let Some(engine) = self.settings.models.engines.iter().find(|v| {
+            v.settings.provider_id == provider || v.settings.runtime.provider_id() == provider
+        }) else {
+            return div();
+        };
+        let mut options = Vec::new();
+        let mut targets = Vec::new();
+        for item in engine.models.iter().filter(|v| v.installed) {
+            options.push((
+                SharedString::from(item.display_name.clone()),
+                engine.settings.active_model == item.target.model_id(),
+            ));
+            targets.push(item.target.clone())
+        }
+        if options.is_empty() {
+            return paragraph(self.t("settings.providers.localModelEmpty"), 13., p.muted);
+        }
+        let name = options
+            .iter()
+            .find(|v| v.1)
+            .map(|v| v.0.clone())
+            .unwrap_or_else(|| self.t("localAsr.modelSelectPlaceholder"));
+        self.setting(
+            "settings.providers.localModelLabel",
+            "",
+            self.picker(
+                "local-model-choice",
+                name,
+                options,
+                cx,
+                move |s, index, _, cx| s.use_local_model(targets[index].clone(), false, cx),
+            ),
+        )
+    }
+}
