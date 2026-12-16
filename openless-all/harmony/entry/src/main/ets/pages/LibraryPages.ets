@@ -94,6 +94,7 @@ export struct VocabPage {
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
 
   @State private entries: DictionaryEntry[] = [];
+  @State private trashPressed: boolean = false;
   @State private presets: VocabPreset[] = [];
   @State private query: string = '';
   /** Optional search is opened from the native More menu. */
@@ -567,19 +568,62 @@ export struct VocabPage {
     Menu() {
       MenuItem({ content: '词库预设' }).onClick(() => this.openSheet(SHEET_PRESETS))
       MenuItem({ content: '选择词条' }).onClick(() => this.enterSelection())
-      MenuItem({ content: '清空' }).enabled(this.entries.length > 0).onClick(() => this.confirmClear())
+      MenuItem() {
+        Column() {
+          Divider().strokeWidth(1).color(Palette.lineStrong())
+          Row() {
+            Text('清空词库').fontSize(16).fontColor(Palette.danger()).layoutWeight(1)
+            this.vocabTrash(17, false)
+          }.width('100%').height(44)
+        }.width('100%')
+      }.enabled(this.entries.length > 0).onClick(() => this.confirmClear())
     }
   }
 
   @Builder
+  vocabTrash(size: number, pressed: boolean) {
+    Stack({ alignContent: Alignment.Top }) {
+      Stack() {
+        Row().width(size * 10 / 16).height(size * 10 / 16)
+          .borderRadius({ topLeft: 2, topRight: 2, bottomLeft: 4, bottomRight: 4 })
+          .backgroundColor(Palette.danger()).opacity(0.35)
+        Row({ space: size / 12 }) {
+          ForEach([0, 1], () => {
+            Row().width(size / 12).height(size * 5 / 16).borderRadius(1).backgroundColor(Palette.danger())
+          })
+        }
+      }.offset({ y: size * 5 / 16 })
+      Column() {
+        Row().width(size * 3 / 16).height(size * 1.5 / 16).borderRadius(1).backgroundColor(Palette.danger())
+        Row().width(size * 12 / 16).height(size * 1.5 / 16).borderRadius(1).backgroundColor(Palette.danger())
+      }
+      .rotate({ angle: pressed ? -6 : 0, centerX: 0, centerY: '100%' })
+      .translate({ y: size * (pressed ? 0.75 : 1) / 16 })
+      .animation({ duration: pressed ? 100 : 240, curve: Curve.EaseOut })
+    }.width(size).height(size)
+  }
+
+  @Builder
   selectionFooter() {
-    Row({ space: Space.sm }) {
-      Text('已选 ' + this.selectedIds.length.toString() + ' 项').fontSize(Type.label)
-        .fontColor(Palette.text1()).layoutWeight(1)
-      TextButton({ label: this.busy ? '删除中…' : '删除所选', symbol: 'delete', tone: 'danger',
-        usable: !this.busy && this.selectedIds.length > 0, onTap: () => this.confirmBatchDelete() })
+    Stack({ alignContent: Alignment.End }) {
+      Text('已选中 ' + this.selectedIds.length.toString() + ' 条').fontSize(Type.label)
+        .fontColor(Palette.text1()).width('100%').textAlign(TextAlign.Center)
+      Button({ type: ButtonType.Circle, stateEffect: false }) {
+        this.vocabTrash(19, this.trashPressed)
+      }
+      .width(44).height(44).backgroundColor(Color.Transparent)
+      .accessibilityText(this.busy ? '删除中' : '删除所选词条')
+      .enabled(!this.busy && this.selectedIds.length > 0)
+      .opacity(this.busy || this.selectedIds.length === 0 ? 0.35 : 1)
+      .scale({ x: this.trashPressed ? 0.9 : 1, y: this.trashPressed ? 0.9 : 1 })
+      .animation({ duration: 140, curve: Curve.EaseOut })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) this.trashPressed = true;
+        if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.trashPressed = false;
+      })
+      .onClick(() => this.confirmBatchDelete())
     }
-    .width('100%').constraintSize({ minHeight: 48 }).padding({ left: Space.md, right: Space.xs })
+    .width('100%').constraintSize({ minHeight: 48 }).padding({ left: Space.xs, right: Space.xs })
     .backgroundColor(Palette.card()).borderRadius(Radius.card).clip(true)
     .margin({ bottom: 0 })
   }
