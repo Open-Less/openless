@@ -22,6 +22,14 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
 
+// Leave time for native microphone startup without recording on ordinary taps.
+// Respect explicit keyboard preferences and extended system accessibility timeouts.
+internal fun spaceVoiceHoldMs(prefs: android.content.SharedPreferences): Long {
+    val system = ViewConfiguration.getLongPressTimeout()
+    val fallback = if (system > 500) system else 250
+    return prefs.getInt("ime_hold_delay", fallback).coerceIn(200, 1000).toLong()
+}
+
 internal class ImeTypingPanel(
     context: Context,
     private val palette: ImePalette,
@@ -277,7 +285,7 @@ internal class ImeTypingPanel(
                     cancelSpace = { finish(true) }
                     key.isPressed = true
                     key.parent?.requestDisallowInterceptTouchEvent(true)
-                    key.postDelayed(hold, holdDelay())
+                    key.postDelayed(hold, spaceVoiceHoldMs(uxPrefs))
                 }
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> finish(true)
                 MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> if (pointer >= 0) {
@@ -2415,7 +2423,9 @@ internal class ImeTypingPanel(
             val letter = currentLayer == ImeKeyboardLayer.LETTERS && key.letter in 'a'..'z'
             val swipeDp = uxPrefs.getInt("ime_swipe_distance", if (letter) 31 else 26).coerceIn(if (letter) 26 else 16, 64)
             val policy = ImeTouchArbiter.Policy(touchSlop,maxOf(dpf(swipeDp.toFloat()),touchSlop*1.8f),
-                maxOf(touchSlop*1.4f,dpf(if (letter) 23f else 18f)),dpf(20f),dpf(48f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(20f) else dpf(14f),holdDelay(),this@ImeTypingPanel.policy.repeatIntervalMs,
+                maxOf(touchSlop*1.4f,dpf(if (letter) 23f else 18f)),dpf(20f),dpf(48f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(20f) else dpf(14f),
+                if (kind == ImeTouchArbiter.Kind.SPACE) spaceVoiceHoldMs(uxPrefs) else holdDelay(),
+                this@ImeTypingPanel.policy.repeatIntervalMs,
                 uxPrefs.getInt("ime_swipe_delay",0).coerceIn(0,300).toLong())
             arbiter.down(pointerId,behavior,policy,x,y,time,physicalMulti=physicalPointerCount>1)
             parent?.requestDisallowInterceptTouchEvent(true)

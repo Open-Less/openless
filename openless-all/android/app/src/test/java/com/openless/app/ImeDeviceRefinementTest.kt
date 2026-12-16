@@ -25,7 +25,8 @@ class ImeDeviceRefinementTest {
     private fun layout(v:View){v.layoutParams?.let{it.width=1080;it.height=900};v.measure(View.MeasureSpec.makeMeasureSpec(1080,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(900,View.MeasureSpec.EXACTLY));v.layout(0,0,1080,900)}
     private fun event(panel:View,key:View,action:Int,dx:Float=0f,dy:Float=0f){
         val r=Rect(0,0,key.width,key.height);(panel as ViewGroup).offsetDescendantRectToMyCoords(key,r)
-        MotionEvent.obtain(10,20,action,r.exactCenterX()+dx,r.exactCenterY()+dy,0).also{panel.dispatchTouchEvent(it);it.recycle()}
+        val now = android.os.SystemClock.uptimeMillis()
+        MotionEvent.obtain(now,now,action,r.exactCenterX()+dx,r.exactCenterY()+dy,0).also{panel.dispatchTouchEvent(it);it.recycle()}
     }
     @Test fun nextWaveToolsAndEveryLocalPanelClosesFromLogoWithoutBottomReturn() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
@@ -111,12 +112,29 @@ class ImeDeviceRefinementTest {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c=owner.get();val p=ImePalette.resolve(false);val header=ImeKeyboardHeader(c,p,View(c),null,{},{},{},{})
             var starts=0;var clicks=0;val ends=mutableListOf<Boolean>()
-            val panel=ImeTypingPanel(c,p,header,{},{},{starts++;true},{ends+=it},onToolbarVoice={clicks++})
+            val actions = mutableListOf<ImeKeyAction>()
+            val panel=ImeTypingPanel(c,p,header,{actions+=it},{},{starts++;true},{ends+=it},onToolbarVoice={clicks++})
             c.setContentView(panel);panel.renderKeyboard(ImeKeyboardLayer.LETTERS,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"Enter",false);layout(panel)
             val voice=panel.findViewWithTag<View>("ime-key-space")
-            event(panel,voice,MotionEvent.ACTION_DOWN);shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(650));assertEquals(1,starts)
+            val main = shadowOf(Looper.getMainLooper())
+            event(panel,voice,MotionEvent.ACTION_DOWN)
+            main.idleFor(Duration.ofMillis(180))
+            event(panel,voice,MotionEvent.ACTION_UP)
+            main.idleFor(Duration.ofMillis(120))
+            assertEquals(listOf(ImeKeyAction.Space), actions)
+            assertEquals(0, starts)
+            event(panel,voice,MotionEvent.ACTION_DOWN)
+            main.idleFor(Duration.ofMillis(290))
+            assertEquals(1, starts)
             event(panel,voice,MotionEvent.ACTION_UP);assertEquals(listOf(false),ends);assertEquals(0,clicks)
-            event(panel,voice,MotionEvent.ACTION_DOWN);shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(650));event(panel,voice,MotionEvent.ACTION_CANCEL)
+            c.getSharedPreferences("openless_ime_ui", 0).edit().putInt("ime_hold_delay", 500).commit()
+            event(panel,voice,MotionEvent.ACTION_DOWN)
+            main.idleFor(Duration.ofMillis(350))
+            assertEquals(1, starts)
+            main.idleFor(Duration.ofMillis(200))
+            assertEquals(2, starts)
+            event(panel,voice,MotionEvent.ACTION_CANCEL)
+            assertEquals(listOf(ImeKeyAction.Space), actions)
             assertEquals(listOf(false,true),ends)
         }
     }

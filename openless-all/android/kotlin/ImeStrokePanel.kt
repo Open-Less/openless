@@ -469,8 +469,7 @@ internal class ImeStrokePanel(
         description = ui("空格，长按说话", "Space, hold to speak"),
         onAction = { onCommand("space") },
         onHold = { onCommand("voice_hold") },
-        holdDelay = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
-            .getInt("ime_hold_delay", android.view.ViewConfiguration.getLongPressTimeout()).coerceIn(200, 1000).toLong(),
+        holdDelay = spaceVoiceHoldMs(context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)),
         labelSize = 15f,
     )
 
