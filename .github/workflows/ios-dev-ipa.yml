@@ -65,6 +65,7 @@ jobs:
 
   ios-device-build:
     name: iOS Unsigned Device IPA
+    needs: ios-test
     runs-on: xcode-27
     timeout-minutes: 60
     steps:

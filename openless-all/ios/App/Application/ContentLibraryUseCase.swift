@@ -112,21 +112,50 @@ final class ContentLibraryUseCase: ObservableObject {
     lastHistoryFromDate = fromDate
     lastHistoryToDate = toDate
 
-    var payload: [String: Any] = ["limit": limit, "offset": offset]
-    if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      payload["query"] = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    if let fromDate { payload["fromDate"] = HistoryFormatting.isoString(fromDate) }
-    if let toDate { payload["toDate"] = HistoryFormatting.isoString(toDate) }
+    let pageLimit = max(1, limit)
+    let trimmedQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalizedQuery = (trimmedQuery?.isEmpty == false) ? trimmedQuery : nil
+    let fromDateISO = fromDate.map(HistoryFormatting.isoString)
+    let toDateISO = toDate.map(HistoryFormatting.isoString)
 
     let task = Task { @MainActor [weak self] in
       guard let self else { return }
+      func makePayload(pageOffset: Int) -> [String: Any] {
+        var payload: [String: Any] = ["limit": pageLimit, "offset": pageOffset]
+        if let normalizedQuery { payload["query"] = normalizedQuery }
+        if let fromDateISO { payload["fromDate"] = fromDateISO }
+        if let toDateISO { payload["toDate"] = toDateISO }
+        return payload
+      }
       do {
-        let data = try await self.core.send(action: "listHistory", payload: payload)
+        let firstData = try await self.core.send(action: "listHistory", payload: makePayload(pageOffset: offset))
         try Task.checkCancellation()
         guard self.historyState.revision == revision else { return }
-        let entries = try Self.decodeHistoryList(from: data)
-        let sorted = HistoryFormatting.newestFirst(entries)
+        let firstPage = try Self.decodeHistoryList(from: firstData)
+
+        var collected = firstPage.entries
+        if offset == 0, var targetTotal = firstPage.total, targetTotal > collected.count, !firstPage.entries.isEmpty {
+          var seenIDs = Set(collected.map(\.id))
+          var nextOffset = firstPage.entries.count
+          var remainingPages = 100
+          while nextOffset < targetTotal && remainingPages > 0 {
+            remainingPages -= 1
+            let nextData = try await self.core.send(action: "listHistory", payload: makePayload(pageOffset: nextOffset))
+            try Task.checkCancellation()
+            guard self.historyState.revision == revision else { return }
+            let nextPage = try Self.decodeHistoryList(from: nextData)
+            if nextPage.entries.isEmpty { break }
+            for entry in nextPage.entries where seenIDs.insert(entry.id).inserted {
+              collected.append(entry)
+            }
+            nextOffset += nextPage.entries.count
+            if let latestTotal = nextPage.total {
+              targetTotal = min(targetTotal, latestTotal)
+            }
+          }
+        }
+
+        let sorted = HistoryFormatting.newestFirst(collected)
         if offset > 0, let existing = self.historyState.value {
           let existingIDs = Set(existing.map(\.id))
           self.historyState.value = existing + sorted.filter { !existingIDs.contains($0.id) }
@@ -1058,16 +1087,22 @@ final class ContentLibraryUseCase: ObservableObject {
     onLibraryCapabilitiesChanged?(packs, activeID, targets, defaultLang)
   }
 
-  private static func decodeHistoryList(from data: Data) throws -> [CoreHistoryEntry] {
+  private struct HistoryPage {
+    let entries: [CoreHistoryEntry]
+    let total: Int?
+  }
+
+  private static func decodeHistoryList(from data: Data) throws -> HistoryPage {
     if let entries = try? JSONDecoder().decode([CoreHistoryEntry].self, from: data) {
-      return entries
+      return HistoryPage(entries: entries, total: nil)
     }
     struct Wrapped: Decodable {
       let entries: [CoreHistoryEntry]?
       let items: [CoreHistoryEntry]?
+      let total: Int?
     }
     let wrapped = try JSONDecoder().decode(Wrapped.self, from: data)
-    return wrapped.entries ?? wrapped.items ?? []
+    return HistoryPage(entries: wrapped.entries ?? wrapped.items ?? [], total: wrapped.total)
   }
 
   private static func decodeActivityStats(from data: Data) throws -> CoreActivityStats {

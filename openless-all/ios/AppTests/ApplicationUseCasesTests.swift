@@ -277,6 +277,39 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     XCTAssertEqual(useCase.visibleHistory.map(\.id), ["h1"])
   }
 
+  @MainActor
+  func testLoadHistoryFetchesAllSubsequentPagesWhenTotalExceedsPageLimit() async throws {
+    let core = MockCoreControlPort()
+    let mailbox = MockVoiceMailboxPort()
+    let allEntries: [[String: Any]] = [
+      ["id": "h3", "createdAt": "2026-12-09T12:00:00Z", "finalText": "第三条", "rawTranscript": "第三条"],
+      ["id": "h2", "createdAt": "2026-12-09T11:00:00Z", "finalText": "第二条", "rawTranscript": "第二条"],
+      ["id": "h1", "createdAt": "2026-12-09T10:00:00Z", "finalText": "第一条", "rawTranscript": "第一条"],
+    ]
+    var requestedOffsets: [Int] = []
+    core.handlers["listHistory"] = { payload in
+      let offset = payload["offset"] as? Int ?? 0
+      let limit = payload["limit"] as? Int ?? 100
+      requestedOffsets.append(offset)
+      let start = min(offset, allEntries.count)
+      let end = min(start + limit, allEntries.count)
+      let slice = Array(allEntries[start..<end])
+      return try JSONSerialization.data(withJSONObject: [
+        "items": slice,
+        "total": allEntries.count,
+        "limit": limit,
+        "offset": offset,
+      ])
+    }
+
+    let useCase = ContentLibraryUseCase(core: core, mailbox: mailbox)
+    await useCase.loadHistory(limit: 2)
+
+    XCTAssertEqual(requestedOffsets, [0, 2])
+    XCTAssertEqual(useCase.visibleHistory.map(\.id), ["h3", "h2", "h1"])
+    XCTAssertNil(useCase.historyState.error)
+  }
+
   // MARK: - VoiceSessionUseCase
 
   @MainActor
