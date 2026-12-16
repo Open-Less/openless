@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -121,25 +119,19 @@ private fun SettingsReadyContent(
     val query = state.query.trim()
     val matchedSections = settingsRouteSearchSections(snapshot, query, draft)
 
-    LazyColumn(
+    Column(
         modifier = modifier
             .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
     ) {
-        item {
-            if (matchedSections.input.isNotEmpty()) SettingsSection("input", "Input & voice", matchedSections.input)
-        }
-        item { SettingsAppearanceSection(state, draft, onIntent, visible = matchedSections.appearance.isNotEmpty()) }
-        item {
-            SettingsRetentionSection(state, draft, onIntent, visible = matchedSections.retention.isNotEmpty())
-        }
-        item {
-            if (matchedSections.about.isNotEmpty()) SettingsSection("about", "Help & about", matchedSections.about)
-        }
-        if (!matchedSections.hasVisibleSections) item {
+        if (matchedSections.input.isNotEmpty()) SettingsSection("input", "Input & voice", matchedSections.input)
+        SettingsAppearanceSection(state, draft, onIntent, visible = matchedSections.appearance.isNotEmpty())
+        SettingsRetentionSection(state, draft, onIntent, visible = matchedSections.retention.isNotEmpty())
+        if (matchedSections.about.isNotEmpty()) SettingsSection("about", "Help & about", matchedSections.about)
+        if (!matchedSections.hasVisibleSections) {
             BasicText("No settings match this search.", style = tokens.typography.body)
         }
-        if (query.isBlank()) item {
+        if (query.isBlank()) {
             BasicText(
                 text = SETTINGS_ROUTE_VERSION,
                 modifier = Modifier
@@ -149,7 +141,7 @@ private fun SettingsReadyContent(
                 style = tokens.typography.caption.copy(color = tokens.colors.contentSecondary),
             )
         }
-        item { SettingsFeedback(state, onIntent) }
+        SettingsFeedback(state, onIntent)
     }
 }
 
