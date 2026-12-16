@@ -12,7 +12,6 @@ import {
   CardPressModifier,
   IconButton,
   CheckMark,
-  CapsuleChip,
   CapsuleTrack,
   EmptyHint,
   ErrorNote,
@@ -75,12 +74,7 @@ const SHEET_STYLE_CONTENT: string = 'style-content';
  */
 const VOCAB_SOURCES: string[] = ['全部', '自动记忆', '手动添加'];
 
-/** iOS `sourceFilters`: All has no glyph; learned uses sparkles, manual uses a book. */
-const VOCAB_CHIPS: CapsuleChip[] = [
-  { label: '全部', symbol: '', tint: 'neutral' },
-  { label: '自动记忆', symbol: 'sparkles', tint: 'teal' },
-  { label: '手动添加', symbol: 'vocab', tint: 'neutral' }
-];
+
 const LEARNED_VOCAB_NOTE: string = '从手改中自动收集';
 
 const LIBRARY_FILTERS: string[] = ['全部', '已启用', '已停用'];
@@ -522,11 +516,7 @@ export struct VocabPage {
       if (this.searchOpen && !this.selecting) {
         SearchField({ placeholder: '搜索词条', value: this.query, onInput: (value: string) => { this.query = value; } })
       }
-      CapsuleTrack({ chips: VOCAB_CHIPS, selected: this.source, onSelect: (index: number) => {
-        if (this.busy || index === this.source) return;
-        this.source = index;
-        this.selectedIds = [];
-      } })
+      this.sourceTrack()
       if (this.error.length > 0) {
         ErrorNote({ message: this.error, onRetry: () => this.reload() })
       }
@@ -633,6 +623,55 @@ export struct VocabPage {
   }
 
   @Builder
+  entryAction(label: string, icon: Resource, ink: ResourceColor, action: () => void) {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Row() {
+        Text(label).fontSize(16).fontWeight(FontWeight.Medium).fontColor(ink)
+        Image(icon).width(17).height(17).fillColor(ink)
+      }.width('100%').justifyContent(FlexAlign.SpaceBetween)
+    }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 6, right: 6 })
+      .borderRadius(12).backgroundColor(Color.Transparent).hoverEffect(HoverEffect.Highlight)
+      .enabled(!this.busy).accessibilityText(label).onClick(action)
+  }
+
+  @Builder
+  sourceTrack() {
+    Stack({ alignContent: Alignment.Start }) {
+      // Move by a full cell, including the 3vp gap.
+      Row() {
+        Row().width('100%').height(34).borderRadius(17).backgroundColor(Palette.card())
+          .border({ width: 0.75, color: Palette.surfaceEdge() })
+          .shadow({ radius: 8, offsetY: 2, color: '#171C3872' })
+      }.width('33.333333%').padding({ left: 1.5, right: 1.5 })
+        .translate({ x: (this.source * 100).toString() + '%' })
+        .animation({ duration: 280, curve: Curve.FastOutSlowIn })
+        .hitTestBehavior(HitTestMode.None)
+      Row() {
+        ForEach(VOCAB_SOURCES, (label: string, index: number) => {
+          Button({ type: ButtonType.Capsule, stateEffect: false }) {
+            Row({ space: 4 }) {
+              if (index !== 0) {
+                Image(index === 1 ? $r('app.media.vocab_sparkles') : $r('app.media.vocab_pencil'))
+                  .width(13).height(13).fillColor(index === this.source ? Palette.text1() : Palette.text2())
+              }
+              Text(label).minFontSize(11).maxFontSize(14).maxLines(1)
+                .fontWeight(index === this.source ? 600 : 500)
+                .fontColor(index === this.source ? Palette.text1() : Palette.text2())
+            }.width('100%').justifyContent(FlexAlign.Center)
+          }.layoutWeight(1).height(34).padding(0).backgroundColor(Color.Transparent)
+            .accessibilitySelected(index === this.source).accessibilityText(label)
+            .onClick(() => {
+              if (this.busy || index === this.source) return;
+              this.source = index;
+              this.selectedIds = [];
+            })
+        }, (label: string) => label)
+      }.width('100%')
+    }.width('100%').padding({ left: 2.5, right: 2.5, top: 4, bottom: 4 })
+      .backgroundColor(Palette.control()).borderRadius(21)
+  }
+
+  @Builder
   wordRow(entry: DictionaryEntry) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
@@ -648,10 +687,15 @@ export struct VocabPage {
             }
           }.hitTestBehavior(HitTestMode.None)
         }
-        Text(entry.phrase).fontSize(Type.body).fontColor(entry.enabled === true ? Palette.text1() : Palette.text2())
+        Text(entry.phrase).fontSize(Type.body)
+          .fontColor(entry.enabled === true ? Palette.text1() : (this.selecting ? Palette.text2() : Palette.text3()))
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (entry.enabled !== true) {
-          Text('已停用').fontSize(Type.caption).fontColor(Palette.text3())
+          if (this.selecting) {
+            Text('已停用').fontSize(Type.caption).fontColor(Palette.text3())
+          } else {
+            Text('停用').fontSize(12).fontWeight(FontWeight.Medium).fontColor(Palette.text3()).offset({ y: -10 })
+          }
         }
       }
       .width('100%').constraintSize({ minHeight: 54 }).padding({ left: 18, right: 18 })
@@ -946,12 +990,13 @@ export struct VocabPage {
         Text(this.formError()).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
       }
       if (this.sheetMode === SHEET_DETAIL) {
-        Row({ space: Space.sm }) {
-          TextButton({ label: this.detailEnabled() ? '停用词条' : '启用词条', tone: 'quiet', usable: !this.busy,
-            onTap: () => this.setEnabled(!this.detailEnabled()) })
-          Blank().layoutWeight(1)
-          TextButton({ label: '删除词条', tone: 'danger', usable: !this.busy,
-            onTap: () => this.confirmRemoveSelected() })
+        Column() {
+          Divider().strokeWidth(0.5).color(Palette.line())
+          this.entryAction(this.detailEnabled() ? '停用词条' : '启用词条',
+            this.detailEnabled() ? $r('app.media.vocab_stop') : $r('app.media.vocab_check'), Palette.text1(),
+            () => this.setEnabled(!this.detailEnabled()))
+          Divider().strokeWidth(0.5).color(Palette.line()).opacity(0.55).width('calc(100% - 12vp)')
+          this.entryAction('删除词条', $r('app.media.vocab_trash'), Palette.danger(), () => this.confirmRemoveSelected())
         }.width('100%')
       }
     }
