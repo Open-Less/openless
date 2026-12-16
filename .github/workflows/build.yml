@@ -199,9 +199,6 @@ jobs:
           ')"
 
           need_frontend=false
-          if [ "$android" = true ]; then
-            need_frontend=true
-          fi
 
           release_signing=false
           if [ "$INPUT_RELEASE_SIGNING" = "true" ] && [ -n "$INPUT_SOURCE_REF" ]; then
