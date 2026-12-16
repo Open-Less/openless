@@ -268,16 +268,28 @@ nonisolated enum AppDesign {
     static let peelDuration: TimeInterval = 0.18
     static let gentle = Animation.easeOut(duration: 0.20)
 
+    // Continuity Motion Tokens (fast-in, slow-out cubic-bezier(0.32, 0.72, 0, 1))
+    static func continuity(duration: Double) -> Animation {
+      .timingCurve(0.32, 0.72, 0.0, 1.0, duration: duration)
+    }
+    static let reduceMotionFade = Animation.easeOut(duration: 0.15)
+    static let fullScreenExpand = Animation.timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.50)
+    static let panelDrawerExpand = Animation.timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.40)
+    static let tabCapsuleLead = Animation.timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.28)
+    static let tabCapsuleTrail = Animation.timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.43)
+    static let inScreenReorder = Animation.easeInOut(duration: 0.30)
+    static let menuStaggerStep: Double = 0.025
+
     // Loading thresholds (Rule 2: 300ms delay, 500ms min hold)
     static let loadingDelayMs: UInt64 = 300
     static let loadingMinVisibleMs: UInt64 = 500
 
     static func resolve(_ animation: Animation, reduceMotion: Bool) -> Animation {
-      reduceMotion ? .easeOut(duration: 0.12) : animation
+      reduceMotion ? reduceMotionFade : animation
     }
 
     static func resolveExit(reduceMotion: Bool) -> Animation {
-      reduceMotion ? .easeOut(duration: 0.10) : exitEaseIn
+      reduceMotion ? reduceMotionFade : exitEaseIn
     }
   }
 }

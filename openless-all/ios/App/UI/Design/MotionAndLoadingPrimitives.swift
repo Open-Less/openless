@@ -158,21 +158,36 @@ struct DelayedSkeletonContainer<Skeleton: View, Content: View>: View {
 
 // MARK: - 3. Principle 1d: Background Recession Behind Dialogs & Previews
 
-/// Smoothly recedes underlying page content to `scale(0.95)` + `blur(4pt)` over `360ms`
-/// on `cubic-bezier(0.2, 0.9, 0.1, 1)` with zero bounce. Under Reduce Motion, skips scale/blur.
+/// Smoothly recedes underlying page content to `scale(0.94)` over `continuity` curve
+/// (supports both discrete boolean and interactive 0...1 drag-linked progress).
+/// Under Reduce Motion, skips scaling and blur completely.
 struct BackgroundRecessionModifier: ViewModifier {
-  let isRecessed: Bool
+  let progress: CGFloat
+  let interactive: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+  init(isRecessed: Bool) {
+    self.progress = isRecessed ? 1.0 : 0.0
+    self.interactive = false
+  }
+
+  init(progress: CGFloat, interactive: Bool = false) {
+    self.progress = min(1.0, max(0.0, progress))
+    self.interactive = interactive
+  }
+
   func body(content: Content) -> some View {
+    let clamped = min(1.0, max(0.0, progress))
+    let scale: CGFloat = reduceMotion ? 1.0 : (1.0 - 0.06 * clamped)
     content
-      .scaleEffect(isRecessed && !reduceMotion ? 0.95 : 1.0, anchor: .center)
-      .blur(radius: isRecessed && !reduceMotion ? 4.0 : 0.0)
+      .scaleEffect(scale, anchor: .center)
       .animation(
-        isRecessed
-          ? AppDesign.Motion.resolve(AppDesign.Motion.backgroundRecess, reduceMotion: reduceMotion)
-          : AppDesign.Motion.resolveExit(reduceMotion: reduceMotion),
-        value: isRecessed
+        interactive
+          ? nil
+          : (clamped > 0.01
+            ? AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.44), reduceMotion: reduceMotion)
+            : AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.34), reduceMotion: reduceMotion)),
+        value: clamped
       )
   }
 }
@@ -1065,11 +1080,33 @@ extension View {
     modifier(BackgroundRecessionModifier(isRecessed: isRecessed))
   }
 
+  func backgroundRecession(progress: CGFloat, interactive: Bool = false) -> some View {
+    modifier(BackgroundRecessionModifier(progress: progress, interactive: interactive))
+  }
+
   func staggeredEntrance(index: Int, stepSeconds: Double = AppDesign.Motion.listStaggerStep) -> some View {
     modifier(StaggeredEntranceModifier(index: index, stepSeconds: stepSeconds))
   }
 
   func sheetContentEntrance() -> some View {
     modifier(SheetContentEntranceModifier())
+  }
+
+  /// Attaches `matchedGeometryEffect` only when Reduce Motion is off so Reduce Motion
+  /// strictly removes displacement/scaling and keeps pure ~150ms opacity cross-fades.
+  @ViewBuilder
+  func matchedGeometryIfMotion<ID: Hashable>(
+    id: ID,
+    in namespace: Namespace.ID,
+    properties: MatchedGeometryProperties = .frame,
+    anchor: UnitPoint = .center,
+    isSource: Bool = true,
+    reduceMotion: Bool
+  ) -> some View {
+    if reduceMotion {
+      self
+    } else {
+      self.matchedGeometryEffect(id: id, in: namespace, properties: properties, anchor: anchor, isSource: isSource)
+    }
   }
 }

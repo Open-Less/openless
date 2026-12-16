@@ -555,7 +555,7 @@ struct FloatingLiquidSearchBar: View {
 
   private var morphAnimation: Animation {
     AppDesign.Motion.resolve(
-      isExpanded ? AppDesign.Motion.toolbarWiden : AppDesign.Motion.exitEaseIn,
+      AppDesign.Motion.continuity(duration: isExpanded ? 0.38 : 0.34),
       reduceMotion: reduceMotion
     )
   }
@@ -583,7 +583,7 @@ struct FloatingLiquidSearchBar: View {
           let showClear = !text.isEmpty && !focused
           Button {
             AppHaptics.selection()
-            withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+            withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion)) {
               text = ""
             }
           } label: {
@@ -609,7 +609,7 @@ struct FloatingLiquidSearchBar: View {
         if isExpanded {
           Button {
             AppHaptics.selection()
-            let exitAnim = AppDesign.Motion.resolve(AppDesign.Motion.exitEaseIn, reduceMotion: reduceMotion)
+            let exitAnim = AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.34), reduceMotion: reduceMotion)
             withAnimation(exitAnim) {
               text = ""
               focused = false
@@ -627,8 +627,8 @@ struct FloatingLiquidSearchBar: View {
             reduceMotion
               ? .opacity
               : .asymmetric(
-                insertion: .offset(x: -8).combined(with: .scale(scale: 0.96)).combined(with: .opacity),
-                removal: .opacity
+                insertion: .offset(x: 16).combined(with: .scale(scale: 0.92)).combined(with: .opacity),
+                removal: .offset(x: 10).combined(with: .opacity)
               )
           )
           .accessibilityLabel("关闭搜索")

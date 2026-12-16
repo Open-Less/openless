@@ -447,7 +447,14 @@ struct KeyboardTrialView: View {
                     Task { await voice.finishSession() }
                   }
                 )
-                .transition(.opacity)
+                .transition(
+                  reduceMotion
+                    ? .opacity
+                    : .asymmetric(
+                      insertion: .scale(scale: 0.34, anchor: .trailing).combined(with: .opacity),
+                      removal: .scale(scale: 0.38, anchor: .trailing).combined(with: .opacity)
+                    )
+                )
               } else {
                 HStack {
                   VStack(alignment: .leading, spacing: 3) {
@@ -470,12 +477,19 @@ struct KeyboardTrialView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .transition(.opacity)
+                .transition(
+                  reduceMotion
+                    ? .opacity
+                    : .asymmetric(
+                      insertion: .opacity,
+                      removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading))
+                    )
+                )
               }
             }
             .frame(minHeight: 68)
             .animation(
-              AppDesign.Motion.resolve(AppDesign.Motion.toolbarSurface, reduceMotion: reduceMotion),
+              AppDesign.Motion.resolve(AppDesign.Motion.panelDrawerExpand, reduceMotion: reduceMotion),
               value: voice.phase.isBusy
             )
 

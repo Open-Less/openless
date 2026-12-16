@@ -17,6 +17,8 @@ private extension View {
 }
 
 private struct DictusCandidateButtonStyle: ButtonStyle {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .background(
@@ -25,8 +27,11 @@ private struct DictusCandidateButtonStyle: ButtonStyle {
           .padding(.vertical, 6)
           .padding(.horizontal, 2)
       )
-      .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
-      .animation(.easeOut(duration: configuration.isPressed ? 0.04 : 0.14), value: configuration.isPressed)
+      .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1.0)
+      .animation(
+        reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: configuration.isPressed ? 0.04 : 0.14),
+        value: configuration.isPressed
+      )
   }
 }
 
@@ -140,17 +145,39 @@ struct DictusToolbarView: View {
     )
   }
 
+  private var recordingOverlayTransition: AnyTransition {
+    if reduceMotion {
+      return .opacity
+    }
+    return .asymmetric(
+      insertion: .scale(scale: 0.32, anchor: .trailing).combined(with: .opacity),
+      removal: .scale(scale: 0.36, anchor: .trailing).combined(with: .opacity)
+    )
+  }
+
   var body: some View {
+    let recordingActive = model.showsToolbarRecordingOverlay
     ZStack {
       // Keep `idleToolbar` mounted while hold-to-talk is active so `DictusVoiceCapsuleButton`'s
       // `DragGesture.onEnded` is never destroyed mid-hold when `voicePhase` flips to `.preparing`.
-      if !model.showsToolbarRecordingOverlay || model.isToolbarVoiceHolding {
+      if !recordingActive || model.isToolbarVoiceHolding {
         idleToolbar
-          .opacity(model.showsToolbarRecordingOverlay || model.showsCandidates ? 0 : 1)
-          .allowsHitTesting(!model.showsCandidates && (!model.showsToolbarRecordingOverlay || model.isToolbarVoiceHolding))
+          .opacity(recordingActive || model.showsCandidates ? 0 : 1)
+          .scaleEffect(
+            x: (recordingActive && !reduceMotion) ? 0.96 : 1.0,
+            y: 1.0,
+            anchor: .trailing
+          )
+          .animation(
+            reduceMotion
+              ? .easeOut(duration: 0.15)
+              : .easeOut(duration: recordingActive ? 0.12 : 0.20),
+            value: recordingActive
+          )
+          .allowsHitTesting(!model.showsCandidates && (!recordingActive || model.isToolbarVoiceHolding))
       }
 
-      if model.showsToolbarRecordingOverlay {
+      if recordingActive {
         DictusLiveRecordingOverlayHost(
           audioMeter: model.audioMeter,
           phase: model.voicePhase,
@@ -162,7 +189,7 @@ struct DictusToolbarView: View {
           onConfirm: model.onVoiceConfirm
         )
         .allowsHitTesting(!model.isToolbarVoiceHolding)
-        .transition(.identity)
+        .transition(recordingOverlayTransition)
       } else if model.showsCandidates {
         candidateStrip
           .transition(toolbarOverlayTransition)
@@ -171,8 +198,14 @@ struct DictusToolbarView: View {
     .background { urlBridge.environmentCapture }
     .animation(
       reduceMotion
-        ? .easeOut(duration: 0.14)
-        : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.16),
+        ? .easeOut(duration: 0.15)
+        : .timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.38),
+      value: recordingActive
+    )
+    .animation(
+      reduceMotion
+        ? .easeOut(duration: 0.15)
+        : .timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.22),
       value: model.showsCandidates
     )
     .frame(maxWidth: .infinity)
@@ -336,7 +369,10 @@ struct DictusToolbarView: View {
           .accessibilityLabel(Text(verbatim: model.localizer.text("开始说话")))
         }
       }
-      .animation(.easeOut(duration: 0.16), value: model.canUndoVoiceInsertion)
+      .animation(
+        reduceMotion ? .easeOut(duration: 0.15) : .timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.24),
+        value: model.canUndoVoiceInsertion
+      )
     }
     .overlay {
       if let banner = model.statusBanner, !banner.isEmpty {
@@ -353,7 +389,7 @@ struct DictusToolbarView: View {
           .transition(.opacity)
       }
     }
-    .animation(.easeOut(duration: 0.16), value: model.statusBanner)
+    .animation(.easeOut(duration: reduceMotion ? 0.15 : 0.16), value: model.statusBanner)
     .padding(.horizontal, 4)
   }
 
@@ -586,6 +622,7 @@ private struct CandidateFlowLayout: Layout {
 
 private struct CandidateTileButtonStyle: ButtonStyle {
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func makeBody(configuration: Configuration) -> some View {
     let restingFill = colorScheme == .dark
@@ -607,8 +644,8 @@ private struct CandidateTileButtonStyle: ButtonStyle {
         RoundedRectangle(cornerRadius: 10, style: .continuous)
           .strokeBorder(borderStroke, lineWidth: 0.5)
       }
-      .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
-      .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+      .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1.0)
+      .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.12), value: configuration.isPressed)
   }
 }
 

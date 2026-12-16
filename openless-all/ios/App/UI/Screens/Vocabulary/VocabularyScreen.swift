@@ -17,12 +17,16 @@ struct VocabularyScreen: View {
 
   @State private var selectedSource: VocabularySource = .all
   @State private var searchQuery = ""
+  @FocusState private var searchFocused: Bool
   @State private var selectedIDs: Set<String> = []
   @State private var itemFrames: [String: CGRect] = [:]
   @State private var dragSelectingMode: Bool? = nil
   @State private var dragVisitedIDs: Set<String> = []
   @State private var departingIDs: Set<String> = []
   @State private var groupEditorTarget: GroupEditorSheetTarget?
+  @State private var cardFrameRegistry = GlobalFrameRegistry()
+  @State private var editingSourceID: String?
+  @AccessibilityFocusState private var focusedEntryID: String?
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.appAccentColor) private var appAccentColor
@@ -141,7 +145,7 @@ struct VocabularyScreen: View {
                 ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { idx, entry in
                   vocabularyRow(entry)
                     .staggeredEntrance(index: idx)
-                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                    .transition(.opacity)
                     .background {
                       if router.vocabSelectionMode {
                         GeometryReader { proxy in
@@ -154,6 +158,10 @@ struct VocabularyScreen: View {
                     }
                 }
               }
+              .animation(
+                AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+                value: filteredEntries.map(\.id)
+              )
               .coordinateSpace(name: "vocabListSpace")
               .onPreferenceChange(VocabItemFramePreferenceKey.self) { frames in
                 itemFrames = frames
@@ -350,6 +358,17 @@ struct VocabularyScreen: View {
     .onChange(of: selectedIDs) { ids in
       router.vocabSelectedCount = ids.count
     }
+    .onReceive(dialogAPI.$wordSheet.map { $0?.sourceID }.removeDuplicates()) { activeSourceID in
+      if activeSourceID == nil, let previousID = editingSourceID {
+        editingSourceID = nil
+        Task { @MainActor in
+          try? await Task.sleep(for: .milliseconds(60))
+          focusedEntryID = previousID
+        }
+      } else {
+        editingSourceID = activeSourceID
+      }
+    }
     .onAppear {
       router.onVocabBatchDelete = { confirmBatchDelete() }
       router.onVocabBatchSync = { syncSelectedToKeyboard() }
@@ -364,39 +383,78 @@ struct VocabularyScreen: View {
   // MARK: - Fixed Top Search Bar Only (Dictionary Switch & Source Filter Moved Into Top-Right `···` Menu)
 
   private var fixedTopControls: some View {
-    HStack(spacing: 8) {
-      KubaiLineIcon(.search, size: 16, strokeWidth: 1.9)
-        .foregroundStyle(AppDesign.inkSecondary)
-      TextField("搜索词条", text: $searchQuery)
-        .textFieldStyle(.plain)
-        .font(.subheadline)
-        .foregroundStyle(AppDesign.ink)
-    }
-    .padding(.leading, 14)
-    .padding(.trailing, 38)
-    .frame(height: 44)
-    .overlay(alignment: .trailing) {
-      let showClear = !searchQuery.isEmpty
-      Button {
-        AppHaptics.selection()
-        searchQuery = ""
-      } label: {
-        KubaiLineIcon(.xmark, size: 11, strokeWidth: 2.3)
+    let searchActive = searchFocused || !searchQuery.isEmpty
+    return HStack(spacing: 8) {
+      HStack(spacing: 8) {
+        KubaiLineIcon(.search, size: 16, strokeWidth: 1.9)
           .foregroundStyle(AppDesign.inkSecondary)
-          .frame(width: 24, height: 24)
-          .liquidGlassCircle(interactive: true)
-          .frame(width: 40, height: 40)
-          .contentShape(Rectangle())
+        TextField("搜索词条", text: $searchQuery)
+          .textFieldStyle(.plain)
+          .font(.subheadline)
+          .foregroundStyle(AppDesign.ink)
+          .focused($searchFocused)
+          .submitLabel(.search)
       }
-      .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
-      .padding(.trailing, 2)
-      .opacity(showClear ? 1 : 0)
-      .scaleEffect(showClear || reduceMotion ? 1 : 0.85)
-      .allowsHitTesting(showClear)
-      .accessibilityHidden(!showClear)
-      .animation(AppDesign.Motion.resolve(.easeOut(duration: 0.16), reduceMotion: reduceMotion), value: showClear)
+      .padding(.leading, 14)
+      .padding(.trailing, 38)
+      .frame(maxWidth: .infinity)
+      .frame(height: 44)
+      .overlay(alignment: .trailing) {
+        let showClear = !searchQuery.isEmpty && !searchFocused
+        Button {
+          AppHaptics.selection()
+          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion)) {
+            searchQuery = ""
+          }
+        } label: {
+          KubaiLineIcon(.xmark, size: 11, strokeWidth: 2.3)
+            .foregroundStyle(AppDesign.inkSecondary)
+            .frame(width: 24, height: 24)
+            .liquidGlassCircle(interactive: true)
+            .frame(width: 40, height: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+        .padding(.trailing, 2)
+        .opacity(showClear ? 1 : 0)
+        .scaleEffect(showClear || reduceMotion ? 1 : 0.85)
+        .allowsHitTesting(showClear)
+        .accessibilityHidden(!showClear)
+        .animation(AppDesign.Motion.resolve(.easeOut(duration: 0.16), reduceMotion: reduceMotion), value: showClear)
+        .accessibilityLabel("清空搜索内容")
+      }
+      .liquidGlassCapsule(interactive: false)
+
+      if searchActive {
+        Button {
+          AppHaptics.selection()
+          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.34), reduceMotion: reduceMotion)) {
+            searchQuery = ""
+            searchFocused = false
+          }
+        } label: {
+          KubaiLineIcon(.xmark, size: 16, strokeWidth: 2.2)
+            .foregroundStyle(AppDesign.ink)
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .liquidGlassCircle(interactive: true)
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle())
+        .transition(
+          reduceMotion
+            ? .opacity
+            : .asymmetric(
+              insertion: .offset(x: 16).combined(with: .scale(scale: 0.92)).combined(with: .opacity),
+              removal: .offset(x: 10).combined(with: .opacity)
+            )
+        )
+        .accessibilityLabel("关闭搜索")
+      }
     }
-    .liquidGlassCapsule(interactive: false)
+    .animation(
+      AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.36), reduceMotion: reduceMotion),
+      value: searchActive
+    )
   }
 
   private func groupPhraseRow(_ phrase: String, in group: CoreVocabularyGroup) -> some View {
@@ -458,7 +516,7 @@ struct VocabularyScreen: View {
               .foregroundStyle(.white)
           }
         }
-        .transition(.scale(scale: 0.7).combined(with: .opacity))
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.72).combined(with: .opacity))
       }
 
       RigidCardContainer {
@@ -499,6 +557,9 @@ struct VocabularyScreen: View {
         .padding(.vertical, 10)
         .frame(minHeight: 60)
       }
+      .registerGlobalFrame(id: entry.id, in: cardFrameRegistry)
+      .opacity(editingSourceID == entry.id ? 0 : 1)
+      .accessibilityFocused($focusedEntryID, equals: entry.id)
       .onTapGesture(perform: activate)
       .onLongPressGesture(minimumDuration: 0.35) {
         AppHaptics.impact(.medium)
@@ -574,11 +635,15 @@ struct VocabularyScreen: View {
 
   private func openEditWordEditor(_ entry: CoreVocabularyEntry) {
     let existing = content.visibleVocabulary.map(\.phrase)
+    let sourceFrame = cardFrameRegistry.frame(for: entry.id)
+    editingSourceID = entry.id
     dialogAPI.presentWordEditor(
       title: "编辑词条",
       initialPhrase: entry.phrase,
       existingPhrases: existing,
       editingOriginalPhrase: entry.phrase,
+      sourceID: entry.id,
+      sourceFrame: sourceFrame,
       isEnabled: entry.enabled,
       onToggleEnabled: {
         Task {
@@ -613,13 +678,13 @@ struct VocabularyScreen: View {
   private func enterSelectionMode(initialID: String? = nil) {
     selectedIDs = initialID.map { [$0] } ?? []
     router.vocabSelectedCount = selectedIDs.count
-    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion)) {
       router.vocabSelectionMode = true
     }
   }
 
   private func exitSelectionMode() {
-    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion)) {
       router.vocabSelectionMode = false
       selectedIDs.removeAll()
       router.vocabSelectedCount = 0

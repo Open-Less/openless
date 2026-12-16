@@ -755,14 +755,16 @@ final class KeyboardViewController: UIInputViewController {
       }
       if candidateDrawerContainer.isHidden {
         candidateDrawerContainer.alpha = 0
-        candidateDrawerContainer.transform = reduceMotion ? .identity : CGAffineTransform(translationX: 0, y: -10)
+        candidateDrawerContainer.transform = reduceMotion
+          ? .identity
+          : CGAffineTransform(translationX: 0, y: -14).scaledBy(x: 0.96, y: 0.92)
       }
       candidateDrawerContainer.isHidden = false
       candidateDrawerContainer.isUserInteractionEnabled = true
       keyPlaneContainer.isUserInteractionEnabled = false
 
       let animator = UIViewPropertyAnimator(
-        duration: reduceMotion ? 0.14 : 0.30,
+        duration: reduceMotion ? 0.15 : 0.38,
         timingParameters: makePanelOpenTiming()
       )
       animator.addAnimations {
@@ -770,7 +772,7 @@ final class KeyboardViewController: UIInputViewController {
         self.candidateDrawerContainer.transform = .identity
         self.keyPlaneContainer.alpha = 0
         if !reduceMotion {
-          self.keyPlaneContainer.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+          self.keyPlaneContainer.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
         }
       }
       animator.addCompletion { [weak self] _ in
@@ -794,17 +796,17 @@ final class KeyboardViewController: UIInputViewController {
         keyPlaneContainer.isUserInteractionEnabled = true
         if keyPlaneContainer.alpha < 0.05 {
           keyPlaneContainer.alpha = 0
-          keyPlaneContainer.transform = reduceMotion ? .identity : CGAffineTransform(scaleX: 0.96, y: 0.96)
+          keyPlaneContainer.transform = reduceMotion ? .identity : CGAffineTransform(scaleX: 0.94, y: 0.94)
         }
       }
       let animator = UIViewPropertyAnimator(
-        duration: reduceMotion ? 0.12 : 0.22,
+        duration: reduceMotion ? 0.15 : 0.34,
         timingParameters: makePanelCloseTiming()
       )
       animator.addAnimations {
         self.candidateDrawerContainer.alpha = 0
         if !reduceMotion {
-          self.candidateDrawerContainer.transform = CGAffineTransform(translationX: 0, y: -8)
+          self.candidateDrawerContainer.transform = CGAffineTransform(translationX: 0, y: -12).scaledBy(x: 0.96, y: 0.92)
         }
         if !self.isClipboardVisible {
           self.keyPlaneContainer.alpha = 1
@@ -861,7 +863,9 @@ final class KeyboardViewController: UIInputViewController {
     isClipboardVisible = true
     if clipboardContainer.isHidden {
       clipboardContainer.alpha = 0
-      clipboardContainer.transform = reduceMotion ? .identity : CGAffineTransform(translationX: 0, y: 12)
+      clipboardContainer.transform = reduceMotion
+        ? .identity
+        : CGAffineTransform(translationX: -14, y: -14).scaledBy(x: 0.92, y: 0.90)
     }
     clipboardContainer.isHidden = false
     clipboardContainer.isUserInteractionEnabled = true
@@ -869,7 +873,7 @@ final class KeyboardViewController: UIInputViewController {
     keyPlaneContainer.isUserInteractionEnabled = false
 
     let animator = UIViewPropertyAnimator(
-      duration: reduceMotion ? 0.14 : 0.32,
+      duration: reduceMotion ? 0.15 : 0.40,
       timingParameters: makePanelOpenTiming()
     )
     animator.addAnimations {
@@ -878,7 +882,7 @@ final class KeyboardViewController: UIInputViewController {
       self.topBarContainer.alpha = 0
       self.keyPlaneContainer.alpha = 0
       if !reduceMotion {
-        self.keyPlaneContainer.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+        self.keyPlaneContainer.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
       }
     }
     animator.addCompletion { [weak self] _ in
@@ -925,18 +929,18 @@ final class KeyboardViewController: UIInputViewController {
       keyPlaneContainer.isUserInteractionEnabled = true
       if keyPlaneContainer.alpha < 0.05 {
         keyPlaneContainer.alpha = 0
-        keyPlaneContainer.transform = reduceMotion ? .identity : CGAffineTransform(scaleX: 0.96, y: 0.96)
+        keyPlaneContainer.transform = reduceMotion ? .identity : CGAffineTransform(scaleX: 0.94, y: 0.94)
       }
     }
 
     let animator = UIViewPropertyAnimator(
-      duration: reduceMotion ? 0.12 : 0.22,
+      duration: reduceMotion ? 0.15 : 0.34,
       timingParameters: makePanelCloseTiming()
     )
     animator.addAnimations {
       self.clipboardContainer.alpha = 0
       if !reduceMotion {
-        self.clipboardContainer.transform = CGAffineTransform(translationX: 0, y: 10)
+        self.clipboardContainer.transform = CGAffineTransform(translationX: -14, y: -14).scaledBy(x: 0.92, y: 0.90)
       }
       self.topBarContainer.alpha = 1
       if !self.isCandidateDrawerVisible {

@@ -234,11 +234,14 @@ struct DictusRecordingOverlayView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var showSlowProcessingNotice = false
   @State private var slowProcessingTask: Task<Void, Never>?
+  @State private var detailsVisible = false
 
   var body: some View {
     DictusGlassGroup(spacing: 10) {
       HStack(spacing: 10) {
         DictusRecordingActionCapsule(role: .cancel, action: onCancel)
+          .opacity(detailsVisible || reduceMotion ? 1 : 0)
+          .offset(x: detailsVisible || reduceMotion ? 0 : 12)
 
         ZStack {
           if phase == .recording || phase == .preparing {
@@ -272,8 +275,9 @@ struct DictusRecordingOverlayView: View {
                 }
               }
               .fixedSize(horizontal: true, vertical: false)
-              .animation(.easeOut(duration: 0.16), value: isHoldCancelArmed)
+              .animation(.easeOut(duration: 0.15), value: isHoldCancelArmed)
             }
+            .opacity(detailsVisible || reduceMotion ? 1 : 0)
             .transition(.opacity)
           } else {
             HStack(spacing: 6) {
@@ -288,7 +292,7 @@ struct DictusRecordingOverlayView: View {
             .transition(.opacity)
           }
         }
-        .animation(.easeOut(duration: 0.20), value: phase == .recording || phase == .preparing)
+        .animation(.easeOut(duration: 0.18), value: phase == .recording || phase == .preparing)
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
         .frame(height: DictusCapsuleMetrics.height)
@@ -309,6 +313,16 @@ struct DictusRecordingOverlayView: View {
     .padding(.horizontal, 8)
     .frame(height: KeyPlaneGeometry.toolbarHeight)
     .allowsHitTesting(phase.isBusy)
+    .onAppear {
+      if reduceMotion {
+        detailsVisible = true
+      } else {
+        detailsVisible = false
+        withAnimation(.easeOut(duration: 0.18).delay(0.14)) {
+          detailsVisible = true
+        }
+      }
+    }
     .onChange(of: phase) { newPhase in
       slowProcessingTask?.cancel()
       showSlowProcessingNotice = false
@@ -324,6 +338,7 @@ struct DictusRecordingOverlayView: View {
       slowProcessingTask?.cancel()
       slowProcessingTask = nil
       showSlowProcessingNotice = false
+      detailsVisible = false
     }
   }
 

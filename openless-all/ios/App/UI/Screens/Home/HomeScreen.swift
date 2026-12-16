@@ -135,10 +135,14 @@ struct HomeScreen: View {
       .overlay(alignment: .bottomTrailing) {
         HStack(spacing: 6) {
           ForEach(0..<3, id: \.self) { idx in
-            Circle()
-              .fill(idx == heroIndex ? AppDesign.ink : AppDesign.inkTertiary.opacity(0.45))
-              .frame(width: 6.5, height: 6.5)
-              .animation(AppDesign.Motion.quickSpring, value: heroIndex)
+            let active = idx == heroIndex
+            Capsule()
+              .fill(active ? AppDesign.ink : AppDesign.inkTertiary.opacity(0.45))
+              .frame(width: (active && !reduceMotion) ? 14 : 6.5, height: 6.5)
+              .animation(
+                AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+                value: heroIndex
+              )
           }
         }
         .padding(.trailing, 20)
