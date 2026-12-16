@@ -235,14 +235,24 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
             visualWidth = content.measuredWidth; visualHeight = content.measuredHeight
         }
         layer?.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(overhang, MeasureSpec.EXACTLY))
-        val previewRoom = if (!floating && content.findViewWithTag<View>("ime-position-editor") != null) dp(320) else 0
         // Keep the dock window and key rows bottom-anchored. Opening an editor
         // consumes transparent headroom without changing the window bounds.
         // The service reuses this shell across typing and stroke renderers.
         val reserveEditor = context is OpenLessImeService || typingPanel != null
         val editorRoom = if (!hardware && !floating && reserveEditor)
             (dp(ImeToolEditor.HEIGHT_DP) - extension).coerceIn(0, (maxHeight - visualHeight).coerceAtLeast(0)) else 0
-        val h = resolveSize(if (floating || hardware) available else content.measuredHeight + maxOf(overhang + editorRoom, previewRoom) + safeFrame.top + (available-safeFrame.bottom), heightMeasureSpec)
+        // 大小与位置 previews the whole height range by scaling the docked body
+        // upward, so its headroom has to be part of the footprint *before* the
+        // sheet exists. Reserving it up front keeps entering/leaving the sheet
+        // on one window height; deriving it from the editor's presence instead
+        // resized the IME window on both edges, which read as the keyboard
+        // jumping up out of the bottom and flashing back down on close.
+        // The tool extension grows the body by the same amount it would
+        // otherwise need above it, so subtract it: the total stays constant.
+        val previewRoom = if (!hardware && !floating)
+            dp(OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP - OpenLessImeService.MIN_KEYBOARD_HEIGHT_DP) else 0
+        val headroom = maxOf(overhang + editorRoom, previewRoom - extension)
+        val h = resolveSize(if (floating || hardware) available else content.measuredHeight + headroom + safeFrame.top + (available-safeFrame.bottom), heightMeasureSpec)
         corners.forEach {
             it.visibility = if (floating && !voiceMode) VISIBLE else GONE
             it.setTextColor(palette.text)
