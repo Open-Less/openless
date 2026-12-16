@@ -28,7 +28,9 @@ internal class ImeSwipeCard(
     }
 
     override fun onMeasure(w: Int, h: Int) {
-        actions.layoutParams.width = minOf(MeasureSpec.getSize(w) * .84f, resources.displayMetrics.density * 240).toInt()
+        // Wider than the old 84% / 240dp tray: three labelled actions plus their
+        // own rounded cards need real breathing room instead of a squeezed run.
+        actions.layoutParams.width = minOf(MeasureSpec.getSize(w) * .94f, resources.displayMetrics.density * 330).toInt()
         super.onMeasure(w, h)
         actions.measure(MeasureSpec.makeMeasureSpec(actions.layoutParams.width, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY))

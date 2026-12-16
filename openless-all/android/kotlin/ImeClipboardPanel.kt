@@ -1,5 +1,7 @@
 package com.openless.app
 
+import android.animation.ArgbEvaluator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
@@ -7,6 +9,7 @@ import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -42,25 +45,50 @@ internal class ImeClipboardPanel(
     private var clips = emptyList<String>()
     private var showingPhrases = false
     private var opened: ImeSwipeCard? = null
-    private val clipTab = button(ui("剪切板", "Clipboard"), "ime-tab-clips") { switch(false) }
-    private val phraseTab = button(ui("常用语", "Phrases"), "ime-tab-phrases") { switch(true) }
+    private val clipTab = tab(ui("剪贴板", "Clipboard"), "ime-tab-clips") { switch(false) }
+    private val phraseTab = tab(ui("常用语", "Phrases"), "ime-tab-phrases") { switch(true) }
     private val addPhrase = button("＋", "ime-phrase-add") { if (showingPhrases) editPhrase(null) }.apply {
         contentDescription = ui("新增常用语", "Add phrase")
     }
+
+    // One capsule wraps both options; the selected pill slides inside it so the
+    // switch never looks like two loose labels and never reaches the close icon.
+    private val tabPill = FrameLayout(context)
+    private val tabIndicator = View(context)
+    private val tabRow = LinearLayout(context)
+    private var tabColumn = 0
+    private var tabProgress = 0f
+    private var tabAnimator: ValueAnimator? = null
 
     init {
         orientation = VERTICAL
         setBackgroundColor(palette.surface)
         val bar = FrameLayout(context)
         bar.addView(header, FrameLayout.LayoutParams(-1, -1))
-        val tabs = LinearLayout(context).apply { isBaselineAligned = false }
-        tabs.addView(clipTab, LayoutParams(0, -1, 1f))
-        tabs.addView(phraseTab, LayoutParams(0, -1, 1f))
-        bar.addView(tabs, FrameLayout.LayoutParams(-1, dp(34), Gravity.CENTER).apply {
-            setMargins(dp(50), 0, dp(50), 0)
+        tabPill.background = capsule(dp(17), palette.key)
+        tabPill.setPadding(dp(3), dp(3), dp(3), dp(3))
+        tabPill.tag = "ime-clip-tab-pill"
+        tabIndicator.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        tabIndicator.background = capsule(dp(14), palette.accent and 0x33FFFFFF)
+        tabPill.addView(tabIndicator, FrameLayout.LayoutParams(0, -1))
+        tabRow.orientation = HORIZONTAL
+        tabRow.isBaselineAligned = false
+        tabRow.addView(clipTab, LayoutParams(0, -1, 1f))
+        tabRow.addView(phraseTab, LayoutParams(0, -1, 1f))
+        tabRow.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) syncTabIndicator()
+        }
+        tabPill.addView(tabRow, FrameLayout.LayoutParams(-1, -1))
+        bar.addView(tabPill, FrameLayout.LayoutParams(-1, dp(34), Gravity.CENTER).apply {
+            // Header owns ~22dp side padding plus a 30dp logo / close button on
+            // each end; keep the capsule clear of both so it can never sit on top.
+            setMargins(dp(60), 0, dp(60), 0)
         })
-        bar.addView(addPhrase, FrameLayout.LayoutParams(dp(40), dp(34), Gravity.END or Gravity.CENTER_VERTICAL))
-        addView(bar, LayoutParams(-1, dp(40)))
+        bar.addView(addPhrase, FrameLayout.LayoutParams(dp(36), dp(34), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+            setMargins(0, 0, dp(14), 0)
+        })
+        // Same 54dp strip as the typing toolbar so the header never resizes.
+        addView(bar, LayoutParams(-1, dp(54)))
         content.addView(history, FrameLayout.LayoutParams(-1, -1))
         addView(content, LayoutParams(-1, 0, 1f))
     }
@@ -76,19 +104,14 @@ internal class ImeClipboardPanel(
     private fun switch(phrases: Boolean) {
         if (blocked) return
         showingPhrases = phrases
-        render(editorToken ?: return, clips, reset = true)
+        render(editorToken ?: return, clips, reset = true, animateTabs = true)
     }
 
-    fun render(token: Long, entries: List<String>, reset: Boolean = false) {
+    fun render(token: Long, entries: List<String>, reset: Boolean = false, animateTabs: Boolean = false) {
         if (token != editorToken) showingPhrases = false
         clips = entries
         val oldScroll = if (!reset && token == editorToken) history.scrollY else 0
-        listOf(clipTab, phraseTab).forEach { tab ->
-            tab.isSelected = (tab === phraseTab) == showingPhrases
-            tab.setTextColor(if (tab.isSelected) palette.accent else palette.secondaryText)
-            tab.alpha = if (tab.isSelected) 1f else .72f
-            tab.paint.isFakeBoldText = tab.isSelected
-        }
+        syncTabs(animateTabs)
         addPhrase.visibility = if (showingPhrases) VISIBLE else GONE
         cancelInteractions()
         editorToken = token
@@ -122,7 +145,11 @@ internal class ImeClipboardPanel(
                     }
                 }
             }
-            val actions = LinearLayout(context)
+            val actions = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                isBaselineAligned = false
+                setPadding(dp(2), 0, dp(2), 0)
+            }
             fun action(name: String, title: String, weight: Float = 1f, run: () -> Unit) {
                 actions.addView(button(title, "$id-$name-$index") {
                     if (rowCurrent(rendered) && actions.isShown) {
@@ -131,8 +158,16 @@ internal class ImeClipboardPanel(
                     }
                 }.apply {
                     textSize = 13f
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(dp(4), 0, dp(4), 0)
+                    // Each action is its own rounded card so the three options read
+                    // as separated buttons instead of one overlapping text run.
+                    background = RippleDrawable(ColorStateList.valueOf(palette.pressed), capsule(dp(12), palette.key), null)
                     if (name == "delete") setTextColor(palette.error)
-                }, LayoutParams(0, -1, weight))
+                }, LayoutParams(0, -1, weight).apply { marginStart = dp(3); marginEnd = dp(3) })
             }
             if (entry == null) {
                 action("delete", ui("删除", "Delete")) {
@@ -168,6 +203,49 @@ internal class ImeClipboardPanel(
     }
 
     private fun rowCurrent(rendered: Long) = rendered == generation && isShown && !blocked && overlay == null
+
+    private fun syncTabs(animate: Boolean) {
+        clipTab.isSelected = !showingPhrases
+        phraseTab.isSelected = showingPhrases
+        clipTab.paint.isFakeBoldText = !showingPhrases
+        phraseTab.paint.isFakeBoldText = showingPhrases
+        val target = if (showingPhrases) 1f else 0f
+        tabAnimator?.cancel()
+        tabAnimator = null
+        if (!animate || !isAttachedToWindow || tabProgress == target || !ValueAnimator.areAnimatorsEnabled()) {
+            applyTabProgress(target)
+            return
+        }
+        tabAnimator = ValueAnimator.ofFloat(tabProgress, target).apply {
+            duration = 180L
+            interpolator = PathInterpolator(.22f, 0f, 0f, 1f)
+            addUpdateListener { applyTabProgress(it.animatedValue as Float) }
+            start()
+        }
+    }
+
+    private fun applyTabProgress(progress: Float) {
+        tabProgress = progress
+        tabIndicator.translationX = tabColumn * progress
+        val evaluator = ArgbEvaluator()
+        clipTab.setTextColor(evaluator.evaluate(1f - progress, palette.secondaryText, palette.accent) as Int)
+        phraseTab.setTextColor(evaluator.evaluate(progress, palette.secondaryText, palette.accent) as Int)
+        clipTab.alpha = .72f + .28f * (1f - progress)
+        phraseTab.alpha = .72f + .28f * progress
+    }
+
+    /** Waits for real widths so the sliding pill lands exactly on one half. */
+    private fun syncTabIndicator() {
+        val column = (tabRow.width / 2f).toInt()
+        if (column <= 0) return
+        tabColumn = column
+        val params = tabIndicator.layoutParams as FrameLayout.LayoutParams
+        if (params.width != column) {
+            params.width = column
+            tabIndicator.layoutParams = params
+        }
+        applyTabProgress(tabProgress)
+    }
 
     private fun showPolishMenu(text: String, rendered: Long) {
         val action = ++actionGeneration
@@ -286,8 +364,33 @@ internal class ImeClipboardPanel(
     }
 
     override fun onDetachedFromWindow() {
+        tabAnimator?.cancel()
+        tabAnimator = null
         cancelInteractions()
         super.onDetachedFromWindow()
+    }
+
+    private fun capsule(radius: Int, color: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = radius.toFloat()
+        setColor(color)
+    }
+
+    /** Tab labels sit inside the shared capsule and own no opaque background. */
+    private fun tab(value: String, id: String, action: () -> Unit) = label(value).apply {
+        tag = id
+        isFocusable = true
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        textSize = 14f
+        background = RippleDrawable(ColorStateList.valueOf(palette.pressed), null,
+            capsule(dp(14), 0xFFFFFFFF.toInt()))
+        setOnClickListener {
+            if (!blocked) {
+                onFeedback()
+                action()
+            }
+        }
     }
 
     private fun label(value: String) = TextView(context).apply {
