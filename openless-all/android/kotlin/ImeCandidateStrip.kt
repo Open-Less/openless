@@ -47,6 +47,8 @@ internal class ImeCandidateStrip(
         var view: TextView? = null
     }
 
+    private val candidateControls = ImeSurfaceHost.controls(context, palette)
+    private val expandedControls = ImeSurfaceHost.controls(context, palette)
     private val scroll = HorizontalScrollView(context)
     private val row = LinearLayout(context)
     private val expand = ExpandChevronButton(context)
@@ -83,6 +85,21 @@ internal class ImeCandidateStrip(
         clipChildren = false
         clipToPadding = false
 
+        if (candidateControls != null && expandedControls != null) {
+            addView(candidateControls, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            expandedView = expandedControls.apply {
+                visibility = GONE
+                isClickable = true // Blank grid space must not leak taps to the keys below.
+                setBackgroundColor(palette.surface)
+            }
+            renderControls()
+        } else {
+            initViews()
+            expandedView = expandedScroll
+        }
+    }
+
+    private fun initViews() {
         row.orientation = HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
         scroll.apply {
@@ -141,18 +158,22 @@ internal class ImeCandidateStrip(
             setBackgroundColor(palette.surface)
             addView(expandedContent, ViewGroup.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        expandedView = expandedScroll
     }
 
     // --- 对外 API ---
 
     fun submit(items: List<Item>, preedit: CharSequence? = null, emptyHint: String? = null) {
-        this.items = items
+        this.items = items.toList()
         this.preedit = preedit
         if (emptyHint != null) emptyHintText = emptyHint
         interactionDisabled = false
         if (items.isEmpty()) singleCharOnly = false
 
+        if (candidateControls != null) {
+            if (isExpanded && (items.isEmpty() || isBlocked)) setExpanded(false)
+            renderControls()
+            return
+        }
         val wasEmpty = !hadItems
         renderRow()
         hadItems = items.isNotEmpty()
@@ -168,20 +189,35 @@ internal class ImeCandidateStrip(
     }
 
     fun setEmptyHint(text: String) {
+        if (emptyHintText == text) return
         emptyHintText = text
-        if (items.isEmpty() && preedit.isNullOrEmpty()) updateHint()
+        if (items.isEmpty() && preedit.isNullOrEmpty()) refreshHint()
     }
 
     fun setQuickChip(label: String?, onPaste: () -> Unit, onDismiss: () -> Unit) {
+        if (candidateControls != null && quickChipLabel != null) candidateControls.cancelInteractions()
         quickChipLabel = label?.takeIf { it.isNotBlank() }
         quickChipPaste = if (quickChipLabel != null) onPaste else null
         quickChipDismiss = if (quickChipLabel != null) onDismiss else null
-        if (items.isEmpty() && preedit.isNullOrEmpty()) updateHint()
+        if (items.isEmpty() && preedit.isNullOrEmpty()) refreshHint()
+    }
+
+    private fun refreshHint() {
+        if (candidateControls != null) renderControls() else updateHint()
     }
 
     fun setBlocked(blocked: Boolean) {
         if (isBlocked == blocked) return
         isBlocked = blocked
+        if (candidateControls != null) {
+            if (blocked) {
+                candidateControls.cancelInteractions()
+                expandedControls?.cancelInteractions()
+                setExpanded(false)
+            }
+            renderControls()
+            return
+        }
         if (blocked) {
             setExpanded(false)
             row.isPressed = false
@@ -198,14 +234,64 @@ internal class ImeCandidateStrip(
     }
 
     fun cancelInteractions() {
-        setExpanded(false)
         interactionDisabled = true
+        setExpanded(false)
+        if (candidateControls != null) {
+            candidateControls.cancelInteractions()
+            expandedControls?.cancelInteractions()
+            renderControls()
+            return
+        }
         row.isPressed = false
         expand.isPressed = false
         cancelPendingInputEvents()
         cancelPendingOn(row)
         cancelPendingOn(grid)
         applyInteractiveStates()
+    }
+
+    // Reuse a slot only while its original index, label and forget capability
+    // still describe the same choice. The callback itself is always live.
+    private fun cell(index: Int, item: Item, expanded: Boolean): ImeControlContent.Cell {
+        val label = item.label
+        val canForget = item.forget != null
+        fun current(): Item? {
+            if (isBlocked || interactionDisabled || (expanded && !isExpanded)) return null
+            if (expanded && singleCharOnly && filteredExpandedItems().none { it.first == index }) return null
+            return items.getOrNull(index)?.takeIf { it.label == label && (it.forget != null) == canForget }
+        }
+        return ImeControlContent.Cell(index, label, { current()?.select?.invoke() },
+            if (canForget) ({ current()?.forget?.invoke(); Unit }) else null)
+    }
+
+    private fun renderControls() {
+        val slot = candidateControls ?: return
+        val enabled = !isBlocked && !interactionDisabled
+        val chip = quickChipLabel?.takeIf { items.isEmpty() && preedit.isNullOrEmpty() }
+        fun chipActive() = !isBlocked && !interactionDisabled && chip != null && chip == quickChipLabel &&
+            items.isEmpty() && preedit.isNullOrEmpty()
+        slot.render(ImeControlContent.Candidates(
+            cells = items.mapIndexed { index, item -> cell(index, item, false) },
+            enabled = enabled, expanded = isExpanded, preedit = preedit?.toString(),
+            hint = emptyHintText ?: defaultHint(), chip = chip,
+            dismissLabel = if (englishUi) "Dismiss suggestion" else "关闭快捷粘贴",
+            paste = { if (chipActive()) quickChipPaste?.invoke() },
+            dismiss = { if (chipActive()) quickChipDismiss?.invoke() },
+            toggleLabel = expandDescription(isExpanded),
+            toggle = { if (!isBlocked && !interactionDisabled && items.isNotEmpty()) setExpanded(!isExpanded) },
+        ))
+        if (!isExpanded) return
+        val singles = items.count { it.label.codePointCount(0, it.label.length) == 1 }
+        expandedControls?.render(ImeControlContent.Expanded(
+            cells = filteredExpandedItems().map { (index, item) -> cell(index, item, true) },
+            enabled = enabled, showFilter = singles in 1 until items.size, single = singleCharOnly,
+            labels = if (englishUi) listOf("All", "Single") else listOf("全部", "单字"),
+        ) { single ->
+            if (isExpanded && !isBlocked && !interactionDisabled && singleCharOnly != single) {
+                singleCharOnly = single
+                renderControls()
+            }
+        })
     }
 
     // --- 行渲染（槽位复用） ---
@@ -554,6 +640,13 @@ internal class ImeCandidateStrip(
         val wanted = show && !isBlocked && !interactionDisabled && items.isNotEmpty()
         if (wanted == isExpanded) return
         isExpanded = wanted
+        if (expandedControls != null) {
+            if (!wanted) expandedControls.cancelInteractions()
+            expandedView.visibility = if (wanted) VISIBLE else GONE
+            renderControls()
+            onExpansionChanged(wanted)
+            return
+        }
         expandedScroll.visibility = if (wanted) View.VISIBLE else View.GONE
         expand.expanded = wanted
         expand.contentDescription = expandDescription(wanted)
