@@ -27,14 +27,8 @@ pub(crate) fn resolve_android_app_files_dir(
     bail!("Android app files dir unavailable (JNI getFilesDir + TAURI_ANDROID_APP_DATA_DIR)")
 }
 
-#[cfg(target_os = "android")]
 fn probe_jni_files_dir() -> Option<String> {
     crate::android::jni::android::app_files_dir().ok()
-}
-
-#[cfg(not(target_os = "android"))]
-fn probe_jni_files_dir() -> Option<String> {
-    None
 }
 
 fn env_app_data_dir() -> Option<String> {

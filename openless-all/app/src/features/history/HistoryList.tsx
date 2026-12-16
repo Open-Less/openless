@@ -230,7 +230,7 @@ const HistoryRow = memo(function HistoryRow({
         cursor: 'default',
         fontFamily: 'inherit',
         transition:
-          'background 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick)',
+          'background var(--duration-hover) var(--ease-out), border-color var(--duration-hover) var(--ease-out)',
       }}
     >
       <div

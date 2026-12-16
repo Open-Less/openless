@@ -1,5 +1,3 @@
-//! login1 observation and a process-wide capture fence. No bus/service is required
-//! in headless installations. All signals are bound to the bus owner's sender.
 use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
 #[cfg(test)]
 mod bus_tests;
@@ -54,7 +52,6 @@ struct CaptureState {
     closed: Mutex<bool>,
     wake: std::sync::Condvar,
 }
-/// Must live on the native stream-owning thread, not merely the controller.
 #[must_use = "hold this guard on the native stream-owning thread until streams are closed"]
 pub(crate) struct CaptureGuard(Arc<CaptureState>);
 impl Drop for CaptureGuard {
@@ -102,7 +99,6 @@ pub fn capture_blocked() -> bool {
 pub fn fence_capture(blocked: bool) {
     CAPTURE.lock().unwrap().set_blocked(blocked);
 }
-/// Atomically admit a stream or reject it while the login session is unsafe.
 pub(crate) fn admit_capture(
     stop: &Arc<AtomicBool>,
 ) -> Result<CaptureGuard, openless_core::BackendError> {
@@ -120,13 +116,11 @@ pub enum SessionEvent {
         active: bool,
     },
     Lost,
-    /// Only emitted after a new owner/session/UID has been verified.
     Rebound {
         sleeping: bool,
         locked: bool,
         active: bool,
     },
-    /// Proven absent (including activation), emitted only for headless startup.
     Unavailable,
 }
 #[derive(Debug, Default, Clone, Copy)]
@@ -139,7 +133,6 @@ pub struct SessionState {
     bound: bool,
 }
 impl SessionState {
-    /// Every startup is pending until verified Rebound, or proven headless absence.
     pub fn pending(desktop: bool) -> Self {
         Self { lost: true, desktop, ..Self::default() }
     }
@@ -180,8 +173,6 @@ impl SessionState {
     }
 }
 
-/// Runs on a dedicated thread. Initial session lookup uses the process PID, not
-/// the currently active user (which could be someone else after a switch).
 pub fn watch(notify: impl FnMut(SessionEvent), stop: Arc<AtomicBool>) -> Result<(), dbus::Error> {
     watch_with_sleep_delay(notify, stop, false)
 }
@@ -225,7 +216,6 @@ pub fn watch_with_sleep_delay(
                 error.name().unwrap_or("transport")
             );
         }
-        // Retry the service, never the recording. Stop remains responsive.
         for _ in 0..10 {
             if stop.load(Ordering::Acquire) {
                 break;
@@ -255,8 +245,6 @@ fn watch_once(
         Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => {
             let (names,): (Vec<String>,) = bus.method_call("org.freedesktop.DBus", "ListActivatableNames", ())?;
             if names.iter().any(|name| name == "org.freedesktop.login1") { return Err(error); }
-            // Do not label a daemon that appeared during the activation query
-            // as absent, even in the headless-only degradation path.
             let current: Result<(String,), dbus::Error> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.login1",));
             match current {
                 Ok(owner) => owner,
@@ -289,9 +277,6 @@ fn watch_once(
     let (session,) = match by_pid {
         Ok(session) => session,
         Err(error) => {
-            // Desktop launchers may place apps in a user-service scope outside
-            // the session cgroup. Accept only the explicitly inherited session,
-            // never whichever session happens to be active right now.
             let Some(id) = std::env::var("XDG_SESSION_ID")
                 .ok()
                 .filter(|id| !id.is_empty() && id.len() <= 256)
@@ -337,8 +322,6 @@ fn watch_once(
                 .with_sender(owner.clone())
                 .with_path(session.clone()),
             move |_: (), _, _| {
-                // These are requests, not completion notifications. Only Lock
-                // can change admission immediately; Unlock requires fresh proof.
                 if let Some(event) = lock_request(member) {
                     sink.lock().unwrap().push(event);
                 }
@@ -347,8 +330,6 @@ fn watch_once(
             },
         )?;
     }
-    // Both Session.Active and Seat.ActiveSession are reconciled through our
-    // own session's Active property. Never compare display names or UIDs.
     let dirty = changed.clone();
     connection.add_match(
         dbus::message::MatchRule::new_signal(
@@ -378,8 +359,6 @@ fn watch_once(
             let locked: bool = proxy.get("org.freedesktop.login1.Session", "LockedHint")?;
             let sleeping: bool =
                 manager.get("org.freedesktop.login1.Manager", "PreparingForSleep")?;
-            // Always reconcile published state, including conservative signals,
-            // rather than comparing only against the previous property read.
             {
                 connection.process(Duration::ZERO)?;
                 if lost.load(Ordering::Acquire) {
@@ -412,7 +391,6 @@ fn watch_once(
     Ok(())
 }
 
-// Unlock never supplies proof of completion; its caller only dirties properties.
 fn lock_request(member: &str) -> Option<SessionEvent> {
     (member == "Lock").then_some(SessionEvent::Lock(true))
 }
@@ -429,8 +407,6 @@ mod tests {
             state.apply(SessionEvent::Snapshot { sleeping: false, locked: true, active: true });
             assert!(state.blocked());
         }
-        // A conservative Lock must also be correctable when the previous
-        // property read was already false.
         state.apply(SessionEvent::Snapshot { sleeping: false, locked: false, active: true });
         state.apply(lock_request("Lock").unwrap());
         assert!(state.blocked());
@@ -500,8 +476,6 @@ mod tests {
     }
     #[test]
     fn capture_fence_stops_existing_and_rejects_new_streams() {
-        // Exercise an isolated fence to avoid mutating the process-wide audio
-        // policy underneath other recorder tests.
         let stop = Arc::new(AtomicBool::new(false));
         let mut gate = CaptureFence::default();
         let _capture = gate.admit(&stop).unwrap();

@@ -30,7 +30,7 @@
     },
     "typeRoots": ["./node_modules/@types"]
   },
-  "include": ["src", "../android/frontend", "ask-window"],
+  "include": ["src", "../android/frontend"],
   "references": [
     {
       "path": "./tsconfig.node.json"

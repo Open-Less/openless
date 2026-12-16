@@ -23,7 +23,7 @@ export function Collapsible({
   const [open, setOpen] = useState(defaultOpen);
   const reduced = useReducedMotion();
   const rowDuration = open
-    ? 'var(--ol-m-accordion-duration, 280ms)'
+    ? 'var(--ol-m-accordion-duration, 300ms)'
     : 'var(--ol-m-accordion-collapse, 200ms)';
   return (
     <div
@@ -80,7 +80,7 @@ export function Collapsible({
             height: 18,
             color: 'var(--ol-ink-4)',
             transform: open ? 'rotate(90deg)' : 'rotate(0deg)',
-            transition: reduced ? 'none' : `transform ${rowDuration} var(--ease-out-strong)`,
+            transition: reduced ? 'none' : `transform var(--duration-sm) var(--ease-out-strong)`,
           }}
         >
           <Icon name="chevRight" size={14} />
@@ -90,7 +90,7 @@ export function Collapsible({
         style={{
           display: 'grid',
           gridTemplateRows: open ? '1fr' : '0fr',
-          transition: reduced ? 'none' : `grid-template-rows ${rowDuration} var(--ease-out-strong)`,
+          transition: reduced ? 'none' : `grid-template-rows ${rowDuration} var(--ease-in-out)`,
         }}
         {...(!open ? { inert: '' } : {})}
         aria-hidden={!open}
@@ -99,6 +99,7 @@ export function Collapsible({
             without this trick nothing animates and the row-height animation fails too. */}
         <div style={{ overflow: 'hidden', minHeight: 0 }}>
           <div
+            className="ol-collapse-content"
             style={{
               padding: '0 18px 18px',
               opacity: open ? 1 : 0,
@@ -106,8 +107,8 @@ export function Collapsible({
               transition: reduced
                 ? `opacity var(--duration-reduced) var(--ease-out)`
                 : open
-                  ? 'opacity var(--ol-m-accordion-collapse, 200ms) ease-out var(--ol-m-accordion-content-delay, 40ms), transform var(--ol-m-accordion-duration, 280ms) var(--ease-out-strong) var(--ol-m-accordion-content-delay, 40ms)'
-                  : 'opacity 110ms var(--ease-in), transform 140ms var(--ease-in)',
+                  ? 'opacity var(--ol-m-accordion-collapse, 200ms) var(--ease-out) var(--ol-m-accordion-content-delay, 40ms), transform var(--ol-m-accordion-duration, 300ms) var(--ease-out) var(--ol-m-accordion-content-delay, 40ms)'
+                  : 'opacity 140ms var(--ease-in), transform 140ms var(--ease-in)',
             }}
           >
             {children}

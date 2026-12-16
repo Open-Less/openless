@@ -1,7 +1,3 @@
-//! Optional, event-driven audio policy notifications. No capture streams and no
-//! new linked system-library requirement: missing helpers fall back to the
-//! caller's bounded reconciliation. PipeWire metadata covers native defaults;
-//! Pulse's subscription covers PipeWire-Pulse hotplug/profile changes.
 use std::{
     io::Read,
     os::fd::{AsRawFd, OwnedFd},
@@ -87,7 +83,6 @@ impl Subscription {
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             return None;
         }
-        // Reap an immediately failed helper through the same owned lifetime.
         if subscription.child.try_wait().ok()?.is_some() {
             return None;
         }
@@ -100,7 +95,6 @@ impl Drop for Subscription {
         let _ = self.child.wait();
     }
 }
-/// Owns only control-plane subscriptions, never a microphone node.
 pub struct AudioDeviceWatcher {
     subscriptions: Vec<Subscription>,
     inotify: Option<OwnedFd>,
@@ -136,9 +130,6 @@ impl Default for AudioDeviceWatcher {
     }
 }
 impl AudioDeviceWatcher {
-    /// Wait at most `timeout`; true requests a debounced device/default refresh.
-    /// A false result still allows low-frequency reconciliation and recovery
-    /// when the daemon/helper is absent or restarted.
     pub fn wait(&mut self, timeout: Duration) -> bool {
         let mut fds: Vec<_> = self
             .subscriptions
@@ -169,7 +160,6 @@ impl AudioDeviceWatcher {
             let mut alive = events & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) == 0;
             if events & (libc::POLLIN | libc::POLLHUP) != 0 {
                 let mut bytes = [0; 4096];
-                // Bound work even if a helper floods stdout.
                 for _ in 0..16 {
                     match subscription.stdout.read(&mut bytes) {
                         Ok(0) => {

@@ -14,6 +14,7 @@ import { Button as Btn } from '../../ui/controls/Button';
 import { CopyIconButton } from '../../ui/controls/CopyIconButton';
 import { BackButton } from '../../ui/controls/BackButton';
 import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
 import { AudioRecordingPlayer } from './AudioRecordingPlayer';
@@ -266,11 +267,18 @@ export function HistoryDetail({
           React only warns (no error), but reconcile fails to match the old fiber — every
           entry switch leaves a stale playback control in the DOM, and a long-open window
           can stack up a whole column of them. */}
-      {actionError && (
-        <p role="alert" className="ol-history-detail-error">
-          {actionError}
-        </p>
-      )}
+      {actionError && (() => {
+        const mapped = toUserFacingError(actionError, 'history');
+        return (
+          <EmptyState
+            size="card"
+            kind="failed"
+            icon={mapped.isOffline ? 'wifi-off' : 'circle-alert'}
+            title={mapped.title}
+            details={mapped.details}
+          />
+        );
+      })()}
       {item.hasAudioRecording && !audioMissing && (
         <div className="ol-history-detail-aux">
           <AudioRecordingPlayer

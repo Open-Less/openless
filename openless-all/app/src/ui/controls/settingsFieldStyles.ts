@@ -11,5 +11,6 @@ export const inputStyle: CSSProperties = {
   background: 'var(--ol-select-trigger-bg)',
   width: '100%',
   maxWidth: 360,
-  transition: 'background 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick)',
+  transition:
+    'background var(--duration-hover) var(--ease-out), border-color var(--duration-hover) var(--ease-out)',
 };

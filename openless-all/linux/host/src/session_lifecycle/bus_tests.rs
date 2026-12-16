@@ -1,4 +1,3 @@
-//! A private bus and fake login1 owners; never touches the user's system bus.
 use super::*;
 use dbus::{
     blocking::SyncConnection,
@@ -77,7 +76,7 @@ fn fake_fault(
                 &std::ffi::CString::new("injected validation failure").unwrap(),
             );
             if matches!(member.as_str(), "GetSessionByPID" | "GetSession") {
-                if mode == 1 { return true; } // actual bounded call timeout
+                if mode == 1 { return true; }
                 if mode == 2 { connection.send(failed()).unwrap(); return true; }
             }
             let reply = match member.as_str() {
@@ -103,7 +102,7 @@ fn fake_fault(
                         _ => panic!("unexpected login1 property"),
                     }
                 }
-                "Inhibit" => failed(), // no real inhibitor needed by this fixture
+                "Inhibit" => failed(),
                 _ => panic!("unexpected login1 method"),
             };
             connection.send(reply).unwrap();
@@ -205,8 +204,6 @@ fn isolated_owner_rebind_child() {
     assert!(!state.apply(initial));
     let old_capture = Arc::new(AtomicBool::new(false));
     let _old_native=admit_capture(&old_capture).unwrap();
-    // The former owner stays connected and serves methods. NameOwnerChanged,
-    // rather than a disconnected proxy, must invalidate this generation.
     first
         .send(
             dbus::Message::new_method_call(

@@ -3,6 +3,7 @@
 import { Icon } from '../../components/Icon';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useReducedMotion } from '../../lib/motion';
 import { acceptPendingCorrection, rejectPendingCorrection } from '../../api/vocabulary';
 import type { PendingCorrection } from '../../api/contracts';
 import { Button } from '../../ui/controls/Button';
@@ -13,6 +14,7 @@ interface VocabSuggestionCardProps {
 
 export function VocabSuggestionCard({ suggestions }: VocabSuggestionCardProps) {
   const { t } = useTranslation();
+  const reduced = useReducedMotion();
   const [resolved, setResolved] = useState<Set<string>>(new Set());
   const timerRef = useRef<number | null>(null);
 
@@ -70,7 +72,9 @@ export function VocabSuggestionCard({ suggestions }: VocabSuggestionCardProps) {
         padding: 12,
         pointerEvents: 'auto',
         boxSizing: 'border-box',
-        animation: 'capsule-in var(--duration-md) var(--ease-out) both',
+        animation: reduced
+          ? 'ol-opacity-in var(--duration-reduced) var(--ease-out) both'
+          : 'capsule-in var(--duration-md) var(--ease-out) both',
       }}
     >
       <div

@@ -1,10 +1,3 @@
-//! Linux desktop integration that does not depend on Tauri.
-//!
-//! The functions in this module deliberately report failures instead of
-//! treating a best-effort desktop operation as successful.  Slow operations
-//! (D-Bus and process execution) are blocking and should be dispatched with
-//! `tokio::task::spawn_blocking` by the UI bridge.
-
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -56,7 +49,6 @@ fn io_error(operation: &'static str, source: io::Error) -> DesktopError {
     DesktopError::Io { operation, source }
 }
 
-/// Manages the per-user XDG autostart entry for OpenLess.
 #[derive(Debug, Clone)]
 pub struct AutostartManager {
     entry_path: PathBuf,
@@ -64,7 +56,6 @@ pub struct AutostartManager {
 }
 
 impl AutostartManager {
-    /// The desktop host provides its own path; the HTTP backend is not a launcher.
     pub fn detect_gui() -> Result<Self, DesktopError> {
         let executable = std::env::var_os("OPENLESS_GUI_EXECUTABLE")
             .map(PathBuf::from)
@@ -126,14 +117,8 @@ impl AutostartManager {
         self.set_enabled_with(enabled, true)
     }
 
-    /// `minimized` decides whether the login entry passes `--minimized`, i.e.
-    /// whether an autostart launch hides the main window. Manual launches are
-    /// never affected, so a stale preference cannot make the app look broken
-    /// when the user clicks its icon.
     pub fn set_enabled_with(&self, enabled: bool, minimized: bool) -> Result<(), DesktopError> {
         if enabled {
-            // Inspect first so a hostile/pre-existing symlink is never silently
-            // replaced and reported as a successfully managed entry.
             let _ = self.is_enabled()?;
             let contents = desktop_entry(&self.executable, minimized)?;
             atomic_write(&self.entry_path, contents.as_bytes(), Some(0o600))
@@ -158,8 +143,6 @@ impl AutostartManager {
         }
     }
 
-    /// Rewrite an existing entry with the current start-minimized preference.
-    /// Missing entries are not created: autostart is still an explicit toggle.
     pub fn sync_minimized(&self, minimized: bool) -> Result<(), DesktopError> {
         match fs::symlink_metadata(&self.entry_path) {
             Ok(metadata) if metadata.is_file() => {
@@ -205,17 +188,14 @@ fn desktop_entry(executable: &Path, minimized: bool) -> Result<String, DesktopEr
     ))
 }
 
-/// A freedesktop.org desktop notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification<'a> {
     pub summary: &'a str,
     pub body: &'a str,
     pub icon: &'a str,
-    /// Zero lets the notification server choose its default timeout.
     pub timeout_ms: i32,
 }
 
-/// A replacement ID belongs to one notification-server owner, not its successor.
 #[derive(Debug,Clone)]
 pub struct NotificationHandle { pub id: u32, owner: String }
 fn replacement_id(previous: Option<&NotificationHandle>, owner: &str) -> u32 {
@@ -235,7 +215,6 @@ mod notification_tests {
         assert_eq!(replacement_id(Some(&old),":1.4"),0);
     }
 }
-/// Replaces only our previous notification on the same pinned server owner.
 #[cfg(target_os = "linux")]
 pub fn notify_replacing(request: Notification<'_>, previous: Option<&NotificationHandle>) -> Result<NotificationHandle, DesktopError> {
     use dbus::arg::PropMap;
@@ -283,14 +262,11 @@ pub fn notify_replacing(_request: Notification<'_>, _previous: Option<&Notificat
     ))
 }
 
-/// Opens an HTTP(S) URL using a desktop launcher and waits for the launcher to
-/// acknowledge the request.  Returning `Ok` never means merely "spawned".
 pub fn open_external(url: &str) -> Result<(), DesktopError> {
     validate_external_url(url)?;
     open_external_with(url, &[("xdg-open", &[]), ("gio", &["open"])])
 }
 
-/// Opens a validated regular local file with the user's desktop handler.
 pub fn open_local_file(path: &Path) -> Result<(), DesktopError> {
     if !path.is_absolute() {
         return Err(DesktopError::InvalidInput(
@@ -341,7 +317,6 @@ fn open_external_with(url: &str, launchers: &[(&str, &[&str])]) -> Result<(), De
     let activation=crate::activation::launch_token();
     let mut unavailable = Vec::new();
     for (program, prefix) in launchers {
-        // Desktop launchers may echo a failed OAuth URL, including id_token_hint.
         let mut command=Command::new(program);
         if let Some(token)=&activation{command.env("XDG_ACTIVATION_TOKEN",token);}
         match command
@@ -367,7 +342,6 @@ fn open_external_with(url: &str, launchers: &[(&str, &[&str])]) -> Result<(), De
     Err(DesktopError::LauncherUnavailable(unavailable))
 }
 
-/// Validates a user-selected destination for a safe atomic save.
 pub fn validate_save_path(path: &Path) -> Result<PathBuf, DesktopError> {
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(DesktopError::InvalidInput(
@@ -400,7 +374,6 @@ pub fn validate_save_path(path: &Path) -> Result<PathBuf, DesktopError> {
     }
 }
 
-/// Atomically saves bytes without following an existing destination symlink.
 pub fn atomic_save(path: &Path, bytes: &[u8]) -> Result<PathBuf, DesktopError> {
     let validated = validate_save_path(path)?;
     atomic_write(&validated, bytes, Some(0o600))?;

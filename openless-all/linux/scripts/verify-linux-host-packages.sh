@@ -67,23 +67,24 @@ check_elf() {
   reject_matches 'not found|wry|tauri' "$deps"
   if [ "${2:-}" = cli ]; then
     reject_matches "$gui_pattern" "$deps"
-  elif [ "${2:-}" = qt ]; then
-    reject_matches 'libQt5|libLayerShellQtInterface\.so\.5|webkit' "$deps"
-  elif [ "${2:-}" = gtk ]; then
-    grep -qi 'webkitgtk' <<< "$deps"
   else
-    reject_matches 'webkit' "$deps"
+    reject_matches 'qt[56]|webkit|webengine|libgtk' "$deps"
   fi
 }
 
 check_common() {
   local root=$1 edition=$2
   test -x "$root/usr/bin/openless"
-  test -x "$root/usr/lib/openless/openless-linux-web"
-  check_elf "$root/usr/lib/openless/openless-linux-web" cli
+  if [ "$edition" = cli ]; then
+    test -x "$root/usr/lib/openless/openless-cli"
+    check_elf "$root/usr/lib/openless/openless-cli" cli
+  else
+    test -x "$root/usr/lib/openless/openless"
+    check_elf "$root/usr/lib/openless/openless"
+  fi
   test "$("$root/usr/bin/openless" --version)" = "OpenLess $DEB_VERSION"
   test "$(< "$root/usr/share/openless/edition")" = "$edition"
-  "$root/usr/bin/openless" --help | grep -q 'Default frontend: qt'
+  "$root/usr/bin/openless" --help | grep -q 'Desktop renderer: GPUI'
 }
 
 check_cli() {
@@ -92,7 +93,7 @@ check_cli() {
   # Qt/GTK shells, IME plugins and symlinks hidden anywhere else in the package.
   while IFS= read -r -d '' path; do
     case "${path#"$root"}" in
-      /usr/bin/openless|/usr/lib/openless/openless-linux-web|/usr/share/openless/version|/usr/share/openless/edition)
+      /usr/bin/openless|/usr/lib/openless/openless-cli|/usr/share/openless/version|/usr/share/openless/edition)
         test -f "$path"; test ! -L "$path" ;;
       *) echo "Forbidden CLI payload: $path" >&2; return 1 ;;
     esac
@@ -104,7 +105,10 @@ check_cli() {
 
 check_ui() {
   local root=$1 plugin=$2
-  test -s "$root/usr/lib/openless/web/dist/index.html"
+  test ! -e "$root/usr/lib/openless/web"
+  test ! -e "$root/usr/lib/openless/openless-cli"
+  test -s "$root/usr/share/doc/openless/THIRD-PARTY.txt"
+  test -s "$root/usr/share/doc/openless/LICENSE"
   test -s "$root/usr/share/fcitx5/addon/openless.conf"
   test -s "$root$plugin"
   local hash
@@ -115,12 +119,7 @@ check_ui() {
   done
   desktop-file-validate "$root/usr/share/applications/openless.desktop"
   appstreamcli validate --no-net "$root/usr/share/metainfo/top.openless.OpenLess.metainfo.xml"
-  check_elf "$root/usr/lib/openless/openless-qt" qt
-  check_elf "$root/usr/lib/openless/openless-gtk" gtk
   check_elf "$root$plugin"
-  if [ "$FORMATS" = rpm ]; then
-    readelf -d "$root/usr/lib/openless/openless-qt" | grep -Fq '[libLayerShellQtInterface.so.6]'
-  fi
 }
 
 declare -A seen=()
@@ -144,14 +143,8 @@ for deb in "${debs[@]}"; do
     test ! -e "$root/control/postrm"
   else
     grep -Fq 'fcitx5' <<< "$DEB_DEPENDS"
-    grep -Fq 'libqt6webenginecore6' <<< "$DEB_DEPENDS"
-    reject_matches 'liblayershellqtinterface5' "$DEB_DEPENDS"
-    needed=$(readelf -d "$root/deb/usr/lib/openless/openless-qt")
-    if grep -Fq '[libLayerShellQtInterface.so.6]' <<< "$needed"; then
-      grep -Fq 'liblayershellqtinterface6' <<< "$DEB_DEPENDS"
-    else
-      reject_matches 'liblayershellqtinterface6|layer-shell-qt' "$DEB_DEPENDS"
-    fi
+    grep -Fq 'libvulkan1' <<< "$DEB_DEPENDS"
+    reject_matches 'webengine|webkit|layershellqt' "$DEB_DEPENDS"
     check_ui "$root/deb" /usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so
   fi
 
@@ -181,12 +174,9 @@ for rpm_file in "${rpms[@]}"; do
     check_cli "$root/rpm"
   else
     grep -Fq 'fcitx5' <<< "$RPM_DEPENDS"
-    grep -Fq 'qt6-qtwebengine' <<< "$RPM_DEPENDS"
+    grep -Fq 'vulkan-loader' <<< "$RPM_DEPENDS"
+    reject_matches 'webengine|webkit|layershellqt' "$RPM_DEPENDS"
     check_ui "$root/rpm" /usr/lib64/fcitx5/libopenless.so
-    if [ "$FORMATS" = rpm ]; then
-      grep -Fq 'libLayerShellQtInterface.so.6()(64bit)' <<< "$RPM_DEPENDS"
-      reject_matches 'libLayerShellQtInterface\.so\.5' "$RPM_DEPENDS"
-    fi
   fi
   if [ "$FORMATS" = all ]; then
     # Native binaries differ across distro toolchains; only compare portable files.

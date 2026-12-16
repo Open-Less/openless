@@ -1,5 +1,3 @@
-//! Best-effort MPRIS2 pause leases. All D-Bus runs off the capture path; Pause
-//! is never a toggle, and only our acknowledged, unchanged players may resume.
 use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
 use std::{
     collections::HashSet,
@@ -227,8 +225,6 @@ impl Batch {
                 break;
             }
             let paused: Result<(), _> = proxy.method_call(API, "Pause", ());
-            // Dispatch alone is insufficient: observe our Paused post-state
-            // within a bounded window, never a much later unrelated user Pause.
             let mut observed = false;
             if paused.is_ok() {
                 let deadline = Instant::now() + Duration::from_millis(300);
@@ -267,7 +263,6 @@ impl Batch {
         self.connection.process(Duration::from_millis(30)).is_ok()
     }
     fn restore(self) {
-        // Drain changes before checking every player's pinned owner/state.
         if self.connection.process(Duration::ZERO).is_err() {
             return;
         }
@@ -327,7 +322,6 @@ fn run(rx: mpsc::Receiver<Lease>) {
                 batch = None;
             }
         }
-        // No session bus or players is non-fatal. Avoid rapid retry on absence.
         if batch.is_none() && !leases.is_empty() {
             std::thread::park_timeout(Duration::from_millis(200));
         }

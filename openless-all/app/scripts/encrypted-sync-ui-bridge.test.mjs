@@ -87,30 +87,25 @@ function context({ fresh = false, tauriInitially = true } = {}) {
   const localRequire = (name) =>
     name === './ipc/shared'
       ? shared
-      : name === './hostEventBus'
+      : name === '../runtime/transport'
         ? {
-            // 桥要判断「有没有原生宿主」，并订阅宿主事件；测试里用假的实现。
-            isNativeHostNow: () => tauriReady,
-            // 桥在原生宿主上用宿主事件总线订阅，测试把它接到同一张 handlers 表，
-            // restore() 之类的派发才能到达桥。
-            listenHostEvent: (name, fn) => {
+            listenTauriEvent: async (name, fn) => {
               handlers.set(name, fn);
               return () => handlers.delete(name);
             },
-            markNativeHost: () => {},
           }
-      : name === '../i18n'
-        ? i18n
-        : name === './fontScale'
-          ? fonts
-          : name === '@tauri-apps/api/event'
-            ? {
-                listen: async (name, fn) => {
-                  handlers.set(name, fn);
-                  return () => handlers.delete(name);
-                },
-              }
-            : null;
+        : name === '../i18n'
+          ? i18n
+          : name === './fontScale'
+            ? fonts
+            : name === '@tauri-apps/api/event'
+              ? {
+                  listen: async (name, fn) => {
+                    handlers.set(name, fn);
+                    return () => handlers.delete(name);
+                  },
+                }
+              : null;
   new Function('require', 'exports', 'window', 'location', 'Event', 'CustomEvent', code)(
     localRequire,
     exports,

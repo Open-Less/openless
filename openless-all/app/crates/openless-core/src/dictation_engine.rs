@@ -324,6 +324,7 @@ impl DictationEngine for PipelineDictationEngine {
             let stable = context.recording.transcribe_after_stop;
             let spill_to_archive = stable && context.recording.archive_processed;
             let has_local_fallback = context.asr_fallback.is_some();
+            let has_asr_backups = context.recording.archive_processed && context.can_retry_asr();
             let transcript_partials: Arc<dyn TextStreamSink> = if stable {
                 Arc::new(DiscardTextStream)
             } else {
@@ -473,9 +474,12 @@ impl DictationEngine for PipelineDictationEngine {
                     let session = Arc::clone(&session);
                     spawner.spawn(Box::pin(async move {
                         if let Err(error) = attaching.await {
-                            if has_local_fallback && !session.cancelled.load(Ordering::Acquire) {
+                            if (has_local_fallback
+                                || (has_asr_backups && error.code == BackendErrorCode::Provider))
+                                && !session.cancelled.load(Ordering::Acquire)
+                            {
                                 log::warn!(
-                                    "[dictation] cloud ASR startup failed; keeping local fallback: {error}"
+                                    "[dictation] cloud ASR startup failed; keeping capture for replay: {error}"
                                 );
                             } else if !session.cancelled.load(Ordering::Acquire)
                                 && !session.finishing.load(Ordering::Acquire)
@@ -497,7 +501,12 @@ impl DictationEngine for PipelineDictationEngine {
                 }
             } else {
                 let preparation_result = preparation.prepare().await;
-                if preparation_result.is_err() || session.cancelled.load(Ordering::Acquire) {
+                let recoverable = has_asr_backups
+                    && preparation_result.as_ref()
+                        .is_err_and(|error| error.code == BackendErrorCode::Provider);
+                if (preparation_result.is_err() && !recoverable)
+                    || session.cancelled.load(Ordering::Acquire)
+                {
                     let recording = session
                         .resources
                         .lock()
@@ -531,10 +540,13 @@ impl DictationEngine for PipelineDictationEngine {
                     }));
                 } else if !stable {
                     if let Err(error) = buffered.attach().await {
-                        // Keep capturing for the local replay; the buffer retains the cloud error.
-                        if has_local_fallback && !session.cancelled.load(Ordering::Acquire) {
+                        // Keep capturing for replay; the buffer retains the cloud error.
+                        if (has_local_fallback
+                            || (has_asr_backups && error.code == BackendErrorCode::Provider))
+                            && !session.cancelled.load(Ordering::Acquire)
+                        {
                             log::warn!(
-                                "[dictation] cloud ASR startup failed; keeping local fallback: {error}"
+                                "[dictation] cloud ASR startup failed; keeping capture for replay: {error}"
                             );
                         } else {
                             let recording = session
@@ -950,9 +962,7 @@ impl PipelineDictationEngine {
 
             let archive = recording.archive();
             if let Err(error) = recording.stop().await {
-                // 录音设备中途掉线（蓝牙麦欠载/节点被挂起时报 "Device disconnected"）
-                // 不应丢掉已经流进 ASR 的内容：这里降级为警告继续转写，
-                // 由后续「未收到有效音频」守卫决定是否真的没有可识别内容。
+                // A disconnected input can still have buffered audio worth transcribing.
                 log::warn!(
                     "[dictation] recorder stop failed; transcribing the captured audio anyway: {error}"
                 );
@@ -1111,8 +1121,11 @@ impl PipelineDictationEngine {
                             "transcription provider preparation is unavailable",
                         )
                     })?;
-                    // The recording is replayed for a cloud retry (retryable
-                    // errors only).
+                    // A failed provider can be replaced only with explicit consent
+                    // and a verified copy of exactly the processed audio it received.
+                    let use_backups = first_error.code == BackendErrorCode::Provider
+                        && context.recording.archive_processed
+                        && context.can_retry_asr();
                     let recover_long = long_recording
                         && !matches!(
                             first_error.code,
@@ -1120,10 +1133,12 @@ impl PipelineDictationEngine {
                                 | BackendErrorCode::PermissionDenied
                                 | BackendErrorCode::Cancelled
                         );
-                    let retry_archive = if !cancelled && (first_error.retryable || recover_long) {
+                    let retry_archive = if !cancelled
+                        && (use_backups || first_error.retryable || recover_long)
+                    {
                         validate_retry_archive_bytes(
                             archive.as_ref(),
-                            long_recording,
+                            use_backups || long_recording,
                             captured_pcm_bytes,
                         )
                         .await
@@ -1159,17 +1174,30 @@ impl PipelineDictationEngine {
                     } else {
                         match retry_archive {
                             Some((retry_archive, retry_bytes)) => {
-                                match retry_transcription_from_archive(
-                                    prepared,
-                                    Arc::clone(&session),
-                                    session_id,
-                                    Arc::clone(&progress),
-                                    retry_archive,
-                                    retry_bytes,
-                                    CLOUD_RETRY,
-                                )
-                                .await
-                                {
+                                let result = if use_backups {
+                                    transcribe_with_backups(
+                                        &transcription_engine,
+                                        &session,
+                                        session_id,
+                                        &progress,
+                                        retry_archive,
+                                        retry_bytes,
+                                        first_error,
+                                    )
+                                    .await
+                                } else {
+                                    retry_transcription_from_archive(
+                                        prepared,
+                                        Arc::clone(&session),
+                                        session_id,
+                                        Arc::clone(&progress),
+                                        retry_archive,
+                                        retry_bytes,
+                                        CLOUD_RETRY,
+                                    )
+                                    .await
+                                };
+                                match result {
                                     Ok((transcript, label, metadata)) => {
                                         asr_call_label = label;
                                         asr_metadata = metadata;
@@ -1264,11 +1292,10 @@ impl PipelineDictationEngine {
             }
             let asr_elapsed_ms = asr_started.elapsed().as_millis() as u64;
             let asr_ms = Some(asr_elapsed_ms);
-            // 「听写很慢」时要能一句话看出慢在 ASR 还是慢在润色。
             log::info!(
                 "[asr] session_id={} provider={} label={:?} elapsed_ms={} chars={}",
                 session_id,
-                context.asr.provider_type,
+                asr_call_label.as_ref().map_or(&context.asr.provider_type, |label| &label.provider),
                 asr_call_label,
                 asr_elapsed_ms,
                 transcript.text.chars().count(),
@@ -1535,14 +1562,12 @@ impl PipelineDictationEngine {
                 // Incomplete markers must never reach an editor or capsule.
                 // Recording previews remain live; publish the validated final
                 // polish result once all markers can be restored atomically.
-                let polish_partials: Arc<dyn TextStreamSink> = if materials.is_empty() {
-                    Arc::new(PolishProgressForwarder {
-                        session_id,
-                        progress: Arc::clone(&progress),
-                    })
-                } else {
-                    Arc::new(DiscardTextStream)
-                };
+                // A failed first channel must never leave a prefix in the editor.
+                // Material-bearing requests stay on the original destination.
+                let use_backups = materials.is_empty() && context.can_retry_polish();
+                let polish_partials: Arc<dyn TextStreamSink> = if materials.is_empty() && !use_backups {
+                    Arc::new(PolishProgressForwarder { session_id, progress: Arc::clone(&progress) })
+                } else { Arc::new(DiscardTextStream) };
                 let polish_started = std::time::Instant::now();
                 let mut polish_context = strategy_overrides.as_ref().map_or_else(
                     || Arc::clone(&context),
@@ -1559,24 +1584,39 @@ impl PipelineDictationEngine {
                 }
                 let output = if let Some(error) = context.deferred_llm_error.clone() {
                     Err(error)
-                } else if long_recording {
-                    polish_recording_chunks(
-                        Arc::clone(&polisher),
-                        session_id,
-                        polish_context,
-                        materials.model_chunks(),
-                        &session.cancelled,
-                    )
-                    .await
                 } else {
-                    polisher
-                        .polish(
-                            session_id,
-                            polish_context,
-                            materials.model_input.clone(),
-                            polish_partials,
-                        )
-                        .await
+                    let run = |route: Arc<DictationContext>, partials: Arc<dyn TextStreamSink>| async {
+                        if long_recording {
+                            polish_recording_chunks(
+                                Arc::clone(&polisher),
+                                session_id,
+                                route,
+                                materials.model_chunks(),
+                                &session.cancelled,
+                            )
+                            .await
+                        } else {
+                            polisher
+                                .polish(session_id, route, materials.model_input.clone(), partials)
+                                .await
+                        }
+                    };
+                    let mut result = run(Arc::clone(&polish_context), polish_partials).await;
+                    if use_backups {
+                        for backup in &context.failover.llm {
+                            if !matches!(&result, Err(error) if error.code == BackendErrorCode::Provider)
+                                || session.cancelled.load(Ordering::Acquire)
+                                || !context.can_retry_polish()
+                            {
+                                break;
+                            }
+                            let mut alternate = (*polish_context).clone();
+                            alternate.llm = backup.clone();
+                            alternate.discard_invalid_document_context();
+                            result = run(Arc::new(alternate), Arc::new(DiscardTextStream)).await;
+                        }
+                    }
+                    result
                 };
                 let result = match output {
                     Ok(text) => (text, false, true),
@@ -1799,18 +1839,15 @@ fn remove_session(
     }
 }
 
-/// How a recorded-audio replay is attempted: the cloud retry backs off and
-/// tries twice.
+/// A same-channel recovery retains its bounded retries and backoff. An
+/// explicitly selected backup is tried once and never publishes draft text.
 #[derive(Clone, Copy)]
-struct ReplayPlan {
-    attempts: u64,
-    backoff: bool,
+enum ReplayPlan {
+    Retry,
+    Backup { volcengine: bool },
 }
 
-const CLOUD_RETRY: ReplayPlan = ReplayPlan {
-    attempts: 2,
-    backoff: true,
-};
+const CLOUD_RETRY: ReplayPlan = ReplayPlan::Retry;
 
 type AsrAttempt = (
     crate::ports::TranscriptOutput,
@@ -2041,6 +2078,53 @@ async fn validate_retry_archive_bytes(
         .then(|| (Arc::clone(archive), total_bytes))
 }
 
+async fn transcribe_with_backups(
+    engine: &Arc<dyn TranscriptionEngine>,
+    session: &Arc<PipelineSession>,
+    session_id: SessionId,
+    progress: &Arc<dyn EngineProgressSink>,
+    archive: Arc<dyn RecordingArchive>,
+    bytes: u64,
+    first_error: BackendError,
+) -> Result<AsrAttempt, (BackendError, Option<crate::auxiliary::AsrCallLabel>)> {
+    let context = session.context();
+    let mut failure = (first_error, None);
+    for provider in &context.failover.asr {
+        if session.cancelled.load(Ordering::Acquire) || !context.can_retry_asr() {
+            break;
+        }
+        let mut alternate = (*context).clone();
+        alternate.asr = provider.clone();
+        alternate.asr_fallback = None;
+        let prepared = match Arc::clone(engine).prepare(session_id, Arc::new(alternate)).await {
+            Ok(prepared) => prepared,
+            Err(error) if error.code == BackendErrorCode::Provider => {
+                failure = (error, None);
+                continue;
+            }
+            Err(error) => return Err((error, None)),
+        };
+        let plan = ReplayPlan::Backup { volcengine: provider.provider_type == "volcengine" };
+        let result = retry_transcription_from_archive(
+            prepared, Arc::clone(session), session_id, Arc::clone(progress),
+            Arc::clone(&archive), bytes, plan,
+        ).await;
+        match result {
+            Ok((text, label, metadata)) => {
+                let label = label.unwrap_or_else(|| {
+                    crate::auxiliary::AsrCallLabel::new(&provider.provider_type, provider.model.clone())
+                });
+                return Ok((text, Some(label), metadata));
+            }
+            Err((error, label)) if error.code == BackendErrorCode::Provider => {
+                failure = (error, label);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(failure)
+}
+
 async fn retry_transcription_from_archive(
     prepared: Arc<dyn PreparedTranscription>,
     session: Arc<PipelineSession>,
@@ -2074,7 +2158,7 @@ async fn retry_transcription_from_archive(
             ));
         }
         return retry_transcription_segment(
-            prepared, session, session_id, progress, pcm, plan, true,
+            prepared, session, session_id, progress, pcm, plan, matches!(plan, ReplayPlan::Retry),
         )
         .await;
     }
@@ -2243,8 +2327,14 @@ async fn retry_transcription_segment(
     (BackendError, Option<crate::auxiliary::AsrCallLabel>),
 > {
     let mut last_label = None;
-    for attempt in 1..=plan.attempts {
-        if plan.backoff {
+    let attempts = if matches!(plan, ReplayPlan::Retry) { 2 } else { 1 };
+    for attempt in 1..=attempts {
+        if matches!(plan, ReplayPlan::Backup { .. })
+            && (session.cancelled.load(Ordering::Acquire) || !session.context().can_retry_asr())
+        {
+            return Err((cancelled_error("backup transcription revoked"), last_label));
+        }
+        if matches!(plan, ReplayPlan::Retry) {
             if let Err(error) =
                 cancellable_backoff(&session, std::time::Duration::from_millis(500 * attempt)).await
             {
@@ -2267,7 +2357,7 @@ async fn retry_transcription_segment(
                     last_label,
                 ));
             }
-            Err(error) if error.retryable && attempt < plan.attempts => continue,
+            Err(error) if error.retryable && attempt < attempts => continue,
             Err(error) => return Err((error, last_label)),
         };
         last_label = transcription.asr_call_label();
@@ -2303,14 +2393,20 @@ async fn retry_transcription_segment(
                 last_label,
             ));
         }
-        if session.cancelled.load(Ordering::Acquire) {
+        if session.cancelled.load(Ordering::Acquire)
+            || (matches!(plan, ReplayPlan::Backup { .. }) && !session.context().can_retry_asr())
+        {
             let _ = cancel_transcription_once(&session, transcription).await;
             return Err((
                 cancelled_error("dictation was cancelled before retry audio replay"),
                 last_label,
             ));
         }
-        if !publish_partials && session.context().asr.provider_type == "volcengine" {
+        let pace = match plan {
+            ReplayPlan::Retry => !publish_partials && session.context().asr.provider_type == "volcengine",
+            ReplayPlan::Backup { volcengine } => volcengine,
+        };
+        if pace {
             // Use the existing archived-audio replay pacing for this realtime endpoint.
             for (index, chunk) in pcm
                 .chunks(crate::asr::volcengine::TARGET_AUDIO_CHUNK_BYTES)
@@ -2325,12 +2421,17 @@ async fn retry_transcription_segment(
                         return Err((error, last_label));
                     }
                 }
+                if matches!(plan, ReplayPlan::Backup { .. }) && !session.context().can_retry_asr() {
+                    let _ = cancel_transcription_once(&session, transcription).await;
+                    return Err((cancelled_error("backup transcription revoked"), last_label));
+                }
                 transcription.consume_pcm_chunk(chunk);
             }
         } else {
             transcription.consume_pcm_chunk(&pcm);
         }
         let transcription_result = transcription.finish().await;
+        last_label = transcription.asr_call_label().or(last_label);
         let metadata = transcription.transcript_metadata();
         for notification in transcription.take_progress_notifications() {
             if let Err(error) = publish_progress(
@@ -2351,7 +2452,7 @@ async fn retry_transcription_segment(
             }
             Err(error) => {
                 let _ = cancel_transcription_once(&session, transcription).await;
-                if !error.retryable || attempt == plan.attempts {
+                if !error.retryable || attempt == attempts {
                     return Err((error, last_label));
                 }
             }
@@ -3148,8 +3249,6 @@ struct TranscriptProgressForwarder {
 
 impl TextStreamSink for TranscriptProgressForwarder {
     fn publish(&self, chunk: TextStreamChunk) -> Result<(), BackendError> {
-        // 流式转写每来一块就一条；它属于逐事件仪表，走 debug，
-        // 否则一次长听写就能把 info 层刷满。
         log::debug!(
             "[transcript] partial emitted session={} offset={} chars={}",
             self.session_id,
@@ -5443,6 +5542,225 @@ mod tests {
                     pcm: Arc::new(Mutex::new(Vec::new())),
                 }) as Arc<dyn TranscriptionSession>)
             })
+        }
+    }
+
+    mod channel_failover_tests {
+        use super::*;
+        use crate::{channel_failover::Plan, ports::PolishOutput, ProviderInvocation as Route};
+
+        fn error() -> BackendError {
+            BackendError::new(BackendErrorCode::Provider, "service unavailable")
+        }
+
+        fn context() -> Arc<DictationContext> {
+            let mut ctx = (*polishing_fallback_context()).clone();
+            ctx.asr_fallback = None;
+            ctx.llm = Route::new("primary", "openai");
+            ctx.failover = Plan::for_test(
+                vec![Route::new("b", "whisper"), Route::new("c", "groq")],
+                vec![Route::new("spare", "openai")],
+            );
+            Arc::new(ctx)
+        }
+
+        #[derive(Default)]
+        struct Polisher(Mutex<Vec<(String, String)>>);
+        impl TextPolisher for Polisher {
+            fn polish(
+                &self,
+                _id: SessionId,
+                ctx: Arc<DictationContext>,
+                raw: String,
+                partials: Arc<dyn TextStreamSink>,
+            ) -> BoxFuture<'static, Result<PolishOutput, BackendError>> {
+                let name = ctx.llm.provider_id.clone();
+                self.0.lock().unwrap().push((name.clone(), raw));
+                Box::pin(async move {
+                    partials.publish(TextStreamChunk {
+                        text: "abandoned prefix".into(),
+                        offset: 0,
+                    })?;
+                    if name == "primary" {
+                        return Err(error());
+                    }
+                    let mut output = PolishOutput::text("finished");
+                    output.llm_call_label = Some(crate::polish::LlmCallLabel {
+                        provider: name,
+                        model: "m".into(),
+                    });
+                    Ok(output)
+                })
+            }
+            fn cancel(&self, _id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        #[tokio::test]
+        async fn replays_complete_audio_in_order_and_publishes_only_winning_polish() {
+            let starts = Arc::new(Mutex::new(Vec::new()));
+            let polisher = Arc::new(Polisher::default());
+            let mut engine = fallback_test_engine(vec![], vec![]).0;
+            engine.transcription = Arc::new(RoutedTranscriber {
+                outputs: Mutex::new(HashMap::from([
+                    (CLOUD.into(), vec![Err(error())].into()),
+                    ("whisper".into(), vec![Err(error())].into()),
+                    ("groq".into(), vec![transcript("original")].into()),
+                ])),
+                started: starts.clone(),
+                delays: HashMap::new(),
+            });
+            engine.polisher = polisher.clone();
+            let id = SessionId::new();
+            let progress = Arc::new(RecordingProgress::default());
+            engine.start(id, context(), progress.clone()).await.unwrap();
+            let result = engine.finish(id, progress.clone()).await.unwrap();
+            assert_eq!(*starts.lock().unwrap(), [CLOUD, "whisper", "groq"]);
+            assert_eq!(
+                *polisher.0.lock().unwrap(),
+                [
+                    ("primary".into(), "original".into()),
+                    ("spare".into(), "original".into())
+                ]
+            );
+            assert_eq!(result.raw_text, "original");
+            assert_eq!(result.polished_text, "finished");
+            assert_eq!(result.asr_call_label.unwrap().provider, "groq");
+            assert_eq!(result.llm_call_label.unwrap().provider, "spare");
+            assert!(!result.polish_failed);
+            let events = progress.events.lock().unwrap();
+            let deltas = events
+                .iter()
+                .filter_map(|e| match e {
+                    EngineProgress::PolishDelta(d) => Some((&d.text, d.is_final)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(deltas, vec![(&"finished".to_string(), true)]);
+        }
+
+        #[tokio::test]
+        async fn bad_archive_permission_and_cancellation_never_forward_audio() {
+            for (code, bytes) in [
+                (BackendErrorCode::PermissionDenied, 3200),
+                (BackendErrorCode::Cancelled, 3200),
+                (BackendErrorCode::Provider, 3198),
+            ] {
+                let (mut engine, progress, starts) =
+                    fallback_test_engine(vec![Err(BackendError::new(code, "fixture"))], vec![]);
+                engine.recorder = Arc::new(FixtureRecorder {
+                    stops: Default::default(),
+                    fail: false,
+                    archive: Arc::new(FixtureArchive {
+                        available: AtomicBool::new(true),
+                        discards: Default::default(),
+                        pcm: vec![1; bytes],
+                    }),
+                });
+                let id = SessionId::new();
+                engine.start(id, context(), progress.clone()).await.unwrap();
+                let failure = engine.finish(id, progress).await.unwrap_err();
+                assert_eq!(failure.error.code, code);
+                assert_eq!(starts.lock().unwrap().as_slice(), &[CLOUD]);
+            }
+        }
+
+        #[tokio::test]
+        async fn cancelled_while_backup_connects_never_delivers_pcm_or_starts_next() {
+            let session = Arc::new(PipelineSession::new(context()));
+            let late = Arc::new(FixtureTranscriptionSession {
+                pcm: Default::default(),
+                cancels: Default::default(),
+                finish_entered: None,
+                finish_release: None,
+            });
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let engine: Arc<dyn TranscriptionEngine> = Arc::new(DelayedTranscriber {
+                entered: entered.clone(),
+                release: release.clone(),
+                session: late.clone(),
+            });
+            let progress: Arc<dyn EngineProgressSink> = Arc::new(RecordingProgress::default());
+            let archive = Arc::new(FixtureArchive {
+                available: AtomicBool::new(true),
+                discards: Default::default(),
+                pcm: vec![1; 3200],
+            });
+            let attempt = transcribe_with_backups(
+                &engine,
+                &session,
+                SessionId::new(),
+                &progress,
+                archive,
+                3200,
+                error(),
+            );
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                tokio::join!(attempt, async {
+                    entered.notified().await;
+                    session.cancelled.store(true, Ordering::Release);
+                    release.notify_one();
+                })
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.unwrap_err().0.code, BackendErrorCode::Cancelled);
+            assert!(late.pcm.lock().unwrap().is_empty());
+            assert_eq!(late.cancels.load(Ordering::Acquire), 1);
+        }
+
+        #[tokio::test]
+        async fn exhausted_backups_keep_audio_or_raw_text_without_extra_attempts() {
+            for fails_asr in [true, false] {
+                let (mut engine, progress, _, polish_calls) =
+                    fallback_polish_test_engine(vec![], vec![], Err(error()));
+                let starts = Arc::new(AtomicUsize::new(0));
+                let pcm = Arc::new(Mutex::new(vec![]));
+                let outputs = if fails_asr {
+                    vec![Err(error()), Err(error()), Err(error())]
+                } else {
+                    vec![transcript("saved words")]
+                };
+                engine.transcription = Arc::new(RetryTranscriber {
+                    starts: starts.clone(),
+                    pcm: pcm.clone(),
+                    outputs: Arc::new(Mutex::new(outputs.into())),
+                });
+                let id = SessionId::new();
+                engine.start(id, context(), progress.clone()).await.unwrap();
+                let result = engine.finish(id, progress).await;
+                if fails_asr {
+                    assert_eq!(result.unwrap_err().has_audio_recording, Some(true));
+                    assert_eq!(starts.load(Ordering::Acquire), 3);
+                    assert_eq!(polish_calls.load(Ordering::Acquire), 0);
+                    assert_eq!(*pcm.lock().unwrap(), vec![[1, 0, 2, 0].repeat(800); 3]);
+                } else {
+                    let result = result.unwrap();
+                    assert_eq!(starts.load(Ordering::Acquire), 1);
+                    assert_eq!(polish_calls.load(Ordering::Acquire), 2);
+                    assert!(result.polish_failed);
+                    assert_eq!(result.polished_text, "saved words");
+                }
+                assert!(engine.sessions.lock().unwrap().is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn local_standby_has_priority_over_an_approved_cloud_backup() {
+            let (engine, progress, started) =
+                fallback_test_engine(vec![Err(error())], vec![transcript("offline")]);
+            let mut ctx = (*context()).clone();
+            ctx.asr_fallback = Some(Route::for_provider(LOCAL));
+            let id = SessionId::new();
+            engine
+                .start(id, Arc::new(ctx), progress.clone())
+                .await
+                .unwrap();
+            let result = engine.finish(id, progress).await.unwrap();
+            assert_eq!(result.raw_text, "offline");
+            assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
         }
     }
 

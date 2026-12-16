@@ -968,6 +968,10 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             };
             json!(openless_core::provider_rules::provider_descriptors(kind))
         }
+        "debug_asr_hotwords" => json!(openless_core::asr::hotword_trace::control(
+            required(&args, "action")?,
+            required(&args, "captureId")?,
+        )?),
         "list_channels" => json!(host
             .runtime
             .block_on(b.list_channels(channel_kind(&args)?))

@@ -14,7 +14,6 @@ try {
     'harmony/rust/src/lib.rs',
     'harmony/entry/src/main/ets/HarmonyApi.ets',
     'app/src/lib/ipc',
-    'app/src/api/dictationReferences.ts',
     'app/src/api/in-app-dictation.ts',
     'app/src/runtime/files.ts',
     'app/src/runtime/platform.ts',
@@ -43,13 +42,13 @@ try {
   assert.notEqual(stale.status, 0, 'stale IPC reports must fail the gate');
   assert.match(stale.stderr, /Harmony IPC audit is stale/);
   assert.equal(readFileSync(report, 'utf8'), '{}\n', 'stale check must remain read-only');
-  const referenceApi = join(scratch, 'app/src/api/dictationReferences.ts');
-  writeFileSync(referenceApi, "invoke('get_dictation_references_status');\n");
+  const referenceApi = join(scratch, 'app/src/lib/ipc/audit-probe.ts');
+  writeFileSync(referenceApi, "invoke('audit_probe_command');\n");
   const refreshed = spawnSync(process.execPath, [join(scratch, 'harmony/scripts/audit-harmony-ipc.mjs')], { encoding: 'utf8' });
   assert.equal(refreshed.status, 0, refreshed.stderr);
   const commands = JSON.parse(readFileSync(report, 'utf8')).commands;
   assert.equal(commands.some(command => command.name === 'open_dictation_references_permission_settings'), false);
-  assert.equal(commands.find(command => command.name === 'get_dictation_references_status').implementation, 'unimplemented');
+  assert.equal(commands.find(command => command.name === 'audit_probe_command').implementation, 'unimplemented');
   assert.equal(check().status, 0);
 } finally {
   rmSync(scratch, { recursive: true, force: true });

@@ -387,13 +387,8 @@ fn select_matched_overflow_hotwords(
         .collect()
 }
 
-/// Smart hotword gating and ranking:
-/// - `EditPlan` / `DirectSystem`: empty.
-/// - `SelectedText`: only hotwords lexically/fuzzily matching the written selection.
-/// - `SpeechTranscript`: matched hotwords prioritized first + compact single-line
-///   dictionary fallback (up to `MAX_GLOSSARY_ENTRIES`) so short mid-document
-///   Chinese phonetic transliterations (e.g. `麦派` → `Magpie`) retain recall.
-/// - `AudioStream`: compact full list (no transcript yet).
+/// Use only matching terms for selected text. For speech, retain a bounded glossary
+/// for phonetic matches even when the transcript is short.
 pub fn select_relevant_hotwords(
     all_hotwords: &[String],
     input_text: &str,
@@ -1175,7 +1170,6 @@ mod clean_slate_architecture_tests {
     #[test]
     fn hotword_gating_preserves_mid_doc_transliteration_recall_and_isolates_written_selection() {
         let hw: Vec<String> = vec!["Prompt".into(), "OpenLess".into(), "Magpie".into(), "Docker".into()];
-        // Short Chinese mid-doc insertion retains compact glossary fallback for phonetic transliterations (e.g. 麦派 -> Magpie).
         let mid = select_relevant_hotwords(
             &hw,
             "给麦派加个新技能",

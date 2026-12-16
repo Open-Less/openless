@@ -8,7 +8,6 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
     platform_open_external_url(parsed.as_str())
 }
 
-#[cfg(target_os = "android")]
 fn platform_open_external_url(url: &str) -> Result<(), String> {
     use jni::objects::{JObject, JValue};
 
@@ -56,9 +55,4 @@ fn platform_open_external_url(url: &str) -> Result<(), String> {
 
         Ok(())
     })
-}
-
-#[cfg(not(target_os = "android"))]
-fn platform_open_external_url(_url: &str) -> Result<(), String> {
-    Err("native external URL fallback is only wired on Android".to_string())
 }

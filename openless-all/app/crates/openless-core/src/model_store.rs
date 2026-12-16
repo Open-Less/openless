@@ -1,8 +1,5 @@
 //! Cross-platform model manifest, downloads, and cache state.
-//!
-//! This module owns the filesystem, Range/checksum, and progress state; only network
-//! requests are injected through the narrow Transport, so Tauri/Linux need no second
-//! model-storage implementation.
+//! Hosts supply the network transport.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Seek, Write};

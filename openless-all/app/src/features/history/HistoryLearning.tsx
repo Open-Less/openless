@@ -280,7 +280,13 @@ function HistoryLearningEditor({
           ))}
         </section>
       )}
-      {failure && <div className="ol-history-learning-error" role="alert">{t(failure)}</div>}
+      {failure && (
+        <EmptyState
+          size="row"
+          kind="failed"
+          title={t(failure)}
+        />
+      )}
       {tooLong && <div className="ol-history-learning-error" role="alert">{t('historyLearning.limit')}</div>}
       <div className="ol-history-learning-actions">
         <DialogAction tone={editing || !result ? 'neutral' : 'primary'} onClick={() =>

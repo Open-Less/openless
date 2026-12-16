@@ -200,7 +200,7 @@ function PeriodChart({
                   background: isToday ? 'var(--ol-blue)' : 'var(--ol-ink-4)',
                   opacity: bucket.value === 0 ? 0.15 : isToday ? 1 : 0.85,
                   transition:
-                    'height 0.18s var(--ol-motion-soft), opacity 0.18s var(--ol-motion-soft)',
+                    'height var(--duration-sm) var(--ease-in-out), opacity var(--duration-hover) var(--ease-out)',
                 }}
               />
             </Tooltip>

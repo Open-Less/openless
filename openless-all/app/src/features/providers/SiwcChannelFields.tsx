@@ -5,6 +5,7 @@ import { Modal } from '../../components/ui/Modal';
 import { SelectLite } from '../../components/ui/SelectLite';
 import { Button as Btn } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import {
   siwcAction,
   siwcStatus,
@@ -170,7 +171,13 @@ export function SiwcChannelFields({
       }
     }
   };
-  if (!status) return <p role="status">{message || t('common.loading')}</p>;
+  if (!status) {
+    return (
+      <div style={{ padding: '8px 0' }}>
+        <SettingsRowsSkeleton rows={2} label={message || t('common.loading')} />
+      </div>
+    );
+  }
   const authorizing = status.state === 'authorizing';
   const invalidModel = !!model && !models.some((m) => m.slug === model);
   return (
@@ -279,7 +286,16 @@ export function SiwcChannelFields({
             </p>
           )}
           {!loadingModels && models.length === 0 && (
-            <p style={{ margin: 0 }}>{t('siwc.noModels')}</p>
+            <EmptyState
+              size="row"
+              kind="first-use"
+              title={t('siwc.noModels')}
+              primaryAction={{
+                label: t('siwc.refreshModels'),
+                disabled: busy || loadingModels,
+                onClick: () => void loadModels(),
+              }}
+            />
           )}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Btn disabled={busy || loadingModels} onClick={() => void loadModels()}>

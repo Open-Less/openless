@@ -1,5 +1,5 @@
 import { invokeOrMock } from './shared';
-import { isNativeDesktopHost } from '../../runtime/environment';
+import { isTauriHost } from '../../runtime/environment';
 import { getCloudSyncPreview } from '../../preview/cloud-sync';
 
 export const CLOUD_SYNC_E2EE_CONSENT_VERSION = 'encrypted-full-snapshot-v2';
@@ -56,7 +56,13 @@ export interface RestorePreview {
   localGeneration: string;
   counts: Record<string, number>;
   deviceSettingsToReview: string[];
-  conflicts: Array<{ id: string; kind: string; reason: string; localLabel?: string; cloudLabel?: string }>;
+  conflicts: Array<{
+    id: string;
+    kind: string;
+    reason: string;
+    localLabel?: string;
+    cloudLabel?: string;
+  }>;
   localUpdatedAt?: string | null;
   remoteUpdatedAt?: string | null;
   localDeviceOs?: string | null;
@@ -94,10 +100,16 @@ function previewCloudSync() {
 }
 
 export const cloudSyncE2eeStatus = (): Promise<EncryptedSyncStatus> =>
-  invokeOrMock('cloud_sync_e2ee_status', undefined, () => previewCloudSync()?.status() ?? unavailable());
+  invokeOrMock(
+    'cloud_sync_e2ee_status',
+    undefined,
+    () => previewCloudSync()?.status() ?? unavailable(),
+  );
 export const cloudSyncE2eeRefreshBackupMetadata = (): Promise<EncryptedSyncStatus> =>
-  invokeOrMock('cloud_sync_e2ee_refresh_backup_metadata', undefined, () =>
-    previewCloudSync()?.refreshBackupMetadata() ?? unavailable(),
+  invokeOrMock(
+    'cloud_sync_e2ee_refresh_backup_metadata',
+    undefined,
+    () => previewCloudSync()?.refreshBackupMetadata() ?? unavailable(),
   );
 export const cloudSyncE2eeClaimSetupPrompt = (): Promise<boolean> =>
   invokeOrMock('cloud_sync_e2ee_claim_setup_prompt', undefined, () =>
@@ -123,40 +135,56 @@ export const cloudSyncE2eeCreate = (input: {
   rememberKey: boolean;
   consentVersion: string;
   observedRevision: string;
-}): Promise<EncryptedSyncStatus> => invokeOrMock('cloud_sync_e2ee_create', input, () =>
-    previewCloudSync()?.create(input) ?? unavailable(),
+}): Promise<EncryptedSyncStatus> =>
+  invokeOrMock(
+    'cloud_sync_e2ee_create',
+    input,
+    () => previewCloudSync()?.create(input) ?? unavailable(),
   );
 export const cloudSyncE2eeUnlock = (input: {
   password: string;
   rememberKey: boolean;
-}): Promise<EncryptedSyncStatus> => invokeOrMock('cloud_sync_e2ee_unlock', input, () =>
-    previewCloudSync()?.unlock(input.password) ?? unavailable(),
+}): Promise<EncryptedSyncStatus> =>
+  invokeOrMock(
+    'cloud_sync_e2ee_unlock',
+    input,
+    () => previewCloudSync()?.unlock(input.password) ?? unavailable(),
   );
 export const cloudSyncE2eeLock = (): Promise<EncryptedSyncStatus> =>
-  invokeOrMock('cloud_sync_e2ee_lock', undefined, () =>
-    previewCloudSync()?.lock() ?? unavailable(),
+  invokeOrMock(
+    'cloud_sync_e2ee_lock',
+    undefined,
+    () => previewCloudSync()?.lock() ?? unavailable(),
   );
 export const cloudSyncE2eeSetEnabled = (enabled: boolean): Promise<EncryptedSyncStatus> =>
-  invokeOrMock('cloud_sync_e2ee_set_enabled', { enabled }, () =>
-    previewCloudSync()?.setEnabled(enabled) ?? unavailable(),
+  invokeOrMock(
+    'cloud_sync_e2ee_set_enabled',
+    { enabled },
+    () => previewCloudSync()?.setEnabled(enabled) ?? unavailable(),
   );
 export const cloudSyncE2eeSyncNow = (): Promise<EncryptedSyncStatus> =>
-  invokeOrMock('cloud_sync_e2ee_sync_now', undefined, () =>
-    previewCloudSync()?.sync() ?? unavailable(),
+  invokeOrMock(
+    'cloud_sync_e2ee_sync_now',
+    undefined,
+    () => previewCloudSync()?.sync() ?? unavailable(),
   );
 export const cloudSyncE2eeCancel = (taskId: string): Promise<EncryptedSyncStatus> =>
   invokeOrMock('cloud_sync_e2ee_cancel', { taskId }, unavailable);
 export const cloudSyncE2eePreviewRestore = (observedRevision: string): Promise<RestorePreview> =>
-  invokeOrMock('cloud_sync_e2ee_preview_restore', { observedRevision }, () =>
-    previewCloudSync()?.previewRestore(observedRevision) ?? unavailable(),
+  invokeOrMock(
+    'cloud_sync_e2ee_preview_restore',
+    { observedRevision },
+    () => previewCloudSync()?.previewRestore(observedRevision) ?? unavailable(),
   );
 export const cloudSyncE2eeApplyRestore = (input: {
   previewId: string;
   mode: RestoreMode;
   conflictChoices: SyncConflictChoice[];
 }): Promise<EncryptedSyncStatus> =>
-  invokeOrMock('cloud_sync_e2ee_apply_restore', input, () =>
-    previewCloudSync()?.applyRestore(input.previewId) ?? unavailable(),
+  invokeOrMock(
+    'cloud_sync_e2ee_apply_restore',
+    input,
+    () => previewCloudSync()?.applyRestore(input.previewId) ?? unavailable(),
   );
 export const cloudSyncE2eeChangePassword = (input: {
   currentPassword: string;
@@ -164,20 +192,36 @@ export const cloudSyncE2eeChangePassword = (input: {
   confirmation: string;
   rememberKey: boolean;
 }): Promise<EncryptedSyncStatus> =>
-  invokeOrMock('cloud_sync_e2ee_change_password', input, () =>
-    previewCloudSync()?.changePassword(input.currentPassword, input.newPassword, input.confirmation) ?? unavailable(),
+  invokeOrMock(
+    'cloud_sync_e2ee_change_password',
+    input,
+    () =>
+      previewCloudSync()?.changePassword(
+        input.currentPassword,
+        input.newPassword,
+        input.confirmation,
+      ) ?? unavailable(),
   );
 export const cloudSyncE2eeDeleteRemote = (input: {
   expectedVaultId: string;
   observedRevision: string;
   confirmed: boolean;
 }): Promise<EncryptedSyncStatus> =>
-  invokeOrMock('cloud_sync_e2ee_delete_remote', input, () =>
-    previewCloudSync()?.deleteRemote(input.expectedVaultId, input.observedRevision, input.confirmed) ?? unavailable(),
+  invokeOrMock(
+    'cloud_sync_e2ee_delete_remote',
+    input,
+    () =>
+      previewCloudSync()?.deleteRemote(
+        input.expectedVaultId,
+        input.observedRevision,
+        input.confirmed,
+      ) ?? unavailable(),
   );
 export const cloudSyncE2eeSignOut = (): Promise<EncryptedSyncStatus> =>
-  invokeOrMock('cloud_sync_e2ee_sign_out', undefined, () =>
-    previewCloudSync()?.signOut() ?? unavailable(),
+  invokeOrMock(
+    'cloud_sync_e2ee_sign_out',
+    undefined,
+    () => previewCloudSync()?.signOut() ?? unavailable(),
   );
 export const cloudSyncE2eeConfigureServer = (input: {
   origin: string | null;
@@ -192,7 +236,7 @@ export const cloudSyncE2eeGetUiPreferences = (): Promise<{
 } | null> => invokeOrMock('cloud_sync_e2ee_get_ui_preferences', undefined, unavailable);
 
 export async function mirrorEncryptedSyncUiPreferences(): Promise<void> {
-  if (!isNativeDesktopHost()) {
+  if (!isTauriHost()) {
     if (previewCloudSync()) return;
     unavailable();
   }

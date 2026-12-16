@@ -96,7 +96,7 @@
 .ol-sidebar-nav-chevron {
   flex-shrink: 0;
   transform: rotate(0deg);
-  transition: transform var(--duration-sm) var(--ease-in-out);
+  transition: transform var(--duration-sm) var(--ease-out-strong);
 }
 .ol-sidebar-nav-btn[aria-expanded='true'] .ol-sidebar-nav-chevron {
   transform: rotate(90deg);

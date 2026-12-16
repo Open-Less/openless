@@ -1,6 +1,5 @@
 import type { OS } from '../../../runtime/environment';
 import type { PlatformKind } from '../../../api/contracts';
-import { ASK_ANYTHING_AVAILABLE } from '../../../lib/appVersion';
 
 export type SettingsSectionId =
   | 'general'
@@ -72,40 +71,10 @@ export const GENERAL_PAGES = [
     descriptionKey: 'settings.generalPages.recordingDesc',
   },
   {
-    id: 'translation',
-    icon: 'translate',
-    titleKey: 'shiftTranslation.title',
-    descriptionKey: 'shiftTranslation.description',
-  },
-  {
-    id: 'askEntry',
-    icon: 'sparkle',
-    titleKey: 'askEntrySettings.title',
-    descriptionKey: 'askEntrySettings.description',
-  },
-  {
-    id: 'askHistory',
-    icon: 'history',
-    titleKey: 'selectionAsk.history.title',
-    descriptionKey: 'selectionAsk.history.desc',
-  },
-  {
-    id: 'capsule',
-    icon: 'layout',
-    titleKey: 'settings.generalPages.capsuleTitle',
-    descriptionKey: 'settings.generalPages.capsuleDesc',
-  },
-  {
     id: 'textInput',
     icon: 'pencil',
     titleKey: 'settings.generalPages.textInputTitle',
     descriptionKey: 'settings.generalPages.textInputDesc',
-  },
-  {
-    id: 'phone',
-    icon: 'link',
-    titleKey: 'settings.generalPages.phoneTitle',
-    descriptionKey: 'settings.generalPages.phoneDesc',
   },
 ] as const;
 
@@ -114,47 +83,27 @@ export type GeneralPageId = GeneralPage['id'];
 
 export function visibleGeneralPages(
   platform: PlatformKind | undefined,
-  os?: OS,
-  native = false,
+  _os?: OS,
+  _native = false,
 ): GeneralPage[] {
-  const unifiedAsk = native && platform === 'desktop' && (os === 'mac' || os === 'win');
-  return GENERAL_PAGES.filter((page) => {
-    if ((page.id === 'askEntry' || page.id === 'askHistory') && !ASK_ANYTHING_AVAILABLE) return false;
-    if (page.id === 'translation') return platform == null || platform === 'desktop';
-    if (page.id === 'askEntry') return unifiedAsk;
-    // This page controls the new Tauri Ask host's context/read permissions,
-    // not the legacy Core QA view. Linux has no such read adapter yet.
-    if (page.id === 'askHistory') return !unifiedAsk && os !== 'linux';
-    if (page.id === 'phone') return platform === 'desktop';
-    if (page.id === 'capsule') return platform == null || platform === 'desktop';
-    return true;
-  });
+  return GENERAL_PAGES.filter((page) => page.id === 'recording' || platform === 'android');
 }
 
 export function visibleAdvancedPages(
   platform: PlatformKind | undefined,
-  os: OS,
-  dictationReferencesSupported = false,
+  _os: OS,
+  _dictationReferencesSupported = false,
 ): AdvancedPage[] {
   return ADVANCED_PAGES.filter((page) => {
-    if (page.id === 'dictationReferences')
-      return platform === 'desktop' && dictationReferencesSupported;
-    if (page.id === 'intentRouting') return platform === 'desktop' && (os === 'mac' || os === 'win');
-    if (page.id === 'liveInput') return platform === 'desktop' && os !== 'mac';
-    if (page.id === 'localModels') return platform === 'desktop' && os === 'mac';
-    if (page.id === 'debug')
-      return platform === 'desktop' || platform === 'android' || platform === 'harmony';
+    if (['localModels', 'intentRouting', 'liveInput', 'dictationReferences'].includes(page.id))
+      return false;
+    if (page.id === 'debug') return platform === 'android' || platform === 'harmony';
     return true;
   });
 }
 
-// Native readers exist on macOS, Windows, Android and the Linux host (the fcitx5
-// plugin reports surrounding text). Generic mobile and Harmony have no cursor-context
-// capture, so the toggle stays hidden there.
 export function showsCursorContextControl(platform: PlatformKind | undefined, os: OS): boolean {
-  if (platform === 'mobile' || platform === 'harmony' || os === 'harmony') return false;
-  if (platform === 'android' || os === 'android') return true;
-  return os === 'mac' || os === 'win' || os === 'linux';
+  return platform === 'android' || os === 'android';
 }
 
 export interface SettingsNavigationItem {
@@ -165,7 +114,6 @@ export interface SettingsNavigationItem {
 export const SETTINGS_SECTIONS: SettingsNavigationItem[] = [
   { id: 'general', icon: 'mic' },
   { id: 'inputMethod', icon: 'keyboard' },
-  { id: 'shortcuts', icon: 'bolt' },
   { id: 'services', icon: 'sparkle' },
   { id: 'cloudServices', icon: 'cloud' },
   { id: 'appearance', icon: 'settings' },
@@ -175,11 +123,10 @@ export const SETTINGS_SECTIONS: SettingsNavigationItem[] = [
 ];
 
 export function visibleSettingsSections(
-  supportsDesktopHotkey: boolean,
+  _supportsDesktopHotkey: boolean,
   platform?: PlatformKind,
 ): SettingsNavigationItem[] {
   return SETTINGS_SECTIONS.filter((item) => {
-    if (item.id === 'shortcuts') return supportsDesktopHotkey;
     if (item.id === 'inputMethod') return platform === 'android';
     return true;
   });
@@ -276,24 +223,11 @@ export function searchSettingsTargets(
 
 export type ServiceViewId = 'llm' | 'asr' | 'omni' | 'models' | 'connections';
 
-export function availableServiceViews(localModels: boolean, os?: OS): ServiceViewId[] {
-  return [
-    'llm',
-    'asr',
-    'omni',
-    ...(localModels || os === 'mac' ? (['models'] as const) : []),
-    'connections',
-  ];
+export function availableServiceViews(localModels: boolean): ServiceViewId[] {
+  return ['llm', 'asr', 'omni', ...(localModels ? (['models'] as const) : []), 'connections'];
 }
 
-export function isServiceViewInactive(
-  view: ServiceViewId,
-  multimodal: boolean,
-  os?: OS,
-  voiceActivationModels = false,
-): boolean {
-  if (view === 'models' && os === 'win' && voiceActivationModels) return false;
-  if (view === 'models' && os === 'mac') return true;
+export function isServiceViewInactive(view: ServiceViewId, multimodal: boolean): boolean {
   return multimodal ? view !== 'omni' && view !== 'connections' : view === 'omni';
 }
 
@@ -301,11 +235,7 @@ export function resolveServiceView(
   requested: ServiceViewId,
   available: ServiceViewId[],
   multimodal: boolean,
-  os?: OS,
-  voiceActivationModels = false,
 ): ServiceViewId {
-  const enabled = available.filter(
-    (view) => !isServiceViewInactive(view, multimodal, os, voiceActivationModels),
-  );
+  const enabled = available.filter((view) => !isServiceViewInactive(view, multimodal));
   return enabled.includes(requested) ? requested : enabled[0];
 }

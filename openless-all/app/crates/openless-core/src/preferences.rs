@@ -517,6 +517,13 @@ impl PreferencesStore {
             .clone()
     }
 
+    pub(crate) fn dictation_references_enabled(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .dictation_references_enabled
+    }
+
     pub(crate) fn capture_document_permission(
         &self,
     ) -> (

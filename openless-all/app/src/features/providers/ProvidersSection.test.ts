@@ -1,7 +1,7 @@
 import { presetsFor } from './channelCatalog';
 import { filterOrcaRouterModels } from '../../lib/ipc/asr-credentials';
 
-const coreAsr = presetsFor('asr', 'win', true, undefined, [
+const coreAsr = presetsFor('asr', 'android', true, undefined, [
   {
     kind: 'asr',
     providerType: 'openai-compatible',

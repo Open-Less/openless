@@ -1,0 +1,673 @@
+use super::setup::Setup;
+use super::*;
+use crate::locale::LANGUAGES;
+use gpui_component::input::Input;
+use openless_core::HotkeyMode;
+
+impl Workspace {
+    fn guide_title(&self, id: &str) -> SharedString {
+        let key = match id {
+            "welcome" => "desktopGuide.title".to_owned(),
+            "recognition" if self.multimodal() => "desktopGuide.omniTitle".to_owned(),
+            _ => format!("desktopGuide.{id}Title"),
+        };
+        let name = &self.guide.progress.name;
+        let suffix = if name.is_empty() {
+            String::new()
+        } else if self.lang.code.starts_with("zh") {
+            format!("，{name}")
+        } else {
+            format!(", {name}")
+        };
+        let binding = self.lang.shortcut(&self.prefs.dictation_hotkey);
+        self.lang.fmt(&key, &[("name", suffix), ("key", binding)])
+    }
+    fn guide_language(&self, cx: &Context<Self>) -> AnyElement {
+        let mut entries = vec![(
+            self.t("settings.language.followSystem"),
+            self.locale == "system",
+        )];
+        entries.extend(
+            LANGUAGES
+                .iter()
+                .map(|(id, label)| (SharedString::from(*label), *id == self.locale)),
+        );
+        let current = entries
+            .iter()
+            .find(|e| e.1)
+            .unwrap_or(&entries[0])
+            .0
+            .clone();
+        self.picker("guide-language", current, entries, cx, |s, i, _, cx| {
+            let code = if i == 0 { "system" } else { LANGUAGES[i - 1].0 };
+            s.set_interface(code.into(), s.scale.clone(), cx)
+        })
+    }
+    fn guide_mode(&self, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let mode = self.multimodal();
+        div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .gap(dp(7.))
+            .rounded(dp(20.))
+            .bg(p.card)
+            .p(dp(6.))
+            .children(
+                ["traditional", "multimodal"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, id)| {
+                        let selected = (index == 1) == mode
+                            && self.prefs.pipeline_mode != PipelineMode::Deepseek;
+                        col()
+                            .id(id)
+                            .tab(self.t(&format!("desktopGuide.{id}")), selected)
+                            .p(dp(15.))
+                            .gap(dp(7.))
+                            .rounded(dp(15.))
+                            .cursor_pointer()
+                            .w_0()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .when_else(
+                                selected,
+                                |d| d.bg(p.bg).shadow_sm(),
+                                |d| d.hover(move |s| s.bg(p.surface)),
+                            )
+                            .child(
+                                row()
+                                    .gap(dp(6.))
+                                    .min_h(dp(22.))
+                                    .child(
+                                        paragraph(
+                                            self.t(&format!("desktopGuide.{id}")),
+                                            14.,
+                                            p.ink,
+                                        )
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .flex_1(),
+                                    )
+                                    .when(selected, |d| d.child(icon("check", 15., p.blue))),
+                            )
+                            .child(paragraph(
+                                self.t(&format!("desktopGuide.{id}Hint")),
+                                12.,
+                                p.muted,
+                            ))
+                            .on_press(self.click(cx, move |s, _, cx| {
+                                s.edit_many(
+                                    [
+                                        ("/pipelineMode", id.into()),
+                                        ("/multimodalPipelineEnabled", (id == "multimodal").into()),
+                                    ],
+                                    cx,
+                                )
+                            }))
+                    }),
+            )
+    }
+    fn guide_tutorial(
+        &mut self,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, AnyElement) {
+        let p = self.p;
+        let page = MANIFEST["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == id)
+            .unwrap();
+        let key = page["video"].as_str().unwrap();
+        if self
+            .guide
+            .video
+            .as_ref()
+            .is_none_or(|video| video.read(cx).key != key)
+        {
+            let platform = self.desktop.platform.clone();
+            let video = cx.new(|cx| video::Video::new(key, platform, w, cx));
+            cx.subscribe(&video, |s, _, ev: &video::Expanded, cx| {
+                s.guide.video_origin = Some(ev.0);
+                cx.notify();
+            })
+            .detach();
+            self.guide.video = Some(video)
+        }
+        let dictate = self.lang.shortcut(&self.prefs.dictation_hotkey);
+        let selection = self
+            .prefs
+            .selection_polish_hotkey
+            .as_ref()
+            .filter(|value| !value.is_unassigned())
+            .map(|v| self.lang.shortcut(v));
+        let usage = match self.prefs.hotkey.mode {
+            HotkeyMode::Hold => "hotkey.usageHold",
+            HotkeyMode::Auto => "hotkey.usageAuto",
+            _ => "hotkey.usageToggle",
+        };
+        let mut points = col().gap(dp(15.));
+        for item in page["points"].as_array().unwrap() {
+            if item["when"] == "selectionKey" && selection.is_none() {
+                continue;
+            }
+            let label = if item["label"] == "usageHint" {
+                self.lang.fmt(usage, &[("trigger", dictate.clone())])
+            } else {
+                let binding = if item["params"]["key"] == "selectionKey" {
+                    selection.clone().unwrap_or_default()
+                } else {
+                    dictate.clone()
+                };
+                let path = format!(
+                    "{} → {}",
+                    self.t("nav.group.style"),
+                    self.t("appStyles.title")
+                );
+                self.lang.fmt(
+                    item["textKey"].as_str().unwrap(),
+                    &[("key", binding), ("path", path)],
+                )
+            };
+            let symbol = match item["icon"].as_str().unwrap_or("text") {
+                "clipboardPlus" => "paper",
+                key => key,
+            };
+            points = points.child(
+                row()
+                    .items_start()
+                    .gap(dp(11.))
+                    .child(div().pt(dp(4.)).child(icon(symbol, 16., p.text)))
+                    .child(
+                        paragraph(label, 14., p.secondary)
+                            .line_height(dp(24.))
+                            .flex_1(),
+                    ),
+            )
+        }
+        let video = self.guide.video.as_ref().unwrap().clone();
+        let width = (self.size.width - 104.).clamp(360., 920.) * 0.56;
+        (
+            points,
+            div()
+                .w(dp(width))
+                .h(dp(width * 0.65))
+                .flex_shrink_0()
+                .child(video)
+                .into_any_element(),
+        )
+    }
+    fn guide_detail(&mut self, step: &str, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.p;
+        let title = self.guide_title(step);
+        let mut main = col().gap(dp(17.)).flex_auto().child(
+            paragraph(title, if step == "welcome" { 28. } else { 22. }, p.ink)
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(dp(if step == "welcome" { 38. } else { 32. })),
+        );
+        if step.starts_with("tutorial") {
+            let (points, video) = self.guide_tutorial(step, w, cx);
+            return row()
+                .flex_shrink_0()
+                .gap(dp(36.))
+                .child(main.child(points))
+                .child(video);
+        }
+        let body = match step {
+            "welcome" => self.t("desktopGuide.intro"),
+            "recognition" if self.multimodal() => self.t("desktopGuide.omniBody"),
+            _ => self.t(&format!("desktopGuide.{step}Body")),
+        };
+        main = main.child(paragraph(body, 14., p.secondary).line_height(dp(26.)));
+        match step {
+            "welcome" => {
+                if self.guide.name.is_none() {
+                    let name = self.guide.progress.name.clone();
+                    let input = cx.new(|cx| {
+                        InputState::new(w, cx)
+                            .default_value(name)
+                            .validate(|text, _| text.chars().count() <= 40)
+                            .placeholder(self.t("desktopGuide.name"))
+                    });
+                    self.guide.name = Some(input);
+                }
+                let input = self.guide.name.as_ref().unwrap();
+                main = main
+                    .child(
+                        paragraph(self.t("desktopGuide.welcomeBody"), 14., p.secondary)
+                            .line_height(dp(26.)),
+                    )
+                    .child(crate::access::input(
+                        div().w_full().child(
+                            Input::new(input)
+                                .rounded(dp(13.))
+                                .h(dp(42.))
+                                .text_size(dp(14.)),
+                        ),
+                        input,
+                        self.t("desktopGuide.name"),
+                        false,
+                        false,
+                    ))
+                    .child(
+                        row().child(
+                            p.button("restore", self.t("cloudSync.restore"))
+                                .child(icon("cloud", 15., p.text))
+                                .on_press(
+                                    self.click(cx, |s, _, cx| s.open_setup(Setup::Restore, cx)),
+                                ),
+                        ),
+                    );
+            }
+            "microphone" | "accessibility" => {
+                let mic = step == "microphone";
+                let title = self.t(if mic {
+                    "settings.permissions.micLabel"
+                } else {
+                    "settings.permissions.accLabel"
+                });
+                let hint = if mic && self.settings.privacy.microphone == Some(Permission::NoDevice)
+                {
+                    "desktopGuide.unavailable"
+                } else if mic && cfg!(windows) {
+                    "desktopGuide.windowsMicrophoneHint"
+                } else if mic {
+                    "desktopGuide.microphoneHint"
+                } else {
+                    "desktopGuide.accessibilityHint"
+                };
+                main = main
+                    .child(
+                        row()
+                            .rounded(dp(20.))
+                            .p(dp(19.))
+                            .gap(dp(12.))
+                            .bg(p.card)
+                            .child(icon(if mic { "mic" } else { "shield" }, 21., p.ink))
+                            .child(label(title, 14., p.ink).flex_1())
+                            .child(self.permission_controls(mic, cx)),
+                    )
+                    .child(paragraph(self.t(hint), 12., p.muted));
+            }
+            "mode" => main = main.child(self.guide_mode(cx)),
+            "recognition" | "polish" => {
+                let (route, configured) = if step == "polish" {
+                    ("llm", self.services.llm_configured)
+                } else if self.multimodal() {
+                    ("omni", self.services.omni_configured)
+                } else {
+                    ("asr", self.services.asr_configured)
+                };
+                main = main.child(
+                    row()
+                        .rounded(dp(20.))
+                        .bg(p.card)
+                        .p(dp(19.))
+                        .gap(dp(12.))
+                        .child(icon(
+                            if configured { "check" } else { "cloud" },
+                            18.,
+                            if configured { p.green } else { p.muted },
+                        ))
+                        .child(
+                            paragraph(
+                                self.t(if configured {
+                                    "desktopGuide.configured"
+                                } else {
+                                    "desktopGuide.notConfigured"
+                                }),
+                                14.,
+                                p.text,
+                            )
+                            .flex_1(),
+                        )
+                        .child(
+                            p.button(
+                                "configure",
+                                self.t(if configured {
+                                    "desktopGuide.edit"
+                                } else {
+                                    "desktopGuide.configure"
+                                }),
+                            )
+                            .on_press(
+                                self.click(cx, move |s, _, cx| {
+                                    s.open_setup(Setup::Model(route), cx)
+                                }),
+                            ),
+                        ),
+                );
+            }
+            "shortcut" => {
+                let active = self.lang.shortcut(&self.prefs.dictation_hotkey);
+                main = main
+                    .child(
+                        row()
+                            .gap(dp(12.))
+                            .p(dp(19.))
+                            .bg(p.card)
+                            .rounded(dp(20.))
+                            .child(icon("keyboard", 21., p.ink))
+                            .child(
+                                label(self.t("settings.shortcuts.startStop"), 14., p.text).flex_1(),
+                            )
+                            .child(
+                                p.button(
+                                    "choose",
+                                    if active.is_empty() {
+                                        self.t("uiRefinement.unassigned")
+                                    } else {
+                                        active.into()
+                                    },
+                                )
+                                .bg(p.bg)
+                                .on_press(self.click(cx, |s, w, cx| s.record_shortcut(w, cx))),
+                            ),
+                    )
+                    .child(paragraph(
+                        self.t(if cfg!(windows) {
+                            "desktopGuide.windowsShortcutHint"
+                        } else {
+                            "desktopGuide.shortcutHint"
+                        }),
+                        12.,
+                        p.muted,
+                    ));
+            }
+            "finish" => {
+                let items = self
+                    .guide_steps()
+                    .into_iter()
+                    .filter(|id| {
+                        !matches!(*id, "welcome" | "mode" | "finish") && !id.starts_with("tutorial")
+                    })
+                    .map(|id| {
+                        let done = self
+                            .guide
+                            .progress
+                            .answers
+                            .get(id)
+                            .is_some_and(|v| v == "done");
+                        row()
+                            .min_h(dp(40.))
+                            .gap(dp(10.))
+                            .child(paragraph(self.guide_title(id), 13., p.text).flex_1())
+                            .child(self.status_badge(
+                                self.t(if done {
+                                    "desktopGuide.allSet"
+                                } else {
+                                    "desktopGuide.deferred"
+                                }),
+                                done,
+                            ))
+                    });
+                let summary = self.group_card("").w(relative(0.49)).children(items);
+                if self.guide.progress.answers.values().any(|v| v == "later") {
+                    main = main.child(paragraph(
+                        self.t("desktopGuide.finishPending"),
+                        13.,
+                        p.muted,
+                    ));
+                }
+                return row().gap(dp(38.)).child(main).child(summary);
+            }
+            _ => {}
+        }
+        main.flex_none()
+    }
+    pub fn guide_page(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.p;
+        let steps = self.guide_steps();
+        let index = steps
+            .iter()
+            .position(|s| *s == self.guide.progress.step)
+            .unwrap_or(0);
+        let step = steps[index];
+        let tutorial = step.starts_with("tutorial");
+        let split = tutorial || step == "finish";
+        let detail = self.guide_detail(step, w, cx);
+        let permission = match step {
+            "microphone" => Some(self.settings.privacy.microphone),
+            "accessibility" => Some(self.settings.privacy.accessibility),
+            _ => None,
+        };
+        let next = match step {
+            "welcome" => "desktopGuide.start",
+            "microphone" | "accessibility" if !permission.flatten().is_some_and(permitted) => {
+                if step == "accessibility"
+                    || cfg!(windows)
+                    || matches!(
+                        permission.flatten(),
+                        Some(Permission::Restricted | Permission::Denied)
+                    )
+                {
+                    "desktopGuide.openPermissions"
+                } else {
+                    "desktopGuide.authorize"
+                }
+            }
+            "recognition" | "polish" => "desktopGuide.checkConfig",
+            "shortcut" => "desktopGuide.keepShortcut",
+            "finish" => "desktopGuide.enter",
+            _ => "desktopGuide.next",
+        };
+        let disabled = self.guide_primary_disabled(step);
+        let actions = row()
+            .gap(dp(10.))
+            .flex_shrink_0()
+            .h(dp(43.))
+            .mt(dp(16.))
+            .when(index > 0, |d| {
+                d.child(
+                    p.button("back", self.t("desktopGuide.back"))
+                        .bg(p.bg)
+                        .on_press(self.click(cx, |s, _, cx| s.guide_move(-1, None, cx))),
+                )
+            })
+            .when(permission.is_some(), |d| {
+                d.child(
+                    p.button("recheck", self.t("desktopGuide.recheck"))
+                        .bg(p.bg)
+                        .on_press(self.click(cx, |s, _, cx| s.check_permissions(cx))),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                p.primary(
+                    "next-step",
+                    self.t(if self.guide.checking {
+                        "common.loading"
+                    } else {
+                        next
+                    }),
+                )
+                .min_w(dp(150.))
+                .h(dp(42.))
+                .rounded_full()
+                .when_else(
+                    disabled,
+                    |d| d.opacity(0.48),
+                    |d| d.on_press(self.click(cx, |s, _, cx| s.continue_guide(cx))),
+                ),
+            );
+        let height = (self.size.height - 330.).clamp(160., 370.);
+        let header = row()
+            .justify_between()
+            .px(dp(32.))
+            .pb(dp(12.))
+            .pt(dp(if cfg!(windows) { 24. } else { 48. }))
+            .flex_shrink_0()
+            .child(
+                row()
+                    .gap(dp(9.))
+                    .child(img("app/logo.png").size(dp(28.)).rounded(dp(7.)))
+                    .child(label("OpenLess", 17., p.ink).font_weight(FontWeight::SEMIBOLD)),
+            )
+            .child(
+                p.button("skip", self.t("desktopGuide.skipAll"))
+                    .bg(p.bg)
+                    .on_press(self.click(cx, |s, _, cx| s.leave_guide(false, cx))),
+            );
+        let footer = row()
+            .px(dp(32.))
+            .py(dp(23.))
+            .justify_between()
+            .flex_shrink_0()
+            .when(!split && step != "welcome", |d| {
+                d.child(
+                    p.button("later", self.t("desktopGuide.later"))
+                        .bg(p.bg)
+                        .on_press(self.click(cx, |s, _, cx| s.guide_move(1, Some("later"), cx))),
+                )
+            })
+            .when(split, |d| {
+                d.child(
+                    row().gap(dp(7.)).children(
+                        [
+                            "tutorialShortcut",
+                            "tutorialAdvanced",
+                            "tutorialMaterials",
+                            "finish",
+                        ]
+                        .into_iter()
+                        .map(|name| {
+                            div()
+                                .bg(if name == step { p.ink } else { p.line })
+                                .h(dp(6.))
+                                .w(dp(if name == step { 19. } else { 6. }))
+                                .rounded_full()
+                        }),
+                    ),
+                )
+            })
+            .child(div().flex_1())
+            .child(self.guide_language(cx));
+        col()
+            .size_full()
+            .bg(p.bg)
+            .child(header)
+            .child(
+                col()
+                    .w_full()
+                    .flex_1()
+                    .px(dp(32.))
+                    .justify_center()
+                    .items_center()
+                    .child(
+                        col()
+                            .w_full()
+                            .max_w(dp(if split { 960. } else { 600. }))
+                            .child(
+                                col()
+                                    .h(dp(height))
+                                    .id(SharedString::from(format!("guide-{step}")))
+                                    .overflow_y_scroll()
+                                    .child(div().flex_grow())
+                                    .child(self.guide.surface.show(
+                                        step,
+                                        crate::motion::Effect::Section(self.guide.direction),
+                                        detail.flex_shrink_0(),
+                                        w,
+                                    ))
+                                    .child(
+                                        div()
+                                            .pt(dp(8.))
+                                            .min_h(dp(28.))
+                                            .flex_shrink_0()
+                                            .when_some(self.guide.error.clone(), |d, text| {
+                                                d.child(paragraph(text, 13., p.red))
+                                            }),
+                                    )
+                                    .child(div().flex_grow()),
+                            )
+                            .child(actions),
+                    ),
+            )
+            .child(footer)
+    }
+
+    pub(crate) fn guide_video_expanded(&self, cx: &App) -> bool {
+        self.guide_open()
+            && self
+                .guide
+                .video
+                .as_ref()
+                .is_some_and(|view| view.read(cx).expanded)
+    }
+
+    pub(crate) fn close_guide_video(&mut self, cx: &mut Context<Self>) {
+        if let Some(video) = &self.guide.video {
+            video.update(cx, |v, cx| {
+                v.expanded = false;
+                cx.notify();
+            });
+        }
+    }
+
+    pub(crate) fn guide_video_preview_layer(
+        &self,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let view = self.guide.video.as_ref()?;
+        if !self.guide_open() || !view.read(cx).expanded {
+            return None;
+        }
+        let p = self.p;
+        let layer = &self.motion.preview;
+        let max_w = (self.size.width - 72.)
+            .min((self.size.height - 96.) / 0.65)
+            .max(320.);
+        let origin = self.guide.video_origin.unwrap_or_else(|| {
+            let vp = w.viewport_size();
+            point(vp.width * 0.5, vp.height * 0.5)
+        });
+        let close = self.motion.preview_buttons.show(
+            ("guide-video-close", view.read(cx).key),
+            crate::motion::Effect::PreviewButtons,
+            p.tool("close-video-preview", "x", self.t("common.close"))
+                .bg(Hsla::from(rgb(0x18181d)).opacity(0.86))
+                .text_color(white())
+                .on_press(self.click(cx, |s, _, cx| {
+                    s.close_guide_video(cx);
+                    cx.notify();
+                })),
+            w,
+        );
+        let stage = div()
+            .id("guide-video-stage")
+            .relative()
+            .w(dp(max_w))
+            .h(dp(max_w * 0.65))
+            .occlude()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(view.clone())
+            .child(div().absolute().top(dp(12.)).right(dp(12.)).child(close));
+        Some(
+            row()
+                .id("guide-video-backdrop")
+                .map(crate::access::modal)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .occlude()
+                .justify_center()
+                .on_click(self.click(cx, |s, _, cx| {
+                    s.close_guide_video(cx);
+                    cx.notify();
+                }))
+                .child(layer.scrim(black().opacity(0.72), w))
+                .child(layer.panel.show(
+                    ("guide-video", view.read(cx).key),
+                    crate::motion::Effect::Preview(f32::from(origin.x), f32::from(origin.y)),
+                    stage,
+                    w,
+                ))
+                .into_any_element(),
+        )
+    }
+}

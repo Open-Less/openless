@@ -44,6 +44,7 @@ struct Index {
   @State private dockMoreOpen: boolean = false;
   @State private ready: boolean = false;
   @State private startupError: string = '';
+  @State private detailsOpen: boolean = false;
   /** A new Want while the app is running arrives here, not in aboutToAppear. */
   @StorageLink('deepLinkRoute') @Watch('onDeepLink') deepLinkRoute: string = '';
   @StorageLink('overlayOpen') @Watch('onDeepLink') private deepLinkOverlayOpen: boolean = false;
@@ -200,6 +201,7 @@ struct Index {
       console.info('[OpenLess Native] core ready');
     } catch (error) {
       this.startupError = (error as NativeError)?.message || (typeof error === 'string' ? error : '') || '后端启动失败';
+      console.error('[OpenLess Native] startup failed: ' + this.startupError);
     }
   }
 
@@ -264,7 +266,7 @@ struct Index {
         .width(40)
         .height(40)
         .color(Palette.accent())
-      Text('正在启动本地后端')
+      Text('正在启动本地服务…')
         .fontSize(Type.label)
         .lineHeight(Leading.label)
         .fontColor(Palette.text3())
@@ -280,25 +282,37 @@ struct Index {
       SymbolGlyph(symbolOf('close'))
         .fontSize(28)
         .fontColor([Palette.danger()])
-      Text('后端启动失败')
+      Text('无法启动 OpenLess 服务')
         .fontSize(Type.section)
         .lineHeight(Leading.section)
         .fontWeight(FontWeight.Medium)
         .fontColor(Palette.text1())
-      Text(this.startupError)
+      Text('初始化本地服务时遇到问题，你的本地数据未丢失。')
         .fontSize(Type.label)
-        .lineHeight(Leading.label)
         .fontColor(Palette.text2())
-        .padding(Space.sm)
-        .backgroundColor(Palette.dangerSoft())
-        .borderRadius(Radius.card)
         .textAlign(TextAlign.Center)
+      Button(this.detailsOpen ? '收起详情' : '查看详情')
+        .type(ButtonType.Normal)
+        .backgroundColor(Color.Transparent)
+        .fontColor(Palette.text2())
+        .onClick(() => { this.detailsOpen = !this.detailsOpen; })
+      if (this.detailsOpen) {
+        Text(this.startupError)
+          .fontSize(Type.label)
+          .lineHeight(Leading.label)
+          .fontColor(Palette.text2())
+          .padding(Space.sm)
+          .backgroundColor(Palette.dangerSoft())
+          .borderRadius(Radius.card)
+          .textAlign(TextAlign.Center)
+      }
       Button('重试', { type: ButtonType.Capsule })
         .height(44)
         .fontSize(Type.body)
         .backgroundColor(Palette.accent())
         .fontColor(Palette.onAccent())
         .onClick(() => {
+          this.detailsOpen = false;
           this.startupError = '';
           this.boot();
         })

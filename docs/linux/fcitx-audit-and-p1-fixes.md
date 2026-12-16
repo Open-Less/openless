@@ -109,7 +109,7 @@ the retired `ctl tui` entry only prints a usage error.
 
 ```sh
 cargo test --offline --manifest-path openless-all/app/Cargo.toml \
-  -p openless-linux-host -p openless-linux-web
+  -p openless-linux-host -p openless-linux-runtime
 cd openless-all/app && npx tsc --noEmit
 cmake --build openless-all/linux/fcitx5-plugin/build -j 2
 ctest --test-dir openless-all/linux/fcitx5-plugin/build --output-on-failure

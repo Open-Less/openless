@@ -21,7 +21,7 @@ pub struct AudioProcessingConfig {
     pub dsp: crate::audio_dsp::AudioDspConfig,
 }
 
-/// 扬声器回环（far-end）参考音频的交接队列，供 AEC 按帧消费。
+/// Bounded handoff from the playback monitor to the echo canceller.
 #[derive(Clone, Default)]
 pub struct FarEndQueue {
     inner: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<FarEndFrame>>>,
@@ -34,11 +34,10 @@ struct FarEndFrame {
     samples: Vec<f32>,
 }
 
-/// 参考队列最多保留的样本数（约 2 秒 @48 kHz）。超出时丢弃最旧的。
+/// Two seconds at 48 kHz. Evict old frames first.
 const FAR_END_QUEUE_LIMIT: usize = 96_000;
 
 impl FarEndQueue {
-    /// 宿主采集线程调用。非有限值与空帧直接丢弃。
     pub fn push(&self, samples: &[f32], channels: usize, rate: u32) {
         if samples.is_empty() || channels == 0 || rate == 0 {
             return;
@@ -71,7 +70,6 @@ impl FarEndQueue {
         }
     }
 
-    /// DSP 线程调用：取走全部待处理参考帧（保持到达顺序）。
     fn drain(&self) -> Vec<FarEndFrame> {
         let mut queue = self
             .inner
@@ -93,7 +91,7 @@ const ECHO_ADAPTATION_RATE: f32 = 0.12;
 const ECHO_DOUBLE_TALK_RATIO: f32 = 2.5;
 const ECHO_MIN_REFERENCE_POWER: f32 = 0.000_001;
 
-/// 轻量归一化 LMS 回声消除器（双讲时暂停自适应）。
+/// Normalized LMS filter. Freeze adaptation during double talk.
 #[derive(Debug, Clone)]
 struct LightEchoCanceller {
     coefficients: Vec<f32>,
@@ -166,11 +164,9 @@ pub struct AudioProcessor {
     config: AudioProcessingConfig,
     normalizer: PcmNormalizer,
     enhanced: Option<EnhancedStream>,
-    /// AEC 的扬声器参考输入（宿主在独立的回环采集流里喂）。
     far_end: Option<FarEndQueue>,
-    /// 轻量 NLMS 抵消器（`AecMode::Light`）。
     light_aec: Option<LightEchoCanceller>,
-    /// 轻量路径把参考重采样到输出采样率（16 kHz 单声道）。
+    /// Resample the reference to the 16 kHz mono microphone signal.
     light_reference_resampler: Option<crate::audio_dsp::SpeechResampler>,
     light_reference_rate: Option<(u32, u32)>,
     light_reference_pending: Vec<f32>,
@@ -210,7 +206,6 @@ impl AudioProcessor {
         }
     }
 
-    /// 把参考队列中的帧重采样为与麦克风相同采样率的单声道信号。
     fn light_reference_at(
         &mut self,
         queue: &FarEndQueue,
@@ -273,7 +268,6 @@ impl AudioProcessor {
         self.light_reference_pending.clear();
     }
 
-    /// 接入扬声器回环参考队列。
     pub fn attach_far_end(&mut self, queue: FarEndQueue) {
         self.far_end = Some(queue);
     }
@@ -425,7 +419,7 @@ struct EnhancedStream {
     model_delay: usize,
     input_frames: u64,
     emitted_frames: u64,
-    /// 参考音频的重采样器，按输入采样率惰性重建（回环流通常固定，重建仅一次）。
+    /// Rebuild the reference resampler only when its input rate changes.
     far_end_rate: Option<u32>,
     far_end_resampler: Option<crate::audio_dsp::SpeechResampler>,
     far_end_pending: Vec<f32>,
@@ -463,7 +457,7 @@ impl EnhancedStream {
         }
     }
 
-    /// 把宿主采到的回环参考帧转成 48 kHz 单声道后交给 AEC。
+    /// The model consumes 48 kHz mono reference audio.
     fn push_far_end(&mut self, frames: Vec<FarEndFrame>) {
         for frame in frames {
             let mono = downmix_to_mono(&frame.samples, frame.channels);
@@ -859,7 +853,7 @@ fn downmix_to_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
         .collect()
 }
 
-/// 将 f32 交织采样量化为小端 i16 字节流。
+/// Quantize interleaved f32 samples to little-endian PCM16.
 pub fn pcm_f32_to_i16_le(samples: &[f32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(samples.len() * 2);
     for sample in samples {

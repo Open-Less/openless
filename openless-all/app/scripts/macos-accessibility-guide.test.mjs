@@ -21,7 +21,7 @@ if (process.platform !== 'darwin' || process.env.OPENLESS_SKIP_NATIVE_COMPILATIO
         'AppKit',
         '-framework',
         'ApplicationServices',
-        join(app, '../macos/src-tauri/tests/accessibility-guide.m'),
+        join(app, '../macos/host/tests/accessibility-guide.m'),
         '-o',
         output,
       ],

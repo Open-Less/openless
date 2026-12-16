@@ -1,0 +1,518 @@
+use crate::{shell::Workspace, widgets::*};
+use gpui::{prelude::*, *};
+use serde::Deserialize;
+use std::{collections::HashMap, sync::LazyLock};
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Language {
+    native_name: SharedString,
+    display_name: SharedString,
+    label: SharedString,
+    search_text: String,
+}
+
+static LANGUAGES: LazyLock<HashMap<String, Vec<Language>>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/languages.json")))
+        .expect("compiled language catalog")
+});
+
+fn native(value: &str) -> String {
+    openless_core::language_catalog::native_language_name(value)
+        .unwrap_or_else(|| value.trim().to_owned())
+}
+fn fold(s: &str) -> String {
+    s.nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+impl Workspace {
+    fn language_button(
+        &self,
+        language: &Language,
+        checked: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        let ink = if checked { p.ink } else { p.text };
+        let title = language.label.clone();
+        let name = language.native_name.clone();
+        row()
+            .id(ElementId::NamedChild(
+                Box::new("working-languages".into()),
+                name.clone(),
+            ))
+            .checkbox(title.clone(), checked)
+            .w_full()
+            .h_full()
+            .min_h(dp(58.))
+            .px(dp(10.))
+            .py(dp(9.))
+            .min_w_0()
+            .gap(dp(9.))
+            .rounded(dp(16.))
+            .border_1()
+            .border_color(if checked {
+                p.line_strong()
+            } else {
+                transparent_black()
+            })
+            .bg(if checked {
+                p.surface
+            } else {
+                p.ink.opacity(0.045)
+            })
+            .hover(move |d| d.bg(p.surface).border_color(p.line_strong()))
+            .active(move |d| d.bg(p.active))
+            .cursor_pointer()
+            .child(
+                col()
+                    .flex_1()
+                    .gap(dp(2.))
+                    .child(
+                        paragraph(language.display_name.clone(), 12., ink)
+                            .line_height(dp(16.8))
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .when(language.display_name != name, |d| {
+                        d.child(paragraph(name.clone(), 11., p.muted).line_height(dp(14.3)))
+                    }),
+            )
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .size(dp(17.))
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(p.line_strong())
+                    .when(checked, |d| {
+                        d.bg(p.text)
+                            .border_color(p.secondary)
+                            .child(icon("check", 13., p.bg))
+                    }),
+            )
+            .hover_label_in("translation-langs", Placement::Top, title)
+            .on_press(self.click(cx, move |s, _, cx| {
+                let mut values = s.prefs.working_languages.clone();
+                let count = values.len();
+                values.retain(|v| native(v) != name.as_ref());
+                if values.len() == count {
+                    values.push(name.to_string());
+                }
+                s.edit("/workingLanguages", serde_json::json!(values), cx);
+            }))
+    }
+
+    fn language_target(
+        &self,
+        options: Vec<(SharedString, SharedString, String)>,
+        target: String,
+        shortcut: &str,
+        redundant: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let p = self.p;
+        let enabled = !target.is_empty() && !redundant;
+        let mut entries = vec![(
+            self.lang.fmt(
+                "translation.target.disabled",
+                &[("shortcut", shortcut.to_owned())],
+            ),
+            target.is_empty(),
+            Some("off disable none 关闭 禁用".to_owned()),
+        )];
+        entries.extend(options.iter().map(|(value, title, search)| {
+            (
+                title.clone(),
+                value.as_ref() == target,
+                Some(search.clone()),
+            )
+        }));
+        let selected = entries
+            .iter()
+            .find(|(_, chosen, _)| *chosen)
+            .map(|(text, _, _)| text.clone())
+            .unwrap_or_else(|| target.clone().into());
+        let id: ElementId = "translation-target".into();
+        let name = self.t("translation.target.title");
+        let select = self.picker_select_searchable(
+            id,
+            format!("{name} · {selected}").into(),
+            selected,
+            true,
+            Some(p.bg),
+            self.t("translation.searchLanguages"),
+            entries,
+            cx,
+            move |s, index, _, cx| {
+                let next = if index == 0 {
+                    String::new()
+                } else if let Some((value, _, _)) = options.get(index - 1) {
+                    value.to_string()
+                } else {
+                    return;
+                };
+                if next != target {
+                    s.edit("/translationTargetLanguage", next, cx);
+                }
+            },
+        );
+        let style = self
+            .styles
+            .iter()
+            .find(|pack| pack.enabled && pack.id == self.prefs.active_style_pack_id)
+            .or_else(|| self.styles.iter().find(|pack| pack.enabled && pack.active))
+            .map_or_else(
+                || self.t("translation.style.unavailable"),
+                |pack| self.style_label(pack),
+            );
+        let warning = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xb45309 }));
+        p.card()
+            .gap(dp(12.))
+            .child(
+                row()
+                    .justify_between()
+                    .gap(dp(8.))
+                    .child(
+                        paragraph(name, 13.5, p.ink)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1(),
+                    )
+                    .child(
+                        p.badge(self.t(if enabled {
+                            "translation.statusEnabled"
+                        } else {
+                            "translation.statusDisabled"
+                        }))
+                        .text_size(dp(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .rounded_full()
+                        .bg(if enabled {
+                            p.subtle
+                        } else {
+                            p.ink.opacity(0.05)
+                        })
+                        .text_color(if enabled {
+                            p.blue
+                        } else {
+                            p.muted
+                        }),
+                    ),
+            )
+            .child(select)
+            .child(
+                row()
+                    .pt(dp(12.))
+                    .border_t_1()
+                    .border_color(p.line)
+                    .gap(dp(12.))
+                    .child(
+                        col()
+                            .gap(dp(2.))
+                            .flex_1()
+                            .child(
+                                paragraph(self.t("translation.style.title"), 12.5, p.text)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(p.body(self.t("translation.style.desc"), 12., p.muted)),
+                    )
+                    .child(
+                        row()
+                            .id("translation-pack")
+                            .max_w(relative(0.47))
+                            .rounded(dp(14.))
+                            .bg(p.subtle)
+                            .px(dp(9.))
+                            .py(dp(3.))
+                            .child(
+                                label(style.clone(), 11.5, p.blue)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            )
+                            .hover_label(style),
+                    ),
+            )
+            .when(redundant, |d| {
+                d.child(
+                    p.body(
+                        self.lang.fmt(
+                            "translation.target.sameAsWorking",
+                            &[("shortcut", shortcut.to_owned())],
+                        ),
+                        12.,
+                        warning,
+                    )
+                    .rounded(dp(16.))
+                    .px(dp(12.))
+                    .py(dp(8.))
+                    .border_1()
+                    .border_color(warning.opacity(0.24))
+                    .bg(warning.opacity(0.08)),
+                )
+            })
+    }
+
+    pub fn translation_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        let l = self.lang;
+        let query = self.input_search("search", self.t("translation.searchLanguages"), window, cx);
+        let search = self.input_value("search", cx);
+        let needle = fold(search.trim());
+        let current = self
+            .prefs
+            .working_languages
+            .iter()
+            .map(|s| native(s))
+            .collect::<Vec<_>>();
+        let target = native(&self.prefs.translation_target_language);
+        let redundant = !target.is_empty() && current.len() == 1 && current[0] == target;
+        let shortcut = self.lang.shortcut(&self.prefs.translation_hotkey);
+        let base = &LANGUAGES[l.code];
+        let mut extras = Vec::<Language>::new();
+        for name in current.iter().chain(std::iter::once(&target)) {
+            if name.is_empty()
+                || base
+                    .iter()
+                    .chain(&extras)
+                    .any(|v| v.native_name.as_ref() == name)
+            {
+                continue;
+            }
+            let title = SharedString::from(name.clone());
+            extras.push(Language {
+                native_name: title.clone(),
+                display_name: title.clone(),
+                label: title,
+                search_text: fold(name),
+            });
+        }
+        let stacked = self.prefs.stacked_row_layout || self.size.width <= 880.;
+        let inner = self.size.width - 226. - 48.;
+        let pane = if stacked {
+            inner
+        } else {
+            (inner + 16.) * 7. / 12. - 16.
+        };
+        let min_tile = if matches!(l.code, "zh-CN" | "zh-TW" | "ko" | "ja") {
+            118.
+        } else {
+            138.
+        };
+        let columns = if self.prefs.stacked_row_layout {
+            1
+        } else {
+            (((pane - 34. + 16.) / (min_tile + 16.)).floor() as u16).clamp(1, 4)
+        };
+        let mut options = Vec::new();
+        let mut grid = div().grid().w_full().grid_cols(columns).gap(dp(16.));
+        let mut count = 0;
+        for item in extras.iter().chain(base) {
+            options.push((
+                item.native_name.clone(),
+                item.label.clone(),
+                item.search_text.clone(),
+            ));
+            if !item.search_text.contains(&needle) {
+                continue;
+            }
+            count += 1;
+            grid = grid.child(self.language_button(
+                item,
+                current.iter().any(|name| name == item.native_name.as_ref()),
+                cx,
+            ));
+        }
+        if count == 0 {
+            grid = grid.child(
+                div().col_span_full().py(dp(8.)).child(
+                    self.empty_state(
+                        "translation-langs-no-results",
+                        EmptySize::Card,
+                        EmptyKind::NoResults,
+                        l.fmt(
+                            "emptyStates.noResults.languagesTitle",
+                            &[("query", search.trim().to_owned())],
+                        ),
+                    )
+                    .icon("search")
+                    .primary(EmptyAction::new(
+                        "clear-languages",
+                        self.t("emptyStates.clearSearch"),
+                        self.click(cx, |s, w, cx| {
+                            let input = s.watch_input(
+                                "search",
+                                s.t("translation.searchLanguages"),
+                                w,
+                                cx,
+                            );
+                            input.update(cx, |i, cx| {
+                                i.set_value("", w, cx);
+                                i.focus(w, cx);
+                            });
+                        }),
+                    )),
+                ),
+            );
+        }
+        let working = p
+            .card()
+            .col_span(if stacked { 1 } else { 7 })
+            .child(
+                paragraph(self.t("translation.working.title"), 13.5, p.ink)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                p.body(self.t("translation.working.desc"), 12., p.muted)
+                    .mt(dp(6.))
+                    .mb(dp(12.)),
+            )
+            .child(
+                div()
+                    .id("languages")
+                    .hover_group("translation-langs")
+                    .w_full()
+                    .min_h_0()
+                    .p(dp(1.))
+                    .h(dp(316.))
+                    .overflow_y_scroll()
+                    .child(grid),
+            )
+            .child(
+                p.body(self.t("translation.languageSupportHint"), 12., p.muted)
+                    .mt(dp(12.)),
+            );
+        let needs_target = target.is_empty() || redundant;
+        let target = self
+            .language_target(options, target, &shortcut, redundant, cx)
+            .col_span(if stacked { 1 } else { 5 });
+        let binding = l.shortcut(&self.prefs.dictation_hotkey);
+        let mut steps = Vec::with_capacity(5);
+        if needs_target {
+            steps.push(l.t("desktop.translationTarget"));
+        }
+        steps.push(l.t("translation.howto.step1"));
+        use openless_core::HotkeyMode;
+        let usage = match self.prefs.hotkey.mode {
+            HotkeyMode::Hold => "hotkey.usageHold",
+            HotkeyMode::Auto => "hotkey.usageAuto",
+            _ => "hotkey.usageToggle",
+        };
+        if self.prefs.dictation_hotkey.is_unassigned()
+            || self.prefs.translation_hotkey.is_unassigned()
+        {
+            steps.push(l.t("desktop.configureShortcuts"));
+        } else {
+            steps.push(l.fmt(usage, &[("trigger", binding)]));
+            let taps = self.prefs.translation_shift_tap_count();
+            let shift = self
+                .prefs
+                .translation_hotkey
+                .primary
+                .eq_ignore_ascii_case("shift")
+                && self.prefs.translation_hotkey.modifiers.is_empty();
+            let instruction = if taps > 1 && shift {
+                l.fmt(
+                    "desktop.translationTaps",
+                    &[("shortcut", shortcut), ("count", taps.to_string())],
+                )
+            } else {
+                l.fmt("translation.howto.step3", &[("shortcut", shortcut)])
+            };
+            steps.push(instruction);
+            steps.push(l.t("translation.howto.step5"));
+        }
+        let instructions = p
+            .card()
+            .gap(dp(12.))
+            .flex_shrink_0()
+            .child(
+                label(self.t("translation.howto.title"), 13.5, p.ink)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                div()
+                    .grid()
+                    .w_full()
+                    .grid_cols(
+                        if self.prefs.stacked_row_layout || self.size.width <= 720. {
+                            1
+                        } else {
+                            3
+                        },
+                    )
+                    .gap(dp(16.))
+                    .children(steps.into_iter().enumerate().map(|(i, instruction)| {
+                        row()
+                            .items_start()
+                            .gap(dp(8.))
+                            .child(
+                                row()
+                                    .size(dp(18.))
+                                    .justify_center()
+                                    .mt(dp(1.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(p.subtle)
+                                    .child(
+                                        p.numeric((i + 1).to_string(), 11., p.blue)
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    ),
+                            )
+                            .child(p.body(instruction, 12.5, p.text).flex_1())
+                    })),
+            );
+        col()
+            .size_full()
+            .id("translator")
+            .gap(dp(12.))
+            .overflow_y_scroll()
+            .child(
+                p.heading("", self.t("translation.title"), self.t("translation.desc"))
+                    .flex_none()
+                    .mb(dp(12.)),
+            )
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .gap(dp(14.))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex_auto()
+                            .flex_grow()
+                            .min_w_0()
+                            .flex_basis(dp(240.))
+                            .max_w(dp(440.))
+                            .child(query),
+                    )
+                    .child(p.numeric(
+                        l.count("translation.selectedLanguages", current.len()),
+                        12.,
+                        p.muted,
+                    ))
+                    .child(
+                        label(self.t("common.saving"), 12., p.muted)
+                            .opacity(if self.saving() { 1. } else { 0. }),
+                    ),
+            )
+            .child(
+                div()
+                    .grid()
+                    .w_full()
+                    .grid_cols(if stacked { 1 } else { 12 })
+                    .gap(dp(16.))
+                    .flex_shrink_0()
+                    .child(working)
+                    .child(target),
+            )
+            .child(instructions)
+    }
+}

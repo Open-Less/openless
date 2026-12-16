@@ -275,7 +275,7 @@ impl HistoryStore {
         (!directory.as_os_str().is_empty()).then_some(directory)
     }
 
-    /// 把后端注入的时钟交给历史仓。同一个仓只会被后端组装一次。
+    /// Bind the same clock used by retention and query time windows.
     pub(crate) fn attach_clock(&self, clock: Arc<dyn Clock>) {
         *self.clock.lock().expect("history clock lock") = clock;
     }

@@ -34,7 +34,7 @@ function Test-IsAdministrator {
 }
 
 $windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$registrationRoot = Join-Path $windowsRoot "src-tauri\target\windows-ime-register"
+$registrationRoot = Join-Path $windowsRoot "..\desktop\target\windows-ime-register"
 $registrationManifest = Join-Path $registrationRoot "active-registration.json"
 
 function Get-ManifestDllPath {

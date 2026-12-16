@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { type ProviderDescriptor } from '../../api/providers';
-import { isExperimentalAsrProvider, isRetiredMacAsrProvider } from '../../lib/experimentalAsr';
+import { isExperimentalAsrProvider } from '../../lib/experimentalAsr';
 import { type OS } from '../../runtime/environment';
 import { supportsSherpaRuntime } from '../../runtime/platform';
 import { ASR_LABELS, LLM_LABELS } from './labels';
@@ -24,7 +24,7 @@ export interface PresetOption {
 export function presetsFor(
   kind: ChannelKind,
   os: OS,
-  supportsQwen3Mlx = true,
+  _supportsQwen3Mlx = true,
   currentProviderId?: string,
   descriptors: ProviderDescriptor[] = [],
   supportsLocalAsr = true,
@@ -44,14 +44,18 @@ export function presetsFor(
   const available = descriptorPresets;
   const visible = available.filter((p) => {
     if (isExperimentalAsrProvider(p.id)) return false;
-    if (os === 'mac' && isRetiredMacAsrProvider(p.id)) return false;
-    // Keep desktop-only engines off Android.
-    if (p.id === 'local-qwen3-mlx') return os === 'mac' && supportsQwen3Mlx;
-    if (p.id === 'local-whisper' || p.id === 'apple-speech') return os === 'mac';
-    if (p.id === 'local-qwen3-c') return os === 'mac';
-    if (p.id === 'local-qwen3') return false;
-    if (p.id === 'foundry-local-whisper') return os === 'win';
-    // Linux and Android availability depends on the installed build/ABI.
+    if (
+      [
+        'local-qwen3',
+        'local-qwen3-mlx',
+        'local-whisper',
+        'apple-speech',
+        'local-qwen3-c',
+        'foundry-local-whisper',
+      ].includes(p.id)
+    )
+      return false;
+    // Sherpa availability depends on the Android ABI.
     if (p.id === 'sherpa-onnx-local') {
       return supportsSherpaRuntime(os, supportsLocalAsr);
     }

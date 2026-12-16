@@ -20,8 +20,9 @@ APP_ROOT = Path(__file__).resolve().parents[1]
 BACKGROUND_COLOR_KEYS = ("backgroundColorRed", "backgroundColorGreen", "backgroundColorBlue")
 
 def settings():
-    tauri = APP_ROOT / "src-tauri"
-    app = json.loads((tauri / "tauri.conf.json").read_text())
+    desktop = APP_ROOT.parent / "desktop"
+    app = json.loads((desktop / "tauri.conf.json").read_text())
+    app["version"] = (desktop.parents[1] / "VERSION").read_text().strip()
     dmg = app["bundle"]["macOS"]["dmg"]
     style = json.loads((APP_ROOT / "dmg/layout.json").read_text())
     return app, dmg, style
@@ -29,7 +30,8 @@ def settings():
 def conversion_source(args):
     """Only the expected native ARM64 bundle can be altered by this scoped wrapper."""
     app, _, _ = settings()
-    folder = (APP_ROOT / "src-tauri/target/release/bundle/macos").resolve()
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or APP_ROOT.parent / "desktop/target")
+    folder = (target / "release/bundle/macos").resolve()
     expected_name = f'{app["productName"]}_{app["version"]}_aarch64.dmg'
     if len(args) < 2 or args[0] != "convert":
         raise ValueError("Expected a Tauri DMG conversion")
@@ -81,7 +83,7 @@ def write_layout(volume):
     app, dmg, style = settings()
     app_name = app["productName"] + ".app"
     ensure_targets(volume, app_name)
-    background_source = APP_ROOT / "src-tauri" / style["retinaBackground"]
+    background_source = APP_ROOT / style["retinaBackground"]
     if not background_source.is_file():
         raise ValueError("Retina DMG background is missing")
     background = volume / ".background/installer-background.tiff"
@@ -147,7 +149,7 @@ def verify_layout(image):
             if alias.target.posix_path != "/.background/installer-background.tiff":
                 raise ValueError("DMG background alias escapes the installer volume")
         background = volume / ".background/installer-background.tiff"
-        if background.read_bytes() != (APP_ROOT / "src-tauri" / style["retinaBackground"]).read_bytes():
+        if background.read_bytes() != (APP_ROOT / style["retinaBackground"]).read_bytes():
             raise ValueError("DMG background does not match its Retina source")
         verify_retina_background(background, dmg["windowSize"])
         bundled_info = plistlib.loads((volume / app_name / "Contents/Info.plist").read_bytes())

@@ -58,7 +58,10 @@ try {
         lockfileVersion: 3,
         packages: {
           '': { name: 'openless-app', version: '2.0.3', dependencies: { react: '^18.3.1' } },
-          'node_modules/react': { version: '18.3.1', resolved: 'https://registry.npmjs.org/react/-/react-18.3.1.tgz' },
+          'node_modules/react': {
+            version: '18.3.1',
+            resolved: 'https://registry.npmjs.org/react/-/react-18.3.1.tgz',
+          },
         },
       },
       null,
@@ -66,11 +69,7 @@ try {
     ) + '\n',
   );
 
-  const hosts = [
-    { dir: join(appDir, 'src-tauri'), crate: 'openless' },
-    { dir: join(allDir, 'macos', 'src-tauri'), crate: 'openless-macos' },
-    { dir: join(allDir, 'windows', 'src-tauri'), crate: 'openless-windows' },
-  ];
+  const hosts = [{ dir: join(appDir, 'src-tauri'), crate: 'openless' }];
   for (const host of hosts) {
     mkdirSync(host.dir, { recursive: true });
     writeFileSync(
@@ -111,6 +110,24 @@ try {
     'MARKETING_VERSION = 0.1.0\nCURRENT_PROJECT_VERSION = 16\n',
   );
 
+  for (const [directory, name] of [
+    ['', 'openless-desktop'],
+    ['linux', 'openless-linux-desktop'],
+    ['ui', 'openless-ui'],
+  ]) {
+    const path = join(allDir, 'desktop', directory);
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, 'Cargo.toml'), `[package]\nname = "${name}"\nversion = "2.0.3"\n`);
+    if (directory !== 'ui') {
+      writeFileSync(
+        join(path, 'Cargo.lock'),
+        [name, 'openless-ui']
+          .map((crate) => `[[package]]\nname = "${crate}"\nversion = "2.0.3"\n`)
+          .join('\n'),
+      );
+    }
+  }
+
   const hashBefore = computeNpmDependencyHash(sandbox);
 
   const res = syncVersion({
@@ -122,8 +139,6 @@ try {
   });
   assert.equal(res.ok, true);
   assert.equal(res.version, '2.1.0-Beta.1+build.20261201');
-  assert.equal(res.state.macosTauriConf, '2.1.0-Beta.1+build.20261201');
-  assert.equal(res.state.windowsTauriConf, '2.1.0-Beta.1+build.20261201');
   assert.equal(res.state.packageRevision, '95');
   assert.equal(res.state.iosMarketing, '2.1.0');
   assert.equal(res.state.iosBuild, '17');
@@ -145,7 +160,10 @@ try {
     () => syncVersion({ repoRoot: sandbox, newVersion: '2.2.0', revision: '0' }),
     /Invalid package revision/,
   );
-  assert.equal(readFileSync(join(sandbox, 'VERSION'), 'utf8').trim(), '2.1.0-Beta.1+build.20261201');
+  assert.equal(
+    readFileSync(join(sandbox, 'VERSION'), 'utf8').trim(),
+    '2.1.0-Beta.1+build.20261201',
+  );
 
   // Missing canonical VERSION file must fail consistency check
   rmSync(join(sandbox, 'VERSION'));

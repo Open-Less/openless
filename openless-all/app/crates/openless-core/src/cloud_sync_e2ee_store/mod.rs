@@ -626,6 +626,10 @@ impl CoreSyncStore {
         let store = self.clone();
         self.spawn_owned(async move {
             let _metadata = store.inner.metadata.lock().await;
+            // A first write may require an interactive keychain unlock. No
+            // preferences have changed if that request fails or is interrupted.
+            store.ensure_runtime_available()?;
+            store.inner.extensions.prepare_device_write().await?;
             let permit = store.inner.gate.begin_mutation()?;
             if let Some(expected) = expected_revision {
                 let current = match store.inner.extensions.read_ui_revision().await {

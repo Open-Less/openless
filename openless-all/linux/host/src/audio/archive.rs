@@ -1,4 +1,3 @@
-//! Canonical Linux recording archive access, independent of native audio devices.
 use futures_util::future::BoxFuture;
 use openless_core::{BackendError, BackendErrorCode};
 use std::sync::Arc;

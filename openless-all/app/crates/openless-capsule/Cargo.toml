@@ -5,20 +5,11 @@ edition = "2021"
 rust-version = "1.99"
 license = "AGPL-3.0-only"
 publish = false
-description = "Shared OpenLess capsule protocol and optional egui renderer"
+description = "Recording overlay state and motion for OpenLess"
 
 [features]
-default = []
-ui = ["dep:egui", "dep:resvg"]
-host = ["dep:tokio", "dep:log"]
+picker = ["dep:openless-core", "dep:parking_lot"]
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-egui = { version = "=0.37.0", optional = true }
-resvg = { version = "=0.48.1", default-features = false, optional = true }
-tokio = { version = "1", features = ["io-util", "process", "rt", "sync", "time", "macros"], optional = true }
-log = { version = "0.4", optional = true }
-
-[dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "process", "sync", "time"] }
+openless-core = { path = "../openless-core", optional = true }
+parking_lot = { version = "0.12", optional = true }

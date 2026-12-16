@@ -80,7 +80,7 @@ internal class ImeKeyboardHeader(
     }
 
     private fun ensurePulse() {
-        if (!isAttachedToWindow || !isShown || !ValueAnimator.areAnimatorsEnabled()) {
+        if (!isAttachedToWindow || !isShown || !OpenLessMotion.animatorsEnabled()) {
             pulse?.cancel()
             pulse = null
             indicator.alpha = 1f
@@ -89,6 +89,7 @@ internal class ImeKeyboardHeader(
         if (pulse?.isRunning == true) return
         pulse = ObjectAnimator.ofFloat(indicator, View.ALPHA, 1f, 0.4f).apply {
             duration = if (ready) 1800L else 900L
+            interpolator = OpenLessMotion.EASE_IN_OUT
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
             start()

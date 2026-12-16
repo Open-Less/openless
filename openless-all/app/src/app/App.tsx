@@ -2,49 +2,25 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { TooltipProvider } from '../ui/overlays/Tooltip';
 import { installEncryptedSyncUiBridge } from '../lib/encryptedSyncUiBridge';
 import { markStartup } from '../lib/startupMetrics';
-import { getRuntimeEnvironment, type OS } from '../runtime/environment';
+import { getRuntimeEnvironment } from '../runtime/environment';
 import { requireBackendReady } from '../runtime/transport';
 import { AppViewport } from '../ui/layout/AppViewport';
-import { PreviewFrame } from '../ui/layout/PreviewFrame';
 import { InteractionProvider } from '../ui/overlays/InteractionProvider';
 import { CoreStartupScreen } from './CoreStartupScreen';
-import { MainWindowFirstFrame } from './MainWindowFirstFrame';
-import { isCompactWindow, isDormantWindow, WindowRoutes, type WindowKind } from './windowRoutes';
 
+const MainWindow = lazy(() =>
+  import('./MainWindow').then(({ MainWindow }) => ({ default: MainWindow })),
+);
 const GlobalDownloadProgress = lazy(() =>
-  import('../features/downloads/GlobalDownloadProgress').then((module) => ({
-    default: module.GlobalDownloadProgress,
+  import('../features/downloads/GlobalDownloadProgress').then(({ GlobalDownloadProgress }) => ({
+    default: GlobalDownloadProgress,
   })),
 );
 
-const DevMotionTuningPanel = import.meta.env?.DEV
-  ? lazy(() =>
-      import('../features/motion-tuner/MotionTuningPanel').then((module) => ({
-        default: module.DevMotionTuningPanel,
-      })),
-    )
-  : null;
-
-interface AppProps {
-  kind: WindowKind;
-  os: OS;
-  previewOnboarding?: boolean;
-  previewFrame?: { width: number; height: number };
-  languageError?: string;
-}
-
-export function App({
-  kind,
-  os,
-  previewOnboarding = false,
-  previewFrame,
-  languageError,
-}: AppProps) {
+export function App({ languageError }: { languageError?: string }) {
   const { host } = getRuntimeEnvironment();
-  const [backend, setBackend] = useState<'checking' | 'ready' | { error: string }>(
-    host === 'preview' ? 'ready' : 'checking',
-  );
-  const compact = isCompactWindow(kind);
+  const [ready, setReady] = useState(host === 'preview');
+  const [failure, setFailure] = useState(languageError);
 
   useEffect(() => {
     if (host === 'preview' || languageError) return;
@@ -53,32 +29,26 @@ export function App({
       .then(() => {
         if (!active) return;
         markStartup('backend');
-        if (kind === 'main' && host === 'tauri') {
+        setReady(true);
+        if (host === 'tauri') {
           void installEncryptedSyncUiBridge()
             .then(() => markStartup('sync'))
             .catch(() => {});
         }
-        setBackend('ready');
       })
-      .catch((reason: unknown) => {
-        if (!active) return;
-        console.error('[startup] backend contract handshake failed', reason);
-        setBackend({ error: reason instanceof Error ? reason.message : String(reason) });
+      .catch((error: unknown) => {
+        if (active) setFailure(error instanceof Error ? error.message : String(error));
       });
     return () => {
       active = false;
     };
-  }, [host, kind, languageError]);
+  }, [host, languageError]);
 
-  if (isDormantWindow(kind) && backend === 'ready' && !languageError) return null;
-
-  const error = languageError ?? (typeof backend === 'object' ? backend.error : undefined);
-  const renderStartup = error || backend === 'checking';
-  const viewport = (
-    <AppViewport scale={kind === 'main'}>
+  return (
+    <AppViewport scale>
       <InteractionProvider
         notificationAside={
-          kind === 'main' && !renderStartup ? (
+          ready && !failure ? (
             <Suspense fallback={null}>
               <GlobalDownloadProgress />
             </Suspense>
@@ -86,24 +56,11 @@ export function App({
         }
       >
         <TooltipProvider>
-          {renderStartup ? (
-            <>
-              <CoreStartupScreen compact={compact} error={error} />
-              {error && kind === 'main' && <MainWindowFirstFrame os={os} />}
-            </>
-          ) : (
-            <Suspense fallback={<CoreStartupScreen compact={compact} />}>
-              <WindowRoutes kind={kind} os={os} previewOnboarding={previewOnboarding} />
-            </Suspense>
-          )}
-          {DevMotionTuningPanel && kind === 'main' && (
-            <Suspense fallback={null}>
-              <DevMotionTuningPanel />
-            </Suspense>
-          )}
+          <Suspense fallback={<CoreStartupScreen />}>
+            {ready && !failure ? <MainWindow /> : <CoreStartupScreen error={failure} />}
+          </Suspense>
         </TooltipProvider>
       </InteractionProvider>
     </AppViewport>
   );
-  return previewFrame ? <PreviewFrame {...previewFrame}>{viewport}</PreviewFrame> : viewport;
 }

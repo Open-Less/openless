@@ -603,7 +603,6 @@ fn disk_only_and_read_only_extensions_obey_ipc_event_and_whole_document_contract
         if let BackendEventKind::PreferencesChanged(change) = event.kind {
             changed += 1;
             assert!(change.revision <= core.snapshot().preferences_revision);
-            // The event carries a revision. Tauri's relay reads this exact live projection.
             let live = core.get_preferences();
             assert!(!live.host_extensions.contains_key("diskOnly"));
             assert_eq!(live.host_extensions["visible"], visible);

@@ -26,7 +26,6 @@ const METADATA_VERSION: u32 = 1;
 #[cfg(target_os = "linux")]
 pub(crate) const KEYRING_SERVICE: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
 
-/// 一个 Omni 渠道的非敏感记录（与云端 `ChannelRecord` 的字段对齐）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredOmniChannel {
@@ -41,14 +40,8 @@ struct StoredOmniChannel {
 #[serde(rename_all = "camelCase")]
 struct PersistedCredentialMetadata {
     version: u32,
-    /// 渠道的非敏感配置（云端文档 `ChannelRecord.configuration`）。
-    /// 恢复时会原样写回；导出时带上，保证 replace → capture 完全一致
-    /// —— `replace_and_verify` 是逐字段比对的，丢了它就会回滚。
     #[serde(default)]
     channel_configuration: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
-    /// Omni（多模态）渠道。core 的 `CredentialMetadata` 只有 Asr/Llm 两类渠道，
-    /// 而云端文档里有 Omni；不单独存就会在「替换 → 重新捕获」时少一半渠道，
-    /// 恢复因此回滚。这里自己维护一份。
     #[serde(default)]
     omni_channels: Vec<StoredOmniChannel>,
     #[serde(default)]
@@ -59,9 +52,6 @@ struct PersistedCredentialMetadata {
     legacy_migrated: bool,
 }
 
-/// Linux credential adapter: secrets live in Secret Service/keyring, while
-/// non-secret channel ordering and the list of configured keys live in the app
-/// data directory.  Secret values are never serialized to the metadata file.
 #[derive(Clone)]
 pub struct LinuxCredentialStore {
     siwc: Arc<openless_core::siwc::SiwcService>,
@@ -103,11 +93,6 @@ impl LinuxCredentialStore {
         Ok(result)
     }
 
-
-    /// Omni 的账号（`omni.api_key` 等）在前端读写时**不带 provider**，
-    /// 而库里是按活跃 omni provider 存的。这里把 provider 为空的 Omni key
-    /// 解析到当前活跃 provider，否则读写会落到一个不存在的 key 上
-    /// （表现就是「多模态的密钥不显示」）。
     fn resolve_omni_key(&self, mut key: CredentialKey) -> CredentialKey {
         if key.namespace == CredentialNamespace::Omni && key.provider_id.is_none() {
             let active = self
@@ -166,10 +151,6 @@ impl LinuxCredentialStore {
                         key.namespace == namespace
                             && key.provider_id.as_deref() == Some(id.as_str())
                     };
-                    // Delete vault entries before publishing the new directory. A
-                    // failed deletion keeps the original channel and key list so
-                    // retry can finish; already-missing entries are idempotent.
-                    // Namespace is part of identity: ASR and LLM may share an ID.
                     for key in state.keys.iter().filter(|key| belongs_to_channel(key)) {
                         remove(key)?;
                     }
@@ -180,11 +161,7 @@ impl LinuxCredentialStore {
         })
     }
 
-    /// Copy 1.x sources once at production startup. Reading and parsing are
-    /// separate from committing, so locked/missing chunks never look like an
-    /// empty successful migration. Old sources remain available for rollback.
     pub(crate) fn migrate_legacy(&self, home_dir: &Path) -> Result<(), BackendError> {
-        // Historical keys and ~/.openless belong only to the official installation.
         if env!("OPENLESS_BUILD_LEGACY_DIR") != ".openless" { return Ok(()); }
         #[cfg(target_os = "linux")]
         self.migrate_legacy_with(
@@ -211,9 +188,6 @@ impl LinuxCredentialStore {
         use openless_core::credentials_legacy::{
             decode_legacy_credentials, read_legacy_accounts, read_legacy_vault_payload,
         };
-        // Resolve identity from the host's explicit configuration, never from
-        // ambient HOME. In particular, an integration test's temporary data_dir
-        // does not grant access to the signed-in user's old credential sources.
         let Some(home_dir) = home_dir else {
             return Ok(());
         };
@@ -274,10 +248,6 @@ impl LinuxCredentialStore {
                 .into_iter()
                 .filter(|(key, _)| !occupied(key))
                 .collect();
-            // Hold the metadata lock through vault writes. Settings mutations
-            // cannot race the import and replace a newer user choice. On partial
-            // failure the marker/key index stay uncommitted; a retry reads any
-            // already-written destination entry instead of overwriting it.
             for (key, value) in imported_keys {
                 if read(&key)?.is_none() {
                     write(&key, &value)?;
@@ -304,8 +274,6 @@ impl LinuxCredentialStore {
                 active(ProviderSlot::Omni),
                 state.metadata.revision().saturating_add(1),
             );
-            // persist_metadata is the commit point for channels, keys AND this
-            // marker. A failed rename leaves no false success marker on disk.
             state.legacy_migrated = true;
             Ok(())
         })
@@ -317,9 +285,6 @@ impl CredentialStore for LinuxCredentialStore {
         Some(self.siwc.clone())
     }
 
-    // ── 端到端加密云同步的密钥存储 ───────────────────────────────────
-    // core 的默认实现是「fail closed」（没有适配器就报错），所以 Linux 必须在
-    // 自己的凭据库里实现，否则云同步永远返回 secure_storage_denied。
     fn read_sync_secret(
         &self,
         account: openless_core::credentials::SyncSecretAccount,
@@ -351,10 +316,6 @@ impl CredentialStore for LinuxCredentialStore {
         }).await.map_err(join_error)? })
     }
 
-
-    // ── 云同步：导出/替换整套凭据 ────────────────────────────────────
-    // 账号命名与其它平台完全一致（asr.api_key / ark.api_key / …），所以在
-    // Linux 上创建的快照可以被 macOS/Windows 还原，反之亦然。
     fn export_sync_credentials_readonly(
         &self,
     ) -> BoxFuture<'static, Result<openless_core::credentials::SyncCredentials, BackendError>> {
@@ -409,7 +370,6 @@ impl CredentialStore for LinuxCredentialStore {
                     });
                 }
             }
-            // Omni 渠道：优先用元数据里保存的记录；没有就从 key 里推导。
             let active_omni = state.metadata.active_provider(ProviderSlot::Omni);
             let mut omni_channels = state.omni_channels.clone();
             if omni_channels.is_empty() {
@@ -490,8 +450,6 @@ impl CredentialStore for LinuxCredentialStore {
         let secrets = self.secrets.clone();
         let state_handle = Arc::clone(&self.state);
         let metadata_path = self.metadata_path.clone();
-        // 同步范围之外的 key（Marketplace / Application）必须保留：
-        // `read()` 用这份索引判断可见性，整份覆盖会让 GitHub token 立刻消失。
         let preserved_keys: Vec<CredentialKey> = state_handle
             .lock()
             .expect("credential metadata lock poisoned")
@@ -577,8 +535,6 @@ impl CredentialStore for LinuxCredentialStore {
                     keys.push(key);
                 }
             }
-            // No active Omni channel is a valid snapshot state. Selecting a fallback
-            // changes the recaptured document and makes restore verification roll back.
             let active_omni = active.get("omni").cloned().unwrap_or_default();
             let metadata = CredentialMetadata::from_parts(
                 asr,
@@ -837,9 +793,6 @@ impl CredentialStore for LinuxCredentialStore {
                     OMNI_MODEL_ACCOUNT,
                 ),
             };
-            // Linux ships no local inference engine, so every native/local ASR
-            // provider id is reported unconfigured rather than gated on a Qwen
-            // runtime that is never present.
             let local_asr_configured = match asr_provider_type.as_str() {
                 "local-qwen3"
                 | "local-qwen3-c"
@@ -882,10 +835,6 @@ impl CredentialStore for LinuxCredentialStore {
         &self,
         key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-        // The committed key index controls visibility. A vault write may have
-        // succeeded before its metadata rename failed; such an uncommitted entry
-        // must not become usable through a freshly recreated channel with the
-        // same ID. Migration retries read the destination directly to recover it.
         let key = self.resolve_omni_key(key);
         let secrets = self.secrets.clone();
         let committed = self
@@ -1112,8 +1061,6 @@ fn persist_metadata(path: &Path, state: &PersistedCredentialMetadata) -> Result<
 mod vault_timeout_tests {
     use super::*;
 
-    /// 钥匙串在等用户输密码时不会返回：调用方必须先拿到一句「已锁定」而不是
-    /// 一起挂住。这里用一个永不返回的闭包验证超时会被翻译成 retryable 错误。
     #[test]
     fn a_hung_secret_service_operation_times_out_into_a_locked_error() {
         let started = std::time::Instant::now();
@@ -1153,15 +1100,6 @@ fn require_committed_value(
     ))
 }
 
-/// 单次 Secret Service 操作的硬上限。
-///
-/// zbus / `secret_service` 在「钥匙串在等用户输密码」时**不会**返回：`Unlock` 会
-/// 一直等 prompt 的 `Completed` 信号。以前这个等待没有任何上限，于是开机后钥匙串
-/// 没解锁时，凭据相关的调用会挂在那里，用户看到的却是「什么都没发生」——没有报错、
-/// 也没有解锁窗口。
-///
-/// 这里把操作丢进独立线程并限时等待：到点就报「钥匙串已锁定」（retryable），
-/// 让上层把这句话显示出来，用户去设置页点「解锁钥匙串」。
 #[cfg(target_os = "linux")]
 const VAULT_OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -1190,8 +1128,6 @@ where
     let spawned = std::thread::Builder::new()
         .name(format!("openless-vault-{label}"))
         .spawn(move || {
-            // Hold the physical worker, not the timed-out caller, inside the
-            // mutation barrier. Newer writes/deletes cannot overtake it.
             let result=if mutation { mutation_barrier().execute(&worker_cancelled,work) } else { work() };
             if !worker_cancelled.load(std::sync::atomic::Ordering::Acquire){let _=tx.send(result);}
         });
@@ -1243,7 +1179,6 @@ fn read_legacy_file(home_dir: &Path) -> Result<Option<SecretValue>, BackendError
     }
 }
 
-// Host-local Portal grants never enter provider metadata, sync exports or UI fields.
 const REMOTE_GRANT_ACCOUNT:&str="linux.remote-desktop.restore-token.v1";
 pub(crate) fn read_remote_grant()->Result<Option<SecretValue>,BackendError>{
     if crate::sandbox_secret::sandboxed(){return crate::sandbox_secret::read(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT);}
@@ -1252,8 +1187,6 @@ pub(crate) fn read_remote_grant()->Result<Option<SecretValue>,BackendError>{
 pub(crate) fn remove_remote_grant()->Result<(),BackendError>{
     if crate::sandbox_secret::sandboxed(){return crate::sandbox_secret::remove(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT);}
     crate::linux_access::ensure_persistent_vault()?;
-    // The RemoteDesktop serial commit gate must cover the physical operation,
-    // not a detached timeout wrapper which can complete after a later forget.
     match keyring::Entry::new(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT).map_err(keyring_error)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(error)=>Err(keyring_error(error))}
 }
 pub(crate) fn write_remote_grant(value:SecretValue)->Result<(),BackendError>{
@@ -1280,7 +1213,6 @@ pub(crate) fn remove_secret(key: &CredentialKey) -> Result<(), BackendError> {
     write_account(KEYRING_SERVICE, &account, None)
 }
 
-/// `SyncNamespace` ↔ `CredentialNamespace`（枚举名一致，只是分属两个模块）。
 #[cfg(any(target_os = "linux", test))]
 fn credential_namespace(
     namespace: openless_core::credentials::SyncNamespace,
@@ -1293,7 +1225,6 @@ fn credential_namespace(
     }
 }
 
-/// Shared account API for provider-independent secrets (including SIWC and sync).
 #[cfg(target_os = "linux")]
 pub(crate) fn read_account(service: &str, account: &str) -> Result<Option<SecretValue>, BackendError> {
     let (service, account) = (service.to_owned(), account.to_owned());
@@ -1636,8 +1567,6 @@ mod tests {
             ASR_API_KEY_ACCOUNT,
         )
         .unwrap();
-        // This must return from the committed index before touching the platform
-        // keyring, including on Windows where the Linux keyring is unavailable.
         assert!(store.read(key).await.unwrap().is_none());
     }
 
@@ -1695,8 +1624,6 @@ mod tests {
                 },
             )
             .unwrap();
-        // The existing LLM card is authoritative, even where the user explicitly
-        // cleared a secret. ASR with the same ID is an independent namespace.
         assert!(vault
             .borrow()
             .keys()
@@ -1859,8 +1786,6 @@ mod sync_credentials_roundtrip {
     use super::*;
     use openless_core::credentials::ExclusivePermit;
 
-    /// 没有 Secret Service 的环境（CI runner、纯 ssh 会话）跳过：
-    /// `LinuxCredentialStore` 默认 fail-closed，写凭据会返回 Persistence 错误。
     fn require_secret_service() -> bool {
         match crate::linux_access::probe_session().0 {
             crate::linux_access::KeyringState::Ready => true,
@@ -1874,8 +1799,6 @@ mod sync_credentials_roundtrip {
     #[test]
     fn restore_omni_channels_without_an_active_item_roundtrips_after_reload() {
         use openless_core::credentials::{SyncChannel, SyncCredentials, SyncCredentialRecord, SyncNamespace};
-        // No secret-service dependency: empty credential records exercise the real
-        // persistence/recapture path on CI as well as desktop machines.
         let root = std::env::temp_dir().join(format!("openless-omni-restore-{}", uuid::Uuid::new_v4()));
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let store = LinuxCredentialStore::open(&root).unwrap();
@@ -1892,7 +1815,6 @@ mod sync_credentials_roundtrip {
                 channel_id: id.into(), namespace: SyncNamespace::Omni, accounts: Default::default(),
             });
         }
-        // Check both explicit selection and clearing a previous selection.
         for selected in [true, false] {
             snapshot.channels[0].active = selected;
             runtime.block_on(store.replace_sync_credentials(snapshot.clone(), &permit)).unwrap();
@@ -1904,8 +1826,6 @@ mod sync_credentials_roundtrip {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 云同步恢复失败（`sync_restore_rolled_back`）时用它定位：先把 store 的
-    /// 凭据导出，再用同一份快照做一次 replace，最后重新导出比对。
     #[test]
     fn export_replace_roundtrip_keeps_channels_and_secrets() {
         if !require_secret_service() {
@@ -1987,7 +1907,6 @@ mod sync_credentials_preserve {
     use super::*;
     use openless_core::credentials::ExclusivePermit;
 
-    /// 没有 Secret Service 的环境（CI runner、纯 ssh 会话）跳过。
     fn require_secret_service() -> bool {
         match crate::linux_access::probe_session().0 {
             crate::linux_access::KeyringState::Ready => true,
@@ -1998,8 +1917,6 @@ mod sync_credentials_preserve {
         }
     }
 
-    /// 恢复（replace）不能把同步范围之外的 key 弄丢 —— Marketplace 的 GitHub
-    /// token 就在那里。丢了之后的症状是「恢复完成却要求重新登录」。
     #[test]
     fn replace_keeps_marketplace_token_visible() {
         if !require_secret_service() {

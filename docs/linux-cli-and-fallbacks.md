@@ -1,4 +1,4 @@
-# Linux CLI Mode, Multi-API Fallbacks & Dual Frontends
+# Linux CLI, desktop and platform fallbacks
 
 ## 1. Multi-API Fallback Chains
 
@@ -24,63 +24,37 @@ OpenLess on Linux no longer depends on a single input method or compositor proto
 
 ---
 
-## 2. Linux release editions and GUI frontends
+## 2. Linux release editions
 
-Linux has two mutually exclusive package editions (they share the `openless`
-command and the same user data):
+The UI and CLI editions share the `openless` command, local data and backend. Install one edition at a time.
 
-| Edition | Package name | Contents |
+| Edition | Package | Contents |
 | --- | --- | --- |
-| **CLI-only** | `openless-cli` | Rust backend/CLI, launcher, version and edition metadata. No Qt, GTK, WebEngine, React assets, Fcitx5 addon, desktop entry or icons. No mandatory GUI/Fcitx5 package dependencies. |
-| **UI** | `openless` | The same backend/CLI plus Qt6 and GTK4 shells, React assets, Fcitx5 addon and desktop integration. Qt is the default; GTK is the optional alternative. |
+| UI | `openless` | GPUI application, backend, CLI, Fcitx5 addon and desktop integration |
+| CLI | `openless-cli` | Backend, headless daemon, launcher and CLI |
 
-The CLI edition still needs native audio and D-Bus **libraries** (ALSA, PipeWire,
-libdbus), not a running desktop, session bus, Secret Service, Fcitx5, or AT-SPI.
-Missing session services are nonfatal; their capabilities are unavailable, not
-silently emulated. Cloud credentials still require an available credential vault;
-headless operation does not bypass that requirement. Headless startup disables
-tray registration and GUI presentation even if a desktop session bus is inherited.
-`ctl status --json` reports `headless`, presentation, adapter and credential state.
+The UI launcher accepts `--frontend=gpui` and `--frontend=auto`. Older `--frontend=qt` and `--frontend=gtk` shortcuts resolve to the same GPUI executable. Both editions support `--headless` and `ctl`. A plain CLI-edition launch runs the daemon in the foreground.
 
-With neither UI shell installed, `openless` (including `--frontend=auto`) starts
-headless in the **foreground**, rather than failing on a missing Qt/GTK executable.
-Use `openless ctl daemon start` for detached operation, `openless ctl --help` for
-CLI commands, or `openless --help` for launcher help. Both editions support
-`openless --headless` and every `openless ctl ...` command. Installing a UI shell
-restores the normal graphical default.
+```sh
+openless
+openless --minimized
+openless ctl status --json
+openless ctl --help
+```
+
+Headless startup disables tray and GUI presentation. The CLI package still requires native audio and D-Bus libraries. Capabilities such as Secret Service, AT-SPI and Fcitx5 depend on services available in the current session. Cloud credentials require a working credential vault.
 
 ### Building packages
 
-```sh
-# Set OPENLESS_LINUX_VERSION to the release version with the current
-# openless-all/linux/host/package-revision suffix first.
-bash openless-all/linux/scripts/package-linux-qt.sh --edition cli
-bash openless-all/linux/scripts/package-linux-qt.sh --edition ui   # default, backward compatible
-bash openless-all/linux/scripts/package-linux-qt.sh --edition all  # both in one output directory
-bash openless-all/linux/scripts/verify-linux-host-packages.sh     # detects one or both editions
-```
-
-Existing `OPENLESS_*` binary/build overrides and `OPENLESS_PACKAGE_OUTPUT` remain
-supported. CLI packaging never builds or requires the GUI shells, React dist or
-Fcitx5 addon. UI artifact names retain `OpenLess-Linux-...`; CLI artifacts use
-`OpenLess-CLI-Linux-...`, in deb/rpm format. `all` writes both pairs with a shared
-`SHA256SUMS`; the verifier checks metadata, payloads and dependencies, including a
-strict CLI payload allowlist. RPM creation requires `rpmbuild`; full verification
-requires both deb and rpm artifacts. The editions conflict rather than overwrite
-each other's shared files.
-
-### Dual GUI frontends (UI edition)
+Run `./build linux` from the repository root for normal distribution packages. For individual editions on a host with DEB and RPM tools, use the underlying package scripts.
 
 ```sh
-openless                  # Default: Qt6 WebEngine (auto-falls back to GTK if Qt binary is absent)
-openless --frontend=qt    # Explicit Qt6 WebEngine
-openless --frontend=gtk   # Explicit GTK4 + WebKitGTK
-openless --frontend=auto  # Automatic Qt -> GTK selection
+export OPENLESS_LINUX_VERSION="$(cut -d+ -f1 VERSION)-$(cat openless-all/linux/host/package-revision)"
+bash openless-all/linux/scripts/package-linux.sh --edition all
+bash openless-all/linux/scripts/verify-linux-host-packages.sh
 ```
 
-Both shells share one singleton lock (`openless.lock`), one window handoff socket (`openless-host.sock`), one Rust backend (`openless-linux-web`), SSE auto-reconnect, render-process crash recovery, orphan-backend cleanup, and non-layer-shell fallback windows on GNOME Wayland and X11.
-
----
+Choose `--edition cli` or `--edition ui` for one package set. The UI edition uses `OPENLESS_DESKTOP_BINARY` for a prebuilt executable. The CLI edition uses `OPENLESS_HOST_BINARY` and skips GUI and Fcitx5 builds. `OPENLESS_PACKAGE_OUTPUT` selects the staging directory. The package verifier checks metadata, payloads and dependencies for both editions.
 
 ## 3. Headless & Command-Line Mode (`openless --headless` / `openless ctl`)
 
@@ -387,8 +361,7 @@ Raw compositor output, including unrelated tree metadata, is never logged.
 
 ### Shared desktop adapter reliability (independent of GUI toolkit)
 
-The same Rust adapters are used by the current graphical host, CLI and future
-iced integration; these changes do not require maintaining Qt/GTK UI code.
+The GPUI desktop and CLI use the same Rust host adapters.
 
 - Clipboard helper writes and PRIMARY reads have a two-second budget per tool
   and a 4 MiB text/output cap. A stalled writer is terminated and reaped instead

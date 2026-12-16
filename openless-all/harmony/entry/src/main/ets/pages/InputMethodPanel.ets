@@ -1,3 +1,4 @@
+import { curves } from '@kit.ArkUI';
 import { inputMethod } from '@kit.IMEKit';
 import { FrameCallback } from '@kit.ArkUI';
 import { displayPinyin, slideIntent } from '../inputmethod/PanelPresentation';
@@ -15,6 +16,7 @@ import { ImeTheme } from '../inputmethod/ImeTheme';
 import { CandidateHandle, FractionalDrag, GestureFeedback, viewportPage, ClipboardSuggestion, DraftRun, draftRuns, draftDisplayLabel } from '../inputmethod/FrontendPolicy';
 import { ClipboardEntry } from '../inputmethod/ClipboardHistory';
 
+const DURATION_PRESS_MS: number = 120;
 class ImePresentationFrame extends FrameCallback {
   private apply: () => void;
   constructor(apply: () => void) { super(); this.apply = apply; }
@@ -685,7 +687,7 @@ struct InputMethodPanel {
       normal: { .scale({ x: 1, y: 1 }).opacity(1) },
       pressed: { .scale({ x: this.reducedMotion ? 1 : 0.94, y: this.reducedMotion ? 1 : 0.94 }).opacity(this.highContrast ? 1 : 0.78) }
     })
-    .animation({ duration: this.reducedMotion ? 0 : 90, curve: Curve.EaseOut })
+    .animation({ duration: this.reducedMotion ? 0 : DURATION_PRESS_MS, curve: curves.cubicBezierCurve(0, 0, 0.58, 1) })
   }
 
   private row(index: number): string[] {

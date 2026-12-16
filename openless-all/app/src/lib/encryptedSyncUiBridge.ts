@@ -1,7 +1,7 @@
 // The main native window owns the device-local UI mirror. Every write shares
 // this queue and a native revision, including the initial consent preparation.
-import { invokeOrMock } from './ipc/shared';
-import { isNativeHostNow } from './hostEventBus';
+import { invokeOrMock, isTauriNow } from './ipc/shared';
+import { listenTauriEvent } from '../runtime/transport';
 import {
   getLocalePreference,
   setLocalePreference,
@@ -37,11 +37,7 @@ export async function flushEncryptedSyncUiPreferences(): Promise<void> {
 }
 
 export function installEncryptedSyncUiBridge(): Promise<void> {
-  // 只有「次级窗口」（胶囊 / QA / 选区浮层）才不装：它们不该写同步偏好。
-  // 我们的宿主用 `?bridge=http&window=main` 标记主窗口，这里必须识别成主窗口。
-  const kind = new URLSearchParams(location.search).get('window');
-  const secondary = kind !== null && kind !== 'main';
-  if (!isNativeHostNow() || secondary) return Promise.resolve();
+  if (!isTauriNow()) return Promise.resolve();
   return (installation ??= install());
 }
 
@@ -170,9 +166,7 @@ async function install(): Promise<void> {
     if (event.key === 'ol-font-scale' || event.key?.includes('locale')) changed(event);
   });
   const hydrationEpoch = choiceEpoch;
-  const { listenHostEvent } = await import('./hostEventBus');
-  listenHostEvent('cloud-sync-e2ee:restored', (payload) => {
-    // 宿主事件是 unknown：先做形状校验再当 Restored 用。
+  await listenTauriEvent('cloud-sync-e2ee:restored', (payload) => {
     const restored = payload as Restored | null;
     if (!restored || typeof restored !== 'object') return;
     const sequence = String(restored.sequence ?? '');

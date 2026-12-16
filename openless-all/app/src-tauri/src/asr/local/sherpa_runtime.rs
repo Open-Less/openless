@@ -27,9 +27,7 @@ pub struct SherpaTokenEmission {
 
 const QWEN3_ASR_MAX_NEW_TOKENS: i32 = 256;
 
-#[cfg(all(local_asr_sherpa, target_os = "windows"))]
-use super::sherpa_engine::native::{OfflineRecognizer, OnlineRecognizer, OnlineStream};
-#[cfg(all(local_asr_sherpa, target_os = "android"))]
+#[cfg(local_asr_sherpa)]
 use sherpa_onnx::{
     OfflineParaformerModelConfig, OfflineQwen3ASRModelConfig, OfflineRecognizer,
     OfflineRecognizerConfig, OfflineSenseVoiceModelConfig, OfflineWhisperModelConfig,
@@ -179,11 +177,6 @@ impl SherpaOnnxRuntime {
             return Ok(loaded_alias);
         }
         self.check_prepare_cancelled()?;
-        #[cfg(all(local_asr_sherpa, target_os = "windows"))]
-        {
-            super::sherpa_engine::prepare().await?;
-            self.check_prepare_cancelled()?;
-        }
         progress(SherpaPrepareProgressPayload::new(
             SherpaPreparePhase::Model,
             alias,
@@ -517,15 +510,7 @@ async fn load_model(alias: &str, _dir: &Path) -> Result<LoadedModel> {
     }
 }
 
-#[cfg(all(local_asr_sherpa, target_os = "windows"))]
-fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognizer> {
-    let family = sherpa_target(alias)?
-        .sherpa_family()
-        .context("Unknown Sherpa model family")?;
-    OfflineRecognizer::create(family, dir)
-}
-
-#[cfg(all(local_asr_sherpa, target_os = "android"))]
+#[cfg(local_asr_sherpa)]
 fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognizer> {
     let mut config = OfflineRecognizerConfig::default();
     let default_num_threads = std::thread::available_parallelism()
@@ -553,7 +538,8 @@ fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognize
             config.model_config.whisper = OfflineWhisperModelConfig {
                 encoder: Some(path_to_string(&dir.join("encoder.int8.onnx"))?),
                 decoder: Some(path_to_string(&dir.join("decoder.int8.onnx"))?),
-                language: Some("auto".into()),
+                // Sherpa Whisper expects an empty language for detection. "auto" is not a language token.
+                language: Some(String::new()),
                 task: Some("transcribe".into()),
                 tail_paddings: 0,
                 enable_token_timestamps: false,
@@ -585,16 +571,7 @@ fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognize
         .ok_or_else(|| anyhow::anyhow!("create sherpa-onnx offline recognizer failed"))
 }
 
-#[cfg(all(local_asr_sherpa, target_os = "windows"))]
-fn create_online_recognizer(alias: &str, dir: &Path) -> Result<OnlineRecognizer> {
-    anyhow::ensure!(
-        sherpa_target(alias)?.sherpa_family() == Some(openless_core::SherpaModelFamily::Zipformer),
-        "Unsupported online ASR family"
-    );
-    OnlineRecognizer::create(dir)
-}
-
-#[cfg(all(local_asr_sherpa, target_os = "android"))]
+#[cfg(local_asr_sherpa)]
 fn create_online_recognizer(alias: &str, dir: &Path) -> Result<OnlineRecognizer> {
     let mut config = OnlineRecognizerConfig::default();
     config.model_config.num_threads = std::thread::available_parallelism()
@@ -674,8 +651,6 @@ async fn transcribe_loaded_model(
                     samples.len()
                 );
                 let stream = loaded.recognizer.create_stream();
-                #[cfg(target_os = "windows")]
-                let stream = stream?;
                 log::info!(
                     "[sherpa-asr] native decode chunk model={} chunk={}/{} stage=stream_created",
                     decode_model_alias,
@@ -1059,9 +1034,6 @@ fn append_segment(text: &mut String, segment: &str) {
 
 #[cfg(local_asr_sherpa)]
 fn create_online_stream(recognizer: &Arc<OnlineRecognizer>) -> Result<OnlineStream> {
-    #[cfg(target_os = "windows")]
-    return recognizer.create_stream();
-    #[cfg(target_os = "android")]
     return Ok(recognizer.create_stream());
 }
 
@@ -1387,10 +1359,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires explicit OPENLESS_SHERPA_TEST_MODEL_DIR and OPENLESS_SHERPA_TEST_WAV; never downloads"]
     async fn voice_activation_decodes_a_second_segment_after_eof() {
-        #[cfg(target_os = "windows")]
-        super::super::sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
-            .await
-            .unwrap();
         let model_dir = std::env::var_os("OPENLESS_SHERPA_TEST_MODEL_DIR")
             .expect("explicit Zipformer test model directory");
         let wav_path = std::env::var_os("OPENLESS_SHERPA_TEST_WAV")
@@ -1432,7 +1400,7 @@ mod tests {
         assert_eq!(text, "你好 world");
     }
 
-    #[cfg(all(local_asr_sherpa, target_os = "android"))]
+    #[cfg(local_asr_sherpa)]
     #[test]
     fn sherpa_onnx_crate_exposes_online_recognizer_api_for_streaming_phase() {
         let mut config = sherpa_onnx::OnlineRecognizerConfig::default();

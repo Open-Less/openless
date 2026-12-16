@@ -595,13 +595,11 @@ async fn preview_apply_consumes_state_only_after_the_host_confirms_success() {
         .add_correction_rule("{num}粒".to_string(), "{num}例".to_string())
         .unwrap();
     let voice = &backend.services().selection_voice;
-    let session_id = voice
-        .begin(SelectionCapture {
-            text: "source".to_string(),
-            source_app: None,
-        })
-        .await
-        .unwrap();
+    let session_id = voice.begin_at_focus().await.unwrap();
+    assert_eq!(
+        voice.begin_at_focus().await.unwrap_err().code,
+        BackendErrorCode::Busy
+    );
     voice.mark_processing(session_id).await.unwrap();
     voice
         .set_preview(SelectionVoicePreviewUpdate {
@@ -627,10 +625,19 @@ async fn preview_apply_consumes_state_only_after_the_host_confirms_success() {
     let ticket = voice
         .begin_preview_apply(Some(session_id), "edited 1粒".to_string())
         .unwrap();
-    voice
-        .finish_preview_apply(ticket.ticket_id, SelectionVoiceApplyOutcome::Inserted)
-        .await
-        .unwrap();
+    assert_eq!(ticket.session_id, session_id);
+    assert_eq!(
+        voice.apply_at_focus(ticket.ticket_id).await.unwrap(),
+        SelectionVoiceApplyOutcome::Inserted,
+    );
+    assert_eq!(
+        voice
+            .apply_at_focus(ticket.ticket_id)
+            .await
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Cancelled,
+    );
     assert!(voice.preview(Some(session_id)).await.unwrap().is_none());
     assert_eq!(
         voice.snapshot().await.unwrap().phase,

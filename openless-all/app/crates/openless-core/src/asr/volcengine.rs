@@ -172,6 +172,7 @@ struct SyncState {
 }
 
 pub struct VolcengineStreamingASR {
+    pub(crate) hotword_report: Option<super::hotword_trace::Reporter>,
     credentials: VolcengineCredentials,
     #[cfg(test)]
     endpoint_override: Option<String>,
@@ -197,6 +198,7 @@ impl VolcengineStreamingASR {
         task_spawner: Arc<dyn TaskSpawner>,
     ) -> Self {
         Self {
+            hotword_report: None,
             credentials,
             #[cfg(test)]
             endpoint_override: None,
@@ -385,6 +387,10 @@ impl VolcengineStreamingASR {
         if let Err(err) = send_binary(&self.writer, frame).await {
             self.cancel();
             return Err(err);
+        }
+        if let Some(report) = &self.hotword_report {
+            report.volcengine(&payload_json);
+            report.sent();
         }
 
         let weak_self = Arc::downgrade(self);
@@ -725,8 +731,6 @@ impl VolcengineStreamingASR {
         }
         if let Some(context) = hotword_context(&self.hotwords) {
             request["context"] = Value::String(context);
-            let enabled_count = self.hotwords.iter().filter(|h| h.enabled).count();
-            log::info!("[asr] hotwords injected: {}", enabled_count);
         }
         json!({
             "user": { "uid": connect_id },
@@ -1250,7 +1254,16 @@ mod tests {
         assert!(ctx.contains("Baz"));
         assert!(!ctx.contains("Bar"));
         let count = ctx.matches("\"word\"").count();
-        assert!(count <= HOTWORD_CAP);
+        assert_eq!(count, HOTWORD_CAP);
+        let (report, read) = crate::asr::hotword_trace::fixture("volcengine", entries.len());
+        report.volcengine(&json!({"request": {"context": ctx}}));
+        assert!(read().is_empty());
+        report.sent();
+        let rows = read();
+        let field = &rows[0].fields[0];
+        assert_eq!(field.count, HOTWORD_CAP);
+        assert_eq!(&field.words[..3], ["Foo", "Baz", "w0"]);
+        assert_eq!(field.words.last().unwrap(), "w77");
     }
 
     #[test]
