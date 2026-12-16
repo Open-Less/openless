@@ -289,6 +289,13 @@ impl SessionRegistry {
         }
     }
 
+    pub fn is_registered(&self, core_session: SessionId) -> bool {
+        self.core_to_client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&core_session)
+    }
+
     pub fn is_staged(&self, core_session: SessionId) -> bool {
         self.staged_sessions
             .lock()
@@ -555,6 +562,8 @@ impl TranscriptionEngine for NativeTranscriptionEngine {
                         )
                     })?;
             let session_label = sessions.client_label(session_id);
+            let is_auxiliary = context.llm.provider_id == "auxiliary-unused-llm"
+                && !sessions.is_registered(session_id);
             let language = context
                 .asr
                 .language
@@ -575,6 +584,7 @@ impl TranscriptionEngine for NativeTranscriptionEngine {
                         "provider": provider,
                         "language": language,
                         "hotwords": hotwords,
+                        "auxiliary": is_auxiliary,
                     }),
                 )
                 .await?;

@@ -112,11 +112,14 @@ final class ContentLibraryUseCase: ObservableObject {
     lastHistoryFromDate = fromDate
     lastHistoryToDate = toDate
 
+    let calendar = Calendar.current
     let pageLimit = max(1, limit)
     let trimmedQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedQuery = (trimmedQuery?.isEmpty == false) ? trimmedQuery : nil
-    let fromDateISO = fromDate.map(HistoryFormatting.isoString)
-    let toDateISO = toDate.map(HistoryFormatting.isoString)
+    let fromDateISO = fromDate.map { HistoryFormatting.isoString(calendar.startOfDay(for: $0)) }
+    let toDateExclusiveISO = toDate
+      .flatMap { calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: $0)) }
+      .map(HistoryFormatting.isoString)
 
     let task = Task { @MainActor [weak self] in
       guard let self else { return }
@@ -124,7 +127,7 @@ final class ContentLibraryUseCase: ObservableObject {
         var payload: [String: Any] = ["limit": pageLimit, "offset": pageOffset]
         if let normalizedQuery { payload["query"] = normalizedQuery }
         if let fromDateISO { payload["fromDate"] = fromDateISO }
-        if let toDateISO { payload["toDate"] = toDateISO }
+        if let toDateExclusiveISO { payload["toDateExclusive"] = toDateExclusiveISO }
         return payload
       }
       do {

@@ -49,7 +49,7 @@ jobs:
         timeout-minutes: 15
         run: cargo test --manifest-path openless-all/app/Cargo.toml -p openless-core --lib --locked
       - name: Clippy iOS Host and shared openless-core
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-ios-host --all-targets --locked -- -D warnings
           cargo clippy --manifest-path openless-all/app/Cargo.toml -p openless-core --all-targets --locked -- -D warnings

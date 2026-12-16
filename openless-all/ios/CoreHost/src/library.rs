@@ -51,6 +51,60 @@ fn date_prefix(iso: &str) -> &str {
     iso.get(0..10).unwrap_or(iso)
 }
 
+#[derive(Clone, Copy)]
+enum HistoryDateBound<'a> {
+    Timestamp(chrono::DateTime<chrono::Utc>),
+    DayPrefix(&'a str),
+}
+
+fn parse_date_bound(raw: &str) -> HistoryDateBound<'_> {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+        HistoryDateBound::Timestamp(dt.with_timezone(&chrono::Utc))
+    } else {
+        HistoryDateBound::DayPrefix(date_prefix(raw))
+    }
+}
+
+fn parse_entry_timestamp(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+}
+
+fn validate_date_bounds(
+    from: Option<HistoryDateBound<'_>>,
+    to: Option<HistoryDateBound<'_>>,
+    to_exclusive: Option<HistoryDateBound<'_>>,
+) -> Result<(), BackendError> {
+    if let (Some(from), Some(to_ex)) = (from, to_exclusive) {
+        let inverted = match (from, to_ex) {
+            (HistoryDateBound::Timestamp(f), HistoryDateBound::Timestamp(t)) => f >= t,
+            (HistoryDateBound::DayPrefix(f), HistoryDateBound::DayPrefix(t)) => f >= t,
+            _ => false,
+        };
+        if inverted {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "fromDate must be earlier than toDateExclusive",
+            ));
+        }
+    }
+    if let (Some(from), Some(to)) = (from, to) {
+        let inverted = match (from, to) {
+            (HistoryDateBound::Timestamp(f), HistoryDateBound::Timestamp(t)) => f > t,
+            (HistoryDateBound::DayPrefix(f), HistoryDateBound::DayPrefix(t)) => f > t,
+            _ => false,
+        };
+        if inverted {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "fromDate must not be later than toDate",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn list_history(backend: &OpenLessBackend, args: Value) -> Result<Value, BackendError> {
     let limit = args["limit"].as_u64().unwrap_or(100).min(500) as usize;
     let offset = args["offset"].as_u64().unwrap_or(0) as usize;
@@ -63,21 +117,19 @@ pub fn list_history(backend: &OpenLessBackend, args: Value) -> Result<Value, Bac
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(date_prefix);
+        .map(parse_date_bound);
+    let to_date_exclusive = args["toDateExclusive"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(parse_date_bound);
     let to_date = args["toDate"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(date_prefix);
+        .map(parse_date_bound);
 
-    if let (Some(from), Some(to)) = (from_date, to_date) {
-        if from > to {
-            return Err(BackendError::new(
-                BackendErrorCode::InvalidArgument,
-                "fromDate must not be later than toDate",
-            ));
-        }
-    }
+    validate_date_bounds(from_date, to_date, to_date_exclusive)?;
 
     let mut entries = backend.list_history()?;
     entries.retain(|entry| {
@@ -97,13 +149,30 @@ pub fn list_history(backend: &OpenLessBackend, args: Value) -> Result<Value, Bac
             }
         }
         let day = date_prefix(&entry.created_at);
+        let entry_ts = parse_entry_timestamp(&entry.created_at);
         if let Some(from) = from_date {
-            if day < from {
+            let passes = match from {
+                HistoryDateBound::Timestamp(from_ts) => entry_ts.is_some_and(|ts| ts >= from_ts),
+                HistoryDateBound::DayPrefix(from_day) => day >= from_day,
+            };
+            if !passes {
                 return false;
             }
         }
-        if let Some(to) = to_date {
-            if day > to {
+        if let Some(to_ex) = to_date_exclusive {
+            let passes = match to_ex {
+                HistoryDateBound::Timestamp(to_ts) => entry_ts.is_some_and(|ts| ts < to_ts),
+                HistoryDateBound::DayPrefix(to_day) => day < to_day,
+            };
+            if !passes {
+                return false;
+            }
+        } else if let Some(to) = to_date {
+            let passes = match to {
+                HistoryDateBound::Timestamp(to_ts) => entry_ts.is_some_and(|ts| ts <= to_ts),
+                HistoryDateBound::DayPrefix(to_day) => day <= to_day,
+            };
+            if !passes {
                 return false;
             }
         }

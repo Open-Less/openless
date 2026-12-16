@@ -765,4 +765,60 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     XCTAssertEqual(loginOnly.profileAvatarURL?.absoluteString, "https://github.com/octocat.png?size=160")
     XCTAssertNil(loginOnly.profileFallbackAvatarURL)
   }
+
+  @MainActor
+  func testAuxiliaryNativeTranscriptionAllowedWhenIdleAndUnownedLiveRejected() async throws {
+    let core = MockCoreControlPort()
+    let mailbox = MockVoiceMailboxPort()
+    let liveness = MockHostLivenessPort()
+    let audio = MockAudioRuntimePort()
+    let speech = MockNativeSpeechPort()
+    speech.nextTranscript = "重转写成功"
+    let staged = MockStagedAudioPort()
+    let useCase = VoiceSessionUseCase(
+      core: core,
+      mailbox: mailbox,
+      liveness: liveness,
+      audio: audio,
+      speech: speech,
+      stagedAudio: staged
+    )
+
+    // Non-auxiliary session with no matching activeSessionID must still be rejected.
+    let liveID = UUID()
+    let rejectedStart = try JSONSerialization.data(withJSONObject: [
+      "requestId": "req-live-unowned",
+      "session": liveID.uuidString.lowercased(),
+      "provider": "apple-speech",
+      "language": "zh-CN",
+      "auxiliary": false,
+    ])
+    await useCase.handleCoreEvent(CoreHostEvent(name: "nativeTranscribeStart", payloadData: rejectedStart))
+    XCTAssertEqual(core.replies.last?.requestID, "req-live-unowned")
+    XCTAssertEqual(core.replies.last?.ok, false)
+    XCTAssertTrue(speech.startedSessions.isEmpty)
+
+    // Auxiliary history retranscription session is accepted when idle.
+    let auxID = UUID()
+    let auxStart = try JSONSerialization.data(withJSONObject: [
+      "requestId": "req-aux-start",
+      "session": auxID.uuidString.lowercased(),
+      "provider": "apple-speech",
+      "language": "zh-CN",
+      "auxiliary": true,
+    ])
+    await useCase.handleCoreEvent(CoreHostEvent(name: "nativeTranscribeStart", payloadData: auxStart))
+    XCTAssertEqual(core.replies.last?.requestID, "req-aux-start")
+    XCTAssertEqual(core.replies.last?.ok, true)
+    XCTAssertEqual(speech.startedSessions.map(\.id), [auxID])
+
+    let auxFinish = try JSONSerialization.data(withJSONObject: [
+      "requestId": "req-aux-finish",
+      "session": auxID.uuidString.lowercased(),
+    ])
+    await useCase.handleCoreEvent(CoreHostEvent(name: "nativeTranscribeFinish", payloadData: auxFinish))
+    XCTAssertEqual(core.replies.last?.requestID, "req-aux-finish")
+    XCTAssertEqual(core.replies.last?.ok, true)
+    XCTAssertEqual(core.replies.last?.value?["text"] as? String, "重转写成功")
+  }
 }

@@ -1800,6 +1800,169 @@ mod tests {
     }
 
     #[test]
+    fn history_date_filter_honors_local_day_timestamp_boundaries_and_auxiliary_retranscribe() {
+        use openless_core::types::{
+            DictationSession, HistoryInsertStatus, HistorySource, PolishMode,
+        };
+        use std::sync::atomic::AtomicBool;
+
+        static RETRANSCRIBE_AUXILIARY_FLAG: AtomicBool = AtomicBool::new(false);
+        static RETRANSCRIBE_BROKER: OnceLock<Mutex<Option<Arc<NativeBroker>>>> = OnceLock::new();
+        RETRANSCRIBE_AUXILIARY_FLAG.store(false, Ordering::SeqCst);
+
+        extern "C" fn on_event(_ctx: u64, ptr: *const u8, len: usize) {
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+            let Ok(msg) = serde_json::from_slice::<Value>(bytes) else {
+                return;
+            };
+            if msg["kind"] != "event" {
+                return;
+            }
+            let event = msg["event"].as_str().unwrap_or("");
+            let req_id = msg["payload"]["requestId"].as_str().unwrap_or("");
+            if req_id.is_empty() {
+                return;
+            }
+            let Some(broker) = RETRANSCRIBE_BROKER
+                .get()
+                .and_then(|m| m.lock().unwrap().clone())
+            else {
+                return;
+            };
+            if event == "nativeTranscribeStart" {
+                if msg["payload"]["auxiliary"].as_bool() == Some(true) {
+                    RETRANSCRIBE_AUXILIARY_FLAG.store(true, Ordering::SeqCst);
+                }
+                let reply = serde_json::to_vec(&json!({
+                    "requestId": req_id,
+                    "ok": true,
+                    "value": { "started": true }
+                }))
+                .unwrap();
+                let _ = broker.handle_reply(&reply);
+            } else if event == "nativeTranscribeFinish" {
+                let reply = serde_json::to_vec(&json!({
+                    "requestId": req_id,
+                    "ok": true,
+                    "text": "retranscribed ok"
+                }))
+                .unwrap();
+                let _ = broker.handle_reply(&reply);
+            }
+        }
+
+        let root = temp_dir("history-tz-and-aux");
+        let storage = Arc::new(MemoryVaultStorage::default());
+        let creds = Arc::new(IosCredentialStore::with_storage(storage, None).unwrap());
+        let cfg = InitConfig {
+            data_dir: root.join("data").to_string_lossy().into_owned(),
+            cache_dir: root.join("cache").to_string_lossy().into_owned(),
+            locale: "zh-CN".into(),
+            app_version: "1.0.0".into(),
+            developer_mode: false,
+            sync_origin: None,
+        };
+        let callbacks = NativeCallbacks {
+            event: Some(on_event),
+            audio: None,
+            context: 0,
+        };
+        let host = CoreHost::create_with_credentials(cfg, callbacks, creds).unwrap();
+        let slot = RETRANSCRIBE_BROKER.get_or_init(|| Mutex::new(None));
+        *slot.lock().unwrap() = Some(Arc::clone(&host.inner.broker));
+
+        // Seed 4 entries spanning Dec 15-17 in UTC+8 (midnight Dec 16 UTC+8 = 2026-12-15T16:00:00Z).
+        let make_entry = |id: &str, created_at: &str| DictationSession {
+            id: id.into(),
+            created_at: created_at.into(),
+            source: HistorySource::default(),
+            raw_transcript: id.into(),
+            asr_transcript: Some(id.into()),
+            final_text: id.into(),
+            mode: PolishMode::Raw,
+            style_pack_id: None,
+            translation_active: false,
+            polish_source: None,
+            app_bundle_id: None,
+            app_name: None,
+            insert_status: HistoryInsertStatus::Inserted,
+            error_code: None,
+            duration_ms: Some(1000),
+            dictionary_entry_count: None,
+            has_audio_recording: Some(false),
+            asr_provider: None,
+            asr_model: None,
+            llm_provider: None,
+            llm_model: None,
+            pipeline_mode: None,
+            asr_ms: None,
+            polish_ms: None,
+            references: Vec::new(),
+        };
+        for (id, ts) in [
+            ("before-day", "2026-12-15T15:59:59Z"),
+            ("start-of-day", "2026-12-15T16:00:00Z"),
+            ("noon-of-day", "2026-12-16T04:00:00Z"),
+            ("next-day-midnight", "2026-12-16T16:00:00Z"),
+        ] {
+            host.inner
+                .backend
+                .append_history(make_entry(id, ts), 0, Some(100))
+                .unwrap();
+        }
+
+        let filtered = host
+            .runtime
+            .block_on(host.inner.dispatch(
+                "listHistory",
+                json!({
+                    "fromDate": "2026-12-15T16:00:00Z",
+                    "toDateExclusive": "2026-12-16T16:00:00Z"
+                }),
+            ))
+            .unwrap();
+        let ids: Vec<&str> = filtered["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert_eq!(filtered["total"], 2);
+        assert!(ids.contains(&"start-of-day"));
+        assert!(ids.contains(&"noon-of-day"));
+        assert!(!ids.contains(&"before-day"));
+        assert!(!ids.contains(&"next-day-midnight"));
+
+        let bad_exclusive = host.runtime.block_on(host.inner.dispatch(
+            "listHistory",
+            json!({
+                "fromDate": "2026-12-16T16:00:00Z",
+                "toDateExclusive": "2026-12-16T16:00:00Z"
+            }),
+        ));
+        assert!(bad_exclusive.is_err());
+
+        // Retranscribing a history recording with Apple Speech marks nativeTranscribeStart as auxiliary.
+        let recordings_dir = host.inner.backend.data_dir().join("recordings");
+        std::fs::create_dir_all(&recordings_dir).unwrap();
+        let wav = openless_core::audio::encode_dictation_wav(&vec![0u8; 3200]).unwrap();
+        std::fs::write(recordings_dir.join("noon-of-day.wav"), wav).unwrap();
+        let retried = host
+            .runtime
+            .block_on(host.inner.dispatch(
+                "retranscribeHistory",
+                json!({ "id": "noon-of-day" }),
+            ))
+            .unwrap();
+        assert!(RETRANSCRIBE_AUXILIARY_FLAG.load(Ordering::SeqCst));
+        assert_eq!(retried["entry"]["finalText"], "retranscribed ok");
+
+        *slot.lock().unwrap() = None;
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn encode_sync_status_includes_next_step_and_get_sync_status_falls_back_when_offline() {
         use openless_core::cloud_sync_e2ee::{
             AuthState, EnableStep, EncryptedSyncStatus, KeyState, SyncState,

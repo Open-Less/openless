@@ -892,18 +892,31 @@ final class VoiceSessionUseCase: ObservableObject {
         let provider: String
         let language: String?
         let hotwords: [String]?
+        let auxiliary: Bool?
       }
       guard let payload = try? event.decodePayload(Payload.self) else { return }
-      guard let sessionUUID = UUID(uuidString: payload.session), sessionUUID == activeSessionID,
-            cancellingSessionID != sessionUUID else {
+      let isAuxiliary = payload.auxiliary == true
+      guard let sessionUUID = UUID(uuidString: payload.session) else {
         core.reply(requestID: payload.requestId, ok: false, value: nil, error: VoiceFailure.cancelled.localizedDescription)
         return
+      }
+      if isAuxiliary {
+        guard activeSessionID == nil else {
+          core.reply(requestID: payload.requestId, ok: false, value: nil, error: VoiceFailure.cancelled.localizedDescription)
+          return
+        }
+      } else {
+        guard sessionUUID == activeSessionID, cancellingSessionID != sessionUUID else {
+          core.reply(requestID: payload.requestId, ok: false, value: nil, error: VoiceFailure.cancelled.localizedDescription)
+          return
+        }
       }
       let engine = LocalSpeechEngineKind.from(providerID: payload.provider) ?? preferences.preferredLocalEngine
       let locale = (payload.language.flatMap { $0 == "auto" ? nil : Locale(identifier: $0) }) ?? selectedSpeechLocale.locale
       let hotwords = payload.hotwords ?? []
       do {
         try await speech.startSession(id: sessionUUID, engine: engine, locale: locale, hotwords: hotwords) { [weak self] text in
+          guard !isAuxiliary else { return }
           Task { @MainActor [weak self] in
             self?.handlePartialTranscript(sessionID: sessionUUID, text: text)
           }
