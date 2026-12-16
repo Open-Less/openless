@@ -132,7 +132,10 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                 while (!closed.get()) {
                     val job = pending.getAndSet(null) ?: break
                     try {
-                        initialize(app)
+                        // Maintenance invalidates native sessions by bumping generation.
+                        // Avoid re-entering synchronized init/preferences on every probe.
+                        if (sessionGeneration != generation()) session = ""
+                        if (session.isEmpty()) initialize(app)
                         val currentGeneration = generation()
                         if (sessionGeneration != currentGeneration) session = ""
                         if (session.isEmpty()) {
@@ -161,7 +164,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             }
                             return state
                         }
-                        val state = resetSpelling()?.let { spelling ->
+                        val state = resetSpelling()?.takeUnless { superseded() }?.let { spelling ->
                             val range = if (job.offset == 0) "" else "${job.offset}@${spelling.getLong("revision")}"
                             request("candidates", session, range).also { page ->
                                 if (job.offset != 0) {
@@ -175,12 +178,20 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         val partial = linkedMapOf<String, String>()
                         val whole = mutableSetOf<String>()
                         val codes = mutableMapOf<String, String>()
-                        if (rows != null) for (index in 0 until minOf(rows.length(), when {
+                        // Each selection reconstructs the entire spelling. Probe just a strip
+                        // for long full-pinyin queries; page by native index, not deduped size.
+                        val longFull = fullPinyinRecall && input.length >= 6 && suffix.isEmpty()
+                        val limit = when {
                             job.correction -> 1
                             job.glide -> 12
-                            job.onPage != null || job.primary -> rows.length()
+                            job.onPage != null -> Int.MAX_VALUE
+                            longFull && job.primary -> 8
+                            longFull && !job.prefixOnly -> 4
+                            job.primary -> Int.MAX_VALUE
                             else -> 128
-                        })) {
+                        }
+                        val scanned = minOf(rows?.length() ?: 0, limit)
+                        if (rows != null) for (index in 0 until scanned) {
                             val label = rows.getString(index)
                             if (job.prefixOnly && (label.length != 1 || !isPinyinHan(label[0]))) continue
                             if (superseded()) break
@@ -189,6 +200,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             val fresh = if (index == 0) state else resetSpelling() ?: break
                             val revision = if (fresh.has("revision")) fresh.getLong("revision")
                                 else request("state", session, "").optLong("revision", state.getLong("revision"))
+                            if (superseded()) break
                             var chosen = request("select_absolute", session, "${job.offset + index}@$revision")
                             // A segmented Rime choice may select only the first syllable.
                             // Finish it inside this private, non-learning session so the actor
@@ -206,6 +218,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                                         if (tail.isNotEmpty()) partial.putIfAbsent(label, tail)
                                     }
                                 }
+                                if (superseded()) break
                                 chosen = request("confirm", session, "")
                             }
                             val committed = chosen.optString("commit")
@@ -227,7 +240,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         }
                         if (superseded()) continue
                         check(generation() == currentGeneration)
-                        val next = rows?.length()?.takeIf { it > 0 && state.optBoolean("candidateHasNext") }?.plus(job.offset)
+                        val next = if (rows != null && scanned > 0 &&
+                            (scanned < rows.length() || state.optBoolean("candidateHasNext"))) job.offset + scanned else null
                         if (state != null) job.onPage?.invoke(ImeDecodedPage(valid, partial, next))
                         if (job.primary) {
                             menu = Menu(job.raw, state?.optString("preedit").orEmpty().ifEmpty { input } + suffix, partial, whole, next)

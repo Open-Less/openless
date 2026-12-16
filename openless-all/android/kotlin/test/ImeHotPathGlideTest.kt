@@ -158,6 +158,40 @@ class ImeHotPathGlideTest {
         } finally { decoder.close() }
     }
 
+    @Test fun longPinyinDefersRemainingSelectionsAndReusesSession() {
+        val raw = "woxiangqubeijing"
+        val labels = List(32) { "我想去北京" + ('一' + it) }
+        var sets = 0
+        var inits = 0
+        var generation = 1L
+        val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), initialize = { inits++ },
+            generation = { generation }, request = { op, _, arg -> when (op) {
+                "create_exact" -> JSONObject().put("session", "s")
+                "set_spelling" -> JSONObject().put("revision", ++sets)
+                "candidates" -> {
+                    val offset = arg.substringBefore('@').toIntOrNull() ?: 0
+                    JSONObject().put("revision", sets).put("candidateOffset", offset)
+                        .put("candidateHasNext", false).put("candidates", JSONArray(labels.drop(offset)))
+                }
+                "select_absolute" -> JSONObject().put("commit", labels[arg.substringBefore('@').toInt()])
+                "destroy" -> JSONObject()
+                else -> error(op)
+            } })
+        try {
+            val first = decoder.decode(raw).get(3, TimeUnit.SECONDS)
+            assertEquals(8, sets)
+            val next = checkNotNull(decoder.nextOffset(raw))
+            assertEquals(8, next)
+            val page = decoder.decodePage(raw, next, false).get(3, TimeUnit.SECONDS)
+            assertEquals(labels, first + page.whole)
+            assertEquals(null, page.next)
+            assertEquals(1, inits)
+            generation++
+            assertEquals(labels.take(4), decoder.decodeVariant(raw).get(3, TimeUnit.SECONDS))
+            assertEquals(2, inits)
+        } finally { decoder.close() }
+    }
+
     @Test fun segmentedProbePreservesNativeTailBeforePrivateConfirmation() {
         val raw = "woxiangqubeijing"
         val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), initialize = {}, generation = { 1L },
