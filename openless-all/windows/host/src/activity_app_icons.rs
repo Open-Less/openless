@@ -1,5 +1,4 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::io::{Read, Write};
@@ -9,12 +8,12 @@ const MAX_PNG_BYTES: usize = 128 * 1024;
 const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 fn cache_path(name: &str) -> Option<PathBuf> {
-    let key = Sha256::digest(name.as_bytes());
+    let key = openless_desktop_host::remote_server::tls_identity::fingerprint_sha256(name.as_bytes());
     Some(
         crate::persistence::data_dir()
             .ok()?
             .join("activity-app-icons")
-            .join(format!("{key:x}.png")),
+            .join(format!("{key}.png")),
     )
 }
 
@@ -111,7 +110,12 @@ mod windows {
     pub(crate) fn app_for_pid(pid: u32) -> Option<openless_core::app_style_routing::InputApp> {
         let path = process_path(pid)?;
         let name = path.file_stem()?.to_str()?.to_string();
-        let id = format!("windows:{:x}", Sha256::digest(path.to_string_lossy().to_lowercase().as_bytes()));
+        let id = format!(
+            "windows:{}",
+            openless_desktop_host::remote_server::tls_identity::fingerprint_sha256(
+                path.to_string_lossy().to_lowercase().as_bytes()
+            )
+        );
         if let Ok(mut sources) = sources().lock() {
             if !sources.contains_key(&id) && sources.len() < 512 {
                 sources.entry(name.clone()).or_insert_with(|| path.clone());

@@ -459,7 +459,8 @@ impl Workspace {
             }
             MotionKind::Preview => {
                 self.motion.preview.panel.replay(w);
-                self.motion.preview_buttons.replay(w);
+                self.motion.preview_close.replay(w);
+                self.motion.preview_actions.replay(w);
                 self.tuning.sample_surface.replay(w);
             }
             MotionKind::Toolbar => {

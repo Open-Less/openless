@@ -1,6 +1,3 @@
-pub use openless_ask_host::files::run_pdf_worker_if_requested;
-
-mod legacy;
 mod locale;
 mod main_window;
 mod playback;
@@ -35,6 +32,9 @@ mod translation;
 mod usage;
 mod vocabulary;
 
+#[cfg(feature = "perf-bench")]
+pub mod bench;
+
 pub use guide::onboarding_complete;
 pub use playback::Transport;
 
@@ -42,7 +42,7 @@ use anyhow::Result;
 use gpui::{prelude::*, *};
 use gpui_component::Root;
 use openless_core::{BackendEvent, EventRecvError, HostAction, OpenLessBackend, SettingsRuntime};
-use shell::{Page, Workspace};
+use shell::{MainShell, Page, Workspace};
 use std::sync::Arc;
 
 pub struct MicrophonePreview {
@@ -83,9 +83,6 @@ pub trait Platform: SettingsRuntime {
     -> futures_util::future::BoxFuture<'static, Result<serde_json::Value>>;
     fn silent_start(&self, _: &openless_core::UserPreferences) -> bool {
         false
-    }
-    fn bundle_id(&self) -> Option<&'static str> {
-        None
     }
     fn preview_cue(&self) {}
     fn ranking_icons(
@@ -318,7 +315,8 @@ fn open_main(view: &Entity<Workspace>, silent: bool, cx: &mut App) -> Result<Win
     let window = cx.open_window(options, |window, cx| {
         access::attach(window, cx);
         focus_workspace(view, window, cx);
-        cx.new(|cx| Root::new(view.clone(), window, cx))
+        let shell = MainShell::new(view.clone(), window, cx);
+        cx.new(|cx| Root::new(shell, window, cx))
     })?;
     if silent {
         window.update(cx, |_, w, _| main_window::visible(w, false))?;
@@ -402,7 +400,8 @@ fn menus(messages: async_channel::Sender<HostMessage>, cx: &mut App) {
                 let view = w
                     .root::<Root>()
                     .flatten()
-                    .and_then(|root| root.read(cx).view().clone().downcast::<Workspace>().ok());
+                    .and_then(|root| root.read(cx).view().clone().downcast::<MainShell>().ok())
+                    .map(|shell| shell.read(cx).workspace.clone());
                 if view.is_none_or(|view| {
                     view.update(cx, |s, cx| {
                         let allow = s.can_close(w, cx);
@@ -489,7 +488,8 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     main_window::visible(w, false);
                 }
                 focus_workspace(&view, w, cx);
-                w.replace_root(cx, |w, cx| Root::new(view.clone(), w, cx));
+                let shell = MainShell::new(view.clone(), w, cx);
+                w.replace_root(cx, |w, cx| Root::new(shell, w, cx));
                 if !silent {
                     main_window::present(w);
                 }

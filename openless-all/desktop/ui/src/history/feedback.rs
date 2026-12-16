@@ -265,9 +265,10 @@ impl Workspace {
                 )),
         )
     }
-    pub(super) fn materials(&self, r: &DictationSession, cx: &Context<Self>) -> Div {
+    pub(super) fn materials_for(&self, ws: &Entity<Workspace>, r: &DictationSession) -> Div {
         let p = self.p;
         let mut image = 0;
+        let mut cache = self.history.material_paths.borrow_mut();
         col()
             .gap(dp(7.))
             .pt(dp(10.))
@@ -290,19 +291,24 @@ impl Workspace {
                         .unwrap_or_default()
                         .into()
                 };
-                let path = reference
-                    .stored_file
-                    .as_deref()
-                    .and_then(|file| {
-                        openless_core::history::history_material_file_path(
-                            self.desktop.core.data_dir(),
-                            &r.id,
-                            file,
-                        )
-                    })
-                    .filter(|path| {
-                        path.ancestors().take(3).all(|p| !p.is_symlink()) && path.is_file()
-                    });
+                let path = if let Some(file) = reference.stored_file.as_deref() {
+                    let cache_key = (r.id.clone(), reference.sequence);
+                    cache
+                        .entry(cache_key)
+                        .or_insert_with(|| {
+                            openless_core::history::history_material_file_path(
+                                self.desktop.core.data_dir(),
+                                &r.id,
+                                file,
+                            )
+                            .filter(|path| {
+                                path.ancestors().take(3).all(|p| !p.is_symlink()) && path.is_file()
+                            })
+                        })
+                        .clone()
+                } else {
+                    None
+                };
                 row()
                     .gap(dp(8.))
                     .p(dp(8.))
@@ -328,9 +334,9 @@ impl Workspace {
                                         group.clone(),
                                         Placement::Top,
                                     )
-                                    .on_press(
-                                        self.click(cx, move |_, _, cx| cx.open_with_system(&path)),
-                                    ),
+                                    .on_press(Self::ws_click(ws, move |_, _, cx| {
+                                        cx.open_with_system(&path)
+                                    })),
                                 )
                                 .child(
                                     p.tool_in(
@@ -340,42 +346,40 @@ impl Workspace {
                                         group,
                                         Placement::Top,
                                     )
-                                    .on_press(self.click(
-                                        cx,
-                                        move |s, w, cx| {
-                                            let target = id.clone();
-                                            s.destructive(
-                                                s.t("history.deleteCopiedImage"),
-                                                s.lang.fmt(
-                                                    "history.confirmDeleteCopiedImage",
-                                                    &[("label", print.to_string())],
-                                                ),
-                                                s.t("common.delete"),
-                                                w,
-                                                cx,
-                                                move |s, _, cx| {
-                                                    let core = s.desktop.core.clone();
-                                                    let id = target.clone();
-                                                    s.save_dialog(
-                                                        cx,
-                                                        async move {
-                                                            Ok(core
-                                                                .delete_history_reference_image(
-                                                                    &id, seq,
-                                                                )?)
-                                                        },
-                                                        |s, _, cx| {
-                                                            s.toast(
-                                                                s.t("common.deleted"),
-                                                                false,
-                                                                cx,
-                                                            )
-                                                        },
-                                                    );
-                                                },
-                                            );
-                                        },
-                                    )),
+                                    .on_press(Self::ws_click(ws, move |s, w, cx| {
+                                        let target = id.clone();
+                                        s.destructive(
+                                            s.t("history.deleteCopiedImage"),
+                                            s.lang.fmt(
+                                                "history.confirmDeleteCopiedImage",
+                                                &[("label", print.to_string())],
+                                            ),
+                                            s.t("common.delete"),
+                                            w,
+                                            cx,
+                                            move |s, _, cx| {
+                                                let core = s.desktop.core.clone();
+                                                let id = target.clone();
+                                                s.save_dialog(
+                                                    cx,
+                                                    async move {
+                                                        Ok(core
+                                                            .delete_history_reference_image(
+                                                                &id, seq,
+                                                            )?)
+                                                    },
+                                                    |s, _, cx| {
+                                                        s.history.material_paths.borrow_mut().clear();
+                                                        s.toast(
+                                                            s.t("common.deleted"),
+                                                            false,
+                                                            cx,
+                                                        )
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    })),
                                 ),
                         )
                     })

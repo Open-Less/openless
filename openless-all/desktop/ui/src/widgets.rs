@@ -7,16 +7,63 @@ pub(crate) use crate::hover::{HoverExt, Placement};
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
+static GLYPHS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/icons.json")).expect("Lucide artwork")
+});
+static DUOTONE: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/duotone-icons.json"))
+        .expect("Kubai duotone artwork")
+});
+static APP_ICON_PATHS: LazyLock<HashMap<String, SharedString>> = LazyLock::new(|| {
+    GLYPHS
+        .keys()
+        .map(|k| (k.clone(), SharedString::from(format!("app/{k}.svg"))))
+        .collect()
+});
+static DUOTONE_ICON_PATHS: LazyLock<HashMap<String, SharedString>> = LazyLock::new(|| {
+    DUOTONE
+        .keys()
+        .map(|k| (k.clone(), SharedString::from(format!("duotone/{k}.svg"))))
+        .collect()
+});
+
+#[derive(Hash, PartialEq, Eq)]
+struct TextWidthKey {
+    font_ptr: usize,
+    weight_bits: u32,
+    size_bits: u32,
+    rem_bits: u32,
+    text: SharedString,
+}
+
+thread_local! {
+    static TEXT_WIDTH_CACHE: std::cell::RefCell<HashMap<TextWidthKey, f32>> =
+        std::cell::RefCell::new(HashMap::with_capacity(256));
+}
+
 pub struct Artwork;
+impl Artwork {
+    fn component_icon(name: &str) -> Option<&'static [u8]> {
+        Some(match name {
+            "asterisk" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6v12"/><path d="M17.196 9 6.804 15"/><path d="m6.804 9 10.392 6"/></svg>"#,
+            "case-sensitive" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16"/><path d="M22 9v7"/><path d="M3.304 13h6.392"/><circle cx="18.5" cy="12.5" r="3.5"/></svg>"#,
+            "chevron-down" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#,
+            "chevron-left" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>"#,
+            "chevron-right" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#,
+            "circle-check" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>"#,
+            "circle-x" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>"#,
+            "external-link" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>"#,
+            "eye-off" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>"#,
+            "loader" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>"#,
+            "minus" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"#,
+            "replace" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4a2 2 0 0 1 2-2"/><path d="M16 10a2 2 0 0 1-2-2"/><path d="M20 2a2 2 0 0 1 2 2"/><path d="M22 8a2 2 0 0 1-2 2"/><path d="m3 7 3 3 3-3"/><path d="M6 10V5a3 3 0 0 1 3-3h1"/><rect x="2" y="14" width="8" height="8" rx="2"/></svg>"#,
+            "triangle-alert" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>"#,
+            _ => return None,
+        })
+    }
+}
 impl AssetSource for Artwork {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        static GLYPHS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-            serde_json::from_str(include_str!("../assets/icons.json")).expect("Lucide artwork")
-        });
-        static DUOTONE: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-            serde_json::from_str(include_str!("../assets/duotone-icons.json"))
-                .expect("Kubai duotone artwork")
-        });
         if let Some(name) = path
             .strip_prefix("app/")
             .and_then(|n| n.strip_suffix(".svg"))
@@ -29,13 +76,22 @@ impl AssetSource for Artwork {
         {
             return Ok(DUOTONE.get(name).map(|s| Cow::Borrowed(s.as_bytes())));
         }
+        if let Some(name) = path
+            .strip_prefix("icons/")
+            .and_then(|n| n.strip_suffix(".svg"))
+        {
+            return Ok(GLYPHS
+                .get(name)
+                .map(|s| Cow::Borrowed(s.as_bytes()))
+                .or_else(|| Self::component_icon(name).map(Cow::Borrowed)));
+        }
         if path == "app/logo.png" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../../icons/icon.png"))));
         }
-        gpui_component_assets::Assets.load(path)
+        Ok(None)
     }
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        gpui_component_assets::Assets.list(path)
+    fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
+        Ok(Vec::new())
     }
 }
 
@@ -115,13 +171,32 @@ impl Palette {
     }
 
     pub fn text_width(self, w: &Window, text: SharedString, font: f32, weight: FontWeight) -> f32 {
+        let rem = f32::from(w.rem_size());
+        let key = TextWidthKey {
+            font_ptr: self.fonts.ui.as_ptr() as usize,
+            weight_bits: weight.0.to_bits(),
+            size_bits: font.to_bits(),
+            rem_bits: rem.to_bits(),
+            text: text.clone(),
+        };
+        if let Some(width) = TEXT_WIDTH_CACHE.with(|c| c.borrow().get(&key).copied()) {
+            return width;
+        }
         let mut style = w.text_style();
         style.font_family = self.fonts.ui.into();
         style.font_weight = weight;
         let run = style.to_run(text.len());
         let size = dp(font).to_pixels(w.rem_size());
-        f32::from(w.text_system().shape_line(text, size, &[run], None).width) * 16.
-            / f32::from(w.rem_size())
+        let width = f32::from(w.text_system().shape_line(text, size, &[run], None).width) * 16.
+            / rem;
+        TEXT_WIDTH_CACHE.with(|c| {
+            let mut map = c.borrow_mut();
+            if map.len() >= 1024 {
+                map.clear();
+            }
+            map.insert(key, width);
+        });
+        width
     }
 
     pub fn numeric(self, text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
@@ -285,15 +360,23 @@ pub fn label(text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
         .child(text)
 }
 pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
+    let path = APP_ICON_PATHS
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| SharedString::from(format!("app/{name}.svg")));
     svg()
-        .path(format!("app/{name}.svg"))
+        .path(path)
         .size(dp(size))
         .flex_shrink_0()
         .text_color(color)
 }
 pub fn duotone(name: &str, size: f32, color: Hsla) -> Svg {
+    let path = DUOTONE_ICON_PATHS
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| SharedString::from(format!("duotone/{name}.svg")));
     svg()
-        .path(format!("duotone/{name}.svg"))
+        .path(path)
         .size(dp(size))
         .flex_shrink_0()
         .text_color(color)

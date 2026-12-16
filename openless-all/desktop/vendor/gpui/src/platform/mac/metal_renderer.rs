@@ -115,6 +115,7 @@ pub(crate) struct MetalRenderer {
     sprite_atlas: Arc<MetalAtlas>,
     core_video_texture_cache: core_video::metal_texture_cache::CVMetalTextureCache,
     backdrop_texture: Option<metal::Texture>,
+    backdrop_idle_frames: u16,
     path_intermediate_texture: Option<metal::Texture>,
     path_intermediate_msaa_texture: Option<metal::Texture>,
     path_sample_count: u32,
@@ -273,6 +274,7 @@ impl MetalRenderer {
             sprite_atlas,
             core_video_texture_cache,
             backdrop_texture: None,
+            backdrop_idle_frames: 0,
             path_intermediate_texture: None,
             path_intermediate_msaa_texture: None,
             path_sample_count: PATH_SAMPLE_COUNT,
@@ -317,6 +319,7 @@ impl MetalRenderer {
 
     fn update_path_intermediate_textures(&mut self, size: Size<DevicePixels>) {
         self.backdrop_texture = None;
+        self.backdrop_idle_frames = 0;
         // We are uncertain when this happens, but sometimes size can be 0 here. Most likely before
         // the layout pass on window creation. Zero-sized texture creation causes SIGABRT.
         // https://github.com/zed-industries/zed/issues/36229
@@ -432,8 +435,11 @@ impl MetalRenderer {
         let mut instance_offset = 0;
 
         // Keep the display drawable framebuffer-only. Allocate a private
-        // source only for frames which actually have a background filter.
-        if scene.blur.is_some() && self.path_intermediate_texture.is_some() {
+        // source for frames with a background filter, and retain it across
+        // rapid modal toggles before releasing after sustained idle.
+        let use_backdrop = scene.blur.is_some() && self.path_intermediate_texture.is_some();
+        if use_backdrop {
+            self.backdrop_idle_frames = 0;
             if self.backdrop_texture.as_ref().is_none_or(|t| {
                 t.width() != drawable.texture().width() || t.height() != drawable.texture().height()
             }) {
@@ -447,10 +453,18 @@ impl MetalRenderer {
                 );
                 self.backdrop_texture = Some(self.device.new_texture(&desc));
             }
-        } else {
-            self.backdrop_texture = None;
+        } else if self.backdrop_texture.is_some() {
+            self.backdrop_idle_frames = self.backdrop_idle_frames.saturating_add(1);
+            if self.backdrop_idle_frames > 180 {
+                self.backdrop_texture = None;
+                self.backdrop_idle_frames = 0;
+            }
         }
-        let source = self.backdrop_texture.clone();
+        let source = if use_backdrop {
+            self.backdrop_texture.clone()
+        } else {
+            None
+        };
         let scratch = source.as_ref().and(self.path_intermediate_texture.clone());
         let mut target = source.as_deref().unwrap_or(drawable.texture());
         let mut command_encoder =

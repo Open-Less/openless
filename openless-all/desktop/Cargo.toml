@@ -20,6 +20,12 @@ test = false
 
 [features]
 issue-1266-diagnostics = []
+perf-bench = ["openless-ui/perf-bench"]
+
+[[example]]
+name = "gpui_bench"
+path = "examples/gpui_bench.rs"
+required-features = ["perf-bench"]
 
 [build-dependencies]
 cc = "1"
@@ -31,17 +37,14 @@ flate2 = "1"
 hound = "3.5"
 crossbeam-queue = "0.3"
 openless-ui = { path = "ui" }
-openless-ask-host = { path = "../app/crates/openless-ask-host", features = ["attachments"] }
-openless-core = { path = "../app/crates/openless-core", features = ["ask-attachments"] }
+openless-core = { path = "../app/crates/openless-core" }
 openless-desktop-host = { path = "../app/crates/openless-desktop-host" }
-micyou-dsp = { path = "../app/crates/micyou-dsp" }
-micyou-infer = { path = "../app/crates/micyou-infer" }
 cpal = { path = "../app/vendor/cpal" }
 anyhow = "1"
 auto-launch = "=0.6.0"
 async-channel = "2"
-arboard = "3"
-base64 = "0.22"
+arboard = { version = "3", default-features = false }
+base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 tempfile = "3"
 tar = "0.4"
@@ -49,25 +52,23 @@ bzip2 = "0.6"
 futures-util = "0.3"
 global-hotkey = "0.6"
 log = "0.4"
-env_logger = "0.11"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
 parking_lot = "0.12"
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream", "system-proxy", "native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-thiserror = "1"
-tokio = { version = "1", features = ["full"] }
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "fs", "io-util", "process"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-zip = "9"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 url = "2"
 zeroize = "1"
 libloading = "0.8.9"
 local-ip-address = "0.6"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 axum = { version = "0.7", default-features = false, features = ["ws", "http1", "tokio", "query"] }
-hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server", "http1"] }
-tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
@@ -91,8 +92,8 @@ keyring = { version = "3.6.3", default-features = false, features = ["windows-na
 windows-core = "0.58"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 foundry-local-sdk = { version = "=1.2.1", features = ["winml"] }
-windows = { version = "0.58", features = ["implement", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
-winreg = "0.52"
+windows = { version = "0.58", features = ["implement", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.56"
 
 [profile.dev]
 debug = 0

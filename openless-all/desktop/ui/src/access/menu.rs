@@ -64,6 +64,10 @@ struct State {
     width_target: f32,
     width_motion: Option<Scalar>,
     last_replay: u64,
+    folded_choices_hash: u64,
+    folded_choices: Vec<(String, Option<String>)>,
+    filter_query: String,
+    filter_choices_hash: u64,
 }
 
 impl Default for State {
@@ -85,6 +89,10 @@ impl Default for State {
             width_target: 140.,
             width_motion: None,
             last_replay: 0,
+            folded_choices_hash: 0,
+            folded_choices: Vec::new(),
+            filter_query: String::new(),
+            filter_choices_hash: 0,
         }
     }
 }
@@ -96,17 +104,13 @@ fn fold_query(s: &str) -> String {
         .collect()
 }
 
-fn matches_choice(choice: &Choice, tokens: &[String]) -> bool {
+fn matches_folded(title_folded: &str, extra_folded: Option<&str>, tokens: &[String]) -> bool {
     if tokens.is_empty() {
         return true;
     }
-    let title_folded = fold_query(choice.title.as_ref());
-    let extra_folded = choice.search_text.as_deref().map(fold_query);
     tokens.iter().all(|token| {
         title_folded.contains(token.as_str())
-            || extra_folded
-                .as_deref()
-                .is_some_and(|text| text.contains(token.as_str()))
+            || extra_folded.is_some_and(|text| text.contains(token.as_str()))
     })
 }
 
@@ -426,36 +430,62 @@ impl Menu {
         } else {
             String::new()
         };
-        let tokens: Vec<String> = fold_query(&query)
-            .split_whitespace()
-            .map(ToOwned::to_owned)
-            .collect();
         let visible_indices: Vec<usize> = if shown {
-            choices
-                .iter()
-                .enumerate()
-                .filter_map(|(i, c)| matches_choice(c, &tokens).then_some(i))
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        if shown {
+            let mut ch_hasher = DefaultHasher::new();
+            choices.len().hash(&mut ch_hasher);
+            for c in &choices {
+                c.title.hash(&mut ch_hasher);
+                c.search_text.hash(&mut ch_hasher);
+            }
+            let choices_hash = ch_hasher.finish();
             let disabled: Vec<bool> = choices.iter().map(|c| c.disabled).collect();
             let select_cb = select.clone();
-            let vis = visible_indices.clone();
             state.update(cx, |s, _| {
                 s.searchable = searchable;
                 s.disabled = disabled;
-                s.visible = vis;
                 s.select = Some(select_cb);
+                if s.filter_choices_hash != choices_hash || s.filter_query != query {
+                    if query.is_empty() {
+                        s.visible = (0..choices.len()).collect();
+                    } else {
+                        if s.folded_choices_hash != choices_hash {
+                            s.folded_choices = choices
+                                .iter()
+                                .map(|c| {
+                                    (
+                                        fold_query(c.title.as_ref()),
+                                        c.search_text.as_deref().map(fold_query),
+                                    )
+                                })
+                                .collect();
+                            s.folded_choices_hash = choices_hash;
+                        }
+                        let tokens: Vec<String> = fold_query(&query)
+                            .split_whitespace()
+                            .map(ToOwned::to_owned)
+                            .collect();
+                        s.visible = s
+                            .folded_choices
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, (t, e))| {
+                                matches_folded(t, e.as_deref(), &tokens).then_some(i)
+                            })
+                            .collect();
+                    }
+                    s.filter_choices_hash = choices_hash;
+                    s.filter_query = query.clone();
+                }
                 if s.highlighted
                     .is_none_or(|h| !s.visible.contains(&h) || s.disabled.get(h).copied().unwrap_or(true))
                 {
                     s.highlighted = s.first_enabled();
                 }
-            });
-        }
+                s.visible.clone()
+            })
+        } else {
+            Vec::new()
+        };
         let highlighted = state.read(cx).highlighted;
         let search_entity = state.read(cx).search_input.clone();
 
@@ -700,7 +730,7 @@ impl Menu {
             } else {
                 for &i in &visible_indices {
                     let choice = &choices[i];
-                    if choice.divider && tokens.is_empty() {
+                    if choice.divider && query.trim().is_empty() {
                         list = list.child(
                             div()
                                 .w_full()

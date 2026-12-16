@@ -4,13 +4,95 @@ use serde::Deserialize;
 use std::{collections::HashMap, sync::LazyLock};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Language {
     native_name: SharedString,
     display_name: SharedString,
     label: SharedString,
     search_text: String,
+}
+
+#[derive(Default)]
+pub(crate) struct TranslationCache {
+    lang_code: &'static str,
+    raw_working: Vec<String>,
+    raw_target: String,
+    raw_search: String,
+    current: Vec<String>,
+    target: String,
+    extras: Vec<Language>,
+    options: Vec<(SharedString, SharedString, String)>,
+    filtered: Vec<usize>,
+}
+
+impl TranslationCache {
+    fn sync(
+        &mut self,
+        lang_code: &'static str,
+        working: &[String],
+        target_raw: &str,
+        search_trimmed: &str,
+    ) {
+        let base_changed = self.lang_code != lang_code
+            || self.raw_working.as_slice() != working
+            || self.raw_target != target_raw;
+        if base_changed {
+            self.lang_code = lang_code;
+            self.raw_working = working.to_vec();
+            self.raw_target = target_raw.to_owned();
+            self.current = working.iter().map(|s| native(s)).collect();
+            self.target = native(target_raw);
+            let base = &LANGUAGES[lang_code];
+            self.extras.clear();
+            for name in self.current.iter().chain(std::iter::once(&self.target)) {
+                if name.is_empty()
+                    || base
+                        .iter()
+                        .chain(&self.extras)
+                        .any(|v| v.native_name.as_ref() == name)
+                {
+                    continue;
+                }
+                let title = SharedString::from(name.clone());
+                self.extras.push(Language {
+                    native_name: title.clone(),
+                    display_name: title.clone(),
+                    label: title,
+                    search_text: fold(name),
+                });
+            }
+            self.options.clear();
+            self.options.reserve(self.extras.len() + base.len());
+            for item in self.extras.iter().chain(base) {
+                self.options.push((
+                    item.native_name.clone(),
+                    item.label.clone(),
+                    item.search_text.clone(),
+                ));
+            }
+        }
+        if base_changed || self.raw_search != search_trimmed {
+            self.raw_search.clear();
+            self.raw_search.push_str(search_trimmed);
+            let needle = fold(search_trimmed);
+            let base = &LANGUAGES[lang_code];
+            self.filtered.clear();
+            for (idx, item) in self.extras.iter().chain(base).enumerate() {
+                if needle.is_empty() || item.search_text.contains(&needle) {
+                    self.filtered.push(idx);
+                }
+            }
+        }
+    }
+
+    fn item(&self, idx: usize) -> Option<&Language> {
+        if idx < self.extras.len() {
+            self.extras.get(idx)
+        } else {
+            LANGUAGES[self.lang_code].get(idx - self.extras.len())
+        }
+    }
 }
 
 static LANGUAGES: LazyLock<HashMap<String, Vec<Language>>> = LazyLock::new(|| {
@@ -265,35 +347,19 @@ impl Workspace {
         let l = self.lang;
         let query = self.input_search("search", self.t("translation.searchLanguages"), window, cx);
         let search = self.input_value("search", cx);
-        let needle = fold(search.trim());
-        let current = self
-            .prefs
-            .working_languages
-            .iter()
-            .map(|s| native(s))
-            .collect::<Vec<_>>();
-        let target = native(&self.prefs.translation_target_language);
-        let redundant = !target.is_empty() && current.len() == 1 && current[0] == target;
+        let search_trimmed = search.trim().to_owned();
+        self.translation_cache.sync(
+            l.code,
+            &self.prefs.working_languages,
+            &self.prefs.translation_target_language,
+            &search_trimmed,
+        );
+        let current_len = self.translation_cache.current.len();
+        let target = self.translation_cache.target.clone();
+        let redundant = !target.is_empty()
+            && current_len == 1
+            && self.translation_cache.current[0] == target;
         let shortcut = self.lang.shortcut(&self.prefs.translation_hotkey);
-        let base = &LANGUAGES[l.code];
-        let mut extras = Vec::<Language>::new();
-        for name in current.iter().chain(std::iter::once(&target)) {
-            if name.is_empty()
-                || base
-                    .iter()
-                    .chain(&extras)
-                    .any(|v| v.native_name.as_ref() == name)
-            {
-                continue;
-            }
-            let title = SharedString::from(name.clone());
-            extras.push(Language {
-                native_name: title.clone(),
-                display_name: title.clone(),
-                label: title,
-                search_text: fold(name),
-            });
-        }
         let stacked = self.prefs.stacked_row_layout || self.size.width <= 880.;
         let inner = self.size.width - 226. - 48.;
         let pane = if stacked {
@@ -311,35 +377,20 @@ impl Workspace {
         } else {
             (((pane - 34. + 16.) / (min_tile + 16.)).floor() as u16).clamp(1, 4)
         };
-        let mut options = Vec::new();
-        let mut grid = div().grid().w_full().grid_cols(columns).gap(dp(16.));
-        let mut count = 0;
-        for item in extras.iter().chain(base) {
-            options.push((
-                item.native_name.clone(),
-                item.label.clone(),
-                item.search_text.clone(),
-            ));
-            if !item.search_text.contains(&needle) {
-                continue;
-            }
-            count += 1;
-            grid = grid.child(self.language_button(
-                item,
-                current.iter().any(|name| name == item.native_name.as_ref()),
-                cx,
-            ));
-        }
-        if count == 0 {
-            grid = grid.child(
-                div().col_span_full().py(dp(8.)).child(
+        let options = self.translation_cache.options.clone();
+        let count = self.translation_cache.filtered.len();
+        let grid_body: AnyElement = if count == 0 {
+            div()
+                .w_full()
+                .py(dp(8.))
+                .child(
                     self.empty_state(
                         "translation-langs-no-results",
                         EmptySize::Card,
                         EmptyKind::NoResults,
                         l.fmt(
                             "emptyStates.noResults.languagesTitle",
-                            &[("query", search.trim().to_owned())],
+                            &[("query", search_trimmed)],
                         ),
                     )
                     .icon("search")
@@ -359,9 +410,44 @@ impl Workspace {
                             });
                         }),
                     )),
-                ),
-            );
-        }
+                )
+                .into_any_element()
+        } else {
+            let cols = columns as usize;
+            let row_count = count.div_ceil(cols);
+            uniform_list(
+                "languages",
+                row_count,
+                cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                    let cache = &s.translation_cache;
+                    range
+                        .map(|row_idx| {
+                            let start = row_idx * cols;
+                            let end = (start + cols).min(cache.filtered.len());
+                            div()
+                                .grid()
+                                .w_full()
+                                .grid_cols(columns)
+                                .gap(dp(16.))
+                                .h(dp(74.))
+                                .pb(dp(16.))
+                                .children((start..end).filter_map(|pos| {
+                                    let idx = cache.filtered[pos];
+                                    let item = cache.item(idx)?;
+                                    let checked = cache
+                                        .current
+                                        .iter()
+                                        .any(|name| name == item.native_name.as_ref());
+                                    Some(s.language_button(item, checked, cx))
+                                }))
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .with_item_height(dp(74.).to_pixels(window.rem_size()))
+            .size_full()
+            .into_any_element()
+        };
         let working = p
             .card()
             .col_span(if stacked { 1 } else { 7 })
@@ -376,14 +462,12 @@ impl Workspace {
             )
             .child(
                 div()
-                    .id("languages")
                     .hover_group("translation-langs")
                     .w_full()
                     .min_h_0()
                     .p(dp(1.))
                     .h(dp(316.))
-                    .overflow_y_scroll()
-                    .child(grid),
+                    .child(grid_body),
             )
             .child(
                 p.body(self.t("translation.languageSupportHint"), 12., p.muted)
@@ -494,7 +578,7 @@ impl Workspace {
                             .child(query),
                     )
                     .child(p.numeric(
-                        l.count("translation.selectedLanguages", current.len()),
+                        l.count("translation.selectedLanguages", current_len),
                         12.,
                         p.muted,
                     ))

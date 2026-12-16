@@ -15,7 +15,7 @@ pub struct Market {
     detail_request: u64,
     loading: bool,
     error: Option<SharedString>,
-    items: Vec<Item>,
+    pub(crate) items: Vec<Item>,
     liked: HashSet<String>,
     mine: HashMap<String, String>,
     pub(crate) detail: Option<MarketplaceDetail>,
@@ -659,7 +659,7 @@ impl Workspace {
             let vp = w.viewport_size();
             point(vp.width * 0.5, vp.height * 0.5)
         });
-        let close_btn = self.motion.preview_buttons.show(
+        let close_btn = self.motion.preview_close.show(
             ("market-close", &item.id),
             crate::motion::Effect::PreviewButtons,
             p.tool("back-market", "chevLeft", self.t("common.close"))
@@ -669,7 +669,7 @@ impl Workspace {
                 })),
             w,
         );
-        let actions = self.motion.preview_buttons.show(
+        let actions = self.motion.preview_actions.show(
             ("market-actions", &item.id),
             crate::motion::Effect::PreviewButtons,
             self.item_actions("preview", item, cx),
@@ -994,84 +994,107 @@ impl Workspace {
             ));
         }
         let elapsed = m.loaded_at.elapsed().as_secs_f32() * 1000.;
-        let grid = div()
-            .grid()
-            .grid_cols(columns)
-            .w_full()
-            .gap(dp(14.))
-            .children(m.items.iter().enumerate().map(|(idx, item)| {
-                let id = item.id.clone();
-                let top = col()
-                    .w_full()
-                    .min_w_0()
-                    .gap(dp(8.))
-                    .overflow_hidden()
-                    .child(
-                        label(item.name.clone(), 16., p.ink)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(
-                        row()
-                            .gap(dp(6.))
-                            .min_w_0()
-                            .child(self.github_avatar(&item.author_login, 20.))
-                            .child(
-                                label(
-                                    format!("@{} · v{}", item.author_login, item.version),
-                                    12.,
-                                    p.muted,
-                                )
-                                .min_w_0()
-                                .truncate(),
-                            ),
-                    )
-                    .child(
-                        col()
+        let cols = columns as usize;
+        let row_count = m.items.len().div_ceil(cols);
+        let list = uniform_list(
+            "market-list",
+            row_count,
+            cx.processor(move |s, range: std::ops::Range<usize>, w, cx| {
+                let p = s.p;
+                let items = &s.packs.market.items;
+                range
+                    .map(|row_idx| {
+                        let start = row_idx * cols;
+                        let end = (start + cols).min(items.len());
+                        div()
+                            .grid()
+                            .grid_cols(columns)
                             .w_full()
-                            .min_w_0()
-                            .h(dp(60.))
-                            .overflow_hidden()
-                            .child(
-                                paragraph(item.description.clone(), 13., p.text)
-                                    .line_height(dp(20.))
-                                    .flex_shrink_0(),
-                            ),
-                    );
-                let card = p
-                    .card()
-                    .id(("market-item", idx))
-                    .w_full()
-                    .h(dp(204.))
-                    .min_w_0()
-                    .justify_between()
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(p.surface))
-                    .child(top)
-                    .child(
-                        row()
-                            .flex_shrink_0()
-                            .gap(dp(6.))
-                            .justify_between()
-                            .child(
-                                label(format!("↓ {}", item.download_count), 12., p.muted)
-                                    .flex_shrink_0(),
-                            )
-                            .child(self.item_actions("card", item, cx)),
-                    )
-                    .on_press(self.click(cx, move |s, _, cx| s.marketplace_detail(&id, cx)));
-                crate::motion::stagger(idx, elapsed, w, card)
-            }));
-        page.child(
-            div()
-                .id("market-list")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .child(grid),
+                            .gap(dp(14.))
+                            .pb(dp(14.))
+                            .children((start..end).map(|idx| {
+                                let item = &items[idx];
+                                let id = item.id.clone();
+                                let top = col()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(dp(8.))
+                                    .overflow_hidden()
+                                    .child(
+                                        label(item.name.clone(), 16., p.ink)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .min_w_0()
+                                            .truncate(),
+                                    )
+                                    .child(
+                                        row()
+                                            .gap(dp(6.))
+                                            .min_w_0()
+                                            .child(s.github_avatar(&item.author_login, 20.))
+                                            .child(
+                                                label(
+                                                    format!(
+                                                        "@{} · v{}",
+                                                        item.author_login, item.version
+                                                    ),
+                                                    12.,
+                                                    p.muted,
+                                                )
+                                                .min_w_0()
+                                                .truncate(),
+                                            ),
+                                    )
+                                    .child(
+                                        col()
+                                            .w_full()
+                                            .min_w_0()
+                                            .h(dp(60.))
+                                            .overflow_hidden()
+                                            .child(
+                                                paragraph(item.description.clone(), 13., p.text)
+                                                    .line_height(dp(20.))
+                                                    .flex_shrink_0(),
+                                            ),
+                                    );
+                                let card = p
+                                    .card()
+                                    .id(("market-item", idx))
+                                    .w_full()
+                                    .h(dp(204.))
+                                    .min_w_0()
+                                    .justify_between()
+                                    .overflow_hidden()
+                                    .cursor_pointer()
+                                    .hover(move |d| d.bg(p.surface))
+                                    .child(top)
+                                    .child(
+                                        row()
+                                            .flex_shrink_0()
+                                            .gap(dp(6.))
+                                            .justify_between()
+                                            .child(
+                                                label(
+                                                    format!("↓ {}", item.download_count),
+                                                    12.,
+                                                    p.muted,
+                                                )
+                                                .flex_shrink_0(),
+                                            )
+                                            .child(s.item_actions("card", item, cx)),
+                                    )
+                                    .on_press(s.click(cx, move |s, _, cx| {
+                                        s.marketplace_detail(&id, cx)
+                                    }));
+                                crate::motion::stagger(idx, elapsed, w, card)
+                            }))
+                    })
+                    .collect::<Vec<_>>()
+            }),
         )
+        .with_item_height(dp(218.).to_pixels(w.rem_size()))
+        .flex_1()
+        .min_h_0()
+        .w_full();
+        page.child(list)
     }
 }

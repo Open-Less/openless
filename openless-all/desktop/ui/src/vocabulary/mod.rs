@@ -90,7 +90,7 @@ pub struct Vocabulary {
     columns: usize,
     scroll: UniformListScrollHandle,
     selected_templates: HashSet<usize>,
-    batch: import::Import,
+    pub(crate) batch: import::Import,
 }
 
 impl Workspace {

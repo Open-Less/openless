@@ -892,6 +892,7 @@ fn omni_extra_headers(root: &CredsRoot, provider_id: &str) -> HashMap<String, St
         .unwrap_or_default()
 }
 
+#[allow(dead_code)]
 fn active_omni_extra_headers(root: &CredsRoot) -> HashMap<String, String> {
     omni_extra_headers(root, &root.omni.active)
 }
@@ -1053,6 +1054,7 @@ fn active_omni_temperature_value(root: &CredsRoot) -> Option<f64> {
     omni_temperature_value(root, &root.omni.active)
 }
 
+#[allow(dead_code)]
 fn active_omni_temperature(root: &CredsRoot) -> Option<f32> {
     active_omni_temperature_value(root).map(|temperature| temperature as f32)
 }
@@ -1214,6 +1216,7 @@ fn invalidate_marketplace_token_process_local() {
     }
 }
 
+#[allow(dead_code)]
 fn invalidate_marketplace_token_with(durable_delete: impl FnOnce() -> Result<()>) -> Result<()> {
     invalidate_marketplace_token_process_local();
     durable_delete()
@@ -1320,6 +1323,7 @@ struct CredsChunkManifest {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[allow(dead_code)]
 pub(crate) enum VaultCommitFailure {
     #[error("credential vault write failed before commit")]
     Unchanged,
@@ -1668,11 +1672,11 @@ fn migrate_legacy_sources_for_update() -> Result<CredsRoot> {
         let probe = LEGACY_KEYRING_PROBE.get_or_init(|| {
             migrate_legacy_keyring_accounts().map_err(|error| format!("{error:#}"))
         });
-        return match probe {
+        match probe {
             Ok(Some(root)) => Ok(root.clone()),
             Ok(None) => Ok(CredsRoot::default()),
             Err(message) => Err(anyhow!(message.clone())),
-        };
+        }
     }
 }
 
@@ -1982,7 +1986,7 @@ fn write_account(root: &mut CredsRoot, account: CredentialAccount, value: Option
     let asr_id = root.active.asr.clone();
     let llm_id = root.active.llm.clone();
     let omni_id = root.omni.active.clone();
-    let normalized = value.and_then(|v| if v.is_empty() { None } else { Some(v) });
+    let normalized = value.filter(|v| !v.is_empty());
     match account {
         CredentialAccount::VolcengineAppKey => {
             let entry = root.providers.asr.entry(asr_id).or_default();
@@ -2809,6 +2813,7 @@ fn apply_sync_credentials_root(
 
 pub struct CredentialsVault;
 
+#[allow(dead_code)]
 fn deepseek_tts_credentials(root: &CredsRoot) -> Result<(openless_core::SecretValue, String)> {
     let config = match root.deepseek_suite.as_deref() {
         Some(raw) => openless_core::deepseek_suite::DeepSeekSuiteConfig::parse(raw)?,
@@ -2821,6 +2826,7 @@ fn deepseek_tts_credentials(root: &CredsRoot) -> Result<(openless_core::SecretVa
     ))
 }
 
+#[allow(dead_code)]
 impl CredentialsVault {
     pub fn get_deepseek_suite_config() -> Result<Option<String>> {
         let _guard = credentials_lock().lock();

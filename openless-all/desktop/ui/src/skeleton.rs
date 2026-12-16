@@ -1,7 +1,7 @@
 use crate::widgets::{Palette, col, dp, row};
 use gpui::{prelude::*, *};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -11,6 +11,7 @@ const MAX_PULSE_CYCLES: f32 = 3.0;
 #[derive(Default)]
 struct SkeletonClocks {
     starts: HashMap<(AnyWindowHandle, SharedString), Instant>,
+    watched: HashSet<AnyWindowHandle>,
 }
 
 impl Global for SkeletonClocks {}
@@ -21,13 +22,25 @@ fn pulse_alpha(key: &SharedString, window: &mut Window, cx: &mut App) -> f32 {
     }
     let handle = window.window_handle();
     let now = Instant::now();
-    let started = {
+    let (started, need_watch) = {
         let clocks = cx.default_global::<SkeletonClocks>();
-        *clocks
+        let need_watch = clocks.watched.insert(handle);
+        let started = *clocks
             .starts
             .entry((handle, key.clone()))
-            .or_insert(now)
+            .or_insert(now);
+        (started, need_watch)
     };
+    if need_watch {
+        cx.on_window_closed(move |cx| {
+            if !cx.windows().contains(&handle) && cx.has_global::<SkeletonClocks>() {
+                let clocks = cx.global_mut::<SkeletonClocks>();
+                clocks.watched.remove(&handle);
+                clocks.starts.retain(|(w, _), _| *w != handle);
+            }
+        })
+        .detach();
+    }
     let elapsed_ms = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
     let total_ms = PULSE_CYCLE_MS * MAX_PULSE_CYCLES;
     if elapsed_ms >= total_ms {

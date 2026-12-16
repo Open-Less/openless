@@ -103,6 +103,7 @@ enum Picture {
 struct EmptyUiState {
     entered: HashMap<(AnyWindowHandle, SharedString), Instant>,
     details_open: HashSet<(AnyWindowHandle, SharedString)>,
+    watched: HashSet<AnyWindowHandle>,
     spin_epoch: Option<Instant>,
 }
 
@@ -110,13 +111,14 @@ impl Global for EmptyUiState {}
 
 fn ensure_window_cleanup(window: &Window, cx: &mut App) {
     let handle = window.window_handle();
-    if cx.has_global::<EmptyUiState>() {
+    let need_watch = cx.default_global::<EmptyUiState>().watched.insert(handle);
+    if !need_watch {
         return;
     }
-    cx.set_global(EmptyUiState::default());
     cx.on_window_closed(move |cx| {
         if !cx.windows().contains(&handle) && cx.has_global::<EmptyUiState>() {
             let state = cx.global_mut::<EmptyUiState>();
+            state.watched.remove(&handle);
             state.entered.retain(|(w, _), _| *w != handle);
             state.details_open.retain(|(w, _)| *w != handle);
         }

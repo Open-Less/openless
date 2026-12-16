@@ -37,16 +37,20 @@ const AUDIO_PROCESSING_QUEUE_CAPACITY: usize = 4096;
 const AUDIO_PROCESSING_SHED_ENHANCEMENT_US: u64 = 500_000;
 static NEXT_CAPTURE_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) const STAGED_CAPTURE_MAX_BYTES: usize = TARGET_SAMPLE_RATE as usize;
+#[allow(dead_code)]
 const VOICE_STAGED_CAPTURE_MAX_BYTES: usize = TARGET_SAMPLE_RATE as usize * 30 * 2;
 const ACTIVATION_VAD_RMS_THRESHOLD: f32 = 0.015;
 const ACTIVATION_VAD_PRE_ROLL_BYTES: usize = TARGET_SAMPLE_RATE as usize * 2 / 5;
 const ACTIVATION_VAD_HANGOVER_CHUNKS: usize = 8;
+#[allow(dead_code)]
 const VOICE_CAPTURE_KEY_PREFIX: u64 = 1 << 63;
 
+#[allow(dead_code)]
 pub(crate) fn warm_capture_enabled(low_latency: bool, voice_activation: bool) -> bool {
     voice_activation || low_latency
 }
 
+#[allow(dead_code)]
 fn voice_capture_key(generation: u64) -> u64 {
     generation | VOICE_CAPTURE_KEY_PREFIX
 }
@@ -436,7 +440,7 @@ impl CaptureSink {
         archive: Option<Arc<WavArchiveWriter>>,
         raw_tap: Option<Arc<RawTap>>,
     ) -> Result<(), RecorderError> {
-        let write_processed = raw_tap.as_ref().map_or(true, |tap| tap.write_processed);
+        let write_processed = raw_tap.as_ref().is_none_or(|tap| tap.write_processed);
         let raw_archive = raw_tap.as_ref().and_then(|tap| tap.raw_writer.clone());
         let mut tap_slot = self.raw_tap.lock();
         let _delivery = self.delivery_gate.lock();
@@ -546,13 +550,15 @@ impl CaptureSink {
     }
 }
 
+type ActivationFaultHandler = Arc<dyn Fn(RecorderError) + Send + Sync>;
+
 struct WarmCaptureSink {
     state: Mutex<WarmCaptureSinkState>,
     delivery_gate: Mutex<()>,
     activation_consumer: Mutex<Option<Arc<dyn AudioConsumer>>>,
     activation_consumer_during_capture: AtomicBool,
     activation_generation: Mutex<Option<u64>>,
-    activation_fault_handler: Mutex<Option<(u64, Arc<dyn Fn(RecorderError) + Send + Sync>)>>,
+    activation_fault_handler: Mutex<Option<(u64, ActivationFaultHandler)>>,
     activation_vad: Mutex<ActivationVad>,
     max_bytes: usize,
     raw_tap: Arc<Mutex<Option<Arc<RawTap>>>>,
@@ -580,6 +586,7 @@ impl Default for ActivationVad {
 }
 
 impl ActivationVad {
+    #[allow(dead_code)]
     fn reset(&mut self) {
         self.pre_roll.clear();
         self.speech_active = false;
@@ -633,6 +640,7 @@ enum WarmCaptureSinkState {
     },
 }
 
+#[allow(dead_code)]
 enum WarmCaptureClaim {
     Staging {
         pcm: VecDeque<u8>,
@@ -644,6 +652,7 @@ enum WarmCaptureClaim {
     Promoted(ForwardTarget),
 }
 
+#[allow(dead_code)]
 impl WarmCaptureSink {
     fn new(max_bytes: usize) -> Arc<Self> {
         let max_bytes = (max_bytes.max(2) & !1).min(STAGED_CAPTURE_MAX_BYTES.max(2));
@@ -754,7 +763,11 @@ impl WarmCaptureSink {
             ));
         }
         let max_bytes = max_bytes.max(2) & !1;
-        let staged = include_preroll.then(|| pcm.clone()).unwrap_or_default();
+        let staged = if include_preroll {
+            pcm.clone()
+        } else {
+            Default::default()
+        };
         claims.insert(
             press_id,
             WarmCaptureClaim::Staging {
@@ -778,7 +791,7 @@ impl WarmCaptureSink {
     ) -> Result<(), RecorderError> {
         let mut tap_slot = self.raw_tap.lock();
         let _delivery = self.delivery_gate.lock();
-        let write_processed = raw_tap.as_ref().map_or(true, |tap| tap.write_processed);
+        let write_processed = raw_tap.as_ref().is_none_or(|tap| tap.write_processed);
         let raw_archive = raw_tap.as_ref().and_then(|tap| tap.raw_writer.clone());
         *tap_slot = raw_tap;
         let (prefix, staged_level) = {
@@ -976,6 +989,7 @@ impl AudioConsumer for WarmCaptureSink {
     }
 }
 
+#[allow(dead_code)]
 impl WarmCaptureSink {
     fn publish_level(&self, level: f32) {
         let _delivery = self.delivery_gate.lock();
@@ -1128,6 +1142,7 @@ pub(crate) struct WarmCaptureHub {
     runtime_fallback_claims: Mutex<HashSet<u64>>,
     enabled: AtomicBool,
     standby_policy: Mutex<(u64, bool)>,
+    #[allow(dead_code)]
     standby_requested: AtomicBool,
     preview_active: AtomicBool,
     cold_capture_active: AtomicBool,
@@ -1139,6 +1154,7 @@ pub(crate) struct WarmCaptureHub {
     device_name: Mutex<Option<String>>,
 }
 
+#[allow(dead_code)]
 impl WarmCaptureHub {
     fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -2200,6 +2216,7 @@ fn start_reference_stream(
     Ok(stream)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_audio_thread(
     microphone_device_name: Option<String>,
     consumer: Arc<dyn AudioConsumer>,
@@ -3002,8 +3019,8 @@ impl InputDropoutDetector {
     fn feed(&mut self, pcm_i16_le: &[u8]) -> Option<f64> {
         let frame_secs = 1.0 / 16_000.0;
         let mut fired_now = None;
-        for bytes in pcm_i16_le.chunks_exact(2) {
-            if i16::from_le_bytes([bytes[0], bytes[1]]) != 0 {
+        for &bytes in pcm_i16_le.as_chunks::<2>().0 {
+            if i16::from_le_bytes(bytes) != 0 {
                 self.signal_secs += frame_secs;
                 self.rearm();
                 fired_now = None;

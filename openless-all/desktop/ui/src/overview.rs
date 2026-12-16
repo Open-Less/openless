@@ -32,15 +32,29 @@ pub struct Overview {
     ranking_failed: bool,
     icon_key: Vec<String>,
     icons: HashMap<String, Arc<Image>>,
-    hovered: Option<usize>,
-    focused: Option<usize>,
-    focus: Option<FocusHandle>,
+    pub(crate) calendar_view: Option<Entity<calendar::CalendarHeatmap>>,
+    upper_view: Option<Entity<OverviewUpperView>>,
+    upper_key: u64,
+    reset_calendar: bool,
     expanded: bool,
     expand_anim: crate::motion::Scalar,
     month: bool,
     metric: usize,
     anim: Option<Instant>,
     previous: Vec<f32>,
+}
+
+struct OverviewUpperView {
+    workspace: WeakEntity<Workspace>,
+}
+
+impl Render for OverviewUpperView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(ws) = self.workspace.upgrade() else {
+            return div();
+        };
+        ws.read(cx).render_overview_upper(&ws, window, cx)
+    }
 }
 impl Overview {
     pub fn load(core: &OpenLessBackend, records: &[DictationSession]) -> Self {
@@ -105,11 +119,10 @@ impl Overview {
     pub fn update(&mut self, mut new: Self) {
         new.icon_key = std::mem::take(&mut self.icon_key);
         new.icons = std::mem::take(&mut self.icons);
-        if !new.failed && self.year == new.year {
-            new.hovered = self.hovered;
-            new.focused = self.focused
-        }
-        new.focus = self.focus.take();
+        new.calendar_view = self.calendar_view.take();
+        new.upper_view = self.upper_view.take();
+        new.upper_key = self.upper_key;
+        new.reset_calendar = new.failed || self.year != new.year;
         if new.failed && self.year == new.year && !self.heat.is_empty() {
             new.heat = self.heat.clone();
             new.buckets = self.buckets.clone();
@@ -286,10 +299,97 @@ impl Workspace {
         )
     }
 
-    pub fn overview_page(&mut self, w: &Window, cx: &Context<Self>) -> Div {
-        self.overview
-            .focus
-            .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
+    fn overview_upper_cache_key(&self) -> (u64, bool) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        let o = &self.overview;
+        o.chars.hash(&mut h);
+        o.segments.hash(&mut h);
+        o.duration.hash(&mut h);
+        o.month.hash(&mut h);
+        o.metric.hash(&mut h);
+        o.failed.hash(&mut h);
+        o.buckets.len().hash(&mut h);
+        if let Some((d, vals)) = o.buckets.last() {
+            d.hash(&mut h);
+            vals.hash(&mut h);
+        }
+        self.records.len().hash(&mut h);
+        if let Some(first) = self.records.first() {
+            first.id.hash(&mut h);
+            first.final_text.len().hash(&mut h);
+        }
+        self.copied.hash(&mut h);
+        self.loading.hash(&mut h);
+        self.ready.hash(&mut h);
+        self.history_unavailable.hash(&mut h);
+        (self.services.pipeline_mode == PipelineMode::Multimodal).hash(&mut h);
+        self.services.omni_configured.hash(&mut h);
+        self.services.asr_configured.hash(&mut h);
+        self.services.llm_configured.hash(&mut h);
+        self.prefs.stacked_row_layout.hash(&mut h);
+        self.lang.code.hash(&mut h);
+        self.p.dark.hash(&mut h);
+        self.p.fonts.ui.hash(&mut h);
+        self.size.width.to_bits().hash(&mut h);
+        self.size.height.to_bits().hash(&mut h);
+        let bar_dur_ms = crate::motion::config().scale_ms(crate::motion::DURATION_SM_MS);
+        let animating = !crate::capsule::reduced_motion()
+            && !crate::capsule::transitions_disabled()
+            && o.anim
+                .is_some_and(|a| (a.elapsed().as_secs_f32() * 1000.) < bar_dur_ms);
+        (h.finish(), animating)
+    }
+
+    pub fn overview_page(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let compact = self.size.height < 661.;
+        let narrow = self.size.width < 1229.;
+        let stacked = self.prefs.stacked_row_layout || self.size.width < 860.;
+        if stacked {
+            let ws = cx.entity();
+            let upper = self.render_overview_upper(&ws, w, cx);
+            let content = col()
+                .w_full()
+                .gap(dp(8.))
+                .child(upper)
+                .when(self.prefs.show_overview_activity_heatmap, |d| {
+                    d.child(self.heatmap(compact, narrow, w, cx))
+                });
+            return col().size_full().child(
+                col()
+                    .id("overview-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(content.flex_none()),
+            );
+        }
+        let weak = cx.weak_entity();
+        let upper_view = self
+            .overview
+            .upper_view
+            .get_or_insert_with(|| cx.new(|_| OverviewUpperView { workspace: weak }))
+            .clone();
+        let (key, animating) = self.overview_upper_cache_key();
+        if key != self.overview.upper_key || animating {
+            self.overview.upper_key = key;
+            w.mark_view_dirty_now(upper_view.entity_id());
+        }
+        let mut upper_style = StyleRefinement::default();
+        upper_style.flex_grow = Some(1.);
+        upper_style.flex_shrink = Some(1.);
+        upper_style.size.width = Some(relative(1.).into());
+        upper_style.min_size.height = Some(px(0.).into());
+        col()
+            .w_full()
+            .h_full()
+            .gap(dp(8.))
+            .child(AnyView::from(upper_view).cached(upper_style))
+            .when(self.prefs.show_overview_activity_heatmap, |d| {
+                d.child(self.heatmap(compact, narrow, w, cx))
+            })
+    }
+
+    fn render_overview_upper(&self, ws: &Entity<Workspace>, w: &Window, _cx: &App) -> Div {
         let p = self.p;
         let o = &self.overview;
         let compact = self.size.height < 661.;
@@ -328,7 +428,11 @@ impl Workspace {
         ];
         let status = |key: &'static str, glyph: &str, configured: bool| {
             let color = if configured { p.green } else { p.muted };
-            let title = self.t(&format!("overview.serviceHint.{key}"));
+            let title = self.t(match key {
+                "omni" => "overview.serviceHint.omni",
+                "asr" => "overview.serviceHint.asr",
+                _ => "overview.serviceHint.llm",
+            });
             p.control(key)
                 .named(title.clone())
                 .size(dp(32.))
@@ -344,7 +448,9 @@ impl Workspace {
                         .bg(color),
                 )
                 .hover_label_in("overview-services", Placement::Bottom, title)
-                .on_press(self.click(cx, move |s, _, cx| s.open_settings("services", key, cx)))
+                .on_press(Self::ws_click(ws, move |s, _, cx| {
+                    s.open_settings("services", key, cx)
+                }))
         };
         let stacked = self.prefs.stacked_row_layout || self.size.width < 860.;
         let tile_columns = if stacked { 2 } else { 4 };
@@ -363,7 +469,7 @@ impl Workspace {
                     .child(status("llm", "text", self.services.llm_configured))
             },
         );
-        let content = col()
+        col()
             .w_full()
             .when(!stacked, |d| d.h_full())
             .gap(dp(8.))
@@ -434,30 +540,16 @@ impl Workspace {
                         |d| d.flex_1().min_h_0(),
                     )
                     .child(
-                        self.period(compact && !stacked, narrow, w, cx)
+                        self.period(ws, compact && !stacked, narrow, w)
                             .when(stacked, |d| d.w_full().h(dp(255.)).flex_none()),
                     )
                     .child(
-                        self.recent(cx)
+                        self.recent(ws, w.rem_size())
                             .when(stacked, |d| d.w_full().h(dp(236.)).flex_none()),
                     ),
             )
-            .when(self.prefs.show_overview_activity_heatmap, |d| {
-                d.child(self.heatmap(compact, narrow, w, cx))
-            });
-        if stacked {
-            col().size_full().child(
-                col()
-                    .id("overview-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(content.flex_none()),
-            )
-        } else {
-            content
-        }
     }
-    fn period(&self, compact: bool, narrow: bool, w: &Window, cx: &Context<Self>) -> Div {
+    fn period(&self, ws: &Entity<Workspace>, compact: bool, narrow: bool, w: &Window) -> Div {
         let p = self.p;
         let o = &self.overview;
         let dense = o.month;
@@ -477,7 +569,7 @@ impl Workspace {
                 segments
                     .item(key, self.t(key), dense == month)
                     .when(narrow, |d| d.px(dp(6.)))
-                    .on_press(self.click(cx, move |s, _, cx| {
+                    .on_press(Self::ws_click(ws, move |s, _, cx| {
                         s.overview.change(month, s.overview.metric);
                         cx.notify();
                     }))
@@ -495,7 +587,7 @@ impl Workspace {
                 segments
                     .item(key, self.t(key), o.metric == i)
                     .when(narrow, |d| d.px(dp(6.)))
-                    .on_press(self.click(cx, move |s, _, cx| {
+                    .on_press(Self::ws_click(ws, move |s, _, cx| {
                         s.overview.change(s.overview.month, i);
                         cx.notify();
                     }))
@@ -522,10 +614,16 @@ impl Workspace {
                     let s = if dense {
                         date.format("%m/%d").to_string().into()
                     } else {
-                        l.t(&format!(
-                            "overview.weekDays.{}",
-                            date.weekday().num_days_from_sunday()
-                        ))
+                        const WEEK_KEYS: [&str; 7] = [
+                            "overview.weekDays.0",
+                            "overview.weekDays.1",
+                            "overview.weekDays.2",
+                            "overview.weekDays.3",
+                            "overview.weekDays.4",
+                            "overview.weekDays.5",
+                            "overview.weekDays.6",
+                        ];
+                        l.t(WEEK_KEYS[date.weekday().num_days_from_sunday() as usize])
                     };
                     Some(label(s, 10., p.muted))
                 }));
@@ -589,7 +687,7 @@ impl Workspace {
                             EmptyAction::new(
                                 "retry-period",
                                 self.t("emptyStates.tryAgain"),
-                                self.click(cx, |s, _, cx| {
+                                Self::ws_click(ws, |s, _, cx| {
                                     s.refresh(crate::shell::Refresh::History, cx)
                                 }),
                             )
@@ -613,7 +711,7 @@ impl Workspace {
                         .primary(EmptyAction::new(
                             "period-shortcuts",
                             self.t("emptyStates.firstUse.viewShortcuts"),
-                            self.click(cx, |s, _, cx| s.open_settings("shortcuts", "", cx)),
+                            Self::ws_click(ws, |s, _, cx| s.open_settings("shortcuts", "", cx)),
                         )),
                     )
                     .into_any_element()
@@ -670,8 +768,9 @@ impl Workspace {
             .when(!compact, |d| d.child(dates))
     }
 
-    fn recent(&self, cx: &Context<Self>) -> Div {
+    fn recent(&self, ws: &Entity<Workspace>, rem: Pixels) -> Div {
         let p = self.p;
+        let ws_list = ws.clone();
         p.card()
             .flex_1()
             .p_0()
@@ -694,7 +793,7 @@ impl Workspace {
                         p.button("all", self.t("overview.recentAll"))
                             .when(self.size.width < 1020., |d| d.px(dp(4.)).text_size(dp(12.)))
                             .bg(gpui::transparent_black())
-                            .on_press(self.click(cx, |s, _, cx| s.go(Page::History, cx))),
+                            .on_press(Self::ws_click(ws, |s, _, cx| s.go(Page::History, cx))),
                     ),
             )
             .when_else(
@@ -718,7 +817,7 @@ impl Workspace {
                                     EmptyAction::new(
                                         "retry-recent",
                                         self.t("emptyStates.tryAgain"),
-                                        self.click(cx, |s, _, cx| {
+                                        Self::ws_click(ws, |s, _, cx| {
                                             s.refresh(crate::shell::Refresh::History, cx)
                                         }),
                                     )
@@ -749,7 +848,7 @@ impl Workspace {
                                 .primary(EmptyAction::new(
                                     "shortcuts",
                                     self.t("emptyStates.firstUse.viewShortcuts"),
-                                    self.click(cx, |s, _, cx| {
+                                    Self::ws_click(ws, |s, _, cx| {
                                         s.open_settings("shortcuts", "", cx)
                                     }),
                                 )),
@@ -763,17 +862,19 @@ impl Workspace {
                         uniform_list(
                             "recent",
                             self.records.len(),
-                            cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                                range.map(|i| s.recent_row(i, cx)).collect::<Vec<_>>()
-                            }),
+                            move |range: std::ops::Range<usize>, _, cx| {
+                                let s = ws_list.read(cx);
+                                range.map(|i| s.recent_row(&ws_list, i)).collect::<Vec<_>>()
+                            },
                         )
+                        .with_item_height(dp(75.).to_pixels(rem))
                         .flex_1()
                         .min_h_0(),
                     )
                 },
             )
     }
-    fn recent_row(&self, i: usize, cx: &Context<Self>) -> Stateful<Div> {
+    fn recent_row(&self, ws: &Entity<Workspace>, i: usize) -> Stateful<Div> {
         let r = &self.records[i];
         let id = r.id.clone();
         let copy = id.clone();
@@ -841,15 +942,15 @@ impl Workspace {
                                 "common.copy"
                             }),
                         )
-                        .on_press(self.click(cx, move |s, _, cx| s.copy_record(&copy, cx))),
+                        .on_press(Self::ws_click(ws, move |s, _, cx| s.copy_record(&copy, cx))),
                     ),
             )
-            .on_press(self.click(cx, move |s, _, cx| {
+            .on_press(Self::ws_click(ws, move |s, _, cx| {
                 s.open_recent(&id, cx);
             }))
     }
 
-    fn heatmap(&mut self, compact: bool, narrow: bool, w: &Window, cx: &Context<Self>) -> Div {
+    fn heatmap(&mut self, compact: bool, narrow: bool, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let cfg = crate::motion::config();
         let target = f32::from(u8::from(self.overview.expanded));
         let duration = if self.overview.expanded {

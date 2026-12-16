@@ -190,16 +190,25 @@ impl Workspace {
             )
         }
         let video = self.guide.video.as_ref().unwrap().clone();
+        let expanded = video.read(cx).expanded;
         let width = (self.size.width - 104.).clamp(360., 920.) * 0.56;
-        (
-            points,
+        let slot = if expanded {
+            div()
+                .w(dp(width))
+                .h(dp(width * 0.65))
+                .flex_shrink_0()
+                .rounded(dp(20.))
+                .bg(Hsla::from(rgb(0x111114)))
+                .into_any_element()
+        } else {
             div()
                 .w(dp(width))
                 .h(dp(width * 0.65))
                 .flex_shrink_0()
                 .child(video)
-                .into_any_element(),
-        )
+                .into_any_element()
+        };
+        (points, slot)
     }
     fn guide_detail(&mut self, step: &str, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
@@ -626,7 +635,7 @@ impl Workspace {
             let vp = w.viewport_size();
             point(vp.width * 0.5, vp.height * 0.5)
         });
-        let close = self.motion.preview_buttons.show(
+        let close = self.motion.preview_close.show(
             ("guide-video-close", view.read(cx).key),
             crate::motion::Effect::PreviewButtons,
             p.tool("close-video-preview", "x", self.t("common.close"))

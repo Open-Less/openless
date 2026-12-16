@@ -133,6 +133,249 @@ struct ToastEntry {
     offset_y: motion::Scalar,
 }
 
+/// Isolated floating toast overlay entity so 120Hz toast enter/exit/slide animations
+/// never invalidate the cached Workspace scene beneath it.
+pub struct ToastOverlay {
+    palette: Palette,
+    toasts: Vec<ToastEntry>,
+    message_id: u64,
+}
+
+impl ToastOverlay {
+    fn new(palette: Palette) -> Self {
+        Self {
+            palette,
+            toasts: Vec::new(),
+            message_id: 0,
+        }
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        message: SharedString,
+        error: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.message_id += 1;
+        let id = self.message_id;
+        self.toasts.insert(
+            0,
+            ToastEntry {
+                id,
+                message,
+                error,
+                dismissed: false,
+                surface: motion::Surface::default(),
+                offset_y: motion::Scalar::at(0.),
+            },
+        );
+        let mut active = 0usize;
+        for entry in &mut self.toasts {
+            if !entry.dismissed {
+                active += 1;
+                if active > 4 {
+                    entry.dismissed = true;
+                }
+            }
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            Timer::after(Duration::from_millis(if error { 4800 } else { 2200 })).await;
+            let _ = this.update(cx, |s, cx| {
+                if let Some(entry) = s.toasts.iter_mut().find(|t| t.id == id && !t.dismissed) {
+                    entry.dismissed = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn sync_palette(&mut self, p: Palette, cx: &mut Context<Self>) -> bool {
+        if self.palette.dark == p.dark && self.palette.fonts.ui == p.fonts.ui {
+            return false;
+        }
+        self.palette = p;
+        cx.notify();
+        true
+    }
+}
+
+impl Render for ToastOverlay {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.toasts.is_empty() {
+            return div().absolute().inset_0();
+        }
+        let p = self.palette;
+        let mut active_slot = 0usize;
+        let mut items: Vec<AnyElement> = Vec::with_capacity(self.toasts.len());
+        let mut alive = vec![false; self.toasts.len()];
+        for (idx, entry) in self.toasts.iter_mut().enumerate() {
+            if entry.dismissed {
+                if let Some(el) = entry.surface.hide(w) {
+                    alive[idx] = true;
+                    items.push(el);
+                }
+                continue;
+            }
+            alive[idx] = true;
+            let target_y = active_slot as f32 * 68.;
+            active_slot += 1;
+            let current_y =
+                entry
+                    .offset_y
+                    .value(target_y, motion::DURATION_MD_MS, motion::EASE_IN_OUT, w);
+            let tone = Hsla::from(rgb(match (entry.error, p.dark) {
+                (true, false) => 0xff3b30,
+                (true, true) => 0xff453a,
+                (false, false) => 0x34c759,
+                (false, true) => 0x30d158,
+            }));
+            let id = entry.id;
+            let card = row()
+                .id(("notice", id))
+                .named(entry.message.clone())
+                .occlude()
+                .w(dp(356.))
+                .max_w_full()
+                .p(dp(12.))
+                .gap(dp(12.))
+                .rounded(dp(24.))
+                .bg(if p.dark { rgb(0x1c1c1e) } else { rgb(0xffffff) })
+                .border_1()
+                .border_color(p.ink.opacity(if p.dark { 0.10 } else { 0.07 }))
+                .shadow_md()
+                .child(
+                    row()
+                        .flex_shrink_0()
+                        .size(dp(36.))
+                        .rounded(dp(12.))
+                        .bg(tone)
+                        .justify_center()
+                        .child(icon(if entry.error { "x" } else { "check" }, 18., white())),
+                )
+                .child(
+                    p.body(entry.message.clone(), 13., p.ink)
+                        .flex_1()
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .on_press(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(item) = s.toasts.iter_mut().find(|t| t.id == id) {
+                        item.dismissed = true;
+                        cx.notify();
+                    }
+                }));
+            let shown = entry.surface.show(id, Effect::Notice, card, w);
+            let shifted = motion::project(
+                shown,
+                1.,
+                point(px(0.), dp(current_y).to_pixels(w.rem_size())),
+                1.,
+                false,
+            );
+            items.push(
+                row()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(dp(8.))
+                    .px(dp(14.))
+                    .justify_center()
+                    .child(shifted)
+                    .into_any_element(),
+            );
+        }
+        let mut keep = alive.into_iter();
+        self.toasts.retain(|_| keep.next().unwrap_or(false));
+        div().absolute().inset_0().children(items)
+    }
+}
+
+/// Thin main-window shell mounting the cached `Workspace` beneath isolated floating overlays
+/// (`ToastOverlay`, `HoverOverlay`) so 120Hz tooltip/toast animations replay the full Workspace
+/// GPU scene in O(1) without layout or text reshaping.
+pub struct MainShell {
+    pub workspace: Entity<Workspace>,
+    toasts: Entity<ToastOverlay>,
+    hover: Entity<crate::hover::HoverOverlay>,
+}
+
+impl MainShell {
+    pub fn new(workspace: Entity<Workspace>, window: &Window, cx: &mut App) -> Entity<Self> {
+        let (toasts, palette) = {
+            let ws = workspace.read(cx);
+            (ws.toasts_view.clone(), ws.p)
+        };
+        let hover = cx.new(|_| crate::hover::HoverOverlay::new(palette));
+        crate::hover::attach_overlay(&hover, window, cx);
+        cx.new(|_| Self {
+            workspace,
+            toasts,
+            hover,
+        })
+    }
+}
+
+impl Render for MainShell {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // Keep `MainShell` uncached so leaf `AnyView::cached()` panels inside `Workspace`
+        // (`SidebarView`, `OverviewUpperView`, `CalendarHeatmap`, `HistoryListView`,
+        // `HistoryDocumentView`, `PageBodyView`) can replay independently without an outer
+        // cached view flipping `window.refreshing = true`.
+        let root = div()
+            .relative()
+            .size_full()
+            .child(self.workspace.clone())
+            .child(self.toasts.clone())
+            .child(self.hover.clone());
+        crate::hover::attach_root(root)
+    }
+}
+
+struct PageBodyView {
+    workspace: WeakEntity<Workspace>,
+}
+
+impl Render for PageBodyView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(ws) = self.workspace.upgrade() else {
+            return div().into_any_element();
+        };
+        ws.update(cx, |s, cx| s.render_page_body(window, cx))
+    }
+}
+
+struct SidebarView {
+    workspace: WeakEntity<Workspace>,
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(ws) = self.workspace.upgrade() else {
+            return div();
+        };
+        ws.read(cx).render_sidebar(ws.clone(), window, cx)
+    }
+}
+
+fn nav_hint_key(page: Page) -> &'static str {
+    match page {
+        Page::Overview => "shell.navHint.overview",
+        Page::History => "shell.navHint.history",
+        Page::Vocab => "shell.navHint.vocab",
+        Page::Styles => "shell.navHint.style",
+        Page::Marketplace => "shell.navHint.marketplace",
+        Page::Rules => "shell.navHint.appStyles",
+        Page::Corrections => "shell.navHint.corrections",
+        Page::Translation => "shell.navHint.translation",
+        Page::QuickNote => "shell.navHint.quickNote",
+        Page::Settings => "shell.navHint.settings",
+        Page::Usage => "shell.navHint.usage",
+        Page::Guide => "shell.navHint.guide",
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refresh {
     All,
@@ -161,6 +404,7 @@ pub struct Workspace {
     pub settings: crate::settings::Settings,
     pub usage: crate::usage::Usage,
     pub packs: crate::styles::Packs,
+    pub(crate) translation_cache: crate::translation::TranslationCache,
     pub avatars: crate::avatars::Avatars,
     pub vocabulary: crate::vocabulary::Vocabulary,
     pub overlay: crate::capsule::Overlay,
@@ -194,8 +438,13 @@ pub struct Workspace {
     groups: [Branch; 2],
     page_dir: i8,
     pub changed: Instant,
-    toasts: Vec<ToastEntry>,
-    message_id: u64,
+    toasts_view: Entity<ToastOverlay>,
+    sidebar_view: Entity<SidebarView>,
+    sidebar_key: u64,
+    page_body_view: Entity<PageBodyView>,
+    page_body_key: u64,
+    self_rev: u64,
+    last_theme_state: Option<(bool, &'static str, &'static str, u32)>,
     copy_id: u64,
     pub size: Size<f32>,
 }
@@ -204,6 +453,17 @@ impl Workspace {
     pub fn new(desktop: Arc<Desktop>, cx: &mut Context<Self>) -> Self {
         let prefs = desktop.core.get_preferences();
         let services = desktop.core.snapshot().credentials;
+        let palette = Palette::new(false);
+        let toasts_view = cx.new(|_| ToastOverlay::new(palette));
+        let weak = cx.weak_entity();
+        let sidebar_view = cx.new(|_| SidebarView {
+            workspace: weak.clone(),
+        });
+        let page_body_view = cx.new(|_| PageBodyView { workspace: weak });
+        cx.observe_self(|ws, _| {
+            ws.self_rev = ws.self_rev.wrapping_add(1);
+        })
+        .detach();
         Self {
             #[cfg(not(target_os = "linux"))]
             updates: Default::default(),
@@ -217,6 +477,7 @@ impl Workspace {
             overlay: Default::default(),
             vocabulary: Default::default(),
             packs: Default::default(),
+            translation_cache: Default::default(),
             avatars: Default::default(),
             settings: Default::default(),
             usage: Default::default(),
@@ -230,7 +491,7 @@ impl Workspace {
             locale: "system".into(),
             scale: "large".into(),
             revision: None,
-            p: Palette::new(false),
+            p: palette,
             page: Page::Overview,
             tray: Default::default(),
             commands: Default::default(),
@@ -243,8 +504,13 @@ impl Workspace {
             selected: None,
             copied: None,
             changed: Instant::now(),
-            toasts: Vec::new(),
-            message_id: 0,
+            toasts_view,
+            sidebar_view,
+            sidebar_key: 0,
+            page_body_view,
+            page_body_key: 0,
+            self_rev: 0,
+            last_theme_state: None,
             copy_id: 0,
             loading: false,
             initialized_interface: false,
@@ -464,9 +730,8 @@ impl Workspace {
         let initial = !self.initialized_interface;
         let scope = if initial { Refresh::All } else { scope };
         let generation = self.settings.appearance.generation;
-        let bundle_id = self.desktop.platform.bundle_id();
         let task = tokio::spawn(async move {
-            let mut ui = if scope == Refresh::All {
+            let ui = if scope == Refresh::All {
                 core.cloud_sync_e2ee_get_ui_preferences_snapshot()
                     .await
                     .ok()
@@ -475,51 +740,18 @@ impl Workspace {
             };
             let mut typography = None;
             let mut guide = None;
-            let mut fallback = None;
             if initial {
                 let root = core.config().data_dir.clone();
-                let need_interface = ui.as_ref().is_none_or(|v| v.preferences.is_none());
-                let want_legacy = need_interface
-                    || !root.join("typography.json").exists()
-                    || !root.join("desktop-onboarding.json").exists();
-                let (typo, (legacy, mut startup)) = tokio::task::spawn_blocking(move || {
-                    let values = if want_legacy {
-                        crate::legacy::read(bundle_id)
-                    } else {
-                        Default::default()
-                    };
+                let (typo, mut startup) = tokio::task::spawn_blocking(move || {
                     (
-                        crate::settings::Typography::load(&root, values.typography.as_ref()),
-                        {
-                            let mut values = values;
-                            let startup =
-                                crate::guide::Startup::load(&root, values.guide.take().as_deref());
-                            (values, startup)
-                        },
+                        crate::settings::Typography::load(&root),
+                        crate::guide::Startup::load(&root),
                     )
                 })
                 .await?;
                 typography = Some(typo);
                 startup.check(&core).await;
                 guide = Some(startup);
-                if need_interface && (legacy.locale.is_some() || legacy.scale.is_some()) {
-                    let locale = legacy.locale.unwrap_or_else(|| "system".into());
-                    let scale = legacy.scale.unwrap_or_else(|| "large".into());
-                    if ui.is_some() {
-                        let _ = core
-                            .cloud_sync_e2ee_set_ui_preferences_checked(
-                                locale.clone(),
-                                scale.clone(),
-                                None,
-                            )
-                            .await;
-                        ui = core
-                            .cloud_sync_e2ee_get_ui_preferences_snapshot()
-                            .await
-                            .ok();
-                    }
-                    fallback = Some((locale, scale));
-                }
             }
             let saved = ui.as_ref().and_then(|v| v.preferences.as_ref());
             let ui_read = saved.is_some();
@@ -530,7 +762,7 @@ impl Workspace {
                     values["fontScale"].as_str().unwrap_or("large").to_owned(),
                 )
             } else {
-                fallback.unwrap_or_else(|| ("system".into(), "large".into()))
+                ("system".into(), "large".into())
             };
             tokio::task::spawn_blocking(move || {
                 let history = if scope != Refresh::Styles {
@@ -633,39 +865,9 @@ impl Workspace {
     }
 
     pub fn toast(&mut self, message: impl Into<SharedString>, error: bool, cx: &mut Context<Self>) {
-        self.message_id += 1;
-        let id = self.message_id;
-        self.toasts.insert(
-            0,
-            ToastEntry {
-                id,
-                message: message.into(),
-                error,
-                dismissed: false,
-                surface: motion::Surface::default(),
-                offset_y: motion::Scalar::at(0.),
-            },
-        );
-        let mut active = 0usize;
-        for entry in &mut self.toasts {
-            if !entry.dismissed {
-                active += 1;
-                if active > 4 {
-                    entry.dismissed = true;
-                }
-            }
-        }
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            Timer::after(Duration::from_millis(if error { 4800 } else { 2200 })).await;
-            let _ = this.update(cx, |s, cx| {
-                if let Some(entry) = s.toasts.iter_mut().find(|t| t.id == id && !t.dismissed) {
-                    entry.dismissed = true;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        let message = message.into();
+        self.toasts_view
+            .update(cx, |overlay, cx| overlay.push(message, error, cx));
     }
 
     pub(crate) fn has_preview(&self, cx: &App) -> bool {
@@ -695,100 +897,6 @@ impl Workspace {
         self.motion.preview.fade_out(w)
     }
 
-    fn notification(&mut self, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        if self.toasts.is_empty() {
-            return None;
-        }
-        let p = self.p;
-        let mut active_slot = 0usize;
-        let mut items: Vec<AnyElement> = Vec::with_capacity(self.toasts.len());
-        let mut alive = vec![false; self.toasts.len()];
-        for (idx, entry) in self.toasts.iter_mut().enumerate() {
-            if entry.dismissed {
-                if let Some(el) = entry.surface.hide(w) {
-                    alive[idx] = true;
-                    items.push(el);
-                }
-                continue;
-            }
-            alive[idx] = true;
-            let target_y = active_slot as f32 * 68.;
-            active_slot += 1;
-            let current_y =
-                entry
-                    .offset_y
-                    .value(target_y, motion::DURATION_MD_MS, motion::EASE_IN_OUT, w);
-            let tone = Hsla::from(rgb(match (entry.error, p.dark) {
-                (true, false) => 0xff3b30,
-                (true, true) => 0xff453a,
-                (false, false) => 0x34c759,
-                (false, true) => 0x30d158,
-            }));
-            let id = entry.id;
-            let card = row()
-                .id(("notice", id))
-                .named(entry.message.clone())
-                .occlude()
-                .w(dp(356.))
-                .max_w_full()
-                .p(dp(12.))
-                .gap(dp(12.))
-                .rounded(dp(24.))
-                .bg(if p.dark { rgb(0x1c1c1e) } else { rgb(0xffffff) })
-                .border_1()
-                .border_color(p.ink.opacity(if p.dark { 0.10 } else { 0.07 }))
-                .shadow_md()
-                .child(
-                    row()
-                        .flex_shrink_0()
-                        .size(dp(36.))
-                        .rounded(dp(12.))
-                        .bg(tone)
-                        .justify_center()
-                        .child(icon(if entry.error { "x" } else { "check" }, 18., white())),
-                )
-                .child(
-                    p.body(entry.message.clone(), 13., p.ink)
-                        .flex_1()
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .on_press(cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(item) = s.toasts.iter_mut().find(|t| t.id == id) {
-                        item.dismissed = true;
-                        cx.notify();
-                    }
-                }));
-            let shown = entry.surface.show(id, Effect::Notice, card, w);
-            let shifted = motion::project(
-                shown,
-                1.,
-                point(px(0.), dp(current_y).to_pixels(w.rem_size())),
-                1.,
-                false,
-            );
-            items.push(
-                row()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(dp(8.))
-                    .px(dp(14.))
-                    .justify_center()
-                    .child(shifted)
-                    .into_any_element(),
-            );
-        }
-        let mut keep = alive.into_iter();
-        self.toasts.retain(|_| keep.next().unwrap_or(false));
-        (!items.is_empty()).then(|| {
-            div()
-                .absolute()
-                .inset_0()
-                .children(items)
-                .into_any_element()
-        })
-    }
     pub fn copy_record(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(record) = self.records.iter().find(|r| r.id == id) {
             cx.write_to_clipboard(ClipboardItem::new_string(record.final_text.clone()));
@@ -821,20 +929,32 @@ impl Workspace {
         })
     }
 
-    fn nav(&self, page: Page, glyph: Option<&'static str>, cx: &Context<Self>) -> Stateful<Div> {
+    pub(crate) fn ws_click(
+        ws: &Entity<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let ws = ws.clone();
+        move |event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            ws.update(cx, |this, cx| {
+                this.ui.record_trigger(event.position());
+                action(this, window, cx);
+            });
+        }
+    }
+
+    fn nav_for(
+        &self,
+        ws: &Entity<Workspace>,
+        page: Page,
+        glyph: Option<&'static str>,
+    ) -> Stateful<Div> {
         let p = self.p;
         let active = page == self.page;
         let color = if active { p.ink } else { p.idle };
         let id = page.label();
-        let hint = self.lang.find(&format!(
-            "shell.navHint.{}",
-            match page {
-                Page::Styles => "style",
-                Page::Rules => "appStyles",
-                Page::Settings => "settings",
-                _ => id.split('.').next_back().unwrap_or_default(),
-            }
-        ));
+        let hint = self.lang.find(nav_hint_key(page));
+        let ws = ws.clone();
         row()
             .id(id)
             .tab(self.t(id), active)
@@ -854,16 +974,25 @@ impl Workspace {
             .when(glyph.is_none(), |d| d.pl(dp(30.)))
             .when_some(hint, |d, h| d.hover_label_in("sidebar-nav", Placement::Right, h))
             .child(div().truncate().child(self.t(id)))
-            .on_press(self.click(cx, move |s, window, cx| {
-                if page.group().is_some_and(|i| !s.groups[i].open) {
-                    return;
-                }
-                window.focus(&s.focus);
-                s.activate_page(page, cx);
-            }))
+            .on_press(move |event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                ws.update(cx, |s, cx| {
+                    s.ui.record_trigger(event.position());
+                    if page.group().is_some_and(|i| !s.groups[i].open) {
+                        return;
+                    }
+                    window.focus(&s.focus);
+                    s.activate_page(page, cx);
+                });
+            })
     }
 
-    fn group(&self, index: usize, window: &Window, cx: &Context<Self>) -> Div {
+    fn group_for(
+        &self,
+        ws: &Entity<Workspace>,
+        index: usize,
+        window: &Window,
+    ) -> Div {
         use Page::*;
         let (glyph, id, items): (_, _, &[Page]) = if index == 0 {
             ("style", "nav.group.style", &[Styles, Marketplace, Rules])
@@ -882,6 +1011,7 @@ impl Workspace {
         if animating {
             window.request_animation_frame();
         }
+        let ws_click = ws.clone();
         let button = row()
             .id(id)
             .disclosure(self.t(id), state.open)
@@ -901,11 +1031,15 @@ impl Workspace {
                 icon("chevRight", 12., color)
                     .with_transformation(Transformation::rotate(percentage(f * 0.25))),
             )
-            .on_press(self.click(cx, move |s, _, cx| {
-                let item = &mut s.groups[index];
-                item.set(!item.open);
-                cx.notify();
-            }));
+            .on_press(move |event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                ws_click.update(cx, |s, cx| {
+                    s.ui.record_trigger(event.position());
+                    let item = &mut s.groups[index];
+                    item.set(!item.open);
+                    cx.notify();
+                });
+            });
         col().flex_shrink_0().child(button).when(f > 0., |d| {
             let list = col()
                 .gap(dp(1.))
@@ -913,7 +1047,7 @@ impl Workspace {
                 .children(
                     items
                         .iter()
-                        .map(|page| self.nav(*page, None, cx).flex_shrink_0()),
+                        .map(|page| self.nav_for(ws, *page, None).flex_shrink_0()),
                 );
             d.child(
                 col()
@@ -930,16 +1064,15 @@ impl Workspace {
         })
     }
 
-    fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn render_sidebar(&self, ws: Entity<Workspace>, window: &Window, _cx: &App) -> Div {
         let p = self.p;
         let footer_text = [Page::Settings, Page::Usage]
             .map(|page| p.text_width(window, self.t(page.label()), 15., FontWeight::SEMIBOLD));
         let compact_footer =
             footer_text.iter().sum::<f32>() > 226. - 20. - 4. - 2. * (20. + 16. + 10.);
+        let ws_brand = ws.clone();
         col()
-            .w(dp(226.))
-            .h_full()
-            .flex_shrink_0()
+            .size_full()
             .bg(p.side)
             .border_r_1()
             .border_color(p.line)
@@ -966,7 +1099,13 @@ impl Workspace {
                             .py(dp(1.))
                             .rounded(dp(5.)),
                     )
-                    .on_press(self.click(cx, |s, _, cx| s.go(Page::Overview, cx))),
+                    .on_press(move |event: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        ws_brand.update(cx, |s, cx| {
+                            s.ui.record_trigger(event.position());
+                            s.go(Page::Overview, cx);
+                        });
+                    }),
             )
             .child(
                 col()
@@ -977,11 +1116,11 @@ impl Workspace {
                         col()
                             .hover_group("sidebar-nav")
                             .gap(dp(1.))
-                            .child(self.nav(Page::Overview, Some("overview"), cx))
-                            .child(self.nav(Page::History, Some("history"), cx))
-                            .child(self.nav(Page::Vocab, Some("vocab"), cx))
-                            .child(self.group(0, window, cx))
-                            .child(self.group(1, window, cx)),
+                            .child(self.nav_for(&ws, Page::Overview, Some("overview")))
+                            .child(self.nav_for(&ws, Page::History, Some("history")))
+                            .child(self.nav_for(&ws, Page::Vocab, Some("vocab")))
+                            .child(self.group_for(&ws, 0, window))
+                            .child(self.group_for(&ws, 1, window)),
                     ),
             )
             .child(
@@ -994,7 +1133,7 @@ impl Workspace {
                     .children(
                         [(Page::Settings, "settings"), (Page::Usage, "overview")].map(
                             |(page, glyph)| {
-                                self.nav(page, Some(glyph), cx)
+                                self.nav_for(&ws, page, Some(glyph))
                                     .flex_shrink_0()
                                     .max_w_full()
                                     .when(compact_footer, |d| {
@@ -1004,6 +1143,53 @@ impl Workspace {
                         ),
                     ),
             )
+    }
+
+    fn sidebar_cache_key(&self) -> (u64, bool) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.page.hash(&mut h);
+        self.groups[0].open.hash(&mut h);
+        self.groups[1].open.hash(&mut h);
+        self.lang.code.hash(&mut h);
+        self.p.dark.hash(&mut h);
+        self.p.fonts.ui.hash(&mut h);
+        self.scale.hash(&mut h);
+        let animating = self.groups[0].pose().3 || self.groups[1].pose().3;
+        (h.finish(), animating)
+    }
+
+    fn page_body_cache_key(&self, guide: bool) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.self_rev.hash(&mut h);
+        self.page.hash(&mut h);
+        guide.hash(&mut h);
+        self.lang.code.hash(&mut h);
+        self.p.dark.hash(&mut h);
+        self.p.fonts.ui.hash(&mut h);
+        self.p.fonts.code.hash(&mut h);
+        self.p.fonts.body.hash(&mut h);
+        self.scale.hash(&mut h);
+        self.size.width.to_bits().hash(&mut h);
+        self.size.height.to_bits().hash(&mut h);
+        h.finish()
+    }
+
+    fn render_page_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let guide = self.guide_open();
+        match self.page {
+            Page::Vocab => self.vocabulary_page(window, cx).into_any_element(),
+            Page::Corrections => self.corrections_page(window, cx).into_any_element(),
+            Page::Translation => self.translation_page(window, cx).into_any_element(),
+            Page::Usage => self.usage_page(cx).into_any_element(),
+            Page::Marketplace => self.marketplace(window, cx).into_any_element(),
+            Page::Styles => self.styles_page(window, cx).into_any_element(),
+            Page::Rules => self.routing_page(window, cx).into_any_element(),
+            Page::Settings if !guide => self.settings_page(window, cx).into_any_element(),
+            Page::Settings | Page::Guide => self.guide_with_setup(window, cx).into_any_element(),
+            Page::Overview | Page::History | Page::QuickNote => div().into_any_element(),
+        }
     }
 
     fn apply_theme(&mut self, window: &mut Window, cx: &mut App) {
@@ -1019,37 +1205,43 @@ impl Workspace {
             Appearance::Dark => true,
             Appearance::Light => false,
         };
-        self.p = Palette::new(dark);
-        self.p.fonts = self.settings.appearance.fonts;
-        if dark != Theme::global(cx).is_dark() {
-            Theme::change(
-                if dark {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                },
-                Some(window),
-                cx,
-            );
-        }
-        let ratio = match self.scale.as_str() {
+        let ratio: f32 = match self.scale.as_str() {
             "small" => 0.9,
             "medium" => 1.,
             _ => 1.1,
         };
-        let rem = px(16. * ratio);
-        let current = Theme::global(cx);
-        let fonts = self.p.fonts;
-        if current.font_size != rem
-            || current.font_family.as_ref() != fonts.ui
-            || current.mono_font_family.as_ref() != fonts.code
-        {
-            let theme = Theme::global_mut(cx);
-            theme.font_size = rem;
-            theme.font_family = fonts.ui.into();
-            theme.mono_font_family = fonts.code.into();
+        let fonts = self.settings.appearance.fonts;
+        let theme_key = (dark, fonts.ui, fonts.code, ratio.to_bits());
+        if self.last_theme_state != Some(theme_key) {
+            self.last_theme_state = Some(theme_key);
+            self.p = Palette::new(dark);
+            self.p.fonts = fonts;
+            if dark != Theme::global(cx).is_dark() {
+                Theme::change(
+                    if dark {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    },
+                    Some(window),
+                    cx,
+                );
+            }
+            let rem = px(16. * ratio);
+            let current = Theme::global(cx);
+            if current.font_size != rem
+                || current.font_family.as_ref() != fonts.ui
+                || current.mono_font_family.as_ref() != fonts.code
+            {
+                let theme = Theme::global_mut(cx);
+                theme.font_size = rem;
+                theme.font_family = fonts.ui.into();
+                theme.mono_font_family = fonts.code.into();
+            }
+            window.set_rem_size(rem);
+        } else {
+            self.p.fonts = fonts;
         }
-        window.set_rem_size(rem);
         let viewport = window.viewport_size();
         self.size = size(
             f32::from(viewport.width) / ratio,
@@ -1086,24 +1278,39 @@ impl Render for Workspace {
             .replace(mode)
             .is_some_and(|old| old != mode);
         let content = match self.page {
-            Page::Vocab => self.vocabulary_page(window, cx).into_any_element(),
-            Page::Corrections => self.corrections_page(window, cx).into_any_element(),
-            Page::Translation => self.translation_page(window, cx).into_any_element(),
-            Page::Usage => self.usage_page(cx).into_any_element(),
-            Page::Marketplace => self.marketplace(window, cx).into_any_element(),
-            Page::Styles => self.styles_page(window, cx).into_any_element(),
-            Page::Rules => self.routing_page(window, cx).into_any_element(),
             Page::Overview => self.overview_page(window, cx).into_any_element(),
             Page::History | Page::QuickNote => self.history_page(window, cx).into_any_element(),
-            Page::Settings if !guide => self.settings_page(window, cx).into_any_element(),
-            Page::Settings | Page::Guide => self.guide_with_setup(window, cx).into_any_element(),
+            _ => {
+                let key = self.page_body_cache_key(guide);
+                if key != self.page_body_key {
+                    self.page_body_key = key;
+                    window.mark_view_dirty_now(self.page_body_view.entity_id());
+                }
+                let mut body_style = StyleRefinement::default();
+                body_style.size.width = Some(relative(1.).into());
+                body_style.size.height = Some(relative(1.).into());
+                AnyView::from(self.page_body_view.clone())
+                    .cached(body_style)
+                    .into_any_element()
+            }
         };
-        let sidebar = if guide {
-            div()
+        let sidebar: AnyElement = if guide {
+            div().into_any_element()
         } else if settings {
-            self.settings_sidebar(window, cx)
+            self.settings_sidebar(window, cx).into_any_element()
         } else {
-            self.sidebar(window, cx)
+            let (key, animating) = self.sidebar_cache_key();
+            if key != self.sidebar_key || animating {
+                self.sidebar_key = key;
+                window.mark_view_dirty_now(self.sidebar_view.entity_id());
+            }
+            let mut style = StyleRefinement::default();
+            style.size.width = Some(dp(226.).into());
+            style.size.height = Some(relative(1.).into());
+            style.flex_shrink = Some(0.);
+            AnyView::from(self.sidebar_view.clone())
+                .cached(style)
+                .into_any_element()
         };
         let effect = if switching || guide {
             Effect::Direct
@@ -1162,7 +1369,6 @@ impl Render for Workspace {
         let preview = self.preview_layer(window, cx);
         let style_editor = self.style_editor_layer(window, cx);
         let dialog = self.dialog_layer(window, cx);
-        let notifications = self.notification(window, cx);
         let tuning = self.tuning_layer(window, cx);
         let scope = (
             self.page,
@@ -1171,8 +1377,14 @@ impl Render for Workspace {
             self.has_dialog(),
             self.has_preview(cx),
         );
+        crate::hover::sync_palette(p, window, cx);
+        if self
+            .toasts_view
+            .update(cx, |overlay, cx| overlay.sync_palette(p, cx))
+        {
+            window.mark_view_dirty_now(self.toasts_view.entity_id());
+        }
         crate::hover::sync_scope(scope, window, cx);
-        let hover_layer = crate::hover::layer(p, window, cx);
         let shell = row()
             .relative()
             .size_full()
@@ -1201,11 +1413,9 @@ impl Render for Workspace {
             .children(preview)
             .children(style_editor)
             .children(dialog)
-            .children(notifications)
-            .children(tuning)
-            .children(hover_layer);
+            .children(tuning);
         crate::access::root(
-            crate::hover::attach_root(shell),
+            shell,
             (self.page, self.changed, self.modal_id(), self.has_dialog()),
         )
     }
