@@ -108,10 +108,10 @@
   --ol-warn: #d97706;
   --ol-warn-soft: #fff7ed;
   --ol-err: #dc2626;
-  --ol-empty-accent: var(--ol-blue);
-  --ol-empty-tile-bg: var(--ol-blue-soft);
+  --ol-empty-accent: #7a869d;
+  --ol-empty-tile-bg: color-mix(in srgb, #7a869d 12%, var(--ol-surface-2));
   --ol-empty-tile-neutral-bg: var(--ol-surface);
-  --ol-empty-shadow: rgba(15, 23, 42, 0.08);
+  --ol-empty-shadow: rgba(15, 23, 42, 0.06);
 
   --ol-app-shell-bg: linear-gradient(180deg, var(--ol-bg-elevated) 0%, var(--ol-bg-base) 100%);
   --ol-window-bg: linear-gradient(180deg, #ffffff 0%, #fafafa 100%);
@@ -297,10 +297,10 @@
   --ol-warn: #f59e0b;
   --ol-warn-soft: rgba(245, 158, 11, 0.14);
   --ol-err: #f87171;
-  --ol-empty-accent: var(--ol-blue);
-  --ol-empty-tile-bg: var(--ol-blue-soft);
+  --ol-empty-accent: #9aa4b8;
+  --ol-empty-tile-bg: color-mix(in srgb, #9aa4b8 14%, var(--ol-surface-2));
   --ol-empty-tile-neutral-bg: var(--ol-surface);
-  --ol-empty-shadow: rgba(0, 0, 0, 0.32);
+  --ol-empty-shadow: rgba(0, 0, 0, 0.24);
 
   --ol-app-shell-bg: linear-gradient(180deg, #141417 0%, #09090b 100%);
   --ol-window-bg: linear-gradient(180deg, #18181b 0%, #09090b 100%);

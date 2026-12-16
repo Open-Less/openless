@@ -425,7 +425,7 @@ export function ChannelList({
                 position: 'relative',
                 opacity: retired ? 0.5 : 1,
                 transition:
-                  'background 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick)',
+                  'background var(--duration-hover) var(--ease-out), border-color var(--duration-hover) var(--ease-out)',
               }}
             >
               <div

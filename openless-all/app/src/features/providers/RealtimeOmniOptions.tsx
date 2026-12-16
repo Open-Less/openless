@@ -11,7 +11,7 @@ import {
   type RealtimeAuthMode,
   type RealtimeOptions,
 } from '../../lib/realtimeOmni';
-import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { ProviderFormContext } from './ProviderForm';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
 
@@ -168,15 +168,23 @@ export function RealtimeOmniOptionsFields({
         </>
       )}
       {error && (
-        <div role="alert" style={{ color: 'var(--ol-danger)', fontSize: 12 }}>
-          {t(prefix + 'configError')}
-          <Button onClick={() => setReload((v) => v + 1)} disabled={saving}>
-            {t(prefix + 'retry')}
-          </Button>
-          <Button onClick={() => persist({ ...defaultRealtimeOptions }, true)} disabled={saving}>
-            {t(prefix + 'reset')}
-          </Button>
-        </div>
+        <EmptyState
+          size="card"
+          kind="failed"
+          icon="circle-alert"
+          title={t(prefix + 'configError')}
+          primaryAction={{
+            label: t(prefix + 'retry'),
+            disabled: saving,
+            retry: true,
+            onClick: () => setReload((v) => v + 1),
+          }}
+          secondaryAction={{
+            label: t(prefix + 'reset'),
+            disabled: saving,
+            onClick: () => persist({ ...defaultRealtimeOptions }, true),
+          }}
+        />
       )}
     </div>
   );

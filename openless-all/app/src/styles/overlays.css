@@ -32,8 +32,8 @@
 .ol-viewport-content {
   transform-origin: center center;
   transition:
-    transform var(--ol-m-backdrop-duration, 360ms) var(--ease-backdrop, cubic-bezier(0.2, 0.9, 0.1, 1)),
-    filter var(--ol-m-backdrop-duration, 360ms) var(--ease-backdrop, cubic-bezier(0.2, 0.9, 0.1, 1));
+    transform var(--ol-m-backdrop-duration, 300ms) var(--ease-in-out),
+    filter var(--ol-m-backdrop-duration, 300ms) var(--ease-in-out);
 }
 .ol-viewport-content:has(+ .ol-viewport-portals > .ol-dialog-overlay:not(.is-closing)) {
   transform: scale(var(--ol-m-backdrop-scale, 0.95));

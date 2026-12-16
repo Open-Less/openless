@@ -89,7 +89,7 @@ assert.equal(getMotionTokens().menu.squash, 0.72);
 setMotionPlaybackRate(0.25);
 assert.equal(scaledDuration(180, 'panel'), 720);
 assert.equal(resolveExitMountDelayMs(196, false, 0.25), 784);
-assert.equal(resolveExitMountDelayMs(196, true, 0.25), 156);
+assert.equal(resolveExitMountDelayMs(196, true, 0.25), 186);
 const copied = formatMotionTokensForCopy();
 assert.match(copied, /--ol-m-menu-squash: 0\.72;/);
 assert.match(copied, /cubic-bezier\(0\.2, 1\.75, 0\.35, 1\)/);

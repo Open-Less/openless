@@ -275,7 +275,7 @@
   min-inline-size: 0;
   -webkit-touch-callout: none;
   user-select: none;
-  transition: z-index 0s 170ms;
+  transition: z-index 0s linear 170ms;
 }
 
 .ol-word-card-halo {
@@ -750,7 +750,7 @@
 .ol-vocab-preset-chev {
   flex: none;
   color: var(--ol-ink-3);
-  transition: transform var(--duration-sm) var(--ease-out);
+  transition: transform var(--duration-sm) var(--ease-out-strong);
 }
 
 .ol-vocab-preset-chev.is-open {

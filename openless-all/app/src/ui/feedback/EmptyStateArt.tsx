@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { createIcon, type KubaiIconData } from 'kubai-icons/duotone';
 import micIcon from 'kubai-icons/duotone/icons/mic';
 import heartIcon from 'kubai-icons/duotone/icons/heart';
@@ -114,9 +114,6 @@ export type EmptyWireframeName =
   | 'no-results';
 
 export function EmptyWireframe({ name }: { name: EmptyWireframeName }) {
-  const rawId = useId();
-  const shadowId = `ol-ew-shadow-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
-
   if (name === 'no-results') {
     return (
       <svg
@@ -127,21 +124,9 @@ export function EmptyWireframe({ name }: { name: EmptyWireframeName }) {
         fill="none"
         aria-hidden="true"
         focusable="false"
+        style={{ filter: 'drop-shadow(0 2px 3px var(--ol-empty-shadow))' }}
       >
-        <defs>
-          <filter id={shadowId} x="-12%" y="-12%" width="124%" height="132%">
-            <feGaussianBlur in="SourceAlpha" stdDeviation="2" />
-            <feOffset dy="2" />
-            <feComponentTransfer>
-              <feFuncA type="linear" slope="0.14" />
-            </feComponentTransfer>
-            <feMerge>
-              <feMergeNode />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
-        <g filter={`url(#${shadowId})`}>
+        <g>
           <rect
             x="6"
             y="6"
@@ -182,23 +167,10 @@ export function EmptyWireframe({ name }: { name: EmptyWireframeName }) {
       fill="none"
       aria-hidden="true"
       focusable="false"
+      style={{ filter: 'drop-shadow(0 2px 3px var(--ol-empty-shadow))' }}
     >
-      <defs>
-        <filter id={shadowId} x="-12%" y="-12%" width="124%" height="132%">
-          <feGaussianBlur in="SourceAlpha" stdDeviation="2.5" />
-          <feOffset dy="2.5" />
-          <feComponentTransfer>
-            <feFuncA type="linear" slope="0.14" />
-          </feComponentTransfer>
-          <feMerge>
-            <feMergeNode />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
-      </defs>
-
       {name === 'history-list' && (
-        <g filter={`url(#${shadowId})`}>
+        <g>
           <rect x="10" y="10" width="100" height="70" rx="12" fill="var(--ol-surface)" stroke="var(--ol-line)" strokeWidth="1" />
           <rect x="18" y="20" width="46" height="4" rx="2" fill="var(--ol-ink-5)" />
           <rect x="18" y="28" width="28" height="3" rx="1.5" fill="var(--ol-line)" />
@@ -214,7 +186,7 @@ export function EmptyWireframe({ name }: { name: EmptyWireframeName }) {
       )}
 
       {name === 'history-detail' && (
-        <g filter={`url(#${shadowId})`}>
+        <g>
           <rect x="8" y="10" width="104" height="70" rx="12" fill="var(--ol-surface)" stroke="var(--ol-line)" strokeWidth="1" />
           <line x1="42" y1="10" x2="42" y2="80" stroke="var(--ol-line)" strokeWidth="1" />
           <rect x="15" y="20" width="20" height="4" rx="2" fill="var(--ol-ink-5)" />
@@ -229,7 +201,7 @@ export function EmptyWireframe({ name }: { name: EmptyWireframeName }) {
       )}
 
       {name === 'vocab-grid' && (
-        <g filter={`url(#${shadowId})`}>
+        <g>
           <rect x="10" y="12" width="46" height="30" rx="9" fill="var(--ol-surface)" stroke="var(--ol-line)" strokeWidth="1" />
           <rect x="18" y="21" width="24" height="4" rx="2" fill="var(--ol-ink-5)" />
           <rect x="18" y="29" width="16" height="3" rx="1.5" fill="var(--ol-line)" />
@@ -248,7 +220,7 @@ export function EmptyWireframe({ name }: { name: EmptyWireframeName }) {
       )}
 
       {name === 'local-models' && (
-        <g filter={`url(#${shadowId})`}>
+        <g>
           <rect x="12" y="12" width="96" height="66" rx="12" fill="var(--ol-surface)" stroke="var(--ol-line)" strokeWidth="1" />
           <rect x="22" y="23" width="42" height="5" rx="2.5" fill="var(--ol-ink-5)" />
           <rect x="22" y="33" width="58" height="3.5" rx="1.75" fill="var(--ol-line)" />
@@ -260,7 +232,7 @@ export function EmptyWireframe({ name }: { name: EmptyWireframeName }) {
       )}
 
       {name === 'voice-edit' && (
-        <g filter={`url(#${shadowId})`}>
+        <g>
           <rect x="10" y="10" width="100" height="70" rx="12" fill="var(--ol-surface)" stroke="var(--ol-line)" strokeWidth="1" />
           <rect x="20" y="21" width="52" height="4" rx="2" fill="var(--ol-line-strong)" />
           <rect x="20" y="30" width="72" height="3.5" rx="1.75" fill="var(--ol-line)" />
@@ -273,7 +245,7 @@ export function EmptyWireframe({ name }: { name: EmptyWireframeName }) {
       )}
 
       {name === 'locked-packs' && (
-        <g filter={`url(#${shadowId})`}>
+        <g>
           <rect x="12" y="14" width="96" height="62" rx="12" fill="var(--ol-surface)" stroke="var(--ol-line)" strokeWidth="1" />
           <rect x="22" y="25" width="38" height="4.5" rx="2.25" fill="var(--ol-ink-5)" />
           <rect x="22" y="35" width="52" height="3.5" rx="1.75" fill="var(--ol-line)" />

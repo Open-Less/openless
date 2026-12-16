@@ -319,9 +319,9 @@ export function Marketplace() {
                       transition: { duration: exitDuration, ease: motionCurve.in },
                     }}
                     transition={{
-                      opacity: { duration: Math.min(enterDuration, enterDuration * 0.65), delay, ease: 'easeOut' },
-                      y: { duration: enterDuration, delay, ease: motionCurve.strong },
-                      layout: { duration: scaledDuration(motionTokens.list.collapseMs, 'list', motionTokens) / 1000, ease: motionCurve.strong },
+                      opacity: { duration: Math.min(enterDuration, enterDuration * 0.65), delay, ease: motionCurve.out },
+                      y: { duration: enterDuration, delay, ease: motionCurve.out },
+                      layout: { duration: scaledDuration(motionTokens.list.collapseMs, 'list', motionTokens) / 1000, ease: motionCurve.move },
                     }}
                     key={p.id}
                     className="ol-marketplace-card"

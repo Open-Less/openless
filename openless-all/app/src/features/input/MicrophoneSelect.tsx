@@ -150,7 +150,8 @@ function LevelMeter({ level }: { level: number }) {
               borderRadius: 'var(--ol-radius)',
               background: intensity > 0.08 ? 'var(--ol-blue)' : 'rgba(0,0,0,0.14)',
               opacity: 0.4 + intensity * 0.6,
-              transition: 'height 70ms linear, opacity 90ms ease, background 120ms ease',
+              transition:
+                'height 100ms var(--ease-in-out), opacity 100ms var(--ease-out), background var(--duration-hover) var(--ease-out)',
             }}
           />
         );
