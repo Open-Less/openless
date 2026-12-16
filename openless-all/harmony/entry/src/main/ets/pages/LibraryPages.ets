@@ -5,7 +5,7 @@ import {
 import { Fmt } from '../common/Format';
 import { LoginSession, LoginSnapshot } from '../data/LoginSession';
 import { symbolOf } from '../components/Icons';
-import { LengthMetrics } from '@kit.ArkUI';
+import { curves, LengthMetrics } from '@kit.ArkUI';
 import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import {
   Banner,
@@ -60,7 +60,13 @@ import { MarketSearchBar } from '../components/library/MarketSearchBar';
 const SHEET_ADD: string = 'add';
 const SHEET_DETAIL: string = 'detail';
 const SHEET_PRESETS: string = 'presets';
-const SHEET_CREATE: string = 'create';
+const STYLE_PROMPT_TEMPLATE: string = '将口语转写整理为自然、简洁的书面表达。去除语气词、重复停顿与自我修正，完整保留原意、专有名词与数字，不增添原文未提及的信息。';
+const STYLE_TEMPLATE_EXAMPLES: StylePackExample[] = [
+  { title: '示例 1', input: '呃那个明天下午三点吧，咱们同步一下移动端的设计稿，重点对齐一下首页卡片和那个键盘手势。',
+    output: '明天下午三点同步移动端设计稿，重点对齐首页卡片与键盘手势。' },
+  { title: '示例 2', input: '然后就是这个词条别重复添加，嗯，还有搜索框放下面比较顺手。',
+    output: '词条避免重复添加，搜索框放在页面下方更顺手。' }
+];
 const SHEET_EDIT: string = 'edit';
 const SHEET_CONFIRM: string = 'confirm';
 const SHEET_SUGGEST: string = 'suggest';
@@ -1671,7 +1677,10 @@ export struct StylePage {
   @State private query: string = '';
   @State private filter: number = 0;
   @State private packs: StylePack[] = [];
+  @StorageLink('reduceMotion') reduceStyleMotion: boolean = false;
   @State private stylesEditing: boolean = false;
+  @State private creatingStyle: boolean = false;
+  @State private createTab: number = 0;
   @State private contentTab: number = 0;
   @State private styleScrolled: boolean = false;
   private styleScroller: Scroller = new Scroller();
@@ -1732,7 +1741,7 @@ export struct StylePage {
   }
   @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
   private onOverlayBack(): void { if (!this.busy) this.closeSheet(); }
-  @State private sheetMode: string = SHEET_CREATE;
+  @State private sheetMode: string = SHEET_DETAIL;
 
   aboutToAppear(): void {
     this.viewActive = true;
@@ -1843,15 +1852,35 @@ export struct StylePage {
     return -1;
   }
 
+  private styleName(pack: StylePack): string {
+    switch (pack.id) {
+      case 'builtin.raw': return '原文';
+      case 'builtin.light': return '口语精简';
+      case 'builtin.formal': return '商务邮件';
+      case 'builtin.structured': return '要点纪要';
+      default: return pack.name;
+    }
+  }
+
+  private styleDescription(pack: StylePack): string {
+    switch (pack.id) {
+      case 'builtin.raw': return '保留原始转写';
+      case 'builtin.light': return '去语气词，保持自然';
+      case 'builtin.formal': return '清晰礼貌的邮件格式';
+      case 'builtin.structured': return '整理为条理要点';
+      default: return pack.description ?? '';
+    }
+  }
+
   private detailName(): string {
     const index: number = this.detailIndex();
-    return index < 0 ? '' : this.packs[index].name;
+    return index < 0 ? '' : this.styleName(this.packs[index]);
   }
 
   private detailDescription(): string {
     const index: number = this.detailIndex();
     if (index < 0) return '';
-    return this.packs[index].description ?? '';
+    return this.styleDescription(this.packs[index]);
   }
 
   private detailPrompt(): string {
@@ -1923,8 +1952,9 @@ export struct StylePage {
   private startCreate(): void {
     if (this.busy) return;
     this.newName = '';
-    this.newPrompt = '';
-    this.openSheet(SHEET_CREATE);
+    this.newPrompt = STYLE_PROMPT_TEMPLATE;
+    this.createTab = 0;
+    this.creatingStyle = true;
   }
 
   private async createPack(): Promise<void> {
@@ -1937,7 +1967,7 @@ export struct StylePage {
       if (!this.viewActive) return;
       this.newName = '';
       this.newPrompt = '';
-      this.sheetOpen = false;
+      this.creatingStyle = false;
       notify('已创建风格「' + name + '」');
       await this.reload();
     } catch (error) {
@@ -2361,18 +2391,49 @@ export struct StylePage {
     Stack({ alignContent: Alignment.Center }) {
       Text('风格').fontSize(Type.navTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
         .opacity(this.styleScrolled ? 1 : 0).hitTestBehavior(HitTestMode.None)
-      Row({ space: 10 }) {
+      Row() {
         Blank().layoutWeight(1)
-        if (this.stylesEditing) {
-          TextButton({ label: '创建自定义风格', usable: !this.busy, onTap: () => this.startCreate() })
-        }
-        IconButton({ symbol: this.stylesEditing ? 'close' : 'edit', onTap: () => { this.stylesEditing = !this.stylesEditing; } })
+        Button({ type: ButtonType.Circle }) {
+          Stack() {
+            Image($r('app.media.styles_pencil')).width(18).height(18).fillColor($r('app.color.subpage_ink'))
+              .opacity(this.stylesEditing ? 0 : 1)
+              .animation({ duration: this.reduceStyleMotion ? 0 : 180, curve: Curve.EaseOut })
+              .rotate({ angle: this.stylesEditing ? 90 : 0 })
+              .scale({ x: this.stylesEditing ? 0.45 : 1, y: this.stylesEditing ? 0.45 : 1 })
+              .animation({ duration: this.reduceStyleMotion ? 0 : 280, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
+            Stack() {
+              Row().width(13.3).height(1.65).borderRadius(1).backgroundColor(Palette.text1())
+              Row().height(13.3).width(1.65).borderRadius(1).backgroundColor(Palette.text1())
+            }.opacity(this.stylesEditing ? 1 : 0)
+              .animation({ duration: this.reduceStyleMotion ? 0 : 180, curve: Curve.EaseOut })
+              .rotate({ angle: this.stylesEditing ? 45 : -45 })
+              .scale({ x: this.stylesEditing ? 1 : 0.45, y: this.stylesEditing ? 1 : 0.45 })
+              .animation({ duration: this.reduceStyleMotion ? 0 : 280, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
+          }
+        }.width(44).height(44).padding(0).backgroundColor($r('app.color.subpage_glass'))
+          .border({ width: 0.75, color: Palette.glassEdge() })
           .id('style-edit-mode').accessibilityText(this.stylesEditing ? '完成编辑' : '编辑风格').enabled(!this.busy)
-        if (!this.stylesEditing) {
-          IconButton({ symbol: 'import', onTap: () => this.importZip() })
-            .id('style-import-open').accessibilityText('导入官方风格包').enabled(!this.busy)
-        }
-      }.width('100%')
+          .onClick(() => { this.stylesEditing = !this.stylesEditing; })
+        Stack({ alignContent: Alignment.End }) {
+          Button({ type: ButtonType.Circle }) {
+            Stack() {
+              Row().width(12.8).height(1.74).borderRadius(1).backgroundColor(Palette.accent())
+              Row().height(12.8).width(1.74).borderRadius(1).backgroundColor(Palette.accent())
+            }
+          }.width(44).height(44).padding(0).backgroundColor($r('app.color.subpage_glass'))
+            .border({ width: 0.75, color: Palette.glassEdge() })
+            .id('style-import-open').accessibilityText('添加风格').enabled(!this.busy && !this.stylesEditing)
+            .bindMenu([{ value: '创建自定义风格', action: () => this.startCreate() },
+              { value: '导入官方风格包', action: () => { this.importZip(); } }])
+        }.height(44).clip(true).opacity(this.stylesEditing ? 0 : 1)
+          .animation({ duration: this.reduceStyleMotion ? 0 : 180, curve: Curve.EaseOut })
+          .width(this.stylesEditing ? 0 : 54).translate({ x: this.stylesEditing ? 18 : 0 })
+          .scale({ x: this.stylesEditing ? 0.5 : 1, y: this.stylesEditing ? 0.5 : 1 })
+          .animation({ duration: this.reduceStyleMotion ? 0 : 300, curve: curves.cubicBezierCurve(0.32, 0.72, 0, 1) })
+      }.width('100%').bindContentCover($$this.creatingStyle, this.createBody, {
+        onAppear: () => { Nav.acquireOverlay('style-create'); },
+        onDisappear: () => { Nav.releaseOverlay('style-create'); }
+      })
     }.width('100%').height(52)
   }
 
@@ -2609,7 +2670,7 @@ export struct StylePage {
       Column({ space: 12 }) {
         ForEach(this.packs, (pack: StylePack) => {
           InstalledStyleCard({
-            name: pack.name, description: pack.description ?? '',
+            name: this.styleName(pack), description: this.styleDescription(pack),
             active: pack.id === this.active && pack.enabled !== false,
             editing: this.stylesEditing, removable: pack.kind !== 'builtin',
             usable: !this.busy, disabled: pack.enabled === false,
@@ -2632,8 +2693,26 @@ export struct StylePage {
           .fontSize(Type.label).fontColor(Palette.text2())
       }.width('100%').padding({ top: 56, bottom: 56 }).justifyContent(FlexAlign.Center)
     } else if (this.visibleMarket().length === 0 && this.marketError.length === 0) {
-      EmptyHint({ symbol: 'search', title: '未找到相关风格', hint: '换个场景关键词，或清空搜索浏览全部模板。' })
-      TextButton({ label: '清空搜索', tone: 'quiet', onTap: () => { this.onSearchInput(''); } })
+      Column({ space: 10 }) {
+        Stack({ alignContent: Alignment.TopStart }) {
+          Row().width(52).height(32).borderRadius(10).backgroundColor(Palette.bgElevated())
+            .border({ width: 1, color: Palette.line() }).shadow({ radius: 3, offsetY: 2, color: '#0F000000' })
+            .position({ x: 14, y: 14 })
+          Row().width(11.5).height(11.5).borderRadius(6).border({ width: 1.5, color: '#7A869D' })
+            .position({ x: 21.25, y: 24.25 })
+          Row().width(6.45).height(1.5).borderRadius(1).backgroundColor('#7A869D')
+            .rotate({ angle: 45 }).position({ x: 29.5, y: 35 })
+          Row().width(20).height(4).borderRadius(2).backgroundColor('#857A869D').position({ x: 38, y: 24 })
+          Row().width(14).height(4).borderRadius(2).backgroundColor('#247A869D').position({ x: 38, y: 32 })
+        }.width(80).height(60).accessibilityLevel('no')
+        Text(this.marketQuery.trim() ? '未找到「' + this.marketQuery.trim() + '」相关风格' : '未找到相关风格')
+          .fontSize(Type.body).fontWeight(FontWeight.Medium).fontColor(Palette.text1()).textAlign(TextAlign.Center)
+        Text('换个场景关键词试试，或清空后浏览全部模板。').fontSize(Type.label).fontColor(Palette.text2())
+          .textAlign(TextAlign.Center)
+        Button('清空搜索', { type: ButtonType.Capsule }).height(38).padding({ left: 18, right: 18 })
+          .backgroundColor(Palette.bgElevated()).fontColor(Palette.text1()).fontSize(Type.label)
+          .border({ width: 0.5, color: Palette.lineStrong() }).onClick(() => this.onSearchInput(''))
+      }.width('100%').padding({ top: 56, bottom: 56 })
     } else {
       Column({ space: 12 }) {
         ForEach(this.visibleMarket(), (pack: MarketplacePack) => {
@@ -2843,53 +2922,70 @@ export struct StylePage {
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
   }
 
+  private async copyCreateTab(): Promise<void> {
+    const prompt: boolean = this.createTab === 0;
+    const text: string = prompt ? this.newPrompt : STYLE_TEMPLATE_EXAMPLES.map((ex: StylePackExample) =>
+      ex.title + '\n口述原文\n' + ex.input + '\n润色输出\n' + ex.output).join('\n\n');
+    try {
+      await Api.copyText(text);
+      notify(prompt ? '已复制语音提示词' : '已复制使用示例');
+    } catch (error) { notify('复制失败：' + (error as Error).message); }
+  }
+
   @Builder
   createBody() {
-    Column({ space: Space.md }) {
-      SheetTitle({
-        title: '新建风格',
-        hint: '提示词决定润色的角色与语气'
-      })
-      InputField({
-        label: '名称',
-        placeholder: '例如「工作邮件」',
-        value: this.newName,
-        onInput: (value: string) => {
-          this.newName = value;
-        }
-      })
-      InputField({
-        label: '系统提示词',
-        placeholder: '你是一位…，把口语整理成…',
-        value: this.newPrompt,
-        multiline: true,
-        hint: '留空也可以，之后再补',
-        onInput: (value: string) => {
-          this.newPrompt = value;
-        }
-      })
-      Row({ space: Space.sm }) {
-        PrimaryButton({
-          label: this.busy ? '保存中…' : '保存风格',
-          usable: !this.busy && this.newName.trim().length > 0,
-          onTap: () => {
-            this.createPack();
+    Column({ space: 12 }) {
+      Row() {
+        IconButton({ symbol: 'chevron_left', onTap: () => { this.creatingStyle = false; } })
+          .enabled(!this.busy).accessibilityText('返回')
+        Text(this.createTab === 0 ? '语音提示词' : '使用示例').fontSize(Type.navTitle).fontColor(Palette.text1())
+          .fontWeight(FontWeight.Medium).layoutWeight(1).textAlign(TextAlign.Center)
+        IconButton({ symbol: 'copy', onTap: () => this.copyCreateTab() }).accessibilityText('复制内容')
+          .enabled(this.createTab !== 0 || this.newPrompt.length > 0)
+      }.width('100%').height(52)
+      Segmented({ items: ['语音提示词', '使用示例'], selected: this.createTab,
+        onSelect: (index: number) => { this.createTab = index; } })
+      Scroll() {
+        Column({ space: 12 }) {
+          if (this.createTab === 0) {
+            Surface({ inset: Space.md }) {
+              Column({ space: 12 }) {
+                Row() {
+                  Text('语音提示词').fontSize(Type.label).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
+                  Blank()
+                  Text('v1.2.0').fontSize(Type.caption).fontColor(Palette.text2())
+                }.width('100%')
+                TextArea({ text: this.newPrompt }).width('100%').padding(0).backgroundColor(Color.Transparent)
+                  .fontSize(Type.body).fontColor(Palette.text1()).lineHeight(Leading.body)
+                  .onChange((value: string) => { this.newPrompt = value; })
+              }.width('100%')
+            }
+            InputField({ label: '名称', placeholder: '例如「工作邮件」', value: this.newName,
+              onInput: (value: string) => { this.newName = value; } })
+            PrimaryButton({ label: this.busy ? '保存中…' : '保存风格',
+              usable: !this.busy && this.newName.trim().length > 0, onTap: () => this.createPack() })
+              .id('style-create-save')
+          } else {
+            ForEach(STYLE_TEMPLATE_EXAMPLES, (ex: StylePackExample) => {
+              Surface({ inset: Space.md }) {
+                Column({ space: 12 }) {
+                  Text(ex.title ?? '').fontSize(Type.caption).fontColor(Palette.text2()).fontWeight(FontWeight.Medium)
+                  Column({ space: 4 }) {
+                    Text('口述原文').fontSize(Type.caption).fontColor(Palette.text2())
+                    Text(ex.input).fontSize(Type.label).lineHeight(Leading.label).fontColor(Palette.text2())
+                  }.width('100%').alignItems(HorizontalAlign.Start)
+                  Divider().strokeWidth(0.5).color(Palette.line()).opacity(0.55)
+                  Column({ space: 4 }) {
+                    Text('润色输出').fontSize(Type.caption).fontColor(Palette.accent())
+                    Text(ex.output).fontSize(Type.body).lineHeight(Leading.body).fontColor(Palette.text1())
+                  }.width('100%').alignItems(HorizontalAlign.Start)
+                }.width('100%').alignItems(HorizontalAlign.Start)
+              }
+            }, (ex: StylePackExample) => ex.input)
           }
-        })
-        .id('style-create-save')
-        TextButton({
-          label: '取消',
-          tone: 'quiet',
-          usable: !this.busy,
-          onTap: () => {
-            this.closeSheet();
-          }
-        })
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.End)
-    }
-    .width('100%')
+        }.width('100%').padding({ bottom: Space.xl })
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+    }.width('100%').height('100%').backgroundColor(Palette.bg()).padding({ left: Space.md, right: Space.md })
   }
 
   @Builder
@@ -2988,9 +3084,7 @@ export struct StylePage {
   @Builder
   sheetBody() {
     Column({ space: Space.md }) {
-      if (this.sheetMode === SHEET_CREATE) {
-        this.createBody()
-      } else if (this.sheetMode === SHEET_DETAIL) {
+      if (this.sheetMode === SHEET_DETAIL) {
         SheetTitle({
           title: '风格详情',
           actionLabel: '完成',
