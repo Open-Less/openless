@@ -1,0 +1,44 @@
+{
+  "color": [
+    {
+      "name": "subpage_ink",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "subpage_secondary",
+      "value": "#99EBEBF5"
+    },
+    {
+      "name": "subpage_tertiary",
+      "value": "#4DEBEBF5"
+    },
+    {
+      "name": "subpage_danger",
+      "value": "#FF453A"
+    },
+    {
+      "name": "subpage_soft",
+      "value": "#290A84FF"
+    },
+    {
+      "name": "subpage_edge",
+      "value": "#700A84FF"
+    },
+    {
+      "name": "subpage_glass",
+      "value": "#DB222224"
+    },
+    {
+      "name": "subpage_clear",
+      "value": "#3A3A3C"
+    },
+    {
+      "name": "subpage_tile",
+      "value": "#2C2C2E"
+    },
+    {
+      "name": "subpage_separator",
+      "value": "#A6545458"
+    }
+  ]
+}

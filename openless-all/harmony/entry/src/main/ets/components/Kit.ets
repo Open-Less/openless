@@ -180,9 +180,11 @@ export struct Group {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
-      .backgroundColor(this.fill === 'alt' ? Palette.cardAlt() : Palette.card())
+      .backgroundColor(this.fill === 'sky' ? $r('app.color.c_settings_sky_surface') :
+        (this.fill === 'alt' ? Palette.cardAlt() : Palette.card()))
       .borderRadius(this.radius).clip(true)
-      .borderWidth(1).borderColor(Palette.surfaceEdge())
+      .borderWidth(this.fill === 'sky' ? $r('app.float.settings_sky_border_width') : 1)
+      .borderColor(this.fill === 'sky' ? $r('app.color.c_settings_sky_border') : Palette.surfaceEdge())
     }.width('100%').borderRadius(this.radius).clip(false)
       .shadow(this.flat ? { radius: 0, color: Color.Transparent } : cardShadow())
   }

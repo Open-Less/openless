@@ -1,7 +1,7 @@
 import { Nav } from '../components/Nav';
 import { symbolOf } from '../components/Icons';
 import { LengthMetrics } from '@kit.ArkUI';
-import { MarketSearchBar } from '../components/library/MarketSearchBar';
+import { SubpageSearchBar } from '../components/library/SubpageSearchBar';
 import { HistoryDateFilter } from '../components/history/HistoryDateFilter';
 import { HistoryDetail } from '../components/history/HistoryDetail';
 import { HistoryNoteComposer } from '../components/history/HistoryNoteComposer';
@@ -89,6 +89,8 @@ export struct HistoryPage {
   @State private styles: StylePack[] = [];
   @State private query: string = '';
   @State private searchExpanded: boolean = false;
+  @State private historyScrolled: boolean = false;
+  private historyScroller: Scroller = new Scroller();
   @State private cornerOpen: boolean = false;
   @State private selecting: boolean = false;
   @State private selectedIds: string[] = [];
@@ -240,7 +242,15 @@ export struct HistoryPage {
     const yesterday: Date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
     if (dayLabel(date) === dayLabel(today)) return '今天';
     if (dayLabel(date) === dayLabel(yesterday)) return '昨天';
-    return date.getFullYear().toString() + '年' + (date.getMonth() + 1).toString() + '月' + date.getDate().toString() + '日';
+    return '更早';
+  }
+
+  private groupCount(entries: HistoryEntry[], index: number): number {
+    if (index > 0 && this.dateGroup(entries[index - 1]) === this.dateGroup(entries[index])) return 0;
+    const label = this.dateGroup(entries[index]);
+    let end = index + 1;
+    while (end < entries.length && this.dateGroup(entries[end]) === label) end++;
+    return end - index;
   }
 
   private entryClock(entry: HistoryEntry): string {
@@ -845,17 +855,39 @@ export struct HistoryPage {
   @Builder
   historyHeader() {
     Row({ space: 8 }) {
-      Text(this.selecting ? '选择记录' : '历史').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
-        .fontColor(Palette.text1()).layoutWeight(1)
+      if (this.selecting) {
+        Blank().width(44)
+        Text('选择记录').fontSize(17).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
+          .fontColor($r('app.color.subpage_ink')).layoutWeight(1)
+      } else {
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.translation_back')).width(20).height(20)
+        }.width(44).height(44).backgroundColor($r('app.color.subpage_glass'))
+          .borderWidth(0.75).borderColor(Palette.glassEdge()).accessibilityText('返回')
+          .onClick(() => { if (this.tab === 1) this.tab = 0; else Nav.back(); })
+        Text('历史').fontSize(17).fontWeight(600).textAlign(TextAlign.Center).layoutWeight(1)
+          .fontColor($r('app.color.subpage_ink')).opacity(this.historyScrolled && this.tab === 0 ? 1 : 0)
+          .translate({ y: this.historyScrolled ? 0 : 4 })
+          .animation({ duration: this.reduceMotion ? 0 : 210, curve: Curve.EaseOut })
+          .accessibilityLevel(this.historyScrolled && this.tab === 0 ? 'yes' : 'no')
+      }
       if (this.tab === 1) {
         TextButton({ label: '返回记录', onTap: () => { this.tab = 0; } })
       } else if (this.selecting) {
-        TextButton({ label: '全选', onTap: () => { this.selectedIds = this.filteredEntries().map((entry: HistoryEntry) => entry.id); } })
-        TextButton({ label: '完成', onTap: () => { this.selecting = false; this.selectedIds = []; } })
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.subpage_check')).width(19).height(19)
+        }.width(44).height(44).backgroundColor(this.allSelected() ? $r('app.color.subpage_soft') : $r('app.color.subpage_glass'))
+          .accessibilityText(this.allSelected() ? '取消全选' : '全选')
+          .onClick(() => { this.selectedIds = this.allSelected() ? [] : this.filteredEntries().map((entry: HistoryEntry) => entry.id); })
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.subpage_close')).width(18).height(18)
+        }.width(44).height(44).backgroundColor($r('app.color.subpage_glass')).accessibilityText('退出选择')
+          .onClick(() => { this.selecting = false; this.selectedIds = []; })
       } else {
         Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('more')).fontSize(Size.toolbarIcon).fontColor([Palette.text1()])
-        }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
+          Image($r('app.media.history_more')).width(19).height(19).fillColor($r('app.color.subpage_ink'))
+        }.width(44).height(44).backgroundColor($r('app.color.subpage_glass')).stateEffect(false)
+          .borderWidth(0.75).borderColor(Palette.glassEdge())
           .attributeModifier(new CardPressModifier(1, false, 0.88, 0.88))
           .accessibilityText('更多操作').onClick(() => {
             this.getUIContext().getFocusController().clearFocus();
@@ -897,10 +929,19 @@ export struct HistoryPage {
       .onClick(() => action())
   }
 
+  private allSelected(): boolean {
+    return this.selectedIds.length > 0 && this.selectedIds.length === this.filteredEntries().length;
+  }
+
+  @Builder
+  historyTitle() {
+    Text('历史').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).width('100%').fontColor($r('app.color.subpage_ink'))
+  }
+
   @Builder
   recordsPane() {
+    if (!this.selecting && this.filteredEntries().length === 0) this.historyTitle()
     if (this.isWide()) {
-      if (!this.selecting) this.historySearch()
       this.filterArea()
       this.errorNote()
       Row({ space: Space.md }) {
@@ -925,9 +966,9 @@ export struct HistoryPage {
       Column() {
         this.listPane()
       }.width('100%').layoutWeight(1).clip(true)
-      if (!this.selecting) this.historySearch()
     }
     if (this.selecting) this.batchActions()
+    else this.historySearch()
   }
 
   @Builder
@@ -944,7 +985,7 @@ export struct HistoryPage {
 
   @Builder
   historySearch() {
-    MarketSearchBar({ placeholder: '搜索历史记录…', value: $query, expanded: this.searchExpanded,
+    SubpageSearchBar({ placeholder: '搜索历史记录…', value: $query, expanded: this.searchExpanded,
       inputId: 'history-search-input', closeId: 'history-search-close',
       onExpand: () => { this.searchExpanded = true; },
       onInput: (value: string) => this.onQuery(value), onClose: () => this.closeSearch() })
@@ -1022,13 +1063,20 @@ export struct HistoryPage {
 
   @Builder
   recordList(entries: HistoryEntry[]) {
-      List({ space: Space.sm }) {
+      List({ space: 10, scroller: this.historyScroller }) {
+        if (!this.selecting) {
+          ListItem() { this.historyTitle() }.padding({ bottom: 4 })
+        }
         ForEach(entries, (entry: HistoryEntry, index: number) => {
           ListItem() {
-            Column({ space: Space.xs }) {
-              if (index === 0 || this.dateGroup(entry) !== this.dateGroup(entries[index - 1])) {
-                Text(this.dateGroup(entry)).fontSize(Type.label).fontWeight(FontWeight.Medium)
-                  .fontColor(Palette.text2()).width('100%').padding({ top: Space.sm, left: Space.xxs, bottom: Space.xxs })
+            Column({ space: 10 }) {
+              if (!this.selecting && this.groupCount(entries, index) > 0) {
+                Row() {
+                  Text(this.dateGroup(entry)).fontSize(13).fontWeight(600)
+                    .fontColor($r('app.color.subpage_secondary')).layoutWeight(1)
+                  Text(this.groupCount(entries, index).toString() + ' 条').fontSize(11)
+                    .fontColor($r('app.color.subpage_secondary')).fontFeature('"tnum" 1')
+                }.width('100%').padding({ top: index === 0 ? 2 : 6, left: 6, right: 6, bottom: 2 })
               }
             HistoryPreviewCard({
               timestamp: this.entryClock(entry),
@@ -1051,13 +1099,15 @@ export struct HistoryPage {
           }
           .clip(true)
           .transition(TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : Motion.quick }))
-        }, (entry: HistoryEntry) => entry.id)
+        }, (entry: HistoryEntry, index: number) => entry.id + ':' + this.dateGroup(entry) + ':' + this.groupCount(entries, index))
       }
       .width('100%')
       .layoutWeight(1)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
       .cachedCount(6)
+      .onDidScroll(() => { this.historyScrolled = this.historyScroller.currentOffset().yOffset > 20; })
+      .onDisAppear(() => { this.historyScrolled = false; })
   }
 
   /** Wide right column: the open record, or a hint until one is picked. */

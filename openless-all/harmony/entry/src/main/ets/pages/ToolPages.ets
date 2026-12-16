@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { LengthMetrics } from '@kit.ArkUI';
+import { curves, LengthMetrics } from '@kit.ArkUI';
 import { DictationInbox } from '../common/DictationInbox';
 import { TranslationTargets } from '../common/TranslationTargets';
 import { Fmt } from '../common/Format';
@@ -28,7 +28,7 @@ import {
 } from '../components/Kit';
 import { Nav } from '../components/Nav';
 import { symbolOf } from '../components/Icons';
-import { MarketSearchBar } from '../components/library/MarketSearchBar';
+import { SubpageSearchBar } from '../components/library/SubpageSearchBar';
 import { Api } from '../data/Api';
 import { Channel, PlatformCapabilities, SettingsSnapshot, TranslationConfig, TranslationLanguage, UserPreferences } from '../data/Types';
 
@@ -70,8 +70,10 @@ export struct TranslationPage {
   @State private busy: boolean = false;
   @State private query: string = '';
   @State private searchExpanded: boolean = false;
-  @State private pickerQuery: string = '';
-  @State private pickerSearchExpanded: boolean = false;
+  @State private translationScrolled: boolean = false;
+  private translationScroller: Scroller = new Scroller();
+  @State private draggingLanguage: string = '';
+  @State private dragOffset: number = 0;
   @StorageLink('reduceMotion') private reduceMotion: boolean = false;
   @State private editing: boolean = false;
 
@@ -126,22 +128,18 @@ export struct TranslationPage {
   }
 
   private targetName(): string {
-    return this.config.targetLanguage || '尚未设置目标语言';
+    return this.config.targetLanguage || '请先添加目标语言';
   }
 
   private toggleEditing(): void {
     if (this.busy || !this.loaded || !this.config.writable) return;
-    this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 250, curve: Curve.Friction }, () => {
-      this.editing = !this.editing;
-    });
+    this.editing = !this.editing;
   }
 
   private widePicker(): boolean { return !this.phoneLayout && (this.bp === Layout.LG || this.bp === Layout.XL); }
 
   private onPickerDisappear(): void {
     this.pickerOpen = false;
-    this.pickerQuery = '';
-    this.pickerSearchExpanded = false;
     Nav.releaseOverlay('translation-picker');
   }
 
@@ -268,10 +266,9 @@ export struct TranslationPage {
       this.config.catalog.some((item: TranslationLanguage) => item.nativeName === name && item.code.toLowerCase().indexOf(needle) >= 0));
   }
 
-  private visibleCatalog(): TranslationLanguage[] {
-    const needle: string = this.pickerQuery.trim().toLowerCase();
-    return this.config.catalog.filter((item: TranslationLanguage) =>
-      item.nativeName.toLowerCase().includes(needle) || item.code.toLowerCase().includes(needle));
+  private finishDrag(): void {
+    this.draggingLanguage = '';
+    this.dragOffset = 0;
   }
 
   private closeSearch(): void {
@@ -285,23 +282,30 @@ export struct TranslationPage {
       Row({ space: Space.sm }) {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.translation_back')).width(20).height(20)
-        }.width(44).height(44).backgroundColor(Palette.card()).accessibilityText('返回')
+        }.width(44).height(44).backgroundColor($r('app.color.subpage_glass')).borderWidth(0.75).borderColor(Palette.glassEdge()).accessibilityText('返回')
           .onClick(() => Nav.back())
-        Text('翻译').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
-          .fontColor(Palette.text1()).layoutWeight(1)
+        Text('翻译').fontSize(17).fontWeight(600).textAlign(TextAlign.Center).layoutWeight(1)
+          .fontColor($r('app.color.subpage_ink')).opacity(this.translationScrolled ? 1 : 0)
+          .translate({ y: this.translationScrolled ? 0 : 4 })
+          .animation({ duration: this.reduceMotion ? 0 : 210, curve: Curve.EaseOut })
+          .accessibilityLevel(this.translationScrolled ? 'yes' : 'no')
         if (!this.loaded && this.error.length === 0) {
           LoadingProgress().width(20).height(20).color(Palette.accent()).accessibilityText('正在加载翻译配置')
         }
         Button({ type: ButtonType.Circle }) {
           Stack() {
-            Image($r('app.media.style_edit')).width(18).height(18).opacity(this.editing ? 0 : 1)
+            Image($r('app.media.style_edit')).width(18).height(18).fillColor($r('app.color.subpage_ink'))
+              .opacity(this.editing ? 0 : 1).animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
               .rotate({ angle: this.editing ? 90 : 0 })
               .scale({ x: this.editing ? 0.45 : 1, y: this.editing ? 0.45 : 1 })
-            Image($r('app.media.market_close')).width(18).height(18).opacity(this.editing ? 1 : 0)
+              .animation({ duration: this.reduceMotion ? 0 : 280, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
+            Image($r('app.media.subpage_close')).width(18).height(18).opacity(this.editing ? 1 : 0)
+              .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
               .rotate({ angle: this.editing ? 0 : -90 })
               .scale({ x: this.editing ? 1 : 0.45, y: this.editing ? 1 : 0.45 })
+              .animation({ duration: this.reduceMotion ? 0 : 280, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
           }.accessibilityLevel('no')
-        }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
+        }.width(44).height(44).backgroundColor($r('app.color.subpage_glass')).borderWidth(0.75).borderColor(Palette.glassEdge()).stateEffect(false)
           .attributeModifier(new CardPressModifier(1, false))
           .id('translation-edit').accessibilityText(this.editing ? '完成编辑' : '编辑目标语言')
           .enabled(!this.busy && this.loaded && this.config.writable)
@@ -310,18 +314,20 @@ export struct TranslationPage {
       if (this.error.length > 0) {
         ErrorNote({ message: this.error, onRetry: () => this.reload() })
       }
-      Scroll() {
+      Scroll(this.translationScroller) {
         Column({ space: 14 }) {
+          Text('翻译').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).fontColor($r('app.color.subpage_ink')).width('100%')
           Column({ space: 8 }) {
           this.translationHeading('输出语言')
-          Group() {
+          Group({ fill: 'sky', flat: true }) {
             Column() {
               Button({ type: ButtonType.Normal }) {
                 Row() {
-                Text('默认输出语言').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+                Text('默认输出语言').fontSize(Type.body).fontColor($r('app.color.subpage_ink')).layoutWeight(1)
                 Text(this.targetName()).fontSize(Type.body).fontWeight(FontWeight.Medium)
-                  .fontColor(this.translationOn() ? Palette.accent() : Palette.text3())
-                SymbolGlyph(symbolOf('chevron_down')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
+                  .fontColor(this.translationOn() ? Palette.accent() : $r('app.color.subpage_tertiary'))
+                SymbolGlyph(symbolOf('chevron_down')).fontSize(14)
+                  .fontColor([this.translationOn() ? Palette.accent() : $r('app.color.subpage_tertiary')])
                 }.width('100%')
               }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
                 .backgroundColor(Color.Transparent).borderRadius(Radius.pill)
@@ -336,32 +342,46 @@ export struct TranslationPage {
           }.width('100%')
           Column({ space: 8 }) {
           this.translationHeading('目标语言')
-          Group() {
+          Group({ fill: 'sky', flat: true }) {
             Column() {
               ForEach(this.visibleLanguages(), (language: string, index: number) => {
                 Row() {
                   Button({ type: ButtonType.Circle }) {
                     Row().width(12).height(2.4).borderRadius(1.5).backgroundColor(Color.White)
-                  }.width(this.editing ? 22 : 0).height(22).backgroundColor(Palette.danger())
-                    .margin({ right: this.editing ? 10 : 0 }).opacity(this.editing ? 1 : 0)
+                  }.width(this.editing ? 22 : 0).height(22).backgroundColor($r('app.color.subpage_danger'))
+                    .margin({ right: this.editing ? 10 : 0 })
+                    .animation({ duration: this.reduceMotion ? 0 : 280, curve: curves.cubicBezierCurve(0.32, 0.72, 0, 1) })
+                    .opacity(this.editing ? 1 : 0).animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
                     .scale({ x: this.editing ? 1 : 0.5, y: this.editing ? 1 : 0.5 })
+                    .animation({ duration: this.reduceMotion ? 0 : 300, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
                     .accessibilityLevel(this.editing ? 'yes' : 'no-hide-descendants')
                     .accessibilityText('移除' + language).enabled(this.editing && !this.busy)
                     .onClick(() => this.toggleLanguage(language, true))
-                  Text(language).fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
-                  Column({ space: 3 }) {
+                  Text(language).fontSize(Type.body).fontColor($r('app.color.subpage_ink')).layoutWeight(1)
+                  Column({ space: 1.1 }) {
                     ForEach([0, 1, 2], () => {
-                      Row().width(14).height(1.5).borderRadius(1).backgroundColor(Palette.text3())
+                      Row().width(10.6).height(1.23).borderRadius(1).backgroundColor($r('app.color.subpage_tertiary'))
                     })
                   }.width(this.editing ? 20 : 0).height(44).justifyContent(FlexAlign.Center)
-                    .opacity(this.editing ? 1 : 0).clip(true).enabled(this.editing && !this.busy)
+                    .animation({ duration: this.reduceMotion ? 0 : 280, curve: curves.cubicBezierCurve(0.32, 0.72, 0, 1) })
+                    .opacity(this.editing ? 1 : 0).animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
+                    .clip(true).enabled(this.editing && !this.busy)
                     .scale({ x: this.editing ? 1 : 0.5, y: this.editing ? 1 : 0.5 })
+                    .animation({ duration: this.reduceMotion ? 0 : 300, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
                     .accessibilityLevel(this.editing ? 'yes' : 'no-hide-descendants').accessibilityText('拖动排序' + language)
                     .priorityGesture(PanGesture({ direction: PanDirection.Vertical })
-                      .onActionEnd((event: GestureEvent) => this.moveLanguage(language, event.offsetY)))
+                      .onActionStart(() => { this.draggingLanguage = language; })
+                      .onActionUpdate((event: GestureEvent) => { this.dragOffset = event.offsetY; })
+                      .onActionCancel(() => this.finishDrag())
+                      .onActionEnd((event: GestureEvent) => {
+                        this.finishDrag();
+                        this.moveLanguage(language, event.offsetY);
+                      }))
                 }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
-                  .backgroundColor(Palette.card())
-                  .border({ width: { bottom: 0.5 }, color: Palette.line() })
+                  .translate({ y: this.draggingLanguage === language ? this.dragOffset : 0 })
+                  .zIndex(this.draggingLanguage === language ? 1 : 0)
+                  .backgroundColor(this.draggingLanguage === language ? Palette.card() : Color.Transparent)
+                  .border({ width: { bottom: this.query.trim() && index === this.visibleLanguages().length - 1 ? 0 : 0.5 }, color: $r('app.color.subpage_separator') })
                   .enabled(!this.busy && this.config.writable)
               }, (language: string) => language)
               if (!this.query.trim()) {
@@ -390,11 +410,11 @@ export struct TranslationPage {
           }
           Column({ space: 8 }) {
           this.translationHeading('模型')
-          Group() {
+          Group({ fill: 'sky', flat: true }) {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 6 }) {
-                Text('翻译模型').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
-                Text(this.modelStatus).fontSize(Type.body).fontColor(Palette.text2()).maxLines(1)
+                Text('翻译模型').fontSize(Type.body).fontColor($r('app.color.subpage_ink')).layoutWeight(1)
+                Text(this.modelStatus).fontSize(Type.body).fontColor($r('app.color.subpage_secondary')).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '50%' })
                 SymbolGlyph(symbolOf('chevron')).fontSize(Size.iconSmall).fontColor([Palette.text2()])
               }.width('100%')
@@ -407,7 +427,8 @@ export struct TranslationPage {
           }.width('100%')
         }.width('100%').padding({ top: Space.xs, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring).clip(true)
-      MarketSearchBar({ placeholder: '搜索目标语言…', value: $query, expanded: this.searchExpanded,
+        .onDidScroll(() => { this.translationScrolled = this.translationScroller.currentOffset().yOffset > 20; })
+      SubpageSearchBar({ placeholder: '搜索目标语言…', value: $query, expanded: this.searchExpanded,
         inputId: 'translation-search-input', closeId: 'translation-search-close',
         onExpand: () => { this.searchExpanded = true; },
         onInput: (value: string) => { this.query = value; },
@@ -425,7 +446,7 @@ export struct TranslationPage {
 
   @Builder
   translationHeading(title: string) {
-    Text(title).fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Palette.text2())
+    Text(title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.subpage_secondary'))
       .width('100%').padding({ left: 16 })
   }
 
@@ -457,43 +478,36 @@ export struct TranslationPage {
       Row().width(36).height(4).backgroundColor(Palette.line()).borderRadius(2)
       Row() {
         Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('close')).fontSize(Size.icon).fontColor([Palette.icon1()])
+          Image($r('app.media.subpage_close')).width(18).height(18)
         }.width(44).height(44).backgroundColor(Palette.cardAlt()).accessibilityText('关闭')
           .enabled(!this.busy).onClick(() => this.cancelPicker())
         Text('添加目标语言').fontSize(Type.body).fontWeight(FontWeight.Bold).fontColor(Palette.text1())
           .layoutWeight(1).textAlign(TextAlign.Center)
         Row().width(44).height(44)
       }.width('100%')
-      MarketSearchBar({ value: $pickerQuery, placeholder: '搜索目标语言…', inset: true, expanded: this.pickerSearchExpanded,
-        inputId: 'translation-picker-search-input', closeId: 'translation-picker-search-close',
-        onExpand: () => { this.pickerSearchExpanded = true; }, onClose: () => {
-          this.pickerQuery = '';
-          this.pickerSearchExpanded = false;
-          this.getUIContext().getFocusController().clearFocus();
-        } })
-      if (this.visibleCatalog().length === 0) {
-        EmptyHint({ symbol: 'search', title: '未找到相关语言', hint: '换个关键词试试' })
-      }
       Grid() {
-        ForEach(this.visibleCatalog(), (language: TranslationLanguage) => {
+        ForEach(this.config.catalog, (language: TranslationLanguage) => {
           GridItem() {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 8 }) {
                 Text(language.nativeName).fontSize(Type.languageTile).fontWeight(FontWeight.Medium)
-                  .fontColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.text1())
+                  .fontColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : $r('app.color.subpage_ink'))
                   .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 Row() {
                   if (this.targets.indexOf(language.nativeName) >= 0) {
-                    SymbolGlyph(symbolOf('check')).fontSize(Type.caption).fontColor([Color.White])
+                    Image($r('app.media.subpage_check')).width(13).height(13).fillColor(Color.White)
                   }
                 }.width(22).height(22).borderRadius(11).justifyContent(FlexAlign.Center)
                   .backgroundColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Color.Transparent)
-                  .border({ width: 1, radius: 11, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
+                  .border({ width: 1.5, radius: 11, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : $r('app.color.subpage_separator') })
+                  .scale({ x: this.targets.includes(language.nativeName) ? 1.04 : 1, y: this.targets.includes(language.nativeName) ? 1.04 : 1 })
+                  .animation({ duration: this.reduceMotion ? 0 : 260, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
                   .clip(true)
               }.width('100%')
             }.width('100%').height(54).padding({ left: 12, right: 12 }).borderRadius(Radius.smallCard)
-              .backgroundColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accentSoft() : Palette.cardAlt())
-              .border({ width: 1, radius: 16, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
+              .backgroundColor(this.targets.includes(language.nativeName) ? $r('app.color.subpage_soft') : $r('app.color.subpage_tile'))
+              .border({ width: 1, radius: 16, color: this.targets.includes(language.nativeName) ? $r('app.color.subpage_edge') : Palette.surfaceEdge() })
+              .animation({ duration: this.reduceMotion ? 0 : 160, curve: Curve.EaseOut })
               .clip(true)
               .attributeModifier(new CardPressModifier(1, false, 0.95, 0.95)).stateEffect(false)
               .enabled(!this.busy).accessibilityText(language.nativeName + (this.targets.indexOf(language.nativeName) >= 0 ? '，已勾选' : '，未勾选'))
