@@ -29,7 +29,7 @@ class PrimaryNavigationContractTest {
             GlobalDockContract.items.map(GlobalDockItem::destination),
         )
         assertEquals(
-            listOf("fab.market", "fab.translation", "fab.history"),
+            listOf("fab.current_page", "fab.market", "fab.translation", "fab.history"),
             FabRoute.values().map(FabRoute::stableId),
         )
         assertEquals(
@@ -77,6 +77,22 @@ class PrimaryNavigationContractTest {
         assertEquals(FabRoute.MARKET, market.activeFabRoute)
         assertFalse(market.fabMenuOpen)
         assertEquals(3, market.backStack.size)
+    }
+
+    @Test
+    fun currentPageRouteClosesMenuWithoutChangingTheCurrentDestination() {
+        val styles = reducePrimaryNavigation(
+            PrimaryNavigationState.initial(),
+            PrimaryNavigationIntent.SelectDock(GlobalDockItem.STYLES),
+        ).state
+        val selected = reducePrimaryNavigation(
+            reducePrimaryNavigation(styles, PrimaryNavigationIntent.ToggleFab).state,
+            PrimaryNavigationIntent.OpenFabRoute(FabRoute.CURRENT_PAGE),
+        )
+        assertEquals(styles.route, selected.state.route)
+        assertEquals(FabRoute.CURRENT_PAGE, selected.state.activeFabRoute)
+        assertFalse(selected.state.fabMenuOpen)
+        assertTrue(selected.consumed)
     }
 
     @Test
@@ -197,6 +213,7 @@ class PrimaryNavigationContractTest {
         val root = locateComposeRoot()
         val dockSource = root.resolve("components/dock/GlobalDock.kt").readText()
         val fabSource = root.resolve("components/fab/GlobalNavigationFab.kt").readText()
+        val portalSource = root.resolve("assembly/PrimaryAssembly.kt").readText()
         val navigationSource = root.resolve("navigation/PrimaryNavigation.kt").readText()
 
         assertTrue(dockSource.contains("GlobalDockSemantics.item"))
@@ -224,9 +241,10 @@ class PrimaryNavigationContractTest {
         assertTrue(design.contains("sampled = tokens.glass.enabled"))
         assertTrue(design.contains("selection = colors.dockSelection"))
         assertTrue(fabSource.contains("tokens.spacing.fab"))
-        assertTrue(fabSource.contains("GlobalFabSemantics.route"))
         assertTrue(fabSource.contains("OpenLessFloatingActionButton"))
-        assertTrue(fabSource.contains("OpenLessGlassSurface"))
+        assertTrue(portalSource.contains("GlobalFabSemantics.route"))
+        assertTrue(portalSource.contains("OpenLessGlassSurface"))
+        assertTrue(portalSource.contains("PrimaryNavigationIntent.CloseFab"))
         assertTrue(fabSource.contains("OpenLessAccessibilitySemantics.action"))
         assertTrue(fabSource.contains("GlobalNavigationAccessibilityLabels"))
         assertFalse(fabSource.contains("Open navigation actions"))
@@ -238,6 +256,7 @@ class PrimaryNavigationContractTest {
         assertTrue(navigationSource.contains("MainDockModel.label"))
         assertTrue(navigationSource.contains("MainDestination.HISTORY"))
         assertTrue(navigationSource.contains("PrimaryNavigationBackContract"))
+        assertTrue(navigationSource.contains("FabRoute.CURRENT_PAGE"))
         assertFalse(navigationSource.contains("MainDockModel.kt"))
     }
 

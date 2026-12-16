@@ -456,6 +456,10 @@ private fun FloatingChrome(state: ComposeHostState, onIntent: (ComposeHostIntent
     val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
     val labels = ComposeHostGlobalNavigationContract.labels
     val descriptions = ComposeHostGlobalNavigationContract.accessibilityLabels
+    val fabFocusRequester = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.runtime.LaunchedEffect(state.primaryNavigation.fabMenuOpen) {
+        if (!state.primaryNavigation.fabMenuOpen) fabFocusRequester.requestFocus()
+    }
     Box(Modifier.fillMaxSize().safeDrawingPadding()) {
         Box(primaryLayer(state.primaryNavigation.fabMenuOpen)) {
             GlobalDockAndFab(
@@ -465,8 +469,12 @@ private fun FloatingChrome(state: ComposeHostState, onIntent: (ComposeHostIntent
                 ),
                 labels = if (chinese) labels.copy(
                     overview = "概览", vocabulary = "词典", style = "风格", settings = "设置",
+                    currentPage = "当前页面",
                 ) else labels,
-                accessibilityLabels = if (chinese) descriptions.copy(dock = "主导航", openFab = "打开更多菜单") else descriptions,
+                accessibilityLabels = if (chinese) descriptions.copy(
+                    dock = "主导航", openFab = "打开更多菜单", closeFab = "关闭更多菜单",
+                ) else descriptions,
+                fabFocusRequester = fabFocusRequester,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
@@ -477,9 +485,17 @@ private fun FloatingChrome(state: ComposeHostState, onIntent: (ComposeHostIntent
             )
         }
         if (state.primaryNavigation.fabMenuOpen) {
-            FabPortal(if (chinese) labels.copy(
-                overview = "概览", vocabulary = "词典", style = "风格", settings = "设置",
-            ) else labels) { value ->
+            FabPortal(
+                labels = if (chinese) labels.copy(
+                    overview = "概览", vocabulary = "词典", style = "风格", settings = "设置",
+                    currentPage = "当前页面",
+                ) else labels,
+                accessibilityLabels = if (chinese) descriptions.copy(
+                    dock = "主导航", openFab = "打开更多菜单", closeFab = "关闭更多菜单",
+                    fabMenu = "更多导航操作",
+                ) else descriptions,
+                enabled = state.primaryNavigation.enabled,
+            ) { value ->
                 onIntent(ComposeHostIntent.PrimaryNavigation(value))
             }
         }
