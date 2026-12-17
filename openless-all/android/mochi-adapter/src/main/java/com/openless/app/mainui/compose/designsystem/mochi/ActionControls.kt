@@ -15,6 +15,7 @@ import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -27,6 +28,7 @@ import ui.feice.mochi.basic.MochiProgressRing
 import ui.feice.mochi.basic.MochiSegmentedControl
 import ui.feice.mochi.basic.MochiSegmentedDefaults
 import ui.feice.mochi.basic.MochiSwitch
+import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.haptic.MochiHapticScope
 import ui.feice.mochi.haptic.MochiHapticSpec
 import ui.feice.mochi.list.MochiListDefaults
@@ -237,5 +239,32 @@ fun OpenLessSwitch(
         onCheckedChange = onCheckedChange,
         modifier = modifier,
         enabled = enabled,
+    )
+}
+
+@Composable
+fun OpenLessTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    enabled: Boolean = true,
+    error: String? = null,
+    supportingText: String? = null,
+    maxLength: Int = 20,
+    textStyle: TextStyle,
+) {
+    MochiTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        placeholder = placeholder,
+        enabled = enabled,
+        singleLine = true,
+        error = error,
+        supportingText = supportingText,
+        maxLength = maxLength,
+        clearButton = false,
+        textStyle = textStyle,
     )
 }

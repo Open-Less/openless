@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.AbsoluteAlignment
@@ -19,11 +18,13 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.designsystem.*
+import com.openless.app.mainui.compose.designsystem.mochi.OpenLessTextField
 
 @Composable
 internal fun WordButton(
     label: String, enabled: Boolean, click: () -> Unit, glyph: String? = null,
-    danger: Boolean = false, modifier: Modifier = Modifier, icon: (@Composable (Color) -> Unit)? = null,
+    danger: Boolean = false, modifier: Modifier = Modifier, stateText: String? = null,
+    icon: (@Composable (Color) -> Unit)? = null,
 ) {
     val t = OpenLessTheme.tokens
     val ink = when {
@@ -32,7 +33,10 @@ internal fun WordButton(
         else -> t.colors.contentPrimary
     }
     Box(modifier.size(t.spacing.touchTarget).clickable(enabled, role = Role.Button, onClick = click)
-        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+        .semantics {
+            contentDescription = label
+            if (stateText != null) stateDescription = stateText
+        }, contentAlignment = Alignment.Center) {
         Box(Modifier.size(if (icon == null) WordGeometry.circle else t.spacing.touchTarget)
             .background(if (enabled) t.colors.surfaceElevated else t.colors.disabledContainer, t.shapes.pill),
             contentAlignment = Alignment.Center) {
@@ -46,6 +50,7 @@ internal val VocabularyPanel.overlay: OpenLessOverlay get() = when (this) {
     VocabularyPanel.None -> OpenLessOverlay.None
     VocabularyPanel.Menu -> OpenLessOverlay.Menu
     VocabularyPanel.Add -> OpenLessOverlay.LightInput
+    VocabularyPanel.Edit -> OpenLessOverlay.LightInput
     VocabularyPanel.Clear, VocabularyPanel.DeleteSelected -> OpenLessOverlay.Destructive
 }
 
@@ -108,36 +113,39 @@ private fun AddSheet(state: VocabularySecondaryState, enabled: Boolean, send: (V
     val focus = remember { FocusRequester() }
     // Exit retains this composition. A new Add scope can also arrive within one frame.
     LaunchedEffect(enabled, state.scope) { if (enabled) focus.requestFocus() }
-    Column(Modifier.fillMaxWidth().semantics { paneTitle = "Add word" }
+    val editing = state.panel == VocabularyPanel.Edit
+    val validation = when {
+        state.duplicate -> VocabularyNotice.Duplicate.label
+        state.atCapacity && !editing -> "词典已满 / Dictionary is full"
+        else -> null
+    }
+    Column(Modifier.fillMaxWidth().semantics { paneTitle = if (editing) "Edit word" else "Add word" }
         .verticalScroll(rememberScrollState()).padding(horizontal = WordGeometry.sheetSide)
         .padding(top = t.spacing.card, bottom = WordGeometry.sheetBottom),
         verticalArrangement = Arrangement.spacedBy(t.spacing.card)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             WordButton("Close", enabled, { send(VocabularyAction.Cancel) }, glyph = "×")
-            BasicText("Add word", style = t.typography.headline)
-            WordButton(if (state.pending == null) "Confirm" else "Saving", enabled && state.canSubmit,
-                { send(VocabularyAction.Submit) }, glyph = if (state.pending == null) "✓" else "…")
+            BasicText(if (editing) "编辑词条 / Edit word" else "添加词条 / Add word", style = t.typography.headline)
+            WordButton("Confirm", enabled && state.canSubmit,
+                { send(VocabularyAction.Submit) }, glyph = if (state.pending == null) "✓" else "…",
+                stateText = if (state.pending == null) "保存 / Save" else "保存中 / Saving")
         }
         Row(Modifier.fillMaxWidth().heightIn(min = WordGeometry.inputHeight).background(t.colors.surfaceElevated, t.shapes.pill)
             .padding(horizontal = WordGeometry.sheetSide), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(WordGeometry.gap)) {
-            BasicTextField(state.draft, { send(VocabularyAction.Edit(it)) },
+            OpenLessTextField(state.draft, { send(VocabularyAction.Edit(it)) },
                 Modifier.weight(1f).focusRequester(focus).testTag("vocabulary.input").semantics {
-                    contentDescription = "New word, up to 20 characters"
-                    if (state.duplicate) error(VocabularyNotice.Duplicate.label)
-                }, enabled = enabled, singleLine = true, textStyle = t.typography.body,
-                decorationBox = { inner ->
-                    Box {
-                        if (state.draft.isEmpty()) BasicText("Chinese or English", style = t.typography.caption)
-                        inner()
+                    contentDescription = if (editing) {
+                        "Edit word, up to 20 characters"
+                    } else {
+                        "New word, up to 20 characters"
                     }
-                })
-            BasicText("${state.draft.length}/$WordLimit", style = t.typography.caption)
+                    if (state.duplicate) error(VocabularyNotice.Duplicate.label)
+                }, placeholder = "中文或英文 / Chinese or English", enabled = enabled,
+                error = validation, supportingText = validation, maxLength = WordLimit,
+                textStyle = t.typography.body)
+            BasicText("字数 / Characters: ${state.draft.length}/$WordLimit", style = t.typography.caption)
         }
-        BasicText(when {
-            state.duplicate -> VocabularyNotice.Duplicate.label
-            state.atCapacity -> "Dictionary is full"
-            else -> ""
-        }, Modifier.heightIn(min = 16.dp), style = t.typography.footnote.copy(color = t.colors.error))
+        BasicText(validation.orEmpty(), Modifier.heightIn(min = 16.dp), style = t.typography.footnote.copy(color = t.colors.error))
     }
 }

@@ -44,7 +44,7 @@ fun OverlaySheet(
         if (!visible && state.isVisible) state.hide()
     }
     MochiSheet(
-        state = state, color = surface, hideNavigationBar = false,
+        state = state, color = surface, grabber = false, hideNavigationBar = false,
         onDismiss = {
             if (visible && !state.isVisible) {
                 if (busy) state.show() else dismiss()

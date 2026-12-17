@@ -38,7 +38,8 @@ internal class VocabularyWriteNotice(restored: Boolean = false) {
         private set
 
     fun begin(request: VocabularyEffect) {
-        writing = request is VocabularyEffect.Add || request is VocabularyEffect.Delete
+        writing = request is VocabularyEffect.Add || request is VocabularyEffect.Update ||
+            request is VocabularyEffect.SetEnabled || request is VocabularyEffect.Delete
     }
 
     fun settle(state: VocabularySecondaryState) {
