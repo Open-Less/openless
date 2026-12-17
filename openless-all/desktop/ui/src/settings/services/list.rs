@@ -246,7 +246,10 @@ impl Workspace {
             v.value.enabled
                 && !retired(&v.value.provider_type)
                 && descriptor(provider(kind), &v.value.provider_type).is_some_and(|d| {
-                    kind == Kind::Llm || d.auth_requirement != AuthRequirement::None
+                    kind == Kind::Llm
+                        || d.auth_requirement != AuthRequirement::None
+                        // On-device engines back up the cloud and vice versa.
+                        || openless_core::is_local_backup_asr(&v.value.provider_type)
                 })
         };
         let first = rows.iter().find(|v| Some(v.value.id.as_str()) == active)?;

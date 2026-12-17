@@ -434,3 +434,108 @@ async fn long_recording_real_http_truncation_is_retried_without_typing_partial_o
         .iter()
         .any(|event| matches!(event, EngineProgress::PolishDelta(delta) if !delta.is_final)));
 }
+
+/// Routes each start by provider type: the primary fails once and then
+/// answers, the backup always returns an empty transcript.
+struct RoutedLongAsr {
+    primary: &'static str,
+    primary_calls: AtomicUsize,
+    started: Mutex<Vec<String>>,
+}
+struct FixedSession(Result<String, BackendError>);
+impl AudioConsumer for FixedSession {
+    fn consume_pcm_chunk(&self, _: &[u8]) {}
+}
+impl TranscriptionSession for FixedSession {
+    fn finish(&self) -> BoxFuture<'static, Result<TranscriptOutput, BackendError>> {
+        let result = self.0.clone();
+        Box::pin(async move { result.map(|text| TranscriptOutput { text, duration_ms: 60_000 }) })
+    }
+    fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+impl TranscriptionEngine for RoutedLongAsr {
+    fn start(
+        &self,
+        _: SessionId,
+        context: Arc<DictationContext>,
+        _: Arc<dyn TextStreamSink>,
+    ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
+        let provider = context.asr.provider_type.clone();
+        self.started.lock().unwrap().push(provider.clone());
+        let result = if provider == self.primary {
+            match self.primary_calls.fetch_add(1, Ordering::AcqRel) {
+                0 => Err(BackendError::new(BackendErrorCode::Provider, "quota exhausted")),
+                index => Ok(format!("primary-{index}")),
+            }
+        } else {
+            Ok(String::new())
+        };
+        Box::pin(async move { Ok(Arc::new(FixedSession(result)) as Arc<dyn TranscriptionSession>) })
+    }
+}
+
+struct OfflinePolisher;
+impl TextPolisher for OfflinePolisher {
+    fn polish(
+        &self,
+        _: SessionId,
+        _: Arc<DictationContext>,
+        _: String,
+        _: Arc<dyn TextStreamSink>,
+    ) -> BoxFuture<'static, Result<PolishOutput, BackendError>> {
+        Box::pin(async {
+            let mut offline = BackendError::new(BackendErrorCode::Provider, "offline");
+            offline.retryable = true;
+            Err(offline)
+        })
+    }
+    fn cancel(&self, _: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn long_recording_primary_recovery_after_an_empty_backup_is_classified_as_primary() {
+    for (primary, backup, polish_failed) in [
+        ("whisper", "sherpa-onnx-local", true),
+        ("sherpa-onnx-local", "whisper", false),
+    ] {
+        let archive = Arc::new(Archive {
+            pcm: audio(301),
+            discarded: Arc::new(AtomicBool::new(false)),
+        });
+        let asr = Arc::new(RoutedLongAsr {
+            primary,
+            primary_calls: AtomicUsize::new(0),
+            started: Mutex::default(),
+        });
+        let engine = PipelineDictationEngine::new(
+            Arc::new(Recorder(archive.clone())),
+            asr.clone(),
+            Arc::new(OfflinePolisher),
+        );
+        let mut context = DictationContext::default();
+        context.recording.archive_successful_recording = false;
+        context.recording.transcribe_after_stop = true;
+        context.asr_fallback = None;
+        context.asr = crate::ProviderInvocation::new(primary, primary);
+        context.failover = crate::channel_failover::Plan::for_test(
+            vec![crate::ProviderInvocation::new(backup, backup)],
+            vec![],
+        );
+        context.polish.polish_skip_max_chars = 0;
+        assert!(context.can_retry_asr(), "{primary} must have its backup");
+        let progress = Arc::new(Progress::default());
+        let id = SessionId::new();
+        engine.start(id, Arc::new(context), progress.clone()).await.unwrap();
+        let result = engine.finish(id, progress).await.unwrap();
+        let started = asr.started.lock().unwrap();
+        assert!(started.iter().any(|provider| provider == backup), "{started:?}");
+        assert!(result.raw_text.contains("primary-"), "{}", result.raw_text);
+        // The recovered primary, not the empty backup, decides whether an
+        // offline polish failure is reported.
+        assert_eq!(result.polish_failed, polish_failed, "{primary} -> {backup}");
+    }
+}
