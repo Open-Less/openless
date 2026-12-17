@@ -953,6 +953,57 @@ impl openless_core::ports::HostContextAdapter for InsertionTarget {
 }
 
 impl InsertionTarget {
+    /// Lightweight read-only check used by the insertion router. It never
+    /// writes: `Missed` only when the captured field provably did not change,
+    /// `Unknown` for every ambiguous read (focus moved, app rewrote the text,
+    /// caret relocated, no AT-SPI text) so a second route can never duplicate
+    /// the text. Only the span at the captured caret is read.
+    pub(crate) fn verify(&self, expected: &str) -> crate::routes::WriteVerification {
+        use crate::routes::WriteVerification;
+        let Ok(len) = i32::try_from(expected.chars().count()) else {
+            return WriteVerification::Unknown;
+        };
+        if expected.is_empty() {
+            return WriteVerification::Written;
+        }
+        let mut unchanged = true;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if self.target.validate().is_err() {
+                return WriteVerification::Unknown;
+            }
+            let Ok(position) = self.target.position() else {
+                return WriteVerification::Unknown;
+            };
+            if position.count == self.position.count {
+                continue;
+            }
+            // The field changed, but not by the expected span: the application
+            // rewrote or reformatted it, so a retry would risk a duplicate.
+            unchanged = false;
+            if position.count != self.position.count.saturating_add(len) {
+                return WriteVerification::Unknown;
+            }
+            let start = self.position.caret;
+            let end = start.saturating_add(len);
+            if position.caret != end {
+                return WriteVerification::Unknown;
+            }
+            let span: Result<(String,), _> =
+                self.target.proxy().method_call(TEXT, "GetText", (start, end));
+            return match span {
+                Ok((span,)) if span == expected => WriteVerification::Written,
+                _ => WriteVerification::Unknown,
+            };
+        }
+        if unchanged {
+            WriteVerification::Missed
+        } else {
+            WriteVerification::Unknown
+        }
+    }
     pub(crate) fn insert(&self, text: &str, cancelled: &AtomicBool) -> Result<(), BackendError> {
         self.target.validate()?;
         if self.target.position()? != self.position {

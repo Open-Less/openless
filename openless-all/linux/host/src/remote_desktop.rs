@@ -375,6 +375,28 @@ pub fn disable() -> Result<(), BackendError> {
     retire(protocol().revoke(true));
     protocol().finish_forget(crate::credentials::remove_remote_grant)
 }
+/// Startup restore: reuse a previously granted keyboard session without
+/// showing a permission dialog. The user must have authorized once already;
+/// otherwise this reports `Unsupported` and the UI keeps the explicit button.
+pub fn restore() -> Result<Value, BackendError> {
+    if state()
+        .lock()
+        .unwrap()
+        .live
+        .as_ref()
+        .is_some_and(|live| live.alive.load(Ordering::Acquire))
+    {
+        return Ok(status());
+    }
+    let granted = crate::credentials::read_remote_grant()
+        .ok()
+        .flatten()
+        .is_some_and(|token| valid_token(token.expose_secret()));
+    if !granted {
+        return Err(failure(BackendErrorCode::Unsupported));
+    }
+    enable()
+}
 fn symbols(text: &str) -> Result<Vec<i32>, BackendError> {
     if text.chars().count() > 4096 || text.chars().any(char::is_control) {
         return Err(failure(BackendErrorCode::Unsupported));

@@ -657,12 +657,16 @@ impl Workspace {
             });
         col()
             .w_full()
-            .h_full()
             .p(dp(16.))
             .rounded(dp(16.))
             .min_h(dp(236.))
             .justify_between()
             .bg(if active { p.subtle } else { p.bg })
+            // No `h_full`: the grid still stretches every card to the tallest
+            // row, but the card must size itself from its own content too. With
+            // a percentage height the expanded description only overflowed the
+            // box (the row height came from other cards), which pushed the
+            // activate/export/edit/delete row below the card and out of view.
             .child(col().w_full().min_w_0().child(header).child(tags))
             .child(actions.flex_shrink_0())
     }

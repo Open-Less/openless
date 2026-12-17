@@ -12,34 +12,60 @@ pub(crate) fn probe_all<'a, T>(probes: Vec<Box<dyn FnOnce() -> Option<T> + 'a>>)
     probes.into_iter().filter_map(|probe| probe()).collect()
 }
 
-struct Routes(Vec<Arc<dyn TextInserter>>);
-pub(crate) fn bind(targets: Vec<CapturedTextTarget>) -> Option<CapturedTextTarget> {
+/// Result of reading the destination field back after a route claimed success.
+/// `Unknown` must never trigger a retry: the text may already be present and a
+/// second write would duplicate it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WriteVerification {
+    /// The field holds the expected text.
+    Written,
+    /// The field is unchanged, so the route silently dropped the write.
+    Missed,
+    /// No trustworthy read-back (focus moved, app without AT-SPI, a rewrite).
+    Unknown,
+}
+
+pub(crate) type Verifier = Arc<dyn Fn(&str) -> WriteVerification + Send + Sync>;
+
+struct Routes {
+    routes: Vec<Arc<dyn TextInserter>>,
+    verify: Option<Verifier>,
+}
+pub(crate) fn bind(
+    targets: Vec<CapturedTextTarget>,
+    verify: Option<Verifier>,
+) -> Option<CapturedTextTarget> {
     let mut targets = targets.into_iter();
     let mut primary = targets.next()?;
-    if targets.len() > 0 {
-        let mut routes = vec![primary.inserter];
-        routes.extend(targets.map(|t| t.inserter));
-        primary.inserter = Arc::new(Routes(routes));
+    let first = primary.inserter.clone();
+    let mut routes = vec![first];
+    routes.extend(targets.map(|t| t.inserter));
+    // Wrap even a single route when a read-back verifier exists: a lone route
+    // that silently drops the write must still be detected and reported as a
+    // non-write instead of a false success.
+    if routes.len() > 1 || verify.is_some() {
+        primary.inserter = Arc::new(Routes { routes, verify });
     }
     Some(primary)
 }
 
 impl TextInserter for Routes {
     fn enrich_dictation_text(&self, id: SessionId, text: String, ms: u64) -> String {
-        self.0[0].enrich_dictation_text(id, text, ms)
+        self.routes[0].enrich_dictation_text(id, text, ms)
     }
     fn dictation_references(
         &self,
         id: SessionId,
     ) -> Vec<openless_core::dictation_references::Reference> {
-        self.0[0].dictation_references(id)
+        self.routes[0].dictation_references(id)
     }
     fn begin(
         &self,
         id: SessionId,
         context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
-        let routes = self.0.clone();
+        let routes = self.routes.clone();
+        let verify = self.verify.clone();
         Box::pin(async move {
             let mut sessions = Vec::new();
             for route in routes {
@@ -57,6 +83,7 @@ impl TextInserter for Routes {
             }
             Ok(Arc::new(Session {
                 sessions,
+                verify,
                 cancelled: Default::default(),
                 finished: Default::default(),
                 streamed: Default::default(),
@@ -68,9 +95,24 @@ impl TextInserter for Routes {
 #[derive(Clone)]
 struct Session {
     sessions: Vec<Arc<dyn TextInsertionSession>>,
+    verify: Option<Verifier>,
     cancelled: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
     streamed: Arc<AtomicBool>,
+}
+
+impl Session {
+    /// Read the destination field back for a route that returned success.
+    /// Runs off the async reactor because AT-SPI is a blocking D-Bus client.
+    async fn verified(&self, text: &str) -> WriteVerification {
+        let Some(verify) = self.verify.clone() else {
+            return WriteVerification::Unknown;
+        };
+        let text = text.to_owned();
+        tokio::task::spawn_blocking(move || verify(&text))
+            .await
+            .unwrap_or(WriteVerification::Unknown)
+    }
 }
 impl TextInsertionSession for Session {
     fn supports_streaming(&self) -> bool {
@@ -93,6 +135,8 @@ impl TextInsertionSession for Session {
                     "Insertion already finished",
                 ));
             }
+            let routes = this.sessions.len();
+            let mut last = None;
             for (index, session) in this.sessions.iter().enumerate() {
                 if this.cancelled.load(Ordering::Acquire)
                     || crate::session_lifecycle::capture_blocked()
@@ -103,15 +147,41 @@ impl TextInsertionSession for Session {
                     ));
                 }
                 let result = session.finish(text.clone()).await;
-                // Only retry a definite non-write, never revocation or lost acknowledgement.
-                if index + 1 == this.sessions.len()
-                    || this.streamed.load(Ordering::Acquire)
-                    || !matches!(&result, Err(e) if e.code == BackendErrorCode::Unsupported)
-                {
-                    return result;
+                let last_route = index + 1 == routes;
+                let streamed = this.streamed.load(Ordering::Acquire);
+                // Only a definite non-write may move to the next route: an
+                // explicit `Unsupported`, or a success whose read-back shows the
+                // field is still untouched. Anything uncertain stops here so the
+                // text can never be inserted twice.
+                let unsupported =
+                    matches!(&result, Err(e) if e.code == BackendErrorCode::Unsupported);
+                let claimed_write = matches!(
+                    &result,
+                    Ok(InsertOutcome::Inserted | InsertOutcome::PasteSent)
+                );
+                let missed = claimed_write
+                    && this.verified(&text).await == WriteVerification::Missed;
+                // After the first streamed chunk the tail already lives in the
+                // original field, so a miss may only be reported, never retried.
+                let retry = missed && !streamed;
+                last = Some((result, missed));
+                if last_route || (!retry && !unsupported) {
+                    break;
                 }
             }
-            unreachable!("nonempty session list")
+            let Some((result, missed)) = last else {
+                return Err(BackendError::new(
+                    BackendErrorCode::Unsupported,
+                    "No connected insertion backend",
+                ));
+            };
+            if missed {
+                return Err(BackendError::new(
+                    BackendErrorCode::Unsupported,
+                    "No insertion route wrote the text; the focused field is unchanged",
+                ));
+            }
+            result
         })
     }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
@@ -130,7 +200,10 @@ impl TextInsertionSession for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
     #[test]
     fn probes_all_backends_even_after_failure() {
         let calls = AtomicUsize::new(0);
@@ -169,6 +242,56 @@ mod tests {
             })
         }
     }
+
+    /// One verifier answer per call, defaulting to the last answer.
+    struct Scripted {
+        answers: Mutex<Vec<WriteVerification>>,
+        fallback: WriteVerification,
+    }
+    impl Scripted {
+        fn new(answers: &[WriteVerification], fallback: WriteVerification) -> Arc<Self> {
+            Arc::new(Self {
+                answers: Mutex::new(answers.to_vec()),
+                fallback,
+            })
+        }
+        fn verifier(self: &Arc<Self>) -> Option<Verifier> {
+            let this = self.clone();
+            Some(Arc::new(move |_: &str| {
+                let mut answers = this.answers.lock().unwrap();
+                if answers.is_empty() {
+                    this.fallback
+                } else {
+                    answers.remove(0)
+                }
+            }) as Verifier)
+        }
+    }
+
+    fn session(
+        codes: &[Option<BackendErrorCode>],
+        verify: Option<Verifier>,
+        streamed: bool,
+    ) -> (Session, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let sessions = codes
+            .iter()
+            .map(|code| {
+                Arc::new(Fake(code.clone(), calls.clone())) as Arc<dyn TextInsertionSession>
+            })
+            .collect();
+        (
+            Session {
+                sessions,
+                verify,
+                cancelled: Default::default(),
+                finished: Default::default(),
+                streamed: Arc::new(AtomicBool::new(streamed)),
+            },
+            calls,
+        )
+    }
+
     #[tokio::test]
     async fn failed_primary_falls_back_only_on_known_non_write() {
         for (code, expected) in [
@@ -176,19 +299,98 @@ mod tests {
             (BackendErrorCode::OutcomeUnknown, 1),
             (BackendErrorCode::Cancelled, 1),
         ] {
-            let calls = Arc::new(AtomicUsize::new(0));
-            let session = Session {
-                sessions: vec![
-                    Arc::new(Fake(Some(code), calls.clone())),
-                    Arc::new(Fake(None, calls.clone())),
-                    Arc::new(Fake(None, calls.clone())),
-                ],
-                cancelled: Default::default(),
-                finished: Default::default(),
-                streamed: Default::default(),
-            };
+            let (session, calls) = session(&[Some(code), None, None], None, false);
             assert_eq!(session.finish("text".into()).await.is_ok(), expected == 2);
             assert_eq!(calls.load(Ordering::Relaxed), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn silent_miss_falls_back_to_the_next_route() {
+        // The first route says "inserted" but the field is untouched; the
+        // second route actually writes and the read-back confirms it.
+        let script = Scripted::new(
+            &[WriteVerification::Missed, WriteVerification::Written],
+            WriteVerification::Written,
+        );
+        let (session, calls) = session(&[None, None, None], script.verifier(), false);
+        assert_eq!(
+            session.finish("补插".into()).await,
+            Ok(InsertOutcome::Inserted)
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn verified_or_unknown_writes_are_never_duplicated() {
+        for verification in [WriteVerification::Written, WriteVerification::Unknown] {
+            let script = Scripted::new(&[], verification);
+            let (session, calls) = session(&[None, None, None], script.verifier(), false);
+            assert_eq!(
+                session.finish("text".into()).await,
+                Ok(InsertOutcome::Inserted)
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn streamed_text_is_never_reinserted_by_another_route() {
+        // A streamed tail already belongs to the original field: a read-back
+        // miss may be reported, but another route must never be tried.
+        let script = Scripted::new(&[], WriteVerification::Missed);
+        let (session, calls) = session(&[None, None], script.verifier(), true);
+        let error = session.finish("streamed".into()).await.unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Unsupported);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn last_route_silent_miss_surfaces_a_non_write() {
+        let script = Scripted::new(&[], WriteVerification::Missed);
+        let (session, calls) = session(&[None], script.verifier(), false);
+        let error = session.finish("lost".into()).await.unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Unsupported);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn clipboard_fallback_is_not_treated_as_a_missed_write() {
+        struct Copied(Arc<AtomicUsize>);
+        impl TextInsertionSession for Copied {
+            fn write(
+                &self,
+                _: String,
+            ) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
+                unreachable!()
+            }
+            fn copy(&self, _: String) -> BoxFuture<'static, Result<(), BackendError>> {
+                unreachable!()
+            }
+            fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn finish(
+                &self,
+                _: String,
+            ) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Ok(InsertOutcome::CopiedFallback) })
+            }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let script = Scripted::new(&[], WriteVerification::Missed);
+        let session = Session {
+            sessions: vec![Arc::new(Copied(calls.clone())) as Arc<dyn TextInsertionSession>],
+            verify: script.verifier(),
+            cancelled: Default::default(),
+            finished: Default::default(),
+            streamed: Default::default(),
+        };
+        assert_eq!(
+            session.finish("copied".into()).await,
+            Ok(InsertOutcome::CopiedFallback)
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 }

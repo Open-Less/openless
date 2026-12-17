@@ -36,19 +36,31 @@ impl TextInserter for LinuxTextInserter {
         crate::dictation_references::references(session)
     }
     fn capture_target_for_session(&self, session: SessionId) -> Option<CapturedTextTarget> {
+        // Capture the AT-SPI field before building the routes so the same
+        // target can also serve as the read-back verifier. The verifier never
+        // writes; it only proves whether a route that claimed success actually
+        // reached the field.
+        let accessible = self
+            .accessibility
+            .capture_insertion()
+            .ok()
+            .map(Arc::new);
+        let verify: Option<routes::Verifier> = accessible.clone().map(|target| {
+            Arc::new(move |text: &str| target.verify(text)) as routes::Verifier
+        });
+        let accessible_target = accessible.map(|target| CapturedTextTarget {
+            inserter: Arc::new(FrozenInserter(Some(target.clone()))),
+            host_context: target,
+        });
         let targets = routes::probe_all(vec![
             Box::new(|| self.fcitx.capture_target_for_session(session)),
-            Box::new(|| {
-                let target = Arc::new(self.accessibility.capture_insertion().ok()?);
-                Some(CapturedTextTarget {
-                    inserter: Arc::new(FrozenInserter(Some(target.clone()))),
-                    host_context: target,
-                })
-            }),
+            Box::new(move || accessible_target),
             Box::new(|| crate::ibus::capture()),
             Box::new(|| crate::remote_desktop::capture(&self.accessibility)),
         ]);
-        if let Some(target) = routes::bind(targets) { return Some(target); }
+        if let Some(target) = routes::bind(targets, verify) {
+            return Some(target);
+        }
         let app = crate::active_window::active_input_app(&self.accessibility)?;
         Some(CapturedTextTarget {
             inserter: Arc::new(FrozenInserter(None)),

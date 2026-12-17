@@ -17,6 +17,7 @@ mod live_settings;
 mod local_asr;
 mod recording_events;
 mod shortcut_capture;
+mod startup_probe;
 mod system;
 mod typography;
 mod voice_edit;
@@ -139,23 +140,56 @@ pub fn run(renderer: Option<Renderer>) {
         let text_access = host.text_access.clone();
         let shortcuts = host.global_shortcuts.clone();
         let shutdown = host.shutdown.clone();
+        let shortcut_prefs = host.backend.as_ref().map(|b| b.get_preferences());
         std::thread::Builder::new()
             .name("openless-input-probe".into())
             .spawn(move || {
                 if shutdown.is_requested() {
                     return;
                 }
-                if text_access.enable().is_ok() {
-                    if shutdown.is_requested() {
-                        text_access.disable();
-                    } else {
-                        println!("[linux] AT-SPI2 文本目标已自动启用");
-                    }
+                // Probe every authorizable desktop channel concurrently. A cold
+                // start used to wait for one thread at a time (and never touched
+                // IBus or a granted remote-desktop keyboard), so channels stayed
+                // off until the user enabled them one by one in settings.
+                let mut probes = Vec::new();
+                if let Some(prefs) = shortcut_prefs {
+                    let shortcuts = shortcuts.clone();
+                    probes.push(startup_probe::Probe::new("global-shortcuts", move || {
+                        shortcuts
+                            .enable(&prefs)
+                            .map(|_| "桌面全局快捷键（Portal）已自动授权".to_string())
+                            .map_err(|error| error.to_string())
+                    }));
                 }
-                if !shutdown.is_requested() {
-                    let matrix = openless_linux_host::capability_matrix(&text_access, &shortcuts);
-                    log::debug!("[linux] startup capabilities: {matrix}");
+                {
+                    let access = text_access.clone();
+                    probes.push(startup_probe::Probe::new("atspi-text", move || {
+                        access
+                            .enable()
+                            .map(|_| "AT-SPI2 文本目标已自动启用".to_string())
+                            .map_err(|error| error.to_string())
+                    }));
                 }
+                probes.push(startup_probe::Probe::new("ibus-engine", || {
+                    openless_linux_host::ibus::enable()
+                        .map(|_| "IBus 输入法引擎已自动注册".to_string())
+                        .map_err(|error| error.to_string())
+                }));
+                probes.push(startup_probe::Probe::new("remote-desktop-keyboard", || {
+                    openless_linux_host::remote_desktop::restore()
+                        .map(|_| "远程桌面键盘会话已恢复".to_string())
+                        .map_err(|error| error.to_string())
+                }));
+                let outcomes = startup_probe::run_all(probes);
+                if shutdown.is_requested() {
+                    text_access.disable();
+                    shortcuts.disable();
+                    openless_linux_host::ibus::disable();
+                    return;
+                }
+                startup_probe::report(&outcomes);
+                let matrix = openless_linux_host::capability_matrix(&text_access, &shortcuts);
+                log::debug!("[linux] startup capabilities: {matrix}");
             })
             .ok();
     }
