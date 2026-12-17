@@ -1,5 +1,7 @@
-//! Local keyboard decoder. No OS handle, learning sink or network access.
+//! Local keyboard decoder. Only the opt-in `updates` managers perform I/O;
+//! decoding never touches storage or the network.
 mod engine;
+pub mod updates;
 pub use engine::NativeImeEngine;
 mod lattice;
 mod lexicon;

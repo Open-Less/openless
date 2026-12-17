@@ -5,6 +5,8 @@ use super::{
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
+mod updates;
+
 const FULL: Mode = Mode::Keys(Scheme::Full);
 
 /// External three-column TSV: case id, raw input, expected full output.
