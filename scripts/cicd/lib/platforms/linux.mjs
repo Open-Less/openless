@@ -99,12 +99,20 @@ export function checkLinux({ dryRun = false, packageArtifacts = true, env = proc
   );
   runCommand(
     'cargo',
-    ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features'],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime without default features' },
+    ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features', '--features', 'portal-tokio'],
+    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime without optional features' },
   );
   runCommand(
     'cargo',
-    ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features', '--features', 'x11-clipboard'],
+    [
+      'check',
+      '--locked',
+      '-p',
+      'openless-linux-runtime',
+      '--no-default-features',
+      '--features',
+      'portal-tokio,x11-clipboard',
+    ],
     { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime with x11-clipboard only' },
   );
 
