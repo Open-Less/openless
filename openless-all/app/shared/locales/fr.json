@@ -1959,6 +1959,8 @@
       "localModelLabel": "Modèle local",
       "localModelEmpty": "Aucun modèle local téléchargé",
       "appleSpeechLocalNote": "Apple Speech utilise le moteur intégré du système ; aucun modèle à sélectionner.",
+      "appleSpeechModelDownloading": "Téléchargement du modèle vocal du système ({{percent}} %). L’ancien moteur est utilisé en attendant.",
+      "appleSpeechModelFailed": "Impossible de télécharger le modèle vocal du système. L’ancien moteur est utilisé pour l’instant ; nouvel essai à la prochaine dictée : {{error}}",
       "localEngineNote": "Sélectionnez les modèles téléchargés dans la liste ci-dessus. Téléchargez-en d’autres et gérez-les depuis Modèles locaux.",
       "localTag": "Local",
       "llmTitle": "LLM (amélioration du texte)",

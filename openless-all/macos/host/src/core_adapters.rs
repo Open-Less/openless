@@ -72,10 +72,21 @@ pub(super) fn install(
         service.resume();
         Some(service)
     });
+    let model_backend = Arc::clone(backend);
     transcription
         .register(
             crate::asr::apple_speech::PROVIDER_ID,
-            Arc::new(crate::asr::apple_speech::AppleSpeechTranscriptionEngine),
+            Arc::new(crate::asr::apple_speech::AppleSpeechTranscriptionEngine {
+                model_progress: Arc::new(move |progress| {
+                    let backend = model_backend
+                        .lock()
+                        .as_ref()
+                        .and_then(std::sync::Weak::upgrade);
+                    if let Some(backend) = backend {
+                        backend.publish_local_asr_prepare_progress(progress);
+                    }
+                }),
+            }),
         )
         .expect("Apple system speech provider ID");
     dependencies.local_asr_runtime = Some(Arc::new(NativeLocalAsrRuntimeAdapter));

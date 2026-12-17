@@ -506,11 +506,27 @@ impl Workspace {
                     "settings.providers.tencentCloudNote",
                     cx,
                 )),
-            "apple-speech" => body.child(paragraph(
-                self.t("settings.providers.appleSpeechLocalNote"),
-                13.,
-                p.muted,
-            )),
+            "apple-speech" => {
+                use openless_core::LocalAsrPreparePhase as Phase;
+                let model = self.settings.models.apple_speech.as_ref();
+                let status = model.and_then(|update| match update.phase {
+                    Phase::Finished => None,
+                    Phase::Failed => Some(self.lang.fmt(
+                        "settings.providers.appleSpeechModelFailed",
+                        &[("error", update.error.clone().unwrap_or_default())],
+                    )),
+                    _ => Some(self.lang.fmt(
+                        "settings.providers.appleSpeechModelDownloading",
+                        &[("percent", format!("{:.0}", update.percent.unwrap_or(0.)))],
+                    )),
+                });
+                body.child(paragraph(
+                    self.t("settings.providers.appleSpeechLocalNote"),
+                    13.,
+                    p.muted,
+                ))
+                .children(status.map(|text| paragraph(text, 13., p.blue)))
+            }
             _ if editor
                 .scope
                 .descriptor()

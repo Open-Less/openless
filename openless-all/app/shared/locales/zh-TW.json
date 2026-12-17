@@ -1959,6 +1959,8 @@
       "localModelLabel": "本地模型",
       "localModelEmpty": "尚未下載本地模型",
       "appleSpeechLocalNote": "Apple 語音辨識使用系統內建引擎，無需選擇模型。",
+      "appleSpeechModelDownloading": "正在下載系統語音模型（{{percent}}%），完成前使用舊版辨識引擎。",
+      "appleSpeechModelFailed": "系統語音模型下載失敗，暫用舊版辨識引擎，下次聽寫時重試：{{error}}",
       "localEngineNote": "已下載的本地模型在上方下拉中直接選擇；更多模型在「本地模型」看板下載與管理。",
       "localTag": "本地",
       "llmTitle": "LLM 模型（潤色）",

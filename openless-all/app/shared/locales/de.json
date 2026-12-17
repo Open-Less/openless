@@ -1959,6 +1959,8 @@
       "localModelLabel": "Lokales Modell",
       "localModelEmpty": "Noch kein lokales Modell heruntergeladen",
       "appleSpeechLocalNote": "Apple Speech verwendet die integrierte System-Engine. Eine Modellauswahl ist nicht erforderlich.",
+      "appleSpeechModelDownloading": "Das Sprachmodell des Systems wird geladen ({{percent}} %). Bis dahin wird die ältere Engine verwendet.",
+      "appleSpeechModelFailed": "Das Sprachmodell des Systems konnte nicht geladen werden. Vorerst wird die ältere Engine verwendet; beim nächsten Diktat wird es erneut versucht: {{error}}",
       "localEngineNote": "Heruntergeladene lokale Modelle können oben direkt gewählt werden. Weitere Modelle findest du unter „Lokale Modelle“.",
       "localTag": "Lokal",
       "llmTitle": "LLM (Textüberarbeitung)",
