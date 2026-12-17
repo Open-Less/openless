@@ -45,8 +45,13 @@ struct InputMethodPanel {
   // The extension already converted panel pixels to vp. Reserve the bottom inset once.
   private body(): number { return Math.max(0, this.heightVp - this.inset - 54 - 8) }
   private numbers(): boolean { return this.digits && this.fits && this.body() >= 154 }
+  // Android splits the letter grid into equal rows, so an enabled number row is a
+  // full key row instead of a short strip.
+  private rows(qwerty: boolean): number { return qwerty && this.numbers() ? 5 : 4 }
   private keyHeight(qwerty: boolean = false): number {
-    return Math.max(12, Math.min(46, (this.body() - 18 - (qwerty && this.numbers() ? 34 : 0)) / 4))
+    // The qwerty column also holds the optional number row, so it owns one more gutter.
+    const gaps = qwerty && this.numbers() ? 24 : 18
+    return Math.max(12, Math.min(46, (this.body() - gaps) / this.rows(qwerty)))
   }
   build() {
     Column() {

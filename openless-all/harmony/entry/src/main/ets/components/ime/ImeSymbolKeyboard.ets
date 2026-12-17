@@ -47,7 +47,7 @@ export struct ImeSymbolBar {
         .onClick(() => { this.locked = !this.locked })
       Text('×').fontSize('25vp').fontColor(ImeTheme.secondary).width(38).height(38).textAlign(TextAlign.Center)
         .accessibilityText('返回字母键盘').onClick(() => { this.panel = '' })
-    }.width('100%').height(54).padding({ top: 16 })
+    }.width('100%').height(54).padding({ left: 12, right: 12, top: 16 })
   }
 }
 
@@ -83,7 +83,7 @@ export struct ImeSymbolKeyboard {
         Stack() {
           if (this.category === i) {
             Row() {}.width('92%').constraintSize({ maxWidth: this.h * 0.92 }).aspectRatio(1)
-              .borderRadius(this.h).backgroundColor('#1A000000')
+              .borderRadius(this.h).backgroundColor(ImeTheme.separator)
           }
           Text(icon).fontSize('17vp').maxLines(1).fontColor(i === this.category ? ImeTheme.label : ImeTheme.secondary)
         }.layoutWeight(1).height('100%').accessibilityText('符号分类：' + TITLES[i])
@@ -100,7 +100,9 @@ export struct ImeSymbolKeyboard {
     ForEach(this.otherRows(), (row: string) => {
       Row({ space: 4 }) {
         ForEach(row.split(' '), (key: string, i: number) => {
-          ImeKey({ label: key, preview: key !== '⌫', edge: i === 0 ? 1 : i === row.split(' ').length - 1 ? -1 : 0,
+          ImeKey({ label: key, preview: key !== '⌫', depth: this.panel === '数字' ? 1 : 3,
+            labelSize: this.panel === '数字' ? 18 : 20,
+            edge: i === 0 ? 1 : i === row.split(' ').length - 1 ? -1 : 0,
             color: key === '⌫' || (this.panel === '数字' && (i === 0 || i === 4)) ? '#BEC1C6' : '#FCFDFD',
             tap: () => {
               if (key === '⌫') session.backspace()

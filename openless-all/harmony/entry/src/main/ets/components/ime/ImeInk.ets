@@ -1,12 +1,23 @@
-import { inputSession as session } from '../../inputmethod/InputSession'
+import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
 import type { LivePoint } from '../../imeactor/ImeLiveController'
 import { ImeBottomRow } from './ImeKey'
+import { ImeTouchArbiter } from './ImeTouchArbiter'
+
+/** Overlay ink activation slop in vp; same role as Android touchSlop for ImeOverlayInkGate. */
+const INK_SLOP = 10
 
 @Component
 export struct ImeInk {
   @Link panel: string
   @Prop h: number = 44
   @Prop overLetters: boolean = false
+  // Overlay mode only: the letter grid's arbiter plus its gesture settings, so a
+  // stream that stays on its key keeps the key (long press / up-swipe) and ink
+  // takes over only after the finger clearly leaves that key.
+  arbiter?: ImeTouchArbiter
+  draft: string = ''
+  distance: number = 0
+  delay: number = 350
   @State choices: string[] = []
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true))
   private strokes: LivePoint[][] = []
@@ -15,6 +26,10 @@ export struct ImeInk {
   @LocalStorageProp('inkColor') color: number = 0
   private pointer: number = -1
   private revision: number = 0
+  // 0 idle, 1 gate still undecided, 2 stroke owns the stream, 3 the key path owns it.
+  private route: number = 0
+  private originX: number = 0
+  private originY: number = 0
   private clear(): void {
     this.pointer = -1
     this.revision++
@@ -23,7 +38,117 @@ export struct ImeInk {
     this.strokes = []
     this.choices = []
   }
-  aboutToDisappear(): void { this.clear() }
+  private releaseStroke(): void {
+    this.route = 0
+    imeStorage.setOrCreate('inkActive', false)
+  }
+  aboutToDisappear(): void {
+    this.clear()
+    this.releaseStroke()
+    this.arbiter?.cancel()
+  }
+  private inkColor(): string {
+    return ['#347CDC', '#777777', '#D44940'][this.color] || '#347CDC'
+  }
+  private beginStroke(x: number, y: number): void {
+    this.revision++
+    clearTimeout(this.timer)
+    this.choices = []
+    this.strokes.push([{ x: Math.max(0, Math.min(1, x / this.ctx.width)),
+      y: Math.max(0, Math.min(1, y / this.ctx.height)) }])
+    this.ctx.beginPath()
+    this.ctx.lineWidth = this.thickness
+    this.ctx.strokeStyle = this.inkColor()
+    this.ctx.lineCap = 'round'
+    this.ctx.moveTo(x, y)
+  }
+  private extendStroke(x: number, y: number): void {
+    const stroke = this.strokes[this.strokes.length - 1]
+    if (!stroke || stroke.length >= 256) return
+    stroke.push({ x: Math.max(0, Math.min(1, x / this.ctx.width)), y: Math.max(0, Math.min(1, y / this.ctx.height)) })
+    this.ctx.lineTo(x + (stroke.length === 1 ? 0.1 : 0), y)
+    this.ctx.stroke()
+  }
+  private finishStroke(): void {
+    this.pointer = -1
+    const token = this.revision
+    const owner = session.bindingVersion()
+    this.releaseStroke()
+    this.timer = setTimeout(() => {
+      const ink = this.strokes
+      this.clear()
+      if (owner !== session.bindingVersion() || !ink.length) return
+      if (this.overLetters) { session.actorHandwriting(ink); return }
+      session.commitInk(ink, () => this.revision === token + 1 && owner === session.bindingVersion(),
+        (words: string[]) => { this.choices = words })
+    }, 520)
+  }
+  /** Overlay gate: the key keeps the stream until the finger clearly leaves it. */
+  private gate(e: TouchEvent): void {
+    const arbiter = this.arbiter
+    const p = e.changedTouches[0]
+    if (!arbiter || !p) return
+    if (e.type === TouchType.Cancel) {
+      if (this.route === 2) this.finishStroke()
+      else arbiter.touch(e, '', 0)
+      this.clear()
+      this.releaseStroke()
+      return
+    }
+    if (e.touches.length > 1) {
+      arbiter.cancel()
+      if (this.route === 2) this.strokes.pop()
+      this.clear()
+      this.releaseStroke()
+      return
+    }
+    if (e.type === TouchType.Down) {
+      this.clear()
+      this.releaseStroke()
+      this.pointer = p.id
+      this.originX = p.x
+      this.originY = p.y
+      this.route = 1
+      arbiter.touch(e, this.draft, this.distance, this.delay)
+      return
+    }
+    if (p.id !== this.pointer) return
+    if (this.route === 2) {
+      if (e.type === TouchType.Up) { this.extendStroke(p.x, p.y); this.finishStroke() }
+      else this.extendStroke(p.x, p.y)
+      return
+    }
+    if (this.route === 3) {
+      arbiter.touch(e, this.draft, this.distance, this.delay)
+      return
+    }
+    if (this.route !== 1) return
+    // A held key already opened its own popup/gesture: never convert it to ink later.
+    if (!arbiter.pending(p.id)) {
+      this.route = 3
+      arbiter.touch(e, this.draft, this.distance, this.delay)
+      return
+    }
+    const dx = p.x - this.originX
+    const dy = p.y - this.originY
+    if (dx * dx + dy * dy <= INK_SLOP * INK_SLOP) {
+      arbiter.touch(e, this.draft, this.distance, this.delay)
+      return
+    }
+    // An upward-dominant drag belongs to the key (its long-press / up-swipe alternate),
+    // so the 26-key gesture keeps priority and ink never steals it.
+    if (-dy > INK_SLOP * 0.8 && -dy * 1.2 > Math.abs(dx)) {
+      this.route = 3
+      arbiter.touch(e, this.draft, this.distance, this.delay)
+      return
+    }
+    // Ink claims the pointer: drop the key press so no tap is emitted on release.
+    arbiter.cancel()
+    this.route = 2
+    imeStorage.setOrCreate('inkActive', true)
+    this.beginStroke(this.originX, this.originY)
+    this.extendStroke(p.x, p.y)
+  }
   private draw(e: TouchEvent): void {
     if (e.type === TouchType.Cancel || e.touches.length > 1) { this.clear(); return }
     const p = e.changedTouches[0]
@@ -31,44 +156,18 @@ export struct ImeInk {
     if (e.type === TouchType.Down) {
       if (this.strokes.length >= 32) return
       this.pointer = p.id
-      this.revision++
-      clearTimeout(this.timer)
-      this.choices = []
-      this.strokes.push([])
-      this.ctx.beginPath()
-      this.ctx.lineWidth = this.thickness
-      this.ctx.strokeStyle = ['#347CDC', '#777777', '#D44940'][this.color] || '#347CDC'
-      this.ctx.lineCap = 'round'
-      this.ctx.moveTo(p.x, p.y)
+      this.beginStroke(p.x, p.y)
     }
     if (p.id !== this.pointer || !this.strokes.length) return
-    const stroke = this.strokes[this.strokes.length - 1]
-    if (stroke.length < 256) {
-      stroke.push({ x: Math.max(0, Math.min(1, p.x / this.ctx.width)),
-        y: Math.max(0, Math.min(1, p.y / this.ctx.height)) })
-      this.ctx.lineTo(p.x + (stroke.length === 1 ? 0.1 : 0), p.y)
-      this.ctx.stroke()
-    }
-    if (e.type === TouchType.Up) {
-      this.pointer = -1
-      const token = this.revision
-      const owner = session.bindingVersion()
-      this.timer = setTimeout(() => {
-        const ink = this.strokes
-        this.clear()
-        if (owner !== session.bindingVersion() || !ink.length) return
-        if (this.overLetters) { session.actorHandwriting(ink); return }
-        session.commitInk(ink, () => this.revision === token + 1 && owner === session.bindingVersion(),
-          (words: string[]) => { this.choices = words })
-      }, 520)
-    }
+    if (e.type === TouchType.Up) { this.extendStroke(p.x, p.y); this.finishStroke(); return }
+    this.extendStroke(p.x, p.y)
   }
   build() {
     if (this.overLetters) {
       Canvas(this.ctx).width('100%').height(this.h * 3 + 12)
         .responseRegion([{ x: 0, y: 0, width: '100%', height: this.h * 2 + 12 },
           { x: '15%', y: this.h * 2 + 12, width: '70%', height: this.h }])
-        .onTouch((e: TouchEvent) => { e.stopPropagation(); this.draw(e) })
+        .onTouch((e: TouchEvent) => { e.stopPropagation(); this.gate(e) })
     } else {
       this.pad()
     }
@@ -77,16 +176,18 @@ export struct ImeInk {
     Column({ space: 6 }) {
       Row() {
         Canvas(this.ctx).layoutWeight(1).height('100%').onTouch((e: TouchEvent) => this.draw(e))
-        Column() {
-          Text('⌫').height(36).onClick(() => {
-            const pending = this.strokes.length > 0
-            this.clear()
-            if (!pending) session.backspace(false, true)
-          })
+        Column({ space: 2 }) {
+          Text('⌫').height(36).width('100%').fontSize('19vp').textAlign(TextAlign.Center).borderRadius(6)
+            .backgroundColor($r('app.color.ime_key_background')).onClick(() => {
+              const pending = this.strokes.length > 0
+              this.clear()
+              if (!pending) session.backspace(false, true)
+            })
           ForEach(this.choices.slice(1, 5), (word: string) => {
-            Text(word).layoutWeight(1).onClick(() => session.replaceInk(word))
+            Text(word).layoutWeight(1).width('100%').fontSize('16vp').maxLines(1).textAlign(TextAlign.Center)
+              .borderRadius(6).backgroundColor($r('app.color.ime_key_background')).onClick(() => session.replaceInk(word))
           })
-        }.width(48).height('100%')
+        }.width(56).height('100%')
       }.width('100%').layoutWeight(1).backgroundColor($r('app.color.ime_panel_background'))
       ImeBottomRow({ panel: $panel, h: this.h })
     }.width('100%').height('100%')

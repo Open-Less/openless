@@ -191,7 +191,7 @@ export struct ImeFunctionPanels {
           Text(item === '数字行' ? (this.digits ? '数字行 ✓' : '数字行') : item).fontSize('15vp')
             .fontColor(ImeTheme.label).maxLines(1).minFontSize('10vp').maxFontSize('15vp')
             .width('100%').height('100%').textAlign(TextAlign.Center).onClick(() => this.select(item))
-        }.backgroundColor(ImeTheme.key).borderRadius(8)
+        }.backgroundColor(ImeTheme.key).borderRadius(10)
       })
     }.columnsTemplate(cols === 3 ? '1fr 1fr 1fr' : '1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr')
     .columnsGap(6).rowsGap(6).height('100%').width('100%')
@@ -201,12 +201,16 @@ export struct ImeFunctionPanels {
       if (this.panel === '工具') {
         Swiper() {
           ForEach(this.tools, (page: string[]) => {
-            Column() { this.grid(page, 4) }.padding({ bottom: 22 }).height('100%').width('100%')
+            Column() {
+              Column() { this.grid(page, 4) }.padding(10).backgroundColor(ImeTheme.panel)
+                .borderRadius(14).width('100%').layoutWeight(1)
+            }.padding({ left: 4, right: 4, top: 4, bottom: 22 }).height('100%').width('100%')
           })
         }.loop(false).height(Math.min(152, this.h * 4 + 18)).width('100%')
       } else if (this.panel === '键盘') {
         if (this.notice) { Text(this.notice).fontSize('13vp').maxLines(2).fontColor(ImeTheme.label) }
-        Column() { this.grid(this.layouts, 3) }.layoutWeight(1).width('100%')
+        Column() { this.grid(this.layouts, 3) }.padding(10).backgroundColor(ImeTheme.panel)
+          .borderRadius(14).width('100%').layoutWeight(1)
       }
       else if (this.panel === '语音') { ImeVoice({ panel: $panel }) }
       else if (this.panel === '剪贴板') { ImeClipboard() }

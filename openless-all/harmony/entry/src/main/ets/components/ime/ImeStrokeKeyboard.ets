@@ -82,15 +82,16 @@ export struct ImeStrokeKeyboard {
       ForEach(this.rows, (row: string[]) => {
         Row({ space: 4 }) {
           ForEach(row, (key: string) => {
-            ImeKey({ label: key, tap: () => this.press(key) })
+            ImeKey({ label: key, labelSize: key.length > 1 ? 15 : 20,
+              color: key === '＊' || key.length === 1 ? '#FCFDFD' : '#BEC1C6', tap: () => this.press(key) })
           })
         }.width('100%').layoutWeight(1)
       })
       Row({ space: 4 }) {
-        ImeKey({ label: '符', tap: () => { this.panel = '符号' } })
-        ImeKey({ label: '空格', weight: 2, tap: () => { if (this.code) this.choose(this.words[0]); else session.space() } })
+        ImeKey({ label: '符', color: '#BEC1C6', tap: () => { this.panel = '符号' } })
+        ImeKey({ label: '空格', weight: 2, hold: 'voice', tap: () => { if (this.code) this.choose(this.words[0]); else session.space() } })
         ImeKey({ label: '中', language: true, tap: () => session.toggleLanguage() })
-        ImeKey({ label: '回车', tap: () => session.enter() })
+        ImeKey({ label: '回车', labelSize: 15, color: '#BEC1C6', tap: () => session.enter() })
       }.width('100%').layoutWeight(1)
     }.width('100%').height(this.h * 4 + 18)
   }

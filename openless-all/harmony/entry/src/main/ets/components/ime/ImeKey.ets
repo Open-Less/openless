@@ -17,12 +17,16 @@ export struct ImeKey {
   @Prop weight: number = 1
   @Prop color: string = '#FCFDFD'
   @Prop hold: string = ''
+  // Android numeric layers use a 1 dp shadow strip and a flatter cap; letters use 3 dp.
+  @Prop depth: number = 3
   @LocalStorageProp('swipeSymbols') swipe: boolean = true
   @LocalStorageProp('keyPopup') popup: boolean = true
   @LocalStorageProp('secondaryPreview') showHint: boolean = true
   @LocalStorageProp('holdDelay') delay: number = 350
   @LocalStorageProp('actorActive') live: boolean = false
+  @LocalStorageProp('inkActive') inkStroke: boolean = false
   @State pressed: boolean = false
+  @State sliding: boolean = false
   tap: () => void = () => {}
   arbiter?: ImeTouchArbiter
   code: string = ''
@@ -40,10 +44,39 @@ export struct ImeKey {
     }, this.hold ? () => session.actorLiteral(this.hold) : undefined, this.preview && !!this.hint)
   }
 
+  private function(): boolean {
+    return this.color === '#BEC1C6'
+  }
+
+  // Mirror ImePalette: pressed function/enter caps flatten to the key colour,
+  // every other cap sinks to the pressed colour.
   private cap(): ResourceColor {
-    if (this.pressed) return this.color === '#1CC58E' ? '#149D72' : ImeTheme.action
-    if (this.color === '#BEC1C6') return ImeTheme.functionKey
+    if (this.pressed) return this.function() || this.color === '#1CC58E' ? ImeTheme.key : ImeTheme.action
+    if (this.function()) return ImeTheme.functionKey
     return this.color === '#FCFDFD' ? ImeTheme.key : this.color === '#1CC58E' ? ImeTheme.accent : this.color
+  }
+
+  private capShadow(): ResourceColor {
+    if (this.pressed) return Color.Transparent
+    return this.color === '#FCFDFD' ? ImeTheme.shadow : $r('app.color.ime_function_shadow')
+  }
+
+  /** Android paints the secondary glyph in the top-right corner, not above the letter. */
+  private showSecondary(): boolean {
+    if (!this.hint || !this.showHint) return false
+    return this.swipe || !!this.hold
+  }
+
+  private hintText(): string {
+    return this.hold || this.legend || this.hint
+  }
+
+  /** Android key popup: one large glyph, smaller for digits, smallest for words. */
+  private popupSize(): string {
+    const text = this.alternate || this.label
+    if (text.length > 1) return '16vp'
+    const code = text.charCodeAt(0)
+    return code >= 48 && code <= 57 ? '24vp' : '27vp'
   }
 
   private ink(): ResourceColor {
@@ -79,6 +112,7 @@ export struct ImeKey {
       this.deleteSteps = -1
       return
     }
+    this.sliding = false
     if (this.dragging || this.owner !== session.bindingVersion()) return
     if (this.consumed && this.hold === 'voice') {
       if (cancel) session.cancelVoiceHold()
@@ -127,9 +161,12 @@ export struct ImeKey {
         this.deleteSteps = dy > 48 || dx > -20 ? 0 : Math.min(128, Math.floor(-dx / 20))
         return
       }
-      if (this.hold === 'voice' && !this.consumed && Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      // A live overlay stroke owns the surface: the space row keeps its drag disabled.
+      if (this.hold === 'voice' && !this.consumed && !this.inkStroke && Math.abs(dx) > 18 &&
+        Math.abs(dx) > Math.abs(dy) * 1.2) {
         this.dragging = true
         this.consumed = true
+        this.sliding = true
       }
       if (this.dragging) {
         const steps = Math.trunc(dx / 14)
@@ -158,7 +195,11 @@ export struct ImeKey {
         Span(this.label === '中' ? '/EN' : '/中').fontColor(this.secondaryInk()).fontSize('11vp')
       }.maxLines(1)
     } else if (this.label === '空格') {
-      Polyline().width(30).height(10).points([[1, 2], [1, 8], [29, 8], [29, 2]]).stroke(this.secondaryInk()).strokeWidth(2).fill(Color.Transparent)
+      if (this.sliding) {
+        Text('◀ 移动光标 ▶').fontSize('10vp').maxLines(1).fontColor(ImeTheme.accent)
+      } else {
+        SymbolGlyph($r('sys.symbol.mic')).fontSize('17vp').fontColor([this.secondaryInk()])
+      }
     } else if (this.punctuation) {
       // Center the ink rather than the font's full-width punctuation advance.
       Stack() {
@@ -171,32 +212,47 @@ export struct ImeKey {
         }
       }.width(12).height(12).translate({ y: 1 })
     } else {
-      Column() {
-        if (this.hint && (this.hold || this.legend) && this.showHint && (this.swipe || this.legend !== this.hint)) {
-          Text(this.hold || this.legend).fontSize('11vp').maxLines(1).minFontSize('8vp').maxFontSize('11vp').fontColor(this.secondaryInk()).height('35%')
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Row() {
+          Text(this.label).fontSize(`${this.labelSize}vp`).fontColor(this.ink()).maxLines(1).textAlign(TextAlign.Center)
+            .minFontSize('9vp').maxFontSize(`${this.labelSize}vp`).width('100%')
+            .translate({ y: this.showSecondary() ? 2.2 : 0 })
+        }.width('100%').height('100%')
+        if (this.showSecondary()) {
+          Text(this.hintText()).fontSize('10vp').maxLines(1).minFontSize('8vp').maxFontSize('10vp')
+            .fontColor(this.secondaryInk()).margin({ top: 2.5, right: 4.5 })
+            .constraintSize({ maxWidth: '62%' })
         }
-        Text(this.label).fontSize(`${this.labelSize}vp`).fontColor(this.ink()).maxLines(1)
-          .minFontSize('10vp').maxFontSize(`${this.labelSize}vp`).layoutWeight(1)
       }.width('100%').height('100%')
     }
   }
 
   build() {
     Stack() {
-      Stack() {
-        this.face()
-      }.width('100%').height('100%').borderRadius(5.5).backgroundColor(this.cap())
-      .border({ width: 0.5, color: this.pressed ? '#55FFFFFF' : ImeTheme.stroke })
-      .shadow({ radius: 1, color: this.pressed ? Color.Transparent : this.color === '#FCFDFD' ? ImeTheme.shadow : $r('app.color.ime_function_shadow'), offsetY: 1 })
-      .translate({ y: this.pressed ? 1 : 0 })
+      // Cap plus a hard bottom strip (Android shadowHeight): the key reads as a
+      // physical cap instead of a flat rectangle with a blurred drop shadow.
+      Column() {
+        Stack() {
+          this.face()
+        }.width('100%').layoutWeight(1).borderRadius(5.5).backgroundColor(this.cap())
+        .border({ width: 0.5, color: this.pressed ? '#55FFFFFF' : ImeTheme.stroke })
+        .translate({ y: this.pressed ? 1 : 0 })
+        Row().width('100%').height(this.depth).borderRadius(5.5).backgroundColor(this.capShadow())
+      }.width('100%').height('100%')
       if (this.preview && this.popup && this.pressed) {
-        Text(this.alternate || this.label).fontSize('30vp').fontColor(ImeTheme.label).textAlign(TextAlign.Center)
-          .maxLines(1).minFontSize('14vp').maxFontSize('30vp').width(54).height(50)
-          .backgroundColor(ImeTheme.key).borderRadius(10).shadow({ radius: 7, color: '#45000000', offsetY: 2 })
-          .position({ x: '50%', y: 0 }).translate({ x: -27 + this.edge * 13, y: -53 })
+        Text(this.alternate || this.label).fontSize(this.popupSize()).fontColor(this.alternate ? '#FFFFFF' : this.ink())
+          .fontWeight(this.alternate ? FontWeight.Medium : FontWeight.Normal)
+          .textAlign(TextAlign.Center).maxLines(1).minFontSize('12vp').maxFontSize(this.popupSize())
+          .width(52).height(34)
+          .backgroundColor(this.alternate ? ImeTheme.accent : ImeTheme.key)
+          .borderRadius(this.alternate ? 11 : 12)
+          .border({ width: 0.5, color: ImeTheme.separator })
+          .shadow({ radius: 8, color: '#33000000', offsetY: 3 })
+          .position({ x: '50%', y: 0 }).translate({ x: -26 + this.edge * 14, y: -26 })
           .hitTestBehavior(HitTestMode.None)
       }
-    }.height('100%').layoutWeight(this.weight).borderRadius(5.5).clip(false)
+    }
+    .height('100%').layoutWeight(this.weight).borderRadius(5.5).clip(false)
     .accessibilityText(this.language ? `${this.label}，切换语言` : this.label)
     .onAreaChange((previous: Area, current: Area) => this.measure(current))
     .onTouch((e: TouchEvent) => this.touch(e))
@@ -217,7 +273,7 @@ export struct ImeBottomRow {
       ImeKey({ label: this.zh ? '，' : ',', punctuation: true, preview: true, tap: () => session.insertSymbol(this.zh ? '，' : ',') })
       ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: 14, weight: 2.8, hold: 'voice', tap: () => session.space() })
       ImeKey({ label: this.zh ? '。' : '.', punctuation: true, preview: true, tap: () => session.insertSymbol(this.zh ? '。' : '.') })
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, color: '#BEC1C6', tap: () => session.toggleLanguage() })
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, tap: () => session.toggleLanguage() })
       ImeKey({ label: this.enter, labelSize: 16, weight: 1.6, color: ['换行', '回车', 'return', 'enter', '↵'].includes(this.enter.toLowerCase()) ? '#BEC1C6' : '#1CC58E', tap: () => session.enter() })
     }.width('100%').height(this.h)
   }

@@ -63,6 +63,12 @@ export class ImeTouchArbiter {
     if (this.order.some((c: Contact) => c.key.code === code)) this.cancel()
   }
 
+  /** True while this pointer still owns a plain press with no popup/gesture taken. */
+  pending(id: number): boolean {
+    const c = this.active.get(id)
+    return !!c && !c.done && !c.cancelled && !c.multi && !c.swipe && !c.popup && !c.held
+  }
+
   private hit(x: number, y: number, raw: string): KeyTarget | undefined {
     const next = continuations(raw)
     let best: KeyTarget | undefined = undefined

@@ -11,6 +11,7 @@ struct Candidates {
   @LocalStorageLink('actorRows') rows: LiveRow[] = []
   @LocalStorageProp('candidateSize') candidateSize: number = 1
   @LocalStorageProp('candidates') words: string[] = []
+  @State private trackWidth: number = 0
   private labels(): string[] {
     return this.live ? this.rows.map((r: LiveRow) => session.actorCandidateLabel(r)) : this.words
   }
@@ -21,21 +22,56 @@ struct Candidates {
     } else session.selectCandidate(i, text)
     this.panel = ''
   }
+  private fontVp(): number {
+    return [16, 18.5, 22][this.candidateSize] || 18.5
+  }
+  // Full-width CJK counts as one advance, Latin as ~0.55. Mirrors the Android text
+  // measurement used to decide that a label can no longer fit a single cell.
+  private natural(text: string): number {
+    let units = 0
+    for (let i = 0; i < text.length; i++) units += text.charCodeAt(i) >= 0x2E80 ? 1 : 0.55
+    return units * this.fontVp() + 20
+  }
+  private cell(): number {
+    return this.trackWidth > 0 ? Math.max(48, this.trackWidth / 4) : 72
+  }
+  private wide(text: string): boolean {
+    return this.trackWidth > 0 && this.natural(text) > this.cell() - 4
+  }
   @Builder items() {
     ForEach(this.labels(), (text: string, i: number) => {
-      Text(text).height(36).padding({ left: 11, right: 11 }).fontSize(`${[17, 19, 23][this.candidateSize] || 19}vp`).maxLines(1)
-        .fontColor(i === 0 ? ImeTheme.accent : ImeTheme.label).onClick(() => this.choose(i, text))
+      if (this.expanded) {
+        if (this.wide(text)) {
+          // A long sentence owns its whole row: no ellipsis, wraps onto as many lines as needed.
+          Text(text).fontSize(`${this.fontVp()}vp`).fontColor(i === 0 ? ImeTheme.accent : ImeTheme.label)
+            .textAlign(TextAlign.Center).onClick(() => this.choose(i, text))
+            .width('100%').constraintSize({ minHeight: 46 })
+            .padding({ left: 5, right: 5, top: 6, bottom: 6 })
+        } else {
+          Text(text).fontSize(`${this.fontVp()}vp`).fontColor(i === 0 ? ImeTheme.accent : ImeTheme.label)
+            .textAlign(TextAlign.Center).onClick(() => this.choose(i, text))
+            .width(this.cell()).height(46).padding({ left: 5, right: 5 })
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      } else {
+        Text(text).fontSize(`${this.fontVp()}vp`).fontColor(i === 0 ? ImeTheme.accent : ImeTheme.label)
+          .textAlign(TextAlign.Center).onClick(() => this.choose(i, text))
+          .height(34).constraintSize({ minWidth: 42 }).padding({ left: 12, right: 12 })
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .backgroundColor($r('app.color.ime_candidate_chip')).borderRadius(10)
+      }
     }, (text: string, i: number) => `${i}:${text}`)
   }
   build() {
     Scroll() {
       if (this.expanded) {
-        Flex({ wrap: FlexWrap.Wrap }) { this.items() }.width('100%')
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) { this.items() }.width('100%')
       } else {
-        Row() { this.items() }
+        Row({ space: 2 }) { this.items() }.height('100%')
       }
     }.scrollable(this.expanded ? ScrollDirection.Vertical : ScrollDirection.Horizontal)
     .align(Alignment.TopStart).scrollBar(BarState.Off).width('100%').height('100%')
+    .onAreaChange((_previous: Area, current: Area) => { this.trackWidth = Number(current.width) })
     .onReachEnd(() => { if (!this.live) session.loadMoreCandidates() })
   }
 }
@@ -54,7 +90,7 @@ export struct ImeHeaderBar {
   @LocalStorageProp('actorRows') rows: LiveRow[] = []
   @LocalStorageProp('candidates') words: string[] = []
   @Builder brand() {
-    Image($r('app.media.openless_icon')).width(28).height(28).borderRadius(7).objectFit(ImageFit.Contain)
+    Image($r('app.media.openless_icon')).width(26).height(26).borderRadius(6).objectFit(ImageFit.Contain)
   }
   private actions: string[] = ['工具', '键盘', '剪贴板', '收起']
   private icons: string[] = ['close', 'keyboard', 'copy', 'chevron_down']
@@ -65,17 +101,17 @@ export struct ImeHeaderBar {
     // The native panel clips negative coordinates. Float into its transparent top gutter.
     Stack({ alignContent: Alignment.BottomStart }) {
       if (this.draft && (!this.panel || this.panel === '候选')) {
-        Text(this.draft).fontColor(ImeTheme.label).fontSize('14vp').height(19).constraintSize({ maxWidth: '96%' })
-          .padding({ left: 9, right: 9 }).backgroundColor(ImeTheme.keyboard).borderRadius(6)
+        Text(this.draft).fontColor(ImeTheme.label).fontSize('13vp').height(18).constraintSize({ maxWidth: '96%' })
+          .padding({ left: 9, right: 9 }).backgroundColor(ImeTheme.key).borderRadius(8)
           .position({ x: 0, y: 0 }).zIndex(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .onClick(() => session.commitRawPreedit(this.draft))
         Row() {
-          Stack() { this.brand() }.width(36).height(36).accessibilityText('OpenLess 工具')
-            .onClick(() => { this.panel = '工具' })
+          Stack() { this.brand() }.width(32).height(32).borderRadius(9).backgroundColor(ImeTheme.key)
+            .accessibilityText('OpenLess 工具').onClick(() => { this.panel = '工具' })
           Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(36)
           Text(this.panel === '候选' ? '⌃' : '⌄').fontSize(22).width(44).height(36).textAlign(TextAlign.Center)
             .onClick(() => { this.panel = this.panel ? '' : '候选' })
-        }.height(38).width('100%')
+        }.height(36).width('100%')
       } else {
         Row() {
           if (!this.panel && (this.live ? this.rows.length : this.words.length) > 0) {
@@ -89,7 +125,7 @@ export struct ImeHeaderBar {
                 SymbolGlyph(symbolOf(this.icons[i])).fontSize('20vp')
                   .fontColor([this.panel === name ? ImeTheme.accent : ImeTheme.label])
               }
-            }.width(36).height(32).borderRadius(8).backgroundColor(ImeTheme.key)
+            }.width(32).height(32).borderRadius(i === 0 && !this.panel ? 9 : 16).backgroundColor(ImeTheme.key)
               .accessibilityText(i === 0 ? (this.panel ? '关闭' : 'OpenLess 工具') : name).onClick(() => {
                 if (name === '收起') session.hide()
                 else if (i === 0 && this.panel) this.panel = ''

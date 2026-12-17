@@ -50,6 +50,10 @@
       "value": "#FCFDFD"
     },
     {
+      "name": "ime_candidate_chip",
+      "value": "#EFF1F3"
+    },
+    {
       "name": "ime_function_background",
       "value": "#BEC1C6"
     },

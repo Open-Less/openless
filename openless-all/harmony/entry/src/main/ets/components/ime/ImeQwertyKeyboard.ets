@@ -1,4 +1,4 @@
-import { inputSession as session } from '../../inputmethod/InputSession'
+import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
 import { ImeInk } from './ImeInk'
 import type { LivePoint } from '../../imeactor/ImeLiveController'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
@@ -110,7 +110,7 @@ export struct ImeQwertyKeyboard {
   @Builder letters(keys: string, tips: string) {
     ForEach(keys.split(''), (key: string, i: number) => {
       ImeKey({ label: this.zh || this.shift ? key.toUpperCase() : key, hint: tips[i], legend: this.legend(key, tips[i]), preview: true,
-        edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: 21,
+        edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: 20,
         arbiter: this.arbiter, code: key, tap: () => this.typeLetter(key) })
     })
   }
@@ -119,14 +119,17 @@ export struct ImeQwertyKeyboard {
       if (this.digits) {
         Row({ space: 4 }) {
           ForEach('1234567890'.split(''), (d: string) => {
-            ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0, labelSize: 16, tap: () => session.actorLiteral(d) })
+            ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0, labelSize: 18, tap: () => session.actorLiteral(d) })
           })
-        }.height(28).width('100%')
+        }.height(this.h).width('100%')
       }
       Stack() {
         this.letterGrid()
         if (this.live && this.mode === 'OverlayHandwriting' && this.pro && session.actorProConfig().handwriting) {
-          ImeInk({ panel: $panel, h: this.h, overLetters: true })
+          ImeInk({ panel: $panel, h: this.h, overLetters: true, arbiter: this.arbiter,
+            draft: this.zh ? (imeStorage.get<string>('preedit') || '') : '',
+            distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
+            delay: imeStorage.get<number>('holdDelay') || 350 })
         }
       }.width('100%').height(this.h * 3 + 12)
       ImeBottomRow({ panel: $panel, h: this.h })

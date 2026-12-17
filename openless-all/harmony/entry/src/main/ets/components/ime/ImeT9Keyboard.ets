@@ -61,7 +61,7 @@ export struct ImeT9Keyboard {
         Row({ space: 4 }) {
           ImeKey({ label: '符号', color: '#BEC1C6', tap: () => { this.panel = '符号' } })
           ImeKey({ label: this.holding ? '松开发送' : '空格', hold: 'voice', tap: () => session.space() })
-          ImeKey({ label: '中', language: true, color: '#BEC1C6', tap: () => session.toggleLanguage() })
+          ImeKey({ label: '中', language: true, tap: () => session.toggleLanguage() })
           ImeKey({ label: this.enter, color: '#BEC1C6', tap: () => session.enter() })
         }.width('100%').height(this.h)
       }.layoutWeight(1)
