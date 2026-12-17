@@ -2418,7 +2418,7 @@ export struct StylePage {
             Stack() {
               Row().width(13.3).height(1.65).borderRadius(1).backgroundColor(Palette.text1())
               Row().height(13.3).width(1.65).borderRadius(1).backgroundColor(Palette.text1())
-            }.opacity(this.stylesEditing ? 1 : 0)
+            }.width(18).height(18).opacity(this.stylesEditing ? 1 : 0)
               .animation({ duration: this.reduceStyleMotion ? 0 : 180, curve: Curve.EaseOut })
               .rotate({ angle: this.stylesEditing ? 45 : -45 })
               .scale({ x: this.stylesEditing ? 1 : 0.45, y: this.stylesEditing ? 1 : 0.45 })
@@ -2436,9 +2436,8 @@ export struct StylePage {
             }
           }.width(44).height(44).padding(0).backgroundColor($r('app.color.subpage_glass'))
             .border({ width: 0.75, color: Palette.glassEdge() })
-            .id('style-import-open').accessibilityText('添加风格').enabled(!this.busy && !this.stylesEditing)
-            .bindMenu([{ value: '创建自定义风格', action: () => this.startCreate() },
-              { value: '导入官方风格包', action: () => { this.importZip(); } }])
+            .id('style-import-open').accessibilityText('导入风格包').enabled(!this.busy && !this.stylesEditing)
+            .onClick(() => { this.importZip(); })
         }.height(44).clip(true).opacity(this.stylesEditing ? 0 : 1)
           .animation({ duration: this.reduceStyleMotion ? 0 : 180, curve: Curve.EaseOut })
           .width(this.stylesEditing ? 0 : 54).translate({ x: this.stylesEditing ? 18 : 0 })
@@ -2682,8 +2681,9 @@ export struct StylePage {
       })
     } else {
       Column({ space: 12 }) {
-        ForEach(this.packs, (pack: StylePack) => {
+        ForEach(this.packs, (pack: StylePack, index: number) => {
           InstalledStyleCard({
+            reduceMotion: this.reduceStyleMotion, actionDelay: Math.min(index, 6) * 24,
             name: this.styleName(pack), description: this.styleDescription(pack),
             active: pack.id === this.active && pack.enabled !== false,
             editing: this.stylesEditing, removable: pack.kind !== 'builtin',
