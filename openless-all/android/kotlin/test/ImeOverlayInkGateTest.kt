@@ -36,6 +36,30 @@ class ImeOverlayInkGateTest {
         assertFalse(gate.claiming)
     }
 
+    @Test fun aSteepUpSwipeBelongsToTheKeyThatOwnsIt() {
+        gate.begin(0, 100f, 100f, eligible = true, upSwipe = true)
+        assertFalse(gate.claim(101f, 80f, keyOwnsStream = true))
+        assertFalse(gate.claim(102f, 60f, keyOwnsStream = true))
+        assertFalse(gate.claim(102f, 46f, keyOwnsStream = true))
+        assertFalse(gate.claiming)
+        // The key committed to its swipe; the stream can still never become ink.
+        gate.abandon()
+        assertFalse(gate.claim(160f, 46f, keyOwnsStream = true))
+    }
+
+    @Test fun aMostlySidewaysDragOnTheSameKeyIsStillAStroke() {
+        gate.begin(0, 100f, 100f, eligible = true, upSwipe = true)
+        assertFalse(gate.claim(103f, 99f, keyOwnsStream = true))
+        assertTrue(gate.claim(140f, 70f, keyOwnsStream = true))
+        assertTrue(gate.claiming)
+    }
+
+    @Test fun aKeyWithoutASwipeNeverReservesUpwardDrags() {
+        gate.begin(0, 100f, 100f, eligible = true, upSwipe = false)
+        assertTrue(gate.claim(101f, 60f, keyOwnsStream = true))
+        assertTrue(gate.claiming)
+    }
+
     @Test fun releasedPointerCannotBeReclaimed() {
         gate.begin(1, 10f, 10f, eligible = true)
         gate.end()

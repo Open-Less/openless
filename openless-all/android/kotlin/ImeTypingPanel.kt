@@ -2447,10 +2447,15 @@ internal class ImeTypingPanel(
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     recycleInkDown()
-                    val action = specOf(hit(event.x, event.y))?.action
+                    val spec = specOf(hit(event.x, event.y))
+                    val action = spec?.action
                     val letter = event.pointerCount == 1 && action is ImeKeyAction.Text &&
                         action.value.length == 1 && action.value[0].isLetter()
-                    inkGate.begin(event.getPointerId(0), event.x, event.y, letter)
+                    // A letter key that owns an up-swipe keeps every steep upward drag;
+                    // that drag is its secondary character, never a stroke.
+                    val upSwipe = letter && spec?.secondary != null &&
+                        uxPrefs.getBoolean("ime_swipe_symbols", true)
+                    inkGate.begin(event.getPointerId(0), event.x, event.y, letter, upSwipe)
                     if (letter) inkDown = MotionEvent.obtain(event)
                 }
                 MotionEvent.ACTION_MOVE -> {
