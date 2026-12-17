@@ -5,6 +5,20 @@ import java.util.Collections
 const val WordLimit = 20
 private const val MaxWords = 4096
 
+private fun String.withinWordLimit(): Boolean = length <= WordLimit
+private fun String.hasWordControl(): Boolean = any(Char::isISOControl)
+private fun String.isValidWordDraft(): Boolean = withinWordLimit() && !hasWordControl()
+
+/** A seeded Edit draft may be over-limit or contain controls; only a non-worsening correction is accepted. */
+private fun String.acceptsAsCorrection(next: String): Boolean {
+    if (next.isValidWordDraft()) return true
+    if (isValidWordDraft()) return false
+    if (next.length > length) return false
+    val controls = count(Char::isISOControl)
+    val nextControls = next.count(Char::isISOControl)
+    return nextControls <= controls && (next.length < length || nextControls < controls)
+}
+
 /** A complete, admitted dictionary. Visibility limits selection, never duplicate detection. */
 data class VocabularyWord(
     val id: String,
@@ -143,7 +157,8 @@ class VocabularySecondaryState private constructor(
     val locked get() = pending != null || removal != null || uncertain
     val atCapacity get() = words.size >= MaxWords
     val canSubmit get() = (panel == VocabularyPanel.Add || panel == VocabularyPanel.Edit) &&
-        !locked && draft.isNotBlank() && !duplicate && (panel == VocabularyPanel.Edit || !atCapacity)
+        !locked && draft.isNotBlank() && draft.isValidWordDraft() && !duplicate &&
+        (panel == VocabularyPanel.Edit || !atCapacity)
     val allSelected get() = visible.isNotEmpty() && selected.size == visible.size
 
     fun input(action: VocabularyAction) = VocabularyEvent.Input(this, action)
@@ -179,7 +194,7 @@ class VocabularySecondaryState private constructor(
             VocabularyPanel.Edit -> when (action) {
                 is VocabularyAction.Edit -> {
                     val text = action.text
-                    if (text.length > WordLimit || text.any(Char::isISOControl) || text == draft) return stay()
+                    if (text == draft || !draft.acceptsAsCorrection(text)) return stay()
                     val normalized = text.trim().lowercase()
                     val editingId = frame.editing?.id
                     val exists = normalized.isNotEmpty() && words.any {
@@ -196,7 +211,7 @@ class VocabularySecondaryState private constructor(
             VocabularyPanel.Add -> when (action) {
                 is VocabularyAction.Edit -> {
                     val text = action.text
-                    if (text.length > WordLimit || text.any(Char::isISOControl) || text == draft) return stay()
+                    if (text == draft || !text.isValidWordDraft()) return stay()
                     val normalized = text.trim().lowercase()
                     // An authoritative duplicate may not be present in the local snapshot.
                     // Keep the rejection (and the current toast lifetime) for equivalent edits.
@@ -223,9 +238,14 @@ class VocabularySecondaryState private constructor(
             }
             VocabularyPanel.None -> if (selecting) select(action) else when (action) {
                 VocabularyAction.Add -> next(idle().copy(panel = VocabularyPanel.Add))
-                is VocabularyAction.EditWord -> if (action.word.id in words.map { it.id }) {
-                    next(idle().copy(panel = VocabularyPanel.Edit, draft = action.word.phrase, editing = action.word))
-                } else stay()
+                is VocabularyAction.EditWord -> words.firstOrNull { it.id == action.word.id }?.let { word ->
+                    val normalized = word.phrase.trim().lowercase()
+                    val duplicate = normalized.isNotEmpty() && words.any {
+                        it.id != word.id && it.phrase.trim().lowercase() == normalized
+                    }
+                    next(idle().copy(panel = VocabularyPanel.Edit, draft = word.phrase, editing = word,
+                        duplicate = duplicate))
+                } ?: stay()
                 is VocabularyAction.ToggleEnabled -> if (words.any { it.id == action.id }) {
                     send(VocabularyEffect.SetEnabled(action.id, action.enabled))
                 } else stay()

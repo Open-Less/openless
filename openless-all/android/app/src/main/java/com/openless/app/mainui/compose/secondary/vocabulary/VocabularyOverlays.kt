@@ -23,7 +23,8 @@ import com.openless.app.mainui.compose.designsystem.mochi.OpenLessTextField
 @Composable
 internal fun WordButton(
     label: String, enabled: Boolean, click: () -> Unit, glyph: String? = null,
-    danger: Boolean = false, modifier: Modifier = Modifier, icon: (@Composable (Color) -> Unit)? = null,
+    danger: Boolean = false, modifier: Modifier = Modifier, stateText: String? = null,
+    icon: (@Composable (Color) -> Unit)? = null,
 ) {
     val t = OpenLessTheme.tokens
     val ink = when {
@@ -32,7 +33,10 @@ internal fun WordButton(
         else -> t.colors.contentPrimary
     }
     Box(modifier.size(t.spacing.touchTarget).clickable(enabled, role = Role.Button, onClick = click)
-        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+        .semantics {
+            contentDescription = label
+            if (stateText != null) stateDescription = stateText
+        }, contentAlignment = Alignment.Center) {
         Box(Modifier.size(if (icon == null) WordGeometry.circle else t.spacing.touchTarget)
             .background(if (enabled) t.colors.surfaceElevated else t.colors.disabledContainer, t.shapes.pill),
             contentAlignment = Alignment.Center) {
@@ -122,15 +126,20 @@ private fun AddSheet(state: VocabularySecondaryState, enabled: Boolean, send: (V
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             WordButton("Close", enabled, { send(VocabularyAction.Cancel) }, glyph = "×")
             BasicText(if (editing) "编辑词条 / Edit word" else "添加词条 / Add word", style = t.typography.headline)
-            WordButton(if (state.pending == null) "保存 / Save" else "保存中 / Saving", enabled && state.canSubmit,
-                { send(VocabularyAction.Submit) }, glyph = if (state.pending == null) "✓" else "…")
+            WordButton("Confirm", enabled && state.canSubmit,
+                { send(VocabularyAction.Submit) }, glyph = if (state.pending == null) "✓" else "…",
+                stateText = if (state.pending == null) "保存 / Save" else "保存中 / Saving")
         }
         Row(Modifier.fillMaxWidth().heightIn(min = WordGeometry.inputHeight).background(t.colors.surfaceElevated, t.shapes.pill)
             .padding(horizontal = WordGeometry.sheetSide), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(WordGeometry.gap)) {
             OpenLessTextField(state.draft, { send(VocabularyAction.Edit(it)) },
                 Modifier.weight(1f).focusRequester(focus).testTag("vocabulary.input").semantics {
-                    contentDescription = "New word, up to 20 characters"
+                    contentDescription = if (editing) {
+                        "Edit word, up to 20 characters"
+                    } else {
+                        "New word, up to 20 characters"
+                    }
                     if (state.duplicate) error(VocabularyNotice.Duplicate.label)
                 }, placeholder = "中文或英文 / Chinese or English", enabled = enabled,
                 error = validation, supportingText = validation, maxLength = WordLimit,
