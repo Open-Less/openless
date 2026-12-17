@@ -436,7 +436,7 @@ class ImeHotPathGlideTest {
             assertEquals(source, decoded.poll(2, TimeUnit.SECONDS))
             assertEquals(listOf(source.take(1), source), edits.toList())
             published.get(2, TimeUnit.SECONDS)
-            assertEquals(3, captures) // two edits plus publication revalidation
+            assertEquals(2, captures) // one per edit; publication reuses the already-published snapshot
             assertEquals(0, decoded.size)
         } finally { first.complete(snapshot); model.close().get(3, TimeUnit.SECONDS) }
     }

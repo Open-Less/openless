@@ -31,6 +31,25 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     }
     override fun wholeChoices(raw: String, rows: List<String>) = menu?.takeIf { it.raw == raw }?.whole ?: rows.toSet()
     @Volatile private var menu: Menu? = null
+    // Committed-context cache maintained by the session from snapshots it already
+    // verified. Used to re-order a page; the native prediction table is fetched once
+    // per committed context, not once per keystroke.
+    @Volatile private var committedContext: String = ""
+    @Volatile private var contextRankKey: String = ""
+    @Volatile private var contextRankTable: Map<String, Int> = emptyMap()
+    override fun updateContext(context: String) { if (context != committedContext) committedContext = context }
+    override fun rankContext(context: String, rows: List<String>): List<String> {
+        if (!fullPinyinRecall || rows.size < 3) return rows
+        // The explicit argument wins; the cached tail is the fallback so a caller that
+        // only primed the decoder still gets contextual ordering.
+        val effective = context.ifEmpty { committedContext }
+        if (effective.isEmpty()) return rows
+        if (effective != contextRankKey) {
+            contextRankKey = effective
+            contextRankTable = runCatching { RimePrediction.predictionTable(effective) }.getOrDefault(emptyMap())
+        }
+        return RimePrediction.promote(rows, contextRankTable)
+    }
     override fun partialChoices(raw: String): Map<String, String> =
         menu?.takeIf { it.raw == raw.lowercase() }?.partial.orEmpty()
     override fun formattedSpelling(draft: String): String? {
