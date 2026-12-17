@@ -15,6 +15,33 @@ pub(super) struct Edge {
     pub completion: bool,
     pub first_end: usize,
     pub initials: u8,
+    pub tier: u8,
+    /// A substitution confirmed by touch coordinates instead of a guess.
+    pub spatial: bool,
+}
+
+// Cost tiers are a hard ordering key, not another score term: the lexical
+// prior spans about 2000 units between a rare and a maximal frequency, so no
+// penalty could keep an exact spelling above a loud correction. Decoded paths
+// therefore carry the worst tier they used and candidates are grouped by it.
+pub(super) const EXACT: u8 = 0;
+/// A syllable was entered as its initial (`wozhj` -> 我直接).
+pub(super) const INITIAL: u8 = 1;
+/// Adjacent-key, slip or transposition repair (`zhemg` -> zheng).
+pub(super) const CORRECTED: u8 = 2;
+
+// A completed walk is exact unless it needed an edit; initials are their own
+// tier so a full spelling always outranks an abbreviation of the same span.
+fn classify(edge: &mut Edge) {
+    if edge.tier == EXACT {
+        edge.tier = if edge.touch.is_some() {
+            CORRECTED
+        } else if edge.initials > 0 {
+            INITIAL
+        } else {
+            EXACT
+        };
+    }
 }
 
 fn adjacent(req: &Request<'_>, at: usize, key: u8) -> Vec<(u8, i64)> {
@@ -46,6 +73,8 @@ struct Walk<'a> {
     node: Node<'a>,
     at: usize,
     touch: Option<i64>,
+    /// This walk consumed a key substitution backed by real touch evidence.
+    spatial: bool,
     odd: bool,
     paired: bool,
     initials: u8,
@@ -95,6 +124,24 @@ fn mixed_initial(raw: &[u8]) -> Option<&str> {
 const NAME_SPAN: usize = 16;
 const TAIL_LIMIT: usize = 12;
 
+/// A valid orthographic segmentation disables destructive correction for the
+/// whole query.  In particular `xian` must retain both `xian` and `xi'an`,
+/// while edits are reserved for genuinely unsegmentable input.
+fn legally_segmented(raw: &[u8]) -> bool {
+    let mut ok = vec![false; raw.len() + 1];
+    ok[0] = true;
+    for i in 0..raw.len() {
+        if ok[i] {
+            for s in ime_pro::syllables() {
+                if raw[i..].starts_with(s.as_bytes()) {
+                    ok[i + s.len()] = true;
+                }
+            }
+        }
+    }
+    ok[raw.len()]
+}
+
 #[cfg(test)]
 pub(super) fn edges(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> Vec<Edge> {
     scan(req, lex, start).0
@@ -140,6 +187,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             frequency: 1,
             touch: None,
             completion: false,
+            tier: EXACT,
+            spatial: false,
         });
     }
     let mut read = start + literal.len_utf8();
@@ -170,6 +219,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                     frequency: if ambiguous { 100 } else { 10_000_000 },
                     touch: None,
                     completion: false,
+                    tier: EXACT,
+                    spatial: false,
                 });
             }
         }
@@ -207,6 +258,9 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                     source,
                     touch: Some(-450 * raw.len() as i64),
                     completion: false,
+                    // Short-code expansion: an abbreviation, never a typo.
+                    tier: INITIAL,
+                    spatial: false,
                 });
             }
         }
@@ -220,19 +274,24 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             at: start,
             touch: None,
             odd: false,
+            spatial: false,
             paired: false,
         }];
         while let Some(Walk {
             node,
             at,
             touch,
+            spatial,
             odd,
             paired,
             initials,
             first_end,
         }) = stack.pop()
         {
-            let correction = full && touch.is_some() && req.touches.is_empty();
+            let correction = full
+                && touch.is_some()
+                && req.touches.is_empty()
+                && !legally_segmented(&raw[start..]);
             if initials > 0 {
                 if mixed_budget == 0 {
                     continue;
@@ -262,6 +321,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                                 frequency,
                                 touch,
                                 completion: true,
+                                tier: EXACT,
+                                spatial,
                             },
                         );
                         floor
@@ -292,6 +353,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                                     frequency,
                                     touch,
                                     completion: true,
+                                    tier: EXACT,
+                                    spatial,
                                 },
                             );
                             continue;
@@ -323,6 +386,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                             frequency,
                             touch,
                             completion: false,
+                            tier: EXACT,
+                            spatial,
                         });
                     }
                 }
@@ -338,6 +403,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                         at: pos,
                         touch,
                         odd: false,
+                        spatial: false,
                         paired: false,
                     });
                 }
@@ -389,6 +455,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                             at: end,
                             touch,
                             odd: code.len() == 1,
+                            spatial: false,
                             paired: true,
                         });
                     }
@@ -419,6 +486,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                                 at: pos,
                                 touch: None,
                                 odd: false,
+                                spatial,
                                 paired: false,
                             });
                         }
@@ -445,6 +513,16 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                                     initials: initials + 1,
                                     touch: None,
                                     completion: false,
+                                    spatial: false,
+                                    // A shortened syllable is an abbreviation, but a
+                                    // bare final initial cannot be told apart from
+                                    // an unfinished syllable, so it must not outrank
+                                    // a plausible single-edit repair of that tail.
+                                    tier: if end == raw.len() {
+                                        CORRECTED
+                                    } else {
+                                        INITIAL
+                                    },
                                 },
                             );
                         }
@@ -471,6 +549,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                         at: end,
                         touch: Some(penalty),
                         odd: false,
+                        spatial: false,
                         paired: false,
                     });
                 };
@@ -514,6 +593,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                         at: at + 1,
                         touch,
                         odd: false,
+                        spatial,
                         paired: false,
                     });
                 }
@@ -528,6 +608,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                             at: at + 1,
                             touch: Some(penalty),
                             odd: false,
+                            spatial: true,
                             paired: false,
                         });
                     }
@@ -548,6 +629,9 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                     source,
                     touch,
                     completion: false,
+                    tier: EXACT,
+                    // Approximate-state postings are guesses, never touch evidence.
+                    spatial: false,
                 }),
         );
     }
@@ -574,10 +658,15 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                 frequency: 10_000_000,
                 touch: None,
                 completion: false,
+                tier: EXACT,
+                spatial: false,
             });
         }
     }
     result.extend(tails);
+    for edge in result.iter_mut() {
+        classify(edge);
+    }
     result.sort_unstable_by_key(|e| {
         (
             e.end,

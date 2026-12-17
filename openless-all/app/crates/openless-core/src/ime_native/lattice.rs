@@ -70,7 +70,51 @@ struct Path<'a> {
     edited: bool,
     languages: u8,
     completion: bool,
+    tier: u8,
+    spatial: bool,
     state: usize,
+}
+
+/// The byte boundaries implied by a user-confirmed syllable prefix.
+/// `boundaries` holds the *internal* syllable ends only: an edge may start on
+/// one of them, but no edge may span across one.
+struct Lock {
+    end: usize,
+    boundaries: Vec<usize>,
+}
+
+// A stale lock that no longer matches the live composition is dropped instead
+// of failing the decode: an earlier choice cannot be enforced on new input.
+fn locked(raw: &str, prefix: &[String]) -> Option<Lock> {
+    // The same explicit bound the segment planner documents for lock counts.
+    if prefix.is_empty() || prefix.len() > 128 {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut at = 0;
+    let mut boundaries = Vec::with_capacity(prefix.len());
+    for (i, syllable) in prefix.iter().enumerate() {
+        let len = syllable.len();
+        if len == 0
+            || at + len > bytes.len()
+            || !bytes[at..at + len].eq_ignore_ascii_case(syllable.as_bytes())
+        {
+            return None;
+        }
+        at += len;
+        if i + 1 == prefix.len() {
+            break;
+        }
+        boundaries.push(at);
+        // One explicit apostrophe is the separator for this boundary.
+        if bytes.get(at) == Some(&b'\'') {
+            at += 1;
+        }
+    }
+    Some(Lock {
+        end: at,
+        boundaries,
+    })
 }
 fn prune(paths: &mut Vec<Path>) {
     paths.sort_by(|a, b| {
@@ -102,6 +146,9 @@ fn prune(paths: &mut Vec<Path>) {
 pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -> Vec<Choice> {
     cache.update(req, lex);
     let n = req.raw.len();
+    // Hard prefix locks are applied at the lattice boundary: candidates must
+    // consume exactly the confirmed syllables without skipping an inner one.
+    let lock = locked(req.raw, req.locked_prefix);
     // If lexical coverage fails, allow ASCII gaps at a high per-byte cost.
     // Keep fallback edges decode-local: a later edit can close the gap.
     let mut reachable = vec![u8::MAX; n + 1];
@@ -132,6 +179,8 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     frequency: 1,
                     touch: None,
                     completion: false,
+                    tier: phonetic::CORRECTED,
+                    spatial: false,
                 })
             })
             .collect()
@@ -162,7 +211,21 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         }
         let mut floor = i64::MIN;
         let mut best = [i64::MIN; 22];
-        edges.retain(|(at, _, _)| !prefixes[*at].is_empty());
+        edges.retain(|(at, edge, _)| {
+            if prefixes[*at].is_empty() {
+                return false;
+            }
+            let Some(lock) = &lock else { return true };
+            if *at >= lock.end {
+                return true;
+            }
+            // Inside the confirmed prefix only exact spellings are allowed:
+            // the user already chose these syllables, so a repair there would
+            // be a different segmentation than the one they locked.
+            edge.tier == phonetic::EXACT
+                && edge.end <= lock.end
+                && !lock.boundaries.iter().any(|&b| *at < b && b < edge.end)
+        });
         edges.sort_unstable_by_key(|&(at, e, prior)| {
             (e.completion, Reverse(prefixes[at][0].score + prior))
         });
@@ -234,6 +297,8 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     edited,
                     languages,
                     completion: edge.completion,
+                    tier: path.tier.max(edge.tier),
+                    spatial: path.spatial || edge.spatial,
                 });
                 if target.len() >= BEAM + 12 || (target.len() == BEAM && floor == i64::MIN) {
                     prune(target);
@@ -270,40 +335,63 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         .next()
         .and_then(|top| exact.find(|p| p.first_end != top.first_end && p.text != top.text))
         .map(|p| p.text.clone());
+    // A legal spelling the lexicon covers end-to-end is never repaired: a
+    // correction may only surface when the exact channel cannot consume the
+    // whole input. This keeps a loud corrected word off `xian` while still
+    // allowing `sui` -> 水 when no exact reading exists at all.
+    let covered = graph[n]
+        .iter()
+        .any(|p| !p.completion && p.tier == phonetic::EXACT);
     let mut choices = Vec::new();
     let mut seen = HashSet::new();
     for (at, beam) in graph.into_iter().enumerate().rev() {
         for path in beam {
+            if at == n
+                && covered
+                && path.tier == phonetic::CORRECTED
+                && !path.spatial
+                && !path.completion
+            {
+                continue;
+            }
             if let Some((_, source)) = path.last {
                 seen.insert((at, path.text.clone()));
-                choices.push(Choice {
-                    id: CandidateId(0),
-                    text: path.text,
-                    bytes: 0..at,
-                    source,
-                    score: path.score,
-                    completion: path.completion,
-                });
+                choices.push((
+                    path.tier,
+                    Choice {
+                        id: CandidateId(0),
+                        text: path.text,
+                        bytes: 0..at,
+                        source,
+                        score: path.score,
+                        completion: path.completion,
+                    },
+                ));
             }
         }
         if seen.len() >= BEAM * 2 {
             break;
         }
     }
-    choices.sort_by(|a, b| {
+    // Tier first, score second: an exact full spelling always precedes an
+    // abbreviation, which always precedes a repaired reading of the same span.
+    choices.sort_by(|(ta, a), (tb, b)| {
         (
             Reverse(a.bytes.end),
             a.completion,
+            *ta,
             Reverse(a.score),
             &a.text,
         )
             .cmp(&(
                 Reverse(b.bytes.end),
                 b.completion,
+                *tb,
                 Reverse(b.score),
                 &b.text,
             ))
     });
+    let mut choices: Vec<Choice> = choices.into_iter().map(|(_, c)| c).collect();
     seen.clear();
     choices.retain(|c| seen.insert((c.bytes.end, c.text.clone())));
     if let Some(i) = alternate

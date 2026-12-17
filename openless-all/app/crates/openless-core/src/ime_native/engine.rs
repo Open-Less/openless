@@ -71,6 +71,20 @@ impl NativeImeEngine {
         touches: &[(usize, Point)],
         personal: &dyn Fn(&str, &str) -> i32,
     ) -> Result<(CandidateRequest, Reply), Reject> {
+        self.query_with_syllable_prefix(tx, touches, personal, &[])
+    }
+
+    /// Decode with a user-confirmed syllable prefix (for example `xi`, `an`).
+    /// The prefix is a hard segmentation constraint, never a fuzzy preference:
+    /// only candidates that respect those syllable boundaries survive. A prefix
+    /// that no longer matches the live composition is ignored instead of failing.
+    pub fn query_with_syllable_prefix(
+        &mut self,
+        tx: &mut ImeTransaction,
+        touches: &[(usize, Point)],
+        personal: &dyn Fn(&str, &str) -> i32,
+        locked_prefix: &[String],
+    ) -> Result<(CandidateRequest, Reply), Reject> {
         if !tx.policy().permits(DataUse::LocalCandidates) {
             self.cache = Default::default();
             return Err(Reject::Privacy);
@@ -83,11 +97,14 @@ impl NativeImeEngine {
             stamp: self.stamp(tx, &ticket),
             raw,
             touches,
+            locked_prefix,
             previous: tx.context().map_or("", |c| c.0),
             personal,
         };
         let mut reply = decode(&req, &self.dictionary, &mut self.cache)?;
-        if raw.len() <= 8 && !self.fallback.is_empty() {
+        // The whole-raw CJK tail is an exact-syllable lookup for the unconstrained
+        // spelling, so it cannot describe a user-locked segmentation at all.
+        if raw.len() <= 8 && locked_prefix.is_empty() && !self.fallback.is_empty() {
             let key = raw.to_ascii_lowercase();
             let mut tail = Vec::new();
             match self.mode {

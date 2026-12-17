@@ -30,6 +30,29 @@ No AOCI, target-directory override, device performance claim, or push is part of
   constructing locks. This command only produces previews and cannot commit text or learn.
   Automatic Rime frontier/LM-state caching and the 25% ARM64 P95 claim remain unvalidated.
 
+### B10 follow-up: key-cost tiers and confirmed syllable locks in the native decoder
+
+- Every lattice edge now carries a cost tier: `EXACT` full spelling, `INITIAL` for a
+  syllable entered as its initial (`wozhj`, short-code expansion), and `CORRECTED` for a
+  neighbor/slip/transposition repair (`zhemg`). The tier is a hard ordering key because the
+  lexical prior spans about 2000 units between a rare and a maximal frequency, so no score
+  penalty can keep a million-hit repaired word below an exact spelling.
+- A spelling the lexicon covers end-to-end is never repaired: full-span `CORRECTED`
+  candidates are dropped whenever an `EXACT` path consumes the whole input. Repairs remain
+  available when nothing exact covers the input (`sui` -> 水, `zhemg` -> 正) and when real
+  touch coordinates confirm the substitution. `xian` therefore keeps 先/现 and 西安 and no
+  longer surfaces 险恶; single-syllable `xian` and two-syllable `xi+an` rank by real
+  frequency instead of by correction cost.
+- `NativeImeEngine::query_with_syllable_prefix` accepts the user's confirmed syllable prefix
+  (for example `["xi", "an"]`). The prefix is converted to raw byte boundaries, tolerates a
+  single apostrophe separator, and prunes every edge that spans an inner boundary, leaves
+  the locked region early, or uses anything but an exact spelling inside it. Locking
+  `xi+an` on `xian` makes 西安 lead even when it is far rarer than 先. A lock that no longer
+  matches the live composition is dropped rather than failing the decode, and the unlocked
+  suffix keeps its normal ranking.
+- These are local decode changes only: no host write, no learning, no frontend or platform
+  file is touched by this slice.
+
 ### B18: deterministic draft-only speech layer
 
 - `ime_speech::postprocess` preserves separate raw/text output; coordinator retains raw ASR,
@@ -122,7 +145,17 @@ edit sequences, reference-equivalent 16/32-segment outputs with fewer search edg
 raw fallback, privacy, Android/Harmony actor preview integration, speech entity/option/user-edit
 safety, resource byte ownership/trim, real asynchronous staged artifact loads, pressure epochs,
 invalid models, admission guards, and Python-to-Rust exported boundary/missing semantics.
-Final local result: `cargo test -p openless-core --lib ime`: **480 passed, 0 failed,
-3 ignored** (1754 filtered out); Python exporter self-tests: **2 passed**, artifact `--check`
-passed, and `git diff --check` passed. The existing ignored tests remain ignored; no device/SLA
-result is inferred from unit tests.
+
+This slice additionally covers the reported `xian` regression and the manual syllable lock:
+an exact spelling is never replaced by a speculative repair even when the repaired word has a
+billion hits, a repair still surfaces when nothing exact covers the input, single-syllable
+`xian` and two-syllable `xi+an` rank by real frequency, locking `xi+an` prunes every other
+segmentation (including the unconstrained CJK tail), the lock tolerates an apostrophe and an
+unlocked suffix, and a stale lock is ignored rather than failing the decode.
+
+Final local result: `cargo test -p openless-core --lib ime`: **637 passed, 0 failed,
+6 ignored** (1819 filtered out); `cargo test -p openless-core` (all targets, 54 test binaries):
+**2811 passed, 0 failed**;
+`cargo clippy -p openless-core --all-targets -- -D warnings`: clean. Python exporter
+self-tests: **2 passed**, artifact `--check` passed, and `git diff --check` passed. The
+existing ignored tests remain ignored; no device/SLA result is inferred from unit tests.

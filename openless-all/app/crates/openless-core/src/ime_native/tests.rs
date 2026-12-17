@@ -131,6 +131,7 @@ fn request(raw: &str, stamp: Stamp) -> Request<'_> {
         raw,
         stamp,
         touches: &[],
+        locked_prefix: &[],
         previous: "",
         personal: &|_, _| 0,
     }
@@ -835,4 +836,179 @@ fn reject_corrupt_packs() {
     b.extend(u32::MAX.to_le_bytes());
     let digest = Sha256::digest(&b).into();
     assert!(Pack::load(b, digest).is_err());
+}
+
+/// The reported regression: a very frequent word reachable by one neighbor
+/// edit (`xiam` -> 险恶) used to outrank the exact spelling of `xian`.
+#[test]
+fn a_legal_spelling_is_never_replaced_by_a_loud_repair() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("xian", "先", 900),
+            ("xian", "现", 800),
+            ("xi an", "西安", 90),
+            ("xiam", "险恶", 1_000_000_000),
+            ("xi", "西", 300),
+            ("an", "安", 200),
+        ],
+    )]);
+    let reply = query(&d, "xian", FULL);
+    let rank = |text: &str| reply.choices.iter().position(|c| c.text == text);
+    assert_eq!(reply.choices[0].text, "先");
+    // Both legal segmentations survive: single-syllable xian and xi+an.
+    for word in ["先", "现", "西安"] {
+        let at = rank(word).unwrap_or_else(|| panic!("{word} missing"));
+        assert!(at < 3, "{word} at {at}");
+        assert!(reply.choices[at].bytes == (0..4) && !reply.choices[at].completion);
+    }
+    // A speculative repair has no place at all next to a covered spelling.
+    assert!(
+        !reply.choices.iter().any(|c| c.text == "险恶"),
+        "{:?}",
+        reply.choices.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+    // The guard is about coverage, not about the letters: the same repair is
+    // still offered when nothing exact can consume the input.
+    let broken = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[("xiam", "险恶", 1_000_000_000)],
+    )]);
+    assert_eq!(top(&broken, "xian", FULL), "险恶");
+}
+
+#[test]
+fn single_and_two_syllable_readings_rank_by_real_frequency() {
+    let rows = [
+        ("xian", "先", 100),
+        ("xian", "现", 80),
+        ("xi an", "西安", 500),
+        ("xi", "西", 300),
+        ("an", "安", 200),
+    ];
+    let d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+    // 西安 is the most frequent reading of the same bytes, so it leads.
+    assert_eq!(top(&d, "xian", FULL), "西安");
+    let d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows[..2])]);
+    assert_eq!(top(&d, "xian", FULL), "先");
+}
+
+fn locked_query(d: &Dictionary, raw: &str, locks: &[&str]) -> Reply {
+    let (_, stamp) = reserve(&mut session(raw), d, FULL);
+    let locks: Vec<String> = locks.iter().map(|s| (*s).to_string()).collect();
+    let mut req = request(raw, stamp);
+    req.locked_prefix = &locks;
+    decode(&req, d, &mut Default::default()).unwrap()
+}
+
+#[test]
+fn a_locked_syllable_prefix_prunes_every_other_segmentation() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("xian", "先", 900),
+            ("xian", "现", 800),
+            ("xi an", "西安", 1),
+            ("xi", "西", 300),
+            ("an", "安", 200),
+            ("hao", "好", 100),
+        ],
+    )]);
+    // Without a lock the frequent single syllable wins.
+    assert_eq!(top(&d, "xian", FULL), "先");
+    // Locking xi+an removes every path that does not respect the boundary,
+    // even though 西安 is far rarer than 先.
+    let reply = locked_query(&d, "xian", &["xi", "an"]);
+    assert_eq!(reply.choices[0].text, "西安");
+    assert!(reply.choices[0].bytes == (0..4) && !reply.choices[0].completion);
+    assert!(reply
+        .choices
+        .iter()
+        .all(|c| !(c.bytes.end == 4 && c.text == "先")));
+    // Locking the whole string as one syllable keeps the single-syllable path.
+    assert_eq!(locked_query(&d, "xian", &["xian"]).choices[0].text, "先");
+    // The lock covers only the prefix; the unlocked tail stays free.
+    assert_eq!(
+        locked_query(&d, "xianhao", &["xi", "an"]).choices[0].text,
+        "西安好"
+    );
+    // An apostrophe separator satisfies the same lock.
+    assert_eq!(
+        locked_query(&d, "xi'an", &["xi", "an"]).choices[0].text,
+        "西安"
+    );
+    // A stale lock that no longer matches the composition is ignored instead
+    // of returning nothing.
+    assert_eq!(locked_query(&d, "xian", &["xa"]).choices[0].text, "先");
+}
+
+#[test]
+fn the_engine_accepts_a_confirmed_syllable_prefix() {
+    let mut engine = NativeImeEngine::new(
+        FULL,
+        vec![fixture(
+            Kind::Pinyin,
+            &[
+                ("xian", "先", 900),
+                ("xi an", "西安", 1),
+                ("xi", "西", 300),
+                ("an", "安", 200),
+            ],
+        )],
+    )
+    .unwrap();
+    let lock = ["xi".to_string(), "an".to_string()];
+    let (_, reply) = engine
+        .query_with_syllable_prefix(&mut session("xian"), &[], &|_, _| 0, &lock)
+        .unwrap();
+    assert_eq!(reply.choices()[0].text, "西安");
+    // The plain entry point keeps the unconstrained ranking.
+    let (_, reply) = engine
+        .query(&mut session("xian"), &[], &|_, _| 0)
+        .unwrap();
+    assert_eq!(reply.choices()[0].text, "先");
+}
+
+#[test]
+fn a_locked_prefix_excludes_the_unconstrained_cjk_tail() {
+    use crate::ime_handwriting::Readings;
+    use std::fmt::Write;
+    let mut tsv = String::new();
+    for c in '\u{4e00}'..='\u{9fff}' {
+        let row = match c {
+            '先' => "xian\t100",
+            '线' => "xian\t50",
+            '西' => "xi\t100",
+            '安' => "an\t100",
+            _ => "a\t1",
+        };
+        writeln!(tsv, "{c}\t{row}").unwrap();
+    }
+    let mut engine = NativeImeEngine::new(
+        FULL,
+        vec![fixture(
+            Kind::Pinyin,
+            &[
+                ("xian", "先", 900),
+                ("xi an", "西安", 1),
+                ("xi", "西", 300),
+                ("an", "安", 200),
+            ],
+        )],
+    )
+    .unwrap();
+    engine.set_cjk(&Readings::parse(&tsv).unwrap()).unwrap();
+    // Unconstrained decoding still appends the exact-syllable CJK tail.
+    let (_, reply) = engine
+        .query(&mut session("xian"), &[], &|_, _| 0)
+        .unwrap();
+    assert!(reply.choices().iter().any(|c| c.source == Kind::Cjk));
+    // A locked prefix describes one specific segmentation, so the whole-raw
+    // tail of a different spelling must not be offered at all.
+    let lock = ["xi".to_string(), "an".to_string()];
+    let (_, reply) = engine
+        .query_with_syllable_prefix(&mut session("xian"), &[], &|_, _| 0, &lock)
+        .unwrap();
+    assert_eq!(reply.choices()[0].text, "西安");
+    assert!(reply.choices().iter().all(|c| c.source != Kind::Cjk));
 }

@@ -42,6 +42,9 @@ struct Request<'a> {
     stamp: Stamp,
     raw: &'a str,
     touches: &'a [(usize, Point)],
+    /// User-confirmed syllable prefix; unlike fuzzy correction this is hard.
+    /// A prefix that no longer matches `raw` is ignored instead of failing.
+    locked_prefix: &'a [String],
     previous: &'a str,
     personal: &'a dyn Fn(&str, &str) -> i32,
 }
