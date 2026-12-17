@@ -2,6 +2,7 @@ import { inputSession as session } from '../../inputmethod/InputSession'
 import { panelLayout } from '../../inputmethod/PanelLayout'
 import type { LiveStudio } from '../../imeactor/ImeLiveController'
 import { ImeClipboard } from './ImeClipboard'
+import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeInk } from './ImeInk'
 
 @Component
@@ -85,14 +86,14 @@ struct AssistantPanel {
         }.layoutWeight(1).scrollBar(BarState.Off)
         Row({ space: 12 }) {
           if (this.polish) {
-            Button('润色').onClick(() => session.actorAiGenerate('polish'))
-            Button('替换').onClick(() => session.actorAiApply(true))
-            Button('插入').onClick(() => session.actorAiApply(false))
+            Button('润色').layoutWeight(1).enabled(!this.studio.aiBusy).onClick(() => session.actorAiGenerate('polish'))
+            Button('替换').layoutWeight(1).enabled(!!this.studio.aiPreview && !!this.studio.aiSelection).onClick(() => session.actorAiApply(true))
+            Button('插入').layoutWeight(1).enabled(!!this.studio.aiPreview).onClick(() => session.actorAiApply(false))
           } else {
-            Button('翻译').onClick(() => session.actorTranslationSource())
-            Button('上屏').onClick(() => session.actorTranslationCommit())
+            Button('翻译').layoutWeight(1).onClick(() => session.actorTranslationSource())
+            Button('上屏').layoutWeight(1).enabled(!!this.studio.preview).onClick(() => session.actorTranslationCommit())
           }
-        }
+        }.width('100%')
       }
     }.width('100%').height('100%').justifyContent(FlexAlign.Center)
   }
@@ -106,14 +107,30 @@ export struct ImeFunctionPanels {
   @LocalStorageProp('numberRowEnabled') digits: boolean = true
   @LocalStorageProp('chinese') zh: boolean = true
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
-  private layouts: string[] = ['全键拼音', '九键拼音', '英文', '手写', '数字', '语音']
+  @LocalStorageProp('actorActive') live: boolean = false
+  @LocalStorageProp('status') status: string = ''
+  @State notice: string = ''
+  private layouts: string[] = ['拼音九键', '拼音二十六键', '手写', '五笔键盘', '双拼键盘', '笔画键盘']
   private tools: string[][] = [['键盘', '表情', '剪贴板', '语音', '手写', '数字行', '润色', '翻译'],
     ['全选', '复制', '剪切', '粘贴', '按键音', '上滑符号', '云候选', '设置']]
   private select(name: string): void {
-    if (name === '全键拼音' || name === '九键拼音' || name === '英文' || name === '手写') {
-      if (this.actorEnabled && name !== '手写' && !(name === '九键拼音' ? session.selectNinePinyin() : session.selectFullPinyin())) return
-      if (this.zh === (name === '英文')) session.toggleLanguage()
-      this.keyboard = name === '九键拼音' ? '九键' : name === '手写' ? '手写' : '全键'
+    if (this.layouts.includes(name)) {
+      const scheme = name === '五笔键盘' || name === '双拼键盘'
+      if (scheme && !this.live) {
+        this.notice = '五笔和双拼需在设置中启用事务输入，并在普通文本框使用'
+        return
+      }
+      const nine = name === '拼音九键'
+      if (scheme || (this.actorEnabled && (nine || name === '拼音二十六键'))) {
+        const accepted = scheme ? session.selectActorScheme(name === '五笔键盘') :
+          nine ? session.selectNinePinyin() : session.selectFullPinyin()
+        if (!accepted) {
+          this.notice = this.status || '请先确认草稿，再切换键盘'
+          return
+        }
+      }
+      if (!this.zh) session.toggleLanguage()
+      this.keyboard = nine ? '九键' : name === '手写' || name === '笔画键盘' ? name : '全键'
       this.panel = ''
       return
     }
@@ -135,8 +152,9 @@ export struct ImeFunctionPanels {
       ForEach(items, (item: string) => {
         GridItem() {
           Text(item === '数字行' ? (this.digits ? '数字行 ✓' : '数字行') : item).fontSize('15vp')
+            .fontColor(ImeTheme.label).maxLines(1).minFontSize('10vp').maxFontSize('15vp')
             .width('100%').height('100%').textAlign(TextAlign.Center).onClick(() => this.select(item))
-        }.backgroundColor(Color.White).borderRadius(8)
+        }.backgroundColor(ImeTheme.key).borderRadius(8)
       })
     }.columnsTemplate(cols === 3 ? '1fr 1fr 1fr' : '1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr')
     .columnsGap(6).rowsGap(6).height('100%').width('100%')
@@ -149,7 +167,10 @@ export struct ImeFunctionPanels {
             Column() { this.grid(page, 4) }.padding({ bottom: 22 }).height('100%').width('100%')
           })
         }.loop(false).height(Math.min(152, this.h * 4 + 18)).width('100%')
-      } else if (this.panel === '键盘') { this.grid(this.layouts, 3) }
+      } else if (this.panel === '键盘') {
+        if (this.notice) { Text(this.notice).fontSize('13vp').maxLines(2).fontColor(ImeTheme.label) }
+        Column() { this.grid(this.layouts, 3) }.layoutWeight(1).width('100%')
+      }
       else if (this.panel === '语音') { ImeVoice({ panel: $panel }) }
       else if (this.panel === '剪贴板') { ImeClipboard() }
       else if (this.panel === '润色') { AssistantPanel({ polish: true }) }

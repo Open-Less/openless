@@ -5,6 +5,7 @@ import { inputSession as session } from '../../inputmethod/InputSession'
 @Component
 export struct ImeKey {
   @Prop label: string = ''
+  @Prop legend: string = ''
   @Prop hint: string = ''
   @Prop preview: boolean = false
   @Prop edge: number = 0
@@ -17,6 +18,10 @@ export struct ImeKey {
   @Prop color: string = '#FCFDFD'
   @Prop hold: string = ''
   @LocalStorageProp('swipeSymbols') swipe: boolean = true
+  @LocalStorageProp('keyPopup') popup: boolean = true
+  @LocalStorageProp('secondaryPreview') showHint: boolean = true
+  @LocalStorageProp('holdDelay') delay: number = 350
+  @LocalStorageProp('actorActive') live: boolean = false
   @State pressed: boolean = false
   tap: () => void = () => {}
   arbiter?: ImeTouchArbiter
@@ -29,23 +34,34 @@ export struct ImeKey {
       this.pressed = active
       this.alternate = secondary ? this.hint : ''
     }, () => this.tap(), () => {
-      if (this.hint && this.swipe) session.insertSymbol(this.hint)
+      if (this.hold && this.swipe) session.actorLiteral(this.hold)
+      else if (this.hint && this.swipe) session.insertSymbol(this.hint)
       else this.tap()
-    }, this.hold ? () => session.actorLiteral(this.hold) : undefined)
+    }, this.hold ? () => session.actorLiteral(this.hold) : undefined, this.preview && !!this.hint)
   }
 
   private cap(): ResourceColor {
     if (this.pressed) return this.color === '#1CC58E' ? '#149D72' : ImeTheme.action
     if (this.color === '#BEC1C6') return ImeTheme.functionKey
-    return this.color === '#FCFDFD' ? ImeTheme.key : this.color
+    return this.color === '#FCFDFD' ? ImeTheme.key : this.color === '#1CC58E' ? ImeTheme.accent : this.color
   }
 
   private ink(): ResourceColor {
-    return this.pressed || this.color === '#1CC58E' ? '#FFFFFF' : ImeTheme.label
+    return this.color === '#1CC58E' ? '#FFFFFF' : ImeTheme.label
   }
 
   private secondaryInk(): ResourceColor {
-    return this.pressed ? '#E4ECF7' : ImeTheme.secondary
+    return ImeTheme.secondary
+  }
+  @State deleteSteps: number = -1
+  private dragging: boolean = false
+  private startX: number = 0
+  private owner: number = -1
+  private repeatDelete(): void {
+    if (!this.pressed || this.owner !== session.bindingVersion()) { this.finish(true); return }
+    this.consumed = true
+    session.backspace(true)
+    this.timer = setTimeout(() => this.repeatDelete(), 75)
   }
   private consumed: boolean = false
   private start: number = 0
@@ -55,6 +71,15 @@ export struct ImeKey {
     if (!this.pressed) return
     this.pointer = -1
     this.pressed = false
+    if (this.label === '⌫') session.endDeletePress()
+    if (this.deleteSteps >= 0) {
+      if (!cancel && this.deleteSteps > 0 && this.live && this.owner === session.bindingVersion()) {
+        session.actorDeleteGesture(this.deleteSteps, true, false)
+      }
+      this.deleteSteps = -1
+      return
+    }
+    if (this.dragging || this.owner !== session.bindingVersion()) return
     if (this.consumed && this.hold === 'voice') {
       if (cancel) session.cancelVoiceHold()
       else session.releaseVoiceHold()
@@ -75,28 +100,52 @@ export struct ImeKey {
     if (e.type === TouchType.Down) {
       if (this.pressed) return
       this.pointer = point.id
+      this.owner = session.bindingVersion()
+      this.dragging = false
+      this.startX = point.windowX
       this.start = point.windowY
       this.alternate = ''
       this.pressed = true
       this.consumed = false
-      if (this.hold) {
+      if (this.label === '⌫') {
+        session.beginDeletePress()
+        this.timer = setTimeout(() => this.repeatDelete(), this.delay)
+      } else if (this.hold === 'voice') {
         this.timer = setTimeout(() => {
+          if (this.owner !== session.bindingVersion()) { this.finish(true); return }
           this.consumed = true
-          if (this.hold === 'voice') session.startVoice(true)
-          else session.actorLiteral(this.hold)
-        }, this.hold === 'voice' ? 250 : 400)
+          session.startVoice(true)
+        }, this.delay)
       }
-    } else if (e.type === TouchType.Move && this.pressed && this.hint && this.swipe && !this.consumed &&
-      this.start - point.windowY > 16) {
-      this.consumed = true
-      clearTimeout(this.timer)
-      this.alternate = this.hint
-      session.insertSymbol(this.hint)
+    } else if (e.type === TouchType.Move && this.pressed) {
+      if (this.owner !== session.bindingVersion()) { this.finish(true); return }
+      const dx = point.windowX - this.startX
+      const dy = point.windowY - this.start
+      if (this.label === '⌫' && !this.consumed && this.live &&
+        (this.deleteSteps >= 0 || (dx <= -20 && -dx > Math.abs(dy) * 1.3))) {
+        clearTimeout(this.timer)
+        this.deleteSteps = dy > 48 || dx > -20 ? 0 : Math.min(128, Math.floor(-dx / 20))
+        return
+      }
+      if (this.hold === 'voice' && !this.consumed && Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        this.dragging = true
+        this.consumed = true
+      }
+      if (this.dragging) {
+        const steps = Math.trunc(dx / 14)
+        this.startX += steps * 14
+        if (this.live) session.actorMoveCursor(steps)
+        else for (let i = 0; i < Math.min(16, Math.abs(steps)); i++) session.moveCursor(steps < 0 ? 3 : 4)
+      }
+      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clearTimeout(this.timer)
     } else if (e.type === TouchType.Up) this.finish(false)
   }
 
   @Builder face() {
-    if (this.shiftState >= 0) {
+    if (this.deleteSteps >= 0) {
+      Text(this.deleteSteps ? `删${this.deleteSteps}词` : '取消').fontColor(this.ink()).maxLines(1)
+        .minFontSize('9vp').maxFontSize('14vp')
+    } else if (this.shiftState >= 0) {
       Column({ space: 2 }) {
         Polygon().width(22).height(20).points([[11, 1], [21, 11], [16, 11], [16, 19], [6, 19], [6, 11], [1, 11]])
           .stroke(this.shiftState ? '#1CC58E' : this.ink()).strokeWidth(1.7)
@@ -106,7 +155,7 @@ export struct ImeKey {
     } else if (this.language) {
       Text() {
         Span(this.label).fontWeight(FontWeight.Bold).fontColor(this.ink()).fontSize('15vp')
-        Span(this.label === '中' ? '/英' : '/中').fontColor(this.secondaryInk()).fontSize('11vp')
+        Span(this.label === '中' ? '/EN' : '/中').fontColor(this.secondaryInk()).fontSize('11vp')
       }.maxLines(1)
     } else if (this.label === '空格') {
       Polyline().width(30).height(10).points([[1, 2], [1, 8], [29, 8], [29, 2]]).stroke(this.secondaryInk()).strokeWidth(2).fill(Color.Transparent)
@@ -123,8 +172,8 @@ export struct ImeKey {
       }.width(12).height(12).translate({ y: 1 })
     } else {
       Column() {
-        if (this.hint && this.swipe) {
-          Text(this.hint).fontSize('11vp').maxLines(1).minFontSize('8vp').maxFontSize('11vp').fontColor(this.secondaryInk()).height('35%')
+        if (this.hint && (this.hold || this.legend) && this.showHint && (this.swipe || this.legend !== this.hint)) {
+          Text(this.hold || this.legend).fontSize('11vp').maxLines(1).minFontSize('8vp').maxFontSize('11vp').fontColor(this.secondaryInk()).height('35%')
         }
         Text(this.label).fontSize(`${this.labelSize}vp`).fontColor(this.ink()).maxLines(1)
           .minFontSize('10vp').maxFontSize(`${this.labelSize}vp`).layoutWeight(1)
@@ -138,9 +187,9 @@ export struct ImeKey {
         this.face()
       }.width('100%').height('100%').borderRadius(5.5).backgroundColor(this.cap())
       .border({ width: 0.5, color: this.pressed ? '#55FFFFFF' : ImeTheme.stroke })
-      .shadow({ radius: 1, color: this.pressed ? Color.Transparent : ImeTheme.shadow, offsetY: 1 })
+      .shadow({ radius: 1, color: this.pressed ? Color.Transparent : this.color === '#FCFDFD' ? ImeTheme.shadow : $r('app.color.ime_function_shadow'), offsetY: 1 })
       .translate({ y: this.pressed ? 1 : 0 })
-      if (this.preview && this.pressed) {
+      if (this.preview && this.popup && this.pressed) {
         Text(this.alternate || this.label).fontSize('30vp').fontColor(ImeTheme.label).textAlign(TextAlign.Center)
           .maxLines(1).minFontSize('14vp').maxFontSize('30vp').width(54).height(50)
           .backgroundColor(ImeTheme.key).borderRadius(10).shadow({ radius: 7, color: '#45000000', offsetY: 2 })
@@ -168,7 +217,7 @@ export struct ImeBottomRow {
       ImeKey({ label: this.zh ? '，' : ',', punctuation: true, preview: true, tap: () => session.insertSymbol(this.zh ? '，' : ',') })
       ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: 14, weight: 2.8, hold: 'voice', tap: () => session.space() })
       ImeKey({ label: this.zh ? '。' : '.', punctuation: true, preview: true, tap: () => session.insertSymbol(this.zh ? '。' : '.') })
-      ImeKey({ label: this.zh ? '中' : '英', language: true, weight: 1.1, color: '#BEC1C6', tap: () => session.toggleLanguage() })
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, color: '#BEC1C6', tap: () => session.toggleLanguage() })
       ImeKey({ label: this.enter, labelSize: 16, weight: 1.6, color: ['换行', '回车', 'return', 'enter', '↵'].includes(this.enter.toLowerCase()) ? '#BEC1C6' : '#1CC58E', tap: () => session.enter() })
     }.width('100%').height(this.h)
   }

@@ -1,4 +1,5 @@
 import { inputSession as session } from '../../inputmethod/InputSession'
+import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeKey } from './ImeKey'
 
 // Order and code points follow ImeKeyboardLayouts.symbolPage (including U+2212).
@@ -38,13 +39,13 @@ export struct ImeSymbolBar {
   build() {
     Row() {
       ForEach(this.quick, (value: string) => {
-        Text(value).fontSize('19vp').fontColor('#E6000000').height(38).layoutWeight(1)
+        Text(value).fontSize('19vp').fontColor(ImeTheme.label).height(38).layoutWeight(1)
           .textAlign(TextAlign.Center).onClick(() => this.send(value))
       })
       Text(this.locked ? '已锁' : '单次').fontSize('13vp').width(38).height(38).textAlign(TextAlign.Center)
-        .fontColor('#E6000000').accessibilityText(this.locked ? '取消符号锁定' : '锁定符号键盘')
+        .fontColor(ImeTheme.label).accessibilityText(this.locked ? '取消符号锁定' : '锁定符号键盘')
         .onClick(() => { this.locked = !this.locked })
-      Text('×').fontSize('25vp').fontColor('#66000000').width(38).height(38).textAlign(TextAlign.Center)
+      Text('×').fontSize('25vp').fontColor(ImeTheme.secondary).width(38).height(38).textAlign(TextAlign.Center)
         .accessibilityText('返回字母键盘').onClick(() => { this.panel = '' })
     }.width('100%').height(54).padding({ top: 16 })
   }
@@ -84,7 +85,7 @@ export struct ImeSymbolKeyboard {
             Row() {}.width('92%').constraintSize({ maxWidth: this.h * 0.92 }).aspectRatio(1)
               .borderRadius(this.h).backgroundColor('#1A000000')
           }
-          Text(icon).fontSize('17vp').maxLines(1).fontColor('#66000000')
+          Text(icon).fontSize('17vp').maxLines(1).fontColor(i === this.category ? ImeTheme.label : ImeTheme.secondary)
         }.layoutWeight(1).height('100%').accessibilityText('符号分类：' + TITLES[i])
           .onClick(() => { this.category = i })
       })

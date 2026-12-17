@@ -7,6 +7,7 @@ interface KeyTarget {
   tap: () => void
   secondary: () => void
   hold?: () => void
+  holdSecondary: boolean
 }
 
 class Contact {
@@ -16,6 +17,7 @@ class Contact {
   timer: number = -1
   multi: boolean = false
   held: boolean = false
+  popup: boolean = false
   swipe: boolean = false
   done: boolean = false
   cancelled: boolean = false
@@ -52,8 +54,8 @@ export class ImeTouchArbiter {
   private order: Contact[] = []
 
   register(code: string, area: Area, press: (active: boolean, secondary: boolean) => void,
-    tap: () => void, secondary: () => void, hold?: () => void): void {
-    this.keys.set(code, { code, area, press, tap, secondary, hold })
+    tap: () => void, secondary: () => void, hold?: () => void, holdSecondary: boolean = false): void {
+    this.keys.set(code, { code, area, press, tap, secondary, hold, holdSecondary })
   }
 
   unregister(code: string): void {
@@ -82,13 +84,18 @@ export class ImeTouchArbiter {
     return best
   }
 
-  private down(p: TouchObject, raw: string, multi: boolean): void {
+  private down(p: TouchObject, raw: string, multi: boolean, delay: number, symbols: boolean): void {
     if (this.active.has(p.id)) return
     const key = this.hit(p.windowX, p.windowY, raw)
     if (!key) return
     const c = new Contact(key, p)
     c.multi = multi || this.active.size > 0
     this.active.forEach((other: Contact) => {
+      if (other.swipe) {
+        other.popup = false
+        other.swipe = false
+        other.key.press(true, false)
+      }
       other.multi = true
       clearTimeout(other.timer)
     })
@@ -96,12 +103,19 @@ export class ImeTouchArbiter {
     this.order.push(c)
     key.press(true, false)
     const hold = key.hold
-    if (!c.multi && hold) {
+    if (!c.multi && (hold || (symbols && key.holdSecondary))) {
       c.timer = setTimeout(() => {
         if (this.active.get(p.id) !== c || c.multi || c.swipe) return
-        c.held = true
-        hold()
-      }, 400)
+        if (hold) {
+          c.held = true
+          hold()
+        } else {
+          // Preview until release so a cancelled press never types a symbol.
+          c.popup = true
+          c.swipe = true
+          c.key.press(true, true)
+        }
+      }, Math.max(200, Math.min(1000, delay)))
     }
   }
 
@@ -130,7 +144,7 @@ export class ImeTouchArbiter {
     this.order = []
   }
 
-  touch(e: TouchEvent, raw: string, threshold: number): void {
+  touch(e: TouchEvent, raw: string, threshold: number, delay: number = 350): void {
     if (e.type === TouchType.Cancel) {
       if (!e.changedTouches.length) this.cancel()
       else e.changedTouches.forEach((point: TouchObject) => {
@@ -144,14 +158,14 @@ export class ImeTouchArbiter {
     }
     e.changedTouches.forEach((p: TouchObject) => {
       if (e.type === TouchType.Down) {
-        this.down(p, raw, e.touches.length > 1)
+        this.down(p, raw, e.touches.length > 1, delay, threshold > 0)
         return
       }
       const c = this.active.get(p.id)
       if (!c) return
       const dx = Math.abs(p.windowX - c.x), up = c.y - p.windowY
       if (dx > 8 || Math.abs(up) > 8) clearTimeout(c.timer)
-      if (!c.multi && !c.held && threshold > 0) {
+      if (!c.popup && !c.multi && !c.held && threshold > 0) {
         const swipe = up >= threshold && up > dx * 1.4
         if (swipe !== c.swipe && (swipe || up < threshold * 0.55)) {
           c.swipe = swipe

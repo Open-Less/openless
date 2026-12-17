@@ -2,6 +2,7 @@ import { inputSession as session } from '../../inputmethod/InputSession'
 import { ClipboardEntry } from '../../inputmethod/ClipboardHistory'
 import type { LiveSnippet } from '../../imeactor/ImeLiveController'
 
+import { ImeTheme } from '../../inputmethod/ImeTheme'
 @Component
 export struct ImeClipboard {
   @State phrases: boolean = false
@@ -32,11 +33,11 @@ export struct ImeClipboard {
           Row() {
             ForEach(['剪贴板', '常用语'], (title: string, i: number) => {
               Text(title).width(84).height(32).textAlign(TextAlign.Center).fontSize(14)
-                .fontColor(this.phrases === (i === 1) ? Color.White : Color.Black)
+                .fontColor(this.phrases === (i === 1) ? Color.White : ImeTheme.label)
                 .onClick(() => { this.phrases = i === 1 })
             })
           }
-        }.backgroundColor(Color.White).borderRadius(16)
+        }.backgroundColor(ImeTheme.key).borderRadius(16)
         .gesture(PanGesture({ direction: PanDirection.Horizontal }).onActionEnd((e: GestureEvent) => {
           this.phrases = e.offsetX > 0
         }))
@@ -48,7 +49,7 @@ export struct ImeClipboard {
       if (this.preview) {
         Text(this.preview).maxLines(3)
         Row({ space: 24 }) {
-          Button('取消').backgroundColor('#BEC1C6').fontColor('#E6000000').onClick(() => session.cancelClipboardPreview(this.lease))
+          Button('取消').backgroundColor(ImeTheme.functionKey).fontColor(ImeTheme.label).onClick(() => session.cancelClipboardPreview(this.lease))
           Button('粘贴').backgroundColor('#1CC58E').onClick(() => session.confirmClipboardPreview(this.lease))
         }
       } else {
@@ -57,7 +58,7 @@ export struct ImeClipboard {
             ForEach(this.snippets(), (s: LiveSnippet) => {
               ListItem() {
                 Text(s.template).width('100%').padding(10).onClick(() => session.actorLiteral(s.template))
-              }.backgroundColor(Color.White).borderRadius(8)
+              }.backgroundColor(ImeTheme.key).borderRadius(8)
             })
             if (!this.snippets().length) { ListItem() { Text('暂无常用语') } }
           } else {
@@ -65,7 +66,7 @@ export struct ImeClipboard {
               ListItem() {
                 Text((item.pinned ? '★ ' : '') + item.text).maxLines(2).padding(10).width('100%')
                   .onClick(() => session.pasteClipboardItem(item.id))
-              }.backgroundColor(Color.White).borderRadius(8).swipeAction({ end: this.actions(item) })
+              }.backgroundColor(ImeTheme.key).borderRadius(8).swipeAction({ end: this.actions(item) })
             })
             if (!this.entries.length) { ListItem() { Text(this.status || '暂无剪贴板记录') } }
           }

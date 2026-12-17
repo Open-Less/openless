@@ -586,6 +586,10 @@ export struct VocabPage {
         this.orb('check', this.allSelected() ? '取消全选' : '全选', () => this.toggleAll())
         this.orb('close', '退出选择', () => this.exitSelection())
       } else {
+        this.orb(this.searchOpen ? 'close' : 'search', this.searchOpen ? '关闭搜索' : '搜索词条', () => {
+          this.searchOpen = !this.searchOpen;
+          if (!this.searchOpen) this.query = '';
+        })
         this.orb('add', '添加新词', () => { this.draft = ''; this.openSheet(SHEET_ADD); })
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.history_more')).width(20).height(20).fillColor($r('app.color.subpage_ink'))

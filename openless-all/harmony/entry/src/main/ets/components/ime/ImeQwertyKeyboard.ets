@@ -1,6 +1,11 @@
 import { inputSession as session } from '../../inputmethod/InputSession'
+import { ImeInk } from './ImeInk'
+import type { LivePoint } from '../../imeactor/ImeLiveController'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { ImeKey, ImeBottomRow } from './ImeKey'
+
+const ROOTS = '工戈 子耳 又巴 大石 月用 土寸 王五 目止 水小 日虫 口川 田车 山贝 已心 火米 之宀 金儿 白手 木丁 禾竹 立辛 女刀 人八 纟弓 言文 万能'.split(' ')
+const FLYPY = 'a in ao ai e en eng ang ch·i an ing·uai iang·uang ian iao o·uo ie iu uan ong·iong ue·ve sh·u zh·ui ei ua·ia un ou'.split(' ')
 
 @Component
 export struct ImeQwertyKeyboard {
@@ -8,15 +13,90 @@ export struct ImeQwertyKeyboard {
   @Prop h: number = 44
   @Prop digits: boolean = true
   @LocalStorageProp('chinese') @Watch('resetCase') zh: boolean = true
+  @LocalStorageProp('holdDelay') delay: number = 350
   @LocalStorageProp('preedit') draft: string = ''
   private arbiter: ImeTouchArbiter = new ImeTouchArbiter()
   @LocalStorageProp('swipeSymbols') swipe: boolean = true
   @LocalStorageProp('swipeDistance') distance: number = 26
-  aboutToDisappear(): void { this.arbiter.cancel() }
+  @LocalStorageProp('letterGestureMode') @Watch('cancelGesture') mode: string = 'NormalTap'
+  private gridWidth: number = 0
+  private pointer: number = -1
+  private originX: number = 0
+  private originY: number = 0
+  private consumed: boolean = false
+  private path: LivePoint[] = []
+  private cancelGesture(): void {
+    this.pointer = -1
+    this.path = []
+    this.consumed = false
+    this.arbiter.cancel()
+  }
+  aboutToDisappear(): void { this.cancelGesture() }
+  private touch(e: TouchEvent): void {
+    if (e.type === TouchType.Cancel) {
+      if (this.pointer >= 0 || this.consumed) this.cancelGesture()
+      else this.arbiter.touch(e, '', 0)
+      return
+    }
+    const glide = this.live && this.mode === 'Glide'
+    const cursor = this.live && this.mode === 'SwipeCursor'
+    if ((glide || cursor) && this.gridWidth > 0) {
+      if (e.touches.length > 1) {
+        this.pointer = -1
+        this.path = []
+        if (this.consumed) { this.cancelGesture(); return }
+      } else {
+        const p = e.changedTouches[0]
+        if (!p) return
+        if (e.type === TouchType.Down) {
+          this.pointer = p.id
+          this.originX = p.x
+          this.originY = p.y
+          this.path = []
+          this.consumed = false
+        }
+        if (p.id === this.pointer) {
+          const dx = p.x - this.originX
+          const dy = p.y - this.originY
+          if (glide && this.path.length <= 256) {
+            this.path.push({ x: Math.max(0, Math.min(1, p.x / this.gridWidth)),
+              y: Math.max(0, Math.min(1, p.y / (this.h * 3 + 12))) })
+          }
+          if (!this.consumed && (glide ? Math.abs(dx) + Math.abs(dy) > 24 :
+            Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.3)) {
+            this.arbiter.cancel()
+            this.consumed = true
+          }
+          if (this.consumed && cursor) {
+            const steps = Math.trunc(dx / 14)
+            if (steps) { session.actorMoveCursor(steps); this.originX += steps * 14 }
+          }
+          const handled = this.consumed
+          if (e.type === TouchType.Up) {
+            if (handled && glide && this.path.length <= 256) session.submitActorGlide(this.path)
+            this.path = []
+            this.pointer = -1
+            this.consumed = false
+          }
+          if (handled) return
+        }
+      }
+    }
+    this.arbiter.touch(e, this.zh && !this.shift ? this.draft : '', this.swipe && !glide ? this.distance : 0, this.delay)
+  }
   @State shift: number = 0
   @LocalStorageProp('connected') @Watch('resetCase') connected: boolean = false
 
-  private resetCase(): void { this.shift = 0 }
+  @LocalStorageProp('actorActive') @Watch('cancelGesture') live: boolean = false
+  @LocalStorageProp('actorPro') pro: string = '{}'
+  private legend(key: string, tip: string): string {
+    const scheme = this.zh && this.live && this.pro ? session.actorProConfig().scheme : ''
+    const index = key.charCodeAt(0) - 97
+    if (scheme === 'wubi86') return ROOTS[index]
+    if (scheme === 'flypy') return FLYPY[index]
+    return this.digits && '1234567890'.includes(tip) ? '' : tip
+  }
+  private resetCase(): void { this.cancelGesture(); this.shift = 0 }
   private changeCase(): void {
     if (this.zh && this.draft) { session.insert("'"); return }
     // Pinyin toggles literal capitals; English cycles lower → once → locked.
@@ -25,11 +105,11 @@ export struct ImeQwertyKeyboard {
   private typeLetter(key: string): void {
     if (this.shift) session.actorLiteral(key.toUpperCase())
     else session.insert(key)
-    if (this.shift === 1) this.resetCase()
+    if (this.shift === 1) this.shift = 0
   }
   @Builder letters(keys: string, tips: string) {
     ForEach(keys.split(''), (key: string, i: number) => {
-      ImeKey({ label: this.zh || this.shift ? key.toUpperCase() : key, hint: this.zh && this.digits && tips === '1234567890' ? '' : tips[i], preview: true,
+      ImeKey({ label: this.zh || this.shift ? key.toUpperCase() : key, hint: tips[i], legend: this.legend(key, tips[i]), preview: true,
         edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: 21,
         arbiter: this.arbiter, code: key, tap: () => this.typeLetter(key) })
     })
@@ -43,6 +123,17 @@ export struct ImeQwertyKeyboard {
           })
         }.height(28).width('100%')
       }
+      Stack() {
+        this.letterGrid()
+        if (this.live && this.mode === 'OverlayHandwriting' && this.pro && session.actorProConfig().handwriting) {
+          ImeInk({ panel: $panel, h: this.h, overLetters: true })
+        }
+      }.width('100%').height(this.h * 3 + 12)
+      ImeBottomRow({ panel: $panel, h: this.h })
+    }.width('100%')
+  }
+  @Builder letterGrid() {
+    Column({ space: 6 }) {
       Row({ space: 4 }) { this.letters('qwertyuiop', '1234567890') }.width('100%').height(this.h)
       Row({ space: 4 }) { this.letters('asdfghjkl', '~@#!%&*()') }.width('90%').height(this.h)
       Row({ space: 4 }) {
@@ -51,8 +142,8 @@ export struct ImeQwertyKeyboard {
         this.letters('zxcvbnm', "'/-_:;?")
         ImeKey({ label: '⌫', weight: 1.5, color: '#BEC1C6', tap: () => session.backspace() })
       }.height(this.h).width('100%')
-      ImeBottomRow({ panel: $panel, h: this.h })
     }.width('100%')
-    .onTouch((e: TouchEvent) => this.arbiter.touch(e, this.zh && !this.shift ? this.draft : '', this.swipe ? this.distance : 0))
+    .onAreaChange((_old: Area, area: Area) => { this.gridWidth = Number(area.width) })
+    .onTouch((e: TouchEvent) => this.touch(e))
   }
 }

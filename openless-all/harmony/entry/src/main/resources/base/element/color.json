@@ -43,27 +43,27 @@
     },
     {
       "name": "ime_panel_background",
-      "value": "#DDE0E5"
+      "value": "#DADCE0"
     },
     {
       "name": "ime_key_background",
-      "value": "#FFFFFF"
+      "value": "#FCFDFD"
     },
     {
       "name": "ime_function_background",
-      "value": "#C6CBD3"
+      "value": "#BEC1C6"
     },
     {
       "name": "ime_foreground",
-      "value": "#17191C"
+      "value": "#E6000000"
     },
     {
       "name": "ime_secondary",
-      "value": "#666B72"
+      "value": "#66000000"
     },
     {
       "name": "ime_accent",
-      "value": "#2B5EED"
+      "value": "#1CC58E"
     },
     {
       "name": "ime_separator",
@@ -71,15 +71,19 @@
     },
     {
       "name": "ime_key_shadow",
-      "value": "#24253140"
+      "value": "#26000000"
+    },
+    {
+      "name": "ime_function_shadow",
+      "value": "#3F000000"
     },
     {
       "name": "ime_key_stroke",
-      "value": "#0C18202E"
+      "value": "#1A000000"
     },
     {
       "name": "ime_key_action",
-      "value": "#374353"
+      "value": "#B5BAC2"
     },
     {
       "name": "ime_status_ready",

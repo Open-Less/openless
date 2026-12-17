@@ -1,5 +1,8 @@
 import { ImeHeaderBar, ImeExpandedCandidates } from '../components/ime/ImeHeaderBar'
 import { ImeQwertyKeyboard } from '../components/ime/ImeQwertyKeyboard'
+import { ImeStrokeKeyboard } from '../components/ime/ImeStrokeKeyboard'
+import { inputSession as session } from '../inputmethod/InputSession'
+import { ImeTheme } from '../inputmethod/ImeTheme'
 import { ImeT9Keyboard } from '../components/ime/ImeT9Keyboard'
 import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyboard'
 import { ImeFunctionPanels, ImeVoice } from '../components/ime/ImeFunctionPanels'
@@ -20,6 +23,14 @@ struct InputMethodPanel {
   @LocalStorageProp('connected') @Watch('reset') connected: boolean = false
   @LocalStorageProp('voicePhase') @Watch('review') phase: string = 'idle'
 
+  @LocalStorageProp('actorActive') @Watch('syncKeyboard') live: boolean = false
+  @LocalStorageProp('actorPro') @Watch('syncKeyboard') pro: string = '{}'
+  aboutToAppear(): void { this.syncKeyboard() }
+  private syncKeyboard(): void {
+    if (this.live && this.pro && (this.keyboard === '全键' || this.keyboard === '九键')) {
+      this.keyboard = session.actorProConfig().t9 ? '九键' : '全键'
+    }
+  }
   private resize(): void { panelLayout.refresh() }
   private reset(): void { this.panel = '' }
   private review(): void {
@@ -54,6 +65,8 @@ struct InputMethodPanel {
             ImeSymbolKeyboard({ panel: $panel, locked: this.symbolsLocked, h: this.keyHeight() })
           } else if (this.panel || (this.keyboard === '手写' && this.zh)) {
             ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+          } else if (this.keyboard === '笔画键盘' && this.zh) {
+            ImeStrokeKeyboard({ panel: $panel, h: this.keyHeight() })
           } else if (this.keyboard === '九键' && this.zh) {
             ImeT9Keyboard({ panel: $panel, h: this.keyHeight() })
           } else {
@@ -63,6 +76,6 @@ struct InputMethodPanel {
       }
     }.width('100%').height('100%').padding({ left: 5, right: 5 }).linearGradient({ direction: GradientDirection.Bottom, colors: [[Color.Transparent, 0],
       [Color.Transparent, this.mode === 'voice' ? 0 : 16 / this.heightVp],
-      ['#DADCE0', this.mode === 'voice' ? 0 : 16 / this.heightVp], ['#DADCE0', 1]] })
+      [ImeTheme.keyboard, this.mode === 'voice' ? 0 : 16 / this.heightVp], [ImeTheme.keyboard, 1]] })
   }
 }
