@@ -1191,12 +1191,19 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         refreshClipOffer()
     }
 
-    // A hidden IME may have neither an editor nor a connection.
-    private fun privateClipboardContext() =
-        (isInputViewShown || currentInputEditorInfo != null) && isSensitiveField(currentInputEditorInfo)
+    private fun privateClipboardContext(): Boolean {
+        val editor = currentInputEditorInfo
+        // Android can bind a TYPE_NULL placeholder when a non-editor has focus.
+        // Keep explicit privacy flags and real sensitive fields protected even when hidden.
+        if (!isInputViewShown && (editor == null || editor.inputType == InputType.TYPE_NULL)) {
+            return ((editor?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        }
+        return isSensitiveField(editor)
+    }
 
     private fun captureClipboard(catchUp: Boolean = false) {
-        if (privateClipboardContext() || liveQuarantined || liveIme != null ||
+        // Ordinary Pinyin also uses a live decoder; only the opt-in actor requires manual import.
+        if (privateClipboardContext() || liveQuarantined ||
             getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("ime_actor_enabled", false)) return
         val epoch = sessionEpoch
         historyClipText()?.let { text ->
