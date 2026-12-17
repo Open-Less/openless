@@ -1282,7 +1282,7 @@ impl Render for Workspace {
             Page::History | Page::QuickNote => self.history_page(window, cx).into_any_element(),
             _ => {
                 let key = self.page_body_cache_key(guide);
-                if key != self.page_body_key {
+                if key != self.page_body_key || crate::access::is_active() {
                     self.page_body_key = key;
                     window.mark_view_dirty_now(self.page_body_view.entity_id());
                 }
@@ -1300,7 +1300,7 @@ impl Render for Workspace {
             self.settings_sidebar(window, cx).into_any_element()
         } else {
             let (key, animating) = self.sidebar_cache_key();
-            if key != self.sidebar_key || animating {
+            if key != self.sidebar_key || animating || crate::access::is_active() {
                 self.sidebar_key = key;
                 window.mark_view_dirty_now(self.sidebar_view.entity_id());
             }

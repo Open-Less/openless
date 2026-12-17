@@ -682,7 +682,11 @@ impl Workspace {
                 }
             });
             let (key, animating) = self.history_doc_cache_key(&r, tab, has_audio);
-            if props_changed || key != self.history.doc_key || animating {
+            if props_changed
+                || key != self.history.doc_key
+                || animating
+                || crate::access::is_active()
+            {
                 self.history.doc_key = key;
                 w.mark_view_dirty_now(doc_view.entity_id());
             }

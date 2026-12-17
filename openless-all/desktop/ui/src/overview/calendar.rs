@@ -376,7 +376,9 @@ impl Workspace {
                 cx.new(|cx| CalendarHeatmap::new(heat.clone(), peak, lang, p, workspace_focus, cx))
             })
             .clone();
-        if view.update(cx, |c, cx| c.sync(&heat, peak, lang, p, reset, cx)) {
+        if view.update(cx, |c, cx| c.sync(&heat, peak, lang, p, reset, cx))
+            || crate::access::is_active()
+        {
             w.mark_view_dirty_now(view.entity_id());
         }
         let mut style = StyleRefinement::default();

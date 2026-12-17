@@ -370,7 +370,7 @@ impl Workspace {
             .get_or_insert_with(|| cx.new(|_| OverviewUpperView { workspace: weak }))
             .clone();
         let (key, animating) = self.overview_upper_cache_key();
-        if key != self.overview.upper_key || animating {
+        if key != self.overview.upper_key || animating || crate::access::is_active() {
             self.overview.upper_key = key;
             w.mark_view_dirty_now(upper_view.entity_id());
         }

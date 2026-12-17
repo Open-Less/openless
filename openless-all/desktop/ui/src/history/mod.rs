@@ -392,7 +392,7 @@ impl Workspace {
                 }
             });
             let key = self.history_list_cache_key(narrow, notes);
-            if updated_props || key != self.history.list_key {
+            if updated_props || key != self.history.list_key || crate::access::is_active() {
                 self.history.list_key = key;
                 window.mark_view_dirty_now(list_view.entity_id());
             }
