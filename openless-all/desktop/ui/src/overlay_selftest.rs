@@ -66,7 +66,12 @@ impl Platform for TestPlatform {
     }
     #[cfg(windows)]
     fn windows_ime(&self) -> openless_core::shared_types::WindowsImeStatus {
-        Default::default()
+        openless_core::shared_types::WindowsImeStatus {
+            state: openless_core::shared_types::WindowsImeInstallState::NotInstalled,
+            using_tsf_backend: false,
+            message: String::new(),
+            dll_path: None,
+        }
     }
     #[cfg(target_os = "linux")]
     fn linux_input(&self, _action: Option<(&str, bool)>) -> Result<serde_json::Value> {
