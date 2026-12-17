@@ -27,7 +27,6 @@ import { I18n } from '../common/I18n';
 import { PcShortcuts, ShortcutPreferences } from '../common/PcShortcuts';
 import { Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import {
-  EmptyHint,
   ErrorNote,
   Group,
   IconButton,
@@ -1450,23 +1449,26 @@ export struct SettingsPage {
       Image($r('app.media.market_search')).width(18).height(18).margin({ right: 8 })
         .fillColor($r('app.color.subpage_secondary'))
       TextInput({ text: $$this.query, placeholder: I18n.t('搜索设置项…', this.uiLanguage) })
-        .id('settings-search-input').focusable(this.settingsSearchOpen).layoutWeight(1).height(42).padding(0).fontSize(16)
+        .id('settings-search-input').focusable(this.settingsSearchOpen).layoutWeight(1).height(42).padding({ left: 2, right: 2 }).fontSize(16)
+        .borderRadius(0).caretStyle({ width: 1.5, color: Palette.accent() }).cancelButton({ style: CancelButtonStyle.INVISIBLE })
         .fontColor(Palette.text1()).placeholderColor($r('app.color.subpage_secondary'))
         .backgroundColor(Color.Transparent).enterKeyType(EnterKeyType.Search)
         .onSubmit(() => this.getUIContext().getFocusController().clearFocus())
-      Button({ type: ButtonType.Circle }) {
-        Image($r('app.media.subpage_close')).width(12).height(12)
-      }.width(this.query ? 24 : 0).height(24).margin({ left: this.query ? 8 : 0 })
-        .backgroundColor($r('app.color.subpage_clear')).opacity(this.query ? 1 : 0)
-        .scale({ x: this.query ? 1 : 0.55, y: this.query ? 1 : 0.55 })
-        .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
-        .enabled(!!this.query).accessibilityText('清除').onClick(() => {
-          this.query = '';
-          this.getUIContext().getFocusController().requestFocus('settings-search-input');
-        })
+      if (this.query.length > 0) {
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.subpage_close')).width(12).height(12)
+        }.width(24).height(24).margin({ left: 8 }).backgroundColor($r('app.color.subpage_clear'))
+          .accessibilityText('清除').onClick(() => {
+            this.query = '';
+            this.getUIContext().getFocusController().requestFocus('settings-search-input');
+          })
+      }
     }.width('100%').height(44).borderRadius(22).padding({ left: 14, right: 14 })
-      .backgroundColor($r('app.color.subpage_glass')).borderWidth(0.75).borderColor(Palette.accentSoft())
-      .shadow({ radius: 2, color: Palette.accentSoft() })
+      .backgroundColor(Color.Transparent)
+      .backgroundEffect({ radius: 22, saturation: 1.6, brightness: 1, color: $r('app.color.subpage_glass') })
+      .linearGradient({ angle: 180, colors: [['#18FFFFFF', 0], ['#00FFFFFF', 0.48]] })
+      .borderWidth(0.75).borderColor({ top: '#85FFFFFF', left: Palette.glassEdge(),
+        right: Palette.glassEdge(), bottom: Palette.glassEdge() })
       .onClick(() => this.getUIContext().getFocusController().requestFocus('settings-search-input'))
   }
 
@@ -1564,11 +1566,26 @@ export struct SettingsPage {
 
   @Builder
   emptySearch() {
-    Group() {
-      EmptyHint({ symbol: 'search', title: '未找到「' + this.query.trim() + '」相关设置',
-        hint: '试试搜索「历史」「语音」「震动」或「同步」。' })
-      TextButton({ label: '清空搜索', onTap: () => { this.query = ''; } })
-    }
+    Column({ space: 10 }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        Row().width(52).height(32).borderRadius(10).backgroundColor(Palette.bgElevated())
+          .border({ width: 1, color: Palette.line() }).shadow({ radius: 3, offsetY: 2, color: '#0F000000' })
+          .position({ x: 14, y: 14 })
+        Row().width(11.5).height(11.5).borderRadius(6).border({ width: 1.5, color: '#7A869D' })
+          .position({ x: 21.25, y: 24.25 })
+        Row().width(6.45).height(1.5).borderRadius(1).backgroundColor('#7A869D')
+          .rotate({ angle: 45 }).position({ x: 29.5, y: 35 })
+        Row().width(20).height(4).borderRadius(2).backgroundColor('#857A869D').position({ x: 38, y: 24 })
+        Row().width(14).height(4).borderRadius(2).backgroundColor('#247A869D').position({ x: 38, y: 32 })
+      }.width(80).height(60).accessibilityLevel('no')
+      Text('未找到「' + this.query.trim() + '」相关设置')
+        .fontSize(Type.body).fontWeight(FontWeight.Medium).fontColor(Palette.text1()).textAlign(TextAlign.Center)
+      Text('换个关键词试试，或清空后浏览全部设置。').fontSize(Type.label).fontColor(Palette.text2())
+        .textAlign(TextAlign.Center)
+      Button('清空搜索', { type: ButtonType.Capsule }).height(38).padding({ left: 18, right: 18 })
+        .backgroundColor(Palette.bgElevated()).fontColor(Palette.text1()).fontSize(Type.label)
+        .border({ width: 0.5, color: Palette.lineStrong() }).onClick(() => { this.query = ''; })
+    }.width('100%').padding({ top: 56, bottom: 56 })
   }
 
   /** Selected L2 groups only; filtering never expands into another category. */

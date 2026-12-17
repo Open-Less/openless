@@ -8,6 +8,7 @@ export struct SubpageSearchBar {
   @Prop closeId: string = '';
   @Prop placeholder: string = '';
   @Prop expanded: boolean = false;
+  @Prop immersive: boolean = false;
   @StorageLink('reduceMotion') private reduceMotion: boolean = false;
   onInput: (value: string) => void = () => {};
   onExpand: () => void = () => {};
@@ -23,7 +24,8 @@ export struct SubpageSearchBar {
       Row({ space: 8 }) {
         Image($r('app.media.market_search')).width(18).height(18).fillColor($r('app.color.subpage_secondary'))
         TextInput({ text: $$this.value, placeholder: this.placeholder })
-          .id(this.inputId).layoutWeight(1).height(46).padding(0)
+          .id(this.inputId).layoutWeight(1).height(46).padding(this.immersive ? 2 : 0)
+          .borderRadius(this.immersive ? 0 : undefined)
           .fontSize(16).placeholderFont({ size: 16 })
           .fontColor($r('app.color.subpage_ink')).placeholderColor($r('app.color.subpage_secondary'))
           .enterKeyType(EnterKeyType.Search)
@@ -43,7 +45,12 @@ export struct SubpageSearchBar {
             this.getUIContext().getFocusController().requestFocus(this.inputId);
           })
       }.layoutWeight(1).height(48).padding({ left: 14, right: 14 }).borderRadius(24)
-        .backgroundColor($r('app.color.subpage_glass')).borderWidth(0.75).borderColor(Palette.glassEdge())
+        .backgroundColor(this.immersive ? Color.Transparent : $r('app.color.subpage_glass'))
+        .backgroundEffect(this.immersive ? { radius: 22, saturation: 1.6, brightness: 1,
+          color: $r('app.color.subpage_glass') } : undefined)
+        .linearGradient(this.immersive ? { angle: 180, colors: [['#18FFFFFF', 0], ['#00FFFFFF', 0.48]] } : undefined)
+        .borderWidth(0.75).borderColor(this.immersive ? { top: '#85FFFFFF', left: Palette.glassEdge(),
+          right: Palette.glassEdge(), bottom: Palette.glassEdge() } : Palette.glassEdge())
         .shadow(cardShadow()).onClick(() => this.getUIContext().getFocusController().requestFocus(this.inputId))
       // Keep the circle mounted while its layout slot collapses in either direction.
       Stack({ alignContent: Alignment.End }) {
@@ -58,6 +65,7 @@ export struct SubpageSearchBar {
             this.onClose();
           })
       }.width(this.open() ? 58 : 0).height(48).clip(false)
+        .flexShrink(this.immersive ? 0 : undefined)
         .animation({ duration: this.reduceMotion ? 0 : 340, curve: curves.cubicBezierCurve(0.32, 0.72, 0, 1) })
         .hitTestBehavior(this.open() ? HitTestMode.Default : HitTestMode.None)
         .accessibilityLevel(this.open() ? 'auto' : 'no-hide-descendants')

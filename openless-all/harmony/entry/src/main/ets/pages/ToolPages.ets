@@ -442,12 +442,12 @@ export struct TranslationPage {
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring).clip(true)
         .onDidScroll(() => { this.translationScrolled = this.translationScroller.currentOffset().yOffset > 20; })
       SubpageSearchBar({ placeholder: '搜索目标语言…', value: $query, expanded: this.searchExpanded,
-        inputId: 'translation-search-input', closeId: 'translation-search-close',
+        inputId: 'translation-search-input', closeId: 'translation-search-close', immersive: true,
         onExpand: () => this.setSearchExpanded(true),
         onEmptyBlur: () => this.setSearchExpanded(false),
         onInput: (value: string) => { this.query = value; },
         onClose: () => this.closeSearch() })
-        .width('calc(100% + 4vp)').height(64).flexShrink(0)
+        .width('100%').height(64).flexShrink(0)
       Row().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.pickerOpen, this.languagePicker, {
           height: '75%', showClose: false, dragBar: false,
