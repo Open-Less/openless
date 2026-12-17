@@ -21,6 +21,7 @@ import { HarmonyImeLivePort } from '../imeactor/HarmonyImeLivePort';
 import { ImeWriterOwner } from '../imeactor/ImeWriterOwner';
 import { HarmonyImeLiveDecoder } from '../imeactor/HarmonyImeLiveDecoder';
 import { HarmonyContactNames } from '../imeactor/HarmonyContactNames';
+import { HarmonyImeLocalInference } from '../imeactor/HarmonyImeLocalInference';
 import { systemCodeStatus } from '../imeactor/HarmonySystemCode';
 interface InkRequest { strokes: LivePoint[][]; }
 interface InkAnchor { generation: number; end: number; text: string; choices: string[]; }
@@ -211,7 +212,7 @@ class InputSession {
             if ((imeStorage.get<string[]>('candidates') || []).length > 0) imeStorage.setOrCreate('candidates',[] as string[]);
             if (imeStorage.get<string>('status') !== hint) imeStorage.setOrCreate('status',hint);
           });
-        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>decoder.predict(before),(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));},()=>{this.writerOwner.quarantine();imeStorage.setOrCreate('actorBlocked',true);});
+        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>{const local=this.localLane();return local?local.predict(before,(prefix:string)=>decoder.predict(prefix)):decoder.predict(before);},(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));},()=>{this.writerOwner.quarantine();imeStorage.setOrCreate('actorBlocked',true);});
       this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
       controller.doubleSpaceEnabled=imeStorage.get<boolean>('doubleSpace')===true;
       controller.autoSpaceLetters=imeStorage.get<boolean>('autoSpaceLetters')===true;
@@ -233,6 +234,35 @@ class InputSession {
       !imeStorage.get<boolean>('pendingCommit') && !imeStorage.get<boolean>('commitNeedsConfirmation');
   }
 
+  /** Lazily attaches the shared inference hub to this extension sandbox. */
+  private localLane(): HarmonyImeLocalInference | undefined {
+    const context = this.context;
+    if (!context) return undefined;
+    if (!this.localInference) this.localInference = new HarmonyImeLocalInference(context);
+    return this.localInference;
+  }
+
+  // Local MindSpore Lite handwriting first, native actor second. Local candidates are then
+  // re-ordered by the local language model's next-token prior; order only, never new text.
+  private async inkCandidates(request: InkRequest): Promise<string[]> {
+    const local = this.localLane();
+    const generation = this.generation;
+    let rows: string[] = [];
+    if (local) {
+      try { rows = await local.handwriting(request.strokes); } catch (_) { rows = []; }
+    }
+    if (rows.length === 0) {
+      rows = JSON.parse(await nativeHost.imeActorLiveCall('ink_candidates', '', JSON.stringify(request))) as string[];
+      if (rows.length === 0 || generation !== this.generation) return rows;
+    } else if (generation !== this.generation) {
+      return [];
+    }
+    if (!local || rows.length < 2) return rows;
+    const before = Array.from(this.observedText || '').slice(-8).join('');
+    if (before.length === 0) return rows;
+    try { return await local.rerank(before, rows); } catch (_) { return rows; }
+  }
+
   commitInk(ink: LivePoint[][], active: () => boolean, show: (choices: string[]) => void): void {
     const actor = this.live;
     if (!this.canWriteInk()) return;
@@ -244,7 +274,7 @@ class InputSession {
     const generation = this.generation;
     this.perform('handwriting', async (client: inputMethodEngine.InputClient): Promise<boolean> => {
       this.inkAnchor = undefined;
-      const choices = JSON.parse(await nativeHost.imeActorLiveCall('ink_candidates', '', JSON.stringify(request))) as string[];
+      const choices = await this.inkCandidates(request);
       if (!active() || !choices.length || !this.canWriteInk() || this.client !== client || generation !== this.generation) return false;
       const start = client.getTextIndexAtCursorSync();
       if (this.selectionBegin !== this.selectionEnd || start < 0) return false;
@@ -477,6 +507,9 @@ class InputSession {
   clearActorPersonal():void{this.live?.clearPersonal();imeStorage.setOrCreate('symbolResetRevision',(imeStorage.get<number>('symbolResetRevision')||0)+1);imeStorage.setOrCreate('status','清除仅作用于本地实验会话，不影响旧词库');}
   private keyboard?: inputMethodEngine.KeyboardController;
   private context?: InputMethodExtensionContext;
+  // One lazily attached hub router per input session: it only starts a Worker thread once a
+  // text/handwriting artifact actually exists in this sandbox.
+  private localInference?: HarmonyImeLocalInference;
   private action: number = inputMethodEngine.ENTER_KEY_TYPE_UNSPECIFIED;
   private queue: Promise<void> = Promise.resolve();
   private pendingEdits: number = 0;
