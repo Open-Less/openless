@@ -1,5 +1,5 @@
 import { prepareSharedOfflineModel } from '../common/BundledOfflineModel';
-import { LengthMetrics } from '@kit.ArkUI';
+import { curves, LengthMetrics } from '@kit.ArkUI';
 import { CredentialsPage } from './CredentialsPage';
 import { usesSystemDictation } from '../common/DictationRoute';
 import { ImeSettings } from '../components/settings/ImeSettings';
@@ -33,7 +33,6 @@ import {
   PageScaffold,
   PrimaryButton,
   RowItem,
-  PinnedSearchBar,
   SettingSwitch,
   TextButton,
   PressFeedback,
@@ -296,10 +295,13 @@ export struct SettingsPage {
   }
 
   private toggleSettingsSearch(): void {
-    this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 240, curve: Curve.EaseInOut }, () => {
-      this.settingsSearchOpen = !this.settingsSearchOpen;
-    });
-    if (!this.settingsSearchOpen) this.query = '';
+    this.settingsSearchOpen = !this.settingsSearchOpen;
+    if (!this.settingsSearchOpen) {
+      this.getUIContext().getFocusController().clearFocus();
+      this.query = '';
+    } else {
+      this.getUIContext().getFocusController().requestFocus('settings-search-input');
+    }
   }
 
   private onSettingsOverlay(): void {
@@ -1398,34 +1400,57 @@ export struct SettingsPage {
   /** HTML renderNav2SettingsRootBody: one trailing search button; input replaces the top toolbar. */
   @Builder
   rootToolbar() {
-    Row({ space: Space.sm }) {
-      if (this.settingsSearchOpen) {
-        Column() { this.searchBar() }.layoutWeight(1)
-          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.1, y: 1, centerX: '100%' })))
-        IconButton({ symbol: 'close', onTap: () => this.toggleSettingsSearch() })
-          .accessibilityText('关闭搜索').id('settings-search-close')
-      } else {
-        // The large L1 heading below is the sole title. Unlike the HTML
-        // scroll-linked collapsed header, a permanently visible duplicate is wrong.
-        Blank().layoutWeight(1)
+    Row({ space: 8 }) {
+      Column() { this.searchBar() }.layoutWeight(1).height(44)
+        .opacity(this.settingsSearchOpen ? 1 : 0)
+        .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
+        .scale({ x: this.settingsSearchOpen ? 1 : 0.12, y: 1, centerX: '100%' })
+        .animation({ duration: this.reduceMotion ? 0 : 340, curve: curves.cubicBezierCurve(0.32, 0.72, 0, 1) })
+        .hitTestBehavior(this.settingsSearchOpen ? HitTestMode.Default : HitTestMode.None)
+        .accessibilityLevel(this.settingsSearchOpen ? 'auto' : 'no-hide-descendants')
+      Stack() {
         IconButton({ symbol: 'search', onTap: () => this.toggleSettingsSearch() })
           .accessibilityText('搜索设置').id('settings-search-open')
-      }
-    }.width('100%').height(44).alignItems(VerticalAlign.Center)
+          .opacity(this.settingsSearchOpen ? 0 : 1)
+          .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
+          .visibility(this.settingsSearchOpen ? Visibility.Hidden : Visibility.Visible)
+        IconButton({ symbol: 'close', onTap: () => this.toggleSettingsSearch() })
+          .accessibilityText('关闭搜索').id('settings-search-close')
+          .opacity(this.settingsSearchOpen ? 1 : 0)
+          .scale({ x: this.settingsSearchOpen ? 1 : 0.55, y: this.settingsSearchOpen ? 1 : 0.55 })
+          .animation({ duration: this.reduceMotion ? 0 : 220, curve: Curve.EaseOut })
+          .hitTestBehavior(this.settingsSearchOpen ? HitTestMode.Default : HitTestMode.None)
+          .accessibilityLevel(this.settingsSearchOpen ? 'auto' : 'no-hide-descendants')
+      }.width(44).height(44)
+    }.width('100%').height(44).flexShrink(0).alignItems(VerticalAlign.Center)
       .id('settings-root-toolbar')
   }
 
   /** L1 search filters stable entry points without starting services or writing preferences. */
   @Builder
   searchBar() {
-    PinnedSearchBar({
-      placeholder: I18n.t('搜索设置项…', this.uiLanguage),
-      value: this.query,
-      inset: false,
-      onInput: (value: string) => {
-        this.query = value;
-      }
-    })
+    Row() {
+      Image($r('app.media.market_search')).width(18).height(18).margin({ right: 8 })
+        .fillColor($r('app.color.subpage_secondary'))
+      TextInput({ text: $$this.query, placeholder: I18n.t('搜索设置项…', this.uiLanguage) })
+        .id('settings-search-input').layoutWeight(1).height(42).padding(0).fontSize(16)
+        .fontColor(Palette.text1()).placeholderColor($r('app.color.subpage_secondary'))
+        .backgroundColor(Color.Transparent).enterKeyType(EnterKeyType.Search)
+        .onSubmit(() => this.getUIContext().getFocusController().clearFocus())
+      Button({ type: ButtonType.Circle }) {
+        Image($r('app.media.subpage_close')).width(12).height(12)
+      }.width(this.query ? 24 : 0).height(24).margin({ left: this.query ? 8 : 0 })
+        .backgroundColor($r('app.color.subpage_clear')).opacity(this.query ? 1 : 0)
+        .scale({ x: this.query ? 1 : 0.55, y: this.query ? 1 : 0.55 })
+        .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
+        .enabled(!!this.query).accessibilityText('清除').onClick(() => {
+          this.query = '';
+          this.getUIContext().getFocusController().requestFocus('settings-search-input');
+        })
+    }.width('100%').height(44).borderRadius(22).padding({ left: 14, right: 14 })
+      .backgroundColor($r('app.color.subpage_glass')).borderWidth(0.75).borderColor(Palette.accentSoft())
+      .shadow({ radius: 2, color: Palette.accentSoft() })
+      .onClick(() => this.getUIContext().getFocusController().requestFocus('settings-search-input'))
   }
 
   /** Same L1 tree on phone, tablet and PC; never render editable controls here. */
@@ -1434,7 +1459,9 @@ export struct SettingsPage {
     Scroll(this.rootScroller) {
       Column({ space: Space.lg }) {
         Text(I18n.t('设置', this.uiLanguage)).fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).fontColor(Palette.text1()).width('100%')
-          .opacity(this.settingsSearchOpen ? 0 : 1).accessibilityLevel(this.settingsSearchOpen ? 'no' : 'yes')
+          .opacity(this.settingsSearchOpen ? 0 : 1)
+          .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
+          .accessibilityLevel(this.settingsSearchOpen ? 'no' : 'yes')
         if (this.sectionEntries('账户').length > 0) {
           SettingsAccountEntry({ avatarUrl: this.profileAvatar(), loggedIn: this.syncLoggedIn, name: this.profileTitle(),
             syncLabel: this.syncing && this.encrypted?.enabled === true ? '正在加密云同步' :

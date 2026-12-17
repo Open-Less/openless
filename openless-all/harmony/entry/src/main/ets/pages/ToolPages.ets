@@ -274,9 +274,18 @@ export struct TranslationPage {
     this.dragOffset = 0;
   }
 
+  private setSearchExpanded(expanded: boolean): void {
+    if (this.searchExpanded === expanded) return;
+    // Animate both the weighted capsule and the trailing slot in one layout pass.
+    this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 340,
+      curve: curves.cubicBezierCurve(0.32, 0.72, 0, 1) }, () => {
+      this.searchExpanded = expanded;
+    });
+  }
+
   private closeSearch(): void {
+    this.setSearchExpanded(false);
     this.query = '';
-    this.searchExpanded = false;
     this.getUIContext().getFocusController().clearFocus();
   }
 
@@ -432,9 +441,11 @@ export struct TranslationPage {
         .onDidScroll(() => { this.translationScrolled = this.translationScroller.currentOffset().yOffset > 20; })
       SubpageSearchBar({ placeholder: '搜索目标语言…', value: $query, expanded: this.searchExpanded,
         inputId: 'translation-search-input', closeId: 'translation-search-close',
-        onExpand: () => { this.searchExpanded = true; },
+        onExpand: () => this.setSearchExpanded(true),
+        onEmptyBlur: () => this.setSearchExpanded(false),
         onInput: (value: string) => { this.query = value; },
         onClose: () => this.closeSearch() })
+        .width('calc(100% + 4vp)').height(64).flexShrink(0)
       Row().width(0).height(0).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.pickerOpen, this.languagePicker, {
           height: '75%', showClose: false, dragBar: false,

@@ -11,6 +11,7 @@ export struct SubpageSearchBar {
   @StorageLink('reduceMotion') private reduceMotion: boolean = false;
   onInput: (value: string) => void = () => {};
   onExpand: () => void = () => {};
+  onEmptyBlur: () => void = () => {};
   onClose: () => void = () => {};
 
   private open(): boolean {
@@ -27,6 +28,7 @@ export struct SubpageSearchBar {
           .fontColor($r('app.color.subpage_ink')).placeholderColor($r('app.color.subpage_secondary'))
           .enterKeyType(EnterKeyType.Search)
           .backgroundColor(Color.Transparent).accessibilityText(this.placeholder)
+          .onBlur(() => { if (!this.value) this.onEmptyBlur(); })
           .onFocus(() => this.onExpand()).onChange((text: string) => this.onInput(text))
           .onSubmit(() => this.getUIContext().getFocusController().clearFocus())
         Button({ type: ButtonType.Circle }) {
