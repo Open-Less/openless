@@ -168,7 +168,10 @@ impl Controller {
         let full =
             !english && self.pro.config.scheme == features::Scheme::Full && !self.pro.config.t9;
         if full && queries.len() < 8 {
-            if let Some(text) = features::nasal_query(policy, &input) {
+            for text in features::neighbor_queries(policy, &input) {
+                if queries.len() == 8 || queries.iter().any(|q| q.text == text) {
+                    continue;
+                }
                 queries.push(Query {
                     text,
                     cost: self.pro.config.penalty,

@@ -854,6 +854,10 @@ fn mixed_and_touch_commands_protect_boundaries_and_keep_raw_preferred() {
 fn full_pinyin_nasal_queries_keep_raw_first_and_require_one_edit() {
     let mut d = Driver::new(Platform::Android);
     for (input, correction) in [
+        ("zhemg", Some("zheng")),
+        ("zhenf", Some("zheng")),
+        ("zhenh", Some("zheng")),
+        ("jon", Some("jin")),
         ("emg", Some("eng")),
         ("pemgyou", Some("pengyou")),
         ("mimgtian", Some("mingtian")),

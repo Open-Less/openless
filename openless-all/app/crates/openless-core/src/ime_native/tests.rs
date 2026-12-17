@@ -486,6 +486,106 @@ fn tail_frequency_is_global_across_blocks_and_packs() {
 }
 
 #[test]
+fn competing_full_spellings_survive_a_crowded_beam() {
+    let words: Vec<_> = (0..48).map(|i| format!("同音{i}")).collect();
+    let mut rows: Vec<_> = words.iter().map(|w| ("xian", w.as_str(), 500)).collect();
+    rows.extend([
+        ("xian", "先", 900),
+        ("xian", "现", 800),
+        ("xi an", "西安", 1),
+        ("fang an", "方案", 900),
+        ("fan gan", "反感", 1),
+        ("tian", "天", 500),
+        ("ti", "提", 200),
+        ("an", "案", 100),
+    ]);
+    let d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+    for (raw, expected) in [
+        ("xian", &["先", "现", "西安"][..]),
+        ("fangan", &["方案", "反感"]),
+        ("tian", &["天", "提案"]),
+    ] {
+        let reply = query(&d, raw, FULL);
+        for word in expected {
+            assert!(
+                reply
+                    .choices
+                    .iter()
+                    .take(3)
+                    .any(|c| c.text == *word && c.bytes == (0..raw.len()) && !c.completion),
+                "{raw} {word}"
+            );
+        }
+    }
+    assert_eq!(top(&d, "fan'gan", FULL), "反感");
+}
+
+#[test]
+fn repeated_and_final_initials_work_inside_and_across_words() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("wo xian zai zhi jie", "我现在直接", 900),
+            ("wo", "我", 100),
+            ("xian zai", "现在", 100),
+            ("zhi jie", "直接", 100),
+        ],
+    )]);
+    for raw in [
+        "woxianzaizhjie",
+        "wxianzaizhjie",
+        "woxianzaizhij",
+        "wozhj",
+        "woxianzaizhi'j",
+    ] {
+        let word = if raw == "wozhj" {
+            "我直接"
+        } else {
+            "我现在直接"
+        };
+        let reply = query(&d, raw, FULL);
+        assert!(
+            reply
+                .choices
+                .iter()
+                .any(|c| c.text == word && c.bytes == (0..raw.len()) && !c.completion),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn one_neighbor_edit_or_lossless_gap() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("zheng", "正", 100),
+            ("jin", "金", 100),
+            ("ni", "你", 100),
+            ("hao", "好", 100),
+            ("ming", "明", 100),
+        ],
+    )]);
+    for (raw, word) in [
+        ("zhemg", "正"),
+        ("zhenf", "正"),
+        ("zhenh", "正"),
+        ("jon", "金"),
+        ("jun", "金"),
+        ("ning", "明"),
+    ] {
+        assert_eq!(top(&d, raw, FULL), word, "{raw}");
+    }
+    let r = query(&d, "zhemgzhemg", FULL);
+    assert!(r
+        .choices
+        .iter()
+        .any(|c| c.bytes.end == 10 && c.text.contains("zhemg")));
+    assert!(!r.choices.iter().any(|c| c.text == "正正"));
+    assert_eq!(top(&d, "niqzxhao", FULL), "你qzx好");
+}
+
+#[test]
 fn adjacent_nasal_finals_share_the_single_edit_budget() {
     let d = Dictionary::new(vec![fixture(
         Kind::Pinyin,
@@ -536,11 +636,7 @@ fn mixed_retroflex_initials_preserve_exact_spelling_priority() {
             ("chu jie", "出界", 100),
         ],
     )]);
-    for (raw, expected) in [
-        ("shjie", "世界"),
-        ("chjie", "出界"),
-        ("wozhjie", "我直接"),
-    ] {
+    for (raw, expected) in [("shjie", "世界"), ("chjie", "出界"), ("wozhjie", "我直接")] {
         assert_eq!(top(&d, raw, FULL), expected, "{raw}");
     }
     assert!(query(&d, "zhjie", FULL).choices[0].score < query(&d, "zhijie", FULL).choices[0].score);
@@ -592,10 +688,13 @@ fn initials_retroflex_and_one_transposition_only() {
     assert_eq!(top(&d, "lantian", FULL), "蓝天");
     assert_eq!(top(&d, "lantain", FULL), "蓝天");
     for raw in ["lnatain", "lant'ain", "lanTAin"] {
-        assert!(!query(&d, raw, FULL)
-            .choices
-            .iter()
-            .any(|c| c.text == "蓝天"));
+        assert!(
+            !query(&d, raw, FULL)
+                .choices
+                .iter()
+                .any(|c| c.text == "蓝天"),
+            "{raw}"
+        );
     }
 }
 

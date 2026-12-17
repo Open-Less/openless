@@ -492,7 +492,64 @@ pub(crate) fn nasal_typo(raw: &[u8], at: usize) -> bool {
         )
 }
 
-pub(crate) fn nasal_query(policy: PrivacyPolicy, input: &str) -> Option<String> {
+// Restrict automatic (no touch evidence) substitutions to frequent horizontal slips.
+pub(crate) fn key_slips(key: u8) -> &'static [u8] {
+    match key {
+        b'm' => b"n",
+        b'n' => b"m",
+        b'g' => b"fh",
+        b'f' | b'h' => b"g",
+        b'i' => b"uo",
+        b'u' | b'o' => b"i",
+        _ => b"",
+    }
+}
+
+pub(crate) fn neighbor_queries(policy: PrivacyPolicy, input: &str) -> Vec<String> {
+    if let Some(text) = nasal_query(policy, input) {
+        return vec![text];
+    }
+    if !(3..=32).contains(&input.len())
+        || !input.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'')
+    {
+        return vec![];
+    }
+    // A valid full spelling needs no speculative decoder queries. Check every
+    // boundary, not just the longest prefix, without rebuilding a term list per edit.
+    fn valid(text: &str) -> bool {
+        static SET: std::sync::OnceLock<std::collections::HashSet<&str>> =
+            std::sync::OnceLock::new();
+        let set = SET.get_or_init(|| syllables().iter().copied().collect());
+        text.split('\'').all(|part| {
+            let mut ok = [false; 33];
+            ok[0] = true;
+            for end in 1..=part.len() {
+                ok[end] =
+                    (end.saturating_sub(6)..end).any(|i| ok[i] && set.contains(&part[i..end]));
+            }
+            !part.is_empty() && ok[part.len()]
+        })
+    }
+    if valid(input) {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    for (i, key) in input.bytes().enumerate().rev() {
+        for &next in key_slips(key) {
+            let mut text = input.to_owned();
+            text.replace_range(i..i + 1, &char::from(next).to_string());
+            if valid(&text) {
+                out.push(text);
+                if out.len() == 3 {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn nasal_query(policy: PrivacyPolicy, input: &str) -> Option<String> {
     if input.len() > 128 || !input.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'') {
         return None;
     }

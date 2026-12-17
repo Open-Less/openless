@@ -13,6 +13,8 @@ pub(super) struct Edge {
     pub frequency: u32,
     pub touch: Option<i64>,
     pub completion: bool,
+    pub first_end: usize,
+    pub initials: u8,
 }
 
 fn adjacent(req: &Request<'_>, at: usize, key: u8) -> Vec<(u8, i64)> {
@@ -46,13 +48,14 @@ struct Walk<'a> {
     touch: Option<i64>,
     odd: bool,
     paired: bool,
+    initials: u8,
+    first_end: usize,
 }
 
 // Less costly than a typo: the initial and the following syllable are intentional.
-const INITIAL_COST: i64 = -240;
+pub(super) const INITIAL_COST: i64 = -240;
 
-// Only abbreviate before a complete syllable. In particular, don't split the
-// onset from its own vowel or turn a final incomplete key into a lexical hit.
+// A bare initial before a vowel belongs to that vowel unless explicitly split.
 fn mixed_initial(raw: &[u8]) -> Option<&str> {
     let len = match raw {
         [b'z' | b'c' | b's', b'h', ..] => 2,
@@ -60,11 +63,30 @@ fn mixed_initial(raw: &[u8]) -> Option<&str> {
         _ => return None,
     };
     let rest = &raw[len..];
+    if rest.is_empty() {
+        return std::str::from_utf8(raw).ok();
+    }
     if matches!(rest.first()?, b'a' | b'e' | b'o' | b'i' | b'u' | b'v') {
         return None;
     }
+    if let Some(tail) = rest
+        .strip_prefix(b"'")
+        .filter(|s| matches!(s.first(), Some(b'a' | b'e' | b'o')))
+    {
+        let next = tail.split(|&b| b == b'\'').next()?;
+        if !ime_pro::syllables().iter().any(|s| next == s.as_bytes()) {
+            return None;
+        }
+        return std::str::from_utf8(&raw[..len]).ok();
+    }
     let rest = rest.strip_prefix(b"'").unwrap_or(rest);
-    if !ime_pro::syllables().iter().any(|s| rest.starts_with(s.as_bytes())) {
+    if !rest
+        .first()
+        .is_some_and(|b| b"bpmfdtnlgkhjqxrzcswy".contains(b))
+        && !ime_pro::syllables()
+            .iter()
+            .any(|s| rest.starts_with(s.as_bytes()))
+    {
         return None;
     }
     std::str::from_utf8(&raw[..len]).ok()
@@ -110,6 +132,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         && !(mode == Mode::Nine && matches!(literal, '2'..='9'))
     {
         result.push(Edge {
+            first_end: 0,
+            initials: 0,
             end: start + literal.len_utf8(),
             word: literal.into(),
             source: Kind::Literal,
@@ -138,6 +162,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                 let ambiguous = crate::ime_joint::english::ambiguous(key)
                     && req.raw[start..start + end] == *key;
                 result.push(Edge {
+                    first_end: 0,
+                    initials: 0,
                     end: start + end,
                     word: name.into(),
                     source: Kind::English,
@@ -173,6 +199,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                 .fold(0u64, |v, &b| v * 32 + u64::from(b - b'a' + 1));
             for (word, frequency) in pack.abbreviated(code) {
                 result.push(Edge {
+                    first_end: 0,
+                    initials: 0,
                     end: raw.len(),
                     word: word.into(),
                     frequency,
@@ -184,7 +212,10 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         }
         let mut budget = 64;
         let mut corrected = Vec::new();
+        let mut mixed_budget = 128;
         let mut stack = vec![Walk {
+            initials: 0,
+            first_end: 0,
             node: pack.root(),
             at: start,
             touch: None,
@@ -197,10 +228,17 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             touch,
             odd,
             paired,
+            initials,
+            first_end,
         }) = stack.pop()
         {
-            let correction =
-                full && touch.is_some() && touch != Some(INITIAL_COST) && req.touches.is_empty();
+            let correction = full && touch.is_some() && req.touches.is_empty();
+            if initials > 0 {
+                if mixed_budget == 0 {
+                    continue;
+                }
+                mixed_budget -= 1;
+            }
             if correction {
                 if budget == 0 {
                     continue;
@@ -216,6 +254,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                         floor = offer(
                             &mut tails,
                             Edge {
+                                first_end: 0,
+                                initials,
                                 end: at,
                                 word: word.into(),
                                 source,
@@ -244,6 +284,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                             floor = offer(
                                 &mut tails,
                                 Edge {
+                                    first_end: 0,
+                                    initials,
                                     end: at,
                                     word: word.into(),
                                     source,
@@ -265,6 +307,16 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                             continue;
                         }
                         result.push(Edge {
+                            first_end: if full && touch.is_none() && initials == 0 {
+                                if first_end == 0 {
+                                    at
+                                } else {
+                                    first_end
+                                }
+                            } else {
+                                0
+                            },
+                            initials,
                             end: at + usize::from(confirm),
                             word: word.into(),
                             source,
@@ -280,6 +332,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                 let pos = at + usize::from(key == b'\'');
                 if pos < raw.len() {
                     stack.push(Walk {
+                        first_end: if first_end == 0 { at } else { first_end },
+                        initials,
                         node: next,
                         at: pos,
                         touch,
@@ -329,6 +383,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                 for s in options {
                     if let Some(next) = s.bytes().try_fold(node, |n, b| n.child(b)) {
                         stack.push(Walk {
+                            first_end,
+                            initials,
                             node: next,
                             at: end,
                             touch,
@@ -339,12 +395,12 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                 }
                 continue;
             }
-            if full && touch.is_none() && node.syllable_start() {
-                // Probe the next full syllable (at most six letters) for cache reuse.
-                read = read.max(at + 2 + 1 + 6);
+            if full && touch.is_none() && node.syllable_start() && mixed_budget > 0 {
+                // An explicit segment must match through its boundary or EOF.
+                read = read.max(at + 2 + 1 + 6 + 1);
                 if let Some(initial) = mixed_initial(&raw[at..]) {
                     let end = at + initial.len();
-                    let pos = end + usize::from(raw[end] == b'\'');
+                    let pos = end + usize::from(raw.get(end) == Some(&b'\''));
                     let mut singles = Vec::new();
                     for syllable in ime_pro::syllables()
                         .iter()
@@ -355,14 +411,27 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                         };
                         // A shortened syllable must end here, never continue into
                         // the same final. Keep both word and cross-word paths.
-                        if let Some(next) = hit.child(b' ') {
+                        if let Some(next) = hit.child(b' ').filter(|_| pos < raw.len()) {
                             stack.push(Walk {
+                                first_end: 0,
+                                initials: initials + 1,
                                 node: next,
                                 at: pos,
-                                touch: Some(INITIAL_COST),
+                                touch: None,
                                 odd: false,
                                 paired: false,
                             });
+                        }
+                        // Consecutive initials need lexical support inside a word.
+                        // Don't consume a letter in the middle of an unknown run.
+                        if (at == start && start == 0 && end == raw.len())
+                            || (at == start
+                                && end < raw.len()
+                                && !ime_pro::syllables()
+                                    .iter()
+                                    .any(|s| raw[pos..].starts_with(s.as_bytes())))
+                        {
+                            continue;
                         }
                         for (word, frequency) in hit.postings() {
                             offer(
@@ -372,7 +441,9 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                                     word: word.into(),
                                     source,
                                     frequency,
-                                    touch: Some(INITIAL_COST),
+                                    first_end: 0,
+                                    initials: initials + 1,
+                                    touch: None,
                                     completion: false,
                                 },
                             );
@@ -384,12 +455,18 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             // One hard edit per path, shared with the spatial channel.
             if full
                 && touch.is_none()
+                && initials == 0
                 && req.touches.is_empty()
                 && budget > 0
                 && raw[at].is_ascii_lowercase()
+                && raw[start..at]
+                    .iter()
+                    .all(|b| b.is_ascii_lowercase() || *b == b'\'')
             {
                 let mut push = |node, end, penalty| {
                     stack.push(Walk {
+                        first_end: 0,
+                        initials: 0,
                         node,
                         at: end,
                         touch: Some(penalty),
@@ -405,9 +482,11 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                         push(next, at + 2, -350);
                     }
                 }
-                if key == b'm' && !node.syllable_start() && ime_pro::nasal_typo(raw, at) {
-                    if let Some(next) = node.child(b'n') {
-                        push(next, at + 1, -350);
+                for &near in ime_pro::key_slips(key) {
+                    if let Some(next) = node.child(near) {
+                        let nasal =
+                            near == b'n' && !node.syllable_start() && ime_pro::nasal_typo(raw, at);
+                        push(next, at + 1, if nasal { -350 } else { -900 });
                     }
                 }
                 if matches!(key, b'z' | b'c' | b's') && node.syllable_start() {
@@ -429,6 +508,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             for &k in letters {
                 if let Some(next) = node.child(k) {
                     stack.push(Walk {
+                        first_end,
+                        initials,
                         node: next,
                         at: at + 1,
                         touch,
@@ -441,6 +522,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                 for (k, penalty) in adjacent(req, at, key) {
                     if let Some(next) = node.child(k) {
                         stack.push(Walk {
+                            first_end: 0,
+                            initials,
                             node: next,
                             at: at + 1,
                             touch: Some(penalty),
@@ -457,6 +540,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                 .into_iter()
                 .take(8)
                 .map(|(end, frequency, word, touch)| Edge {
+                    first_end: 0,
+                    initials: 0,
                     end,
                     frequency,
                     word: word.into(),
@@ -482,6 +567,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         {
             result.push(Edge {
                 end,
+                first_end: 0,
+                initials: 0,
                 word: req.raw[start..end].into(),
                 source: Kind::English,
                 frequency: 10_000_000,

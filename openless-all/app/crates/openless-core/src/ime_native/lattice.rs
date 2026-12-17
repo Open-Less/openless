@@ -7,7 +7,10 @@ const BEAM: usize = 32;
 // 5.2 natural-log units behind the best path within the same channel.
 const RELATIVE_BEAM: i64 = 520;
 
-fn channel(languages: u8, edited: bool, completion: bool) -> usize {
+fn channel(languages: u8, edited: bool, completion: bool, first_end: usize) -> usize {
+    if languages == 2 && !edited && !completion && (1..=6).contains(&first_end) {
+        return 15 + first_end;
+    }
     languages as usize | (usize::from(edited) << 2) | (usize::from(completion) << 3)
 }
 
@@ -63,6 +66,7 @@ struct Path<'a> {
     last: Option<(&'a str, Kind)>,
     history: [&'a str; 2],
     score: i64,
+    first_end: usize,
     edited: bool,
     languages: u8,
     completion: bool,
@@ -80,11 +84,11 @@ fn prune(paths: &mut Vec<Path>) {
     paths.dedup_by(|a, b| {
         a.text == b.text && a.last == b.last && a.edited == b.edited && a.completion == b.completion
     });
-    let mut classes = 0u16;
+    let mut classes = 0u32;
     let mut protected = Vec::new();
     let mut rest = Vec::new();
     for p in paths.drain(..) {
-        let mask = 1u16 << channel(p.languages, p.edited, p.completion);
+        let mask = 1u32 << channel(p.languages, p.edited, p.completion, p.first_end);
         if classes & mask == 0 {
             classes |= mask;
             protected.push(p)
@@ -100,25 +104,28 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     let n = req.raw.len();
     // If lexical coverage fails, allow ASCII gaps at a high per-byte cost.
     // Keep fallback edges decode-local: a later edit can close the gap.
-    let mut reachable = vec![false; n + 1];
-    reachable[0] = true;
+    let mut reachable = vec![u8::MAX; n + 1];
+    reachable[0] = 0;
     for (i, edges) in cache.edges.iter().enumerate() {
-        if !reachable[i] {
+        if reachable[i] > 1 {
             continue;
         }
         if i > 0 && req.raw.as_bytes()[i] == b'\'' && req.raw.as_bytes()[i - 1] != b'\'' {
-            reachable[i + 1] = true;
+            reachable[i + 1] = reachable[i + 1].min(reachable[i]);
         }
         for edge in edges {
-            reachable[edge.end] = true;
+            reachable[edge.end] =
+                reachable[edge.end].min(reachable[i] + u8::from(edge.touch.is_some()));
         }
     }
-    let fallback: Vec<_> = if !reachable[n] && req.stamp.mode == Mode::Keys(Scheme::Full) {
+    let fallback: Vec<_> = if reachable[n] > 1 && req.stamp.mode == Mode::Keys(Scheme::Full) {
         req.raw
             .bytes()
             .enumerate()
             .map(|(i, b)| {
                 b.is_ascii_alphabetic().then(|| Edge {
+                    first_end: 0,
+                    initials: 0,
                     end: i + 1,
                     word: char::from(b).into(),
                     source: Kind::English,
@@ -154,7 +161,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             target.extend(prefixes[end - 1].iter().filter(|p| !p.completion).cloned());
         }
         let mut floor = i64::MIN;
-        let mut best = [i64::MIN; 16];
+        let mut best = [i64::MIN; 22];
         edges.retain(|(at, _, _)| !prefixes[*at].is_empty());
         edges.sort_unstable_by_key(|&(at, e, prior)| {
             (e.completion, Reverse(prefixes[at][0].score + prior))
@@ -181,7 +188,14 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 let base = path.score + prior + eos + rank::l1(req, last, edge);
                 let edited = path.edited || edge.touch.is_some();
                 let languages = path.languages | if edge.source == Kind::English { 1 } else { 2 };
-                let class = channel(languages, edited, edge.completion);
+                let first_end = if at == 0 {
+                    edge.first_end
+                } else if edge.initials > 0 {
+                    0
+                } else {
+                    path.first_end
+                };
+                let class = channel(languages, edited, edge.completion, first_end);
                 let winner = &mut best[class];
                 // A relative beam on intermediate states limits very unlikely
                 // segmentations while retaining a winner per channel. The last
@@ -216,6 +230,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     text,
                     last: Some((&edge.word, edge.source)),
                     score,
+                    first_end,
                     edited,
                     languages,
                     completion: edge.completion,
@@ -231,7 +246,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         if end < n {
             target.retain(|p| {
                 p.score
-                    >= best[channel(p.languages, p.edited, p.completion)]
+                    >= best[channel(p.languages, p.edited, p.completion, p.first_end)]
                         .saturating_sub(RELATIVE_BEAM)
             });
         }
@@ -247,6 +262,14 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             }
         }
     }
+    // Reserve the third slot for the best alternative exact syllable boundary.
+    let mut exact = graph[n]
+        .iter()
+        .filter(|p| p.first_end > 0 && p.languages == 2 && !p.edited && !p.completion);
+    let alternate = exact
+        .next()
+        .and_then(|top| exact.find(|p| p.first_end != top.first_end && p.text != top.text))
+        .map(|p| p.text.clone());
     let mut choices = Vec::new();
     let mut seen = HashSet::new();
     for (at, beam) in graph.into_iter().enumerate().rev() {
@@ -283,6 +306,16 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     });
     seen.clear();
     choices.retain(|c| seen.insert((c.bytes.end, c.text.clone())));
+    if let Some(i) = alternate
+        .and_then(|text| {
+            choices
+                .iter()
+                .position(|c| c.bytes.end == n && c.text == text)
+        })
+        .filter(|&i| i > 2)
+    {
+        choices[2..=i].rotate_right(1);
+    }
     choices.truncate(BEAM * 2);
     for (i, c) in choices.iter_mut().enumerate() {
         c.id = CandidateId(i as u64 + 1);

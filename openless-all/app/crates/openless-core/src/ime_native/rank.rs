@@ -101,6 +101,7 @@ impl Models {
 // (exp(21) observations); even a very frequent character costs a segment.
 pub(super) fn prior(edge: &Edge) -> i64 {
     (100.0 * f64::from(edge.frequency.min(1_000_000_000)).ln()) as i64 - 2100
+        + i64::from(edge.initials) * super::phonetic::INITIAL_COST
         + edge.touch.unwrap_or(0)
         - 500 * i64::from(edge.completion)
 }
