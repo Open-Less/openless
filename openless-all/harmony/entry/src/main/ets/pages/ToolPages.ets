@@ -284,8 +284,8 @@ export struct TranslationPage {
   }
 
   private closeSearch(): void {
-    this.setSearchExpanded(false);
     this.query = '';
+    this.setSearchExpanded(false);
     this.getUIContext().getFocusController().clearFocus();
   }
 

@@ -300,7 +300,9 @@ export struct SettingsPage {
       this.getUIContext().getFocusController().clearFocus();
       this.query = '';
     } else {
-      this.getUIContext().getFocusController().requestFocus('settings-search-input');
+      setTimeout(() => {
+        if (this.settingsSearchOpen) this.getUIContext().getFocusController().requestFocus('settings-search-input');
+      }, 32);
     }
   }
 
@@ -1413,7 +1415,8 @@ export struct SettingsPage {
           .accessibilityText('搜索设置').id('settings-search-open')
           .opacity(this.settingsSearchOpen ? 0 : 1)
           .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
-          .visibility(this.settingsSearchOpen ? Visibility.Hidden : Visibility.Visible)
+          .hitTestBehavior(this.settingsSearchOpen ? HitTestMode.None : HitTestMode.Default)
+          .accessibilityLevel(this.settingsSearchOpen ? 'no-hide-descendants' : 'auto')
         IconButton({ symbol: 'close', onTap: () => this.toggleSettingsSearch() })
           .accessibilityText('关闭搜索').id('settings-search-close')
           .opacity(this.settingsSearchOpen ? 1 : 0)
@@ -1433,7 +1436,7 @@ export struct SettingsPage {
       Image($r('app.media.market_search')).width(18).height(18).margin({ right: 8 })
         .fillColor($r('app.color.subpage_secondary'))
       TextInput({ text: $$this.query, placeholder: I18n.t('搜索设置项…', this.uiLanguage) })
-        .id('settings-search-input').layoutWeight(1).height(42).padding(0).fontSize(16)
+        .id('settings-search-input').focusable(this.settingsSearchOpen).layoutWeight(1).height(42).padding(0).fontSize(16)
         .fontColor(Palette.text1()).placeholderColor($r('app.color.subpage_secondary'))
         .backgroundColor(Color.Transparent).enterKeyType(EnterKeyType.Search)
         .onSubmit(() => this.getUIContext().getFocusController().clearFocus())
