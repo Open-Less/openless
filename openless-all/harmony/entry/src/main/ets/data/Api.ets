@@ -1,3 +1,4 @@
+import { BUILTIN_PRESETS } from './BuiltinPresets';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import nativeHost from 'libopenless_harmony.so';
@@ -499,8 +500,11 @@ export class Api {
   static async vocabularyPresets(): Promise<VocabPreset[]> {
     const wire = await Api.value('list_vocab_presets', '{}');
     const store = JSON.parse(wire) as VocabPresetStore;
-    const list = store.presets;
-    return list === undefined ? [] : list;
+    const disabled = store.disabledBuiltinPresetIds ?? [];
+    const overrides = store.overrides ?? [];
+    const builtins = BUILTIN_PRESETS.filter((p: VocabPreset) => !disabled.includes(p.id))
+      .map((p: VocabPreset) => overrides.find((item: VocabPreset) => item.id === p.id) ?? p);
+    return builtins.concat(store.custom ?? store.presets ?? []);
   }
 
   static async takeSplashPlayback(): Promise<void> {
@@ -652,6 +656,9 @@ export interface VocabPreset {
 }
 
 interface VocabPresetStore {
+  custom?: VocabPreset[];
+  overrides?: VocabPreset[];
+  disabledBuiltinPresetIds?: string[];
   presets?: VocabPreset[];
 }
 

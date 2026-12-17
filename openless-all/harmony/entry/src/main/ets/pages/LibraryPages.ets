@@ -38,6 +38,7 @@ import { CorrectionRule, DictionaryEntry, MarketplacePack, SettingsSnapshot, Sty
 import { StyleEditing } from '../data/StyleEditing';
 import { InstalledStyleCard } from '../components/library/InstalledStyleCard';
 import { MarketStyleCard } from '../components/library/MarketStyleCard';
+import { MemorySections } from '../components/library/MemorySections';
 import { MarketSearchBar } from '../components/library/MarketSearchBar';
 
 /**
@@ -105,6 +106,7 @@ export struct VocabPage {
   /** Optional search is opened from the native More menu. */
   @State private searchOpen: boolean = false;
   /** Index into `VOCAB_SOURCES` (iOS `VocabularySource.filters`). */
+  @State private correctionsOpen: boolean = false;
   @State private source: number = 0;
   @State private error: string = '';
   @State private loading: boolean = false;
@@ -534,8 +536,28 @@ export struct VocabPage {
         ErrorNote({ message: this.error, onRetry: () => this.reload() })
       }
       Scroll() {
-        Column() {
-          if (this.isWide() && !this.selecting) {
+        Column({ space: Space.sm }) {
+          if (this.source === 1 && !this.selecting) {
+            MemorySections({ presets: this.presets, query: this.query, reduceMotion: this.reduceMotion })
+            if (this.filtered().length > 0) {
+              Group() {
+                Button((this.correctionsOpen || this.query.trim() ? '⌄ ' : '› ') + '手改自动收集 · ' + this.filtered().length + ' 词')
+                  .type(ButtonType.Normal).width('100%').height(52).fontColor(Palette.text2()).backgroundColor(Color.Transparent)
+                  .onClick(() => {
+                    this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : Motion.base, curve: Curve.EaseInOut }, () => {
+                      this.correctionsOpen = !this.correctionsOpen;
+                    });
+                  })
+              }
+              if (this.correctionsOpen || this.query.trim().length > 0) {
+                if (this.isWide()) {
+                  this.wideBody()
+                } else {
+                  this.narrowBody()
+                }
+              }
+            }
+          } else if (this.isWide() && !this.selecting) {
             this.wideBody()
           } else {
             this.narrowBody()

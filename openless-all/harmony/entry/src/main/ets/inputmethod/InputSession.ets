@@ -5,6 +5,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, structuredClipboard, tunedFeedbackDuration, feedbackGain, clipboardNeedsPreview } from './FrontendPolicy';
 import { vibrator } from '@kit.SensorServiceKit';
 import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
+import { ImeVocabulary } from '../data/ImeVocabulary';
 import { preferences } from '@kit.ArkData';
 import { RecordingStyle, VoiceClient } from './VoiceClient';
 import { SpeechFrame, SpeechWord } from '../imeactor/ImeSpeechDraft';
@@ -564,19 +565,40 @@ class InputSession {
     clearTimeout(this.candidateTimer);
     imeStorage.setOrCreate('touchEpoch', (imeStorage.get<number>('touchEpoch') || 0) + 1);
   }
+  private vocabulary = new ImeVocabulary();
+
+  private vocabularyDir(): string {
+    return this.context && !this.compatibilityEditor && this.voiceAllowed() ? this.context.filesDir : '';
+  }
+
+  private localWords(): string[] {
+    const dir = this.vocabularyDir();
+    return dir && this.candidateBase === 0 ? this.vocabulary.matches(dir, this.encoding) : [];
+  }
+
+  private externalValid(handle: CandidateHandle): boolean {
+    return handle.source === 'vocabulary' ? this.localWords().includes(handle.text) : this.cloudChoices.includes(handle.text);
+  }
+
   private presentCandidates(rows: string[]): void {
     const lease = this.candidateLease;
     this.presentation.offer(() => {
       if (lease !== this.candidateLease) return;
       if (!this.exposedCandidates.length) this.exposedHandles = [];
-      const incoming: CandidateHandle[] = rows.map((text: string, index: number): CandidateHandle => {
+      const words = this.localWords();
+      const incoming: CandidateHandle[] = rows.concat(words.filter((word: string) => !rows.includes(word))).map((text: string, index: number): CandidateHandle => {
         const external = index >= this.localCandidates.length;
-        const source = external ? 'cloud' : 'rime';
+        const source = index >= rows.length ? 'vocabulary' : external ? 'cloud' : 'rime';
         const token = external ? text : String(this.candidateBase + index);
         const contentKey = candidateContentKey(source, token, text, -1, -1);
         return { session: this.rimeSession, generation: this.generation, lease, revision: this.candidateRevision,
           token, text, external, source, contentKey,
           presentationId: this.generation + ':' + lease + ':' + contentKey, consumeStart: -1, consumeEnd: -1 };
+      });
+      // Keep the default Rime selection first and preserve native tokens.
+      incoming.sort((a: CandidateHandle, b: CandidateHandle): number => {
+        const rank = (h: CandidateHandle): number => !h.external && h.token === '0' ? 0 : words.includes(h.text) ? 1 : 2;
+        return rank(a) - rank(b);
       });
       // Never rebind an exposed cloud slot to a later same-text local token.
       // A withdrawn slot remains visible but the authority gate below revokes it.
@@ -606,7 +628,7 @@ class InputSession {
     if (imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('candidatesLoading') ||
       imeStorage.get<boolean>('writeInFlight') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
       imeStorage.get<string>('voicePhase') !== 'idle') return;
-    if (handle.external && !this.cloudChoices.includes(handle.text)) return;
+    if (handle.external && !this.externalValid(handle)) return;
     if (!handle.external && this.localCandidates[Number(handle.token) - this.candidateBase] !== handle.text) return;
     this.playKeySound('selection');
     this.rimeOperation(handle.external ? 'external' : 'select_absolute',
@@ -1840,7 +1862,7 @@ class InputSession {
       if (expectedCandidate && (expectedCandidate.lease !== this.candidateLease ||
         expectedCandidate.session !== this.rimeSession || expectedCandidate.revision !== this.candidateRevision || this.actorSuspended ||
         !candidateAuthorized(expectedCandidate, imeStorage.get<CandidateHandle[]>('candidateHandles') || []) ||
-        (expectedCandidate.external && !this.cloudChoices.includes(expectedCandidate.text)) ||
+        (expectedCandidate.external && !this.externalValid(expectedCandidate)) ||
         (!expectedCandidate.external && this.localCandidates[Number(expectedCandidate.token) - this.candidateBase] !== expectedCandidate.text))) return;
       // Explicit preedit actions only affect the encoding the user saw. Earlier
       // queued keys/commits may already have replaced it; do not clear/replay them.
@@ -1893,6 +1915,7 @@ class InputSession {
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
       if (switching && !state.commit) { this.publish(state); return; }
       if (state.commit) {
+        const typedCode = this.encoding;
         this.publish(state);
         const wrote = await this.writeText(client, state.commit, grant);
         // A revoked grant only prevents a not-yet-dispatched write. Once the
@@ -1906,6 +1929,10 @@ class InputSession {
           throw new Error('文字写入未确认，请重试或取消待提交');
         }
         if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
+        if (!grant && (operation === 'space' || operation === 'select_absolute')) {
+          const dir = this.vocabularyDir();
+          if (dir) this.vocabulary.remember(dir, state.commit, typedCode);
+        }
         state = await rimeRequest('ack', this.rimeSession);
         if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
         this.publish(state);
