@@ -68,7 +68,18 @@ private fun VocabularyBack(enabled: Boolean, cancel: () -> Unit) {
 
 /** Standalone full viewport; back is a scoped Cancel, not a navigation command. */
 @Composable
-fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEvent) -> Unit) {
+fun VocabularySecondary(
+    state: VocabularySecondaryState,
+    onEvent: (VocabularyEvent) -> Unit,
+) = VocabularySecondaryContent(state, onEvent, shareAvailable = false, syncAvailable = false)
+
+@Composable
+internal fun VocabularySecondaryContent(
+    state: VocabularySecondaryState,
+    onEvent: (VocabularyEvent) -> Unit,
+    shareAvailable: Boolean,
+    syncAvailable: Boolean,
+) {
     val t = OpenLessTheme.tokens
     val motion = remember(t.motion.reduced) { WordMotion(t.motion.reduced) }
     val dispatch by rememberUpdatedState(onEvent)
@@ -93,7 +104,7 @@ fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEve
         previous = state.panel
     }
     OpenLessOverlayPage(kind = state.panel.overlay, modifier = Modifier.background(t.colors.canvas),
-        floating = { VocabularyOverlays(state, anchor, send, onEvent) }) {
+        floating = { VocabularyOverlays(state, anchor, send, onEvent, syncAvailable) }) {
         Box(Modifier.fillMaxSize().then(if (modal) Modifier.semantics(mergeDescendants = true) {
             invisibleToUser()
         } else Modifier)) {
@@ -129,7 +140,11 @@ fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEve
                         alpha = slide
                         translationY = (1f - slide) * (size.height + WordGeometry.barBottom.toPx())
                     }, horizontalArrangement = Arrangement.spacedBy(WordGeometry.gap), verticalAlignment = Alignment.CenterVertically) {
-                    WordButton("Share selected with keyboard", active, { send(VocabularyAction.Share) }) {
+                    WordButton(
+                        if (shareAvailable) "Share selected with keyboard" else "Share selected with keyboard (unavailable)",
+                        active && shareAvailable,
+                        { send(VocabularyAction.Share) },
+                    ) {
                         GalleryIcon(it, trash = false)
                     }
                     Box(Modifier.weight(1f).heightIn(min = t.spacing.touchTarget).background(t.colors.surfaceElevated, t.shapes.pill)
