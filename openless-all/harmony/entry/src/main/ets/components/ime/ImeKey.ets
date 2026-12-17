@@ -29,6 +29,7 @@ export struct ImeKey {
 
   private touch(e: TouchEvent): void {
     if (e.type === TouchType.Down) {
+      if (this.pressed || !e.touches.length) return
       this.start = e.touches[0].windowY
       this.pressed = true
       this.consumed = false
@@ -39,7 +40,7 @@ export struct ImeKey {
           else session.actorLiteral(this.hold)
         }, this.hold === 'voice' ? 250 : 400)
       }
-    } else if (e.type === TouchType.Move && this.hint && this.swipe && !this.consumed &&
+    } else if (e.type === TouchType.Move && this.pressed && this.hint && this.swipe && !this.consumed &&
       e.touches.length && this.start - e.touches[0].windowY > 16) {
       this.consumed = true
       clearTimeout(this.timer)
@@ -50,7 +51,7 @@ export struct ImeKey {
   build() {
     Column() {
       if (this.hint) {
-        Text(this.hint).fontSize('11vp').fontColor('#59616B').height('32%')
+        Text(this.hint).fontSize('11vp').maxLines(1).minFontSize('8vp').maxFontSize('11vp').fontColor('#454D58').height('35%')
       }
       Text(this.label).fontSize(`${this.labelSize}vp`).fontColor('#171C24').maxLines(1)
         .minFontSize('10vp').maxFontSize(`${this.labelSize}vp`).layoutWeight(1)

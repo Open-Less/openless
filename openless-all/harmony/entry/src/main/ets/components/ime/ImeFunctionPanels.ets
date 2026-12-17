@@ -14,6 +14,9 @@ export struct ImeVoice {
   aboutToDisappear(): void {
     if (this.phase === 'recording' || this.phase === 'starting') session.cancelVoice()
   }
+  private canCopy(): boolean {
+    return this.phase === 'preview_only' || this.phase === 'outcome_unknown'
+  }
   private record(): void {
     if (this.phase === 'idle') session.startVoice()
     else if (this.phase === 'recording') session.stopVoice()
@@ -21,23 +24,28 @@ export struct ImeVoice {
   }
   build() {
     Column({ space: 8 }) {
-      Text(this.transcript || (this.phase === 'recording' ? '正在聆听…' : this.status)).maxLines(this.compact ? 1 : 2).fontSize(14)
+      Text(this.canCopy() ? this.status : this.transcript || (this.phase === 'recording' ? '正在聆听…' : this.status))
+        .maxLines(this.compact ? 1 : 2).fontSize('14vp')
+      if (this.canCopy() && !this.compact) {
+        Scroll() { Text(this.transcript).fontSize('14vp') }.layoutWeight(1).scrollBar(BarState.Off)
+      }
       Row() {
-        Text(this.phase === 'idle' ? '键盘' : '取消').layoutWeight(1).height(46).textAlign(TextAlign.Center)
+        Text(this.phase === 'idle' ? '键盘' : this.phase === 'inserting' ? '' : '取消').enabled(this.phase !== 'inserting').layoutWeight(1).height(46).textAlign(TextAlign.Center)
           .onClick(() => {
             if (this.phase !== 'idle') session.cancelVoice()
             else if (this.compact) panelLayout.select('standard')
             else this.panel = ''
           })
-        Button(this.phase === 'idle' ? '录音' : this.phase === 'recording' ? '停止' : this.phase === 'review' ? '上屏' : '…',
+        Button(this.phase === 'idle' ? '录音' : this.phase === 'recording' ? '停止' : this.phase === 'review' ? '上屏' :
+          this.canCopy() ? '复制' : '…',
           { type: ButtonType.Circle }).width(this.compact ? 52 : 72).aspectRatio(1)
-          .backgroundColor(this.phase === 'recording' ? '#DC5059' : '#13996E').onClick(() => this.record())
-        Text(this.phase === 'idle' ? '⌫' : this.phase === 'recording' ? '完成' : '复制').layoutWeight(1).height(46)
-          .textAlign(TextAlign.Center).onClick(() => {
-            if (this.phase === 'idle') session.backspace()
-            else if (this.phase === 'recording') session.stopVoice()
-            else session.copyVoice()
+          .backgroundColor(this.phase === 'recording' ? '#DC5059' : '#13996E').enabled(this.canCopy() || ['idle', 'recording', 'review'].includes(this.phase))
+          .onClick(() => {
+            if (this.canCopy()) session.copyVoice()
+            else this.record()
           })
+        Text(this.phase === 'idle' ? '⌫' : '').layoutWeight(1).height(46).enabled(this.phase === 'idle')
+          .textAlign(TextAlign.Center).onClick(() => session.backspace())
       }.width('100%')
     }.width('100%').height('100%').justifyContent(FlexAlign.Center)
   }
@@ -140,7 +148,7 @@ export struct ImeFunctionPanels {
           ForEach(this.tools, (page: string[]) => {
             Column() { this.grid(page, 4) }.padding({ bottom: 22 }).height('100%').width('100%')
           })
-        }.loop(false).height('100%').width('100%')
+        }.loop(false).height(Math.min(152, this.h * 4 + 18)).width('100%')
       } else if (this.panel === '键盘') { this.grid(this.layouts, 3) }
       else if (this.panel === '语音') { ImeVoice({ panel: $panel }) }
       else if (this.panel === '剪贴板') { ImeClipboard() }

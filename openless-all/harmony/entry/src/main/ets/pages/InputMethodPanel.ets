@@ -22,6 +22,7 @@ struct InputMethodPanel {
   private resize(): void { panelLayout.refresh() }
   private reset(): void { this.panel = '' }
   private review(): void {
+    if (this.phase === 'outcome_unknown') { this.panel = '语音'; return }
     // Auto-commit can pass through review synchronously. Don't replace the keyboard for it.
     if (this.phase === 'review' || this.phase === 'preview_only') {
       Promise.resolve().then(() => {
@@ -46,7 +47,7 @@ struct InputMethodPanel {
             ImeExpandedCandidates({ panel: $panel })
           } else if (['数字', '符号', '表情'].includes(this.panel)) {
             ImeSymbolKeyboard({ panel: $panel, h: this.keyHeight() })
-          } else if (this.panel || this.keyboard === '手写') {
+          } else if (this.panel || (this.keyboard === '手写' && this.zh)) {
             ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
           } else if (this.keyboard === '九键' && this.zh) {
             ImeT9Keyboard({ panel: $panel, h: this.keyHeight() })
