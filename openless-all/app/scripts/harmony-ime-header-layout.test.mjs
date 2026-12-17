@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 鸿蒙输入法：Android 40+42+1vp 分层头部 + 键字形按行高 clamp 的 Node 契约测试。
+ * 鸿蒙输入法：Android 54vp 互斥头部 + 键字形按行高 clamp 的 Node 契约测试。
  *
  * 设计：不从测试里复制一份公式，而是从真实 Panel 源文件抽取
  * `// @harmony-header-geometry` 标记块（纯函数，无 ArkUI 依赖），在 Node 中执行；
@@ -27,8 +27,8 @@ const begin = source.indexOf('// @harmony-header-geometry begin');
 const end = source.indexOf('// @harmony-header-geometry end');
 assert.ok(begin >= 0 && end > begin, 'Panel.ets 必须保留 @harmony-header-geometry 纯函数标记块');
 
-const block = source
-  .slice(begin, end)
+const metrics = readFileSync(new URL('../../harmony/entry/src/main/ets/inputmethod/KeyboardMetrics.ts', import.meta.url), 'utf8');
+const block = (metrics + '\n' + source.slice(begin, end))
   .replace(/export /g, '')
   .replace(/: number\[\]/g, '')
   .replace(/: number/g, '')
@@ -41,10 +41,10 @@ const geometry = new Function(
 const partition = geometry.headerPartition();
 assert.equal(partition.length, 3);
 const [header, candidateHeight, body] = partition;
-assert.equal(header, 83, 'Android typing chrome is 40 + 42 + 1vp');
-assert.equal(candidateHeight, 42, 'candidate row owns its full independent height');
-assert.equal(body, 40, 'navigation and encoding share the 40vp top slot');
-assert.equal(candidateHeight + body + 1, header, 'separator is counted exactly once');
+assert.equal(header, 54);
+assert.equal(candidateHeight, 36);
+assert.equal(body, 18);
+assert.equal(candidateHeight + body, header, 'composition replaces the entire toolbar');
 assert.deepEqual(geometry.headerPartition(), partition, 'headerPartition 必须是纯函数（幂等）');
 for (let width = 160; width <= 1200; width++) {
   const sides = width >= 360 ? 200 : width >= 300 ? 88 : 68;
@@ -57,7 +57,7 @@ for (let width = 160; width <= 1200; width++) {
       assert.ok(raw >= 118, `encoding stays reachable at ${width}vp`);
       const expand = 44; // Expanded and collapsed states both retain this control.
       assert.ok(width - expand >= 116, `independent candidate scrolling space at ${width}vp`);
-      assert.equal(geometry.headerPartition()[0], 83, 'composition/expansion never changes total height');
+      assert.equal(geometry.headerPartition()[0], 54, 'composition/expansion never changes total height');
     }
 }
 
@@ -132,10 +132,10 @@ assert.ok(geometry.glyphPrimarySize(26, 36, false) < 26 - 1e-9, '特大字号在
 assert.ok(geometry.glyphPrimarySize(20, 80, false) === 20, '高行高下不应无故放大用户字号');
 
 // ---------------------------------------------------------------------------
-// 3) Top-slot builders share 40vp; candidates separately own 42vp, separator 1vp.
+// 3) Toolbar and composition share one fixed slot.
 // ---------------------------------------------------------------------------
 assert.ok(
-  source.includes('? HEADER_HEIGHT : HEADER_BODY_HEIGHT + HEADER_SEPARATOR_HEIGHT).width(this.keyboardWidth)'),
+  source.includes('.height(HEADER_HEIGHT).width(this.keyboardWidth)'),
   '头部容器必须用 HEADER_HEIGHT 常量',
 );
 assert.ok(!source.includes('.height(HEADER_HINT_HEIGHT)'), '不得渲染额外空hint槽');
@@ -162,20 +162,18 @@ function builderBody(name) {
   return source.slice(start, stop);
 }
 for (const builder of [
-  'preeditBar',
-  'keyboardToolbar',
   'toolTabs',
   'shortcutEditorHeader',
   'pendingBar',
   'headerNotice',
 ]) {
   const body = builderBody(builder);
-  assert.ok(body.includes('.height(HEADER_BODY_HEIGHT)'), `${builder} 必须使用统一44vp主体预算`);
+  assert.ok(body.includes('.height(HEADER_BODY_HEIGHT)'), `${builder} 必须使用统一54vp主体预算`);
   assert.ok(!body.includes('.height(48)'), `${builder} 不得残留旧48vp内部高度`);
 }
 
 // 展开候选独占头部及内容区，普通键盘保留两行预算。
-const headerEnd = source.indexOf('? HEADER_HEIGHT : HEADER_BODY_HEIGHT + HEADER_SEPARATOR_HEIGHT)');
+const headerEnd = source.indexOf('.height(HEADER_HEIGHT).width(this.keyboardWidth)', source.indexOf('\n  build()'));
 const headerStart = source.lastIndexOf('Column({ space: 0 }) {', headerEnd);
 assert.ok(headerStart > 0 && headerEnd > headerStart, '头部 Column 结构缺失');
 const headerRegion = source.slice(headerStart, headerEnd);
@@ -266,9 +264,7 @@ assert.ok(
   '空格长按语音必须 FULL',
 );
 assert.ok(
-  spaceKey.includes(
-    "if (this.keyHold.tapAllowed(keyId) && this.voicePhase === 'idle') inputSession.space();",
-  ),
+  /if \(this\.keyHold\.tapAllowed\(keyId\) && this\.voicePhase === 'idle'\) \{[^}]*inputSession\.space\(\);/.test(spaceKey),
   'BASIC 空格轻点必须仍可输入空格',
 );
 assert.ok(!/\.enabled\(this\.fullAccess/.test(spaceKey), '空格按钮本身不得因 BASIC 被 disabled');
@@ -278,10 +274,8 @@ assert.ok(
 );
 
 assert.ok(
-  builderBody('keyboardToolbar').includes(
-    'this.fullAccess && this.connected && this.editorVerified',
-  ),
-  '工具栏语音入口必须 FULL',
+  !builderBody('keyboardToolbar').includes('startVoice('),
+  '工具栏不直接启动录音',
 );
 assert.ok(
   builderBody('inputTool').includes(
@@ -352,7 +346,7 @@ for (const normalStatus of [
   );
 }
 assert.ok(
-  builderBody('keyboardToolbar').includes("this.fullAccess ? '语音润色' : '基础模式'"),
+  builderBody('keyboardToolbar').includes("if (!this.fullAccess) { Text('基础')"),
   'BASIC状态在导航内联可见',
 );
 assert.ok(builderBody('keyboardToolbar').includes("Text('基础')"), '窄窗同样显示BASIC状态');
@@ -420,9 +414,9 @@ assert.equal(hintText.call({ ...idle, preedit: 'ni', status: '写入失败' }), 
 assert.equal(hintText.call({ ...idle, fullAccess: false }), '基本安全模式');
 assert.equal(hintText.call({ ...idle, fullAccess: false, status: '写入失败' }), '写入失败');
 assert.equal(hintText.call({ ...idle, fullAccess: false, preedit: 'ni' }), 'ni');
-assert.ok(builderBody('keyboardToolbar').includes("Text(mode === 1 ? 'EN' : '拼')"));
-assert.ok(builderBody('keyboardToolbar').includes('else this.inputMode(mode === 2)'));
-assert.ok(builderBody('keyboardToolbar').includes('if (mode === 0) this.selectVoicePage()'));
+assert.ok(builderBody('keyboardToolbar').includes('this.openTools(0)'));
+assert.ok(builderBody('keyboardToolbar').includes('inputSession.hide()'));
+assert.ok(builderBody('keyboardToolbar').includes('this.utility = 11'));
 const pageState = {
   invalidations: 0,
   utility: 0,
@@ -440,18 +434,18 @@ assert.ok(
   'navigation must not edit or start recording',
 );
 assert.ok(source.includes('else if (this.utility === 9) { this.voiceStartPanel() }'));
-assert.ok(source.includes('else if (this.utility === 9) { this.keyboardToolbar() }'));
+assert.ok(headerRegion.includes('else { this.keyboardToolbar() }'));
 assert.ok(
   builderBody('voiceStartPanel').includes('TapGesture().onAction(() => { this.voice(); })'),
   'recording requires a separate explicit action',
 );
 assert.ok(
-  !builderBody('toolPage').includes('this.toolbarShortcuts()') && headerRegion.includes('this.toolbarShortcuts()'),
+  headerRegion.includes('this.keyboardToolbar()') && !headerRegion.includes('this.toolbarShortcuts()'),
   'custom shortcuts remain reachable',
 );
-assert.ok(builderBody('toolbarShortcuts').includes('this.runShortcut(this.toolbarActions[slot])'));
+assert.ok(builderBody('keyboardToolbar').includes('this.runShortcut(this.toolbarActions[slot])'));
 assert.ok(
-  !builderBody('toolbarShortcuts').includes("'voice'") && !builderBody('shortcutEditor').includes("'voice'"),
+  !builderBody('keyboardToolbar').includes("'voice'") && !builderBody('shortcutEditor').includes("'voice'"),
 );
 
 const preeditActionsEnabled = displayMethod('preeditActionsEnabled');
@@ -483,9 +477,9 @@ for (const [key, value] of [
   assert.equal(preeditActionsEnabled.call({ ...composing, [key]: value }), false, key);
 }
 assert.ok(builderBody('preeditBar').includes('inputSession.clearPreedit(this.preedit)'));
-assert.ok(builderBody('rawPreeditButton').includes('inputSession.commitRawPreedit(this.preedit)'));
+assert.ok(builderBody('preeditBar').includes('inputSession.commitRawPreedit(this.preedit)'));
 assert.ok(
-  source.includes("this.preedit.length > 0 && this.voicePhase === 'idle') { this.preeditBar() }"),
+  headerRegion.includes('if (this.preedit) { this.preeditBar() }'),
   'encoding actions remain reachable even when no candidate is available',
 );
 
@@ -522,11 +516,12 @@ assert.equal(
   'asdfgghjkl',
 );
 assert.ok(
-  builderBody('characterKey').includes('Text(letter ? key : localizedSymbol(key, this.chinese))'),
+  builderBody('characterKey').includes('Text(letter && this.chinese ? key.toUpperCase()') &&
+    builderBody('tapKey').includes('this.chinese && this.uppercase) inputSession.actorLiteral(key)'),
 );
 const bottom = builderBody('bottomRow');
 assert.ok(bottom.includes("this.chinese ? '中' : 'EN'"));
-assert.ok(bottom.includes("this.spaceKey(3.5, 'space:main')"));
+assert.ok(bottom.includes("this.spaceKey(3.2, 'space:main')"));
 assert.ok(bottom.includes("this.keyboardLayout === 'split' ? 1.25 : 1.8"));
 assert.ok(
   bottom.includes("this.spaceKey(1.2, 'space:left')") &&
@@ -534,11 +529,8 @@ assert.ok(
   'split geometry stays unchanged',
 );
 assert.ok(bottom.includes('当前中文，点击切换英文，长按切换输入法'));
-assert.ok(bottom.includes("this.bottomKey(this.layer > 0 ? 'ABC' : '123', 1.3"));
-assert.ok(
-  !bottom.includes("else { this.bottomKey('123'"),
-  'standard row has one mode key, not a redundant seventh key',
-);
+assert.ok(bottom.includes("this.bottomKey('符号'"));
+assert.ok(bottom.includes("this.bottomKey('123'"));
 assert.ok(
   builderBody('inputTool').includes("'符号键盘'"),
   'symbols stay explicitly reachable after bottom consolidation',
@@ -553,7 +545,7 @@ assert.ok(
 
 assert.ok(builderBody('keyboardToolbar').includes("$r('app.media.openless_icon')"));
 assert.ok(
-  builderBody('keyboardToolbar').includes("Text(this.fullAccess ? '语音润色' : '基础模式')"),
+  builderBody('keyboardToolbar').includes("$r('app.media.ime_polish'), '润色'"),
   'voice polish entry does not pretend to read the selected style',
 );
 assert.ok(
@@ -592,9 +584,12 @@ assert.ok(
 );
 const candidates = builderBody('candidateBar');
 assert.ok(!candidates.includes('this.rawPreeditButton()'), 'raw encoding never consumes candidate width');
-assert.ok(builderBody('preeditBar').includes('this.rawPreeditButton()'), 'all widths retain a dedicated encoding row');
-assert.ok(builderBody('rawPreeditButton').includes('.height(HEADER_BODY_HEIGHT)'), 'encoding has the full 40vp top slot');
-assert.ok(candidates.includes('.height(CANDIDATE_HEIGHT)'), 'candidates retain an independent 42vp row');
+assert.ok(builderBody('preeditBar').includes('.height(PREEDIT_HEIGHT)'));
+assert.ok(builderBody('keyboardToolbar').includes('.height(HEADER_HEIGHT)'));
+assert.ok(candidates.includes('.height(CANDIDATE_HEIGHT)'));
+assert.ok(!candidates.includes('TextOverflow.Ellipsis'));
+assert.ok(builderBody('expandedCandidates').includes('FlexWrap.Wrap'));
+assert.ok(!builderBody('expandedCandidates').includes('BarState.Auto'));
 assert.ok(candidates.includes("this.fullAccess && !this.password ? '按住空格说话' : '本地输入'"), 'idle strip has a mode-aware hint, not an empty spacer');
 assert.ok(candidates.includes("this.voicePhase === 'idle' && !this.voiceHolding"), 'persistent strip cannot dispatch selection during voice input');
 assert.ok(

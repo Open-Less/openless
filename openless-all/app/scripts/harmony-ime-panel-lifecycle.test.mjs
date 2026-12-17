@@ -127,6 +127,7 @@ function host(failOff = []) {
       cancelVoice() { sessionState.voiceCancels++; },
       attach(_context, _keyboard, client) { sessionState.client = client; },
     },
+    prepareSharedOfflineModel: async () => {},
     initializeRime: async () => {},
     IME_SECURITY_UNKNOWN: -1,
   });

@@ -559,7 +559,7 @@ function backspaceRepeat(probe, keyId) {
 // ===================== 9) Panel builder 接线断言 =====================
 assert.ok(panelSource.includes("this.spaceKey(1.2, 'space:left')"));
 assert.ok(panelSource.includes("this.spaceKey(1.2, 'space:right')"));
-assert.ok(panelSource.includes("this.spaceKey(3.5, 'space:main')"));
+assert.ok(panelSource.includes("this.spaceKey(3.2, 'space:main')"));
 assert.ok(panelSource.includes("this.keyHold.setBounds('backspace:letters'"));
 assert.ok(panelSource.includes("this.keyHold.setBounds('backspace:numpad'"));
 assert.ok(panelSource.includes("this.handleKeyTouch('backspace:letters'"));
@@ -581,8 +581,9 @@ assert.ok(
   'multi-finger/Move-out 必须立即取消',
 );
 assert.ok(
-  panelSource.includes('LongPressGesture({ duration: this.actorActive ? this.holdDelay : 450, repeat: false })'),
-  '旧路径保持 450ms；实验路径使用持久化长按延迟',
+  panelSource.includes('LongPressGesture({ duration: SPACE_VOICE_DELAY, repeat: false })') &&
+    read('../../harmony/entry/src/main/ets/inputmethod/KeyboardMetrics.ts').includes('SPACE_VOICE_DELAY: number = 250;'),
+  '所有空格共用 250ms 语音阈值，不受普通按键长按设置影响',
 );
 assert.equal(
   (panelSource.match(/LongPressGesture\(\{ repeat: true \}\)/g) || []).length,

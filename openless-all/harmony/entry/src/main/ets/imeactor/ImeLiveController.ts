@@ -83,11 +83,12 @@ export class ImeLiveController {
   private clearFieldRestoring:boolean=false;
   private clearDraftCursor:number=-1;
   private clearDraftLiteral:boolean=false;
-  clearField(restore:boolean=false):void {
+  clearField(restore:boolean=false, expectedDraft?:string):void {
     if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{
       this.lastSpaceAt=0;
       if(!restore)await this.refresh(await this.capture());
       else await this.call('state',JSON.stringify((await this.capture()).state));
+      if (expectedDraft !== undefined && (!this.raw || this.raw !== expectedDraft)) return;
       const hadDraft=this.raw.length>0;
       if(hadDraft&&!restore){this.clearDraftCursor=this.draftCursor;this.clearDraftLiteral=this.literalDraft;}
       const result=await this.command({command:restore?'restore_clear_field':'clear_field'},true,false);
@@ -227,6 +228,22 @@ export class ImeLiveController {
   });}
   clearPersonal(): void {this.enqueue(async()=>{await this.command({command:'clear_touch_calibration'});await this.command({command:'clear_rejections'});await this.command({command:'delete_all_learning'});await this.command({command:'reset_symbol_frequency'});this.samples=[];this.render(this.raw,this.rows,'已清除本地实验会话学习与校准');});}
   confirm(): void {const row=this.rows[0];if(row)this.choose(row);}
+
+  // Candidate 0 is the revision-bound raw draft, not the preferred conversion.
+  async commitRawForLanguageSwitch(): Promise<boolean> {
+    if (this.closed || this.blocked) return false;
+    const focus = this.focus;
+    this.enqueue(async () => {
+      if (!this.raw || focus !== this.focus || this.blocked) return;
+      const snapshot = await this.capture();
+      if (this.knownDocumentRevision !== snapshot.state.document_revision) return;
+      const result = await this.command({ command: 'lock_and_commit', revision: this.revision,
+        candidate: '0', learning: null }, true);
+      if (!result.events.some(event => event.event === 'rejected')) await this.drain(focus);
+    });
+    await this.tail;
+    return focus === this.focus && this.canHandoff();
+  }
   hasDraft(): boolean {return this.raw.length>0;}
   canHandoff(): boolean {return !this.closed&&!this.blocked&&!this.raw&&this.pending===0;}
   async handoff(): Promise<boolean> {if(!this.canHandoff())return false;this.closed=true;try{await this.destroyNative();return true;}catch(_){this.blocked=true;this.render(this.raw,[],'原生清理未确认，请重启输入法');return false;}}

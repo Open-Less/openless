@@ -1,3 +1,4 @@
+import { KEYBOARD_CHROME } from './KeyboardMetrics';
 import { openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
@@ -153,12 +154,11 @@ class PanelLayout {
     // Digits remain on key hints and in the existing 123 layer; screen height
     // must not silently add a fifth row and change the keyboard's structure.
     const requestedHeight = floating ? Math.round(304 * this.scale) : this.panelHeight + BOTTOM_SAFE_INSET_VP;
-    // Android header = 40 toolbar + 42 candidates + 1 separator = 83vp.
-    // Keep the existing 18vp outer chrome and 21vp row gaps: 122 + 4*h.
+    // Toolbar and composition occupy the same slot; only the three row gaps are extra.
     // 65% remains a preferred safety cap, not permission to compress the
     // encoding/candidate header. Preserve 12vp rows on very short screens,
     // but never ask the native panel to extend beyond the physical display.
-    const minimumPanelVp = 122 + 4 * 12 + (floating ? 30 : 0);
+    const minimumPanelVp = KEYBOARD_CHROME + 21 + 4 * 12 + (floating ? 30 : 0);
     const maxPanelVp = Math.min(screen.height / density, requestedHeight,
       Math.max(minimumPanelVp, Math.floor(screen.height * 0.65 / density)));
     const showNumberRow = false;
@@ -172,12 +172,11 @@ class PanelLayout {
     // Rotating a wide tablet changes the effective split, not its saved height.
     const keyboardWidth = this.mode === 'onehand' ? Math.min(420, this.width / density * 0.72) - 12 : this.width / density - 12;
     const keyWidth = (keyboardWidth - gaps * gap) / columns;
-    // 101vp chrome = 83vp full header + 6vp body gap + 12vp outer padding.
     // Do not cap fixed rows at 52vp or round each row down: the selected total
     // height must be used in full. Floating keeps its independent key-width cap.
-    const availableKeyHeight = (maxPanelVp - 101 - (floating ? 30 : 0) - (rows - 1) * 7) / rows;
+    const availableKeyHeight = (maxPanelVp - KEYBOARD_CHROME - (floating ? 30 : 0) - (rows - 1) * 7) / rows;
     const keyHeight = Math.max(12, floating ? Math.min(keyWidth, availableKeyHeight) : availableKeyHeight);
-    const fittedHeight = rows * keyHeight + (rows - 1) * 7 + 101 + (floating ? 30 : 0);
+    const fittedHeight = rows * keyHeight + (rows - 1) * 7 + KEYBOARD_CHROME + (floating ? 30 : 0);
     this.height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
     if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }

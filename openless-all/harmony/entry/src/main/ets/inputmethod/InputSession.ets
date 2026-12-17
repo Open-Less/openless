@@ -278,7 +278,13 @@ class InputSession {
 
   actorLiteral(text: string): void {
     if (this.liveQuarantined) return;
-    if (!this.live) { this.insert(text); return; }
+    if (!this.live) {
+      if (imeStorage.get<boolean>('chinese') && /^[A-Za-z]$/.test(text)) {
+        this.playKeySound();
+        this.rimeOperation('literal', text);
+      } else this.insert(text);
+      return;
+    }
     this.playKeySound();
     if (this.live.hasDraft()) this.live.space();
     this.live.insertLiteral(text);
@@ -1771,6 +1777,11 @@ class InputSession {
 
   /** These are local editor actions, available in BASIC as well as FULL. */
   clearPreedit(expectedPreedit: string): void {
+    if (this.liveQuarantined) return;
+    if (this.live) {
+      if (expectedPreedit && expectedPreedit === this.liveRaw) this.live.clearField(false, expectedPreedit);
+      return;
+    }
     const revision = this.preeditActionRevision(expectedPreedit);
     if (revision < 0) return;
     this.rimeOperation('clear', '', false, undefined, revision);
@@ -1820,6 +1831,16 @@ class InputSession {
       if (expectedRevision !== undefined &&
         (expectedRevision !== this.candidateRevision ||
           this.preeditActionRevision(imeStorage.get<string>('preedit') || '') < 0)) return;
+      // Resolve after preceding key events, not against a stale rendered preedit.
+      const switching = operation === 'switchEnglish';
+      if (switching) {
+        if (!imeStorage.get<boolean>('chinese') || imeStorage.get<boolean>('pendingCommit') ||
+          imeStorage.get<boolean>('commitNeedsConfirmation') || this.live || this.liveQuarantined) return;
+        if (!this.encoding) { this.applyLanguage(false); return; }
+        if (this.encoding.length > 512) { imeStorage.setOrCreate('status', '编码过长，请分段输入'); return; }
+        operation = 'external';
+        argument = this.candidateRevision.toString() + '@' + this.encoding;
+      }
       // The grant only gates new writes; the queue itself is never cleared.
       if (grant && !this.grantValid(grant)) return;
       if (operation === 't9' || operation === 't9Query' || (operation === 'backspace' && this.t9Digits)) {
@@ -1854,6 +1875,7 @@ class InputSession {
       const key = delimiter ? '39' : operation === 'backspace' ? '65288' : operation === 'space' ? '32' : argument;
       let state = await rimeRequest(operation === 'backspace' || operation === 'space' ? 'key' : delimiter ? 'key' : operation === 'literal' ? 'confirm' : operation, this.rimeSession, key);
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
+      if (switching && !state.commit) { this.publish(state); return; }
       if (state.commit) {
         this.publish(state);
         const wrote = await this.writeText(client, state.commit, grant);
@@ -1885,6 +1907,7 @@ class InputSession {
       if ((!grant || this.grantValid(grant)) && generation === this.generation && client === this.client &&
         epoch === this.queueEpoch) {
         this.publish(state);
+        if (switching && !state.input && !state.commit) this.applyLanguage(false);
         if (feedback) this.symbolMessage((delimiter ? '已加入拼音「' : this.compatibilityEditor ? '已发送「' : '已输入「') + argument + '」');
       }
     }).catch((error: Error) => {
@@ -1953,11 +1976,28 @@ class InputSession {
   page(next: boolean): void { this.rimeOperation('key', next ? '65366' : '65365'); }
   toggleLanguage(): void {
     if(this.liveQuarantined)return;
+    const chinese = !imeStorage.get<boolean>('chinese');
+    if (!chinese && this.live && !this.live.canHandoff()) {
+      const controller = this.live;
+      const generation = this.generation;
+      controller.commitRawForLanguageSwitch().then((ok: boolean) => {
+        if (ok && generation === this.generation && this.live === controller && controller.canHandoff() &&
+          !this.liveQuarantined) this.applyLanguage(false);
+      }).catch(() => {});
+      return;
+    }
+    if (!chinese && !this.live && (this.encoding || this.pendingEdits)) {
+      this.rimeOperation('switchEnglish', '');
+      return;
+    }
     if(this.live&&!this.live.canHandoff()){imeStorage.setOrCreate('status','请先确认事务草稿');return;}
+    this.applyLanguage(chinese);
+  }
+
+  private applyLanguage(chinese: boolean): void {
     this.stopLive();
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
-    const chinese = !imeStorage.get<boolean>('chinese');
     imeStorage.setOrCreate('chinese', chinese);
     if (this.rimeSession) this.rimeOperation('clear', '');
     this.maybeStartLive();

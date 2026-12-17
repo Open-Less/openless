@@ -95,12 +95,12 @@ assert.equal(digitSymbol('6', true), '……', 'multi-character punctuation must
 assert.equal(digitSymbol('6', false), '^');
 assert.equal(symbolRows(0, true)[0].join(''), '，。？！：；、…—·');
 assert.equal(symbolRows(0, false)[0].join(''), ',.?!:;\'"-_');
-assert.equal(symbolRows(1, true)[0][0], '￥');
-assert.equal(symbolRows(1, false)[0][0], '$');
-assert.equal(symbolRows(1, true)[1].slice(0, 6).join(''), '【】｛｝《》');
-assert.equal(symbolRows(1, false)[1].slice(0, 6).join(''), '[]{}<>');
-assert.equal(symbolRows(1, true)[2][0], '……');
-assert.equal(symbolRows(1, false)[2][0], '...');
+for (const [index, first] of ['，', ',', '（', '¥', '+', 'ā', 'あ'].entries()) {
+  const rows = symbolRows(index + 1, true);
+  assert.deepEqual(rows, symbolRows(index + 1, false), 'explicit symbol categories preserve the selected script');
+  assert.equal(rows[0][0], first);
+  assert.deepEqual(Array.from(rows, row => row.length), [10, 10, 6]);
+}
 for (const [en, zh] of [
   [',', '，'],
   ['.', '。'],

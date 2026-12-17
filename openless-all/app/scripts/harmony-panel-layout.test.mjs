@@ -9,7 +9,8 @@ const source = readFileSync(
 );
 const stripImports = (text) => text.replace(/\r\n/g, '\n').replace(/^import .*;\n/gm, '');
 assert.equal(stripImports(source), stripImports(source.replace(/\r?\n/g, '\r\n')));
-const compiled = ts.transpileModule(stripImports(source), {
+const metrics = readFileSync(new URL('../../harmony/entry/src/main/ets/inputmethod/KeyboardMetrics.ts', import.meta.url), 'utf8');
+const compiled = ts.transpileModule(metrics.replaceAll('export ', '') + '\n' + stripImports(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 
@@ -73,7 +74,7 @@ function makePanel(screen) {
       }
       assert.ok(width > 0 && width <= screen.width);
       assert.ok(height > 0 && height <= screen.height);
-      const minimumFourRowVp = this.flag === 1 ? 200 : 170;
+      const minimumFourRowVp = this.flag === 1 ? 171 : 141;
       assert.ok(
         height <= Math.max(screen.height * 0.7, minimumFourRowVp * screen.densityPixels) + 0.5,
         'preferred cap may only be exceeded to preserve the declared minimum four-row UI',
@@ -115,13 +116,11 @@ async function host(saved = {}, deviceType = 'tablet', viewport = {}, initialCon
     display: { getDefaultDisplaySync: () => screen },
     deviceInfo: { deviceType },
     imeStorage: { setOrCreate: (key, value) => state.set(key, value) },
-    preferences: {
-      getPreferences: async (context) => context.settings ?? ({
-        get: async (key, fallback) => (values.has(key) ? values.get(key) : fallback),
-        put: async (key, value) => values.set(key, value),
-        flush: async () => {},
-      }),
-    },
+    openImePreferences: async (context) => context.settings ?? ({
+      get: async (key, fallback) => (values.has(key) ? values.get(key) : fallback),
+      put: async (key, value) => values.set(key, value),
+      flush: async () => {},
+    }),
   });
   const layout = exports.panelLayout;
   await layout.attach(panel, {});
@@ -157,7 +156,7 @@ function adaptiveGeometry(h) {
   assert.ok(size >= 12);
   const rows = h.state.get('showNumberRow') ? 5 : 4;
   const fitted =
-    rows * size + (rows - 1) * 7 + 101 + (h.state.get('keyboardLayout') === 'floating' ? 30 : 0);
+    rows * size + (rows - 1) * 7 + 72 + (h.state.get('keyboardLayout') === 'floating' ? 30 : 0);
   assert.ok(
     Math.abs(h.panel.height / h.screen.densityPixels - fitted) < 0.5,
     'panel height must follow the fitted rows rather than leaving an empty band',
@@ -179,8 +178,8 @@ assert.equal(
 );
 assert.equal(
   h.state.get('keyHeight'),
-  (360 + 24 - 122) / 4,
-  'tablet default height reserves the full 83vp header without shrinking rows',
+  (360 + 24 - 93) / 4,
+  'tablet default height reserves the shared 54vp header without shrinking rows',
 );
 const standardHeight = h.panel.height;
 const initialResizes = h.panel.resizes;
@@ -236,7 +235,7 @@ await h.layout.queue;
 adaptiveGeometry(h);
 assert.equal(h.panel.flag, 0);
 assert.equal(h.state.get('showNumberRow'), false);
-assert.ok(h.state.get('keyHeight') * 4 + 21 + 101 <= h.panel.height / h.screen.densityPixels + 0.5);
+assert.ok(h.state.get('keyHeight') * 4 + 21 + 72 <= h.panel.height / h.screen.densityPixels + 0.5);
 
 const landscapeHeight = h.panel.height;
 h.layout.select('split');
@@ -623,7 +622,7 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
   await compact.layout.queue;
   adaptiveGeometry(compact);
   assert.equal(compact.state.get('keyHeight'), 12);
-  assert.ok(Math.abs(compact.panel.height / compact.screen.densityPixels - 200) < 0.5);
+  assert.ok(Math.abs(compact.panel.height / compact.screen.densityPixels - 171) < 0.5);
   assert.ok(compact.panel.height <= compact.screen.height);
 }
 
@@ -718,7 +717,7 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
   adaptiveGeometry(tablet);
 }
 
-// Android full-height contract: 83vp header + 18vp outer chrome + 21vp
+// Android full-height contract: 54vp header + 18vp outer chrome + 21vp
 // inter-row gaps, with all remaining height allocated to exactly four rows.
 {
   const h = await host({}, 'phone');
@@ -730,7 +729,7 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
   assert.equal(h.state.get('keyboardPanelHeight'), 340);
   assert.equal(h.state.get('keyboardPanelActualHeight'), 364);
   assert.equal(h.values.get('height'), 340);
-  assert.equal(h.state.get('keyHeight'), (364 - 122) / 4);
+  assert.equal(h.state.get('keyHeight'), (364 - 93) / 4);
   assert.ok(h.state.get('keyHeight') > 52, 'large height uses the full body instead of the old 52vp cap');
   adaptiveGeometry(h);
   const restored = await host(Object.fromEntries(h.values));
@@ -775,7 +774,7 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
   await h.layout.refresh();
   assert.equal(h.state.get('keyboardPanelHeight'), 420, 'screen cap never rewrites requested height');
   assert.equal(h.state.get('keyboardPanelActualHeight'), 208, '65 percent safety cap remains effective');
-  assert.equal(h.state.get('keyHeight'), (208 - 122) / 4);
+  assert.equal(h.state.get('keyHeight'), (208 - 93) / 4);
   adaptiveGeometry(h);
   h.screen.height = 2560;
   await h.layout.refresh();
@@ -869,11 +868,11 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
 }
 {
   const h = await host({ height: 420 });
-  h.screen.height = 160 * h.screen.densityPixels;
+  h.screen.height = 132 * h.screen.densityPixels;
   await h.layout.refresh();
   assert.ok(h.panel.height <= h.screen.height, 'even sub-minimum displays cannot overflow the native screen');
   assert.equal(h.state.get('keyboardPanelHeight'), 420);
-  assert.equal(h.state.get('keyboardPanelActualHeight'), 160);
+  assert.equal(h.state.get('keyboardPanelActualHeight'), 132);
   assert.equal(h.state.get('keyHeight'), 12, 'emergency minimum row fallback remains unchanged');
 }
 
