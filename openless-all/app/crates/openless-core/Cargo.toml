@@ -26,6 +26,8 @@ ferrous-opencc = "0.4"
 hmac = "0.13.0"
 hex = "0.4.3"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"], optional = true }
+local-ip-address = "0.6"
+ring = "0.17"
 log = "0.4"
 memmap2 = "0.9"
 lopdf = { version = "=0.47.0", default-features = false, optional = true }

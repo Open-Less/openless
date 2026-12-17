@@ -130,6 +130,7 @@ pub mod provider_transport;
 pub mod providers;
 pub mod qa_service;
 pub mod recording_retention;
+pub mod remote_input;
 mod remote_input_service;
 pub mod remote_microphone;
 pub mod remote_native;
