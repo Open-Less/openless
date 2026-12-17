@@ -710,3 +710,82 @@ async fn continuous_deltas_do_not_starve_caller_cancellation() {
     assert!(result.unwrap_err().to_string().contains("cancelled"));
     server.await.unwrap();
 }
+
+#[test]
+fn realtime_timeout_constants_match_contract() {
+    assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(15));
+    assert_eq!(FINISH_TIMEOUT, Duration::from_secs(30));
+    assert_eq!(WRITE_TIMEOUT, Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn connect_timeout_fails_with_llm_timeout_at_deadline() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        // Accept TCP connection and intentionally withhold HTTP upgrade response.
+        let (_stream, _) = listener.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+    let provider = OpenAIRealtime::new(config(&endpoint), Arc::new(crate::TokioTaskSpawner));
+    let budget = Duration::from_millis(80);
+    let started = tokio::time::Instant::now();
+    let error = provider
+        .validate_connection_with_timeout(budget)
+        .await
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(error, LLMError::Timeout),
+        "expected LLMError::Timeout, got {error:?}"
+    );
+    assert!(
+        elapsed >= budget && elapsed < Duration::from_secs(2),
+        "connect timeout fired outside expected window: {elapsed:?}"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn finish_timeout_fails_with_llm_timeout_at_deadline() {
+    let (endpoint, server) = serve(|mut socket| async move {
+        ready(&mut socket).await;
+        until_response(&mut socket).await;
+        // Hold the socket open without emitting response.done.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    })
+    .await;
+    let cfg = config(&endpoint);
+    let mut socket = session::connect(&cfg, "prompt", "").await.unwrap();
+    let (tx, rx) = mpsc::channel(4);
+    let (_cancel_tx, cancel_rx) = watch::channel(None);
+    tx.send(Command::Finish {
+        duration_ms: 100,
+        instructions: "prompt".into(),
+        has_audio: false,
+    })
+    .await
+    .unwrap();
+    let budget = Duration::from_millis(80);
+    let started = tokio::time::Instant::now();
+    let error = session::run_with_finish_timeout(
+        &mut socket,
+        wire::Profile::from_provider(&cfg.provider_id).unwrap(),
+        rx,
+        cancel_rx,
+        Arc::new(Capture::default()),
+        budget,
+    )
+    .await
+    .unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(error, LLMError::Timeout),
+        "expected LLMError::Timeout, got {error:?}"
+    );
+    assert!(
+        elapsed >= budget && elapsed < Duration::from_secs(2),
+        "finish timeout fired outside expected window: {elapsed:?}"
+    );
+    server.abort();
+}

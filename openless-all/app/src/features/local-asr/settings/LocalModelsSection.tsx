@@ -17,7 +17,6 @@ export function LocalModelsSection() {
   const { t } = useTranslation();
   const { prefs, updatePrefs: savePrefs } = useHotkeySettings();
   const os = getRuntimeOS();
-  const isWin = os === 'win';
   const [platformCaps, setPlatformCaps] = useState<PlatformCapabilities | null>(null);
 
   useEffect(() => {
@@ -40,7 +39,7 @@ export function LocalModelsSection() {
           marginBottom: 14,
         }}
       >
-        <div style={{ minWidth: 0, opacity: isWin ? 0.45 : 1 }}>
+        <div style={{ minWidth: 0, opacity: 1 }}>
           <ExperimentalSectionTitle badge={t('common.experimental')} style={{ marginBottom: 0 }}>
             {t('settings.advanced.localAsrTitle')}
           </ExperimentalSectionTitle>
@@ -55,7 +54,7 @@ export function LocalModelsSection() {
             flexShrink: 0,
             maxWidth: '52%',
             paddingTop: 2,
-            opacity: isWin ? 0.45 : 1,
+            opacity: 1,
           }}
         >
           ⚠️ {t('settings.advanced.localAsrWarningShort')}
@@ -69,8 +68,16 @@ export function LocalModelsSection() {
           aria-label={t('common.loading')}
           style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '6px 0' }}
         >
-          <div className="ol-skeleton" aria-hidden="true" style={{ height: 44, borderRadius: 'var(--ol-control-radius)' }} />
-          <div className="ol-skeleton" aria-hidden="true" style={{ height: 92, borderRadius: 'var(--ol-r-md)' }} />
+          <div
+            className="ol-skeleton"
+            aria-hidden="true"
+            style={{ height: 44, borderRadius: 'var(--ol-control-radius)' }}
+          />
+          <div
+            className="ol-skeleton"
+            aria-hidden="true"
+            style={{ height: 92, borderRadius: 'var(--ol-r-md)' }}
+          />
         </div>
       ) : !platformSupported ? (
         <EmptyState

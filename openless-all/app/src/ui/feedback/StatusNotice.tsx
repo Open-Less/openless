@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import type { ToastVariant } from '../../api/interaction';
 import { useReducedMotion } from '../../lib/motion';
-import { sampleSpring, supportsCssLinearEasing } from '../../lib/motionSpring';
 import { motionDuration, motionEasing } from '../../lib/motionTiming';
 import { getMotionTokens, scaledDuration } from '../../lib/motionTokens';
 import { useAppViewport } from '../layout/AppViewport';
@@ -94,23 +93,12 @@ export function StatusNotice({
       previousSize = `${box.width}:${box.height}:${boundary?.clientHeight}`;
       const startFrame = from && reduced ? { ...from, transform: 'none' } : from ?? (initial && present ? hidden : visible);
       const endFrame = present ? visible : hidden;
-      const sampled = sampleSpring({
-        stiffness: tokens.toast.stiffness,
-        damping: tokens.toast.damping,
-        mass: 1,
-      });
       const duration = reduced
         ? motionDuration.reduced
         : present
-          ? scaledDuration(sampled.durationMs, 'toast', tokens)
+          ? scaledDuration(tokens.toast.durationMs, 'toast', tokens)
           : scaledDuration(tokens.toast.exitMs, 'toast', tokens);
-      const easing = reduced
-        ? motionEasing(present ? 'out' : 'in')
-        : present
-          ? supportsCssLinearEasing()
-            ? sampled.linear
-            : motionEasing('strong')
-          : motionEasing('in');
+      const easing = motionEasing(present ? 'out' : 'in');
 
       card.style.willChange = reduced ? 'opacity' : 'transform, opacity';
       if (present && !reduced) {
@@ -121,8 +109,8 @@ export function StatusNotice({
         opacityAnimation = card.animate(
           [{ opacity: startFrame.opacity }, { opacity: endFrame.opacity }],
           {
-            duration: scaledDuration(Math.min(120, Math.round(sampled.durationMs * 0.4)), 'toast', tokens),
-            easing: 'ease-out',
+            duration: scaledDuration(Math.min(150, Math.round(tokens.toast.durationMs * 0.7)), 'toast', tokens),
+            easing: motionEasing('out'),
             fill: 'both',
           },
         );

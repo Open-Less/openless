@@ -1,27 +1,12 @@
 //! Local, opt-in diagnostics. Only run-local recording numbers leave this module.
 
 use crate::{BackendEvent, BackendEventKind, SessionId};
-use serde::Deserialize;
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const RECENT_RECORDINGS: usize = 4;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CaptionTraceStage {
-    Accepted,
-    Rejected,
-    RenderCallback,
-}
-
-#[derive(Clone, Copy)]
-pub enum CaptionTraceSurface {
-    Capsule,
-    Rail,
-}
 
 #[derive(Default)]
 pub(crate) struct MainDictationTrace(OnceLock<Mutex<Run>>);
@@ -35,7 +20,7 @@ struct Run {
 struct Recording {
     id: SessionId,
     number: u64,
-    samples: [Option<Instant>; 8],
+    samples: [Option<Instant>; 2],
 }
 
 impl MainDictationTrace {
@@ -68,7 +53,7 @@ impl MainDictationTrace {
         run.recordings.push_back(Recording {
             id,
             number,
-            samples: [None; 8],
+            samples: [None; 2],
         });
         run.log(number, format_args!("stage=begin previous={previous}"));
     }
@@ -85,32 +70,6 @@ impl MainDictationTrace {
                 ),
             );
         }
-    }
-
-    pub(crate) fn webview(
-        &self,
-        id: SessionId,
-        sequence: u64,
-        surface: CaptionTraceSurface,
-        stage: CaptionTraceStage,
-    ) {
-        if sequence == 0 {
-            return;
-        }
-        let (base, surface) = match surface {
-            CaptionTraceSurface::Capsule => (2, "capsule"),
-            CaptionTraceSurface::Rail => (5, "rail"),
-        };
-        let (offset, stage) = match stage {
-            CaptionTraceStage::Accepted => (0, "webview_accepted"),
-            CaptionTraceStage::Rejected => (1, "webview_rejected"),
-            CaptionTraceStage::RenderCallback => (2, "render_callback"),
-        };
-        self.sample(
-            id,
-            base + offset,
-            format_args!("stage={stage} surface={surface} sequence={sequence}"),
-        );
     }
 
     pub(crate) fn previous(&self, id: SessionId) -> Option<Option<SessionId>> {

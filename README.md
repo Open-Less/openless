@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="openless-all/app/src-tauri/icons/128x128@2x.png" alt="OpenLess" width="128" height="128" />
+  <img src="openless-all/desktop/icons/128x128@2x.png" alt="OpenLess" width="128" height="128" />
 </p>
 
 <h1 align="center">OpenLess</h1>
@@ -239,14 +239,13 @@ Get running in three steps:
 
 ## Contributing
 
-Pull requests are welcome — please target the `beta` branch (`main` tracks stable releases). Shared sources and build roots live in `openless-all/app`; platform sources and packaging live alongside it in `android`, `harmony`, `linux`, `windows`, `macos`, and `ios`. Before diving into the codebase, check [docs/architecture.md](docs/architecture.md) for the platform layout and module links, and [openless-all/README.md](openless-all/README.md) to build locally.
+Pull requests are welcome — please target the `beta` branch (`main` tracks stable releases). The three GPUI clients share [the desktop workspace](openless-all/desktop/) and [OpenLess Core](openless-all/app/crates/openless-core/). Platform adapters and packaging live in sibling directories. Before diving into the codebase, check [docs/architecture.md](docs/architecture.md) for the platform layout and module links, and [openless-all/README.md](openless-all/README.md) to build locally.
 
 ## Acknowledgements & Credits
 
 Thanks to our sponsors, contributors, and everyone in the LinuxDo community for the ideas, testing, and support.
 
 - **Rare UI** (Copyright (c) 2026 Swami Malode, [MIT + Commons Clause + Attribution](openless-all/app/public/licenses/rare-ui-LICENSE.txt)): adapted components for the activity card, password input eye animation, toast notifications, and Ask Anything prompt box.
-- **Open Runde Fonts**: bundled UI typography under the [SIL Open Font License 1.1](openless-all/app/public/licenses/open-runde-OFL.txt).
 
 Full credits: [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md) (and in-app under **Settings → About and updates → Component credits**).
 

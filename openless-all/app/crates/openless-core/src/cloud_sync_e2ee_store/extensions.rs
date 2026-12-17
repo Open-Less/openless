@@ -35,6 +35,10 @@ pub trait ProtectedExtensionStore: Send + Sync {
         &self,
         key: DeviceExtensionKey,
     ) -> BoxFuture<'_, DocumentResult<Option<SecretJson>>>;
+    /// Finish any OS key access before starting a durable device mutation.
+    fn prepare_device_write(&self) -> BoxFuture<'_, DocumentResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
     fn write_device(
         &self,
         key: DeviceExtensionKey,

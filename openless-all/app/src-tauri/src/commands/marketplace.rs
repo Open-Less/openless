@@ -116,7 +116,6 @@ pub async fn marketplace_my_packs(
 }
 
 fn write_marketplace_archive_target(target_path: &str, bytes: &[u8]) -> Result<(), String> {
-    #[cfg(target_os = "android")]
     if target_path.starts_with("content://") {
         return crate::android::jni::android::write_content_uri(target_path, bytes)
             .map_err(|_| "write marketplace archive target failed".to_string());
@@ -176,12 +175,6 @@ mod tests {
             write_marketplace_archive_target("file:///tmp/archive.zip", b"bytes")
                 .unwrap_err()
                 .contains("file URI")
-        );
-        #[cfg(not(target_os = "android"))]
-        assert!(
-            write_marketplace_archive_target("content://archive", b"bytes")
-                .unwrap_err()
-                .contains("only supported on Android")
         );
     }
 }

@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
   $windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-  $ExePath = Join-Path $windowsRoot "src-tauri\target\x86_64-pc-windows-gnu\release\openless.exe"
+  $ExePath = Join-Path $windowsRoot "..\desktop\target\x86_64-pc-windows-gnu\release\openless.exe"
 }
 
 if (-not $env:SystemDrive) {

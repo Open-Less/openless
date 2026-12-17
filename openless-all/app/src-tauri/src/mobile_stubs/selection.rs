@@ -56,7 +56,6 @@ pub fn capture_selection_with_status() -> SelectionCaptureOutcome {
     }
 }
 
-#[cfg(target_os = "android")]
 pub fn capture_selection() -> Option<SelectionContext> {
     let text = match crate::android::jni::android::with_android_env(|env, context| {
         crate::android::jni::android::accessibility_selected_text(env, context)
@@ -82,11 +81,6 @@ pub fn capture_selection() -> Option<SelectionContext> {
         source_app: Some("Android accessibility".to_string()),
         omits_middle,
     })
-}
-
-#[cfg(not(target_os = "android"))]
-pub fn capture_selection() -> Option<SelectionContext> {
-    None
 }
 
 pub(crate) fn current_front_app_parts() -> (Option<String>, Option<String>) {

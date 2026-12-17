@@ -172,12 +172,15 @@ struct SyncState {
 }
 
 pub struct VolcengineStreamingASR {
+    pub(crate) hotword_report: Option<super::hotword_trace::Reporter>,
     credentials: VolcengineCredentials,
     #[cfg(test)]
     endpoint_override: Option<String>,
     frame_send_timeout: Duration,
     task_spawner: Arc<dyn TaskSpawner>,
     hotwords: Vec<DictionaryHotword>,
+    enable_ddc: bool,
+    enable_nonstream: bool,
     state: ParkingMutex<SyncState>,
     writer: SharedWriter,
     final_rx: ParkingMutex<Option<oneshot::Receiver<Result<RawTranscript, VolcengineASRError>>>>,
@@ -195,17 +198,30 @@ impl VolcengineStreamingASR {
         task_spawner: Arc<dyn TaskSpawner>,
     ) -> Self {
         Self {
+            hotword_report: None,
             credentials,
             #[cfg(test)]
             endpoint_override: None,
             frame_send_timeout: FRAME_SEND_TIMEOUT,
             task_spawner,
             hotwords,
+            enable_ddc: false,
+            enable_nonstream: false,
             state: ParkingMutex::new(SyncState::default()),
             writer: Arc::new(AsyncMutex::new(None)),
             final_rx: ParkingMutex::new(None),
             partial_sink: ParkingMutex::new(None),
         }
+    }
+
+    pub fn with_enable_ddc(mut self, enable_ddc: bool) -> Self {
+        self.enable_ddc = enable_ddc;
+        self
+    }
+
+    pub fn with_enable_nonstream(mut self, enable_nonstream: bool) -> Self {
+        self.enable_nonstream = enable_nonstream;
+        self
     }
 
     #[cfg(test)]
@@ -371,6 +387,10 @@ impl VolcengineStreamingASR {
         if let Err(err) = send_binary(&self.writer, frame).await {
             self.cancel();
             return Err(err);
+        }
+        if let Some(report) = &self.hotword_report {
+            report.volcengine(&payload_json);
+            report.sent();
         }
 
         let weak_self = Arc::downgrade(self);
@@ -703,10 +723,14 @@ impl VolcengineStreamingASR {
             "show_utterances": true,
             "enable_speaker_info": true,
         });
+        if self.enable_ddc {
+            request["enable_ddc"] = Value::Bool(true);
+        }
+        if self.enable_nonstream {
+            request["enable_nonstream"] = Value::Bool(true);
+        }
         if let Some(context) = hotword_context(&self.hotwords) {
             request["context"] = Value::String(context);
-            let enabled_count = self.hotwords.iter().filter(|h| h.enabled).count();
-            log::info!("[asr] hotwords injected: {}", enabled_count);
         }
         json!({
             "user": { "uid": connect_id },
@@ -1230,7 +1254,16 @@ mod tests {
         assert!(ctx.contains("Baz"));
         assert!(!ctx.contains("Bar"));
         let count = ctx.matches("\"word\"").count();
-        assert!(count <= HOTWORD_CAP);
+        assert_eq!(count, HOTWORD_CAP);
+        let (report, read) = crate::asr::hotword_trace::fixture("volcengine", entries.len());
+        report.volcengine(&json!({"request": {"context": ctx}}));
+        assert!(read().is_empty());
+        report.sent();
+        let rows = read();
+        let field = &rows[0].fields[0];
+        assert_eq!(field.count, HOTWORD_CAP);
+        assert_eq!(&field.words[..3], ["Foo", "Baz", "w0"]);
+        assert_eq!(field.words.last().unwrap(), "w77");
     }
 
     #[test]
@@ -1447,6 +1480,28 @@ mod tests {
             "文案: {msg}"
         );
         assert!(!msg.contains("网络"), "限流文案不应误导为网络失败: {msg}");
+    }
+
+    #[test]
+    fn first_frame_payload_omits_ddc_and_nonstream_by_default_and_includes_when_enabled() {
+        let creds = VolcengineCredentials {
+            service: VolcengineService::Standard,
+            auth_mode: VolcengineAuthMode::ApiKey,
+            app_id: String::new(),
+            access_token: "key".into(),
+            resource_id: VolcengineCredentials::default_resource_id().into(),
+        };
+        let default_asr = VolcengineStreamingASR::new(creds.clone(), Vec::new());
+        let default_payload = default_asr.build_first_frame_payload("cid-1");
+        assert!(default_payload["request"].get("enable_ddc").is_none());
+        assert!(default_payload["request"].get("enable_nonstream").is_none());
+
+        let enabled_asr = VolcengineStreamingASR::new(creds, Vec::new())
+            .with_enable_ddc(true)
+            .with_enable_nonstream(true);
+        let enabled_payload = enabled_asr.build_first_frame_payload("cid-2");
+        assert_eq!(enabled_payload["request"]["enable_ddc"], json!(true));
+        assert_eq!(enabled_payload["request"]["enable_nonstream"], json!(true));
     }
 
     #[tokio::test]

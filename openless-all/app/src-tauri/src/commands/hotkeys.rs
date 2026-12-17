@@ -104,24 +104,6 @@ pub fn set_quick_note_hotkey(
     super::settings::persist_strict_settings(&coord, prefs)
 }
 
-/// Registers and persists the Selection Polish global hotkey.
-#[cfg(not(mobile))]
-#[tauri::command]
-pub fn set_selection_polish_hotkey(
-    coord: CoordinatorState<'_>,
-    binding: Option<ShortcutBinding>,
-) -> Result<(), String> {
-    if let Some(binding) = binding.as_ref() {
-        crate::shortcut_binding::validate_binding(binding).map_err(|e| e.to_string())?;
-        crate::shortcut_binding::reject_side_specific_non_dictation(binding)?;
-        reject_bare_shift_dictation_shortcut(binding)?;
-    }
-    let mut next = coord.backend().get_preferences();
-    next.selection_polish_hotkey = binding;
-    openless_core::reject_hotkey_collisions_with_rules(&next, coord.backend().platform_profile().shortcut_rules.as_ref())?;
-    super::settings::persist_strict_settings(&coord, next)
-}
-
 /// Validates, persists, and hot-reloads the style-pack direct-hotkey table.
 #[tauri::command]
 pub fn set_style_pack_hotkeys(
@@ -388,22 +370,6 @@ mod tests {
                 &crate::build_identity::platform_profile(),
             )
         };
-        #[cfg(target_os = "windows")]
-        {
-            assert!(
-                reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile())
-                    .is_ok()
-            );
-            prefs.qa_hotkey = Some(ShortcutBinding {
-                primary: "D".into(),
-                modifiers: vec!["super".into()],
-            });
-            assert!(
-                reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile())
-                    .is_err()
-            );
-        }
-        #[cfg(not(target_os = "windows"))]
         {
             assert!(
                 reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile())

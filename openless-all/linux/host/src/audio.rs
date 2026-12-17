@@ -51,11 +51,8 @@ struct LinuxRecordingOptions {
     require_archive: bool,
     mute_during_recording: bool,
     audio_processing: openless_core::AudioProcessingConfig,
-    /// 主档案（`<session>.wav`）写「处理后」的 PCM。
     archive_processed: bool,
-    /// 额外再写一份「处理前」的 `<session>.raw.wav` 做 A/B 对照。
     archive_raw: bool,
-    /// AEC 扬声器参考源：空 = 自动，`"off"` = 不采集。
     aec_reference_device_name: String,
 }
 
@@ -65,11 +62,8 @@ struct LinuxAudioThreadArgs {
     consumer: Arc<dyn AudioConsumer>,
     progress: Arc<dyn RecordingProgressSink>,
     writer: Option<Arc<std::sync::Mutex<LinuxWavWriter>>>,
-    /// 主档案是否写「处理后」的 PCM；false 时主档案存原始 PCM。
     write_processed: bool,
-    /// 「处理前」的额外档案（只在同时要两份时创建）。
     raw_writer: Option<Arc<std::sync::Mutex<LinuxWavWriter>>>,
-    /// AEC 的扬声器参考队列（None = 本次录音不接参考）。
     far_end: Option<openless_core::FarEndQueue>,
     audio_processing: openless_core::AudioProcessingConfig,
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -104,7 +98,6 @@ impl AudioProcessingWorker {
                 if let Some(queue) = far_end {
                     processor.attach_far_end(queue);
                 }
-                // 处理前的原始 PCM：只在需要时量化，避免常态多一次分配。
                 let write_raw =
                     |frame: &RawAudioFrame,
                      sink: &Option<Arc<std::sync::Mutex<LinuxWavWriter>>>| {
@@ -122,12 +115,9 @@ impl AudioProcessingWorker {
                     };
                 while let Ok(frame) = receiver.recv() {
                     if crate::session_lifecycle::capture_blocked() { break; }
-                    // 「处理前」的额外档案永远拿原始帧。
                     if raw_writer.is_some() {
                         write_raw(&frame, &raw_writer);
                     }
-                    // 只要了处理前、没要处理后：主档案也存原始帧，功能（回退/quick
-                    // note 播放）继续可用，且不会多出一份重复文件。
                     if !write_processed {
                         write_raw(&frame, &writer);
                     }
@@ -230,8 +220,6 @@ impl AudioRecorder for LinuxCpalRecorder {
             .microphone_device_name
             .clone()
             .or_else(|| self.preferred_device_name.clone());
-        // Platform effect, applied by the host recorder exactly like the Tauri
-        // audio adapter. Never owned by Core; restore is the guard's Drop.
         let mute_during_recording = context.recording.mute_during_recording;
         let audio_processing = context.recording.audio_processing;
         let recordings_dir = self.recordings_dir.clone();
@@ -384,7 +372,6 @@ mod meter_lease_tests {
         assert!(!super::meter_live(deadline,now,true));
     }
 }
-/// A local-only level meter; dropping the handle stops native capture.
 #[cfg(target_os = "linux")]
 pub struct MicrophoneMonitor {
     capture: LinuxPendingCapture,
@@ -396,7 +383,6 @@ fn meter_live(deadline: std::time::Instant, now: std::time::Instant, stopped: bo
 
 #[cfg(target_os = "linux")]
 impl MicrophoneMonitor {
-    /// A dead lease cannot reopen a stream or hold a Bluetooth capture profile.
     pub fn renew(&self) -> bool {
         let mut deadline=self.lease.lock().unwrap();let now=std::time::Instant::now();
         if !meter_live(*deadline,now,self.capture.stop.load(std::sync::atomic::Ordering::Acquire)) { return false; }
@@ -443,9 +429,6 @@ impl MicrophoneMonitor {
             .name("openless-mic-meter".into())
             .spawn(move || {
                 let mut last = None::<std::time::Instant>;
-                // Only an open, visible microphone menu renews this lease.
-                // UI crash/blur or an absent device closes capture promptly,
-                // rather than leaving Bluetooth headsets stuck in HFP.
                 loop {
                     let now=std::time::Instant::now();let deadline=*worker_lease.lock().unwrap();
                     if !meter_live(deadline,now,stop.load(std::sync::atomic::Ordering::Acquire)) { break; }
@@ -617,30 +600,19 @@ struct LinuxActiveRecording {
     thread: Option<std::thread::JoinHandle<()>>,
     runtime_error: Arc<std::sync::Mutex<Option<BackendError>>>,
     archive: Option<Arc<LinuxRecordingArchive>>,
-    /// Holds the output-mute guard while capture is live. Its `Drop` restores
-    /// the sink on every terminal path (stop/cancel/error/drop/shutdown).
     mute: Option<crate::audio_mute::AudioMuteGuard>,
     _media: Option<crate::mpris::MediaLease>,
-    /// AEC 的扬声器参考采集；随录音一起停（字段顺序即 Drop 顺序，先停参考流再
-    /// 拆主线程，避免参考线程还在往已释放的队列里写）。
     reference: Option<ReferenceCapture>,
     processor: Option<AudioProcessingWorker>,
 }
 
 impl Drop for LinuxActiveRecording {
     fn drop(&mut self) {
-        // 先显式停掉 AEC 参考流：它只在录音期间有意义，且必须在主采集线程之前
-        // 结束，避免参考线程还在往已释放的队列写。
         self.stop.store(true, std::sync::atomic::Ordering::Release);
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
         }
         drop(self.reference.take());
-        // Taking the guard here forces the field to be consumed (and therefore
-        // restored) even if `stop()` is never reached — e.g. the handle is
-        // dropped directly on an early error or during Core shutdown before it
-        // had a chance to call stop. Double restore is harmless because Drop
-        // of an already-taken guard is a no-op.
         self.mute.take();
     }
 }
@@ -717,7 +689,6 @@ fn start_linux_recording(
         aec_reference_device_name,
     } = options;
 
-    // AEC 打开且参考没被显式关掉时，单独起一条回环采集流喂参考队列。
     let far_end = if !audio_processing.echo_cancellation_enabled
         && audio_processing.enhancement_enabled
         && audio_processing.dsp.aec_mode != openless_core::AecMode::Off
@@ -736,14 +707,11 @@ fn start_linux_recording(
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
     let stop_for_thread = Arc::clone(&stop);
     let runtime_error_for_thread = Arc::clone(&runtime_error);
-    // 调试录音两个开关都关时不落盘；quick note / undecided 这类功能必需档案由
-    // Core 把 archive_processed 置为 true，所以这里统一按开关走。
     let wants_archive = archive_processed || archive_raw;
     let (writer, archive, raw_writer) = match recordings_dir.filter(|_| wants_archive) {
         Some(directory) => {
             match LinuxWavWriter::create(directory.join(format!("{session_id}.wav"))) {
                 Ok((writer, archive)) => {
-                    // 两份都要时，另开一个 <session>.raw.wav 存处理前的 PCM。
                     let raw = if archive_processed && archive_raw {
                         match LinuxWavWriter::create(
                             directory.join(format!("{session_id}.raw.wav")),
@@ -835,8 +803,6 @@ fn start_linux_recording(
     };
     match startup_rx.recv() {
         Ok(Ok(())) => {
-            // The microphone is already delivering PCM. A slow loopback probe
-            // or audio-server mute must not hold the input stream closed.
             let mute = if mute_during_recording {
                 match crate::audio_mute::AudioMuteGuard::activate() {
                     Ok(guard) => Some(guard),
@@ -1022,12 +988,6 @@ fn wait_for_stop(
     drop(streams.reference);
 }
 
-/// 判断一个输入设备名是否是「扬声器回环 / 监听」源。
-///
-/// - PulseAudio / PipeWire（走 pulse 兼容层）：`<sink>.monitor`，例如
-///   `alsa_output.pci-0000_00_1f.3.analog-stereo.monitor`
-/// - 部分 PipeWire 版本直接暴露为 `...output...` 的 monitor 节点
-/// - ALSA 没有回环源（除非加载 `snd-aloop`，那会表现为 `Loopback, ...`）
 fn is_loopback_device_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains(".monitor")
@@ -1036,10 +996,6 @@ fn is_loopback_device_name(name: &str) -> bool {
         || lower.contains(", loopback")
 }
 
-/// 列出所有可用的扬声器回环源，按后端顺序（pipewire → pulseaudio → alsa）去重。
-///
-/// 用户在下拉里选的是设备名原文；空字符串表示「自动」。返回空列表说明当前
-/// 环境没有回环源（典型是纯 ALSA），此时 AEC 只能在没有参考信号的情况下工作。
 pub fn list_loopback_devices() -> Vec<String> {
     use cpal::traits::HostTrait;
 
@@ -1069,7 +1025,6 @@ pub fn list_loopback_devices() -> Vec<String> {
     names
 }
 
-/// 一次录音期间的扬声器参考采集。Drop 时停流并回收线程。
 #[cfg(target_os = "linux")]
 pub struct ReferenceCapture {
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -1086,11 +1041,6 @@ impl Drop for ReferenceCapture {
     }
 }
 
-/// 启动扬声器回环采集，把参考音频喂进 AEC 队列。
-///
-/// 与麦克风采集一样按 `pipewire → pulseaudio → alsa` 顺序尝试：只有前两者提供
-/// `<sink>.monitor`；ALSA 在没有 `snd-aloop` 时必然失败，此时返回错误，调用方
-/// 只记一条日志（AEC 退化为无参考，录音本身照常进行）。
 #[cfg(target_os = "linux")]
 pub fn start_reference_capture(
     preferred_device_name: Option<String>,
@@ -1253,17 +1203,13 @@ mod loopback_tests {
 
     #[test]
     fn recognises_pulse_and_pipewire_monitor_sources() {
-        // PulseAudio / PipeWire 的经典形态
         assert!(is_loopback_device_name(
             "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"
         ));
-        // 部分版本带 "Monitor of" 前缀
         assert!(is_loopback_device_name(
             "Monitor of Built-in Audio Analog Stereo"
         ));
-        // ALSA 的 snd-aloop 模块
         assert!(is_loopback_device_name("Loopback, PCM Capture"));
-        // 普通麦克风不能被误判成回环源，否则 AEC 会拿麦克风当参考
         assert!(!is_loopback_device_name(
             "alsa_input.pci-0000_00_1f.3.analog-stereo"
         ));
@@ -1273,8 +1219,6 @@ mod loopback_tests {
 
 #[cfg(target_os = "linux")]
 fn audio_backend_order() -> [&'static str; 3] {
-    // Native desktop servers are preferred because they handle device policy,
-    // hot-plugging and format conversion. ALSA remains the universal fallback.
     ["pipewire", "pulseaudio", "alsa"]
 }
 
@@ -1465,8 +1409,6 @@ fn try_start_microphone_stream(
             .play()
             .map_err(|error| classify_audio_error("start input stream", error.to_string()))?;
         accepting.store(true, std::sync::atomic::Ordering::Release);
-        // 「录到的全是静音」这类问题，第一个要回答的就是：落到哪个后端、哪只
-        // 设备、什么采样格式。以前只有失败时才有日志，成功时什么都看不到。
         log::info!(
             "[audio] capture started backend={backend} device={} format={:?} rate={}Hz channels={}",
             device,
@@ -1622,7 +1564,6 @@ fn select_input_device(
             }
             available.push(name);
         }
-        // 设备名是精确匹配：把候选项一并打出来，省得再猜。
         log::warn!(
             "preferred Linux microphone was not found; using the default device: {preferred}; available: {available:?}"
         );

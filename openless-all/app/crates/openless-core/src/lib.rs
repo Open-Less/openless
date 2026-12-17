@@ -14,7 +14,7 @@ pub mod input_scene;
 pub mod browser_scene;
 pub mod android_types;
 pub mod api;
-pub mod main_dictation_trace;
+mod main_dictation_trace;
 #[cfg(feature = "ask-attachments")]
 pub mod ask_attachment;
 pub mod ask_context;
@@ -24,6 +24,7 @@ pub mod audio;
 pub mod audio_dsp;
 pub use audio_dsp::{AecMode, AudioDspConfig, AudioDspStage, NoiseReduction};
 pub mod auxiliary;
+mod channel_failover;
 pub mod cli;
 mod cloud_providers;
 pub use cloud_providers::parse_temperature;
@@ -94,7 +95,8 @@ pub mod deepseek_tts;
 mod provider_service;
 pub mod provider_transport;
 pub mod providers;
-mod qa_service;
+pub mod qa_service;
+pub mod recording_retention;
 pub mod assistant_api;
 pub mod assistant;
 mod remote_input_service;
@@ -142,14 +144,15 @@ pub fn require_backend_contract_version(version: &str) -> Result<(), errors::Bac
     }
 }
 
-/// Versioned host-facing contract used by non-Tauri UI hosts.
+/// Versioned host contract.
 pub mod contract {
     pub use crate::android_types::{
         AndroidInsertStrategy, AndroidOverlayActivationMode, AndroidOverlayCancelSwipeDirection,
         AndroidOverlayLeftSwipeAction, AndroidOverlayTrigger,
     };
     pub use crate::auxiliary::{
-        AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionFailure, RetranscriptionResult,
+        AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionChannel,
+        RetranscriptionFailure, RetranscriptionRequest, RetranscriptionResult,
     };
     pub use crate::coding_agent::{
         CodingAgentAvailability, CodingAgentDetectRequest, CodingAgentModelsRequest,
@@ -171,7 +174,7 @@ pub mod contract {
         SelectionVoiceDisposition, SelectionVoiceEditAction, SelectionVoiceEditPreviewResult,
         SelectionVoiceEditRequest, SelectionVoiceInstructionRequest, SelectionVoiceIntentPrompt,
         SelectionVoicePhase, SelectionVoicePreview, SelectionVoicePreviewUpdate,
-        SelectionVoiceSnapshot, VoiceEditPlanRequest, VoiceEditPlanResult,
+        SelectionVoiceSnapshot, VerifiedGithubIdentity, VoiceEditPlanRequest, VoiceEditPlanResult,
     };
     pub use crate::host_document::{
         edit_is_within_typed_text, is_vocab_worthy, learned_rule, minimal_edit, plan_window,
@@ -250,7 +253,8 @@ pub mod contract {
 pub use activity::{ActivityDay, ActivityStore, DayStats};
 pub use api::{
     AsrRoute, AsrUsage, BackendRepositories, BackendSnapshot, CliDispatchOutcome,
-    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationTranslationTarget, DictationStyleTarget,
+    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationPickerState, DictationStyleTarget,
+    DictationTranslationTarget,
     LessComputerHotkeyAction, LessComputerVoiceFinish, LessComputerVoiceOptions,
     LessComputerVoiceSession, OpenLessBackend, QaVoiceCaptureResult, QaVoiceCaptureSession,
     StartupSnapshot, VoiceTranscriptionSession,
@@ -260,7 +264,8 @@ pub use audio::{
     NormalizedPcmChunk, PcmNormalizer, ReferenceAudioBuffer, DICTATION_SAMPLE_RATE,
 };
 pub use auxiliary::{
-    AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionFailure, RetranscriptionResult,
+    AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionChannel, RetranscriptionFailure,
+    RetranscriptionRequest, RetranscriptionResult,
 };
 pub use cli::{
     decode_launch_intent, encode_launch_intent, parse_cli_intent, CliIntent, LaunchIntent,

@@ -1,6 +1,3 @@
-//! Explicit RemoteDesktop Portal v2 keyboard sessions. Cached status never
-//! authorizes, restores or polls the portal. Data-plane calls pin a unique
-//! owner and require a live, non-sensitive AT-SPI text/caret proof.
 use crate::commit_epoch::{CommitEpoch, Ticket};
 use dbus::blocking::SyncConnection;
 use futures_util::{future::BoxFuture, StreamExt};
@@ -173,14 +170,10 @@ fn persist_token(
         if write(token).is_ok() {
             true
         } else {
-            // Start may consume the old token even if saving its replacement
-            // fails. Do not deliberately retain that stale single-use grant.
             let _ = remove();
             false
         }
     } else {
-        // A non-persistent grant (or revoked persistence) must not leave an old,
-        // single-use restore token to be replayed on the next explicit enable.
         let _ = remove();
         false
     }
@@ -285,8 +278,6 @@ async fn authorize() -> Result<Prepared, BackendError> {
     {
         return Err(failure(BackendErrorCode::PermissionDenied));
     }
-    // Preparation never writes the vault. Token IO and session publication
-    // share the synchronous serial commit barrier with forget/revocation.
     let token = response
         .restore_token()
         .filter(|token| valid_token(token))
@@ -503,7 +494,6 @@ impl TextInsertionSession for KeyboardSession {
                     }
                     let down = notify(&live, symbol, true);
                     dispatched = true;
-                    // Always release a dispatched key, including on cancellation/focus loss.
                     let up = notify(&live, symbol, false);
                     down?;
                     up?;

@@ -14,16 +14,14 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Target platform(s) to build
+        description: Target platform (all builds desktop packages only)
         type: choice
         options:
           - macos
           - macos-aarch64
           - macos-x86_64
           - windows
-          - android
           - ios
-          - harmony
           - linux
           - all
         default: macos
@@ -32,16 +30,6 @@ on:
         type: choice
         options: [fast, release]
         default: fast
-      android_abis:
-        description: Android ABIs (aarch64, armv7, i686, x86_64, comma-separated, or all)
-        type: string
-        required: false
-        default: aarch64
-      harmony_channel:
-        description: HarmonyOS signing channel (none = unsigned HAP, test/release = store-signed)
-        type: choice
-        options: [none, test, release]
-        default: none
       smoke:
         description: Run packaged bundle/installer acceptance checks
         type: boolean
@@ -58,7 +46,7 @@ on:
         options: [default, macos-latest, xcode-27]
         default: default
       warm_release_cache:
-        description: Warm release dependencies for the selected desktop or Android platform without uploading packages
+        description: Warm macOS or Windows dependencies without uploading packages
         type: boolean
         default: false
 
@@ -145,8 +133,6 @@ jobs:
           INPUT_PLATFORM: ${{ github.event_name == 'schedule' && 'release-cache' || inputs.platform || 'macos' }}
           INPUT_MODE: ${{ (github.event_name == 'schedule' || inputs.warm_release_cache) && 'release' || inputs.mode || 'fast' }}
           CACHE_ONLY: ${{ github.event_name == 'schedule' || inputs.warm_release_cache }}
-          INPUT_ABIS: ${{ github.event_name == 'schedule' && 'all' || inputs.android_abis || 'aarch64' }}
-          INPUT_HARMONY_CHANNEL: ${{ inputs.harmony_channel || 'none' }}
           INPUT_SOURCE_REF: ${{ inputs.source_ref }}
           INPUT_MACOS_ARM_RUNNER: ${{ inputs.macos_arm_runner != 'default' && inputs.macos_arm_runner || vars.OPENLESS_MACOS_ARM_RUNNER || 'macos-latest' }}
           INPUT_RELEASE_SIGNING: ${{ inputs.release_signing == true }}
@@ -155,10 +141,6 @@ jobs:
           case "$INPUT_MODE" in
             fast|release) ;;
             *) echo "::error::Invalid mode: $INPUT_MODE"; exit 1 ;;
-          esac
-          case "$INPUT_HARMONY_CHANNEL" in
-            none|test|release) ;;
-            *) echo "::error::Invalid harmony_channel: $INPUT_HARMONY_CHANNEL"; exit 1 ;;
           esac
           case "$INPUT_MACOS_ARM_RUNNER" in
             macos-latest|xcode-27) ;;
@@ -173,27 +155,22 @@ jobs:
           macos_arm=false
           macos_x64=false
           windows=false
-          android=false
           ios=false
-          harmony=false
           linux=false
 
           case "$p" in
             macos) macos_arm=true; macos_x64=true ;;
-            release-cache) macos_arm=true; macos_x64=true; windows=true; android=true ;;
+            release-cache) macos_arm=true; macos_x64=true; windows=true ;;
             macos-aarch64) macos_arm=true ;;
             macos-x86_64) macos_x64=true ;;
             windows) windows=true ;;
-            android) android=true ;;
+            android|harmony) echo "::error::Packaging paused for $p"; exit 1 ;;
             ios) ios=true ;;
-            harmony) harmony=true ;;
             linux) linux=true ;;
             all)
               macos_arm=true
               macos_x64=true
               windows=true
-              android=true
-              harmony=true
               linux=true
               ;;
             *)
@@ -201,8 +178,8 @@ jobs:
               exit 1
               ;;
           esac
-          if [ "$CACHE_ONLY" = 'true' ] && { [ "$ios" = true ] || [ "$harmony" = true ] || [ "$linux" = true ]; }; then
-            echo '::error::Release cache warming supports macOS, Windows and Android only.'
+          if [ "$CACHE_ONLY" = 'true' ] && { [ "$ios" = true ] || [ "$linux" = true ]; }; then
+            echo '::error::Release cache warming supports macOS and Windows only.'
             exit 1
           fi
 
@@ -222,16 +199,12 @@ jobs:
           ')"
 
           need_frontend=false
-          if [ "$build_macos" = true ] || [ "$windows" = true ] || [ "$android" = true ]; then
-            need_frontend=true
-          fi
 
           release_signing=false
           if [ "$INPUT_RELEASE_SIGNING" = "true" ] && [ -n "$INPUT_SOURCE_REF" ]; then
             release_signing=true
           fi
 
-          android_matrix="$(node scripts/cicd/cli.mjs release android-matrix "$INPUT_ABIS")"
           {
             echo "mode=$INPUT_MODE"
             echo "cache_only=$CACHE_ONLY"
@@ -239,10 +212,10 @@ jobs:
             echo "build_macos=$build_macos"
             echo "macos_matrix=$macos_matrix"
             echo "build_windows=$windows"
-            echo "build_android=$android"
-            echo "android_matrix=$android_matrix"
+            echo "build_android=false"
+            echo "android_matrix=[]"
             echo "build_ios=$ios"
-            echo "build_harmony=$harmony"
+            echo "build_harmony=false"
             echo "build_linux=$linux"
             echo "release_signing=$release_signing"
           } >> "$GITHUB_OUTPUT"
@@ -267,7 +240,7 @@ jobs:
 
   macos:
     name: Build macOS (${{ matrix.arch }})
-    needs: [plan, frontend]
+    needs: [plan]
     if: needs.plan.outputs.build_macos == 'true'
     strategy:
       fail-fast: false
@@ -282,26 +255,20 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Download shared frontend dist
-        uses: actions/download-artifact@v7
+      - uses: actions/setup-node@v6
         with:
-          name: build-frontend-dist
-          path: openless-all/app/dist
-
-      - uses: ./.github/actions/setup-node-deps
-        with:
-          install: 'true'
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: openless-all/desktop/packaging/package-lock.json
 
       - uses: ./.github/actions/setup-rust
         id: rust
         with:
           targets: ${{ matrix.rust_target }}
-          cache-key: tauri-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ needs.plan.outputs.mode }}
+          cache-key: gpui-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ needs.plan.outputs.mode }}
           profile: ${{ needs.plan.outputs.mode }}
           desktop-package: 'true'
-          workspaces: |
-            openless-all/macos/src-tauri -> target
-            openless-all/macos/native-capsule -> target
+          workspaces: openless-all/desktop -> target
 
       - name: Build, ad-hoc sign, strip quarantine & verify macOS DMG
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
@@ -319,7 +286,7 @@ jobs:
           SMOKE_FLAG: ${{ inputs.smoke && '--smoke' || '' }}
         run: |
           set -euo pipefail
-          args=("macos-$TARGET_ARCH" --mode "$BUILD_MODE" --prebuilt-dist openless-all/app/dist)
+          args=("macos-$TARGET_ARCH" --mode "$BUILD_MODE")
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
@@ -329,7 +296,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: build-cargo-timings-macos-${{ matrix.arch }}
-          path: openless-all/macos/src-tauri/target/cargo-timings/*.html
+          path: openless-all/desktop/target/cargo-timings/*.html
           if-no-files-found: ignore
           retention-days: 5
 
@@ -342,13 +309,13 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           path: |
-            openless-all/macos/src-tauri/target/release/bundle/dmg/*.dmg
-            openless-all/macos/src-tauri/target/release/bundle/macos/*.app.tar.gz
-            openless-all/macos/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
+            openless-all/desktop/target/release/bundle/dmg/*.dmg
+            openless-all/desktop/target/release/bundle/macos/*.app.tar.gz
+            openless-all/desktop/target/release/bundle/macos/*.app.tar.gz.sig
 
   windows:
     name: Build Windows (x64)
-    needs: [plan, frontend]
+    needs: [plan]
     if: needs.plan.outputs.build_windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 90
@@ -359,15 +326,11 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Download shared frontend dist
-        uses: actions/download-artifact@v7
+      - uses: actions/setup-node@v6
         with:
-          name: build-frontend-dist
-          path: openless-all/app/dist
-
-      - uses: ./.github/actions/setup-node-deps
-        with:
-          install: 'true'
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: openless-all/desktop/packaging/package-lock.json
 
       - uses: actions/setup-python@v6
         with:
@@ -377,12 +340,10 @@ jobs:
         id: rust
         with:
           targets: x86_64-pc-windows-msvc
-          cache-key: tauri-windows-x64-${{ needs.plan.outputs.mode }}
+          cache-key: gpui-windows-x64-${{ needs.plan.outputs.mode }}
           profile: ${{ needs.plan.outputs.mode }}
           desktop-package: 'true'
-          workspaces: |
-            openless-all/windows/src-tauri -> target
-            openless-all/windows/native-capsule -> target
+          workspaces: openless-all/desktop -> target
 
       - name: Build Windows TSF IME, NSIS & MSI installers + provenance
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
@@ -396,7 +357,7 @@ jobs:
           DIAG_FLAG: ${{ (needs.plan.outputs.release_signing != 'true' && github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics) && '--diagnostics' || '' }}
         run: |
           set -euo pipefail
-          args=(windows --mode "$BUILD_MODE" --prebuilt-dist openless-all/app/dist)
+          args=(windows --mode "$BUILD_MODE")
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           [ -n "$DIAG_FLAG" ] && args+=("$DIAG_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
@@ -407,7 +368,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: build-cargo-timings-windows-x64
-          path: openless-all/windows/src-tauri/target/cargo-timings/*.html
+          path: openless-all/desktop/target/cargo-timings/*.html
           if-no-files-found: ignore
           retention-days: 5
 
@@ -420,12 +381,12 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           path: |
-            openless-all/windows/src-tauri/target/release/bundle/nsis/*.exe
-            openless-all/windows/src-tauri/target/release/bundle/nsis/*.exe.sig
-            openless-all/windows/src-tauri/target/release/bundle/msi/*.msi
-            openless-all/windows/src-tauri/target/release/bundle/msi/*.msi.sig
-            openless-all/windows/src-tauri/target/release/openless.pdb
-            openless-all/windows/src-tauri/target/release/bundle/provenance/*.json
+            openless-all/desktop/target/release/bundle/nsis/*.exe
+            openless-all/desktop/target/release/bundle/nsis/*.exe.sig
+            openless-all/desktop/target/release/bundle/msi/*.msi
+            openless-all/desktop/target/release/bundle/msi/*.msi.sig
+            openless-all/desktop/target/release/openless.pdb
+            openless-all/desktop/target/release/bundle/provenance/*.json
 
   android:
     name: Build Android (${{ matrix.abi }})
@@ -489,9 +450,11 @@ jobs:
           cache-on-failure: 'false'
           workspaces: openless-all/app/src-tauri -> target
 
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - uses: ./.github/actions/setup-android-gradle
+        id: gradle
         with:
-          cache-read-only: ${{ needs.plan.outputs.release_signing == 'true' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta') }}
+          profile: release
+          read-only: ${{ needs.plan.outputs.cache_only != 'true' || needs.plan.outputs.release_signing == 'true' || matrix.abi != 'x86_64' }}
 
       - uses: ./.github/actions/cache-android-rime
         id: rime-cache
@@ -499,7 +462,10 @@ jobs:
           abi: ${{ matrix.gradle_abi }}
 
       - name: Build, sign & collect Android split APK (${{ matrix.abi }})
-        if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true' || steps.rime-cache.outputs.cache-hit != 'true'
+        if: >-
+          needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true' ||
+          steps.rime-cache.outputs.cache-hit != 'true' ||
+          (matrix.abi == 'x86_64' && steps.gradle.outputs.cache-hit != 'true')
         id: apk
         env:
           OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache

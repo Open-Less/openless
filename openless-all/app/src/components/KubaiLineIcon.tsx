@@ -1,5 +1,6 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { createIcon, type KubaiIconData } from 'kubai-icons/line';
+import { useReducedMotion } from '../lib/motion';
 import moreHorizontalIcon from 'kubai-icons/line/icons/more-horizontal';
 import importIcon from 'kubai-icons/line/icons/import';
 import listChecksIcon from 'kubai-icons/line/icons/list-checks';
@@ -45,6 +46,7 @@ export function KubaiLineIcon({
   style?: CSSProperties;
 }) {
   const hostRef = useRef<HTMLSpanElement>(null);
+  const reduced = useReducedMotion();
 
   useEffect(() => {
     const host = hostRef.current;
@@ -53,7 +55,7 @@ export function KubaiLineIcon({
       size,
       color: 'currentColor',
       strokeWidth: 1.75,
-      trigger: 'parent',
+      trigger: reduced ? 'none' : 'parent',
     });
     svg.setAttribute('aria-hidden', 'true');
     svg.setAttribute('focusable', 'false');
@@ -62,7 +64,7 @@ export function KubaiLineIcon({
       svg.kubai?.destroy();
       host.replaceChildren();
     };
-  }, [name, size]);
+  }, [name, size, reduced]);
 
   return (
     <span

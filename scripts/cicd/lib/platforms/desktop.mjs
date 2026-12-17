@@ -1,0 +1,60 @@
+import { join, resolve } from 'node:path';
+import { APP_ROOT, DESKTOP_ROOT, detectHostPlatform, runCommand } from '../context.mjs';
+import { buildCargoEnv } from '../toolchain.mjs';
+
+function workspace(platform) {
+  return platform === 'linux' ? join(DESKTOP_ROOT, 'linux') : DESKTOP_ROOT;
+}
+
+export function desktopCheckEnv(platform, env) {
+  const result = buildCargoEnv({ baseEnv: env, platform, mode: 'test' });
+  result.CARGO_TARGET_DIR = resolve(env.CARGO_TARGET_DIR || join(workspace(platform), 'target'));
+  if (platform === 'macos') result.MACOSX_DEPLOYMENT_TARGET ||= '14.0';
+  return result;
+}
+
+export function checkRuntime(platform, env, dryRun) {
+  const cwd = workspace(platform);
+  const tree = runCommand('cargo', ['tree', '--locked', '--edges', 'normal', '--prefix', 'none'], {
+    cwd,
+    env: { ...env, CARGO_TERM_COLOR: 'never' },
+    dryRun,
+    capture: true,
+    title: 'Verify native desktop dependencies',
+  });
+  if (dryRun) return;
+  if (!/^gpui v/m.test(tree.stdout)) throw new Error('The desktop target must include GPUI.');
+  const unexpected = /^(wry|tauri|webview2-com|webkit2gtk|egui) v/m.exec(tree.stdout);
+  if (unexpected) throw new Error(`Unexpected desktop runtime dependency: ${unexpected[1]}`);
+}
+
+export function checkNativeExecutable(platform, env, dryRun) {
+  checkRuntime(platform, env, dryRun);
+  runCommand('cargo', ['build', '--locked', '--bin', 'openless', '--timings'], {
+    cwd: workspace(platform),
+    env,
+    dryRun,
+    title: `Build the ${platform} GPUI executable`,
+  });
+}
+
+export function checkCapsule({ dryRun = false, sharedOnly = false, env = process.env } = {}) {
+  const platform = detectHostPlatform();
+  const cargoEnv = desktopCheckEnv(platform, env);
+  if (!sharedOnly) {
+    checkRuntime(platform, cargoEnv, dryRun);
+    runCommand('cargo', ['check', '--locked', '-p', 'openless-ui', '--lib'], {
+      cwd: workspace(platform),
+      env: cargoEnv,
+      dryRun,
+      title: 'Check the in-process GPUI renderer',
+    });
+  }
+  const args = ['--locked', '-p', 'openless-capsule'];
+  const options = { cwd: APP_ROOT, env: cargoEnv, dryRun };
+  runCommand('cargo', ['test', ...args], { ...options, title: 'Check shared capsule behavior' });
+  runCommand('cargo', ['clippy', ...args, '--no-deps', '--', '-D', 'warnings'], {
+    ...options,
+    title: 'Lint the shared capsule library',
+  });
+}

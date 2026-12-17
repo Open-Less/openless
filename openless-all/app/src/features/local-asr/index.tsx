@@ -1,5 +1,4 @@
 import { selectDirectory } from '../../api/files';
-import { SherpaEngineStatus } from './SherpaEngineStatus';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { toUserFacingError } from '../../lib/userFacingError';
@@ -16,24 +15,14 @@ import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  FOUNDRY_LOCAL_ASR_MODELS,
-  LOCAL_ASR_KEEP_LOADED_OPTIONS,
   SHERPA_ONNX_ASR_MODELS,
-  activateLocalAsr,
-  cancelFoundryLocalAsrPrepare,
   cancelLocalAsrDownload,
   cancelSherpaOnnxAsrDownload,
-  cancelSherpaOnnxAsrPrepare,
   cleanupIncompleteLocalAsrModel,
-  deleteFoundryLocalAsrModel,
   deleteLocalAsrModel,
   deleteSherpaOnnxAsrModel,
-  downloadFoundryLocalAsrModel,
   downloadLocalAsrModel,
   downloadSherpaOnnxAsrModel,
-  getFoundryLocalAsrCatalog,
-  getFoundryLocalAsrModelDir,
-  getFoundryLocalAsrStatus,
   getLocalAsrEngineStatus,
   getLocalAsrSettings,
   getSherpaOnnxAsrCatalog,
@@ -42,28 +31,11 @@ import {
   isLocalAsrModelSupportedOnOs,
   listLocalAsrModels,
   listenLocalAsrEngineStatus,
-  preloadLocalAsr,
-  prepareSherpaOnnxAsr,
-  releaseFoundryLocalAsr,
-  releaseLocalAsrEngine,
-  releaseSherpaOnnxAsr,
-  revealFoundryLocalAsrModelDir,
   revealLocalAsrModelDir,
   revealLocalAsrModelsRoot,
   revealSherpaOnnxAsrModelDir,
-  setFoundryLocalAsrKeepLoadedSecs,
-  setFoundryLocalAsrLanguageHint,
-  setFoundryLocalRuntimeSource,
-  setLocalAsrKeepLoadedSecs,
   setLocalAsrMirror,
   setLocalAsrModelsBaseDir,
-  setSherpaOnnxAsrLanguageHint,
-  type FoundryLocalAsrCatalogModel,
-  type FoundryLocalAsrLanguageHint,
-  type FoundryLocalAsrModelAlias,
-  type FoundryLocalAsrStatus,
-  type FoundryPrepareProgress,
-  type FoundryRuntimeSource,
   type LocalAsrDownloadProgress,
   type LocalAsrEngineStatus,
   type LocalAsrMirror,
@@ -71,57 +43,33 @@ import {
   type LocalAsrSettings,
   type SherpaOnnxAsrStatus,
   type SherpaOnnxCatalogModel,
-  type SherpaOnnxLanguageHint,
   type SherpaOnnxModelAlias,
   type SherpaPrepareProgress,
 } from '../../api/local-asr';
 import { restartApp } from '../../api/permissions';
 import { getCredentials, listenCredentialStatusChanges } from '../../api/providers';
-import { SelectLite } from '../../components/ui/SelectLite';
 import { listenModelProgress } from '../../data/model-progress';
-import { useHotkeySettings } from '../../data/preferences';
+import { isSherpaAlias } from './helpers';
 import { useLayoutStack } from '../../lib/useMobileLayout';
 import { Button as Btn } from '../../ui/controls/Button';
 import { Card } from '../../ui/layout/Card';
 import { Collapsible } from '../../ui/controls/Collapsible';
 import { PageHeader } from '../../ui/layout/PageHeader';
-import { Pill } from '../../ui/controls/Pill';
-import { getRuntimeOS, isLinuxHost, isTauriHost } from '../../runtime/environment';
+import { getRuntimeOS, isTauriHost } from '../../runtime/environment';
 import { getPlatformCapabilities } from '../../runtime/platform';
 import {
   DownloadDialog,
-  DownloadProgressBlock,
-  FoundryPrepareProgressBlock,
   ModelDetailPanel,
   ModelSidebar,
   type SidebarModelEntry,
 } from './components';
-import {
-  formatBytes,
-  formatFoundrySizeMb,
-  isFoundryAlias,
-  isSherpaAlias,
-  isWindowsLikePlatform,
-  normalizeFoundryLanguageHintForUi,
-  normalizeFoundryRuntimeSourceForUi,
-  normalizeSherpaLanguageHintForUi,
-} from './helpers';
 import { useLocalModelTrial, type TrialProvider } from './useLocalModelTrial';
 import { useModelMetadata } from './useModelMetadata';
 
-// The Foundry Local Whisper backend is compiled only on Windows (foundry_local_sdk is Windows-only);
-// on other platforms the runtime is a stub that is always unavailable. The cards, status fetches, and
-// event subscriptions on this page must be OS-gated so macOS / Linux users never see Windows-only UI.
-//
-// The MLX build of Qwen3-ASR compiles only on Apple Silicon; C/CPU builds cover macOS / Linux.
-// The Qwen3 model management UI stays desktop-gated; the actual backend follows platform
-// capabilities and the chosen channel.
 const OS = getRuntimeOS();
-const IS_WINDOWS = OS === 'win';
-const IS_QWEN_PLATFORM = OS === 'mac';
 // sherpa-onnx models: Windows and arm64 Android (this page only shows where
 // the backend reports local ASR support). Foundry stays Windows-only.
-const IS_SHERPA_PLATFORM = IS_WINDOWS || OS === 'android' || isLinuxHost();
+const IS_SHERPA_PLATFORM = OS === 'android';
 
 function effectiveModelMirror(modelId: string, mirror: string): LocalAsrMirror {
   if (mirror === 'modelscope' && !modelId.startsWith('qwen3-asr-')) return 'huggingface';
@@ -163,22 +111,6 @@ function LocalAsrContentWrapper({ embedded, children }: LocalAsrContentWrapperPr
   );
 }
 
-function LocalAsrGroupTitle({ children }: { children: ReactNode }) {
-  return (
-    <div
-      style={{
-        fontSize: 12.5,
-        fontWeight: 'var(--ol-font-weight-semibold)',
-        color: 'var(--ol-ink-3)',
-        letterSpacing: '0.02em',
-        margin: '18px 0 8px',
-      }}
-    >
-      {children}
-    </div>
-  );
-}
-
 type RefreshGuard = () => boolean;
 
 export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
@@ -213,12 +145,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
       description,
       icon: 'info',
     });
-  const keepLoadedOptions = LOCAL_ASR_KEEP_LOADED_OPTIONS.map(({ seconds, labelKey }) => ({
-    value: String(seconds),
-    label: t(labelKey),
-  }));
   const stackLayout = useLayoutStack(1000);
-  const { prefs, updatePrefs } = useHotkeySettings();
   // The selected channel owns routing. Preferences only remember local model
   // configuration and may still contain a legacy provider after switching away.
   const [activeAsrProvider, setResolvedAsrProvider] = useState<string | null>(null);
@@ -271,19 +198,6 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   const [busyModelId, setBusyModelId] = useState<string | null>(null);
   const [storageBusy, setStorageBusy] = useState(false);
   const [catalogRefreshing, setCatalogRefreshing] = useState(false);
-  const [foundryStatus, setFoundryStatus] = useState<FoundryLocalAsrStatus | null>(null);
-  const [foundryCatalog, setFoundryCatalog] = useState<FoundryLocalAsrCatalogModel[]>([]);
-  const [selectedFoundryAlias, setSelectedFoundryAlias] =
-    useState<FoundryLocalAsrModelAlias>('whisper-small');
-  const [foundryBusy, setFoundryBusy] = useState<
-    'enable' | 'prepare' | 'release' | 'delete' | 'reveal' | null
-  >(null);
-  const [foundryProgress, setFoundryProgress] = useState<FoundryPrepareProgress | null>(null);
-  const [foundryCancelRequested, setFoundryCancelRequested] = useState(false);
-  const [foundryModelDir, setFoundryModelDir] = useState<{
-    alias: FoundryLocalAsrModelAlias;
-    dir: string;
-  } | null>(null);
   const [sherpaStatus, setSherpaStatus] = useState<SherpaOnnxAsrStatus | null>(null);
   const [sherpaCatalog, setSherpaCatalog] = useState<SherpaOnnxCatalogModel[]>([]);
   const [selectedSherpaAlias, setSelectedSherpaAlias] =
@@ -291,14 +205,14 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   const [sherpaBusy, setSherpaBusy] = useState<
     'enable' | 'prepare' | 'download' | 'release' | 'delete' | 'reveal' | null
   >(null);
-  const [sherpaProgress, setSherpaProgress] = useState<SherpaPrepareProgress | null>(null);
+  const [, setSherpaProgress] = useState<SherpaPrepareProgress | null>(null);
   const [sherpaDownloadProgress, setSherpaDownloadProgress] = useState<
     Record<string, LocalAsrDownloadProgress>
   >({});
-  const [sherpaCancelRequested, setSherpaCancelRequested] = useState(false);
-  const [sherpaDownloadCancelRequested, setSherpaDownloadCancelRequested] = useState(false);
-  const [sherpaModelDir, setSherpaModelDir] = useState('');
-  const [engineStatus, setEngineStatus] = useState<LocalAsrEngineStatus | null>(null);
+  const [,] = useState(false);
+  const [, setSherpaDownloadCancelRequested] = useState(false);
+  const [, setSherpaModelDir] = useState('');
+  const [, setEngineStatus] = useState<LocalAsrEngineStatus | null>(null);
   const catalogReloadRequestedRef = useRef(false);
   const downloadDialogOpenRef = useRef(downloadDialogOpen);
   const refreshGenerationRef = useRef(0);
@@ -312,18 +226,10 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     clearModelMetadata,
   } = useModelMetadata(settings?.mirror, refreshGenerationRef);
   const refreshTimer = useRef<number | null>(null);
-  const foundryRefreshTimer = useRef<number | null>(null);
   const sherpaRefreshTimer = useRef<number | null>(null);
   const sherpaDownloadRefreshTimer = useRef<number | null>(null);
-  const foundrySelectionDirty = useRef(false);
-  // Row container shared by the three Foundry SelectLites: SelectLite's onChange has no
-  // e.currentTarget, so scroll preservation walks up from this container to find .ol-thinscroll.
-  const foundryControlsRef = useRef<HTMLDivElement>(null);
-  const selectedFoundryAliasRef = useRef<FoundryLocalAsrModelAlias>('whisper-small');
   const sherpaSelectionDirty = useRef(false);
-  const sherpaAnchorRef = useRef<HTMLDivElement>(null);
   const scrollGuard = useRef<{ scroller: HTMLElement; top: number } | null>(null);
-  const scrollGuardTimer = useRef<number | null>(null);
   const scrollGuardCleanup = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -352,66 +258,9 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     }
   };
 
-  const scheduleScrollGuardRestore = () => {
-    // issue #470: the immediate frames are covered by the rAF + nested rAF below (≈0-32ms), so the equivalent
-    // setTimeout(…,0) was removed; the 80ms / 200ms shots remain to catch async reflows after rAF (e.g. late images).
-    window.setTimeout(restoreScrollGuard, 80);
-    window.setTimeout(restoreScrollGuard, 200);
-    window.requestAnimationFrame(() => {
-      restoreScrollGuard();
-      window.requestAnimationFrame(restoreScrollGuard);
-    });
-  };
-
-  const activateScrollGuard = () => {
-    if (scrollGuardCleanup.current) scrollGuardCleanup.current();
-    const scroller = sherpaAnchorRef.current?.closest('.ol-thinscroll') as HTMLElement | null;
-    if (!scroller) return;
-    scrollGuard.current = { scroller, top: scroller.scrollTop };
-    scheduleScrollGuardRestore();
-
-    const deactivate = () => {
-      scrollGuard.current = null;
-      scroller.removeEventListener('wheel', deactivate);
-      scroller.removeEventListener('pointerdown', deactivate);
-      if (scrollGuardTimer.current) {
-        window.clearTimeout(scrollGuardTimer.current);
-        scrollGuardTimer.current = null;
-      }
-      scrollGuardCleanup.current = null;
-    };
-    scrollGuardCleanup.current = deactivate;
-    scroller.addEventListener('wheel', deactivate, {
-      once: true,
-      passive: true,
-    });
-    scroller.addEventListener('pointerdown', deactivate, { once: true });
-    if (scrollGuardTimer.current) window.clearTimeout(scrollGuardTimer.current);
-    scrollGuardTimer.current = window.setTimeout(deactivate, 10_000);
-  };
-
   useLayoutEffect(() => {
     restoreScrollGuard();
   });
-
-  const preserveEmbeddedScroll = (element: Element | null) => {
-    const scroller = element?.closest('.ol-thinscroll') as HTMLElement | null;
-    if (!scroller) return () => undefined;
-    const top = scroller.scrollTop;
-    return () => {
-      window.requestAnimationFrame(() => {
-        scroller.scrollTop = top;
-      });
-    };
-  };
-
-  const setCurrentFoundryAlias = (alias: FoundryLocalAsrModelAlias) => {
-    if (selectedFoundryAliasRef.current !== alias) {
-      setFoundryModelDir(null);
-    }
-    selectedFoundryAliasRef.current = alias;
-    setSelectedFoundryAlias(alias);
-  };
 
   const refreshEngineStatus = async () => {
     const isCurrent = makeRefreshGuard();
@@ -421,73 +270,6 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
       setEngineStatus(status);
     } catch (err) {
       console.warn('[localAsr] engine status query failed', err);
-    }
-  };
-
-  const refreshFoundryStatus = async () => {
-    const isCurrent = makeRefreshGuard();
-    try {
-      const status = await getFoundryLocalAsrStatus();
-      if (!isCurrent()) return;
-      setFoundryStatus(status);
-      if (!foundrySelectionDirty.current && isFoundryAlias(status.activeModel)) {
-        setCurrentFoundryAlias(status.activeModel);
-        void refreshFoundryModelDir(status.activeModel);
-      }
-    } catch (err) {
-      if (!isCurrent()) return;
-      const message = err instanceof Error ? err.message : String(err);
-      setFoundryStatus({
-        providerId: 'foundry-local-whisper',
-        restartRequired: false,
-        available: false,
-        runtimeReady: false,
-        runtimeSource: selectedFoundryRuntimeSource,
-        activeModel: selectedFoundryAlias,
-        loadedModelId: null,
-        keepLoadedSecs: 300,
-        endpoint: null,
-        error: message,
-      });
-    }
-  };
-
-  const refreshFoundryCatalog = async () => {
-    const isCurrent = makeRefreshGuard();
-    try {
-      const catalog = await getFoundryLocalAsrCatalog();
-      if (!isCurrent()) return;
-      setFoundryCatalog(catalog);
-    } catch (err) {
-      console.warn('[localAsr] Foundry catalog query failed', err);
-    }
-  };
-
-  const refreshFoundryModelDir = async (modelAlias: FoundryLocalAsrModelAlias) => {
-    const isCurrent = makeRefreshGuard();
-    try {
-      const dir = await getFoundryLocalAsrModelDir(modelAlias);
-      if (!isCurrent()) return;
-      setFoundryModelDir((current) => {
-        if (selectedFoundryAliasRef.current !== modelAlias) {
-          return current;
-        }
-        if (current?.alias === modelAlias && current.dir === dir) {
-          return current;
-        }
-        return {
-          alias: modelAlias,
-          dir,
-        };
-      });
-    } catch (err) {
-      if (!isCurrent()) return;
-      console.warn('[localAsr] Foundry model dir query failed', err);
-      setFoundryModelDir((current) =>
-        selectedFoundryAliasRef.current === modelAlias && current?.alias === modelAlias
-          ? null
-          : current,
-      );
     }
   };
 
@@ -550,11 +332,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
       setSettings(s);
       setModels(supportedModels);
       void refreshEngineStatus();
-      if (IS_WINDOWS) {
-        void refreshFoundryStatus();
-        void refreshFoundryCatalog();
-        void refreshFoundryModelDir(selectedFoundryAlias);
-      }
+
       if (IS_SHERPA_PLATFORM) {
         void refreshSherpaStatus();
         void refreshSherpaCatalog();
@@ -683,37 +461,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   }, []);
 
   useEffect(() => {
-    if (!isTauriHost() || !IS_WINDOWS) return;
-    let unlisten: undefined | (() => void);
-    let cancelled = false;
-    (async () => {
-      const off = await listenModelProgress('foundry-local-asr-prepare-progress', (payload) => {
-        if (cancelled) return;
-        setFoundryProgress(payload);
-        if (payload.phase === 'finished' || payload.phase === 'failed') {
-          if (foundryRefreshTimer.current) window.clearTimeout(foundryRefreshTimer.current);
-          foundryRefreshTimer.current = window.setTimeout(() => {
-            void refreshFoundryStatus();
-            void refreshFoundryCatalog();
-          }, 200);
-        }
-      });
-      if (cancelled) {
-        off();
-      } else {
-        unlisten = off;
-      }
-    })().catch((err) => console.warn('[localAsr] Foundry prepare subscribe failed', err));
-    return () => {
-      cancelled = true;
-      if (unlisten) unlisten();
-      if (foundryRefreshTimer.current) window.clearTimeout(foundryRefreshTimer.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (!(isTauriHost() || isLinuxHost()) || !IS_SHERPA_PLATFORM) return;
+    if (!isTauriHost() || !IS_SHERPA_PLATFORM) return;
     let unlisten: undefined | (() => void);
     let cancelled = false;
     (async () => {
@@ -743,7 +491,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   }, []);
 
   useEffect(() => {
-    if (!(isTauriHost() || isLinuxHost()) || !IS_SHERPA_PLATFORM) return;
+    if (!isTauriHost() || !IS_SHERPA_PLATFORM) return;
     let unlisten: undefined | (() => void);
     let cancelled = false;
     (async () => {
@@ -804,7 +552,6 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
         return;
       }
       await refresh();
-      void refreshFoundryModelDir(selectedFoundryAlias);
       void refreshSherpaModelDir(selectedSherpaAlias);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -843,277 +590,6 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
       await revealLocalAsrModelsRoot();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const handleFoundryLanguageChange = async (
-    languageHint: FoundryLocalAsrLanguageHint,
-    restoreScroll?: () => void,
-  ) => {
-    try {
-      setError(null);
-      await setFoundryLocalAsrLanguageHint(languageHint);
-      await updatePrefs((current) =>
-        current.foundryLocalAsrLanguageHint === languageHint
-          ? current
-          : {
-              ...current,
-              foundryLocalAsrLanguageHint: languageHint,
-            },
-      );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      restoreScroll?.();
-    }
-  };
-
-  const handleFoundryRuntimeSourceChange = async (
-    runtimeSource: FoundryRuntimeSource,
-    restoreScroll?: () => void,
-  ) => {
-    try {
-      setError(null);
-      await setFoundryLocalRuntimeSource(runtimeSource);
-      await updatePrefs((current) =>
-        current.foundryLocalRuntimeSource === runtimeSource
-          ? current
-          : {
-              ...current,
-              foundryLocalRuntimeSource: runtimeSource,
-            },
-      );
-      await refreshFoundryStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      restoreScroll?.();
-    }
-  };
-
-  const handleFoundryKeepLoadedChange = async (seconds: number, restoreScroll?: () => void) => {
-    try {
-      setError(null);
-      await setFoundryLocalAsrKeepLoadedSecs(seconds);
-      await refreshFoundryStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      restoreScroll?.();
-    }
-  };
-
-  const handleEnableFoundry = async (aliasOverride?: FoundryLocalAsrModelAlias) => {
-    if (!foundryAvailable) return;
-    if (foundryStatus?.restartRequired) {
-      setError(t('localAsr.runtimeDownloadRestart'));
-      return;
-    }
-    const alias = aliasOverride ?? selectedFoundryAlias;
-    setFoundryBusy('enable');
-    try {
-      setError(null);
-      await activateLocalAsr('foundry', alias, 'foundry-local-whisper');
-      foundrySelectionDirty.current = false;
-      await refreshFoundryStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setFoundryBusy(null);
-    }
-  };
-
-  const handlePrepareFoundry = async (aliasOverride?: FoundryLocalAsrModelAlias) => {
-    if (!foundryAvailable) return;
-    const alias = aliasOverride ?? selectedFoundryAlias;
-    setFoundryBusy('prepare');
-    setFoundryCancelRequested(false);
-    setFoundryProgress({
-      phase: 'runtime',
-      modelAlias: alias,
-      label: t('localAsr.foundryPrepareRuntime'),
-      percent: 0,
-      error: null,
-    });
-    try {
-      setError(null);
-      await downloadFoundryLocalAsrModel(alias);
-      await refreshFoundryStatus();
-      await refreshFoundryCatalog();
-      if (await askConfirm(t('localAsr.runtimeDownloadRestart'))) {
-        await restartApp();
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      await refreshFoundryStatus();
-      await refreshFoundryCatalog();
-    } finally {
-      setFoundryBusy(null);
-      setFoundryCancelRequested(false);
-    }
-  };
-
-  const handleCancelFoundryPrepare = async () => {
-    if (foundryBusy !== 'prepare') return;
-    setFoundryCancelRequested(true);
-    try {
-      await cancelFoundryLocalAsrPrepare();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const handleReleaseFoundry = async () => {
-    setFoundryBusy('release');
-    try {
-      setError(null);
-      await releaseFoundryLocalAsr();
-      await refreshFoundryStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setFoundryBusy(null);
-    }
-  };
-
-  const handleRevealFoundryDir = async () => {
-    setFoundryBusy('reveal');
-    try {
-      setError(null);
-      await revealFoundryLocalAsrModelDir(selectedFoundryAlias);
-      await refreshFoundryModelDir(selectedFoundryAlias);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setFoundryBusy(null);
-    }
-  };
-
-  const handleDeleteFoundry = async (aliasOverride?: FoundryLocalAsrModelAlias) => {
-    const alias = aliasOverride ?? selectedFoundryAlias;
-    const displayName =
-      foundryCatalog.find((m) => m.alias === alias)?.displayName ??
-      t(
-        (FOUNDRY_LOCAL_ASR_MODELS.find((m) => m.alias === alias) ?? FOUNDRY_LOCAL_ASR_MODELS[0])
-          .labelKey,
-      );
-    await askDelete(displayName, async () => {
-      setFoundryBusy('delete');
-      setError(null);
-      try {
-        await deleteFoundryLocalAsrModel(alias);
-      } finally {
-        await Promise.all([
-          refreshFoundryStatus(),
-          refreshFoundryCatalog(),
-          refreshFoundryModelDir(alias),
-        ]);
-        setFoundryBusy(null);
-      }
-    });
-  };
-
-  const activateSherpaProvider = async (modelAlias: SherpaOnnxModelAlias) => {
-    await activateLocalAsr('sherpa_onnx', modelAlias, 'sherpa-onnx-local');
-    sherpaSelectionDirty.current = false;
-  };
-
-  const handleSherpaModelChange = async (alias: SherpaOnnxModelAlias) => {
-    activateScrollGuard();
-    sherpaSelectionDirty.current = true;
-    setSelectedSherpaAlias(alias);
-    void refreshSherpaModelDir(alias);
-    try {
-      setError(null);
-      await activateSherpaProvider(alias);
-      await refreshSherpaStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const handleSherpaLanguageChange = async (
-    languageHint: SherpaOnnxLanguageHint,
-    restoreScroll?: () => void,
-  ) => {
-    try {
-      setError(null);
-      await setSherpaOnnxAsrLanguageHint(languageHint);
-      await updatePrefs((current) =>
-        current.sherpaOnnxLanguageHint === languageHint
-          ? current
-          : {
-              ...current,
-              sherpaOnnxLanguageHint: languageHint,
-            },
-      );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      restoreScroll?.();
-    }
-  };
-
-  const handleEnableSherpa = async () => {
-    if (!sherpaAvailable) return;
-    setSherpaBusy('enable');
-    try {
-      setError(null);
-      await activateSherpaProvider(selectedSherpaAlias);
-      await refreshSherpaStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSherpaBusy(null);
-    }
-  };
-
-  const handlePrepareSherpa = async () => {
-    if (!sherpaAvailable) return;
-    setSherpaBusy('prepare');
-    setSherpaCancelRequested(false);
-    setSherpaProgress({
-      phase: 'model',
-      modelAlias: selectedSherpaAlias,
-      label: t('localAsr.sherpaPrepareLocalFiles'),
-      percent: 0,
-      error: null,
-    });
-    try {
-      setError(null);
-      await prepareSherpaOnnxAsr(selectedSherpaAlias);
-      await refreshSherpaStatus();
-      await refreshSherpaCatalog();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      await refreshSherpaStatus();
-      await refreshSherpaCatalog();
-    } finally {
-      setSherpaBusy(null);
-      setSherpaCancelRequested(false);
-    }
-  };
-
-  const handleCancelSherpaPrepare = async () => {
-    if (sherpaBusy !== 'prepare') return;
-    setSherpaCancelRequested(true);
-    try {
-      await cancelSherpaOnnxAsrPrepare();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const handleReleaseSherpa = async () => {
-    setSherpaBusy('release');
-    try {
-      setError(null);
-      await releaseSherpaOnnxAsr();
-      await refreshSherpaStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSherpaBusy(null);
     }
   };
 
@@ -1335,33 +811,6 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     );
   };
 
-  const handleKeepLoadedChange = async (seconds: number) => {
-    try {
-      await setLocalAsrKeepLoadedSecs(seconds);
-      await refresh();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const handleReleaseEngine = async () => {
-    try {
-      await releaseLocalAsrEngine();
-      await refreshEngineStatus();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const handlePreload = async () => {
-    try {
-      // After loading, the backend emits `local-asr:engine-changed`; the frontend updates without polling.
-      await preloadLocalAsr();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
   const { testingModelId, testResults, runTrial } = useLocalModelTrial(refresh, setError);
   const handleTest = (
     modelId: string,
@@ -1381,7 +830,6 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     }
   };
 
-  const engineAvailable = settings?.engineAvailable ?? false;
   // Reliable "downloading" test: busyModelId is cleared right after the download starts (the Rust command
   // returns synchronously; the download runs on a backend thread), so the progress entry's phase is the
   // trustworthy signal. Used for: 1) dialog busy — a mask click must not close the dialog; 2) disabling
@@ -1391,157 +839,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     Object.values(sherpaDownloadProgress).some(
       (p) => p.phase === 'started' || p.phase === 'progress',
     );
-  const foundryPlatformAvailable = isWindowsLikePlatform();
-  const foundryAvailable =
-    foundryStatus?.available === true ||
-    (foundryPlatformAvailable && foundryStatus?.available !== false);
-  const foundryDefault = activeAsrProvider === 'foundry-local-whisper';
-  const selectedFoundryModel =
-    FOUNDRY_LOCAL_ASR_MODELS.find((model) => model.alias === selectedFoundryAlias) ??
-    FOUNDRY_LOCAL_ASR_MODELS[0];
-  const selectedFoundryCatalog = foundryCatalog.find(
-    (model) => model.alias === selectedFoundryAlias,
-  );
-  const selectedFoundryDisplayName =
-    selectedFoundryCatalog?.displayName ?? t(selectedFoundryModel.labelKey);
-  const selectedFoundrySizeMb = formatFoundrySizeMb(selectedFoundryCatalog?.fileSizeMb);
-  const selectedFoundrySizeLabel = selectedFoundrySizeMb
-    ? t('localAsr.foundryApproxSizeMb', { mb: selectedFoundrySizeMb })
-    : t('localAsr.sizeUnknown');
-  const selectedFoundryDownloadLabel = selectedFoundryCatalog?.cached
-    ? t('localAsr.downloadedBadge')
-    : t('localAsr.notDownloadedBadge');
-  const selectedFoundryLanguageHint = normalizeFoundryLanguageHintForUi(
-    prefs?.foundryLocalAsrLanguageHint ?? '',
-  );
-  const selectedFoundryRuntimeSource = normalizeFoundryRuntimeSourceForUi(
-    prefs?.foundryLocalRuntimeSource ?? foundryStatus?.runtimeSource ?? 'auto',
-  );
-  const foundryPrepareLabel =
-    foundryBusy === 'prepare'
-      ? foundryCancelRequested
-        ? t('localAsr.foundryCancelling')
-        : t('localAsr.foundryPreparing')
-      : foundryProgress?.phase === 'failed'
-        ? t('localAsr.foundryRetryPrepare')
-        : t('localAsr.foundryPrepare');
-  const sherpaAvailable =
-    sherpaStatus?.available === true ||
-    (foundryPlatformAvailable && sherpaStatus?.available !== false);
-  const sherpaDefault = activeAsrProvider === 'sherpa-onnx-local';
-  const selectedSherpaModel =
-    SHERPA_ONNX_ASR_MODELS.find((model) => model.alias === selectedSherpaAlias) ??
-    SHERPA_ONNX_ASR_MODELS[0];
-  const selectedSherpaUsesReleaseArchive = selectedSherpaAlias === 'qwen3-asr-0.6b-int8';
-  const selectedSherpaMirrorValue = selectedSherpaUsesReleaseArchive
-    ? 'github-release'
-    : effectiveSherpaMirror(settings?.mirror ?? 'huggingface');
-  const selectedSherpaCatalog = sherpaCatalog.find((model) => model.alias === selectedSherpaAlias);
-  const selectedSherpaDisplayName =
-    selectedSherpaCatalog?.displayName ?? t(selectedSherpaModel.labelKey);
-  const selectedSherpaRemoteSize = sherpaRemoteSizes[selectedSherpaAlias];
-  const selectedSherpaDownloadProgress = sherpaDownloadProgress[selectedSherpaAlias];
-  const selectedSherpaDownloadedBytes = selectedSherpaCatalog?.downloadedBytes ?? 0;
-  const selectedSherpaProgressBytes = selectedSherpaDownloadProgress?.bytesDownloaded ?? 0;
-  const selectedSherpaPartialBytes = Math.max(
-    selectedSherpaProgressBytes,
-    selectedSherpaDownloadedBytes,
-  );
-  const isSherpaDownloading =
-    selectedSherpaDownloadProgress?.phase === 'started' ||
-    selectedSherpaDownloadProgress?.phase === 'progress';
-  const hasSherpaPartial =
-    selectedSherpaCatalog?.cached !== true &&
-    selectedSherpaDownloadProgress?.phase !== 'finished' &&
-    selectedSherpaPartialBytes > 0;
-  const selectedSherpaHasLocalFiles =
-    selectedSherpaCatalog?.cached === true || selectedSherpaDownloadedBytes > 0;
-  const canDeleteSelectedSherpa = selectedSherpaHasLocalFiles || hasSherpaPartial;
-  const showSherpaDownloadProgress =
-    isSherpaDownloading || selectedSherpaDownloadProgress?.phase === 'failed' || hasSherpaPartial;
-  const selectedSherpaDownloadProgressForDisplay =
-    selectedSherpaDownloadProgress ??
-    (hasSherpaPartial
-      ? {
-          modelId: selectedSherpaAlias,
-          file: '',
-          fileIndex: 0,
-          fileCount: selectedSherpaRemoteSize?.fileCount ?? 0,
-          bytesDownloaded: selectedSherpaDownloadedBytes,
-          bytesTotal: selectedSherpaRemoteSize?.totalBytes ?? 0,
-          phase: 'progress' as const,
-          error: null,
-        }
-      : undefined);
-  const selectedSherpaSizeMb = formatFoundrySizeMb(selectedSherpaCatalog?.fileSizeMb);
-  const selectedSherpaSizeLabel = selectedSherpaRemoteSize?.loading
-    ? t('localAsr.sizeLoading')
-    : selectedSherpaRemoteSize?.totalBytes
-      ? `${formatBytes(selectedSherpaRemoteSize.totalBytes)} · ${selectedSherpaRemoteSize.fileCount} ${t('localAsr.files')}`
-      : selectedSherpaSizeMb
-        ? t('localAsr.foundryApproxSizeMb', { mb: selectedSherpaSizeMb })
-        : t('localAsr.sizeUnknown');
-  const selectedSherpaDownloadLabel = selectedSherpaCatalog?.cached
-    ? t('localAsr.downloadedBadge')
-    : t('localAsr.notDownloadedBadge');
-  const selectedSherpaLanguageHint = normalizeSherpaLanguageHintForUi(
-    prefs?.sherpaOnnxLanguageHint ?? '',
-  );
-  const sherpaModelOptions = useMemo(
-    () =>
-      SHERPA_ONNX_ASR_MODELS.map((model) => {
-        const catalog = sherpaCatalog.find((item) => item.alias === model.alias);
-        const remoteSize = sherpaRemoteSizes[model.alias];
-        const sizeMb = formatFoundrySizeMb(catalog?.fileSizeMb);
-        const sizeLabel = remoteSize?.totalBytes
-          ? formatBytes(remoteSize.totalBytes)
-          : sizeMb
-            ? t('localAsr.foundryApproxSizeMb', { mb: sizeMb })
-            : '';
-        return {
-          value: model.alias,
-          label: `${t(model.labelKey)}${sizeLabel ? ` · ${sizeLabel}` : ''}`,
-        };
-      }),
-    [sherpaCatalog, sherpaRemoteSizes, t],
-  );
-  const sherpaLanguageOptions = useMemo(
-    () => [
-      {
-        value: '',
-        label: t('localAsr.foundryLanguageAuto'),
-      },
-      {
-        value: 'zh',
-        label: t('localAsr.foundryLanguageZh'),
-      },
-      {
-        value: 'en',
-        label: t('localAsr.foundryLanguageEn'),
-      },
-      {
-        value: 'ja',
-        label: t('localAsr.sherpaLanguageJa'),
-      },
-      {
-        value: 'ko',
-        label: t('localAsr.sherpaLanguageKo'),
-      },
-      {
-        value: 'yue',
-        label: t('localAsr.sherpaLanguageYue'),
-      },
-    ],
-    [t],
-  );
-  const sherpaPrepareLabel =
-    sherpaBusy === 'prepare'
-      ? sherpaCancelRequested
-        ? t('localAsr.foundryCancelling')
-        : t('localAsr.sherpaPreparing')
-      : sherpaProgress?.phase === 'failed'
-        ? t('localAsr.foundryRetryPrepare')
-        : t('localAsr.sherpaPrepare');
+  const sherpaAvailable = sherpaStatus?.available === true;
 
   // Unified model entries for the two-pane board (Qwen3 / sherpa-onnx / foundry normalized).
   // allSidebarEntries = full catalog (used by the download dialog; lists not-downloaded/downloading/downloaded
@@ -1586,18 +884,11 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
                 activeAsrProvider ?? '',
               )),
         engine: isWhisper ? 'whisper' : 'qwen3',
-        runtimeLabel: isWhisper
-          ? 'macOS · whisper.cpp'
-          : OS === 'mac'
-            ? supportsQwen3Mlx
-              ? 'macOS · MLX (Metal) / C (CPU)'
-              : 'macOS · C (CPU)'
-            : 'Linux · C (CPU)',
+        runtimeLabel: isWhisper ? 'macOS · whisper.cpp' : 'Linux · C (CPU)',
         downloadError:
           progress[m.id]?.phase === 'failed' ? progress[m.id]?.error || t('localAsr.failed') : null,
       });
     }
-    // Windows：sherpa-onnx + foundry
     for (const c of IS_SHERPA_PLATFORM ? sherpaCatalog : []) {
       const isDownloading =
         Boolean(sherpaDownloadProgress[c.alias]) &&
@@ -1623,34 +914,11 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
         isActive:
           sherpaStatus?.activeModel === c.alias && activeAsrProvider === 'sherpa-onnx-local',
         engine: 'sherpa',
-        runtimeLabel: `${OS === 'android' ? 'Android' : isLinuxHost() ? 'Linux' : 'Windows'} · sherpa-onnx`,
+        runtimeLabel: 'Android · sherpa-onnx',
         downloadError:
           sherpaDownloadProgress[c.alias]?.phase === 'failed'
             ? sherpaDownloadProgress[c.alias]?.error || t('localAsr.failed')
             : null,
-      });
-    }
-    for (const c of IS_WINDOWS ? foundryCatalog : []) {
-      // Foundry downloads happen inside prepare (runtime/model/load phases) while cached is still false;
-      // the prepare progress is what marks "downloading" and keeps the entry alive.
-      const isDownloading =
-        foundryProgress?.modelAlias === c.alias &&
-        (foundryProgress.phase === 'runtime' ||
-          foundryProgress.phase === 'model' ||
-          foundryProgress.phase === 'load');
-      entries.push({
-        id: c.alias,
-        name: c.displayName || c.alias,
-        displayName: c.displayName || undefined,
-        sizeBytes: c.fileSizeMb != null ? c.fileSizeMb * 1024 * 1024 : undefined,
-        remoteBytes: c.fileSizeMb != null ? c.fileSizeMb * 1024 * 1024 : undefined,
-        isDownloaded: c.cached,
-        isDownloading,
-        percent: isDownloading && foundryProgress?.percent != null ? foundryProgress.percent : null,
-        isActive:
-          foundryStatus?.activeModel === c.alias && activeAsrProvider === 'foundry-local-whisper',
-        engine: 'foundry',
-        runtimeLabel: 'Windows · Foundry Local',
       });
     }
     return entries;
@@ -1665,9 +933,6 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     sherpaRemoteSizes,
     sherpaDownloadProgress,
     sherpaStatus?.activeModel,
-    foundryCatalog,
-    foundryProgress,
-    foundryStatus?.activeModel,
     t,
   ]);
 
@@ -1736,15 +1001,6 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
       } else if (action === 'reveal') {
         void handleRevealSherpaDir(alias);
       }
-    } else if (entry.engine === 'foundry') {
-      const alias = entry.id as FoundryLocalAsrModelAlias;
-      if (action === 'download') {
-        setSelectedFoundryAlias(alias);
-        void handlePrepareFoundry(alias);
-      } else if (action === 'delete') {
-        setSelectedFoundryAlias(alias);
-        void handleDeleteFoundry(alias);
-      }
     }
   };
 
@@ -1800,7 +1056,6 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
 
   return (
     <LocalAsrContentWrapper embedded={embedded}>
-      {IS_WINDOWS && <SherpaEngineStatus />}
       {!embedded && (
         <PageHeader
           kicker={t('localAsr.kicker')}
@@ -1829,20 +1084,35 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
         </Card>
       )}
 
-      {/* Windows manages models through the Foundry / sherpa cards below;
-                 macOS / Linux still need this board for Qwen3 / Whisper models. */}
-      {visibleError && (
-        <div className="ol-model-error" role="alert" style={{ marginBottom: 20 }}>
-          {visibleError}
-        </div>
-      )}
-      {!IS_WINDOWS && (
+      {visibleError && sidebarEntries.length > 0 && (() => {
+        const mapped = toUserFacingError(visibleError, 'models');
+        return (
+          <div style={{ marginBottom: 20 }}>
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon={mapped.isOffline ? 'wifi-off' : 'circle-alert'}
+              title={mapped.title}
+              details={mapped.details}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                retry: true,
+                loading: catalogRefreshing,
+                onClick: () => void reloadModels(),
+              }}
+            />
+          </div>
+        );
+      })()}
+      {
         <section className="ol-model-manager">
           {sidebarEntries.length > 0 ? (
             <>
               <div className="ol-model-manager-heading">
                 <div>
-                  <h3><HeadingText>{t('localAsr.modelSelectTitle')}</HeadingText></h3>
+                  <h3>
+                    <HeadingText>{t('localAsr.modelSelectTitle')}</HeadingText>
+                  </h3>
                   <p>{t('localAsr.modelSelectDesc')}</p>
                 </div>
                 <Btn
@@ -1934,10 +1204,36 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
               aria-label={t('common.loading')}
               style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '16px 0' }}
             >
-              <div className="ol-skeleton" aria-hidden="true" style={{ height: 56, borderRadius: 'var(--ol-r-md)' }} />
-              <div className="ol-skeleton" aria-hidden="true" style={{ height: 56, borderRadius: 'var(--ol-r-md)' }} />
+              <div
+                className="ol-skeleton"
+                aria-hidden="true"
+                style={{ height: 56, borderRadius: 'var(--ol-r-md)' }}
+              />
+              <div
+                className="ol-skeleton"
+                aria-hidden="true"
+                style={{ height: 56, borderRadius: 'var(--ol-r-md)' }}
+              />
             </div>
-          ) : (
+          ) : visibleError ? (() => {
+            const mapped = toUserFacingError(visibleError, 'models');
+            return (
+              <EmptyState
+                size="page"
+                kind="failed"
+                icon={mapped.isOffline ? 'wifi-off' : 'circle-alert'}
+                title={mapped.title}
+                description={mapped.description}
+                details={mapped.details}
+                primaryAction={{
+                  label: t('emptyStates.tryAgain'),
+                  retry: true,
+                  loading: catalogRefreshing,
+                  onClick: () => void reloadModels(),
+                }}
+              />
+            );
+          })() : (
             <EmptyState
               size="page"
               kind="first-use"
@@ -1959,7 +1255,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
             />
           )}
         </section>
-      )}
+      }
 
       {/* ─── Collapsed: download and storage settings (mirror · model storage location · in-memory engine) —
                  collapsed by default, opened manually. Everyday download / manage / test flows don't need them. ─── */}
@@ -1968,160 +1264,6 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
           title={t('localAsr.downloadSettingsTitle')}
           desc={t('localAsr.downloadSettingsDesc')}
         >
-          {IS_QWEN_PLATFORM && (
-            <>
-              <div className="ol-model-setting-group">
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 16,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div>
-                    <div
-                      style={{
-                        fontSize: 12,
-                        fontWeight: 'var(--ol-font-weight-semibold)',
-                        color: 'var(--ol-ink-4)',
-                        marginBottom: 4,
-                      }}
-                    >
-                      {t('localAsr.mirrorLabel')}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 13,
-                        color: 'var(--ol-ink-3)',
-                      }}
-                    >
-                      {t('localAsr.mirrorDesc')}
-                    </div>
-                  </div>
-
-                  <SelectLite
-                    value={settings?.mirror ?? 'huggingface'}
-                    onChange={(v) => void handleMirrorChange(v)}
-                    ariaLabel={t('localAsr.mirrorLabel')}
-                    options={[
-                      {
-                        value: 'huggingface',
-                        label: t('localAsr.mirrorHuggingface'),
-                      },
-                      {
-                        value: 'hf-mirror',
-                        label: t('localAsr.mirrorHfMirror'),
-                      },
-                      {
-                        value: 'modelscope',
-                        label: t('localAsr.mirrorModelscope'),
-                      },
-                    ]}
-                    style={{ fontSize: 13, height: 31, minWidth: 200 }}
-                  />
-                </div>
-              </div>
-              {/* Runtime settings card: in-memory engine state + release timer + release now */}
-              {engineAvailable && (
-                <div className="ol-model-setting-group">
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 12,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 12,
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <div>
-                        <div
-                          style={{
-                            fontSize: 12,
-                            fontWeight: 'var(--ol-font-weight-semibold)',
-                            color: 'var(--ol-ink-4)',
-                            marginBottom: 4,
-                          }}
-                        >
-                          {t('localAsr.engineStatusLabel')}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 13,
-                            color: 'var(--ol-ink-3)',
-                          }}
-                        >
-                          {engineStatus?.loaded
-                            ? t('localAsr.engineLoaded', {
-                                model: engineStatus.modelId ?? '',
-                              })
-                            : t('localAsr.engineUnloaded')}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', gap: 8 }}>
-                        {engineStatus?.loaded ? (
-                          <Btn variant="ghost" size="sm" onClick={() => void handleReleaseEngine()}>
-                            {t('localAsr.releaseNow')}
-                          </Btn>
-                        ) : (
-                          <Btn variant="ghost" size="sm" onClick={() => void handlePreload()}>
-                            {t('localAsr.loadNow')}
-                          </Btn>
-                        )}
-                      </div>
-                    </div>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 12,
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div
-                          style={{
-                            fontSize: 12,
-                            fontWeight: 'var(--ol-font-weight-semibold)',
-                            color: 'var(--ol-ink-4)',
-                            marginBottom: 4,
-                          }}
-                        >
-                          {t('localAsr.keepLoadedLabel')}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 12,
-                            color: 'var(--ol-ink-3)',
-                            lineHeight: 1.5,
-                          }}
-                        >
-                          {t('localAsr.keepLoadedDesc')}
-                        </div>
-                      </div>
-
-                      <SelectLite
-                        value={String(engineStatus?.keepLoadedSecs ?? 300)}
-                        onChange={(v) => void handleKeepLoadedChange(Number(v))}
-                        ariaLabel={t('localAsr.keepLoadedLabel')}
-                        options={keepLoadedOptions}
-                        style={{ fontSize: 13, height: 31, minWidth: 200 }}
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
           <div className="ol-model-setting-group">
             <div
               style={{
@@ -2271,15 +1413,10 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
           // unreachable (mainland China). Sherpa models have no ModelScope copy.
           mirror={{
             label: t('localAsr.mirrorLabel'),
-            value: IS_QWEN_PLATFORM
-              ? (settings?.mirror ?? 'huggingface')
-              : effectiveSherpaMirror(settings?.mirror ?? 'huggingface'),
+            value: effectiveSherpaMirror(settings?.mirror ?? 'huggingface'),
             options: [
               { value: 'huggingface', label: t('localAsr.mirrorHuggingface') },
               { value: 'hf-mirror', label: t('localAsr.mirrorHfMirror') },
-              ...(IS_QWEN_PLATFORM
-                ? [{ value: 'modelscope', label: t('localAsr.mirrorModelscope') }]
-                : []),
             ],
             onChange: (value) => void handleMirrorChange(value),
           }}
@@ -2287,741 +1424,6 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
       )}
 
       {/* ─── Group: download and manage (per-engine model fetch/prepare/download) ─── */}
-      {IS_WINDOWS && <LocalAsrGroupTitle>{t('localAsr.groupDownload')}</LocalAsrGroupTitle>}
-
-      {IS_WINDOWS && (
-        <Card style={{ marginBottom: 16 }}>
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 14,
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                gap: 16,
-                flexWrap: 'wrap',
-              }}
-            >
-              <div style={{ minWidth: 0, flex: '1 1 360px' }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    marginBottom: 6,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div
-                    style={{
-                      fontSize: 14,
-                      fontWeight: 'var(--ol-font-weight-bold)',
-                      color: 'var(--ol-ink)',
-                    }}
-                  >
-                    {t('localAsr.foundryTitle')}
-                  </div>
-                  {foundryDefault && (
-                    <Pill tone="blue" size="sm">
-                      {t('localAsr.activeBadge')}
-                    </Pill>
-                  )}
-                  <Pill tone={foundryStatus?.available ? 'ok' : 'outline'} size="sm">
-                    {foundryStatus?.available
-                      ? t('localAsr.foundryAvailable')
-                      : t('localAsr.foundryUnavailable')}
-                  </Pill>
-                  <Pill tone={foundryStatus?.runtimeReady ? 'ok' : 'outline'} size="sm">
-                    {foundryStatus?.runtimeReady
-                      ? t('localAsr.foundryRuntimeReady')
-                      : t('localAsr.foundryRuntimeMissing')}
-                  </Pill>
-                </div>
-                <div
-                  style={{
-                    fontSize: 13,
-                    color: 'var(--ol-ink-3)',
-                    lineHeight: 1.55,
-                  }}
-                >
-                  {t('localAsr.foundryDesc')}
-                </div>
-              </div>
-              <div
-                ref={foundryControlsRef}
-                style={{
-                  display: 'flex',
-                  gap: 10,
-                  flexWrap: 'wrap',
-                  justifyContent: 'flex-end',
-                }}
-              >
-                <label
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                    fontSize: 11,
-                    color: 'var(--ol-ink-4)',
-                  }}
-                >
-                  {t('localAsr.foundrySelectedModel')}
-                  {/* Use the official SelectLite; scroll preservation walks up
-                                        from the row container ref to the scroll ancestor. */}
-                  <SelectLite
-                    value={selectedFoundryAlias}
-                    onChange={(v) => {
-                      const restoreScroll = preserveEmbeddedScroll(foundryControlsRef.current);
-                      const nextAlias = v as FoundryLocalAsrModelAlias;
-                      foundrySelectionDirty.current = true;
-                      setCurrentFoundryAlias(nextAlias);
-                      void refreshFoundryModelDir(nextAlias);
-                      restoreScroll();
-                    }}
-                    disabled={foundryBusy !== null}
-                    ariaLabel={t('localAsr.foundrySelectedModel')}
-                    options={FOUNDRY_LOCAL_ASR_MODELS.map((model) => {
-                      const catalog = foundryCatalog.find((item) => item.alias === model.alias);
-                      const sizeMb = formatFoundrySizeMb(catalog?.fileSizeMb);
-                      return {
-                        value: model.alias,
-                        label: `${t(model.labelKey)}${
-                          sizeMb ? ` · ${t('localAsr.foundryApproxSizeMb', { mb: sizeMb })}` : ''
-                        }`,
-                      };
-                    })}
-                    style={{
-                      fontSize: 13,
-                      height: 31,
-                      minWidth: 260,
-                    }}
-                  />
-                </label>
-                <label
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                    fontSize: 11,
-                    color: 'var(--ol-ink-4)',
-                  }}
-                >
-                  {t('localAsr.foundryRuntimeSourceLabel')}
-
-                  <SelectLite
-                    value={selectedFoundryRuntimeSource}
-                    onChange={(v) => {
-                      const restoreScroll = preserveEmbeddedScroll(foundryControlsRef.current);
-                      void handleFoundryRuntimeSourceChange(
-                        v as FoundryRuntimeSource,
-                        restoreScroll,
-                      );
-                    }}
-                    disabled={foundryBusy !== null}
-                    ariaLabel={t('localAsr.foundryRuntimeSourceLabel')}
-                    options={[
-                      {
-                        value: 'auto',
-                        label: t('localAsr.foundryRuntimeSourceAuto'),
-                      },
-                      {
-                        value: 'nuget',
-                        label: t('localAsr.foundryRuntimeSourceNuget'),
-                      },
-                      {
-                        value: 'ort-nightly',
-                        label: t('localAsr.foundryRuntimeSourceOrtNightly'),
-                      },
-                    ]}
-                    style={{
-                      fontSize: 13,
-                      height: 31,
-                      minWidth: 200,
-                    }}
-                  />
-                </label>
-                <label
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                    fontSize: 11,
-                    color: 'var(--ol-ink-4)',
-                  }}
-                >
-                  {t('localAsr.foundryLanguageLabel')}
-
-                  <SelectLite
-                    value={selectedFoundryLanguageHint}
-                    onChange={(v) => {
-                      const restoreScroll = preserveEmbeddedScroll(foundryControlsRef.current);
-                      void handleFoundryLanguageChange(
-                        v as FoundryLocalAsrLanguageHint,
-                        restoreScroll,
-                      );
-                    }}
-                    disabled={foundryBusy !== null}
-                    ariaLabel={t('localAsr.foundryLanguageLabel')}
-                    options={[
-                      {
-                        value: '',
-                        label: t('localAsr.foundryLanguageAuto'),
-                      },
-                      {
-                        value: 'zh',
-                        label: t('localAsr.foundryLanguageZh'),
-                      },
-                      {
-                        value: 'en',
-                        label: t('localAsr.foundryLanguageEn'),
-                      },
-                    ]}
-                    style={{
-                      fontSize: 13,
-                      height: 31,
-                      minWidth: 132,
-                    }}
-                  />
-                </label>
-                <label
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                    fontSize: 11,
-                    color: 'var(--ol-ink-4)',
-                  }}
-                >
-                  {t('localAsr.keepLoadedLabel')}
-
-                  <SelectLite
-                    value={String(foundryStatus?.keepLoadedSecs ?? 300)}
-                    onChange={(v) => {
-                      const restoreScroll = preserveEmbeddedScroll(foundryControlsRef.current);
-                      void handleFoundryKeepLoadedChange(Number(v), restoreScroll);
-                    }}
-                    disabled={foundryBusy !== null}
-                    ariaLabel={t('localAsr.keepLoadedLabel')}
-                    options={keepLoadedOptions}
-                    style={{
-                      fontSize: 13,
-                      height: 31,
-                      minWidth: 200,
-                    }}
-                  />
-                </label>
-              </div>
-            </div>
-
-            <div
-              style={{
-                fontSize: 12.5,
-                color: 'var(--ol-ink-3)',
-                lineHeight: 1.6,
-              }}
-            >
-              <div>
-                <span style={{ color: 'var(--ol-ink-4)' }}>
-                  {t('localAsr.foundrySelectedModel')}:{' '}
-                </span>
-                <strong>{selectedFoundryDisplayName}</strong>
-                <span>
-                  {' '}
-                  · {selectedFoundrySizeLabel} · {selectedFoundryDownloadLabel}
-                </span>
-                <span> · {t(selectedFoundryModel.descKey)}</span>
-              </div>
-              <div>
-                <span style={{ color: 'var(--ol-ink-4)' }}>
-                  {t('localAsr.foundryRuntimeSourceLabel')}:{' '}
-                </span>
-                {t(
-                  `localAsr.foundryRuntimeSource${selectedFoundryRuntimeSource === 'ort-nightly' ? 'OrtNightly' : selectedFoundryRuntimeSource === 'nuget' ? 'Nuget' : 'Auto'}`,
-                )}
-                <span> · {t('localAsr.foundryRuntimeSourceDesc')}</span>
-              </div>
-              <div>
-                <span style={{ color: 'var(--ol-ink-4)' }}>
-                  {t('localAsr.foundryLanguageLabel')}:{' '}
-                </span>
-                {selectedFoundryLanguageHint
-                  ? t(
-                      `localAsr.foundryLanguage${selectedFoundryLanguageHint === 'zh' ? 'Zh' : 'En'}`,
-                    )
-                  : t('localAsr.foundryLanguageAuto')}
-                <span> · {t('localAsr.foundryLanguageDesc')}</span>
-              </div>
-              <div>
-                <span style={{ color: 'var(--ol-ink-4)' }}>
-                  {t('localAsr.foundryActiveModel')}:{' '}
-                </span>
-                {foundryStatus?.activeModel ?? 'whisper-small'}
-              </div>
-              <div>
-                <span style={{ color: 'var(--ol-ink-4)' }}>{t('localAsr.modelDir')}: </span>
-                <code>
-                  {foundryModelDir?.alias === selectedFoundryAlias ? foundryModelDir.dir : '—'}
-                </code>
-              </div>
-              <div>
-                <span style={{ color: 'var(--ol-ink-4)' }}>
-                  {t('localAsr.foundryLoadedModel')}:{' '}
-                </span>
-                {foundryStatus?.loadedModelId ?? t('localAsr.foundryNotLoaded')}
-              </div>
-              <div>{t('localAsr.keepLoadedDesc')}</div>
-              {foundryStatus?.error && (() => {
-                const friendly = toUserFacingError(foundryStatus.error, 'models');
-                return (
-                  <EmptyState
-                    size="row"
-                    kind="failed"
-                    title={friendly.title}
-                    details={friendly.details}
-                  />
-                );
-              })()}
-            </div>
-
-            {foundryStatus?.restartRequired && (
-              <div role="status" className="ol-model-error">
-                {t('localAsr.runtimeDownloadRestart')}
-                <Btn size="sm" onClick={() => void restartApp()}>
-                  {t('localAsr.restartNow')}
-                </Btn>
-              </div>
-            )}
-
-            {(foundryBusy === 'prepare' || foundryProgress) && (
-              <FoundryPrepareProgressBlock
-                progress={foundryProgress}
-                modelCached={selectedFoundryCatalog?.cached === true}
-                cancelRequested={foundryCancelRequested}
-              />
-            )}
-
-            <div
-              style={{
-                display: 'flex',
-                gap: 8,
-                flexWrap: 'wrap',
-              }}
-            >
-              <Btn
-                variant="blue"
-                size="sm"
-                disabled={
-                  foundryBusy !== null ||
-                  !foundryAvailable ||
-                  foundryStatus?.restartRequired ||
-                  !selectedFoundryCatalog?.cached
-                }
-                onClick={() => void handleEnableFoundry()}
-              >
-                {foundryBusy === 'enable'
-                  ? t('localAsr.foundryEnabling')
-                  : t('localAsr.foundrySetDefault')}
-              </Btn>
-              <Btn
-                variant="primary"
-                size="sm"
-                disabled={foundryBusy !== null || !foundryAvailable}
-                onClick={() => void handlePrepareFoundry()}
-              >
-                {foundryPrepareLabel}
-              </Btn>
-              {foundryBusy === 'prepare' && (
-                <Btn
-                  variant="ghost"
-                  size="sm"
-                  disabled={foundryCancelRequested}
-                  onClick={() => void handleCancelFoundryPrepare()}
-                >
-                  {foundryCancelRequested
-                    ? t('localAsr.foundryCancelRequested')
-                    : t('localAsr.foundryCancelPrepare')}
-                </Btn>
-              )}
-              <Btn
-                variant="ghost"
-                size="sm"
-                disabled={foundryBusy !== null || !foundryStatus?.loadedModelId}
-                onClick={() => void handleReleaseFoundry()}
-              >
-                {foundryBusy === 'release'
-                  ? t('localAsr.foundryReleasing')
-                  : t('localAsr.releaseNow')}
-              </Btn>
-              <Btn
-                variant="ghost"
-                size="sm"
-                disabled={foundryBusy !== null}
-                onClick={() => void handleRevealFoundryDir()}
-              >
-                {foundryBusy === 'reveal' ? t('common.loading') : t('localAsr.revealDir')}
-              </Btn>
-              <Btn
-                variant="ghost"
-                size="sm"
-                disabled={foundryBusy !== null}
-                onClick={() => void handleDeleteFoundry()}
-              >
-                {foundryBusy === 'delete' ? t('common.loading') : t('localAsr.delete')}
-              </Btn>
-            </div>
-          </div>
-        </Card>
-      )}
-
-      {IS_WINDOWS && (
-        <Card style={{ marginBottom: 16 }}>
-          <div
-            ref={sherpaAnchorRef}
-            onMouseDownCapture={activateScrollGuard}
-            onKeyDownCapture={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                activateScrollGuard();
-              }
-            }}
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 14,
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                gap: 16,
-                flexWrap: 'wrap',
-              }}
-            >
-              <div style={{ minWidth: 0, flex: '1 1 360px' }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    marginBottom: 6,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div
-                    style={{
-                      fontSize: 14,
-                      fontWeight: 'var(--ol-font-weight-bold)',
-                      color: 'var(--ol-ink)',
-                    }}
-                  >
-                    {t('localAsr.sherpaTitle')}
-                  </div>
-                  {sherpaDefault && (
-                    <Pill tone="blue" size="sm">
-                      {t('localAsr.activeBadge')}
-                    </Pill>
-                  )}
-                  <Pill tone={sherpaStatus?.available ? 'ok' : 'outline'} size="sm">
-                    {sherpaStatus?.available
-                      ? t('localAsr.foundryAvailable')
-                      : t('localAsr.foundryUnavailable')}
-                  </Pill>
-                  <Pill tone={sherpaStatus?.runtimeReady ? 'ok' : 'outline'} size="sm">
-                    {sherpaStatus?.runtimeReady
-                      ? t('localAsr.sherpaRuntimeReady')
-                      : t('localAsr.sherpaRuntimeMissing')}
-                  </Pill>
-                </div>
-                <div
-                  style={{
-                    fontSize: 13,
-                    color: 'var(--ol-ink-3)',
-                    lineHeight: 1.55,
-                  }}
-                >
-                  {t('localAsr.sherpaDesc')}
-                </div>
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  gap: 10,
-                  flexWrap: 'wrap',
-                  justifyContent: 'flex-end',
-                }}
-              >
-                <label
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                    fontSize: 11,
-                    color: 'var(--ol-ink-4)',
-                  }}
-                >
-                  {t('localAsr.foundrySelectedModel')}
-                  <SelectLite
-                    value={selectedSherpaAlias}
-                    onChange={(value) => {
-                      void handleSherpaModelChange(value as SherpaOnnxModelAlias);
-                    }}
-                    disabled={sherpaBusy !== null}
-                    options={sherpaModelOptions}
-                    ariaLabel={t('localAsr.foundrySelectedModel')}
-                    style={{
-                      fontSize: 13,
-                      height: 31,
-                      padding: '0 10px',
-                      borderRadius: 'var(--ol-control-radius)',
-                      border: '0.5px solid rgba(0,0,0,0.12)',
-                      background: 'var(--ol-surface)',
-                      color: 'var(--ol-ink)',
-                      minWidth: 260,
-                    }}
-                  />
-                </label>
-                <label
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                    fontSize: 11,
-                    color: 'var(--ol-ink-4)',
-                  }}
-                >
-                  {t('localAsr.foundryLanguageLabel')}
-                  <SelectLite
-                    value={selectedSherpaLanguageHint}
-                    onChange={(value) => {
-                      activateScrollGuard();
-                      void handleSherpaLanguageChange(value as SherpaOnnxLanguageHint);
-                    }}
-                    disabled={sherpaBusy !== null}
-                    options={sherpaLanguageOptions}
-                    ariaLabel={t('localAsr.foundryLanguageLabel')}
-                    style={{
-                      fontSize: 13,
-                      height: 31,
-                      padding: '0 10px',
-                      borderRadius: 'var(--ol-control-radius)',
-                      border: '0.5px solid rgba(0,0,0,0.12)',
-                      background: 'var(--ol-surface)',
-                      color: 'var(--ol-ink)',
-                      minWidth: 132,
-                    }}
-                  />
-                </label>
-                <label
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                    fontSize: 11,
-                    color: 'var(--ol-ink-4)',
-                  }}
-                >
-                  {t('localAsr.mirrorLabel')}
-
-                  <SelectLite
-                    value={selectedSherpaMirrorValue}
-                    onChange={(v) => void handleMirrorChange(v)}
-                    disabled={sherpaBusy !== null || selectedSherpaUsesReleaseArchive}
-                    ariaLabel={t('localAsr.mirrorLabel')}
-                    options={
-                      selectedSherpaUsesReleaseArchive
-                        ? [
-                            {
-                              value: 'github-release',
-                              label: t('localAsr.mirrorGithubRelease'),
-                            },
-                          ]
-                        : [
-                            {
-                              value: 'huggingface',
-                              label: t('localAsr.mirrorHuggingface'),
-                            },
-                            {
-                              value: 'hf-mirror',
-                              label: t('localAsr.mirrorHfMirror'),
-                            },
-                          ]
-                    }
-                    style={{
-                      fontSize: 13,
-                      height: 31,
-                      minWidth: 200,
-                    }}
-                  />
-                </label>
-              </div>
-            </div>
-
-            <div
-              style={{
-                fontSize: 12.5,
-                color: 'var(--ol-ink-3)',
-                lineHeight: 1.6,
-              }}
-            >
-              <div>
-                <span style={{ color: 'var(--ol-ink-4)' }}>
-                  {t('localAsr.foundrySelectedModel')}:{' '}
-                </span>
-                <strong>{selectedSherpaDisplayName}</strong>
-                <span>
-                  {' '}
-                  · {selectedSherpaSizeLabel} · {selectedSherpaDownloadLabel}
-                </span>
-                <span> · {t(selectedSherpaModel.descKey)}</span>
-              </div>
-              <div>
-                <span style={{ color: 'var(--ol-ink-4)' }}>{t('localAsr.sherpaModelDir')}: </span>
-                <code>{sherpaModelDir || '—'}</code>
-              </div>
-              <div>
-                <span style={{ color: 'var(--ol-ink-4)' }}>
-                  {t('localAsr.foundryLoadedModel')}:{' '}
-                </span>
-                {sherpaStatus?.loadedModelId ?? t('localAsr.foundryNotLoaded')}
-              </div>
-              {sherpaStatus?.error && (() => {
-                const friendly = toUserFacingError(sherpaStatus.error, 'models');
-                return (
-                  <EmptyState
-                    size="row"
-                    kind="failed"
-                    title={friendly.title}
-                    details={friendly.details}
-                  />
-                );
-              })()}
-            </div>
-
-            {(sherpaBusy === 'prepare' || sherpaProgress) && (
-              <FoundryPrepareProgressBlock
-                progress={sherpaProgress}
-                modelCached={selectedSherpaCatalog?.cached === true}
-                cancelRequested={sherpaCancelRequested}
-              />
-            )}
-
-            {showSherpaDownloadProgress && (
-              <DownloadProgressBlock
-                progress={selectedSherpaDownloadProgressForDisplay}
-                remoteSize={selectedSherpaRemoteSize}
-                cancelRequested={sherpaDownloadCancelRequested}
-              />
-            )}
-
-            <div
-              style={{
-                display: 'flex',
-                gap: 8,
-                flexWrap: 'wrap',
-              }}
-            >
-              <Btn
-                variant="blue"
-                size="sm"
-                disabled={sherpaBusy !== null || !sherpaAvailable}
-                onClick={() => void handleEnableSherpa()}
-              >
-                {sherpaBusy === 'enable'
-                  ? t('localAsr.foundryEnabling')
-                  : t('localAsr.sherpaSetDefault')}
-              </Btn>
-              <Btn
-                variant="primary"
-                size="sm"
-                disabled={sherpaBusy !== null || !sherpaAvailable}
-                onClick={() => void handlePrepareSherpa()}
-              >
-                {sherpaPrepareLabel}
-              </Btn>
-              {selectedSherpaCatalog?.cached !== true && !isSherpaDownloading && (
-                <Btn
-                  variant="primary"
-                  size="sm"
-                  disabled={sherpaBusy !== null || !sherpaAvailable}
-                  onClick={() => void handleDownloadSherpa()}
-                >
-                  {hasSherpaPartial ? t('localAsr.resume') : t('localAsr.download')}
-                </Btn>
-              )}
-              {isSherpaDownloading && (
-                <Btn
-                  variant="ghost"
-                  size="sm"
-                  disabled={sherpaDownloadCancelRequested}
-                  onClick={() => void handleCancelSherpaDownload()}
-                >
-                  {sherpaDownloadCancelRequested
-                    ? t('localAsr.foundryCancelRequested')
-                    : t('localAsr.cancel')}
-                </Btn>
-              )}
-              {sherpaBusy === 'prepare' && (
-                <Btn
-                  variant="ghost"
-                  size="sm"
-                  disabled={sherpaCancelRequested}
-                  onClick={() => void handleCancelSherpaPrepare()}
-                >
-                  {sherpaCancelRequested
-                    ? t('localAsr.foundryCancelRequested')
-                    : t('localAsr.foundryCancelPrepare')}
-                </Btn>
-              )}
-              <Btn
-                variant="ghost"
-                size="sm"
-                disabled={sherpaBusy !== null || !sherpaStatus?.loadedModelId}
-                onClick={() => void handleReleaseSherpa()}
-              >
-                {sherpaBusy === 'release'
-                  ? t('localAsr.foundryReleasing')
-                  : t('localAsr.releaseNow')}
-              </Btn>
-              <Btn
-                variant="ghost"
-                size="sm"
-                disabled={sherpaBusy !== null}
-                onClick={() => void handleRevealSherpaDir()}
-              >
-                {sherpaBusy === 'reveal' ? t('common.loading') : t('localAsr.sherpaRevealDir')}
-              </Btn>
-              <Btn
-                variant="ghost"
-                size="sm"
-                disabled={sherpaBusy !== null || !canDeleteSelectedSherpa}
-                onClick={() => void handleDeleteSherpa()}
-              >
-                {sherpaBusy === 'delete' ? t('common.loading') : t('localAsr.delete')}
-              </Btn>
-            </div>
-          </div>
-        </Card>
-      )}
-
-      {/* Qwen3 model management area — rendered on macOS only (the backend is #[cfg(target_os = "macos")] exclusive).
-          On Windows / Linux the mirror / download / model list here would be dead UI. The Foundry block is already
-          guarded by IS_WINDOWS above; the error Card (shared setError, also written by Foundry handlers) stays
-          unconditionally visible. */}
-      {IS_QWEN_PLATFORM && !engineAvailable && (
-        <div style={{ marginBottom: 16 }}>
-          <EmptyState
-            size="card"
-            kind="no-access"
-            icon="cpu"
-            iconTone="neutral"
-            title={t('emptyStates.noAccess.localModelsUnsupportedTitle')}
-          />
-        </div>
-      )}
     </LocalAsrContentWrapper>
   );
 }

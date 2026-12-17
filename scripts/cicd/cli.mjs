@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import process from 'node:process';
 import { manageCaches } from './lib/cache/prune.mjs';
-import { triggerCloudBuild } from './lib/cloud.mjs';
+import { pausedPlatforms, requireActivePlatform, triggerCloudBuild } from './lib/cloud.mjs';
 import {
   REPO_ROOT,
   detectHostArch,
@@ -17,7 +17,8 @@ import { ensureFrontendDist, runFrontendChecks } from './lib/platforms/frontend.
 import { buildHarmony, checkHarmony } from './lib/platforms/harmony.mjs';
 import { buildIos, checkIos } from './lib/platforms/ios.mjs';
 import { buildLinux, checkLinux } from './lib/platforms/linux.mjs';
-import { buildMacos, checkCapsule, checkMacos } from './lib/platforms/macos.mjs';
+import { checkCapsule } from './lib/platforms/desktop.mjs';
+import { buildMacos, checkMacos } from './lib/platforms/macos.mjs';
 import { buildWindows, checkWindows } from './lib/platforms/windows.mjs';
 import { prepareDraftRelease, publishReleaseAssets } from './lib/release/github-release.mjs';
 import { syncHomebrewCask } from './lib/release/homebrew.mjs';
@@ -70,18 +71,19 @@ Usage:
   ./build <platform> [options]              Build package(s) locally (or with --cloud on GitHub Actions)
   ./build cloud <platform> [options]        Trigger a cloud build on GitHub Actions (default ref: current/beta)
   ./build check [area] [options]            Run quality, unit, contract, and integration checks
-  ./build version <check|sync|set <ver>>    Single-source version management (updates VERSION + 5 synced files)
+  ./build version <check|sync|set <ver>>    Sync the canonical app and platform package versions
   ./build impact [options]                  Compute affected CI areas from Cargo & platform dependency graph
   ./build release <prepare|publish|...>     Release staging, signing consolidation, OSS mirror & Homebrew sync
   ./build cache <report|prune> [options]    Inspect or enforce the GitHub Actions cache budget
 
 Platforms:
-  frontend | macos | macos-aarch64 | macos-x86_64 | windows | linux | android | ios | harmony
+  frontend | macos | macos-aarch64 | macos-x86_64 | windows | linux | ios
+
+Native checks:
+  check macos | check windows | check linux --no-package | check capsule
 
 Common Options:
   --mode <fast|release|debug>   Build optimization profile (default: release locally, fast on cloud branch)
-  --abi / --abis <list|all>     Android ABIs: aarch64 (default), armv7, i686, x86_64, or all
-  --channel <none|test|release> HarmonyOS signing channel (default: none)
   --smoke                       Run packaged bundle/installer acceptance checks after building
   --cloud                       Dispatch this platform build on GitHub Actions instead of local host
   --macos-runner <runner>       macOS ARM64 cloud runner override (macos-latest | xcode-27)
@@ -94,13 +96,13 @@ Common Options:
 }
 
 async function handlePlatformBuild(platformArg, flags) {
+  requireActivePlatform(platformArg);
   const dryRun = asBool(flags['dry-run']);
   if (asBool(flags.cloud)) {
     return triggerCloudBuild({
       platform: platformArg,
       ref: typeof flags.ref === 'string' ? flags.ref : '',
       mode: typeof flags.mode === 'string' ? flags.mode : 'fast',
-      androidAbis: String(flags.abis || flags.abi || 'aarch64'),
       macosRunner: typeof flags['macos-runner'] === 'string' ? flags['macos-runner'] : '',
       smoke: asBool(flags.smoke),
       wait: asBool(flags.wait),
@@ -140,7 +142,6 @@ async function handlePlatformBuild(platformArg, flags) {
         mode,
         install: asBool(flags.install),
         smoke,
-        prebuiltDist,
         dryRun,
       });
     }
@@ -151,7 +152,6 @@ async function handlePlatformBuild(platformArg, flags) {
         bundles: typeof flags.bundles === 'string' ? flags.bundles : 'all',
         diagnostics: asBool(flags.diagnostics),
         smoke,
-        prebuiltDist,
         dryRun,
       });
     case 'linux':
@@ -159,7 +159,6 @@ async function handlePlatformBuild(platformArg, flags) {
         mode,
         packageArtifacts: !asBool(flags['no-package']),
         format: flags.format ?? 'all',
-        prebuiltLinuxDist: asBool(flags['prebuilt-linux-dist']),
         dryRun,
       });
     case 'android':
@@ -195,6 +194,7 @@ async function handlePlatformBuild(platformArg, flags) {
 async function handleCheck(areaArg, flags) {
   const dryRun = asBool(flags['dry-run']);
   const area = areaArg || detectHostPlatform();
+  requireActivePlatform(area);
   const prebuiltDist =
     typeof flags['prebuilt-dist'] === 'string'
       ? flags['prebuilt-dist']
@@ -219,14 +219,10 @@ async function handleCheck(areaArg, flags) {
       });
     case 'macos':
       return checkMacos({
-        prebuiltDist,
-        runFrontend: asBool(flags['with-frontend']),
         dryRun,
       });
     case 'windows':
       return checkWindows({
-        prebuiltDist,
-        runPlatformContracts: !asBool(flags['skip-contracts']),
         dryRun,
       });
     case 'linux':
@@ -242,7 +238,7 @@ async function handleCheck(areaArg, flags) {
     case 'harmony':
       return checkHarmony({ dryRun });
     case 'capsule':
-      return checkCapsule({ dryRun });
+      return checkCapsule({ dryRun, sharedOnly: asBool(flags['shared-only']) });
     default:
       throw new Error(`Unknown check area "${area}".`);
   }
@@ -318,12 +314,17 @@ function handleImpact(flags) {
       ? flags.files.split(',').map((s) => s.trim())
       : null;
 
+  const platformFilter = typeof flags.platform === 'string' ? flags.platform : 'auto';
+  for (const platform of platformFilter.toLowerCase().split(/[,\s]+/)) {
+    requireActivePlatform(platform);
+  }
   const impact = computeImpact({
     baseRef: typeof flags.base === 'string' ? flags.base : '',
     compareTrees: asBool(flags['compare-trees']),
     changedFiles: files,
-    platformFilter: typeof flags.platform === 'string' ? flags.platform : 'auto',
+    platformFilter,
     labels,
+    pausedPlatforms,
   });
 
   if (asBool(flags['github-output'])) {
@@ -359,6 +360,7 @@ function handleRelease(positionals, flags) {
     return;
   }
   if (sub === 'publish') {
+    requireActivePlatform(flags.platforms);
     const tag = positionals[1] || flags.tag;
     const artifactsDir = flags['artifacts-dir'];
     const stageDir = flags['stage-dir'];
@@ -381,6 +383,7 @@ function handleRelease(positionals, flags) {
     return;
   }
   if (sub === 'manifest') {
+    requireActivePlatform(flags.target || process.env.OPENLESS_UPDATE_TARGET);
     const res = writeUpdaterManifest({
       target: flags.target || process.env.OPENLESS_UPDATE_TARGET,
       arch: flags.arch || process.env.OPENLESS_UPDATE_ARCH,
@@ -481,7 +484,6 @@ async function main() {
         platform: positionals[1] || flags.platform || 'macos',
         ref: typeof flags.ref === 'string' ? flags.ref : '',
         mode: typeof flags.mode === 'string' ? flags.mode : 'fast',
-        androidAbis: String(flags.abis || flags.abi || 'aarch64'),
         macosRunner: typeof flags['macos-runner'] === 'string' ? flags['macos-runner'] : '',
         smoke: asBool(flags.smoke),
         wait: asBool(flags.wait),

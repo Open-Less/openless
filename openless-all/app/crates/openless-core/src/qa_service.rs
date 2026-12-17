@@ -1,5 +1,6 @@
+use crate::domains::{QaTextOptions, QaTextResponder};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::future::BoxFuture;
 
@@ -28,6 +29,7 @@ enum QaSubmission {
     Text(String),
     ScopedText {
         text: String,
+        options: QaTextOptions,
         expected_session: Option<SessionId>,
     },
     Captured(QaInput),
@@ -41,6 +43,7 @@ enum QaSubmission {
 #[derive(Clone)]
 pub struct QaService {
     runtime: Arc<dyn QaRuntimeAdapter>,
+    responder: Arc<Mutex<Option<Weak<dyn QaTextResponder>>>>,
     host_actions: Arc<dyn HostActions>,
     events: Arc<Mutex<Option<BackendEventPublisher>>>,
     state: Arc<Mutex<QaState>>,
@@ -86,6 +89,14 @@ impl QaPersistence {
 }
 
 impl QaService {
+    fn responder(&self) -> Option<Arc<dyn QaTextResponder>> {
+        self.responder
+            .lock()
+            .expect("QA responder lock poisoned")
+            .as_ref()
+            .and_then(Weak::upgrade)
+    }
+
     fn ensure_mode_available(&self, edit_instruction_mode: bool) -> Result<(), BackendError> {
         if edit_instruction_mode {
             Ok(())
@@ -109,6 +120,7 @@ impl QaService {
     pub fn new(runtime: Arc<dyn QaRuntimeAdapter>, host_actions: Arc<dyn HostActions>) -> Self {
         Self {
             runtime,
+            responder: Default::default(),
             host_actions,
             events: Arc::new(Mutex::new(None)),
             state: Arc::new(Mutex::new(QaState::default())),
@@ -130,6 +142,7 @@ impl QaService {
     ) -> Self {
         Self {
             runtime,
+            responder: Default::default(),
             host_actions,
             events: Arc::new(Mutex::new(None)),
             state: Arc::new(Mutex::new(QaState::default())),
@@ -297,7 +310,9 @@ impl QaService {
                 return Err(public_qa_backend_error(&error));
             }
         };
-        let result = self.answer_input(session_id, input).await;
+        let result = self
+            .answer_input(session_id, input, QaTextOptions::default())
+            .await;
         self.voice_sessions.release(session_id);
         result
     }
@@ -325,6 +340,16 @@ impl QaService {
             self.ensure_questions_available()?;
         }
         let _runtime = self.begin_runtime_work()?;
+        let options = match &submission {
+            QaSubmission::ScopedText { options, .. } => options.clone(),
+            _ => QaTextOptions::default(),
+        };
+        if options != QaTextOptions::default() && self.responder().is_none() {
+            return Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "Ask composer is unavailable",
+            ));
+        }
         let expected_session = match &submission {
             QaSubmission::ScopedText {
                 expected_session, ..
@@ -343,7 +368,7 @@ impl QaService {
             return Ok(());
         }
         let session_id = SessionId::new();
-        {
+        let continuing = {
             let _presentation = self
                 .presentation
                 .lock()
@@ -352,6 +377,12 @@ impl QaService {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
                 self.ensure_mode_available(state.snapshot.edit_instruction_mode)?;
                 ensure_qa_idle(&state.snapshot)?;
+                if state.snapshot.edit_instruction_mode && options != QaTextOptions::default() {
+                    return Err(BackendError::new(
+                        BackendErrorCode::InvalidArgument,
+                        "Edit instructions cannot contain attachments",
+                    ));
+                }
                 if expected_session.is_some_and(|expected| expected != state.snapshot.session_id) {
                     return Err(BackendError::new(
                         BackendErrorCode::InvalidState,
@@ -382,11 +413,37 @@ impl QaService {
                 return Err(error);
             }
             self.publish_snapshot(QaStateKind::Loading, Some((session_id, QaPhase::Thinking)));
-        }
+            previous
+                .conversation_id
+                .filter(|_| previous.edit_instruction_mode && previous.edit_apply_available)
+        };
 
         let prepared = match submission {
             QaSubmission::Text(_) | QaSubmission::ScopedText { .. } => {
-                self.runtime.prepare_text(session_id, text).await
+                if let (Some(owner), Some(voice)) = (continuing, &self.selection_voice) {
+                    match voice.preview(Some(owner)).await {
+                        Ok(Some(preview)) => {
+                            self.runtime
+                                .prepare_selection_edit(
+                                    session_id,
+                                    preview.session_id,
+                                    crate::SelectionCapture {
+                                        text: preview.source_text,
+                                        source_app: preview.source_app,
+                                    },
+                                    text,
+                                )
+                                .await
+                        }
+                        Ok(None) => Err(BackendError::new(
+                            BackendErrorCode::Cancelled,
+                            "QA preview was closed",
+                        )),
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    self.runtime.prepare_text(session_id, text).await
+                }
             }
             QaSubmission::Captured(mut input) => {
                 input.text = text;
@@ -410,21 +467,53 @@ impl QaService {
                 return Err(public_qa_backend_error(&error));
             }
         };
-        self.answer_input(session_id, input).await
+        self.answer_input(session_id, input, options).await
     }
 
     async fn answer_input(
         &self,
         session_id: SessionId,
         mut input: QaInput,
+        options: QaTextOptions,
     ) -> Result<(), BackendError> {
         let current = {
             let state = self.state.lock().expect("QA state lock poisoned");
-            ensure_current_phase(&state.snapshot, session_id, QaPhase::Thinking)
+            ensure_current_phase(&state.snapshot, session_id, QaPhase::Thinking).map(|_| {
+                state
+                    .snapshot
+                    .conversation_id
+                    .filter(|_| state.snapshot.edit_instruction_mode)
+            })
         };
-        if let Err(error) = current {
-            self.cancel_runtime_best_effort(session_id).await;
-            return Err(error);
+        let owner = match current {
+            Ok(owner) => owner,
+            Err(error) => {
+                self.cancel_runtime_best_effort(session_id).await;
+                return Err(error);
+            }
+        };
+        let responder = self.responder();
+        let temporary =
+            owner.is_none() && responder.as_ref().is_some_and(|r| r.has_turn_reference());
+        if temporary {
+            input.selection_text = None;
+            input.selection_source_app = None;
+        }
+        // Follow-up instructions always revise the preview bound before QA gained
+        // focus. Never send the composer selection or rebind to a new control.
+        if let (Some(owner), Some(voice)) = (owner, &self.selection_voice) {
+            match voice.preview(Some(owner)).await {
+                Ok(Some(preview)) => {
+                    input.selection_text = Some(preview.source_text);
+                    input.selection_source_app = preview.source_app;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.fail_if_current(session_id, &error);
+                    self.cancel_runtime_best_effort(session_id).await;
+                    return Err(public_qa_backend_error(&error));
+                }
+            }
         }
         input.text = input.text.trim().to_string();
         if input.text.is_empty() {
@@ -499,8 +588,12 @@ impl QaService {
                     })
                     .await
                     .and_then(|result| {
-                        self.runtime
-                            .bind_selection_voice_target(session_id, result.preview.session_id)?;
+                        if !result.replaced_existing {
+                            self.runtime.bind_selection_voice_target(
+                                session_id,
+                                result.preview.session_id,
+                            )?;
+                        }
                         Ok((result.answer_text(), true, result.replaced_existing))
                     }),
                 (None, _) => Err(BackendError::new(
@@ -510,10 +603,38 @@ impl QaService {
                 (_, Err(error)) => Err(error),
             }
         } else {
-            self.runtime
-                .answer(request.clone(), self.progress_sink())
-                .await
-                .map(|result| (result.answer, false, false))
+            let answer = match responder {
+                Some(responder) if !self.runtime.has_audio_payload(session_id) => {
+                    let basic = !temporary && options == QaTextOptions::default();
+                    let result = responder
+                        .answer(request.clone(), options, self.progress_sink())
+                        .await;
+                    // Some authenticated providers support the classic QA API only.
+                    // Switch only on a preflight protocol rejection, never after a request.
+                    if basic
+                        && result.as_ref().is_err_and(|error| {
+                            error.code == BackendErrorCode::Unsupported
+                                && error.message == "askModelProtocolUnsupported"
+                        })
+                    {
+                        self.runtime
+                            .answer(request.clone(), self.progress_sink())
+                            .await
+                    } else {
+                        result
+                    }
+                }
+                _ if temporary => Err(BackendError::new(
+                    BackendErrorCode::Unsupported,
+                    "askReferenceUnavailable",
+                )),
+                _ => {
+                    self.runtime
+                        .answer(request.clone(), self.progress_sink())
+                        .await
+                }
+            };
+            answer.map(|result| (result.answer, false, false))
         };
         let (answer, edit_apply_available, edit_revert_available) = match turn_result {
             Ok(result) => result,
@@ -527,6 +648,7 @@ impl QaService {
                 return Err(public_qa_backend_error(&error));
             }
         };
+        let delivery = self.responder().and_then(|r| r.delivery(session_id));
         let completion = match self.runtime.complete(session_id).await {
             Ok(completion) => completion,
             Err(error) => {
@@ -567,12 +689,28 @@ impl QaService {
             state.snapshot.edit_apply_available = edit_apply_available;
             state.snapshot.edit_revert_available = edit_revert_available;
             drop(state);
-            if let Err(error) = self.host_actions.request(HostAction::ShowQa) {
-                log::warn!("failed to show QA answer: {error}");
+            // Native delivery restored the editor. Do not take focus back
+            // after a successful or uncertain write.
+            if !matches!(
+                delivery,
+                Some(
+                    crate::ask::AskDeliveryStatus::Written | crate::ask::AskDeliveryStatus::Unknown
+                )
+            ) {
+                if let Err(error) = self.host_actions.request(HostAction::ShowQa) {
+                    log::warn!("failed to show QA answer: {error}");
+                }
             }
             self.publish_snapshot(QaStateKind::Answer, Some((session_id, QaPhase::Completed)));
         }
-        self.persist_history(history_input.text, &answer, completion, HistorySource::Voice);
+        if !temporary && delivery.is_none() {
+            self.persist_history(
+                history_input.text,
+                &answer,
+                completion,
+                HistorySource::Voice,
+            );
+        }
         Ok(())
     }
 
@@ -716,6 +854,14 @@ impl QaService {
         if publish_cancelled {
             self.publish_snapshot(QaStateKind::Cancelled, None);
         }
+        if let Some(responder) = self.responder() {
+            if let Some(id) = runtime_session_id {
+                responder.cancel(id);
+            }
+            if clear {
+                responder.dismiss();
+            }
+        }
         let host_result = if clear {
             {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
@@ -781,6 +927,59 @@ impl QaService {
 }
 
 impl QaApi for QaService {
+    fn new_conversation(
+        &self,
+        expected: Option<SessionId>,
+        reference: Option<String>,
+    ) -> Result<(), BackendError> {
+        let _work = self.begin_runtime_work()?;
+        let _presentation = self
+            .presentation
+            .lock()
+            .expect("QA presentation lock poisoned");
+        let mut state = self.state.lock().expect("QA state lock poisoned");
+        ensure_qa_idle(&state.snapshot)?;
+        if !state.snapshot.panel_open
+            || state.snapshot.edit_instruction_mode
+            || state.snapshot.session_id != expected
+        {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "askSessionChanged",
+            ));
+        }
+        let responder = self.responder().ok_or_else(|| {
+            BackendError::new(BackendErrorCode::Unsupported, "askReferenceUnavailable")
+        })?;
+        responder.reset(reference)?;
+        self.runtime.clear_pending_input();
+        state.snapshot = QaSnapshot {
+            panel_open: true,
+            ..QaSnapshot::default()
+        };
+        publish_qa_snapshot(
+            &self.event_publisher(),
+            &state.snapshot,
+            QaStateKind::Idle,
+            None,
+            None,
+        );
+        Ok(())
+    }
+
+    fn default_shortcut_behavior(&self) -> crate::shared_types::QaShortcutBehavior {
+        use crate::shared_types::QaShortcutBehavior;
+        if self.responder().is_some_and(|r| !r.auto_voice_on_open()) {
+            QaShortcutBehavior::Open
+        } else {
+            QaShortcutBehavior::Record
+        }
+    }
+
+    fn bind_text_responder(&self, responder: Weak<dyn QaTextResponder>) {
+        *self.responder.lock().expect("QA responder lock poisoned") = Some(responder);
+    }
+
     fn ensure_questions_available(&self) -> Result<(), BackendError> {
         if self.runtime.questions_available() {
             Ok(())
@@ -923,12 +1122,22 @@ impl QaApi for QaService {
         text: String,
         expected_session: Option<SessionId>,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.submit_text_with_options(text, expected_session, QaTextOptions::default())
+    }
+
+    fn submit_text_with_options(
+        &self,
+        text: String,
+        expected_session: Option<SessionId>,
+        options: QaTextOptions,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
         let service = self.clone();
         Box::pin(async move {
             service
                 .submit_inner(QaSubmission::ScopedText {
                     text,
                     expected_session,
+                    options,
                 })
                 .await
         })

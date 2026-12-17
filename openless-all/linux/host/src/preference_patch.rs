@@ -1,11 +1,8 @@
-//! Apply field edits through the shared Core patch implementation.
 use openless_core::preference_patch::update_fields_with_profile;
 use openless_core::{BackendError, SettingsUpdateOutcome, UserPreferences};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// Stateless Linux edits use the same rules as the host without probing the
-/// desktop. Host transactions below retain the backend's exact live profile.
 pub fn patch_preferences(
     current: &UserPreferences,
     edits: &BTreeMap<String, Value>,
@@ -121,7 +118,6 @@ mod tests {
         changed.streaming_insert_save_clipboard = !initial.streaming_insert_save_clipboard;
         changed.show_capsule = !initial.show_capsule;
         changed.capsule_style = openless_core::shared_types::CapsuleStyle::Classic;
-        // Core now canonicalizes the legacy preview mode to direct replacement.
         changed.polish_context_window_minutes = 17;
         changed.polish_skip_max_chars = 8;
         changed.audio_recording_max_entries = Some(19);

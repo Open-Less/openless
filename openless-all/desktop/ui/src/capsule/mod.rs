@@ -1,0 +1,1130 @@
+mod auxiliary;
+mod cards;
+mod control;
+mod draw;
+pub(crate) mod panel;
+pub(crate) mod platform;
+mod rail;
+mod regions;
+mod selection;
+mod transition;
+pub(crate) use platform::{reduced_motion, transitions_disabled};
+
+use crate::{Desktop, locale::Language, shell::Workspace};
+use gpui::{prelude::*, *};
+use openless_capsule::{CapsulePopupState, Frame, ThemeMode, style_menu};
+use openless_core::{
+    BackendEvent, BackendEventKind as Event, CapsuleDisplayMode, CapsulePayload,
+    CapsuleState as Phase, CapsuleStyle, DictationPhase as D, DictationStateSnapshot as State,
+    SessionId, UserPreferences, events::RecordingControlAction, types::TranscriptAccumulator,
+};
+use panel::Panel;
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use unicode_segmentation::UnicodeSegmentation;
+
+const STAGE_WIDTH: f32 = 460.;
+
+pub(crate) fn display_mode(prefs: &UserPreferences) -> CapsuleDisplayMode {
+    prefs
+        .capsule_display_mode_v2
+        .unwrap_or(prefs.capsule_display_mode)
+}
+
+fn transcript_size(prefs: &UserPreferences) -> f32 {
+    prefs.capsule_transcript_font_size.clamp(12, 20) as f32
+}
+
+fn theme(prefs: &UserPreferences) -> ThemeMode {
+    use openless_core::shared_types::ThemeMode as Mode;
+    match prefs.theme_mode {
+        Mode::Dark => ThemeMode::Dark,
+        Mode::Light => ThemeMode::Light,
+        Mode::System => ThemeMode::System,
+    }
+}
+
+#[derive(Default)]
+pub struct Overlay {
+    cards: cards::Cards,
+    selection: Option<selection::Preview>,
+    selection_request: u64,
+    pub(crate) selection_inflight: u32,
+    selection_pending: Option<SessionId>,
+    windows: Vec<WindowHandle<Panel>>,
+    owner: Option<SessionId>,
+    audio: Option<SessionId>,
+    frame: Option<Rc<Frame>>,
+    screens: Vec<(DisplayId, Bounds<Pixels>)>,
+    display_mode: Option<CapsuleDisplayMode>,
+    language: &'static str,
+    meter: Rc<Cell<f32>>,
+    transcript: TranscriptAccumulator,
+    transcript_through: u64,
+    caption_hidden: Option<SessionId>,
+    jobs: Vec<State>,
+    epoch: u64,
+    preview: bool,
+}
+
+impl Overlay {
+    pub(crate) fn dismiss_picker(&self, id: SessionId, cx: &mut App) -> bool {
+        let mut consumed = false;
+        for window in &self.windows {
+            consumed |= window
+                .update(cx, |panel, _, cx| panel.dismiss_picker(id, cx))
+                .unwrap_or(false);
+        }
+        consumed
+    }
+
+    pub(crate) fn style_menu_event(&self, event: style_menu::Event, cx: &mut App) {
+        if let Some(window) = self.windows.first() {
+            let _ = window.update(cx, |panel, _, cx| match event {
+                style_menu::Event::Request(request) => panel.accept_request(&request, cx),
+                event => panel.menu_event(event, cx),
+            });
+        }
+    }
+
+    fn pending_picker(&self, cx: &mut App) {
+        if style_menu::requested()
+            && let Some(request) = style_menu::pending("capsule")
+        {
+            self.style_menu_event(style_menu::Event::Request(request), cx);
+        }
+    }
+
+    pub(crate) fn selection_active(&self) -> bool {
+        self.selection.is_some()
+    }
+    fn close(&mut self, cx: &mut App) {
+        style_menu::refresh();
+        for handle in self.windows.drain(..) {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        self.owner = None;
+        self.caption_hidden = None;
+        self.frame = None;
+        self.screens.clear();
+        self.display_mode = None;
+        self.meter.set(0.);
+        self.preview = false;
+        self.transcript = TranscriptAccumulator::default();
+        self.transcript_through = 0;
+    }
+    fn show(
+        &mut self,
+        frame: Frame,
+        desktop: &Arc<Desktop>,
+        prefs: &UserPreferences,
+        lang: Language,
+        cx: &mut App,
+    ) {
+        let mode = display_mode(prefs);
+        let switched = self
+            .frame
+            .as_ref()
+            .is_none_or(|old| old.session_id != frame.session_id);
+        let relocate = switched
+            || self.display_mode != Some(mode)
+            || self.windows.len() != self.screens.len()
+            || self.windows.is_empty();
+        let screens = relocate.then(|| {
+            platform::targets(mode, cx)
+                .into_iter()
+                .map(|display| (display.id(), platform::work_area(display.as_ref())))
+                .collect::<Vec<_>>()
+        });
+        let redraw = self.windows.is_empty()
+            || self.windows.len() != self.screens.len()
+            || screens.as_ref().is_some_and(|s| s != &self.screens);
+        self.display_mode = Some(mode);
+        self.language = lang.code;
+        self.meter.set(frame.state.audio_level.unwrap_or_default());
+        let frame = Rc::new(frame);
+        if redraw {
+            if let Some(screens) = screens {
+                self.screens = screens
+            }
+            for handle in self.windows.drain(..) {
+                let _ = handle.update(cx, |_, w, _| w.remove_window());
+            }
+            let height = 172.;
+            for (display, screen) in self.screens.iter().copied() {
+                let width = px(STAGE_WIDTH).min(screen.size.width);
+                let origin = point(
+                    screen.origin.x + (screen.size.width - width) * 0.5,
+                    screen.bottom() - px(height),
+                );
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        origin,
+                        size(width, px(height)),
+                    ))),
+                    titlebar: None,
+                    kind: WindowKind::PopUp,
+                    #[cfg(target_os = "linux")]
+                    window_decorations: Some(WindowDecorations::Client),
+                    focus: false,
+                    show: !cfg!(windows),
+                    is_movable: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    display_id: Some(display),
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    app_id: Some("OpenLess".into()),
+                    ..Default::default()
+                };
+                match cx.open_window(options, |window, cx| {
+                    platform::prepare(window, display, size(width, px(height)), None, cx);
+                    cx.new(|_| Panel::new(desktop.clone(), frame.clone(), lang, self.meter.clone()))
+                }) {
+                    Ok(handle) => self.windows.push(handle),
+                    Err(err) => log::warn!("Capsule window: {err}"),
+                }
+            }
+        } else {
+            #[cfg(windows)]
+            let mut screens = self.screens.iter();
+            self.windows.retain(|win| {
+                #[cfg(windows)]
+                let screen = screens.next();
+                win.update(cx, |panel, _w, cx| {
+                    #[cfg(windows)]
+                    if switched && let Some((display, _)) = screen {
+                        platform::reposition(_w, *display, cx);
+                    }
+                    panel.present(frame.clone(), lang);
+                    cx.notify();
+                })
+                .is_ok()
+            });
+        }
+        self.frame = Some(frame);
+        self.pending_picker(cx);
+    }
+    fn refresh(&mut self, l: Language, cx: &mut App) {
+        if let Some(frame) = &self.frame {
+            for handle in &self.windows {
+                let _ = handle.update(cx, |panel, _, cx| {
+                    panel.present(frame.clone(), l);
+                    cx.notify();
+                });
+            }
+        }
+    }
+}
+
+fn pending(job: &State) -> bool {
+    job.session_id.is_some() && matches!(job.phase, D::Transcribing | D::Polishing | D::Inserting)
+}
+
+fn phase(state: D) -> Phase {
+    match state {
+        D::Idle => Phase::Idle,
+        D::Starting | D::Recording => Phase::Recording,
+        D::Transcribing => Phase::Transcribing,
+        D::Polishing | D::Inserting => Phase::Polishing,
+        D::Completed => Phase::Done,
+        D::Failed => Phase::Error,
+        D::Cancelled => Phase::Cancelled,
+    }
+}
+fn payload(state: &State) -> CapsulePayload {
+    CapsulePayload {
+        state: phase(state.phase),
+        session_id: state.session_id.map(|id| id.to_string()),
+        level: state.level,
+        elapsed_ms: state.elapsed_ms,
+        message: state.message.clone(),
+        warming: state.phase == D::Starting
+            || state.phase == D::Recording && !state.recording_ready,
+        operating: false,
+        selection_polish: false,
+        qa: false,
+        capsule_style: CapsuleStyle::Classic,
+        inserted_chars: None,
+        style_pack_id: state.style_pack_id.clone(),
+        style_pack_name: state.style_pack_name.clone(),
+        skip_auto_style: state.skip_auto_style,
+        translation: state.translation_active,
+        reference_count: 0,
+        reference_notice: None,
+    }
+}
+
+fn make_frame(payload: CapsulePayload, seq: u64, prefs: &UserPreferences) -> Frame {
+    let phase = match payload.state {
+        Phase::Idle => "idle",
+        Phase::Recording => "recording",
+        Phase::Transcribing => "transcribing",
+        Phase::Polishing => "polishing",
+        Phase::Done => "completed",
+        Phase::Cancelled => "cancelled",
+        Phase::Error => "error",
+    };
+    let state = CapsulePopupState {
+        phase: phase.into(),
+        text: payload.message.unwrap_or_default(),
+        translation_active: !payload.selection_polish && payload.translation,
+        translation_target: (!payload.selection_polish)
+            .then(|| prefs.translation_target_language.clone()),
+        audio_level: (!payload.selection_polish).then_some(payload.level),
+        warming: !payload.selection_polish && payload.warming,
+        operating: !payload.selection_polish && payload.operating,
+        inserted_chars: payload.inserted_chars,
+        selection_polish: payload.selection_polish,
+        qa: payload.qa,
+        style_pack_id: (!payload.selection_polish).then_some(payload.style_pack_id).flatten(),
+        style_pack_name: (!payload.selection_polish)
+            .then_some(payload.style_pack_name)
+            .flatten(),
+        skip_auto_style: !payload.selection_polish && payload.skip_auto_style,
+        reference_count: if payload.selection_polish {
+            0
+        } else {
+            payload.reference_count
+        },
+        reference_notice: (!payload.selection_polish)
+            .then_some(payload.reference_notice)
+            .flatten(),
+    };
+    Frame {
+        session_id: payload.session_id.unwrap_or_default(),
+        sequence: seq,
+        state,
+        transcript: String::new(),
+        show_transcript: !payload.selection_polish && prefs.capsule_transcript_enabled,
+        transcript_font_size: transcript_size(prefs),
+        processing_count: 0,
+        processing_translation: false,
+        processing_session_id: None,
+        theme: theme(prefs),
+        leaving: false,
+        interactive: !payload.selection_polish
+            && matches!(phase, "recording" | "polishing" | "transcribing"),
+    }
+}
+
+impl Workspace {
+    fn dismiss_after(&mut self, ms: u64, cx: &mut Context<Self>) {
+        self.overlay.epoch += 1;
+        let epoch = self.overlay.epoch;
+        cx.spawn(async move |view, cx| {
+            if ms > 0 {
+                Timer::after(Duration::from_millis(ms)).await;
+            }
+            let _ = view.update(cx, |s, cx| {
+                if epoch != s.overlay.epoch {
+                    return;
+                }
+                if let Some(frame) = s.overlay.frame.as_mut().map(Rc::make_mut) {
+                    frame.interactive = false;
+                    frame.leaving = true;
+                    frame.show_transcript = false;
+                }
+                s.overlay.refresh(s.lang, cx);
+            });
+            Timer::after(Duration::from_millis(
+                crate::motion::TOOLBAR_EXIT_MS as u64 + 16,
+            ))
+            .await;
+            let _ = view.update(cx, |s, cx| {
+                if s.overlay.epoch == epoch {
+                    s.overlay.close(cx)
+                }
+            });
+        })
+        .detach();
+    }
+    fn meter_only(&mut self, state: &State, cx: &mut Context<Self>) -> bool {
+        let Some(id) = state.session_id else {
+            return false;
+        };
+        let overlay = &mut self.overlay;
+        if !self.prefs.show_capsule
+            || overlay.owner != Some(id)
+            || overlay.windows.is_empty()
+            || overlay.language != self.lang.code
+            || overlay.preview
+        {
+            return false;
+        }
+        let Some(frame) = overlay.frame.as_ref() else {
+            return false;
+        };
+        let current = &frame.state;
+        if frame.leaving
+            || current.phase != "recording"
+            || current.selection_polish
+            || current.qa
+            || current.warming != (state.phase == D::Starting || !state.recording_ready)
+            || current.translation_active != state.translation_active
+            || current.skip_auto_style != state.skip_auto_style
+            || current.style_pack_id != state.style_pack_id
+            || current.style_pack_name != state.style_pack_name
+            || current.text != state.message.as_deref().unwrap_or("")
+            || frame.show_transcript != self.prefs.capsule_transcript_enabled
+            || frame.transcript_font_size != transcript_size(&self.prefs)
+            || overlay.display_mode != Some(display_mode(&self.prefs))
+        {
+            return false;
+        }
+        if current.translation_active
+            && self
+                .desktop
+                .core
+                .dictation_translation_target()
+                .filter(|s| s.session_id == id)
+                .is_some_and(|target| {
+                    current.translation_target.as_deref() != Some(&target.target_language)
+                })
+        {
+            return false;
+        }
+        let (count, notice) = self.desktop.platform.reference_feedback(id);
+        if current.reference_count != count || current.reference_notice != notice {
+            return false;
+        }
+        self.set_meter(state.level, cx);
+        true
+    }
+
+    fn set_meter(&mut self, level: f32, cx: &mut Context<Self>) {
+        let overlay = &mut self.overlay;
+        let level = if level.is_finite() {
+            level.clamp(0., 1.)
+        } else {
+            0.
+        };
+        let previous = overlay.meter.replace(level);
+        if previous != level {
+            overlay.windows.retain(|handle| {
+                handle
+                    .update(cx, |panel, _, cx| panel.request_level(cx))
+                    .is_ok()
+            });
+        }
+    }
+
+    fn present_capsule(&mut self, mut payload: CapsulePayload, seq: u64, cx: &mut Context<Self>) {
+        if !self.prefs.show_capsule && !self.overlay.preview && !payload.selection_polish {
+            self.overlay.close(cx);
+            return;
+        }
+        let state = payload.state;
+        let selection_notice = payload.selection_polish;
+        let has_message = payload
+            .message
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty());
+        let session = payload
+            .session_id
+            .as_deref()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .map(SessionId::from_uuid);
+        if !selection_notice {
+            let needs_seed = session != self.overlay.owner
+                || self
+                    .overlay
+                    .frame
+                    .as_ref()
+                    .is_none_or(|f| !f.show_transcript);
+            if session != self.overlay.owner {
+                self.overlay.transcript = TranscriptAccumulator::default();
+                self.overlay.transcript_through = 0;
+                self.overlay.owner = session;
+            }
+            if needs_seed
+                && self.prefs.capsule_transcript_enabled
+                && matches!(
+                    state,
+                    Phase::Recording | Phase::Transcribing | Phase::Polishing
+                )
+                && let Some(id) = session
+            {
+                self.seed_caption(id);
+            }
+            if !self.overlay.preview
+                && let Some(id) = session
+            {
+                (payload.reference_count, payload.reference_notice) =
+                    self.desktop.platform.reference_feedback(id);
+            }
+        }
+        let mut frame = make_frame(payload, seq, &self.prefs);
+        if !selection_notice {
+            if frame.state.translation_active {
+                frame.state.translation_target = self
+                    .desktop
+                    .core
+                    .dictation_translation_target()
+                    .filter(|s| Some(s.session_id) == session)
+                    .map(|s| s.target_language)
+                    .or(frame.state.translation_target);
+            }
+            if frame.show_transcript
+                && self.overlay.caption_hidden != session
+                && !matches!(state, Phase::Done | Phase::Error | Phase::Cancelled)
+            {
+                frame.transcript = transcript_tail(self.overlay.transcript.text());
+            }
+            project_jobs(&mut frame, &self.overlay.jobs);
+        }
+        self.overlay.epoch += 1;
+        self.overlay
+            .show(frame, &self.desktop, &self.prefs, self.lang, cx);
+        match state {
+            Phase::Error | Phase::Done => self.dismiss_after(2000, cx),
+            Phase::Cancelled if selection_notice && has_message => self.dismiss_after(2000, cx),
+            Phase::Cancelled => self.dismiss_after(0, cx),
+            _ => {}
+        }
+    }
+
+    fn seed_caption(&mut self, id: SessionId) -> bool {
+        let Some((through, transcript)) = self.desktop.core.dictation_transcript_snapshot(id)
+        else {
+            return false;
+        };
+        self.overlay.transcript = transcript;
+        self.overlay.transcript_through = through;
+        true
+    }
+
+    pub(crate) fn sync_live_capsule(&mut self, sequence: u64, cx: &mut Context<Self>) {
+        if !self.overlay.preview && self.overlay.audio.is_none() && self.overlay.jobs.is_empty() {
+            return;
+        }
+        if !self.prefs.show_capsule {
+            style_menu::invalidate();
+            self.overlay.epoch += 1;
+            self.overlay.close(cx);
+            return;
+        }
+        if self.overlay.preview {
+            if let Some(frame) = self.overlay.frame.as_deref().filter(|f| !f.leaving) {
+                let mut frame = frame.clone();
+                frame.show_transcript = self.prefs.capsule_transcript_enabled;
+                frame.transcript_font_size = transcript_size(&self.prefs);
+                frame.theme = theme(&self.prefs);
+                self.overlay
+                    .show(frame, &self.desktop, &self.prefs, self.lang, cx);
+            }
+            return;
+        }
+        let snapshot = self.desktop.core.snapshot();
+        self.recover_capsule(
+            sequence,
+            snapshot.dictation,
+            snapshot.processing_dictations,
+            cx,
+        );
+    }
+
+    pub(crate) fn recover_capsule(
+        &mut self,
+        sequence: u64,
+        capture: State,
+        jobs: Vec<State>,
+        cx: &mut Context<Self>,
+    ) {
+        let recording = matches!(capture.phase, D::Starting | D::Recording);
+        let audio = capture.session_id.filter(|_| recording);
+        if self.overlay.audio != audio {
+            self.overlay.audio = audio;
+            self.desktop.platform.recording(audio.is_some(), false);
+        }
+        self.overlay.jobs = jobs.into_iter().filter(pending).collect();
+        if recording {
+            self.overlay.preview = false;
+            self.reset_feedback(cx);
+        }
+        if self.overlay.preview {
+            return;
+        }
+        let active = if capture.session_id.is_some()
+            && matches!(
+                capture.phase,
+                D::Starting | D::Recording | D::Transcribing | D::Polishing | D::Inserting
+            ) {
+            Some(&capture)
+        } else {
+            self.overlay.jobs.first()
+        };
+        if let Some(active) = active {
+            let value = payload(active);
+            if let Some(id) = active.session_id
+                && self.overlay.owner == Some(id)
+                && self
+                    .overlay
+                    .frame
+                    .as_ref()
+                    .is_some_and(|f| f.show_transcript)
+                && self.prefs.show_capsule
+                && self.prefs.capsule_transcript_enabled
+            {
+                self.seed_caption(id);
+            }
+            self.present_capsule(value, sequence, cx);
+        } else {
+            self.overlay.epoch += 1;
+            self.overlay.close(cx);
+            self.show_feedback(cx);
+        }
+    }
+
+    pub(crate) fn check_recording_surface(&mut self, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |s, cx| {
+                if !s.prefs.show_capsule || s.overlay.audio.is_some() {
+                    return;
+                }
+                let snapshot = s.desktop.core.snapshot();
+                let state = snapshot.dictation;
+                if matches!(state.phase, D::Starting | D::Recording) && state.session_id.is_some() {
+                    s.overlay.preview = false;
+                    s.present_capsule(payload(&state), 1, cx);
+                }
+            });
+        });
+    }
+    pub(crate) fn hide_idle_recording(&mut self, cx: &mut Context<Self>) {
+        if self.overlay.preview
+            || !self.overlay.jobs.is_empty()
+            || self.overlay.frame.as_ref().is_none_or(|v| {
+                v.leaving
+                    || v.state.selection_polish
+                    || v.state.qa
+                    || !matches!(
+                        v.state.phase.as_str(),
+                        "recording" | "polishing" | "transcribing"
+                    )
+            })
+        {
+            return;
+        }
+        let epoch = self.overlay.epoch;
+        cx.spawn(async move |view, cx| {
+            Timer::after(Duration::from_millis(120)).await;
+            let _ = view.update(cx, |s, cx| {
+                if epoch != s.overlay.epoch {
+                    return;
+                }
+                let state = s.desktop.core.snapshot();
+                if state.dictation.session_id.is_none() && state.processing_dictations.is_empty() {
+                    s.dismiss_after(0, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn capsule_event(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {
+        if let Event::SelectionStateChanged(snapshot) = &event.kind
+            && snapshot.phase != openless_core::SelectionPhase::Preview
+        {
+            self.selection_window(snapshot, cx);
+        }
+        match &event.kind {
+            Event::DictationStateChanged(state) => {
+                let capture = matches!(state.phase, D::Starting | D::Recording);
+                if capture {
+                    self.overlay.preview = false;
+                    if state.session_id == self.overlay.audio {
+                        if !self.prefs.show_capsule {
+                            return;
+                        }
+                        if self.meter_only(state, cx) {
+                            return;
+                        }
+                    }
+                    if state.session_id != self.overlay.audio {
+                        self.overlay.audio = state.session_id;
+                        self.desktop
+                            .platform
+                            .recording(true, self.prefs.audio_cue_on_record);
+                    }
+                } else {
+                    if self.overlay.audio.is_some()
+                        && (self.overlay.audio == state.session_id
+                            || self.desktop.core.snapshot().dictation.session_id.is_none())
+                    {
+                        self.overlay.audio = None;
+                        self.desktop.platform.recording(false, false);
+                    }
+                    if self.overlay.audio.is_some() || self.overlay.preview {
+                        return;
+                    }
+                    if state.session_id.is_some()
+                        && self.overlay.owner.is_some()
+                        && state.session_id != self.overlay.owner
+                    {
+                        return;
+                    }
+                }
+                if matches!(state.phase, D::Cancelled | D::Failed | D::Completed)
+                    && self
+                        .overlay
+                        .jobs
+                        .iter()
+                        .any(|job| job.session_id != state.session_id)
+                {
+                    let snapshot = self.desktop.core.snapshot();
+                    self.overlay.jobs = snapshot
+                        .processing_dictations
+                        .into_iter()
+                        .filter(|job| job.session_id != state.session_id && pending(job))
+                        .collect();
+                    if let Some(job) = self.overlay.jobs.first() {
+                        let next = payload(job);
+                        if state.phase == D::Failed
+                            && let Some(message) = state.message.as_ref()
+                        {
+                            self.toast(message.clone(), true, cx);
+                        }
+                        self.present_capsule(next, event.sequence, cx);
+                        return;
+                    }
+                }
+                if state.phase == D::Idle {
+                    if let Some(job) = self.overlay.jobs.first() {
+                        self.present_capsule(payload(job), event.sequence, cx);
+                    } else if self.overlay.frame.as_ref().is_some_and(|f| {
+                        !f.state.selection_polish
+                            && matches!(
+                                f.state.phase.as_str(),
+                                "recording" | "transcribing" | "polishing"
+                            )
+                    }) {
+                        self.dismiss_after(140, cx);
+                    }
+                    return;
+                }
+                if state.phase == D::Completed
+                    && self
+                        .overlay
+                        .frame
+                        .as_ref()
+                        .is_some_and(|f| f.state.phase == "completed")
+                {
+                    return;
+                }
+                if capture {
+                    let mut frame = state.clone();
+                    style_menu::project_current_style(
+                        &mut frame,
+                        &self.desktop.core.snapshot().dictation,
+                    );
+                    self.present_capsule(payload(&frame), event.sequence, cx);
+                } else {
+                    self.present_capsule(payload(state), event.sequence, cx);
+                }
+            }
+            Event::DictationJobsChanged(jobs) => {
+                self.overlay.jobs = jobs.iter().filter(|v| pending(v)).cloned().collect();
+                let active = self.desktop.core.snapshot().dictation;
+                if !matches!(active.phase, D::Recording | D::Starting) && !self.overlay.preview {
+                    if self.overlay.audio.take().is_some() {
+                        self.desktop.platform.recording(false, false);
+                    }
+                    if let Some(job) = self.overlay.jobs.first() {
+                        self.present_capsule(payload(job), event.sequence, cx);
+                    } else if active.session_id.is_none()
+                        && self.overlay.frame.as_ref().is_some_and(|f| {
+                            !f.leaving
+                                && !f.state.selection_polish
+                                && !f.state.qa
+                                && panel::processing(&f.state.phase)
+                        })
+                    {
+                        self.dismiss_after(0, cx);
+                    }
+                } else if let Some(frame) = self
+                    .overlay
+                    .frame
+                    .as_mut()
+                    .filter(|f| !f.state.selection_polish)
+                {
+                    project_jobs(Rc::make_mut(frame), &self.overlay.jobs);
+                    self.overlay.refresh(self.lang, cx);
+                }
+            }
+            Event::DictationCompleted(result) if Some(result.session_id) == self.overlay.owner => {
+                let mut status = payload(&State::default());
+                status.state = Phase::Done;
+                status.session_id = Some(result.session_id.to_string());
+                use openless_core::types::InsertStatus;
+                match result.inserted {
+                    InsertStatus::Inserted => {
+                        status.inserted_chars = Some(result.polished_text.chars().count() as u32)
+                    }
+                    InsertStatus::PasteSent => {
+                        status.message = Some(self.t("history.pasteSent").to_string())
+                    }
+                    InsertStatus::CopiedFallback => {
+                        status.message = Some(self.t("common.copied").to_string())
+                    }
+                    InsertStatus::NotRequested => {
+                        status.message = Some(self.t("common.saved").to_string())
+                    }
+                }
+                status.elapsed_ms = result.duration_ms;
+                self.present_capsule(status, event.sequence, cx);
+            }
+            Event::TranscriptDelta(delta)
+                if event.session_id.is_some()
+                    && event.session_id == self.overlay.owner
+                    && self.prefs.capsule_transcript_enabled
+                    && event.sequence > self.overlay.transcript_through =>
+            {
+                if self.overlay.transcript.apply(delta).is_err() {
+                    if !event.session_id.is_some_and(|id| self.seed_caption(id)) {
+                        return;
+                    }
+                } else {
+                    self.overlay.transcript_through = event.sequence;
+                }
+                if event.session_id == self.overlay.caption_hidden {
+                    return;
+                }
+                if let Some(frame) = self.overlay.frame.as_mut().filter(|f| {
+                    !f.leaving
+                        && !f.state.selection_polish
+                        && matches!(
+                            f.state.phase.as_str(),
+                            "recording" | "transcribing" | "polishing"
+                        )
+                }) {
+                    let text = transcript_tail(self.overlay.transcript.text());
+                    if frame.transcript == text {
+                        return;
+                    }
+                    let frame = Rc::make_mut(frame);
+                    frame.transcript = text;
+                    frame.sequence = event.sequence;
+                    self.overlay.refresh(self.lang, cx);
+                }
+            }
+            Event::VoiceActivationStateChanged(status) => {
+                if let Some(enabled) = self
+                    .desktop
+                    .platform
+                    .activation_feedback(&self.desktop.core, status)
+                    && self.prefs.show_capsule
+                    && !self.overlay.preview
+                    && self.overlay.audio.is_none()
+                    && self.overlay.selection.is_none()
+                    && !self.overlay.cards.visible()
+                    && self.overlay.jobs.is_empty()
+                    && self.desktop.core.less_computer_active_session().is_none()
+                    && matches!(
+                        self.desktop.core.snapshot().dictation.phase,
+                        D::Idle | D::Failed | D::Cancelled | D::Completed
+                    )
+                    && !self.overlay.frame.as_ref().is_some_and(|frame| {
+                        frame.state.selection_polish
+                            || matches!(
+                                frame.state.phase.as_str(),
+                                "recording" | "transcribing" | "polishing"
+                            )
+                    })
+                {
+                    let mut message = payload(&State::default());
+                    message.state = Phase::Done;
+                    message.message = Some(
+                        self.t(if enabled {
+                            "settings.recording.voiceActivationListening"
+                        } else {
+                            "settings.recording.voiceActivationPaused"
+                        })
+                        .to_string(),
+                    );
+                    self.present_capsule(message, event.sequence, cx)
+                }
+                if self.page == crate::shell::Page::Settings {
+                    cx.notify()
+                }
+            }
+            Event::PreferencesChanged(_) => {
+                style_menu::refresh();
+                self.overlay.language = "";
+            }
+            Event::RecordingControlRequested(request) => {
+                self.control_recording(
+                    request.session_id,
+                    request.action == RecordingControlAction::Cancel,
+                );
+            }
+            Event::SelectionStateChanged(selection)
+                if self.overlay.audio.is_none() && !self.overlay.preview =>
+            {
+                use openless_core::SelectionPhase::*;
+                let mut status = payload(&State::default());
+                status.selection_polish = true;
+                status.session_id = selection.session_id.map(|s| s.to_string());
+                let (phase, text) = match selection.phase {
+                    Capturing => {
+                        self.overlay.selection_pending = selection.session_id;
+                        if let Some(id) = selection.session_id {
+                            let seq = event.sequence;
+                            cx.spawn(async move |view, cx| {
+                                Timer::after(Duration::from_millis(90)).await;
+                                let _ = view.update(cx, |s, cx| {
+                                    if s.overlay.selection_pending != Some(id)
+                                        || s.overlay.audio.is_some()
+                                        || s.overlay.preview
+                                    {
+                                        return;
+                                    }
+                                    s.overlay.selection_pending = None;
+                                    let mut pending = payload(&State::default());
+                                    pending.selection_polish = true;
+                                    pending.session_id = Some(id.to_string());
+                                    pending.state = Phase::Polishing;
+                                    pending.message = Some(
+                                        s.t("capsule.selectionPolish.polishing").to_string(),
+                                    );
+                                    s.present_capsule(pending, seq, cx);
+                                });
+                            })
+                            .detach();
+                        }
+                        return;
+                    }
+                    Applying => {
+                        self.overlay.selection_pending = None;
+                        (
+                            Phase::Polishing,
+                            self.t("capsule.selectionPolish.polishing").to_string(),
+                        )
+                    }
+                    Preview => {
+                        self.overlay.selection_pending = None;
+                        return;
+                    }
+                    Completed => {
+                        self.overlay.selection_pending = None;
+                        let text = match selection.insert_outcome {
+                            Some(openless_core::InsertOutcome::CopiedFallback) => {
+                                self.t("common.copied")
+                            }
+                            Some(openless_core::InsertOutcome::PasteSent) => {
+                                self.t("history.pasteSent")
+                            }
+                            _ => selection
+                                .source_text
+                                .as_deref()
+                                .and_then(|src| {
+                                    crate::selection_voice::original_recovery_message(
+                                        self.lang, src,
+                                    )
+                                })
+                                .unwrap_or_else(|| self.t("capsule.selectionPolish.replaced")),
+                        };
+                        (Phase::Done, text.to_string())
+                    }
+                    Failed => {
+                        self.overlay.selection_pending = None;
+                        if self.overlay.selection_inflight > 0 || self.overlay.selection.is_some() {
+                            return;
+                        }
+                        (
+                            Phase::Error,
+                            self.t("capsule.selectionPolish.failed").to_string(),
+                        )
+                    }
+                    Cancelled | Idle => {
+                        self.overlay.selection_pending = None;
+                        if self.overlay.frame.as_ref().is_some_and(|f| {
+                            f.state.selection_polish
+                                && !f.leaving
+                                && panel::processing(&f.state.phase)
+                        }) {
+                            self.dismiss_after(0, cx);
+                        }
+                        return;
+                    }
+                };
+                status.state = phase;
+                status.message = Some(text);
+                self.present_capsule(status, event.sequence, cx);
+            }
+            Event::BackendStopping => {
+                if let Some(preview) = self.overlay.selection.take() {
+                    preview.dismiss(cx);
+                }
+                self.overlay.close(cx);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn preview_capsule(&mut self, cx: &mut Context<Self>) {
+        if self.overlay.audio.is_some() || !self.overlay.jobs.is_empty() {
+            return;
+        }
+        let mut state = State::default();
+        state.phase = D::Recording;
+        state.recording_ready = true;
+        state.session_id = Some(SessionId::new());
+        self.overlay.preview = true;
+        let mut frame = make_frame(payload(&state), 0, &self.prefs);
+        frame.interactive = false;
+        let caption = self.t("overview.guide.tryDictationTitle");
+        let stream = frame.show_transcript && !platform::reduced_motion();
+        if !stream {
+            frame.transcript = caption.to_string();
+        }
+        self.overlay.epoch += 1;
+        self.overlay.owner = state.session_id;
+        self.overlay
+            .show(frame, &self.desktop, &self.prefs, self.lang, cx);
+        let epoch = self.overlay.epoch;
+        cx.spawn(async move |view, cx| {
+            let start = std::time::Instant::now();
+            if stream {
+                let units: Vec<_> = caption
+                    .grapheme_indices(true)
+                    .map(|(offset, unit)| offset + unit.len())
+                    .collect();
+                let chunk = units.len().div_ceil(14).max(1);
+                for batch in units.chunks(chunk) {
+                    Timer::after(Duration::from_millis(90)).await;
+                    let end = batch[batch.len() - 1];
+                    if !view
+                        .update(cx, |s, cx| {
+                            if s.overlay.epoch != epoch || !s.overlay.preview {
+                                return false;
+                            }
+                            if let Some(frame) = s.overlay.frame.as_mut().map(Rc::make_mut) {
+                                frame.transcript = caption[..end].to_string();
+                            }
+                            s.overlay.refresh(s.lang, cx);
+                            true
+                        })
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
+                }
+            }
+            Timer::after(Duration::from_millis(2700).saturating_sub(start.elapsed())).await;
+            let _ = view.update(cx, |s, cx| {
+                if s.overlay.epoch == epoch && s.overlay.preview {
+                    if let Some(frame) = s.overlay.frame.as_mut().map(Rc::make_mut) {
+                        frame.state.phase = "polishing".into();
+                        frame.transcript.clear();
+                    }
+                    s.overlay.refresh(s.lang, cx);
+                }
+            });
+            Timer::after(Duration::from_millis(1500)).await;
+            let _ = view.update(cx, |s, cx| {
+                if s.overlay.epoch == epoch && s.overlay.preview {
+                    if let Some(frame) = s.overlay.frame.as_mut().map(Rc::make_mut) {
+                        frame.state.phase = "completed".into();
+                        frame.state.inserted_chars = Some(
+                            s.lang.t("overview.guide.tryDictationTitle").chars().count() as u32,
+                        );
+                    }
+                    s.overlay.refresh(s.lang, cx);
+                    s.dismiss_after(950, cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+fn project_jobs(frame: &mut Frame, jobs: &[State]) {
+    let current = uuid::Uuid::parse_str(&frame.session_id)
+        .ok()
+        .map(SessionId::from_uuid);
+    let mut other = jobs
+        .iter()
+        .filter(|job| job.session_id.is_some() && job.session_id != current);
+    let first = other.next();
+    frame.processing_count = usize::from(first.is_some()) + other.count();
+    frame.processing_translation = first.is_some_and(|j| j.translation_active);
+    frame.processing_session_id = first.and_then(|j| j.session_id).map(|id| id.to_string());
+}
+fn transcript_tail(value: &str) -> String {
+    let value = value.trim();
+    let start = value
+        .grapheme_indices(true)
+        .rev()
+        .nth(rail::TAIL - 1)
+        .map_or(0, |(i, _)| i);
+    let tail = &value[start..];
+    if tail.contains('\r') {
+        tail.replace("\r\n", "\n").replace(['\r', '\n'], " ")
+    } else {
+        tail.replace('\n', " ")
+    }
+}
+
+pub(crate) struct Preview {
+    waveform: openless_capsule::motion::Waveform,
+    start: std::time::Instant,
+}
+
+impl Preview {
+    pub fn new() -> Self {
+        Self {
+            start: std::time::Instant::now(),
+            waveform: Default::default(),
+        }
+    }
+}
+
+impl Render for Preview {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::widgets::{dp, row};
+        use openless_capsule::Action;
+        let reduced = platform::reduced_motion();
+        let time = self.start.elapsed().as_secs_f64().min(2.);
+        if !reduced && time < 2. && w.is_window_active() {
+            w.request_animation_frame();
+        }
+        let p = crate::widgets::Palette::new(gpui_component::Theme::global(cx).is_dark());
+        row()
+            .id("recording-sample")
+            .w(dp(256.))
+            .max_w_full()
+            .h(dp(86.))
+            .rounded(dp(20.))
+            .bg(p.surface)
+            .justify_center()
+            .overflow_hidden()
+            .on_hover(cx.listener(|s, on, _, cx| {
+                if *on {
+                    s.start = std::time::Instant::now();
+                    s.waveform = Default::default();
+                    cx.notify();
+                }
+            }))
+            .child(
+                panel::pill_surface(116., p)
+                    .child(
+                        panel::control_face(Action::Cancel, p)
+                            .0
+                            .absolute()
+                            .left(px(3.))
+                            .top(px(3.)),
+                    )
+                    .child(draw::waveform(
+                        self.waveform.heights(time, 0.2, true, reduced),
+                        panel::wave_ink(p),
+                    ))
+                    .child(
+                        panel::control_face(Action::Confirm, p)
+                            .0
+                            .absolute()
+                            .right(px(3.))
+                            .top(px(3.)),
+                    ),
+            )
+    }
+}

@@ -124,6 +124,8 @@ struct UserPreferencesWire {
     #[serde(default)]
     translation_target_language: String,
     #[serde(default)]
+    translation_target_languages: Vec<String>,
+    #[serde(default)]
     chinese_script_preference: ChineseScriptPreference,
     #[serde(default)]
     output_language_preference: OutputLanguagePreference,
@@ -227,6 +229,10 @@ struct UserPreferencesWire {
     sherpa_onnx_keep_loaded_secs: u32,
     #[serde(default)]
     local_asr_fallback_enabled: bool,
+    #[serde(default)]
+    asr_failover_channels: Vec<BackupChannel>,
+    #[serde(default)]
+    llm_failover_channels: Vec<BackupChannel>,
     #[serde(default)]
     update_channel: UpdateChannel,
     #[serde(default)]
@@ -604,6 +610,7 @@ impl UserPreferencesWire {
             windows_show_openless_in_keyboard_list: wire.windows_show_openless_in_keyboard_list,
             working_languages: wire.working_languages,
             translation_target_language: wire.translation_target_language,
+            translation_target_languages: wire.translation_target_languages,
             chinese_script_preference: wire.chinese_script_preference,
             output_language_preference: wire.output_language_preference,
             qa_hotkey: if profile.hotkeys.supports_qa_hotkey {
@@ -665,6 +672,8 @@ impl UserPreferencesWire {
             sherpa_onnx_language_hint: wire.sherpa_onnx_language_hint,
             sherpa_onnx_keep_loaded_secs: wire.sherpa_onnx_keep_loaded_secs,
             local_asr_fallback_enabled: wire.local_asr_fallback_enabled,
+            asr_failover_channels: wire.asr_failover_channels,
+            llm_failover_channels: wire.llm_failover_channels,
             update_channel: wire.update_channel,
             update_channel_explicit,
             history_retention_days: wire.history_retention_days,

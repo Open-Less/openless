@@ -1,5 +1,4 @@
-//! Host-owned assembly. Shared by native entry points, the legacy Tauri host,
-//! and cross-platform compatibility tests; never included in Core production.
+//! Platform profiles used by native entry points and compatibility checks.
 #![allow(dead_code)]
 
 use openless_core::shared_types::{
@@ -17,9 +16,9 @@ mod ios;
 mod linux;
 #[path = "../../../linux/host/src/app_catalog.rs"]
 pub mod linux_catalog;
-#[path = "../../../macos/src-tauri/src/platform_profile.rs"]
+#[path = "../../../macos/host/src/platform_profile.rs"]
 mod macos;
-#[path = "../../../windows/src-tauri/src/platform_profile.rs"]
+#[path = "../../../windows/host/src/platform_profile.rs"]
 mod windows;
 
 #[path = "../platform_policy.rs"]
@@ -159,6 +158,7 @@ fn desktop_hotkeys(
     hint: &str,
 ) -> HotkeyPlatformProfile {
     HotkeyPlatformProfile {
+        supports_qa_hotkey: true,
         capability: HotkeyCapability {
             adapter,
             available_triggers,

@@ -1,19 +1,15 @@
-//! Temporary system-output mute guard while recording.
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MuteBackend {
     Wpctl,
     Pactl,
 }
 
-/// Guard that restores the previous default-sink mute state on drop.
 #[derive(Debug)]
 pub struct AudioMuteGuard {
     inner: Option<platform::PlatformMuteGuard>,
 }
 
 impl AudioMuteGuard {
-    /// Mute the default output sink unless already muted, returning a restore guard.
     pub fn activate() -> Result<Self, String> {
         Ok(Self {
             inner: Some(platform::activate()?),
@@ -42,9 +38,6 @@ pub fn parse_pactl_muted(output: &str) -> bool {
     lower.contains("yes") || output.contains("是")
 }
 
-/// Extract the PipeWire object id returned by `wpctl inspect`. A numeric
-/// object id remains stable across a default-sink change, unlike the
-/// `@DEFAULT_AUDIO_SINK@` alias.
 fn parse_wpctl_object_id(output: &str) -> Option<String> {
     output.lines().find_map(|line| {
         let value = line.trim().strip_prefix("object.id = ")?.trim();
@@ -61,8 +54,6 @@ mod platform {
     #[derive(Debug)]
     pub struct PlatformMuteGuard {
         backend: MuteBackend,
-        /// Stable sink identity captured before muting. Never restore through
-        /// the then-current default after the user changes outputs.
         target: String,
         was_muted: bool,
     }

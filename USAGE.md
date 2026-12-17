@@ -32,11 +32,11 @@ Separately distributed dev builds may use ad-hoc signing.
 
 ### Linux
 
-Linux runs on a Rust host with a Qt6 WebEngine frontend (`openless-all/linux/host` + `openless-all/linux/qt` + `openless-all/linux/web`, with GTK and CLI fallbacks) and Fcitx5 integration.
+Install the desktop DEB or RPM for the GPUI interface and Fcitx5 integration. Use the CLI edition for a headless installation. Both editions use the same profile.
 
-1. Build or package `.deb`/`.rpm` from source using [openless-all/README.md#shared-backend-and-linux-host](openless-all/README.md#shared-backend-and-linux-host) and [docs/linux-cli-and-fallbacks.md](docs/linux-cli-and-fallbacks.md).
-2. Requires glibc ≥ 2.39 (Ubuntu 24.04 or equivalent).
-3. Global hotkeys are handled by the `fcitx5` plugin — enable the OpenLess addon in `fcitx5` and bind a trigger key. Linux has no AppImage and no in-app updater.
+1. Follow the [package guide](openless-all/README.md#packages) or the [Linux CLI instructions](docs/linux-cli-and-fallbacks.md).
+2. Check the shortcut status in Settings. Enable the OpenLess addon if you use Fcitx5.
+3. Update with your distribution's package tools.
 
 ### Android (8.0+)
 
@@ -47,8 +47,8 @@ Linux runs on a Rust host with a Qt6 WebEngine frontend (`openless-all/linux/hos
 
 ### iOS (16+)
 
-1. The legacy iOS host and keyboard implementation has been cleared for a clean-slate rewrite.
-2. See [docs/design/ios-ui-architecture-redesign.md](docs/design/ios-ui-architecture-redesign.md), [openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md), and [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md) for the rewrite specification.
+1. Native iOS app, keyboard extension, and Rust `CoreHost` live under [`openless-all/ios/`](openless-all/ios/) (unsigned device `.ipa` builds via `./build ios` or `./build ios --cloud`; sign with Xcode / AltStore / SideStore / Sideloadly to install on an iPhone).
+2. See [docs/design/ios-ui-architecture-redesign.md](docs/design/ios-ui-architecture-redesign.md), [openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md), and [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md) for architecture entry points, keyboard notes, and external materials.
 
 ### HarmonyOS (adapting)
 

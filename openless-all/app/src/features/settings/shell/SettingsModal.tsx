@@ -20,7 +20,6 @@ import {
   CloudServicesTab,
   PrivacyTab,
   AdvancedTab,
-  ShortcutsTab,
   AppearanceTab,
   VoiceEnhancementDepthContext,
 } from './tabs';
@@ -118,7 +117,7 @@ export function SettingsModal({
     voiceSettingsOpen,
     setVoiceSettingsOpen,
   } = nav;
-  const experimentalAsr = useExperimentalAsr(platformCaps?.platform === 'desktop' && os === 'mac');
+  const experimentalAsr = useExperimentalAsr(false);
   const showingLocalModelsHeader = activeAdvancedPage?.id === 'localModels';
 
   useEffect(() => {
@@ -146,8 +145,7 @@ export function SettingsModal({
     };
   }, [showingLocalModelsHeader]);
 
-  const canDeleteSupportLibrary =
-    showingLocalModelsHeader && sherpaStatus?.phase === 'ready';
+  const canDeleteSupportLibrary = showingLocalModelsHeader && sherpaStatus?.phase === 'ready';
 
   const onDeleteSupportLibrary = async () => {
     if (deletingSupportLib) return;
@@ -184,7 +182,7 @@ export function SettingsModal({
     surfaceRef,
     closing,
     mobile,
-    initialFocus: mobile ? closeRef : searchRef,
+    initialFocus: closeRef,
     onEscape: nav.onEscape,
     onPaintedChange,
   });
@@ -227,7 +225,7 @@ export function SettingsModal({
           ref={overlayRef}
           className="ol-settings-workspace"
           style={{
-            position: layer.boundary ? 'absolute' : mobile ? 'fixed' : 'absolute',
+            position: layer.boundary ? 'absolute' : 'fixed',
             inset: 0,
             background: 'var(--ol-surface)',
             display: 'flex',
@@ -244,7 +242,7 @@ export function SettingsModal({
               role="dialog"
               aria-label={t('shell.footer.settings')}
               className="ol-settings-surface"
-              data-ol-mobile={mobile ? 'true' : undefined}
+              data-ol-mobile={'true'}
               onClick={(event) => event.stopPropagation()}
               tabIndex={-1}
               style={{
@@ -254,7 +252,7 @@ export function SettingsModal({
                 maxHeight: '100%',
                 minHeight: 0,
                 background: 'var(--ol-settings-content-bg)',
-                borderRadius: mobile ? undefined : 0,
+                borderRadius: undefined,
                 border: 'none',
                 boxShadow: 'none',
                 display: 'flex',
@@ -266,7 +264,7 @@ export function SettingsModal({
             the sidebar and content each run to the top, with title/auto-save/close
             folded into the right column's top. Mobile keeps the full-width header
             (title + close + full-row search). */}
-              {mobile && (
+              {
                 <header
                   style={{
                     display: 'flex',
@@ -301,13 +299,13 @@ export function SettingsModal({
                   </Button>
                   <div style={{ order: 2, flex: '1 0 100%', minWidth: 0 }}>{searchBox}</div>
                 </header>
-              )}
+              }
               <div
                 style={{
                   flex: 1,
                   minHeight: 0,
                   display: 'flex',
-                  flexDirection: mobile ? 'column' : 'row',
+                  flexDirection: 'column',
                 }}
               >
                 <aside
@@ -316,35 +314,23 @@ export function SettingsModal({
                     flexShrink: 0,
                     minHeight: 0,
                     overflow: 'auto',
-                    padding: mobile ? '8px 12px' : os === 'mac' ? '48px 12px 16px' : '20px 12px',
+                    padding: '8px 12px',
                     background: 'var(--ol-settings-rail-bg)',
-                    borderRight: mobile ? undefined : '0.5px solid var(--ol-line-soft)',
-                    borderBottom: mobile ? '0.5px solid var(--ol-line-soft)' : undefined,
+                    borderRight: undefined,
+                    borderBottom: '0.5px solid var(--ol-line-soft)',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 12,
                   }}
                 >
-                  {!mobile && (
-                    <button
-                      ref={closeRef}
-                      type="button"
-                      className="ol-settings-return ol-settings-rail-link"
-                      onClick={closeSettings}
-                    >
-                      <Icon name="chevLeft" size={16} />
-                      {t('uiRefinement.back')}
-                    </button>
-                  )}
-                  {!mobile && searchBox}
                   <nav
                     aria-label={t('modal.categoriesLabel')}
                     className="ol-thinscroll"
                     style={{
                       display: 'flex',
-                      flexDirection: mobile ? 'row' : 'column',
+                      flexDirection: 'row',
                       gap: 4,
-                      overflowX: mobile ? 'auto' : undefined,
+                      overflowX: 'auto',
                     }}
                   >
                     {/* States (idle / hover / selected) come from .ol-settings-rail-btn, the
@@ -360,16 +346,14 @@ export function SettingsModal({
                           className="ol-settings-rail-btn"
                           style={{
                             ...railButtonStyle,
-                            padding: mobile ? '8px 12px' : '12px',
+                            padding: '8px 12px',
                           }}
                         >
-                          {!mobile && <Icon name={item.icon} size={16} />}
                           <span className="ol-settings-rail-label">{item.title}</span>
                         </button>
                       );
                     })}
                   </nav>
-                  {!mobile && <HelpLinks />}
                 </aside>
                 <div
                   ref={setChannelContainer}
@@ -403,30 +387,16 @@ export function SettingsModal({
                         position: 'relative',
                       }}
                     >
-                      {!mobile && !canDeleteSupportLibrary && (
-                        <span
-                          className="ol-settings-auto-save ol-settings-auto-save--pinned"
-                          style={{
-                            top: os === 'mac' ? 52 : 28,
-                          }}
-                        >
-                          {t('modal.autoSaveHint')}
-                        </span>
-                      )}
                       <TransitionViewport
                         mode="page"
                         header={
                           <>
                             {/* The toolbar title belongs to its page; static auto-save chrome stays pinned outside. */}
-                            {(!mobile || activeAdvancedPage || activeGeneralPage) && (
+                            {(activeAdvancedPage || activeGeneralPage) && (
                               <div
                                 className="ol-settings-page-toolbar"
                                 style={{
-                                  padding: mobile
-                                    ? '18px 16px 0'
-                                    : os === 'mac'
-                                      ? '48px 28px 0'
-                                      : '24px 28px 0',
+                                  padding: '18px 16px 0',
                                 }}
                               >
                                 <div className="ol-settings-page-title-group">
@@ -462,23 +432,16 @@ export function SettingsModal({
                                     <KubaiLineIcon name="trash" size={14} />
                                     <span>{t('experimentalAsr.deleteSupportLibrary')}</span>
                                   </Button>
-                                ) : !mobile ? (
-                                  <span
-                                    className="ol-settings-auto-save ol-settings-auto-save--spacer"
-                                    aria-hidden="true"
-                                  >
-                                    {t('modal.autoSaveHint')}
-                                  </span>
                                 ) : null}
                               </div>
                             )}
                             <div
                               className="ol-settings-page-subtitle-wrap"
                               style={{
-                                padding: mobile ? '16px 16px 12px' : '8px 28px 12px',
+                                padding: '16px 16px 12px',
                               }}
                             >
-                              {mobile && !activeAdvancedPage && !activeGeneralPage && (
+                              {!activeAdvancedPage && !activeGeneralPage && (
                                 <h2
                                   className="ol-settings-page-title ol-settings-page-title--compact"
                                   tabIndex={-1}
@@ -492,9 +455,7 @@ export function SettingsModal({
                                     className="ol-settings-page-subtitle"
                                     style={{
                                       margin:
-                                        mobile && !activeAdvancedPage && !activeGeneralPage
-                                          ? '7px 0 0'
-                                          : 0,
+                                        !activeAdvancedPage && !activeGeneralPage ? '7px 0 0' : 0,
                                     }}
                                     aria-live="polite"
                                   >
@@ -515,11 +476,7 @@ export function SettingsModal({
                           flex: 1,
                           minHeight: 0,
                           overflow: 'auto',
-                          padding: mobile
-                            ? '0 16px calc(20px + env(safe-area-inset-bottom, 0px))'
-                            : section === 'services'
-                              ? '0 28px 6px'
-                              : '0 28px 28px',
+                          padding: '0 16px calc(20px + env(safe-area-inset-bottom, 0px))',
                         }}
                       >
                         <VoiceEnhancementDepthContext.Provider
@@ -553,7 +510,9 @@ export function SettingsModal({
                                         marginBottom: 5,
                                       }}
                                     >
-                                      <span style={{ fontWeight: 'var(--ol-font-weight-semibold)' }}>
+                                      <span
+                                        style={{ fontWeight: 'var(--ol-font-weight-semibold)' }}
+                                      >
                                         {item.title}
                                       </span>
                                       {item.parentTitle && (
@@ -617,7 +576,6 @@ export function SettingsModal({
                               />
                             )}
                             {section === 'inputMethod' && <InputMethodTab />}
-                            {section === 'shortcuts' && <ShortcutsTab />}
                             {section === 'appearance' && <AppearanceTab />}
                             {section === 'services' && (
                               <ServicesTab
@@ -637,11 +595,9 @@ export function SettingsModal({
                                 onOpenAsr={openExperimentalAsrChannels}
                               />
                             )}
-                            {section === 'about' && (
-                              <AboutTab />
-                            )}
+                            {section === 'about' && <AboutTab />}
                           </div>
-                          {mobile && !searching && <HelpLinks />}
+                          {!searching && <HelpLinks />}
                         </VoiceEnhancementDepthContext.Provider>
                       </TransitionViewport>
                     </div>

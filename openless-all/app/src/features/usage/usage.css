@@ -279,7 +279,7 @@
   opacity: 0.14;
   transition:
     height var(--duration-sm) var(--ease-in-out),
-    opacity var(--duration-exit-sm) var(--ease-out);
+    opacity var(--duration-hover) var(--ease-out);
 }
 
 .ol-usage-chart[data-dense='true'] .ol-usage-chart-bar {
@@ -423,7 +423,7 @@
   border-radius: 99px;
   background: var(--ol-ink-4);
   opacity: 0.25;
-  transition: width var(--duration-sm) linear;
+  transition: width var(--duration-sm) var(--ease-in-out);
 }
 
 .ol-usage-meter-fill[data-active='true'] {

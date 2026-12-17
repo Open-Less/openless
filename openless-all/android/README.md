@@ -2,12 +2,13 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-The Android app uses a Tauri WebView for settings and native Kotlin services for the keyboard, overlay, and Accessibility integration. The [Android runtime flow](../../docs/architecture.md#移动端输入法) describes the runtime behavior.
+The Android app uses a Tauri WebView for settings and native Kotlin services for the keyboard, overlay, and Accessibility integration (alongside standalone native host work in [`app/`](app/) and [`rust/`](rust/)). See [Mobile clients](../../docs/architecture.md#mobile-clients) for the repository layout.
 
 ## Source map
 
 | Path | Responsibility |
 | --- | --- |
+| [`app/`](app/) and [`rust/`](rust/) | Standalone native Android host prototype, capture admission ([`NATIVE_CAPTURE_ADMISSION.md`](NATIVE_CAPTURE_ADMISSION.md)), and Rust JNI host ([`rust/PORTING.md`](rust/PORTING.md)) |
 | [`kotlin/`](kotlin/) | Keyboard, resident runtime, warmup activity, overlay, Accessibility, Shizuku and native tests |
 | [`aidl/`](aidl/) and [`manifests/`](manifests/) | Binder interfaces, Android permissions and services, XML resources |
 | [`frontend/`](frontend/) | Permission, microphone and overlay controls imported through the Vite `@android` alias |

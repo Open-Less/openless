@@ -6,58 +6,64 @@ function assertEqual(actual: unknown, expected: unknown, name: string) {
   }
 }
 
-assertEqual(
-  parseAdvancedAsrConfig(null),
-  { verboseJson: false, chunkDurationMs: null, enableItn: true },
-  'null raw falls back to conservative defaults',
-);
+const defaults = {
+  verboseJson: false,
+  chunkDurationMs: null,
+  enableItn: true,
+  enableDdc: false,
+  enableNonstream: false,
+};
 
-assertEqual(
-  parseAdvancedAsrConfig(''),
-  { verboseJson: false, chunkDurationMs: null, enableItn: true },
-  'empty raw falls back to conservative defaults',
-);
+assertEqual(parseAdvancedAsrConfig(null), defaults, 'null raw falls back to conservative defaults');
+
+assertEqual(parseAdvancedAsrConfig(''), defaults, 'empty raw falls back to conservative defaults');
 
 assertEqual(
   parseAdvancedAsrConfig('not-json'),
-  { verboseJson: false, chunkDurationMs: null, enableItn: true },
+  defaults,
   'invalid JSON falls back to conservative defaults',
 );
 
 assertEqual(
   parseAdvancedAsrConfig('[1,2]'),
-  { verboseJson: false, chunkDurationMs: null, enableItn: true },
+  defaults,
   'non-object JSON falls back to conservative defaults',
 );
 
 assertEqual(
   parseAdvancedAsrConfig('{"verboseJson":true}'),
-  { verboseJson: true, chunkDurationMs: null, enableItn: true },
+  { ...defaults, verboseJson: true },
   'missing chunkDurationMs stays null',
 );
 
 assertEqual(
   parseAdvancedAsrConfig('{"chunkDurationMs":0}'),
-  { verboseJson: false, chunkDurationMs: null, enableItn: true },
+  defaults,
   'zero chunk duration means no chunking',
 );
 
 assertEqual(
   parseAdvancedAsrConfig('{"chunkDurationMs":30000.9,"verboseJson":false}'),
-  { verboseJson: false, chunkDurationMs: 30000, enableItn: true },
+  { ...defaults, chunkDurationMs: 30000 },
   'chunk duration is floored to integer',
 );
 
 assertEqual(
   parseAdvancedAsrConfig('{"verboseJson":"yes"}'),
-  { verboseJson: false, chunkDurationMs: null, enableItn: true },
+  defaults,
   'non-boolean verboseJson falls back to false',
 );
 
 assertEqual(
   parseAdvancedAsrConfig('{"enableItn":false}'),
-  { verboseJson: false, chunkDurationMs: null, enableItn: false },
+  { ...defaults, enableItn: false },
   'explicit false enableItn is honored',
+);
+
+assertEqual(
+  parseAdvancedAsrConfig('{"enableDdc":true,"enableNonstream":true}'),
+  { ...defaults, enableDdc: true, enableNonstream: true },
+  'explicit true enableDdc and enableNonstream are honored',
 );
 
 assertEqual(
@@ -66,8 +72,43 @@ assertEqual(
       verboseJson: true,
       chunkDurationMs: 30000,
       enableItn: false,
+      enableDdc: true,
+      enableNonstream: true,
     }),
   ),
-  { verboseJson: true, chunkDurationMs: 30000, enableItn: false },
+  {
+    verboseJson: true,
+    chunkDurationMs: 30000,
+    enableItn: false,
+    enableDdc: true,
+    enableNonstream: true,
+  },
   'serialize/parse round-trip preserves config',
 );
+
+assertEqual(
+  JSON.parse(
+    serializeAdvancedAsrConfig(
+      { ...defaults, enableNonstream: true },
+      '{"bailianProtocol":"async-transcription","futureOption":{"enabled":true},"enableNonstream":false}',
+    ),
+  ),
+  {
+    bailianProtocol: 'async-transcription',
+    futureOption: { enabled: true },
+    enableNonstream: true,
+    verboseJson: false,
+    chunkDurationMs: null,
+    enableItn: true,
+    enableDdc: false,
+  },
+  'saving ASR options preserves fields owned by other providers and future versions',
+);
+
+for (const raw of ['not-json', '[1,2]', 'null']) {
+  assertEqual(
+    JSON.parse(serializeAdvancedAsrConfig(defaults, raw)),
+    defaults,
+    `saving replaces invalid config ${raw} with a config object`,
+  );
+}

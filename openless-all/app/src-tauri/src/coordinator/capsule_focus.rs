@@ -2,43 +2,10 @@
 
 use super::*;
 
-#[cfg(target_os = "windows")]
-pub(crate) fn capture_external_focus_target() -> Option<usize> {
-    use windows::Win32::System::Threading::GetCurrentProcessId;
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.0.is_null() {
-            return None;
-        }
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == GetCurrentProcessId() {
-            return None;
-        }
-        Some(hwnd.0 as usize)
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
 pub(crate) fn capture_external_focus_target() -> Option<usize> {
     None
 }
 
-#[cfg(target_os = "windows")]
-pub(crate) fn capture_focus_target() -> Option<usize> {
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-
-    let foreground = unsafe { GetForegroundWindow() };
-    if foreground.0.is_null() {
-        None
-    } else {
-        Some(foreground.0 as usize)
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
 pub(crate) fn capture_focus_target() -> Option<usize> {
     None
 }
@@ -53,47 +20,6 @@ pub(crate) fn capture_frontmost_app() -> Option<String> {
     }
 }
 
-#[cfg(target_os = "windows")]
-pub(crate) fn restore_focus_target_if_possible(target: Option<usize>) -> bool {
-    use std::ffi::c_void;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
-    };
-
-    let Some(raw_target) = target else {
-        log::warn!("[coord] no original Windows insertion target captured");
-        return false;
-    };
-    let hwnd = HWND(raw_target as *mut c_void);
-    if hwnd.0.is_null() {
-        return false;
-    }
-    if !unsafe { IsWindow(hwnd).as_bool() } {
-        log::warn!("[coord] original Windows insertion target is no longer a valid window");
-        return false;
-    }
-
-    let foreground = unsafe { GetForegroundWindow() };
-    if foreground == hwnd {
-        return true;
-    }
-
-    if unsafe { IsIconic(hwnd).as_bool() } {
-        let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
-    }
-    let _ = unsafe { SetForegroundWindow(hwnd) };
-    std::thread::sleep(std::time::Duration::from_millis(60));
-
-    let foreground = unsafe { GetForegroundWindow() };
-    if foreground != hwnd {
-        log::warn!("[coord] failed to restore original Windows insertion target before paste");
-        return false;
-    }
-    true
-}
-
-#[cfg(not(target_os = "windows"))]
 pub(crate) fn restore_focus_target_if_possible(_target: Option<usize>) -> bool {
     true
 }
@@ -153,10 +79,6 @@ fn emit_capsule_with_context(
     )
 }
 
-fn defer_capsule_payload_if_fallback_active(inner: &Arc<Inner>, payload: &CapsulePayload) -> bool {
-    inner.host.defer_capsule_if_fallback_active(payload)
-}
-
 fn emit_capsule_with_context_locked(
     inner: &Arc<Inner>,
     state: CapsuleState,
@@ -178,8 +100,12 @@ fn emit_capsule_with_context_locked(
         inserted_chars,
         translation: !selection_polish && dictation.translation_active,
         skip_auto_style: !selection_polish && dictation.skip_auto_style,
-        style_pack_id: (!selection_polish).then_some(dictation.style_pack_id).flatten(),
-        style_pack_name: (!selection_polish).then_some(dictation.style_pack_name).flatten(),
+        style_pack_id: (!selection_polish)
+            .then_some(dictation.style_pack_id)
+            .flatten(),
+        style_pack_name: (!selection_polish)
+            .then_some(dictation.style_pack_name)
+            .flatten(),
         operating: !selection_polish && inner.backend.less_computer_active_session().is_some(),
         warming: !selection_polish
             && state == CapsuleState::Recording
@@ -260,10 +186,7 @@ fn publish_capsule_payload_locked(inner: &Arc<Inner>, payload: CapsulePayload) -
     inner
         .selection_polish_capsule_active
         .store(selection_polish, Ordering::SeqCst);
-    let prev_state = inner.last_capsule_state.lock().replace(state);
-    #[cfg(all(not(mobile), target_os = "windows"))]
-    let selection_voice_active = inner.selection_voice_capture.lock().is_some();
-    #[cfg(not(all(not(mobile), target_os = "windows")))]
+    *inner.last_capsule_state.lock() = Some(state);
     let selection_voice_active = false;
     let session_active = inner.backend.snapshot().dictation.phase
         != openless_core::DictationPhase::Idle
@@ -272,82 +195,9 @@ fn publish_capsule_payload_locked(inner: &Arc<Inner>, payload: CapsulePayload) -
         || selection_voice_active;
     let esc_exclusive = esc_exclusive_for_capsule(state, session_active);
     crate::hotkey::set_esc_exclusive(esc_exclusive);
-    defer_capsule_payload_if_fallback_active(inner, &payload);
-    #[cfg(target_os = "windows")]
-    {
-        let inner_for_main = Arc::clone(inner);
-        inner.host.on_main_thread(move || {
-            present_capsule_payload(&inner_for_main, payload, event_epoch, prev_state)
-        });
-    }
-    #[cfg(not(target_os = "windows"))]
-    present_capsule_payload(inner, payload, event_epoch, prev_state);
-    event_epoch
-}
-
-fn present_capsule_payload(
-    inner: &Arc<Inner>,
-    payload: CapsulePayload,
-    event_epoch: u64,
-    prev_state: Option<CapsuleState>,
-) {
-    let state = payload.state;
-    if terminal_dispatch_is_stale(inner, state, event_epoch) {
-        return;
-    }
-    #[cfg(not(mobile))]
-    if inner
-        .host
-        .present_native_capsule(&payload, event_epoch, prev_state)
-    {
-        inner.host.emit_capsule_state_to_main(&payload);
-        return;
-    }
-    let Some(capsule) = inner.host.capsule_window() else {
-        return;
-    };
-
-    #[cfg(target_os = "android")]
     crate::android::notify_capsule_state(&payload);
-
-    let entering = state != CapsuleState::Idle
-        && prev_state.is_none_or(|previous| previous == CapsuleState::Idle);
-    let inner_for_window = Arc::clone(inner);
-    let mut window_payload = payload.clone();
-    let _ = capsule.run_on_main_thread(move |capsule| {
-        if terminal_dispatch_is_stale(&inner_for_window, state, event_epoch)
-            || !capsule.is_available_for(state)
-        {
-            return;
-        }
-        let preferences = inner_for_window.backend.get_preferences();
-        if entering {
-            window_payload.capsule_style = preferences.capsule_style;
-        } else {
-            inner_for_window
-                .host
-                .emit_capsule_state_to_capsule(&window_payload);
-        }
-        let show_capsule = window_payload.selection_polish || preferences.show_capsule;
-        capsule.apply_capsule_payload(
-            &window_payload,
-            show_capsule,
-            preferences.capsule_style,
-            entering,
-        );
-        if entering {
-            inner_for_window
-                .host
-                .emit_capsule_state_to_capsule(&window_payload);
-        }
-    });
-
     inner.host.emit_capsule_state_to_main(&payload);
-}
-
-fn terminal_dispatch_is_stale(inner: &Inner, state: CapsuleState, epoch: u64) -> bool {
-    (state == CapsuleState::Idle || core_capsule_hide_delay(state).is_some())
-        && inner.capsule_event_epoch.load(Ordering::SeqCst) != epoch
+    event_epoch
 }
 
 pub(super) fn selection_polish_capsule_epoch_is_current(
@@ -359,9 +209,6 @@ pub(super) fn selection_polish_capsule_epoch_is_current(
 }
 
 pub(super) fn hide_capsule_if_all_sessions_idle(inner: &Arc<Inner>, expected_epoch: u64) {
-    #[cfg(all(not(mobile), target_os = "windows"))]
-    let selection_voice_idle = inner.selection_voice_capture.lock().is_none();
-    #[cfg(not(all(not(mobile), target_os = "windows")))]
     let selection_voice_idle = true;
     let dictation_idle = inner.backend.snapshot().dictation.phase
         == openless_core::DictationPhase::Idle
@@ -512,101 +359,12 @@ mod epoch_tests {
                 let _guard = lock.lock();
                 write(CapsuleState::Error);
             }
-            assert!(
-                emit_capsule_at_epoch(&lock, &epoch, Some(qa_epoch), || {
-                    Some(write(CapsuleState::Idle))
-                })
-                .is_none()
-            );
+            assert!(emit_capsule_at_epoch(&lock, &epoch, Some(qa_epoch), || {
+                Some(write(CapsuleState::Idle))
+            })
+            .is_none());
             assert_eq!(*visible.lock(), CapsuleState::Error);
             assert_eq!(epoch.load(Ordering::SeqCst), 2);
-        }
-    }
-}
-
-#[cfg(any())]
-mod tests {
-    use super::*;
-    use crate::types::{CapsulePayload, CapsuleState, CapsuleStyle};
-
-    fn payload(state: CapsuleState) -> CapsulePayload {
-        CapsulePayload {
-            reference_count: 0,
-            reference_notice: None,
-            session_id: None,
-            state,
-            level: 0.0,
-            elapsed_ms: 0,
-            message: None,
-            inserted_chars: None,
-            translation: false,
-            skip_auto_style: false,
-            style_pack_id: None,
-            style_pack_name: None,
-            operating: false,
-            warming: false,
-            selection_polish: false,
-            qa: false,
-            capsule_style: CapsuleStyle::Siri,
-        }
-    }
-
-    #[test]
-    fn fallback_card_keeps_only_the_latest_deferred_capsule_payload() {
-        let coordinator = Coordinator::new();
-        coordinator.inner.host.begin_insert_fallback_card();
-
-        assert!(defer_capsule_payload_if_fallback_active(
-            &coordinator.inner,
-            &payload(CapsuleState::Recording),
-        ));
-        assert!(defer_capsule_payload_if_fallback_active(
-            &coordinator.inner,
-            &payload(CapsuleState::Idle),
-        ));
-        let (was_visible, deferred) = coordinator.inner.host.dismiss_insert_fallback_card();
-        assert!(was_visible);
-        assert_eq!(
-            deferred.map(|payload| payload.state),
-            Some(CapsuleState::Idle)
-        );
-    }
-
-    #[test]
-    fn esc_exclusive_flag_matches_capsule_and_phase() {
-        for (state, phase) in [
-            (CapsuleState::Recording, SessionPhase::Listening),
-            (CapsuleState::Transcribing, SessionPhase::Processing),
-            (CapsuleState::Polishing, SessionPhase::Processing),
-            (CapsuleState::Recording, SessionPhase::Inserting),
-        ] {
-            assert!(
-                esc_exclusive_for_capsule(state, phase),
-                "{state:?} @ {phase:?} 应独占 Esc"
-            );
-        }
-
-        for (state, phase) in [
-            (CapsuleState::Done, SessionPhase::Idle),
-            (CapsuleState::Cancelled, SessionPhase::Idle),
-            (CapsuleState::Error, SessionPhase::Idle),
-            (CapsuleState::Idle, SessionPhase::Idle),
-        ] {
-            assert!(
-                !esc_exclusive_for_capsule(state, phase),
-                "{state:?} @ {phase:?} 不应独占 Esc"
-            );
-        }
-
-        for (state, phase) in [
-            (CapsuleState::Recording, SessionPhase::Idle),
-            (CapsuleState::Transcribing, SessionPhase::Idle),
-            (CapsuleState::Polishing, SessionPhase::Idle),
-        ] {
-            assert!(
-                !esc_exclusive_for_capsule(state, phase),
-                "{state:?} @ {phase:?}（QA）不应独占 Esc"
-            );
         }
     }
 }

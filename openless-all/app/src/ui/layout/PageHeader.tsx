@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { useMobileLayout } from '../../lib/useMobileLayout';
 import { HeadingText } from './HeadingText';
 
 interface PageHeaderProps {
@@ -19,15 +18,14 @@ export function PageHeader({
   titleRight,
   compact = false,
 }: PageHeaderProps) {
-  const mobile = useMobileLayout();
   return (
     <div
       style={{
         display: 'flex',
         alignItems: 'flex-start',
         justifyContent: 'space-between',
-        gap: mobile ? 12 : 24,
-        marginBottom: compact ? 2 : mobile ? 16 : 24,
+        gap: 12,
+        marginBottom: compact ? 2 : 16,
         flexWrap: 'wrap',
         flexShrink: 0,
       }}
@@ -51,7 +49,7 @@ export function PageHeader({
           <h1
             style={{
               margin: 0,
-              fontSize: mobile ? 22 : 26,
+              fontSize: 22,
               fontWeight: 'var(--ol-font-weight-semibold)',
               letterSpacing: '-0.02em',
               color: 'var(--ol-ink)',

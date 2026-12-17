@@ -24,10 +24,6 @@ UPDATER_TARGETS = {
     "darwin-aarch64": r"^OpenLess_aarch64\.app\.tar\.gz$",
     "darwin-x86_64": r"^OpenLess_x86_64\.app\.tar\.gz$",
     "windows-x86_64": r"^OpenLess_\d.*_x64-setup\.exe$",
-    "android-aarch64": r"^OpenLess_\d.*_arm64-v8a\.apk$",
-    "android-armv7": r"^OpenLess_\d.*_armeabi-v7a\.apk$",
-    "android-i686": r"^OpenLess_\d.*_x86\.apk$",
-    "android-x86_64": r"^OpenLess_\d.*_x86_64\.apk$",
 }
 
 MIN_TRANSFER_SECONDS = 300
@@ -257,8 +253,7 @@ def main() -> None:
     )
 
     repo_root = Path(__file__).resolve().parents[4]
-    tauri_conf = repo_root / "openless-all" / "macos" / "src-tauri" / "tauri.conf.json"
-    pubkey_b64 = json.loads(tauri_conf.read_text(encoding="utf-8"))["plugins"]["updater"]["pubkey"]
+    pubkey_b64 = (repo_root / "openless-all" / "desktop" / "updater.pub").read_text(encoding="utf-8").strip()
 
     work_root = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / f"openless-oss-mirror-{os.getpid()}"
     work_root.mkdir(parents=True, exist_ok=True)
@@ -286,7 +281,7 @@ def main() -> None:
                     if Path(name).name != name or "\\" in name or name in (".", ".."):
                         raise ValueError(f"Unsafe asset name: {name}")
                     if not (
-                        re.search(r"\.(dmg|exe|msi|deb|rpm|apk|hap|ipa|sig|tar\.gz)$", name)
+                        re.search(r"\.(dmg|exe|msi|deb|rpm|ipa|tar\.gz)(\.sig)?$", name)
                         or name in (SIGNATURE_INDEX, "SHA256SUMS")
                     ):
                         continue
@@ -342,10 +337,6 @@ def main() -> None:
                         (r"^OpenLess_\d.*_aarch64\.dmg$", "OpenLess_macos_aarch64.dmg"),
                         (r"^OpenLess_\d.*_x64\.dmg$", "OpenLess_macos_x86_64.dmg"),
                         (r"^OpenLess_\d.*_x64-setup\.exe$", "OpenLess_windows_x86_64-setup.exe"),
-                        (r"^OpenLess_\d.*_arm64-v8a\.apk$", "OpenLess_android_arm64-v8a.apk"),
-                        (r"^OpenLess_\d.*_armeabi-v7a\.apk$", "OpenLess_android_armeabi-v7a.apk"),
-                        (r"^OpenLess_\d.*_x86\.apk$", "OpenLess_android_x86.apk"),
-                        (r"^OpenLess_\d.*_x86_64\.apk$", "OpenLess_android_x86_64.apk"),
                     ]
                     import shutil
                     for pattern, alias_name in alias_rules:

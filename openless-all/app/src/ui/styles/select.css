@@ -59,8 +59,8 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
   outline: none;
   transform-origin: var(--transform-origin);
   transition:
-    opacity var(--ol-m-menu-opacity, 170ms) var(--ease-out-strong),
-    transform var(--ol-m-menu-duration, 360ms) var(--ol-m-menu-curve, cubic-bezier(0.2, 1.45, 0.35, 1));
+    opacity var(--ol-m-menu-opacity, 150ms) var(--ease-out),
+    transform var(--ol-m-menu-duration, 200ms) var(--ease-out);
 }
 .ol-select-popup[data-starting-style],
 .ol-select-popup[data-ending-style] {
@@ -79,8 +79,8 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
 .ol-select-popup[data-side='right'] {
   transform-origin: left center;
   transition:
-    opacity var(--ol-m-submenu-opacity, 170ms) var(--ease-out-strong),
-    transform var(--ol-m-submenu-duration, 360ms) var(--ol-m-submenu-curve, cubic-bezier(0.2, 1.45, 0.35, 1));
+    opacity var(--ol-m-submenu-opacity, 150ms) var(--ease-out),
+    transform var(--ol-m-submenu-duration, 200ms) var(--ease-out);
 }
 .ol-select-positioner[data-side='right'] .ol-select-popup[data-starting-style],
 .ol-select-positioner[data-side='right'] .ol-select-popup[data-ending-style],
@@ -93,8 +93,8 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
 .ol-select-popup[data-side='left'] {
   transform-origin: right center;
   transition:
-    opacity var(--ol-m-submenu-opacity, 170ms) var(--ease-out-strong),
-    transform var(--ol-m-submenu-duration, 360ms) var(--ol-m-submenu-curve, cubic-bezier(0.2, 1.45, 0.35, 1));
+    opacity var(--ol-m-submenu-opacity, 150ms) var(--ease-out),
+    transform var(--ol-m-submenu-duration, 200ms) var(--ease-out);
 }
 .ol-select-positioner[data-side='left'] .ol-select-popup[data-starting-style],
 .ol-select-positioner[data-side='left'] .ol-select-popup[data-ending-style],
@@ -105,11 +105,11 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
 }
 .ol-select-popup[data-ending-style] {
   transition:
-    opacity var(--ol-m-menu-exit, 150ms) var(--ease-in),
-    transform var(--ol-m-menu-exit, 150ms) var(--ease-in);
+    opacity var(--ol-m-menu-exit, 140ms) var(--ease-in),
+    transform var(--ol-m-menu-exit, 140ms) var(--ease-in);
 }
 .ol-select-popup:not([data-starting-style]):not([data-ending-style]) :is(.ol-select-item, .ol-action-menu-item) {
-  animation: ol-menu-item-in var(--ol-m-list-duration, 260ms) var(--ease-spring-soft)
+  animation: ol-menu-item-in var(--duration-sm) var(--ease-out-strong)
     var(--ol-item-delay, 20ms) backwards;
 }
 .ol-select-popup :is(.ol-select-item, .ol-action-menu-item):nth-child(1) { --ol-item-delay: 20ms; }

@@ -6,9 +6,9 @@ import {
   type LocalAsrDownloadProgress,
 } from '../../api/local-asr';
 import { listenModelProgress } from '../../data/model-progress';
-import { experimentalAsrModelFromDownloadId, experimentalAsrName } from '../../lib/experimentalAsr';
-import { observeExperimentalAsr, toggleExperimentalAsr } from '../../lib/useExperimentalAsr';
-import { getRuntimeOS, isTauriHost } from '../../runtime/environment';
+import { experimentalAsrModelFromDownloadId } from '../../lib/experimentalAsr';
+import { toggleExperimentalAsr } from '../../lib/useExperimentalAsr';
+import { isTauriHost } from '../../runtime/environment';
 import { useAppViewport } from '../../ui/layout/AppViewport';
 import { useExperimentalDownloadOwners } from './experimentalDownloadOwner';
 import type { ExperimentalAsrModel } from '../../lib/experimentalAsr';
@@ -65,44 +65,6 @@ export function useDownloadJobs(onResult: (item: ProgressItem, outcome: Outcome)
       jobs.delete(key);
       if (job && !job.cancelling && outcome !== 'cancelled') reportResult.current(job, outcome);
     };
-
-    if (getRuntimeOS() === 'mac') {
-      unlistens.push(
-        observeExperimentalAsr(({ models, pending }) => {
-          for (const status of models) {
-            const key = `experimental:${status.model}`;
-            const preparing = status.phase === 'preparing';
-            if (status.enabled && (status.phase === 'downloading' || preparing)) {
-              track(
-                {
-                  key,
-                  id: status.model,
-                  name: experimentalAsrName(status.model),
-                  engine: 'experimental',
-                  preparing,
-                  percent: preparing
-                    ? null
-                    : percentFromBytes(status.downloadedBytes, status.totalBytes),
-                },
-                jobs.get(key),
-                pending.includes(status.model),
-              );
-            } else if (status.enabled && status.phase === 'ready' && status.channelId) {
-              finish(key, 'finished');
-            } else if (status.enabled && status.phase === 'failed') {
-              finish(key, 'failed');
-            } else {
-              finish(key, 'cancelled');
-            }
-          }
-          for (const job of jobs.values()) {
-            if (job.engine === 'experimental' && !models.some((status) => status.model === job.id))
-              finish(job.key, 'cancelled');
-          }
-          publish();
-        }),
-      );
-    }
 
     if (isTauriHost()) {
       const keep = async (registration: Promise<() => void>) => {

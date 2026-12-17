@@ -1,4 +1,4 @@
-//! The three production adapter modules, with only OS path discovery injected.
+//! Exercise the Android adapter and the shared native desktop store.
 use super::*;
 use std::path::Path;
 thread_local! { static DIRECTORY: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) }; }
@@ -12,44 +12,21 @@ fn ensure_dir(path: &Path) -> anyhow::Result<()> {
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/persistence/preferences.rs"]
 mod app;
-#[allow(dead_code)]
-#[path = "../../../../../macos/src-tauri/src/persistence/preferences.rs"]
-mod macos;
-#[allow(dead_code)]
-#[path = "../../../../../windows/src-tauri/src/persistence/preferences.rs"]
-mod windows;
 
-trait Adapter {
-    fn core(&self) -> Arc<openless_core::PreferencesStore>;
-    fn get(&self) -> openless_core::UserPreferences;
-    fn set(&self, value: openless_core::UserPreferences);
-}
-macro_rules! adapter {
-    ($module:ident) => {
-        impl Adapter for $module::PreferencesStore {
-            fn core(&self) -> Arc<openless_core::PreferencesStore> {
-                self.core()
-            }
-            fn get(&self) -> openless_core::UserPreferences {
-                self.get()
-            }
-            fn set(&self, value: openless_core::UserPreferences) {
-                self.set(value).unwrap();
-            }
-        }
-    };
-}
-adapter!(app);
-adapter!(macos);
-adapter!(windows);
-fn open(kind: usize, root: &Path) -> Box<dyn Adapter> {
-    DIRECTORY.with(|path| *path.borrow_mut() = root.to_path_buf());
-    match kind {
-        0 => Box::new(app::PreferencesStore::new().unwrap()),
-        1 => Box::new(macos::PreferencesStore::new().unwrap()),
-        _ => Box::new(windows::PreferencesStore::new().unwrap()),
+fn open(mobile: bool, root: &Path) -> Arc<openless_core::PreferencesStore> {
+    if mobile {
+        DIRECTORY.with(|path| *path.borrow_mut() = root.to_path_buf());
+        app::PreferencesStore::new().unwrap().core()
+    } else {
+        openless_core::BackendRepositories::open_persistent(
+            root,
+            &crate::build_identity::platform_profile(),
+        )
+        .unwrap()
+        .preferences
     }
 }
+
 async fn backend(
     server: &Server,
     root: &Path,
@@ -88,16 +65,16 @@ async fn backend(
 
 #[tokio::test]
 async fn real_desktop_constructors_restore_edit_and_restart_share_one_database() {
-    for kind in 0..3 {
+    for mobile in [false, true] {
         for seed in ["fresh", "legacy", "split"] {
             let server = Server::new().await;
             let source_root = std::env::temp_dir()
                 .join(format!("desktop-sqlite-source-{}", uuid::Uuid::new_v4()));
-            let source_adapter = open(kind, &source_root);
-            let source = backend(&server, &source_root, source_adapter.core()).await;
+            let source_adapter = open(mobile, &source_root);
+            let source = backend(&server, &source_root, source_adapter.clone()).await;
             let mut remote = source_adapter.get();
             remote.show_capsule = false;
-            source_adapter.set(remote);
+            source_adapter.set(remote).unwrap();
             source
                 .cloud_sync_upload(0, CloudSyncUiPreferences::default())
                 .await
@@ -123,7 +100,7 @@ async fn real_desktop_constructors_restore_edit_and_restart_share_one_database()
                 dictionary.add("keep shared rows".into(), None).unwrap();
                 drop(dictionary);
             }
-            let wrapper = open(kind, &root);
+            let wrapper = open(mobile, &root);
             assert!(wrapper.get().show_capsule);
             if seed == "split" {
                 assert_eq!(
@@ -131,16 +108,16 @@ async fn real_desktop_constructors_restore_edit_and_restart_share_one_database()
                     "file-scoped newer edit"
                 );
             }
-            let target = backend(&server, &root, wrapper.core()).await;
+            let target = backend(&server, &root, wrapper.clone()).await;
             target.cloud_sync_restore().await.unwrap();
             assert!(!wrapper.get().show_capsule);
             let mut edited = wrapper.get();
             edited.microphone_device_name = "after restore".into();
-            wrapper.set(edited);
+            wrapper.set(edited).unwrap();
             assert!(!wrapper.get().show_capsule);
             drop(target);
             drop(wrapper);
-            let restarted = open(kind, &root);
+            let restarted = open(mobile, &root);
             assert!(!restarted.get().show_capsule);
             assert_eq!(restarted.get().microphone_device_name, "after restore");
             if seed != "fresh" {
@@ -180,8 +157,8 @@ async fn legacy_upload_cannot_publish_recovered_old_or_empty_data() {
             .unwrap();
         }
         {
-            let wrapper = open(0, &root);
-            let device = backend(&server, &root, wrapper.core()).await;
+            let wrapper = open(true, &root);
+            let device = backend(&server, &root, wrapper.clone()).await;
             device
                 .add_vocabulary("newer SQL-only value".into(), None)
                 .unwrap();
@@ -200,8 +177,8 @@ async fn legacy_upload_cannot_publish_recovered_old_or_empty_data() {
         )
         .unwrap();
         {
-            let wrapper = open(0, &root);
-            let device = backend(&server, &root, wrapper.core()).await;
+            let wrapper = open(true, &root);
+            let device = backend(&server, &root, wrapper.clone()).await;
             assert!(device
                 .cloud_sync_upload(1, CloudSyncUiPreferences::default())
                 .await

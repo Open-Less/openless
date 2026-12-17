@@ -1,4 +1,4 @@
-import { isNativeDesktopHost, isTauriHost } from '../runtime/environment';
+import { isTauriHost } from '../runtime/environment';
 import { invokeOrPreview } from '../runtime/transport';
 import { downloadUrl } from '../runtime/files';
 import type { ActivityDay, DictationSession } from './contracts';
@@ -52,7 +52,7 @@ export async function getActivityStats(): Promise<ActivityDay[]> {
 }
 
 export async function exportAudioRecording(sessionId: string): Promise<void> {
-  if (isTauriHost() || isNativeDesktopHost()) {
+  if (isTauriHost()) {
     return invokeOrPreview('export_audio_recording', { sessionId }, () => undefined);
   }
   const dataUrl = await commands.readAudioRecording(sessionId);
@@ -62,4 +62,13 @@ export async function exportAudioRecording(sessionId: string): Promise<void> {
   downloadUrl(dataUrl, `openless-recording-${sessionId}.wav`);
 }
 
-export { beginHistoryLearning, submitHistoryLearning, acceptHistoryLearning, cancelHistoryLearning, type HistoryLearningSource, type HistoryLearningCandidate, type HistoryLearningResult, type HistoryLearningErrorKey } from '../lib/ipc/historyLearning';
+export {
+  beginHistoryLearning,
+  submitHistoryLearning,
+  acceptHistoryLearning,
+  cancelHistoryLearning,
+  type HistoryLearningSource,
+  type HistoryLearningCandidate,
+  type HistoryLearningResult,
+  type HistoryLearningErrorKey,
+} from '../lib/ipc/historyLearning';

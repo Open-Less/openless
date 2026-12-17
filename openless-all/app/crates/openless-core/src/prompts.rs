@@ -268,7 +268,7 @@ pub fn cursor_context_input(before: &str, after: &str) -> String {
     )
 }
 
-/// Parsed cursor context fields from either structured JSON wire format or legacy `⟦光标⟧` text.
+/// Cursor context decoded from the current or legacy wire format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedCursorContext {
     pub before: String,
@@ -284,7 +284,7 @@ impl ParsedCursorContext {
     }
 }
 
-/// Parses structured JSON or legacy `⟦光标⟧` cursor context wire text into clean fields.
+/// Accept both structured JSON and legacy cursor markers.
 pub fn parse_cursor_context(marked_text: &str) -> Option<ParsedCursorContext> {
     if let Some(context) = crate::host_document::CursorContext::from_request_input(marked_text) {
         let parsed = ParsedCursorContext {

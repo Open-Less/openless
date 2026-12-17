@@ -1,4 +1,4 @@
-import type { OS } from '../../components/WindowChrome';
+import type { OS } from '../../runtime/environment';
 import type { ProviderDescriptor } from '../../lib/ipc/index';
 import {
   channelRowViewportTop,
@@ -35,11 +35,8 @@ const localProviders = [
 ] as const;
 
 const expectedByPlatform: Record<OS, readonly string[]> = {
-  mac: ['apple-speech'],
-  win: ['foundry-local-whisper', 'sherpa-onnx-local'],
   android: ['sherpa-onnx-local'],
   harmony: [],
-  linux: ['sherpa-onnx-local'],
 };
 
 const descriptors: ProviderDescriptor[] = [
@@ -90,33 +87,28 @@ for (const os of Object.keys(expectedByPlatform) as OS[]) {
   }
 }
 
-const intelMacIds = new Set(asrPresets('mac', false).map((preset) => preset.id));
-if (intelMacIds.has('local-qwen3-mlx') || intelMacIds.has('local-qwen3-c')) {
-  throw new Error('legacy models must not be offered on either Intel or Apple Silicon macOS');
-}
-
-for (const os of ['android', 'linux'] as const) {
+for (const os of ['android'] as const) {
   if (asrPresets(os, true, undefined, false).some((preset) => preset.id === 'sherpa-onnx-local')) {
     throw new Error(`sherpa-onnx must stay hidden on ${os} builds without the native runtime`);
   }
 }
 
 const legacyQwenEditIds = new Set(
-  asrPresets('mac', true, 'local-qwen3').map((preset) => preset.id),
+  asrPresets('android', true, 'local-qwen3').map((preset) => preset.id),
 );
 if (!legacyQwenEditIds.has('local-qwen3')) {
   throw new Error('editing a legacy local-qwen3 channel must keep its current option visible');
 }
 
 const legacyBailianEditIds = new Set(
-  asrPresets('mac', true, 'bailian-qwen3-realtime').map((preset) => preset.id),
+  asrPresets('android', true, 'bailian-qwen3-realtime').map((preset) => preset.id),
 );
 if (!legacyBailianEditIds.has('bailian-qwen3-realtime')) {
   throw new Error('editing a legacy Bailian channel must keep its current option visible');
 }
 
 const unknownEditIds = new Set(
-  asrPresets('mac', true, 'unknown-provider').map((preset) => preset.id),
+  asrPresets('android', true, 'unknown-provider').map((preset) => preset.id),
 );
 if (unknownEditIds.has('unknown-provider')) {
   throw new Error('unknown provider ids must not be injected into preset options');

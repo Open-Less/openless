@@ -51,34 +51,64 @@ pub struct ServiceUsageSnapshot {
 }
 
 #[tauri::command]
-pub async fn get_service_usage(window: Window, core: CoreState<'_>) -> Result<ServiceUsageSnapshot, String> {
-    if window.label() != "main" { return Err("service usage is only available from the main window".into()); }
-    let recorder = core.services().usage_recorder.clone().ok_or("service usage is unavailable")?;
-    let (records, dropped_or_failed) = tauri::async_runtime::spawn_blocking(move || recorder.snapshot())
-        .await.map_err(|_| "service usage read failed".to_string())?
-        .map_err(|error| error.to_string())?;
-    Ok(ServiceUsageSnapshot { records, dropped_or_failed })
+pub async fn get_service_usage(
+    window: Window,
+    core: CoreState<'_>,
+) -> Result<ServiceUsageSnapshot, String> {
+    if window.label() != "main" {
+        return Err("service usage is only available from the main window".into());
+    }
+    let recorder = core
+        .services()
+        .usage_recorder
+        .clone()
+        .ok_or("service usage is unavailable")?;
+    let (records, dropped_or_failed) =
+        tauri::async_runtime::spawn_blocking(move || recorder.snapshot())
+            .await
+            .map_err(|_| "service usage read failed".to_string())?
+            .map_err(|error| error.to_string())?;
+    Ok(ServiceUsageSnapshot {
+        records,
+        dropped_or_failed,
+    })
 }
 
 #[tauri::command]
 pub async fn clear_service_usage(window: Window, core: CoreState<'_>) -> Result<(), String> {
-    if window.label() != "main" { return Err("service usage is only available from the main window".into()); }
-    let recorder = core.services().usage_recorder.clone().ok_or("service usage is unavailable")?;
+    if window.label() != "main" {
+        return Err("service usage is only available from the main window".into());
+    }
+    let recorder = core
+        .services()
+        .usage_recorder
+        .clone()
+        .ok_or("service usage is unavailable")?;
     tauri::async_runtime::spawn_blocking(move || recorder.clear())
-        .await.map_err(|_| "service usage clear failed".to_string())?
+        .await
+        .map_err(|_| "service usage clear failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn get_expression_profile(window: Window, core: CoreState<'_>) -> Result<Vec<openless_core::expression_observation::StableExpressionDirection>, String> {
-    if window.label() != "main" { return Err("expression profile is only available from the main window".into()); }
-    core.expression_profile_directions().map_err(|error| error.to_string())
+pub fn get_expression_profile(
+    window: Window,
+    core: CoreState<'_>,
+) -> Result<Vec<openless_core::expression_observation::StableExpressionDirection>, String> {
+    if window.label() != "main" {
+        return Err("expression profile is only available from the main window".into());
+    }
+    core.expression_profile_directions()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub fn clear_expression_profile(window: Window, core: CoreState<'_>) -> Result<(), String> {
-    if window.label() != "main" { return Err("expression profile is only available from the main window".into()); }
-    core.clear_expression_profile().map_err(|error| error.to_string())
+    if window.label() != "main" {
+        return Err("expression profile is only available from the main window".into());
+    }
+    core.clear_expression_profile()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -89,61 +119,6 @@ pub fn add_correction_rule(
 ) -> Result<CorrectionRule, String> {
     core.add_correction_rule(pattern, replacement)
         .map_err(|e| e.to_string())
-}
-
-/// Accepts a pending correction card entry into the vocabulary.
-#[tauri::command]
-pub fn accept_pending_correction(
-    core: CoreState<'_>,
-    coord: CoordinatorState<'_>,
-    id: String,
-) -> Result<(), String> {
-    match core.accept_pending_correction(&id) {
-        Ok(Some(_)) => {
-            coord.refresh_vocab_suggestion_presentation(!core.pending_corrections().is_empty());
-        }
-        Ok(None) => {}
-        Err(error) => return Err(error.to_string()),
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn reject_pending_correction(core: CoreState<'_>, coord: CoordinatorState<'_>, id: String) {
-    if core.reject_pending_correction(&id) {
-        coord.refresh_vocab_suggestion_presentation(!core.pending_corrections().is_empty());
-    }
-}
-
-#[tauri::command]
-pub fn dismiss_vocab_suggestions(core: CoreState<'_>, coord: CoordinatorState<'_>) {
-    core.dismiss_pending_corrections();
-    coord.refresh_vocab_suggestion_presentation(false);
-}
-
-/// Copies text to the system clipboard from an unfocused fallback card.
-#[tauri::command]
-pub async fn copy_text_to_clipboard(text: String) -> Result<(), String> {
-    if text.is_empty() {
-        return Ok(());
-    }
-    tauri::async_runtime::spawn_blocking(move || crate::insertion::copy_text_to_clipboard(&text))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-pub fn dismiss_insert_fallback_card(coord: CoordinatorState<'_>) {
-    coord.dismiss_insert_fallback_card();
-}
-
-#[tauri::command]
-pub fn report_insert_fallback_card_height(
-    coord: CoordinatorState<'_>,
-    presentation_id: u64,
-    height: f64,
-) -> Result<(), String> {
-    coord.report_insert_fallback_card_height(presentation_id, height)
 }
 
 #[tauri::command]

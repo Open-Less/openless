@@ -4,40 +4,78 @@ pub(crate) mod native;
 use anyhow::{ensure, Context, Result};
 use assets::{Asset, REPOSITORY, VERSION};
 use parking_lot::Mutex;
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::{LazyLock, OnceLock},
+    sync::LazyLock,
 };
 use tokio::{io::AsyncWriteExt, sync::watch};
 
-#[derive(Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Phase {
-    Idle,
-    Checking,
-    Downloading,
-    Verifying,
-    Extracting,
-    Loading,
-    Ready,
-    Removed,
-    Cancelled,
-    Error,
+use futures_util::future::BoxFuture;
+use openless_core::{
+    BackendError, BackendErrorCode, SherpaLibrary, SherpaPhase as Phase, SherpaStatus as Status,
+};
+
+pub(crate) struct Library(pub PathBuf);
+
+impl SherpaLibrary for Library {
+    fn subscribe(&self) -> watch::Receiver<Status> {
+        UPDATES.subscribe()
+    }
+
+    fn inspect(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        let dir = self.0.join("runtimes/sherpa-onnx").join(VERSION);
+        Box::pin(async move {
+            let previous = STATE.lock().status.clone();
+            if !matches!(previous.phase, Phase::Idle | Phase::Ready | Phase::Removed) {
+                return Ok(());
+            }
+            let asset = assets::current().map_err(platform_error)?;
+            let valid = tokio::task::spawn_blocking(move || verify_libraries(&dir, asset).is_ok())
+                .await
+                .map_err(platform_error)?;
+            let snapshot = {
+                let mut state = STATE.lock();
+                if previous.revision != state.status.revision
+                    || valid == (previous.phase == Phase::Ready)
+                {
+                    return Ok(());
+                }
+                if valid {
+                    state.update(Phase::Ready, asset.bytes, None)
+                } else {
+                    state.update(Phase::Idle, 0, None)
+                }
+            };
+            emit_status(&snapshot);
+            Ok(())
+        })
+    }
+
+    fn prepare(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        let root = self.0.clone();
+        Box::pin(async move { prepare_in(root, true).await.map_err(platform_error) })
+    }
+
+    fn cancel(&self) {
+        cancel()
+    }
+
+    fn remove(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        let root = self.0.clone();
+        Box::pin(async move {
+            // The transition must finish even if the initiating window closes.
+            tokio::spawn(remove_in(root))
+                .await
+                .map_err(platform_error)?
+                .map_err(platform_error)
+        })
+    }
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Status {
-    revision: u64,
-    phase: Phase,
-    downloaded_bytes: u64,
-    total_bytes: u64,
-    percent: f64,
-    repository_url: &'static str,
-    error: Option<String>,
+fn platform_error(error: impl std::fmt::Display) -> BackendError {
+    BackendError::new(BackendErrorCode::Platform, error.to_string())
 }
 
 type Completion = Option<Result<(), String>>;
@@ -63,19 +101,18 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
         job: None,
     })
 });
-type Listener = Box<dyn Fn(&Status) + Send + Sync>;
-static LISTENER: OnceLock<Listener> = OnceLock::new();
-pub(crate) fn listen(listener: impl Fn(&Status) + Send + Sync + 'static) {
-    let _ = LISTENER.set(Box::new(listener));
-}
-pub(crate) fn status() -> Status {
-    STATE.lock().status.clone()
-}
+static TRANSITION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static UPDATES: LazyLock<watch::Sender<Status>> =
+    LazyLock::new(|| watch::channel(STATE.lock().status.clone()).0);
 
 fn emit_status(status: &Status) {
-    if let Some(emit) = LISTENER.get() {
-        emit(status);
-    }
+    UPDATES.send_if_modified(|current| {
+        if current.revision >= status.revision {
+            return false;
+        }
+        *current = status.clone();
+        true
+    });
 }
 
 impl State {
@@ -109,26 +146,48 @@ pub(crate) fn cancel() {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) async fn remove() -> Result<()> {
-    remove_in(crate::persistence::data_dir()?).await
+fn installation_lock(root: &Path) -> Result<fs::File> {
+    fs::create_dir_all(root)?;
+    ensure!(
+        fs::symlink_metadata(root)?.is_dir(),
+        "Invalid Sherpa support directory"
+    );
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(".install.lock"))?;
+    file.lock()?;
+    Ok(file)
 }
 
-pub(crate) async fn remove_in(data_dir: PathBuf) -> Result<()> {
-    cancel();
-    let active_done = STATE.lock().job.as_ref().map(|job| job.done.clone());
-    if let Some(mut done) = active_done {
-        let _ = done.wait_for(Option::is_some).await;
-    }
+async fn remove_in(data_dir: PathBuf) -> Result<()> {
+    let _transition = TRANSITION.lock().await;
+    ensure!(
+        STATE.lock().job.is_none(),
+        "Wait for the engine installation to finish or cancel it first"
+    );
+    #[cfg(windows)]
+    ensure!(
+        !native::loaded(),
+        "Restart OpenLess before removing the loaded inference libraries"
+    );
     let root = data_dir.join("runtimes/sherpa-onnx");
     tokio::task::spawn_blocking(move || -> Result<()> {
         if root.try_exists()? {
-            fs::remove_dir_all(&root).with_context(|| {
-                format!(
-                    "Failed to delete Sherpa support library at {}",
-                    root.display()
-                )
-            })?;
+            // Keep the lock inode stable for another process, and only remove
+            // this version's library and staging files, never model weights.
+            let _lock = installation_lock(&root)?;
+            for folder in [
+                root.join(VERSION),
+                root.join(format!(".installing-{VERSION}")),
+            ] {
+                if folder.try_exists()? {
+                    fs::remove_dir_all(&folder)
+                        .context("Could not remove the local inference library")?;
+                }
+            }
         }
         Ok(())
     })
@@ -138,7 +197,7 @@ pub(crate) async fn remove_in(data_dir: PathBuf) -> Result<()> {
 }
 
 /// All UI windows and backend model requests await the same job and terminal result.
-/// Dropping an IPC future does not cancel the installation for another consumer.
+/// Closing a view does not interrupt another consumer.
 #[cfg(not(target_os = "linux"))]
 pub(crate) async fn prepare() -> Result<()> {
     prepare_in(crate::persistence::data_dir()?, true).await
@@ -146,8 +205,9 @@ pub(crate) async fn prepare() -> Result<()> {
 
 pub(super) async fn prepare_in(data_dir: PathBuf, allow_download: bool) -> Result<()> {
     let (mut done, initial_status) = {
+        let _transition = TRANSITION.lock().await;
         let mut state = STATE.lock();
-        if state.status.phase == Phase::Ready {
+        if state.status.phase == Phase::Ready && native::loaded() {
             return Ok(());
         }
         if let Some(job) = &state.job {
@@ -261,17 +321,7 @@ async fn install(
     // Different app instances/architectures can share the same data directory. The OS
     // releases this lock on process exit, so an interrupted installation is recoverable.
     let lock_root = root.clone();
-    let acquire = tokio::task::spawn_blocking(move || -> Result<fs::File> {
-        fs::create_dir_all(&lock_root)?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_root.join(".install.lock"))?;
-        file.lock()?;
-        Ok(file)
-    });
+    let acquire = tokio::task::spawn_blocking(move || installation_lock(&lock_root));
     let _lock = tokio::select! {
         biased;
         _ = cancel.wait_for(|c| *c) => anyhow::bail!("Sherpa installation cancelled"),
@@ -279,7 +329,7 @@ async fn install(
     };
     // Previous processes can leave .part files if the OS kills them mid-download.
     // A private fixed staging directory, protected by the lock, also bounds disk usage.
-    let work = root.join(".installing-v1.13.8");
+    let work = root.join(format!(".installing-{VERSION}"));
     if work.try_exists()? {
         fs::remove_dir_all(&work)?;
     }

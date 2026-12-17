@@ -1,0 +1,147 @@
+:root {
+  /* Core curves — canonical role tokens */
+  --ease-out: cubic-bezier(0, 0, 0.58, 1);
+  --ease-out-strong: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in: cubic-bezier(0.42, 0, 1, 1);
+  --ease-in-out: cubic-bezier(0.42, 0, 0.58, 1);
+  --ease-overshoot: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-spring: var(--ease-out-strong);
+
+  /* Core durations */
+  --duration-sm: 200ms;
+  --duration-md: 300ms;
+  --duration-lg: 400ms;
+  --duration-hover: 120ms;
+  --duration-exit-sm: 140ms;
+  --duration-exit-md: 200ms;
+  --duration-exit-lg: 240ms;
+  --duration-page-enter: 360ms;
+  --duration-page-exit: 220ms;
+  --duration-reduced: 150ms;
+
+  /* Preset tokens (written live by the motion tuning panel) */
+  --ol-m-playback-rate: 1;
+  --ol-m-content-lag: 100ms;
+
+  /* 2a Menu / Dropdown / Popover */
+  --ol-m-menu-squash: 0.86;
+  --ol-m-menu-cross: 0.96;
+  --ol-m-menu-offset: 6px;
+  --ol-m-menu-duration: var(--duration-sm);
+  --ol-m-menu-opacity: 150ms;
+  --ol-m-menu-exit: var(--duration-exit-sm);
+  --ol-m-menu-curve: var(--ease-out);
+
+  /* 2b Submenu */
+  --ol-m-submenu-squash: 0.88;
+  --ol-m-submenu-cross: 0.98;
+  --ol-m-submenu-offset: 8px;
+  --ol-m-submenu-duration: var(--duration-sm);
+  --ol-m-submenu-opacity: 150ms;
+  --ol-m-submenu-exit: var(--duration-exit-sm);
+  --ol-m-submenu-curve: var(--ease-out);
+
+  /* 2c Centred panel */
+  --ol-m-panel-scale: 0.94;
+  --ol-m-panel-offset: 8px;
+  --ol-m-panel-duration: var(--duration-md);
+  --ol-m-panel-opacity: 180ms;
+  --ol-m-panel-exit: var(--duration-exit-md);
+  --ol-m-panel-spring: var(--ease-out);
+
+  /* 2e Toolbar over content */
+  --ol-m-toolbar-opacity: 150ms;
+  --ol-m-toolbar-transform: 180ms;
+  --ol-m-toolbar-material: 250ms;
+  --ol-m-toolbar-content-delay: 20ms;
+  --ol-m-toolbar-content-duration: 240ms;
+  --ol-m-toolbar-button-delay: 30ms;
+  --ol-m-toolbar-button-duration: var(--duration-sm);
+  --ol-m-toolbar-slide: 10px;
+  --ol-m-toolbar-exit: var(--duration-exit-sm);
+
+  /* 2f Tooltip & hover card */
+  --ol-m-tooltip-duration: 150ms;
+  --ol-m-tooltip-opacity: 150ms;
+  --ol-m-tooltip-offset: 4px;
+  --ol-m-tooltip-scale: 0.97;
+  --ol-m-tooltip-exit: 120ms;
+
+  /* 2g Accordion / Collapsible */
+  --ol-m-accordion-duration: var(--duration-md);
+  --ol-m-accordion-collapse: var(--duration-exit-md);
+  --ol-m-accordion-offset: 6px;
+  --ol-m-accordion-content-delay: 40ms;
+
+  /* 2h List / Grid / Cards */
+  --ol-m-list-duration: 260ms;
+  --ol-m-list-offset: 8px;
+  --ol-m-list-stagger: 28ms;
+
+  /* 2i Toast / Banner */
+  --ol-m-toast-offset: 12px;
+  --ol-m-toast-scale: 0.96;
+  --ol-m-toast-duration: 220ms;
+  --ol-m-toast-exit: 150ms;
+  --ol-m-toast-spring: var(--ease-out);
+
+  /* 2j Page change */
+  --ol-m-page-duration: var(--duration-page-enter);
+  --ol-m-page-opacity: 220ms;
+  --ol-m-page-exit: var(--duration-page-exit);
+  --ol-m-page-offset: 5px;
+
+  /* 1d Backdrop recession behind dialogs / previews / sheets */
+  --ol-m-backdrop-scale: 0.95;
+  --ol-m-backdrop-blur: 4px;
+  --ol-m-backdrop-duration: var(--duration-md);
+}
+
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    --ease-spring: linear(0, 0.32, 0.78, 1.04, 1.09, 1.06, 1.02, 1, 0.99, 0.99, 1);
+  }
+}
+
+@keyframes ol-opacity-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes ol-opacity-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes ol-content-lag-in {
+  from {
+    opacity: 0.72;
+    transform: translate3d(8px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ol-menu-item-in {
+  from {
+    opacity: 0;
+    transform: translate3d(6px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes capsule-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

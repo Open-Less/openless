@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="openless-all/app/src-tauri/icons/128x128@2x.png" alt="OpenLess" width="128" height="128" />
+  <img src="openless-all/desktop/icons/128x128@2x.png" alt="OpenLess" width="128" height="128" />
 </p>
 
 <h1 align="center">OpenLess</h1>
@@ -246,7 +246,6 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 感谢赞助商、每一位开发者和贡献者，以及 LinuxDo 社区朋友们一路上的建议、测试与支持。
 
 - **Rare UI**（Copyright (c) 2026 Swami Malode，[MIT + Commons Clause + Attribution](openless-all/app/public/licenses/rare-ui-LICENSE.txt)）：年度活动卡片、密码框眼睛动效、轻量通知面板与「随便问」交互参考自 Rare UI。
-- **Open Runde 字体**：界面内置圆体字体依据 [SIL Open Font License 1.1](openless-all/app/public/licenses/open-runde-OFL.txt) 分发与署名。
 
 完整署名清单见 [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md)，也可在应用内「设置 → 关于与更新 → 组件来源」查看。
 

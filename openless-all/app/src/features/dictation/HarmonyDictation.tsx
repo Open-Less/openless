@@ -1,6 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import { Button as Btn } from '../../ui/controls/Button';
 import { Card } from '../../ui/layout/Card';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { useInAppDictation } from './useInAppDictation';
 
 export function HarmonyDictation({ onComplete }: { onComplete: () => void }) {
@@ -36,11 +38,26 @@ export function HarmonyDictation({ onComplete }: { onComplete: () => void }) {
           style={{ width: '100%', marginTop: 12 }}
         />
       )}
-      {state.error && (
-        <div role="alert" style={{ color: 'var(--ol-err)', fontSize: 13, marginTop: 10 }}>
-          {state.error}
-        </div>
-      )}
+      {state.error && (() => {
+        const mapped = toUserFacingError(state.error, 'generic');
+        return (
+          <div style={{ marginTop: 10 }}>
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon={mapped.isOffline ? 'wifi-off' : 'circle-alert'}
+              title={mapped.title}
+              details={mapped.details}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                retry: true,
+                disabled: waiting,
+                onClick: () => void record(),
+              }}
+            />
+          </div>
+        );
+      })()}
       {result && (
         <div style={{ marginTop: 12 }}>
           <div

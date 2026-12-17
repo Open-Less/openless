@@ -85,18 +85,7 @@ export {
   saveVocabPresets,
 } from './vocab';
 
-export {
-  startDictation,
-  stopDictation,
-  cancelDictation,
-  getCapsuleSnapshot,
-  setCapsuleTranscriptVisible,
-  handleWindowHotkeyEvent,
-  getDictationStyleTarget,
-  getCapsuleStyleMenuRequest,
-  updateDictationStyle,
-  setCapsuleStyleMenu,
-} from './dictation';
+export { startDictation, stopDictation, cancelDictation } from './dictation';
 
 export {
   repolish,
@@ -131,7 +120,6 @@ export {
   getHotkeyStatus,
   getHotkeyCapability,
   getWindowsImeStatus,
-  getImeBackendStatus,
   validateComboHotkey,
   setComboHotkey,
   validateShortcutBinding,
@@ -145,7 +133,6 @@ export {
   setStylePackHotkeys,
   setShortcutRecordingActive,
 } from './hotkeys';
-export type { ImeBackendStatus } from './hotkeys';
 
 export type { NetworkCheckResult } from './devices';
 export {

@@ -1,8 +1,3 @@
-//! Runtime-loaded X11 `XGrabKey` global shortcut fallback for pure X11 sessions
-//! when neither XDG GlobalShortcuts Portal nor Fcitx5 is active.
-//!
-//! Uses `dlopen("libX11.so.6")` so pure Wayland and headless builds carry zero
-//! link-time X11 dependencies and degrade cleanly if `libX11` is absent.
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,9 +11,9 @@ use crate::LinuxHotkeyEvent;
 const KEY_PRESS: c_int = 2;
 const KEY_RELEASE: c_int = 3;
 const GRAB_MODE_ASYNC: c_int = 1;
-const LOCK_MASK: c_uint = 1 << 1; // CapsLock
-const MOD2_MASK: c_uint = 1 << 4; // NumLock
-const MODIFIER_RELEVANT_MASK: c_uint = 1 | 4 | 8 | 64; // Shift | Ctrl | Alt | Super
+const LOCK_MASK: c_uint = 1 << 1;
+const MOD2_MASK: c_uint = 1 << 4;
+const MODIFIER_RELEVANT_MASK: c_uint = 1 | 4 | 8 | 64;
 const IGNORED_MODIFIERS: [c_uint; 4] = [0, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK];
 
 #[repr(C)]
@@ -84,7 +79,6 @@ struct X11Api {
     set_error_handler: XSetErrorHandlerFn,
 }
 
-// Function pointers and dlopen handle are safe to move to the dedicated X11 thread.
 unsafe impl Send for X11Api {}
 
 impl X11Api {
@@ -188,8 +182,6 @@ struct RawGrabSpec {
     action: X11Action,
 }
 
-/// Only enable the X11 grab fallback on pure X11 sessions (never XWayland)
-/// when Fcitx5 is unavailable, so Fcitx5 X11 users never face grab conflicts.
 pub fn should_enable_x11_fallback(
     wayland_display: Option<&str>,
     x11_display: Option<&str>,
@@ -258,8 +250,6 @@ pub struct X11HotkeyListener {
 }
 
 impl X11HotkeyListener {
-    /// Starts the X11 global hotkey fallback if the current session is pure X11
-    /// and `libX11.so.6` can connect to `DISPLAY`. Returns `None` otherwise.
     pub fn start_if_applicable(
         preferences: &UserPreferences,
         fcitx5_ready: bool,
@@ -385,8 +375,6 @@ fn run_x11_loop(
                 }
                 lookup.clear();
                 let specs = collect_grab_specs(&next_target);
-                // A cancelled editor may close on blur with the old shortcut
-                // still held. Do not turn X11 auto-repeat into a fresh press.
                 let mut keymap = [0 as c_char; 32];
                 (api.query_keymap)(display, keymap.as_mut_ptr());
                 if specs.iter().any(|spec| {
@@ -430,8 +418,6 @@ fn run_x11_loop(
                     continue;
                 }
                 let key = event.key;
-                // Filter X11 auto-repeat: KeyRelease immediately followed by
-                // KeyPress of the same keycode and timestamp.
                 if kind == KEY_RELEASE && (api.pending)(display) > 0 {
                     let mut next = std::mem::zeroed::<XEvent>();
                     (api.peek_event)(display, &mut next);
@@ -457,7 +443,6 @@ fn run_x11_loop(
                         wake_thread(&waker);
                     }
                 } else if kind == KEY_RELEASE {
-                    // Match release by keycode even if a modifier was released first.
                     let key_entry = held
                         .keys()
                         .find(|(code, _)| *code == keycode)

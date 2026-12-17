@@ -47,6 +47,8 @@ struct StoredPreview {
 #[derive(Default)]
 struct SelectionVoiceState {
     original_clipboard_revision: Option<u64>,
+    native_target: bool,
+    confirmed_intent: bool,
     phase: SelectionVoicePhase,
     session_id: Option<SessionId>,
     selection: Option<SelectionCapture>,
@@ -262,6 +264,7 @@ impl SelectionVoiceService {
 
     fn begin_session(
         &self,
+        native_id: Option<SessionId>,
         capture: SelectionCapture,
         phase: SelectionVoicePhase,
     ) -> Result<SessionId, BackendError> {
@@ -283,7 +286,7 @@ impl SelectionVoiceService {
                 "a selection voice session is already active",
             ));
         }
-        let session_id = SessionId::new();
+        let session_id = native_id.unwrap_or_default();
         let original_saved = !capture.text.is_empty();
         if original_saved {
             let prefs = self.persistence.preferences.get();
@@ -311,6 +314,7 @@ impl SelectionVoiceService {
             phase,
             session_id: Some(session_id),
             selection: Some(capture),
+            native_target: native_id.is_some(),
             started_at: Some(std::time::Instant::now()),
             ..SelectionVoiceState::default()
         };
@@ -341,6 +345,12 @@ impl SelectionVoiceService {
             .write()
             .expect("selection voice state lock poisoned");
         state.ensure_session(session_id)?;
+        if !matches!(
+            state.phase,
+            SelectionVoicePhase::Recording | SelectionVoicePhase::Processing
+        ) {
+            return Err(cancelled("selection voice cancelled during protection"));
+        }
         state.original_clipboard_revision = revision;
         Ok(())
     }
@@ -930,14 +940,14 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 SelectionVoiceHotkeyAction::Start
             }
             SelectionVoiceHotkeyEdge::Pressed { .. } if active => match preferences.hotkey.mode {
-                HotkeyMode::Toggle | HotkeyMode::Auto => {
+                HotkeyMode::Toggle | HotkeyMode::Auto | HotkeyMode::DoubleClick => {
                     *self
                         .auto_press_at
                         .write()
                         .expect("selection voice hotkey lock poisoned") = None;
                     SelectionVoiceHotkeyAction::Finish
                 }
-                HotkeyMode::Hold | HotkeyMode::DoubleClick => SelectionVoiceHotkeyAction::Noop,
+                HotkeyMode::Hold => SelectionVoiceHotkeyAction::Noop,
             },
             SelectionVoiceHotkeyEdge::Released { .. }
                 if active && preferences.hotkey.mode == HotkeyMode::Hold =>
@@ -974,15 +984,20 @@ impl SelectionVoiceApi for SelectionVoiceService {
         let events = self.events.clone();
         let voice_sessions = Arc::clone(&self.voice_sessions);
         let polisher = self.workflow.polisher.clone();
+        let target = self.workflow.runtime.clone();
         Box::pin(async move {
-            let (snapshot, control) = {
+            let (snapshot, control, native) = {
                 let mut state = state.write().expect("selection voice state lock poisoned");
                 state.ensure_session(session_id)?;
                 if state.phase != SelectionVoicePhase::Recording {
                     return Err(invalid_state("selection voice is not recording"));
                 }
                 state.phase = SelectionVoicePhase::Failed;
-                (state.snapshot(), state.recording_control.take())
+                (
+                    state.snapshot(),
+                    state.recording_control.take(),
+                    std::mem::take(&mut state.native_target),
+                )
             };
             events.publish(
                 Some(session_id),
@@ -990,6 +1005,9 @@ impl SelectionVoiceApi for SelectionVoiceService {
             );
             voice_sessions.release(session_id);
             let host_result = cancel_recording_control(control, session_id);
+            if let (true, Some(runtime)) = (native, target) {
+                let _ = runtime.cancel(session_id).await;
+            }
             if let Some(polisher) = polisher {
                 polisher.cancel(session_id).await?;
             }
@@ -1007,6 +1025,150 @@ impl SelectionVoiceApi for SelectionVoiceService {
         })
     }
 
+    fn begin_at_focus(&self) -> BoxFuture<'static, Result<SessionId, BackendError>> {
+        let service = self.clone();
+        Box::pin(async move {
+            let _work = service.begin_runtime_work()?;
+            let runtime = service
+                .workflow
+                .runtime
+                .as_ref()
+                .ok_or_else(|| invalid_state("selection capture unavailable"))?;
+            let id = SessionId::new();
+            {
+                let state = service
+                    .state
+                    .read()
+                    .expect("selection voice state lock poisoned");
+                if !matches!(
+                    state.phase,
+                    SelectionVoicePhase::Idle
+                        | SelectionVoicePhase::Completed
+                        | SelectionVoicePhase::Cancelled
+                        | SelectionVoicePhase::Failed
+                ) {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Busy,
+                        "selection voice is active",
+                    ));
+                }
+                // Claim the microphone gate before touching the live selection.
+                // Two rapidly repeated presses must never revoke the first target.
+                service
+                    .voice_sessions
+                    .acquire(id, crate::voice_session::VoiceSessionKind::SelectionVoice)?;
+            }
+            struct Admission<'a>(
+                &'a crate::voice_session::VoiceSessionGate,
+                Option<SessionId>,
+            );
+            impl Drop for Admission<'_> {
+                fn drop(&mut self) {
+                    if let Some(id) = self.1 {
+                        self.0.release(id);
+                    }
+                }
+            }
+            let mut claim = Admission(&service.voice_sessions, Some(id));
+            let capture = runtime.capture_for_voice(id).await?;
+            let text = capture.text.clone();
+            if let Err(error) =
+                service.begin_session(Some(id), capture, SelectionVoicePhase::Recording)
+            {
+                let _ = runtime.cancel(id).await;
+                return Err(error);
+            }
+            claim.1 = None;
+            if let Err(error) = service.protect_original(id, text).await {
+                let _ = service.cancel(Some(id)).await;
+                return Err(error);
+            }
+            Ok(id)
+        })
+    }
+
+    fn attach_native_target(&self, session_id: SessionId) -> Result<(), BackendError> {
+        let mut state = self
+            .state
+            .write()
+            .expect("selection voice state lock poisoned");
+        state.ensure_session(session_id)?;
+        if state.phase != SelectionVoicePhase::Preview
+            || state.native_target
+            || state
+                .preview
+                .as_ref()
+                .and_then(|preview| preview.owner_session_id)
+                .is_none()
+        {
+            return Err(cancelled("selection preview cannot accept a native target"));
+        }
+        state.native_target = true;
+        Ok(())
+    }
+
+    fn apply_at_focus(
+        &self,
+        ticket_id: SessionId,
+    ) -> BoxFuture<'static, Result<SelectionVoiceApplyOutcome, BackendError>> {
+        let service = self.clone();
+        self.runtime_work.cleanup(Box::pin(async move {
+            let runtime = service
+                .workflow
+                .runtime
+                .as_ref()
+                .ok_or_else(|| invalid_state("selection delivery unavailable"))?;
+            let (ticket, refocus, _apply) = {
+                let state = service
+                    .state
+                    .read()
+                    .expect("selection voice state lock poisoned");
+                let ticket = state
+                    .applying_ticket
+                    .as_ref()
+                    .filter(|ticket| ticket.ticket_id == ticket_id && state.native_target)
+                    .cloned()
+                    .ok_or_else(|| cancelled("stale selection voice delivery"))?;
+                let refocus = ticket.owner_session_id.is_some() || state.confirmed_intent;
+                // Only the dispatcher owning this native target can claim the hold.
+                // Once claimed, it outlives a concurrent UI cancellation.
+                let hold = service
+                    .applying_work
+                    .lock()
+                    .expect("selection voice apply work lock poisoned")
+                    .remove(&ticket_id)
+                    .ok_or_else(|| cancelled("selection voice delivery already claimed"))?;
+                (ticket, refocus, hold)
+            };
+            let id = ticket.session_id;
+            let result = async {
+                if refocus {
+                    runtime.prepare_preview(id).await?;
+                }
+                runtime
+                    .apply(id, ticket.source_text, ticket.replacement_text)
+                    .await
+            }
+            .await;
+            use crate::ports::InsertOutcome;
+            let outcome = match &result {
+                Ok(InsertOutcome::Inserted) => SelectionVoiceApplyOutcome::Inserted,
+                Ok(InsertOutcome::PasteSent) => SelectionVoiceApplyOutcome::PasteSent,
+                Ok(InsertOutcome::CopiedFallback) => SelectionVoiceApplyOutcome::CopiedFallback,
+                Err(_) => SelectionVoiceApplyOutcome::Failed,
+            };
+            service.finish_preview_apply(ticket_id, outcome).await?;
+            if let Err(error) = result {
+                if error.code == BackendErrorCode::OutcomeUnknown {
+                    let _ = service.cancel(Some(id)).await;
+                }
+                return Err(error);
+            }
+            let _ = runtime.cancel(id).await;
+            Ok(outcome)
+        }))
+    }
+
     fn begin(
         &self,
         capture: SelectionCapture,
@@ -1014,7 +1176,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
         let service = self.clone();
         Box::pin(async move {
             let text = capture.text.clone();
-            let id = service.begin_session(capture, SelectionVoicePhase::Recording)?;
+            let id = service.begin_session(None, capture, SelectionVoicePhase::Recording)?;
             if let Err(error) = service.protect_original(id, text).await {
                 let _ = service.cancel(Some(id)).await;
                 return Err(error);
@@ -1201,6 +1363,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 ));
             }
             state.intent_prompt = None;
+            state.confirmed_intent = true;
             state.phase = SelectionVoicePhase::Processing;
             let selection_empty = state
                 .selection
@@ -1242,12 +1405,21 @@ impl SelectionVoiceApi for SelectionVoiceService {
                     SelectionVoiceDisposition::AwaitingIntent { prompt } => {
                         Ok(SelectionVoiceRoute::AwaitingIntent { prompt })
                     }
-                    SelectionVoiceDisposition::Question { instruction, .. } => {
+                    SelectionVoiceDisposition::Question {
+                        instruction,
+                        selection,
+                        ..
+                    } => {
                         let qa = service.qa()?;
                         qa.ensure_questions_available()?;
                         qa.show().await?;
                         qa.set_edit_instruction_mode(false).await?;
-                        qa.submit_text(instruction).await?;
+                        qa.submit_captured_text(crate::QaInput {
+                            text: instruction,
+                            selection_text: (!selection.text.is_empty()).then_some(selection.text),
+                            selection_source_app: selection.source_app,
+                        })
+                        .await?;
                         service.complete(session_id).await?;
                         Ok(SelectionVoiceRoute::QuestionCompleted { session_id })
                     }
@@ -1417,8 +1589,11 @@ impl SelectionVoiceApi for SelectionVoiceService {
             let created_session = reusable_session.is_none();
             let session_id = match reusable_session {
                 Some(session_id) => session_id,
-                None => service
-                    .begin_session(request.capture.clone(), SelectionVoicePhase::Processing)?,
+                None => service.begin_session(
+                    None,
+                    request.capture.clone(),
+                    SelectionVoicePhase::Processing,
+                )?,
             };
             if created_session {
                 if let Err(error) = service
@@ -1786,30 +1961,35 @@ impl SelectionVoiceApi for SelectionVoiceService {
         let state = Arc::clone(&self.state);
         let events = self.events.clone();
         let voice_sessions = Arc::clone(&self.voice_sessions);
+        let runtime = self.workflow.runtime.clone();
         Box::pin(async move {
-            let mut state = state.write().expect("selection voice state lock poisoned");
-            state.ensure_session(session_id)?;
-            if matches!(
-                state.phase,
-                SelectionVoicePhase::Idle
-                    | SelectionVoicePhase::Completed
-                    | SelectionVoicePhase::Cancelled
-                    | SelectionVoicePhase::Failed
-                    | SelectionVoicePhase::Applying
-            ) {
-                return Err(invalid_state("selection voice session cannot be completed"));
-            }
-            state.phase = SelectionVoicePhase::Completed;
-            state.intent_prompt = None;
-            state.preview = None;
-            state.applying_ticket = None;
-            let snapshot = state.snapshot();
-            drop(state);
+            let (snapshot, native) = {
+                let mut state = state.write().expect("selection voice state lock poisoned");
+                state.ensure_session(session_id)?;
+                if matches!(
+                    state.phase,
+                    SelectionVoicePhase::Idle
+                        | SelectionVoicePhase::Completed
+                        | SelectionVoicePhase::Cancelled
+                        | SelectionVoicePhase::Failed
+                        | SelectionVoicePhase::Applying
+                ) {
+                    return Err(invalid_state("selection voice session cannot be completed"));
+                }
+                state.phase = SelectionVoicePhase::Completed;
+                state.intent_prompt = None;
+                state.preview = None;
+                state.applying_ticket = None;
+                (state.snapshot(), std::mem::take(&mut state.native_target))
+            };
             events.publish(
                 Some(session_id),
                 BackendEventKind::SelectionVoiceStateChanged(snapshot),
             );
             voice_sessions.release(session_id);
+            if let (true, Some(runtime)) = (native, runtime) {
+                let _ = runtime.cancel(session_id).await;
+            }
             Ok(())
         })
     }
@@ -1823,8 +2003,10 @@ impl SelectionVoiceApi for SelectionVoiceService {
         let events = self.events.clone();
         let polisher = self.workflow.polisher.clone();
         let voice_sessions = Arc::clone(&self.voice_sessions);
+        let target = self.workflow.runtime.clone();
+        let applying_work = Arc::clone(&self.applying_work);
         self.runtime_work.cleanup(Box::pin(async move {
-            let (active_session, snapshot, control) = {
+            let (active_session, snapshot, control, native) = {
                 let mut state = state.write().expect("selection voice state lock poisoned");
                 let Some(active_session) = state.session_id else {
                     return Ok(());
@@ -1832,17 +2014,32 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 if session_id.is_some() && session_id != Some(active_session) {
                     return Err(cancelled("selection voice session is stale"));
                 }
-                if state.phase == SelectionVoicePhase::Cancelled {
+                if matches!(
+                    state.phase,
+                    SelectionVoicePhase::Cancelled
+                        | SelectionVoicePhase::Completed
+                        | SelectionVoicePhase::Failed
+                ) {
                     return Ok(());
+                }
+                if let Some(ticket) = state.applying_ticket.take() {
+                    // Native dispatch has either claimed the hold or cannot start
+                    // after cancellation. External tickets await their host callback.
+                    if state.native_target {
+                        applying_work
+                            .lock()
+                            .expect("selection voice apply work lock poisoned")
+                            .remove(&ticket.ticket_id);
+                    }
                 }
                 state.phase = SelectionVoicePhase::Cancelled;
                 state.intent_prompt = None;
                 state.preview = None;
-                state.applying_ticket = None;
                 (
                     active_session,
                     state.snapshot(),
                     state.recording_control.take(),
+                    std::mem::take(&mut state.native_target),
                 )
             };
             let _ = crate::selection_service::update_original_record(
@@ -1857,6 +2054,9 @@ impl SelectionVoiceApi for SelectionVoiceService {
             );
             voice_sessions.release(active_session);
             let host_result = cancel_recording_control(control, active_session);
+            if let (true, Some(runtime)) = (native, target) {
+                let _ = runtime.cancel(active_session).await;
+            }
             if let Some(polisher) = polisher {
                 if let Err(error) = polisher.cancel(active_session).await {
                     log::warn!("failed to cancel selection voice model request: {error}");

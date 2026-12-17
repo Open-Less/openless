@@ -8,9 +8,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 mod activity;
-#[cfg(any(target_os = "android", test))]
 mod android_credentials;
-#[cfg(any(target_os = "android", test))]
 mod android_storage;
 mod correction;
 mod credentials;
@@ -35,65 +33,24 @@ pub use paths::*;
 pub use preferences::*;
 pub use style_pack::*;
 
-#[cfg(target_os = "android")]
 pub use android_storage::init_android_storage_roots;
-#[cfg(any(target_os = "android", test))]
 use android_storage::is_memory_only_path;
-#[cfg(target_os = "android")]
 pub(crate) use android_storage::{android_log_dir, android_openless_log_candidates};
 
 const HISTORY_CAP: usize = 200;
 const PREFERENCES_FILE: &str = "preferences.json";
 
 pub(crate) fn data_dir() -> Result<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var("HOME").context("HOME not set")?;
-        Ok(PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join(crate::build_identity::DIRECTORY))
-    }
 
-    #[cfg(target_os = "windows")]
-    {
-        let appdata = std::env::var("APPDATA").context("APPDATA not set")?;
-        Ok(PathBuf::from(appdata).join(crate::build_identity::DIRECTORY))
-    }
-
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
-    {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-            if !xdg.is_empty() {
-                return Ok(PathBuf::from(xdg).join(crate::build_identity::DIRECTORY));
-            }
-        }
-        let home = std::env::var("HOME").context("HOME not set")?;
-        Ok(PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join(crate::build_identity::DIRECTORY))
-    }
-
-    #[cfg(target_os = "android")]
     {
         android_storage::android_data_dir()
     }
 }
 
 fn fallback_store_path(file_name: &str) -> PathBuf {
-    #[cfg(target_os = "android")]
     {
         let _ = file_name;
         PathBuf::new()
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        if crate::build_identity::DIRECTORY == "OpenLess" {
-            std::env::temp_dir().join(file_name)
-        } else {
-            std::env::temp_dir().join(crate::build_identity::DIRECTORY).join(file_name)
-        }
     }
 }
 
@@ -104,13 +61,8 @@ fn ensure_dir(dir: &Path) -> Result<()> {
 
 /// Atomically writes `contents` to `path` via a unique temp file and rename.
 pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
-    #[cfg(any(target_os = "android", test))]
     if is_memory_only_path(path) {
         bail!("atomic write refused: empty path (memory-only store; Android data_dir unavailable)");
-    }
-    #[cfg(not(any(target_os = "android", test)))]
-    if path.as_os_str().is_empty() {
-        bail!("atomic write refused: empty path (memory-only store)");
     }
     if let Some(parent) = path.parent() {
         ensure_dir(parent)?;

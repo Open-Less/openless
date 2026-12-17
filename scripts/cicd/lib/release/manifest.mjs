@@ -12,8 +12,7 @@ import { basename, join, resolve } from 'node:path';
 import {
   ANDROID_TAURI_ROOT,
   DEFAULT_CDN_BASE_URL,
-  MACOS_TAURI_ROOT,
-  WINDOWS_TAURI_ROOT,
+  DESKTOP_ROOT,
 } from '../context.mjs';
 import { parseReleaseTag, readAllVersions } from '../version.mjs';
 
@@ -53,8 +52,7 @@ export function decodeMinisignCommentVersion(signatureB64) {
 }
 
 function defaultBundleDirForTarget(target) {
-  if (target === 'darwin') return join(MACOS_TAURI_ROOT, 'target', 'release', 'bundle');
-  if (target === 'windows') return join(WINDOWS_TAURI_ROOT, 'target', 'release', 'bundle');
+  if (target === 'darwin' || target === 'windows') return join(DESKTOP_ROOT, 'target', 'release', 'bundle');
   return join(ANDROID_TAURI_ROOT, 'target', 'release', 'bundle');
 }
 

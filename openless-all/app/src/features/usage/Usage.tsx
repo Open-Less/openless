@@ -8,6 +8,7 @@ import { Segmented } from '../../ui/controls/Segmented';
 import { Button as Btn } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { buildUsageDashboard } from './model';
@@ -115,30 +116,35 @@ export function Usage() {
         </div>
       </div>
       {!supportsServiceUsage() ? (
-        <p className="ol-usage-banner">
-          <Icon name="info" size={14} />
-          <span>
-            {text(
-              '当前平台不提供本地用量账本。',
-              'The local usage ledger is unavailable on this host.',
-            )}
-          </span>
-        </p>
+        <EmptyState
+          size="card"
+          kind="no-access"
+          icon="chart-bar"
+          iconTone="neutral"
+          title={text(
+            '当前平台不提供本地用量账本。',
+            'The local usage ledger is unavailable on this host.',
+          )}
+        />
       ) : (
-        serviceUsage.error !== null && (
-          <EmptyState
-            size="card"
-            kind="failed"
-            icon="circle-alert"
-            title={t('emptyStates.failed.usageTitle')}
-            primaryAction={{
-              label: t('emptyStates.tryAgain'),
-              onClick: () => void refreshServiceUsage(),
-              retry: true,
-              loading: serviceUsage.loading,
-            }}
-          />
-        )
+        serviceUsage.error !== null && (() => {
+          const mapped = toUserFacingError(serviceUsage.error, 'usage');
+          return (
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon={mapped.isOffline ? 'wifi-off' : 'circle-alert'}
+              title={mapped.title}
+              details={mapped.details}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: () => void refreshServiceUsage(),
+                retry: true,
+                loading: serviceUsage.loading,
+              }}
+            />
+          );
+        })()
       )}
       {serviceUsage.data && serviceUsage.data.droppedOrFailed > 0 && (
         <p className="ol-usage-banner ol-usage-banner--alert" role="alert">
@@ -151,20 +157,24 @@ export function Usage() {
           </span>
         </p>
       )}
-      {history.error !== null && (
-        <EmptyState
-          size="card"
-          kind="failed"
-          icon="circle-alert"
-          title={t('emptyStates.failed.historyTitle')}
-          primaryAction={{
-            label: t('emptyStates.tryAgain'),
-            onClick: () => void historyStore.refreshRecords(),
-            retry: true,
-            loading: history.loading,
-          }}
-        />
-      )}
+      {history.error !== null && (() => {
+        const mapped = toUserFacingError(history.error, 'history');
+        return (
+          <EmptyState
+            size="card"
+            kind="failed"
+            icon={mapped.isOffline ? 'wifi-off' : 'circle-alert'}
+            title={mapped.title}
+            details={mapped.details}
+            primaryAction={{
+              label: t('emptyStates.tryAgain'),
+              onClick: () => void historyStore.refreshRecords(),
+              retry: true,
+              loading: history.loading,
+            }}
+          />
+        );
+      })()}
       {((history.data === null && history.loading) ||
         (serviceUsage.data === null && serviceUsage.loading)) && (
         <div className="ol-usage-banner">

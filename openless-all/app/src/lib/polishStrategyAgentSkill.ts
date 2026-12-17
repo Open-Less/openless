@@ -26,9 +26,9 @@ Return exactly one of these action maps:
 - #{ action: "polish" } — use the normal polish behavior and configured parameters.
 - #{ action: "request", temperature: 0.4, maxTokens: 400, reasoningEffort: "low" } — use normal polish with per-request overrides.
 
-Only temperature (0..=2), maxTokens (at most 1,000,000), and reasoningEffort (none, low, medium, or high) are allowed overrides. They affect one request only. Existing provider/model capability rules still win, and unsupported fields are omitted. Other keys, malformed values, and incompatible overrides are rejected.
+Only temperature (0..=2), maxTokens (integer 1..=1,000,000), and reasoningEffort (none, low, medium, or high) are allowed overrides. They affect one request only. Existing provider/model capability rules still win, and unsupported fields are omitted. Other keys, malformed values, and incompatible overrides are rejected.
 
-The script is disabled by default and fails open to normal polish when it is empty, invalid, or throws. It has no file, network, process, package, credential, API-key, prompt, or document access. The source is limited to 32 KiB, input to 128 KiB, and execution is bounded. Do not add I/O, imports, external calls, credentials, or unsupported return fields. Check optional metadata against () before using it.
+The script is disabled by default and fails open to normal polish when it is empty, invalid, or throws. It does not run for Q&A outputs, and #{ action: "skip" } is ignored when translation is active. It has no file, network, process, package, credential, API-key, prompt, or document access. The source is limited to 32 KiB (32,768 UTF-8 bytes), input to 128 KiB, and execution is bounded. Do not add I/O, imports, external calls, credentials, or unsupported return fields. Check optional metadata against () before using it.
 
 ## Examples
 
@@ -68,6 +68,33 @@ function draftFence(draft: string): string {
     }
   }
   return '~'.repeat(Math.max(3, longestRun + 1));
+}
+
+/** UTF-8 byte ceiling enforced by `openless_core::polish_strategy::MAX_SCRIPT_BYTES`. */
+export const MAX_POLISH_STRATEGY_SCRIPT_BYTES = 32 * 1024;
+
+const utf8Encoder = new TextEncoder();
+
+/** Clamp a Rhai script to at most `maxBytes` UTF-8 bytes without splitting code points. */
+export function clampPolishStrategyScriptToUtf8Bytes(
+  script: string,
+  maxBytes = MAX_POLISH_STRATEGY_SCRIPT_BYTES,
+): string {
+  if (utf8Encoder.encode(script).byteLength <= maxBytes) {
+    return script;
+  }
+  let usedBytes = 0;
+  let endIndex = 0;
+  for (const ch of script) {
+    const cp = ch.codePointAt(0)!;
+    const chBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (usedBytes + chBytes > maxBytes) {
+      break;
+    }
+    usedBytes += chBytes;
+    endIndex += ch.length;
+  }
+  return script.slice(0, endIndex);
 }
 
 /** Build the agent-skill clipboard payload for the public ASR polish-strategy contract. */

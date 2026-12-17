@@ -960,6 +960,7 @@ async fn build_cloud_transcription_session(
                 ),
             )
             .with_request_format(crate::provider_rules::whisper_request_format(provider_type));
+            provider.trace_dictionary(provider_type, &context.polish.hotwords);
             if provider_type == "deepseek" {
                 provider = provider.with_endpoint_path("/tools/asr");
             }
@@ -1035,11 +1036,18 @@ async fn build_cloud_transcription_session(
                 .collect();
             let label =
                 crate::provider_rules::volc_resource_history_label(&credentials.resource_id);
-            let provider = Arc::new(VolcengineStreamingASR::with_task_spawner(
+            let mut provider = VolcengineStreamingASR::with_task_spawner(
                 credentials,
                 hotwords,
                 Arc::clone(&task_spawner),
-            ));
+            )
+            .with_enable_ddc(preparation.advanced_config.enable_ddc)
+            .with_enable_nonstream(preparation.advanced_config.enable_nonstream);
+            provider.hotword_report = crate::asr::hotword_trace::Reporter::new(
+                provider_type,
+                context.polish.hotwords.len(),
+            );
+            let provider = Arc::new(provider);
             provider.set_partial_sink(Arc::clone(&partials));
             provider.open_session().await.map_err(map_asr_error)?;
             (CloudTranscriptionSessionKind::Volcengine(provider), label)
@@ -1286,6 +1294,21 @@ impl TextPolisher for SharedCloudTextPolisher {
             }
             let mut provider =
                 build_cloud_polisher_provider(credentials.as_ref(), context.as_ref()).await?;
+            // The engine already checked the primary. Here the invocation names the
+            // destination, which may be LM Studio even though a local primary cannot fail over.
+            if let Some(backup) = context
+                .failover
+                .llm
+                .iter()
+                .find(|p| p.provider_id == context.llm.provider_id)
+            {
+                if backup.provider_type != context.llm.provider_type
+                    || !context.failover.valid()
+                    || !crate::channel_failover::eligible(&context)
+                {
+                    return Err(cancelled_provider_error());
+                }
+            }
             let usage_label = match &provider {
                 CloudPolisherProvider::OpenAi(provider) => Some(provider.call_label()),
                 CloudPolisherProvider::Gemini(_) => None,
@@ -2025,32 +2048,28 @@ impl TextPolisher for SharedAuxiliaryTextPolisher {
                 ));
             }
             let provider = build_omni_provider(credentials.as_ref(), &context).await?;
-            let mut system_prompt = context.polish.style_system_prompt.clone();
-            if !context.polish.hotwords.is_empty() {
-                system_prompt.push_str(&format!(
-                    "\n\n# 词典/热词\n以下专有名词必须严格按给定写法准确识别：{}。",
-                    context.polish.hotwords.join("、")
-                ));
-            }
-            if !context.polish.working_languages.is_empty() {
-                system_prompt.push_str(&format!(
-                    "\n\n# 工作语言\n用户主要在以下语言间工作：{}。",
-                    context.polish.working_languages.join("、")
-                ));
-            }
+            let (system_prompt, user_prompt) = context.effective_polish_prompts(&raw_text);
             let result = tokio::select! {
                 _ = cancellation.cancelled() => Err(cancelled_omni_error()),
-                result = provider.complete(&system_prompt, &raw_text, None) => {
+                result = provider.complete(&system_prompt, &user_prompt, None) => {
                     result.map_err(map_omni_error)
                 }
             }?;
-            if result.trim().is_empty() {
+            let cleaned = crate::output_cleaning::clean_polish_output(&result);
+            let text = if context.polish.translation_active {
+                crate::split_polish_translate_output(&cleaned)
+                    .map(|(_, translation)| translation)
+                    .unwrap_or(cleaned)
+            } else {
+                cleaned
+            };
+            if text.trim().is_empty() {
                 return Err(BackendError::new(
                     BackendErrorCode::Provider,
                     "Omni provider returned empty polish output",
                 ));
             }
-            Ok(PolishOutput::text(result))
+            Ok(PolishOutput::text(text))
         })
     }
 
@@ -2282,7 +2301,7 @@ async fn build_omni_provider(
     build_omni_provider_with_task_spawner(credentials, context, Arc::new(TokioTaskSpawner)).await
 }
 
-async fn build_omni_provider_with_task_spawner(
+pub(crate) async fn build_omni_provider_with_task_spawner(
     credentials: &dyn CredentialStore,
     context: &DictationContext,
     task_spawner: Arc<dyn TaskSpawner>,
@@ -2554,6 +2573,50 @@ pub(crate) async fn complete_omni_instruction_from_wav(
         .await
         .map_err(map_omni_error)?;
     Ok(result.trim().to_string())
+}
+
+/// Replay a multimodal dictation recording through the Omni channel using the
+/// same prompt contract and output sanitizer (`finalize_omni_output`) as live runs.
+pub(crate) async fn retranscribe_omni_dictation_from_wav(
+    provider: &crate::omni::OmniProvider,
+    context: &DictationContext,
+    wav_bytes: &[u8],
+) -> Result<(String, Option<String>), BackendError> {
+    let transcription_only = provider.is_transcription_only();
+    let (system_prompt, user_prompt) = if transcription_only {
+        Default::default()
+    } else {
+        build_omni_prompts(context)
+    };
+    let raw = provider
+        .complete_streaming(
+            &system_prompt,
+            &user_prompt,
+            Some(wav_bytes),
+            |_| {},
+            || false,
+        )
+        .await
+        .map_err(map_omni_error)?;
+    let (text, source_text) = if transcription_only {
+        (raw.trim().to_string(), None)
+    } else {
+        let echo = PromptEcho::new(&[&system_prompt, &user_prompt]);
+        finalize_omni_output(&raw, context.polish.translation_active, None, &echo)
+    };
+    Ok((text, source_text))
+}
+
+pub(crate) async fn is_omni_provider_configured(
+    credentials: &dyn CredentialStore,
+    context: &DictationContext,
+    task_spawner: Arc<dyn TaskSpawner>,
+) -> bool {
+    let mut probe = context.clone();
+    probe.polish.translation_active = false;
+    build_omni_provider_with_task_spawner(credentials, &probe, task_spawner)
+        .await
+        .is_ok()
 }
 
 fn cancelled_omni_error() -> BackendError {
@@ -3485,8 +3548,13 @@ const OMNI_REPLY_MARKERS: [&str; 4] = [
     crate::prompt_compose::POLISH_TRANSLATE_TGT_MARKER,
 ];
 
-/// Build the system prompt and user text part for multimodal dictation.
+/// Test seam returning `(system_prompt, user_prompt)` for multimodal dictation.
 #[cfg(test)]
+pub(crate) fn omni_prompts_for_context(context: &DictationContext) -> (String, String) {
+    build_omni_prompts(context)
+}
+
+/// Build the system prompt and user text part for multimodal dictation.
 fn build_omni_prompts(context: &DictationContext) -> (String, String) {
     if crate::provider_rules::is_realtime_omni_provider(&context.omni.provider_type) {
         return (build_realtime_omni_prompt(context), String::new());
@@ -4934,6 +5002,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn approved_lmstudio_backup_can_receive_polish_after_cloud_failure() {
+        let events = "data: {\"choices\":[{\"delta\":{\"content\":\"local result\"}}]}\n\ndata: [DONE]\n\n";
+        let (endpoint, bodies, server) = serve_omni_responses(vec![("200 OK", events)]).await;
+        let store = Arc::new(InMemoryCredentialStore::default());
+        write_channel_secret(
+            &store,
+            CredentialNamespace::Llm,
+            "local",
+            LLM_ENDPOINT_ACCOUNT,
+            &endpoint,
+        )
+        .await;
+        let mut llm = ProviderInvocation::new("local", "lmstudio");
+        llm.model = Some("local-model".into());
+        let context = DictationContext {
+            failover: crate::channel_failover::Plan::for_test(vec![], vec![llm.clone()]),
+            llm,
+            ..DictationContext::default()
+        };
+        assert!(
+            !context.can_retry_polish(),
+            "local primary cannot start failover"
+        );
+        let result = SharedCloudTextPolisher::new(store)
+            .polish(
+                SessionId::new(),
+                Arc::new(context),
+                "raw text".into(),
+                Arc::new(IgnoreTextStreamSink),
+            )
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(bodies.lock()[0]["model"], "local-model");
+        assert_eq!(result.text, "local result");
     }
 
     #[tokio::test]

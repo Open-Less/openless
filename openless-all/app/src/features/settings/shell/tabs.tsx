@@ -1,21 +1,18 @@
 import { TextField } from '../../../ui/controls/TextField';
+import { SettingsRowsSkeleton } from '../../../ui/feedback/LoadingSkeleton';
 
 import { useTranslation } from 'react-i18next';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import { AndroidPermissionsPanel } from '@android/components/AndroidPermissionsPanel';
 import { Icon } from '../../../components/Icon';
 import { HeadingText } from '../../../ui/layout/HeadingText';
-import { isRetiredMacAsrProvider } from '../../../lib/experimentalAsr';
 import { getRuntimeOS, isTauriHost } from '../../../runtime/environment';
 import {
   ExperimentalAsrSection,
   type ExperimentalAsrController,
 } from '../../local-asr/ExperimentalAsrSection';
 import { RecordingInputSection } from '../../input/RecordingInputSection';
-import { RemoteInputSection } from '../../remote-input/RemoteInputSection';
-import { ShortcutsSection } from '../../input/ShortcutsSection';
 import { SelectionWorkspaceSection } from '../../input/SelectionWorkspaceSection';
-import { ShiftTranslationSection } from '../sections/ShiftTranslationSection';
 import { LanguageSection } from '../sections/LanguageSection';
 import { TypographySection } from '../sections/TypographySection';
 import { ThemeSection } from '../sections/ThemeSection';
@@ -34,15 +31,13 @@ import { LocalModelsSection } from '../../local-asr/settings/LocalModelsSection'
 import { LocalModelsNavContext } from '../../local-asr/settings/modelsNav';
 import { DebugToolsSection } from '../sections/DebugToolsSection';
 import { VocabularyLearningSection } from '../../input/VocabularyLearningSection';
-import { ExpressionLearningSection } from '../../input/ExpressionLearningSection';
 import { AudioDspSettings } from '../../input/AudioDspSettings';
 import { BetaChannelSection } from '../sections/BetaChannelSection';
 import { AutoUpdateSection } from '../sections/AutoUpdateSection';
 import { StartupDiagnostics } from '../sections/StartupDiagnostics';
 import { AboutSection } from '../sections/AboutSection';
-import { AskEntrySettingsSection, IntentRoutingSection } from '../sections/AskEntrySettingsSection';
+import { IntentRoutingSection } from '../sections/AskEntrySettingsSection';
 import { PolishStrategySection } from '../sections/PolishStrategySection';
-import { AskHistorySection } from '../sections/AskHistorySection';
 import { DictationReferencesSection } from '../sections/DictationReferencesSection';
 import { getPlatformCapabilities, getCachedPlatformCapabilities } from '../../../runtime/platform';
 import { listChannels, listenCredentialsChanges } from '../../../api/providers';
@@ -82,7 +77,6 @@ function usePlatformCaps(): PlatformCapabilities | null {
 export function GeneralTab({
   os,
   platform,
-  onOpenLocalModels,
   page,
   onPageChange,
 }: {
@@ -97,29 +91,8 @@ export function GeneralTab({
   if (activePage !== 'root') {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {activePage === 'recording' && (
-          <RecordingInputSection
-            forcedOs={os}
-            onOpenLocalModels={onOpenLocalModels}
-            surface="microphone"
-          />
-        )}
-        {activePage === 'translation' && <ShiftTranslationSection />}
-        {activePage === 'askEntry' && (
-          <>
-            <AskEntrySettingsSection />
-            <AskHistorySection compact />
-          </>
-        )}
-        {activePage === 'askHistory' && <AskHistorySection />}
-        {activePage === 'capsule' && <RecordingInputSection forcedOs={os} surface="capsule" />}
-        {activePage === 'textInput' && (
-          <>
-            <SelectionWorkspaceSection showShortcut={false} />
-            <RecordingInputSection forcedOs={os} surface="text" />
-          </>
-        )}
-        {activePage === 'phone' && <RemoteInputSection />}
+        {activePage === 'recording' && <RecordingInputSection />}
+        {activePage === 'textInput' && <SelectionWorkspaceSection />}
       </div>
     );
   }
@@ -174,11 +147,15 @@ function SettingsCategoryEntry({
       </span>
       <span className="ol-settings-category-copy">
         <strong>
-          <span><HeadingText>{t(title)}</HeadingText></span>
+          <span>
+            <HeadingText>{t(title)}</HeadingText>
+          </span>
           {beta && <span className="ol-beta-tag">Beta</span>}
         </strong>
         {description && (
-          <span id={descriptionId} className="ol-text-description">{t(description)}</span>
+          <span id={descriptionId} className="ol-text-description">
+            {t(description)}
+          </span>
         )}
       </span>
       <Icon name="chevRight" size={17} />
@@ -208,12 +185,6 @@ export function InputMethodTab() {
       </Card>
     </>
   );
-}
-
-export function ShortcutsTab() {
-  const platformCaps = usePlatformCaps();
-  if (!platformCaps?.supportsDesktopHotkey) return null;
-  return <ShortcutsSection platform={platformCaps} />;
 }
 
 export function AppearanceTab() {
@@ -273,7 +244,7 @@ export function ServicesTab({
   const { prefs, updatePrefs } = useHotkeySettings();
   const platformCaps = usePlatformCaps();
   const os = getRuntimeOS();
-  const showLocalModel = os !== 'mac' && platformCaps?.supportsLocalAsr === true;
+  const showLocalModel = platformCaps?.supportsLocalAsr === true;
   const multimodal =
     prefs?.multimodalPipelineEnabled === true && prefs.pipelineMode === 'multimodal';
   const [view, setView] = useState<ServiceViewId>(initialView ?? (asrNavigation ? 'asr' : 'llm'));
@@ -281,10 +252,8 @@ export function ServicesTab({
     if (initialView) setView(initialView);
     else if (asrNavigation) setView('asr');
   }, [initialView, asrNavigation]);
-  const voiceActivationModels =
-    showLocalModel && os === 'win' && prefs?.voiceActivationEnabled === true;
-  const views = availableServiceViews(showLocalModel, os);
-  const requestedView = resolveServiceView(view, views, multimodal, os, voiceActivationModels);
+  const views = availableServiceViews(showLocalModel);
+  const requestedView = resolveServiceView(view, views, multimodal);
   const contentRef = useRef<HTMLDivElement>(null);
   const suiteMode = prefs?.pipelineMode === 'deepseek';
   const selectedView = suiteMode ? 'deepseek' : requestedView;
@@ -343,10 +312,7 @@ export function ServicesTab({
           if (cancelled || observed !== revision) return;
           setRequiredConfigured({
             llm: llm.some((channel) => channel.enabled),
-            asr: asr.some(
-              (channel) =>
-                channel.enabled && !(os === 'mac' && isRetiredMacAsrProvider(channel.providerType)),
-            ),
+            asr: asr.some((channel) => channel.enabled),
           });
         })
         .catch(() => undefined);
@@ -372,7 +338,10 @@ export function ServicesTab({
   return (
     <>
       <div className="ol-services-page">
-        <div className="ol-service-pipeline-mode" aria-busy={requestedPipeline !== null || undefined}>
+        <div
+          className="ol-service-pipeline-mode"
+          aria-busy={requestedPipeline !== null || undefined}
+        >
           <SettingRow
             className="ol-service-pipeline-row"
             label={t('settings.providers.pipelineModeLabel')}
@@ -398,10 +367,10 @@ export function ServicesTab({
           </p>
         </div>
         <div
-            style={{ visibility: suiteMode ? 'hidden' : undefined }}
-            aria-hidden={suiteMode || undefined}
-            {...(suiteMode ? { inert: '' } : {})}
-          >
+          style={{ visibility: suiteMode ? 'hidden' : undefined }}
+          aria-hidden={suiteMode || undefined}
+          {...(suiteMode ? { inert: '' } : {})}
+        >
           <div
             role="group"
             aria-label={t('modal.serviceViews.label')}
@@ -409,17 +378,7 @@ export function ServicesTab({
             style={{ gridTemplateColumns: `repeat(${views.length}, minmax(0, 1fr))` }}
           >
             {views.map((id) => {
-              if (id === 'models' && os === 'mac') {
-                return (
-                  <UnavailableServiceView
-                    key={id}
-                    label={t('modal.serviceViews.models')}
-                    hint={t('modal.serviceViews.unavailable')}
-                    retired
-                  />
-                );
-              }
-              const inactive = isServiceViewInactive(id, multimodal, os, voiceActivationModels);
+              const inactive = isServiceViewInactive(id, multimodal);
               const required = !inactive && (id === 'llm' || id === 'asr');
               const configured =
                 id === 'llm'
@@ -472,11 +431,7 @@ export function ServicesTab({
         >
           {/* The LocalModelPicker inside the channel editor jumps to this view through this context. */}
           <LocalModelsNavContext.Provider
-            value={
-              showLocalModel && (!multimodal || voiceActivationModels)
-                ? () => selectView('models')
-                : null
-            }
+            value={showLocalModel && !multimodal ? () => selectView('models') : null}
           >
             {selectedView === 'llm' && <ProvidersSection kind="llm" />}
             {selectedView === 'asr' && <ProvidersSection kind="asr" />}
@@ -484,11 +439,6 @@ export function ServicesTab({
             {selectedView === 'deepseek' && <DeepSeekSuiteSection />}
             {showLocalModel && selectedView === 'models' && (
               <>
-                {multimodal && voiceActivationModels && (
-                  <p className="ol-service-pipeline-hint">
-                    {t('settings.recording.voiceActivationMultimodalModels')}
-                  </p>
-                )}
                 <LocalModelsSection />
               </>
             )}
@@ -522,9 +472,8 @@ export const VoiceEnhancementDepthContext = createContext<{
 function VoiceEnhancementSection() {
   const { t } = useTranslation();
   const { prefs, updatePrefs } = useHotkeySettings();
-  const platformCaps = usePlatformCaps();
   const depth = useContext(VoiceEnhancementDepthContext);
-  if (!prefs) return null;
+  if (!prefs) return <SettingsRowsSkeleton rows={3} label={t('common.loading')} />;
   const dspOpen = depth?.open ?? false;
   const openDsp = () => depth?.setOpen(true);
   if (dspOpen) {
@@ -544,19 +493,7 @@ function VoiceEnhancementSection() {
         <ExperimentalSectionTitle badge={t('common.experimental')}>
           {t('settings.advancedPages.voiceEnhancementTitle')}
         </ExperimentalSectionTitle>
-        {platformCaps?.platform === 'desktop' && (
-          <SettingRow
-            label={t('settings.recording.echoCancellationLabel')}
-            desc={t('settings.recording.echoCancellationDesc')}
-          >
-            <Toggle
-              on={prefs.echoCancellationEnabled ?? false}
-              onToggle={(next) =>
-                void updatePrefs((current) => ({ ...current, echoCancellationEnabled: next }))
-              }
-            />
-          </SettingRow>
-        )}
+
         <SettingRow
           label={t('settings.recording.audioEnhancementLabel')}
           desc={t('settings.recording.audioEnhancementDesc')}
@@ -593,7 +530,7 @@ function CursorContextSection() {
   const { t } = useTranslation();
   const { prefs, updatePrefs } = useHotkeySettings();
   const platformCaps = usePlatformCaps();
-  if (!prefs) return null;
+  if (!prefs) return <SettingsRowsSkeleton rows={3} label={t('common.loading')} />;
   const showCursor = showsCursorContextControl(platformCaps?.platform, getRuntimeOS());
   const onPolishSkipMaxCharsChange = (raw: string) => {
     const parsed = raw === '' ? 0 : Number.parseInt(raw, 10);
@@ -635,31 +572,6 @@ function CursorContextSection() {
           value={prefs.polishSkipMaxChars}
           onChange={(event) => onPolishSkipMaxCharsChange(event.target.value)}
           style={{ width: 80, textAlign: 'right' }}
-        />
-      </SettingRow>
-    </Card>
-  );
-}
-
-function LiveInputSection() {
-  const { t } = useTranslation();
-  const { prefs, updatePrefs } = useHotkeySettings();
-  if (!prefs || getRuntimeOS() !== 'win') return null;
-  return (
-    <Card>
-      <ExperimentalSectionTitle badge="Beta">
-        {t('settings.advancedPages.liveInputTitle')}
-      </ExperimentalSectionTitle>
-      <SettingRow
-        label={t('settings.advanced.windowsCompositionInputLabel')}
-        desc={t('settings.advanced.windowsCompositionInputDesc')}
-      >
-        <Toggle
-          on={prefs.windowsCompositionInput}
-          disabled={prefs.windowsInsertionMode !== 'tsf'}
-          onToggle={(next) =>
-            void updatePrefs((current) => ({ ...current, windowsCompositionInput: next }))
-          }
         />
       </SettingRow>
     </Card>
@@ -724,7 +636,6 @@ export function AdvancedTab({
               <ExperimentalAsrSection controller={experimentalAsr} onOpenAsr={onOpenAsr} />
             )}
             {item.id === 'voiceEnhancement' && <VoiceEnhancementSection />}
-            {item.id === 'liveInput' && <LiveInputSection />}
             {item.id === 'dictationReferences' && <DictationReferencesSection />}
             {item.id === 'cursorContext' && (
               <div
@@ -735,10 +646,6 @@ export function AdvancedTab({
                 {showsCursorContextControl(platformCaps?.platform, getRuntimeOS()) && (
                   <VocabularyLearningSection />
                 )}
-                {platformCaps?.platform === 'desktop' &&
-                  (getRuntimeOS() === 'mac' || getRuntimeOS() === 'win') && (
-                    <ExpressionLearningSection />
-                  )}
               </div>
             )}
             {item.id === 'polishStrategy' && <PolishStrategySection />}

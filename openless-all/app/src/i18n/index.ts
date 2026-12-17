@@ -1,14 +1,6 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
-import { zhCN } from './zh-CN';
-import { withDeletionMessages } from './deletionMessages';
-import { appStyleMessages } from './appStyleMessages';
-import { modelDownloadMessages } from './modelDownloads';
-import { historyLearningMessages } from './historyLearning';
-import { askTurnReferenceMessages } from './askTurnReference';
-import { emptyStateMessages } from './emptyStates';
-import { vocabularyGroupMessages } from './vocabularyGroups';
-import { aboutResourceMessages } from './aboutResources';
+import zhCN from '../../shared/locales/zh-CN.json' with { type: 'json' };
 import { setRemoteLocale } from '../lib/ipc';
 
 export const SUPPORTED_LOCALES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de'] as const;
@@ -46,39 +38,26 @@ function getStoredLocale(): SupportedLocale | null {
 const initialLng: SupportedLocale = getStoredLocale() ?? detectSystemLocale();
 
 const localeLoaders: Record<Exclude<SupportedLocale, 'zh-CN'>, () => Promise<typeof zhCN>> = {
-  'zh-TW': () => import('./zh-TW').then((module) => module.zhTW),
-  en: () => import('./en').then((module) => module.en),
-  ja: () => import('./ja').then((module) => module.ja),
-  ko: () => import('./ko').then((module) => module.ko),
-  es: () => import('./es').then((module) => module.es),
-  fr: () => import('./fr').then((module) => module.fr),
-  de: () => import('./de').then((module) => module.de),
+  'zh-TW': () => import('../../shared/locales/zh-TW.json', { with: { type: 'json' } }).then((module) => module.default),
+  en: () => import('../../shared/locales/en.json', { with: { type: 'json' } }).then((module) => module.default),
+  ja: () => import('../../shared/locales/ja.json', { with: { type: 'json' } }).then((module) => module.default),
+  ko: () => import('../../shared/locales/ko.json', { with: { type: 'json' } }).then((module) => module.default),
+  es: () => import('../../shared/locales/es.json', { with: { type: 'json' } }).then((module) => module.default),
+  fr: () => import('../../shared/locales/fr.json', { with: { type: 'json' } }).then((module) => module.default),
+  de: () => import('../../shared/locales/de.json', { with: { type: 'json' } }).then((module) => module.default),
 };
-
-function localeResources(messages: typeof zhCN, lng: SupportedLocale) {
-  return {
-    ...withDeletionMessages(messages, lng),
-    modelDownloads: modelDownloadMessages[lng],
-    appStyles: appStyleMessages[lng],
-    historyLearning: historyLearningMessages[lng],
-    askTurnReference: askTurnReferenceMessages[lng],
-    emptyStates: emptyStateMessages[lng],
-    vocabGroups: vocabularyGroupMessages[lng],
-    aboutResources: aboutResourceMessages[lng],
-  };
-}
 
 export async function ensureLocaleLoaded(lng: SupportedLocale): Promise<void> {
   if (lng === 'zh-CN' || i18n.hasResourceBundle(lng, 'translation')) return;
   try {
-    i18n.addResourceBundle(lng, 'translation', localeResources(await localeLoaders[lng](), lng));
+    i18n.addResourceBundle(lng, 'translation', await localeLoaders[lng]());
   } catch (e) {
     console.warn('[i18n] load locale failed, staying on zh-CN fallback:', lng, e);
   }
 }
 
 const initialReady = i18n.use(initReactI18next).init({
-  resources: { 'zh-CN': { translation: localeResources(zhCN, 'zh-CN') } },
+  resources: { 'zh-CN': { translation: zhCN } },
   lng: initialLng,
   fallbackLng: 'zh-CN',
   supportedLngs: SUPPORTED_LOCALES as unknown as string[],

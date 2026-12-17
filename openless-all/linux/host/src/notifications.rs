@@ -1,5 +1,3 @@
-//! Privacy-safe business notifications. Only closed, static topics cross this
-//! boundary: never forward transcript text, provider errors or window titles.
 use std::{
     collections::HashMap,
     sync::{mpsc, Mutex, OnceLock},

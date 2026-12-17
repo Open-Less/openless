@@ -15,7 +15,7 @@ const LEAVE = { duration: motionDuration.exitSm / 1000, ease: motionCurve.in };
 const BUMP = {
   duration: (motionDuration.sm * 1.5) / 1000,
   delay: LEAVE.duration,
-  ease: motionCurve.strong,
+  ease: motionCurve.overshoot,
   times: [0, 0.4, 1],
 };
 
