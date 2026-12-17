@@ -24,6 +24,7 @@ internal class ImeLocalChineseSession(
     private var spelling: String? = null
     private var pending = false
     private val deferred = ArrayDeque<ImeKeyAction>()
+    val rawPinyin get() = if (active() in setOf("double", "pinyin9")) code else ""
     val composing get() = code.isNotEmpty() || strokes.isNotEmpty()
     private var strokes = emptyList<List<Pair<Float, Float>>>()
 

@@ -535,6 +535,11 @@ internal class RimePinyinController(
     fun confirmFirst(update: (List<String>) -> Unit, emptyAction: () -> Unit) {
         submit("confirmFirst", "", update, emptyAction)
     }
+    fun finishPinyinForSwitch(update: (List<String>) -> Unit, done: (Boolean) -> Unit) {
+        submit("commitRaw", "", update, completed = {
+            main.post { done(!hasCompositionWork() && !outcomeUnknown()) }
+        })
+    }
     fun commitRawInput(update: (List<String>) -> Unit, emptyAction: () -> Unit) {
         submit("commitRaw", "", update, emptyAction)
     }

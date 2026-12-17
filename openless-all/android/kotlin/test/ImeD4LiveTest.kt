@@ -11,8 +11,9 @@ import java.util.concurrent.TimeUnit
 /** Exercise the actual session worker without requiring a desktop JNI library.
  * The fake transport stops at the write request; it cannot grant a host write. */
 class ImeD4LiveTest {
-    internal class Transport(tool: Boolean = false, private val panel: ImeLivePort? = null, translation: Boolean = false) : ImeLivePort, ImeLiveDecoder {
+    internal class Transport(tool: Boolean = false, private val panel: ImeLivePort? = null, translation: Boolean = false, private val hostWrites: Boolean = false) : ImeLivePort, ImeLiveDecoder {
         private var grant: JSONObject? = null
+        val cleared = LinkedBlockingQueue<Boolean>()
         val sources = LinkedBlockingQueue<String>()
         val writes = LinkedBlockingQueue<String>()
         val rows = LinkedBlockingQueue<List<ImeLiveRow>>()
@@ -39,7 +40,9 @@ class ImeD4LiveTest {
                 }
                 "lock_and_commit" -> {
                     check(command.getString("candidate") == "0" && command.getString("revision") == revision.toString())
-                    writes.add(draft)
+                    if (hostWrites) grant = JSONObject().put("kind", "commit").put("text", draft)
+                        .put("consume_end", draft.length).put("token", JSONObject().put("id", "1"))
+                    else writes.add(draft)
                 }
                 "plan_pro" -> events.put(JSONObject().put("event", "pro_planned").put("ticket", "local").put("queries", JSONArray()))
                 "plan_ai" -> {
@@ -70,7 +73,8 @@ class ImeD4LiveTest {
             }
             return JSONObject().put("ok",true).put("response",JSONObject().put("events",events).toString()).toString()
         }
-        val model = ImeLiveSession(::native, panel ?: this, this, { _, choices, _ ->
+        val model = ImeLiveSession(::native, panel ?: this, this, { raw, choices, _ ->
+            if (hostWrites && writes.isNotEmpty() && raw.isEmpty() && choices.isEmpty()) cleared.add(true)
             if (choices.any { it.id == "math:result" }) rows.add(choices)
         }, {}, proConfig = """{"ai_panel":true,"tool_editor":$tool,"translation":$translation,"translation_cloud":$translation}""",
             studio = { statuses.add(if (translation) it.status else it.aiStatus) },
@@ -83,9 +87,25 @@ class ImeD4LiveTest {
         init { model.start("{}") }
         override fun capture() = CompletableFuture.completedFuture<ImeLiveSnapshot?>(ImeLiveSnapshot(JSONObject()
             .put("editor","1").put("document_revision",documentRevision).put("selection",JSONObject().put("start",0).put("end",0)),"",""))
-        override fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean): CompletableFuture<ImeLiveReceipt> = error("no grant")
+        override fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean): CompletableFuture<ImeLiveReceipt> {
+            check(hostWrites && claim(checkNotNull(capture().get())))
+            writes.add(grant.getString("text"))
+            return CompletableFuture.completedFuture(ImeLiveReceipt("applied", capture().get(), ""))
+        }
         override fun legacyBackspace() = CompletableFuture.completedFuture(Unit)
         override fun decode(raw:String) = CompletableFuture.completedFuture(emptyList<String>())
+    }
+
+    @Test fun chineseToEnglishSwitchCommitsQueuedRawPinyinAndClearsCandidates() {
+        val t = Transport(hostWrites = true)
+        try {
+            t.model.input("ni")
+            t.model.input("hao")
+            assertTrue(t.model.finishPinyinForSwitch().get(3, TimeUnit.SECONDS))
+            assertEquals(listOf("nihao"), t.writes.toList())
+            assertTrue(!t.model.hasDraft())
+            assertEquals(true, t.cleared.poll(3, TimeUnit.SECONDS))
+        } finally { t.model.close() }
     }
 
     @Test fun draftMathOffersTwoRowsWithoutEqualsAndUsesLiteralWriteNotProvider() {

@@ -116,7 +116,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         set(value) { field = value; if (value) liveWriterOwner.quarantine() else liveWriterOwner.newEditor() }
 
     private var keyboardSwitchGeneration = 0L
-    private var pendingKeyboardChoice: String? = null
+    private var pendingKeyboardChoice: (() -> Unit)? = null
 
     private fun localChineseMode(): String? {
         if (inputMode != InputMode.ENGLISH || latinInputMode != LatinInputMode.PINYIN ||
@@ -1017,39 +1017,53 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     internal fun selectKeyboardChoice(choice: String) {
         if (choice != "english" && ImeKeyboardChoices.all.none { it.id == choice }) return
-        // Close/revoke the old draft without committing it. Drain any already-claimed write
-        // before admitting the next owner; repeated selections coalesce to the latest choice.
-        if (pendingKeyboardChoice != null) { pendingKeyboardChoice = choice; return }
         if (dictationEditingLocked()) return
-        liveIme?.let { previous ->
-            pendingKeyboardChoice = choice
-            val generation = ++keyboardSwitchGeneration
-            liveIme = null; liveImePort = null; temporaryFeature = null
-            liveImeDecoder?.close(); liveImeDecoder = null
-            typingPanel?.closeTransientUi(); typingPanel?.clearExperiment()
-            typingPanel?.submitCandidates(emptyList(), null, null)
-            liveWriterOwner.retire(previous).whenComplete { _, error ->
-                Handler(Looper.getMainLooper()).post {
-                    if (generation != keyboardSwitchGeneration) return@post
-                    val next = pendingKeyboardChoice
-                    pendingKeyboardChoice = null
-                    if (error != null || liveQuarantined) { updateStatus("输入写入尚未安全收尾，请重新聚焦"); return@post }
-                    if (next != null) selectKeyboardChoice(next)
-                }
-            }
-            return
+        afterPinyinCommit { applyKeyboardChoice(choice) }
+    }
+
+    private fun afterPinyinCommit(switch: () -> Unit) {
+        if (pendingKeyboardChoice != null) { pendingKeyboardChoice = switch; return }
+        val previous = liveIme
+        val generation = ++keyboardSwitchGeneration
+        pendingKeyboardChoice = switch
+        fun finish(ok: Boolean) {
+            if (generation != keyboardSwitchGeneration) return
+            val next = pendingKeyboardChoice
+            pendingKeyboardChoice = null
+            if (ok && !liveQuarantined) next?.invoke() else updateStatus("拼音未能安全上屏，请检查输入框")
         }
+        if (previous != null) {
+            val main = Handler(Looper.getMainLooper())
+            previous.finishPinyinForSwitch().whenComplete { ok, error -> main.post {
+                if (generation != keyboardSwitchGeneration) return@post
+                if (error != null || ok != true || liveIme !== previous) { finish(false); return@post }
+                liveIme = null; liveImePort = null; temporaryFeature = null
+                liveImeDecoder?.close(); liveImeDecoder = null
+                typingPanel?.closeTransientUi(); typingPanel?.clearExperiment()
+                clearLatinCandidatePresentation()
+                liveWriterOwner.retire(previous).whenComplete { _, failure -> main.post { finish(failure == null) } }
+            } }
+        } else if (latinInputMode == LatinInputMode.PINYIN && rimePinyinController.hasCompositionWork()) {
+            rimePinyinController.finishPinyinForSwitch({ renderPinyinCandidates(it) }, ::finish)
+        } else {
+            val raw = localChinese.rawPinyin
+            finish(raw.isEmpty() || commitPinyinText(raw) == ImePendingWrite.Outcome.APPLIED)
+        }
+    }
+
+    private fun applyKeyboardChoice(choice: String) {
+        keyboardHeader?.cancelInteractions(); typingPanel?.cancelInteractions()
         pickerSelection = null
         if (choice == "stroke") {
             getSharedPreferences("openless_ime_ui", MODE_PRIVATE).edit().putString("ime_last_chinese_keyboard", "stroke").apply()
-            selectInputMode(InputMode.STROKE)
+            applyInputMode(InputMode.STROKE, null)
         } else {
             val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
             ImeKeyboardModeConfig.activate(prefs, choice)
             if (choice != "english") prefs.edit().putString("ime_last_chinese_keyboard", if (choice == "pinyin14") "pinyin26" else choice).apply()
             latinInputMode = if (choice == "english") LatinInputMode.ENGLISH else LatinInputMode.PINYIN
             saveLatinInputMode(latinInputMode)
-            selectInputMode(InputMode.ENGLISH)
+            applyInputMode(InputMode.ENGLISH, null)
             typingPanel?.showHandwritingKeyboard(choice == "handwriting" && liveIme?.handwritingEnabled == true)
         }
         val message = when {
@@ -1072,7 +1086,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     /**
      * Long-press-space entry point (see buildKeyboardView()'s spaceButton).
-     * Switching modes discards unconfirmed pinyin without writing to the editor.
+     * Commit raw pinyin before invalidating the old candidate presentation.
      */
     private fun toggleLatinInputMode() {
         if (localChineseMode() != null || liveIme != null || pendingKeyboardChoice != null || latinInputMode == LatinInputMode.ENGLISH) {
@@ -1080,6 +1094,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("ime_last_chinese_keyboard", "pinyin26") ?: "pinyin26")
             return
         }
+        afterPinyinCommit { applyLatinToggle() }
+    }
+
+    private fun applyLatinToggle() {
         if (!liveHandoff()) return
         englishComposingWord.clear()
         invalidateEnglishCandidates()
@@ -1718,6 +1736,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun selectInputMode(selected: InputMode, slideDirection: Int? = null) {
         keyboardHeader?.cancelInteractions();typingPanel?.cancelInteractions()
+        if (inputMode == InputMode.ENGLISH && latinInputMode == LatinInputMode.PINYIN &&
+            selected != inputMode && !dictationEditingLocked() && liveIme?.editingToolDraft != true) {
+            afterPinyinCommit { applyInputMode(selected, slideDirection) }
+        } else applyInputMode(selected, slideDirection)
+    }
+
+    private fun applyInputMode(selected: InputMode, slideDirection: Int?) {
         if (!liveHandoff()) return
         if (recording || processing) cancelDictation()
         inputMode = if (selected == InputMode.VOICE) InputMode.ENGLISH else selected

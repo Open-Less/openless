@@ -1133,14 +1133,32 @@ class ImeLiveSession(
         if (toolEditor) { input("\n"); return }
         if (blocked) return
         val focused = focus.get()
-        invalidate(); enqueue {
-            lastSpaceAt = 0
-            if (focused != focus.get() || raw.isEmpty()) return@enqueue
-            refresh(capture())
-            val response = command(JSONObject().put("command", "lock_and_commit")
-                .put("revision", revision).put("candidate", "0").put("learning", JSONObject.NULL), tolerate = true)
-            if (events(response).none { it.optString("event") == "rejected" }) drain(focused)
+        invalidate(); enqueue { commitRawNow(focused) }
+    }
+
+    // Queue behind admitted keystrokes, even if the UI has not seen a draft yet.
+    fun finishPinyinForSwitch(): CompletableFuture<Boolean> {
+        val done = CompletableFuture<Boolean>()
+        val focused = focus.get()
+        enqueue(skipped = { done.complete(false) }) {
+            try {
+                if (!english && !toolEditor && ink.isEmpty()) commitRawNow(focused)
+                done.complete(!blocked && focused == focus.get() && (english || toolEditor || ink.isNotEmpty() || raw.isEmpty()))
+            } catch (error: Throwable) {
+                done.completeExceptionally(error)
+                throw error
+            }
         }
+        return done
+    }
+
+    private fun commitRawNow(focused: Long) {
+        lastSpaceAt = 0
+        if (focused != focus.get() || raw.isEmpty()) return
+        refresh(capture())
+        val response = command(JSONObject().put("command", "lock_and_commit")
+            .put("revision", revision).put("candidate", "0").put("learning", JSONObject.NULL), tolerate = true)
+        if (events(response).none { it.optString("event") == "rejected" }) drain(focused)
     }
     fun clearDraft() { invalidate(); enqueue { raw = ""; ink=emptyList();literalDraft=false; samples.clear(); command(JSONObject().put("command", "cancel")); refresh(capture());paintStudio() } }
     fun clearPersonal(done: () -> Unit = {}) = enqueue {
