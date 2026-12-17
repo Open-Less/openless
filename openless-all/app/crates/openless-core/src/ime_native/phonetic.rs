@@ -48,6 +48,28 @@ struct Walk<'a> {
     paired: bool,
 }
 
+// Less costly than a typo: the initial and the following syllable are intentional.
+const INITIAL_COST: i64 = -240;
+
+// Only abbreviate before a complete syllable. In particular, don't split the
+// onset from its own vowel or turn a final incomplete key into a lexical hit.
+fn mixed_initial(raw: &[u8]) -> Option<&str> {
+    let len = match raw {
+        [b'z' | b'c' | b's', b'h', ..] => 2,
+        [b, ..] if b"bpmfdtnlgkhjqxrzcswy".contains(b) => 1,
+        _ => return None,
+    };
+    let rest = &raw[len..];
+    if matches!(rest.first()?, b'a' | b'e' | b'o' | b'i' | b'u' | b'v') {
+        return None;
+    }
+    let rest = rest.strip_prefix(b"'").unwrap_or(rest);
+    if !ime_pro::syllables().iter().any(|s| rest.starts_with(s.as_bytes())) {
+        return None;
+    }
+    std::str::from_utf8(&raw[..len]).ok()
+}
+
 const NAME_SPAN: usize = 16;
 const TAIL_LIMIT: usize = 12;
 
@@ -177,7 +199,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             paired,
         }) = stack.pop()
         {
-            let correction = full && touch.is_some() && req.touches.is_empty();
+            let correction =
+                full && touch.is_some() && touch != Some(INITIAL_COST) && req.touches.is_empty();
             if correction {
                 if budget == 0 {
                     continue;
@@ -315,6 +338,48 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                     }
                 }
                 continue;
+            }
+            if full && touch.is_none() && node.syllable_start() {
+                // Probe the next full syllable (at most six letters) for cache reuse.
+                read = read.max(at + 2 + 1 + 6);
+                if let Some(initial) = mixed_initial(&raw[at..]) {
+                    let end = at + initial.len();
+                    let pos = end + usize::from(raw[end] == b'\'');
+                    let mut singles = Vec::new();
+                    for syllable in ime_pro::syllables()
+                        .iter()
+                        .filter(|s| s.starts_with(initial))
+                    {
+                        let Some(hit) = syllable.bytes().try_fold(node, |n, b| n.child(b)) else {
+                            continue;
+                        };
+                        // A shortened syllable must end here, never continue into
+                        // the same final. Keep both word and cross-word paths.
+                        if let Some(next) = hit.child(b' ') {
+                            stack.push(Walk {
+                                node: next,
+                                at: pos,
+                                touch: Some(INITIAL_COST),
+                                odd: false,
+                                paired: false,
+                            });
+                        }
+                        for (word, frequency) in hit.postings() {
+                            offer(
+                                &mut singles,
+                                Edge {
+                                    end,
+                                    word: word.into(),
+                                    source,
+                                    frequency,
+                                    touch: Some(INITIAL_COST),
+                                    completion: false,
+                                },
+                            );
+                        }
+                    }
+                    result.extend(singles);
+                }
             }
             // One hard edit per path, shared with the spatial channel.
             if full

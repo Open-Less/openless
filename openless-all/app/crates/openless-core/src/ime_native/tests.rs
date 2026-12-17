@@ -526,6 +526,57 @@ fn adjacent_nasal_finals_share_the_single_edit_budget() {
 }
 
 #[test]
+fn mixed_retroflex_initials_preserve_exact_spelling_priority() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("zhi jie", "直接", 500),
+            ("wo", "我", 500),
+            ("shi jie", "世界", 800),
+            ("chu jie", "出界", 100),
+        ],
+    )]);
+    for (raw, expected) in [
+        ("shjie", "世界"),
+        ("chjie", "出界"),
+        ("wozhjie", "我直接"),
+    ] {
+        assert_eq!(top(&d, raw, FULL), expected, "{raw}");
+    }
+    assert!(query(&d, "zhjie", FULL).choices[0].score < query(&d, "zhijie", FULL).choices[0].score);
+}
+
+#[test]
+fn mixed_initials_compose_with_full_syllables_across_word_boundaries() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("zhi jie", "直接", 500),
+            ("zhu jie", "注解", 100),
+            ("ji e", "饥饿", 50000),
+            ("wo", "我", 500),
+            ("gao hao", "搞好", 300),
+            ("ni", "你", 500),
+            ("shi", "是", 400),
+            ("shei", "谁", 200),
+        ],
+    )]);
+    for (raw, expected) in [
+        ("zhjie", "直接"),
+        ("zh'jie", "直接"),
+        ("wgaohao", "我搞好"),
+        ("nshishei", "你是谁"),
+        ("wogaohao", "我搞好"),
+    ] {
+        let reply = query(&d, raw, FULL);
+        let first = &reply.choices[0];
+        assert_eq!(first.text, expected, "{raw}");
+        assert_eq!(first.bytes, 0..raw.len());
+        assert!(!first.completion);
+    }
+}
+
+#[test]
 fn initials_retroflex_and_one_transposition_only() {
     let d = Dictionary::new(vec![fixture(
         Kind::Pinyin,
