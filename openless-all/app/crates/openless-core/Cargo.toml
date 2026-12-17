@@ -58,7 +58,7 @@ url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 unicode-normalization = "0.1"
 zeroize = { version = "1", features = ["derive"] }
-zip = "9.0.0"
+zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 openless-core = { path = ".", features = ["test-filesystem"] }

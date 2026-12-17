@@ -446,9 +446,9 @@ impl Workspace {
         let p = self.p;
         row()
             .id("acknowledge")
-            .p(dp(10.))
-            .gap(dp(10.))
-            .rounded(dp(12.))
+            .p(dp(12.))
+            .gap(dp(12.))
+            .rounded(radius::inner(radius::DIALOG, 20.))
             .cursor_pointer()
             .hover(move |d| d.bg(p.card))
             .child(p.check(self.settings.cloud.checked))

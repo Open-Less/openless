@@ -227,8 +227,8 @@ impl Workspace {
                 )
                 .child(
                     paragraph(formatted, 13., p.text)
-                        .p(dp(10.))
-                        .rounded(dp(10.))
+                        .p(dp(12.))
+                        .rounded(radius::inner(radius::CARD, 16.))
                         .bg(p.bg),
                 )
                 .child(

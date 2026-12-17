@@ -509,6 +509,7 @@ impl MotionConfig {
 }
 
 static CONFIG: LazyLock<RwLock<MotionConfig>> = LazyLock::new(|| RwLock::new(MotionConfig::default()));
+static CONFIG_EPOCH: AtomicU64 = AtomicU64::new(1);
 static REPLAY: [AtomicU64; 10] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
@@ -522,13 +523,30 @@ static REPLAY: [AtomicU64; 10] = [
     AtomicU64::new(0),
 ];
 
+thread_local! {
+    static LOCAL_CONFIG: std::cell::Cell<(u64, MotionConfig)> =
+        std::cell::Cell::new((0, MotionConfig::default()));
+}
+
+#[inline]
 pub fn config() -> MotionConfig {
-    *CONFIG.read().unwrap_or_else(|e| e.into_inner())
+    let epoch = CONFIG_EPOCH.load(Ordering::Acquire);
+    LOCAL_CONFIG.with(|slot| {
+        let (cached_epoch, cached) = slot.get();
+        if cached_epoch == epoch {
+            return cached;
+        }
+        let fresh = *CONFIG.read().unwrap_or_else(|e| e.into_inner());
+        slot.set((epoch, fresh));
+        fresh
+    })
 }
 
 pub fn update_config(f: impl FnOnce(&mut MotionConfig)) {
     let mut guard = CONFIG.write().unwrap_or_else(|e| e.into_inner());
     f(&mut guard);
+    drop(guard);
+    CONFIG_EPOCH.fetch_add(1, Ordering::Release);
 }
 
 pub fn replay_epoch(kind: MotionKind) -> u64 {

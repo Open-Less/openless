@@ -2,7 +2,7 @@ mod art;
 
 pub use art::Wireframe;
 
-use crate::widgets::{Accessible, Palette, col, dp, icon, label, paragraph, row};
+use crate::widgets::{Accessible, Palette, col, dp, icon, label, paragraph, radius, row};
 use gpui::{prelude::*, *};
 use std::{
     collections::{HashMap, HashSet},
@@ -103,6 +103,7 @@ enum Picture {
 struct EmptyUiState {
     entered: HashMap<(AnyWindowHandle, SharedString), Instant>,
     details_open: HashSet<(AnyWindowHandle, SharedString)>,
+    watched: HashSet<AnyWindowHandle>,
     spin_epoch: Option<Instant>,
 }
 
@@ -110,13 +111,14 @@ impl Global for EmptyUiState {}
 
 fn ensure_window_cleanup(window: &Window, cx: &mut App) {
     let handle = window.window_handle();
-    if cx.has_global::<EmptyUiState>() {
+    let need_watch = cx.default_global::<EmptyUiState>().watched.insert(handle);
+    if !need_watch {
         return;
     }
-    cx.set_global(EmptyUiState::default());
     cx.on_window_closed(move |cx| {
         if !cx.windows().contains(&handle) && cx.has_global::<EmptyUiState>() {
             let state = cx.global_mut::<EmptyUiState>();
+            state.watched.remove(&handle);
             state.entered.retain(|(w, _), _| *w != handle);
             state.details_open.retain(|(w, _)| *w != handle);
         }
@@ -359,8 +361,8 @@ impl EmptyState {
             .disclosure(toggle_label.clone(), open)
             .gap(dp(4.))
             .px(dp(8.))
-            .py(dp(3.))
-            .rounded(dp(7.))
+            .py(dp(4.))
+            .rounded(radius::sm())
             .cursor_pointer()
             .text_size(dp(11.5))
             .text_color(p.muted)
@@ -379,7 +381,7 @@ impl EmptyState {
         Some(
             col()
                 .w_full()
-                .gap(dp(6.))
+                .gap(dp(8.))
                 .when(centered, |d| d.items_center())
                 .child(toggle)
                 .when(open, |d| {
@@ -387,11 +389,11 @@ impl EmptyState {
                         div()
                             .w_full()
                             .max_w(dp(420.))
-                            .rounded(dp(10.))
+                            .rounded(radius::sm())
                             .bg(p.surface)
                             .border_1()
                             .border_color(p.line)
-                            .px(dp(10.))
+                            .px(dp(12.))
                             .py(dp(8.))
                             .text_left()
                             .child(
@@ -467,10 +469,10 @@ impl RenderOnce for EmptyState {
                     .w_full()
                     .gap(dp(8.))
                     .px(dp(12.))
-                    .py(dp(10.))
+                    .py(dp(12.))
                     .min_h(self.min_h.unwrap_or_else(|| dp(44.)))
                     .justify_center()
-                    .rounded(dp(12.))
+                    .rounded(radius::md())
                     .bg(if self.kind == EmptyKind::Failed {
                         p.red.opacity(0.06)
                     } else {
@@ -509,7 +511,7 @@ impl RenderOnce for EmptyState {
                     Picture::Icon(name) => Some(
                         row()
                             .size(dp(40.))
-                            .rounded(dp(11.))
+                            .rounded(radius::sm())
                             .bg(tile_bg)
                             .border_1()
                             .border_color(tile_border)
@@ -553,11 +555,11 @@ impl RenderOnce for EmptyState {
                 col()
                     .w_full()
                     .gap(dp(8.))
-                    .px(dp(14.))
+                    .px(dp(16.))
                     .py(dp(12.))
                     .min_h(self.min_h.unwrap_or_else(|| dp(62.)))
                     .justify_center()
-                    .rounded(dp(14.))
+                    .rounded(radius::md())
                     .bg(if self.kind == EmptyKind::Failed {
                         p.red.opacity(0.06)
                     } else {

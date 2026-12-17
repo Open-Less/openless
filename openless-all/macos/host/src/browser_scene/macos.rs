@@ -20,13 +20,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[allow(dead_code)]
 pub(crate) struct PageWatch {
     source: CFRunLoopSource,
     _observer: CFType,
+    // C callback takes a stable `*mut c_void` pointer to `Arc<AtomicU64>`.
+    #[allow(clippy::redundant_allocation)]
     _epoch: Box<Arc<AtomicU64>>,
     _certificate: super::observation::Certificate,
 }
 
+#[allow(dead_code)]
 unsafe extern "C" fn page_changed(
     _: AxObserverRef,
     _: AxUiElementRef,
@@ -38,6 +42,7 @@ unsafe extern "C" fn page_changed(
     }
 }
 
+#[allow(dead_code)]
 impl PageWatch {
     pub(crate) fn new(pid: i32, scene: &Enrichment, epoch: Arc<AtomicU64>) -> Option<Self> {
         unsafe {
@@ -163,6 +168,7 @@ fn raw_location(page: &CFType) -> Option<String> {
         .or_else(|| value.downcast::<CFString>().map(|value| value.to_string()))
 }
 
+#[allow(dead_code)]
 pub(crate) struct Enrichment {
     pub(crate) selected_text: Option<String>,
     selected_owner: Option<CFType>,
@@ -175,6 +181,7 @@ pub(crate) struct Enrichment {
     selected_tab: Option<CFType>,
 }
 
+#[allow(dead_code)]
 impl Enrichment {
     pub(crate) fn original_page_is_current(&self) -> bool {
         let tab_current = self

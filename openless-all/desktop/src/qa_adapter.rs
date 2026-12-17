@@ -19,6 +19,7 @@ pub(crate) struct QaHostContext {
 }
 
 impl QaHostContext {
+    #[allow(dead_code)]
     pub(crate) fn prepare_show(&self) {
         if self.open.swap(true, Ordering::AcqRel) {
             return;

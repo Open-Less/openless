@@ -285,9 +285,15 @@ impl Workspace {
             body = body.child(self.library_controls(support, cx));
         }
         if state.loading && state.engines.is_empty() && state.experimental.is_empty() {
+            let skel_rows = crate::skeleton::fill_rows(
+                (self.size.height - 260.).max(260.),
+                56.,
+                5,
+                12,
+            );
             return body.child(
                 self.group_card("")
-                    .child(crate::skeleton::settings_rows("models-skel", p, 4)),
+                    .child(crate::skeleton::settings_rows("models-skel", p, skel_rows)),
             );
         }
         if cfg!(target_os = "macos") {

@@ -1,8 +1,8 @@
 # P6 context and edit observation acceptance
 
-Run against one exact, reviewed P1→P6 Dev SHA built by the cloud runner. No local
-build, Cargo invocation, real-account content or model prompt logging is needed.
-The candidate branch is not a release or a completed compatibility claim.
+> **Implementation status note**: This checklist captures the P6 controlled-editor cursor-context fixture and strict `RangeObservation` safety contract (enforced in `openless-core/src/range_identity_tests.rs`). Note two current codebase divergences from the original draft below:
+> 1. `openless-all/desktop/Cargo.toml` sets `test = false` on `[[bin]] name = "openless"`, so the ignored test `real_host_document_capture_uses_the_frozen_original_range_and_live_opt_in` in `macos/host/src/core_adapters.rs` is not currently compiled by `cargo test`.
+> 2. macOS (`macos/host/src/core_adapters.rs`) and Windows (`windows/host/src/core_adapters.rs`) currently wire `NativeEditObservationAdapter` (AX/UIA watchers) when `vocabulary_learning_enabled || expression_learning_enabled` is turned on. Treat the "no automatic AX/UIA watcher" assertions below as the stricter trusted-edit-span target contract rather than current default behavior when learning toggles are enabled.
 
 ## Controlled editor
 

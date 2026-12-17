@@ -104,22 +104,6 @@ version = "4.7"
 version = "0.3"
 optional = true
 
-[dependencies.blade-graphics]
-version = "0.7.0"
-optional = true
-
-[dependencies.blade-macros]
-version = "0.3.0"
-optional = true
-
-[dependencies.blade-util]
-version = "0.3.0"
-optional = true
-
-[dependencies.bytemuck]
-version = "1"
-optional = true
-
 [dependencies.collections]
 version = "0.2.2"
 package = "gpui_collections"
@@ -146,6 +130,15 @@ package = "gpui_http_client"
 
 [dependencies.image]
 version = "0.25.1"
+default-features = false
+features = [
+    "png",
+    "jpeg",
+    "webp",
+    "gif",
+    "bmp",
+    "tiff",
+]
 
 [dependencies.inventory]
 version = "0.3.19"
@@ -490,10 +483,6 @@ version = "0.71"
 [target.'cfg(target_os = "macos")'.build-dependencies.cbindgen]
 version = "0.28.0"
 default-features = false
-
-[target.'cfg(target_os = "macos")'.build-dependencies.naga]
-version = "25.0"
-features = ["wgsl-in"]
 
 [target.'cfg(target_os = "windows")'.dependencies.flume]
 version = "0.11"

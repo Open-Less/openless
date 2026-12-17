@@ -383,7 +383,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(dp(12.))
+                    .rounded(radius::inner(radius::CARD, 16.))
                     .bg(p.surface)
                     .child(icon("cloud", 20., p.secondary)),
             )
@@ -492,11 +492,18 @@ impl Workspace {
                     )
                     .child(op("cloudSyncE2ee.signOut", true, || Operation::Logout)),
             );
-            let state = serde_json::to_value(status.sync_state).unwrap_or_default();
-            let state_text = self.t(&format!(
-                "cloudSyncE2ee.states.{}",
-                state.as_str().unwrap_or("disabled")
-            ));
+            let state_text = self.t(match status.sync_state {
+                SyncState::Disabled => "cloudSyncE2ee.states.disabled",
+                SyncState::SignInRequired => "cloudSyncE2ee.states.sign_in_required",
+                SyncState::UnlockRequired => "cloudSyncE2ee.states.unlock_required",
+                SyncState::Ready => "cloudSyncE2ee.states.ready",
+                SyncState::Pending => "cloudSyncE2ee.states.pending",
+                SyncState::Syncing => "cloudSyncE2ee.states.syncing",
+                SyncState::Conflict => "cloudSyncE2ee.states.conflict",
+                SyncState::Failed => "cloudSyncE2ee.states.failed",
+                SyncState::OutcomeUnknown => "cloudSyncE2ee.states.outcome_unknown",
+                SyncState::RecoveryRequired => "cloudSyncE2ee.states.recovery_required",
+            });
             let snapshot = match status.has_cloud_snapshot {
                 Some(true) => "cloudSyncE2ee.hasSnapshot",
                 Some(false) => "cloudSyncE2ee.noSnapshot",
@@ -522,8 +529,8 @@ impl Workspace {
                 )
             });
             let status_box = col()
-                .p(dp(14.))
-                .rounded(dp(14.))
+                .p(dp(12.))
+                .rounded(radius::inner(radius::CARD, 16.))
                 .bg(p.surface)
                 .child(
                     row()
@@ -714,10 +721,10 @@ impl Workspace {
             card = card.child(
                 row()
                     .justify_between()
-                    .gap(dp(10.))
+                    .gap(dp(12.))
                     .px(dp(12.))
-                    .py(dp(10.))
-                    .rounded(dp(12.))
+                    .py(dp(12.))
+                    .rounded(radius::inner(radius::CARD, 16.))
                     .bg(p.red.opacity(0.08))
                     .child(
                         col()

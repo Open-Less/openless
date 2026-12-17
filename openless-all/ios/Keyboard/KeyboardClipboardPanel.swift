@@ -39,6 +39,9 @@ final class KeyboardClipboardPanelModel: ObservableObject {
 struct KeyboardClipboardPanel: View {
   @ObservedObject var model: KeyboardClipboardPanelModel
   let localizer: InterfaceLocalizer
+  @Namespace private var cardMorphNS
+  @State private var previewControlsVisible = false
+  @AccessibilityFocusState private var backButtonFocused: Bool
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -46,10 +49,13 @@ struct KeyboardClipboardPanel: View {
     if reduceMotion {
       return .opacity
     }
-    return .asymmetric(
-      insertion: .opacity.combined(with: .offset(x: 12)),
-      removal: .opacity.combined(with: .offset(x: -10))
-    )
+    return .opacity
+  }
+
+  private var panelTransitionAnimation: Animation {
+    reduceMotion
+      ? .easeOut(duration: 0.15)
+      : .timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.40)
   }
 
   var body: some View {
@@ -59,13 +65,17 @@ struct KeyboardClipboardPanel: View {
         switch model.page {
         case .list:
           historyList
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: -10)))
+            .transition(.opacity)
         case .preview(let item):
           previewView(item)
             .transition(pageTransition)
         case .confirmClear:
           clearConfirmationView
-            .transition(pageTransition)
+            .transition(
+              reduceMotion
+                ? .opacity
+                : .scale(scale: 0.94, anchor: .topTrailing).combined(with: .opacity)
+            )
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -89,11 +99,25 @@ struct KeyboardClipboardPanel: View {
           .transition(.opacity)
       }
     }
-    .animation(
-      reduceMotion ? .easeOut(duration: 0.14) : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.22),
-      value: model.page
-    )
-    .animation(.easeOut(duration: 0.16), value: model.feedback)
+    .animation(panelTransitionAnimation, value: model.page)
+    .animation(.easeOut(duration: reduceMotion ? 0.15 : 0.16), value: model.feedback)
+    .onChange(of: model.page) { nextPage in
+      switch nextPage {
+      case .preview:
+        previewControlsVisible = reduceMotion
+        if !reduceMotion {
+          withAnimation(.easeOut(duration: 0.16).delay(0.18)) {
+            previewControlsVisible = true
+          }
+        }
+        backButtonFocused = true
+      case .confirmClear:
+        previewControlsVisible = false
+        backButtonFocused = true
+      case .list:
+        previewControlsVisible = false
+      }
+    }
     .environment(\.locale, localizer.language.locale)
   }
 
@@ -114,10 +138,11 @@ struct KeyboardClipboardPanel: View {
             accessibilityLabel: localizer.text("返回"),
             identifier: "keyboardClipboardBack"
           ) {
-            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.22)) {
+            withAnimation(panelTransitionAnimation) {
               model.page = .list
             }
           }
+          .accessibilityFocused($backButtonFocused)
           .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.88)))
         }
       }
@@ -192,9 +217,14 @@ struct KeyboardClipboardPanel: View {
           LazyVStack(spacing: 6) {
             ForEach(items) { item in
               clipboardRow(item)
+                .transition(.opacity)
             }
           }
           .padding(.vertical, 2)
+          .animation(
+            reduceMotion ? .easeOut(duration: 0.15) : .easeInOut(duration: 0.28),
+            value: items.map(\.id)
+          )
         }
       }
     }
@@ -241,7 +271,9 @@ struct KeyboardClipboardPanel: View {
 
       HStack(spacing: 2) {
         Button {
-          model.page = .preview(item)
+          withAnimation(panelTransitionAnimation) {
+            model.page = .preview(item)
+          }
         } label: {
           Image(systemName: "eye")
             .font(.system(size: 13, weight: .medium))
@@ -277,8 +309,14 @@ struct KeyboardClipboardPanel: View {
     }
     .padding(.trailing, 4)
     .background {
-      RoundedRectangle(cornerRadius: 14, style: .continuous)
-        .fill(colorScheme == .dark ? Color.white.opacity(0.11) : Color.white.opacity(0.78))
+      if reduceMotion {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .fill(colorScheme == .dark ? Color(white: 0.16) : Color(white: 0.98))
+      } else {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .fill(colorScheme == .dark ? Color(white: 0.16) : Color(white: 0.98))
+          .matchedGeometryEffect(id: "clip-card-\(item.id)", in: cardMorphNS)
+      }
     }
     .overlay {
       RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -298,7 +336,25 @@ struct KeyboardClipboardPanel: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(12)
       }
-      .dictusGlassPanel(cornerRadius: 14, interactive: false)
+      // Strictly opaque surface matched to the tapped list card's geometry so the card expands smoothly into preview.
+      .background {
+        if reduceMotion {
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(colorScheme == .dark ? Color(white: 0.16) : Color(white: 0.98))
+        } else {
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(colorScheme == .dark ? Color(white: 0.16) : Color(white: 0.98))
+            .matchedGeometryEffect(id: "clip-card-\(item.id)", in: cardMorphNS)
+        }
+      }
+      .overlay {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .strokeBorder(
+            colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
+            lineWidth: 0.5
+          )
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
       DictusGlassGroup(spacing: 8) {
         HStack(spacing: 8) {
@@ -330,7 +386,9 @@ struct KeyboardClipboardPanel: View {
 
           Button(role: .destructive) {
             model.onDelete(item.id)
-            model.page = .list
+            withAnimation(panelTransitionAnimation) {
+              model.page = .list
+            }
           } label: {
             Label(localizer.text("删除"), systemImage: "trash")
               .font(.subheadline.weight(.medium))
@@ -363,6 +421,8 @@ struct KeyboardClipboardPanel: View {
           .buttonStyle(.plain)
         }
       }
+      .opacity(previewControlsVisible || reduceMotion ? 1 : 0)
+      .offset(y: previewControlsVisible || reduceMotion ? 0 : 6)
     }
   }
 

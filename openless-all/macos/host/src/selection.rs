@@ -52,7 +52,7 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
         };
         let element = macos_ax::capture_focused_element();
         let ax_window = element.as_ref().and_then(|element| element.window());
-        return SelectionInsertionTarget {
+        SelectionInsertionTarget {
             dictation_position: crate::host_document::focused_input_position(),
             macos: Some(MacosSelectionTarget {
                 front_app,
@@ -64,7 +64,7 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
                 dictation_ax_window: ax_window,
             }),
             ..Default::default()
-        };
+        }
     }
 }
 
@@ -262,6 +262,7 @@ pub(crate) struct FrozenMacosTarget<'a> {
     control: &'a macos_ax::FocusedElement,
     window: &'a macos_ax::FocusedElement,
     pid: i32,
+    #[allow(dead_code)]
     window_id: u32,
     range: Option<(u64, u64)>,
     _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -276,6 +277,7 @@ impl FrozenMacosTarget<'_> {
     pub(crate) fn process_id(&self) -> i32 {
         self.pid
     }
+    #[allow(dead_code)]
     pub(crate) fn window_id(&self) -> u32 {
         self.window_id
     }
@@ -403,7 +405,7 @@ pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTa
     }
 
     {
-        return target.macos.as_ref().is_some_and(|captured| {
+        target.macos.as_ref().is_some_and(|captured| {
             let has_window_or_element =
                 captured.dictation_window.is_some() || captured.dictation_element.is_some();
             if !macos_material_target_is_usable(
@@ -421,7 +423,7 @@ pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTa
                 current_pid,
                 current_window,
             )
-        });
+        })
     }
 }
 
@@ -431,11 +433,11 @@ pub(crate) fn native_input_target_is_current(target: &SelectionInsertionTarget) 
     }
 
     {
-        return target.macos.as_ref().is_some_and(|captured| {
+        target.macos.as_ref().is_some_and(|captured| {
             captured
                 .front_app_pid
                 .is_some_and(|pid| macos_target_is_current(captured, pid))
-        });
+        })
     }
 }
 
@@ -466,7 +468,7 @@ pub(crate) fn validate_selection_insertion_target(
         if !selection_insertion_target_is_current(target) {
             return SelectionInsertionTargetValidation::TargetChanged;
         }
-        return SelectionInsertionTargetValidation::Valid;
+        SelectionInsertionTargetValidation::Valid
     }
 }
 
@@ -533,6 +535,7 @@ fn activate_app_by_pid_with_window(pid: i32, window: Option<&macos_ax::FocusedEl
     macos_ax::raise_app_and_window(pid, window);
 }
 
+#[allow(dead_code)]
 pub(crate) fn capture_explicit_qa_selection() -> Option<openless_core::SelectionCapture> {
     if current_front_app_pid().is_none_or(|pid| pid as u32 == std::process::id()) {
         return None;
@@ -720,7 +723,7 @@ mod macos_ax {
             if [b"AXRole\0".as_slice(), b"AXSubrole\0".as_slice()]
                 .iter()
                 .any(|name| {
-                    string_attribute(focused as AxUiElementRef, *name).as_deref()
+                    string_attribute(focused as AxUiElementRef, name).as_deref()
                         == Some("AXSecureTextField")
                 })
             {

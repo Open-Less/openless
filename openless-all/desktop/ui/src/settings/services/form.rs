@@ -21,7 +21,7 @@ impl Workspace {
         let hidden = masked(key);
         let input = Input::new(value)
             .h(dp(37.))
-            .rounded(dp(11.))
+            .rounded(radius::inner(radius::CARD, 16.))
             .text_size(dp(13.))
             .disabled(editor.blocked())
             .when(hidden, |input| input.mask_toggle());

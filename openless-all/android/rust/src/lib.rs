@@ -238,6 +238,12 @@ const SUPPORTED: &[&str] = &[
     "reorder_channels",
     "record_channel_test",
 ];
+#[cfg(test)]
+const INTERNAL_CAPTURE_COMMANDS: &[&str] = &[
+    "capture_finish",
+    "capture_cloud",
+    "capture_previous_style",
+];
 fn port_status() -> Value {
     let mut status = host_metadata();
     let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-and-verified-mutations; activation/legacy/restore unavailable","recorder":"native-audio-adapter-and-session-identity-implemented; device-untested","localAsr":"native-provider-graph-partial; readiness-and-device-untested","textInsertion":"strict-captured-insertion-implemented; device-untested","overlayControl":"native-owner-and-gesture-path-implemented; distribution-gated; device-untested","voiceEdit":"unsupported","providerNetwork":"metadata-and-credential-status-only; provider-runtime-partial","migration":"partial-native-main-ui; legacy-UI-resources-retained"});
@@ -1224,5 +1230,47 @@ mod tests {
             .to_string_lossy()
             .starts_with("android-host-test-"));
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn dispatch_commands_match_declared_command_tables() {
+        use std::collections::BTreeSet;
+        let src = include_str!("lib.rs");
+        let dispatch_start = src
+            .find("fn dispatch(")
+            .expect("dispatch function exists");
+        let match_start = src[dispatch_start..]
+            .find("Ok(match command {")
+            .expect("match command exists")
+            + dispatch_start;
+        let match_end = src[match_start..]
+            .find("_ => return Err(unavailable(")
+            .expect("outer dispatch wildcard arm exists")
+            + match_start;
+        let body = &src[match_start..match_end];
+        let mut matched = BTreeSet::new();
+        for line in body.lines() {
+            // Outer `match command` arms are indented by 8 spaces.
+            if let Some(rest) = line.strip_prefix("        \"") {
+                if let Some((lhs, _)) = rest.split_once("=>") {
+                    for part in format!("\"{lhs}").split('|') {
+                        let token = part.trim();
+                        if let Some(name) = token.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                        {
+                            matched.insert(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        let declared: BTreeSet<String> = SUPPORTED
+            .iter()
+            .chain(INTERNAL_CAPTURE_COMMANDS.iter())
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(
+            matched, declared,
+            "dispatch() command arms must stay synchronized with SUPPORTED + INTERNAL_CAPTURE_COMMANDS"
+        );
     }
 }

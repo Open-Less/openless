@@ -90,23 +90,13 @@ impl Typography {
                 .all(|name| FONTS.iter().any(|(id, _, _)| id == name)))
         .then_some(value)
     }
-    pub(crate) fn load(path: &Path, legacy: Option<&String>) -> Self {
+    pub(crate) fn load(path: &Path) -> Self {
         let path = path.join("typography.json");
         if path.metadata().is_ok_and(|m| m.len() <= 16384)
             && let Ok(data) = std::fs::read(&path)
             && let Some(prefs) = Self::parse(&data)
         {
             return prefs;
-        }
-        if let Some(value) = legacy.and_then(|data| Self::parse(data.as_bytes())) {
-            if !path.exists()
-                && let Some(parent) = path.parent()
-            {
-                if let Err(e) = value.write(parent) {
-                    log::warn!("Could not migrate typography: {e}");
-                }
-            }
-            return value;
         }
         Self::default()
     }

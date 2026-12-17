@@ -1,7 +1,7 @@
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use once_cell::unsync::OnceCell;
 use parking_lot::Mutex;
 use std::{
+    cell::OnceCell,
     collections::HashMap,
     sync::{Arc, LazyLock, Once},
     thread::{self, ThreadId},
@@ -37,9 +37,12 @@ impl RegisteredHotkey {
             return Err("Shortcut already in use".into());
         }
         MANAGER.with(|slot| {
-            let manager = slot
-                .get_or_try_init(GlobalHotKeyManager::new)
-                .map_err(|e| e.to_string())?;
+            let manager = if let Some(manager) = slot.get() {
+                manager
+            } else {
+                let created = GlobalHotKeyManager::new().map_err(|e| e.to_string())?;
+                slot.get_or_init(|| created)
+            };
             manager.register(key).map_err(|e| e.to_string())
         })?;
         ROUTES

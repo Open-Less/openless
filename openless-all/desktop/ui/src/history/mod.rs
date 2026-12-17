@@ -12,7 +12,12 @@ use gpui::{prelude::*, *};
 use openless_core::{
     DictationSession, HistorySource, OpenLessBackend, api::history_learning::LearningResult,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 #[derive(Default, PartialEq, Eq, Clone, Copy, Hash)]
 enum Tab {
@@ -45,6 +50,7 @@ pub struct History {
     tab_dir: i8,
     originals: Option<HashSet<String>>,
     visible: Vec<usize>,
+    can_clear: bool,
     query: String,
     notes: bool,
     dirty: bool,
@@ -65,10 +71,46 @@ pub struct History {
     content: ScrollHandle,
     panels: crate::motion::Surface,
     document: crate::motion::Surface,
+    pub(crate) audio_view: Option<Entity<audio::AudioPlayerView>>,
+    list_view: Option<Entity<HistoryListView>>,
+    list_key: u64,
+    doc_view: Option<Entity<detail::HistoryDocumentView>>,
+    doc_key: u64,
+    material_paths: RefCell<HashMap<(String, u32), Option<PathBuf>>>,
+    escaped_html: RefCell<Option<(String, SharedString)>>,
 }
+
+struct HistoryListView {
+    workspace: WeakEntity<Workspace>,
+    search: Option<Entity<gpui_component::input::InputState>>,
+    search_hint: SharedString,
+    narrow: bool,
+    notes: bool,
+}
+
+impl Render for HistoryListView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(ws) = self.workspace.upgrade() else {
+            return div();
+        };
+        let Some(search_state) = self.search.clone() else {
+            return div();
+        };
+        ws.read(cx).render_history_list(
+            &ws,
+            search_state,
+            self.search_hint.clone(),
+            self.narrow,
+            self.notes,
+        )
+    }
+}
+
 impl History {
     pub fn invalidate(&mut self) {
         self.dirty = true;
+        self.material_paths.borrow_mut().clear();
+        *self.escaped_html.borrow_mut() = None;
     }
     pub fn leave(&mut self, core: &openless_core::OpenLessBackend) {
         self.originals = None;
@@ -97,6 +139,9 @@ impl History {
         if self.dirty || self.query != query || self.notes != notes {
             let reset = self.query != query || self.notes != notes;
             self.dirty = false;
+            self.can_clear = records
+                .iter()
+                .any(|r| r.source != HistorySource::QuickNote);
             self.visible = records
                 .iter()
                 .enumerate()
@@ -200,28 +245,53 @@ pub fn display_text(r: &DictationSession, l: Language) -> String {
 }
 
 impl Workspace {
+    fn history_list_cache_key(&self, narrow: bool, notes: bool) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        narrow.hash(&mut h);
+        notes.hash(&mut h);
+        self.history.visible.len().hash(&mut h);
+        self.history.query.hash(&mut h);
+        self.selected.hash(&mut h);
+        self.records.len().hash(&mut h);
+        if let Some(first) = self.records.first() {
+            first.id.hash(&mut h);
+            first.final_text.len().hash(&mut h);
+        }
+        if let Some(orig) = &self.history.originals {
+            true.hash(&mut h);
+            orig.len().hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        self.loading.hash(&mut h);
+        self.ready.hash(&mut h);
+        self.history_unavailable.hash(&mut h);
+        self.lang.code.hash(&mut h);
+        self.p.dark.hash(&mut h);
+        self.p.fonts.ui.hash(&mut h);
+        self.size.width.to_bits().hash(&mut h);
+        self.size.height.to_bits().hash(&mut h);
+        h.finish()
+    }
+
     pub fn history_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
         let notes = self.page == Page::QuickNote;
         let narrow = self.size.width < 964.;
-        let prefix = if notes { "quickNote" } else { "history" };
-        let search = self.input_search(
-            "search",
-            self.lang.fmt(
-                "history.searchPlaceholder",
-                &[(
-                    "shortcut",
-                    if cfg!(target_os = "macos") {
-                        "⌘K"
-                    } else {
-                        "Ctrl+K"
-                    }
-                    .into(),
-                )],
-            ),
-            window,
-            cx,
+        let search_hint = self.lang.fmt(
+            "history.searchPlaceholder",
+            &[(
+                "shortcut",
+                if cfg!(target_os = "macos") {
+                    "⌘K"
+                } else {
+                    "Ctrl+K"
+                }
+                .into(),
+            )],
         );
+        let search_state = self.watch_input("search", search_hint.clone(), window, cx);
         self.history.filter(
             &self.records,
             self.input_value("search", cx).trim().to_lowercase(),
@@ -262,11 +332,13 @@ impl Workspace {
         {
             list.scroll_to_reveal_item(index);
         }
-        let title = self.t(&format!("{prefix}.title"));
-        let can_clear = self
-            .records
-            .iter()
-            .any(|r| r.source != HistorySource::QuickNote);
+        let (kicker_key, title_key, desc_key) = if notes {
+            ("quickNote.kicker", "quickNote.title", "quickNote.desc")
+        } else {
+            ("history.kicker", "history.title", "history.desc")
+        };
+        let title = self.t(title_key);
+        let can_clear = self.history.can_clear;
         let action = p
             .control("clear-history")
             .px(dp(10.))
@@ -282,132 +354,62 @@ impl Workspace {
             .flex_shrink_0()
             .gap(dp(12.))
             .mb(dp(24.))
-            .child(p.heading(
-                self.t(&format!("{prefix}.kicker")),
-                title,
-                self.t(&format!("{prefix}.desc")),
-            ))
+            .child(p.heading(self.t(kicker_key), title, self.t(desc_key)))
             .when(!notes, |d| d.child(action));
         let detail = narrow && self.history.detail && selected.is_some();
         let mut panels = div().flex().gap(dp(16.)).flex_1().min_h_0();
         if !detail {
-            let rows = self.history.visible.len();
-            let mut list = p
-                .card()
-                .p(dp(12.))
-                .gap(dp(12.))
-                .rounded(dp(28.))
-                .overflow_hidden()
-                .when_else(narrow, |d| d.flex_1(), |d| d.w(relative(0.323)))
-                .child(search);
-            if !notes
-                && (self.history.originals.is_some()
-                    || self
-                        .history
-                        .visible
-                        .iter()
-                        .any(|&i| source_available(&self.records[i])))
-            {
-                list = list.child(self.original_buttons(cx));
+            let weak = cx.weak_entity();
+            let list_view = self
+                .history
+                .list_view
+                .get_or_insert_with(|| {
+                    cx.new(|_| HistoryListView {
+                        workspace: weak,
+                        search: None,
+                        search_hint: SharedString::default(),
+                        narrow,
+                        notes,
+                    })
+                })
+                .clone();
+            let mut updated_props = false;
+            list_view.update(cx, |v, _| {
+                let same_search = v
+                    .search
+                    .as_ref()
+                    .is_some_and(|s| s.entity_id() == search_state.entity_id());
+                if !same_search
+                    || v.search_hint != search_hint
+                    || v.narrow != narrow
+                    || v.notes != notes
+                {
+                    v.search = Some(search_state.clone());
+                    v.search_hint = search_hint.clone();
+                    v.narrow = narrow;
+                    v.notes = notes;
+                    updated_props = true;
+                }
+            });
+            let key = self.history_list_cache_key(narrow, notes);
+            if updated_props || key != self.history.list_key || crate::access::is_active() {
+                self.history.list_key = key;
+                window.mark_view_dirty_now(list_view.entity_id());
             }
-            if rows > 0 {
-                list = list.child(
-                    gpui::list(
-                        self.history.list.clone().expect("filtered list"),
-                        cx.processor(|s, position: usize, _, cx| {
-                            s.history
-                                .visible
-                                .get(position)
-                                .and_then(|&i| s.records.get(i).map(|r| s.history_row(r, i, cx)))
-                                .map(|row| row.into_any_element())
-                                .unwrap_or_else(|| div().into_any_element())
-                        }),
-                    )
-                    .flex_1()
-                    .min_h_0(),
-                );
-            } else if self.history_unavailable {
-                list = list.child(self.empty_failed(
-                    "history-list",
-                    EmptySize::Page,
-                    ErrorScope::History,
-                    "",
-                    self.loading,
-                    self.click(cx, |s, _, cx| {
-                        s.refresh(crate::shell::Refresh::History, cx)
-                    }),
-                ));
-            } else if self.loading || !self.ready {
-                list = list.child(
-                    div()
-                        .flex_1()
-                        .pt(dp(4.))
-                        .child(crate::skeleton::list_rows("history-list-skel", p, 5)),
-                );
-            } else if !self.history.query.is_empty() {
-                list = list.child(
-                    self.empty_state(
-                        "history-no-results",
-                        EmptySize::Page,
-                        EmptyKind::NoResults,
-                        self.lang.fmt(
-                            "emptyStates.noResults.historyTitle",
-                            &[("query", self.history.query.clone())],
-                        ),
-                    )
-                    .description(self.t("emptyStates.noResults.historyDesc"))
-                    .wireframe(Wireframe::NoResults)
-                    .primary(EmptyAction::new(
-                        "clear-history-search",
-                        self.t("emptyStates.clearSearch"),
-                        self.click(cx, |s, w, cx| {
-                            s.reset_input("search");
-                            s.history.dirty = true;
-                            s.focus_input("search", w, cx);
-                            cx.notify();
-                        }),
-                    )),
-                );
+            let mut list_style = StyleRefinement::default();
+            if narrow {
+                list_style.flex_grow = Some(1.);
+                list_style.flex_shrink = Some(1.);
             } else {
-                let (title, desc) = if notes {
-                    (
-                        self.t("emptyStates.firstUse.quickNotesTitle"),
-                        self.t("emptyStates.firstUse.quickNotesDesc"),
-                    )
-                } else {
-                    let binding = &self.prefs.dictation_hotkey;
-                    let hotkey = self.lang.shortcut(binding);
-                    (
-                        self.t("emptyStates.firstUse.historyTitle"),
-                        self.lang
-                            .fmt("emptyStates.firstUse.historyDesc", &[("trigger", hotkey)]),
-                    )
-                };
-                list = list.child(
-                    self.empty_state(
-                        if notes {
-                            "quick-notes-first-use"
-                        } else {
-                            "history-first-use"
-                        },
-                        EmptySize::Page,
-                        EmptyKind::FirstUse,
-                        title,
-                    )
-                    .description(desc)
-                    .wireframe(Wireframe::HistoryList)
-                    .primary(EmptyAction::new(
-                        "history-shortcuts",
-                        self.t("emptyStates.firstUse.viewShortcuts"),
-                        self.click(cx, |s, _, cx| s.open_settings("shortcuts", "", cx)),
-                    )),
-                );
+                list_style.size.width = Some(relative(0.323).into());
             }
-            panels = panels.child(list);
+            list_style.size.height = Some(relative(1.).into());
+            list_style.min_size.height = Some(px(0.).into());
+            panels = panels.child(AnyView::from(list_view).cached(list_style));
         }
         if !narrow || detail {
             panels = if let Some(i) = selected {
-                panels.child(self.history_detail(&self.records[i], narrow, window, cx))
+                panels.child(self.history_detail(i, narrow, window, cx))
             } else {
                 panels.child(
                     p.card().flex_1().child(
@@ -436,7 +438,159 @@ impl Workspace {
         col().size_full().child(heading).child(panels)
     }
 
-    fn original_buttons(&self, cx: &Context<Self>) -> Div {
+    fn render_history_list(
+        &self,
+        ws: &Entity<Workspace>,
+        search_state: Entity<gpui_component::input::InputState>,
+        search_hint: SharedString,
+        _narrow: bool,
+        notes: bool,
+    ) -> Div {
+        let p = self.p;
+        let search = crate::access::input(
+            div().w_full().min_w_0().child(
+                gpui_component::input::Input::new(&search_state)
+                    .prefix(icon("search", 14., p.muted))
+                    .cleanable(true)
+                    .rounded(radius::inner(radius::CARD, 12.))
+                    .text_size(dp(13.))
+                    .h(dp(36.)),
+            ),
+            &search_state,
+            search_hint,
+            false,
+            false,
+        );
+        let rows = self.history.visible.len();
+        let mut list = p
+            .card()
+            .p(dp(12.))
+            .gap(dp(12.))
+            .rounded(radius::card())
+            .overflow_hidden()
+            .size_full()
+            .child(search);
+        if !notes
+            && (self.history.originals.is_some()
+                || self
+                    .history
+                    .visible
+                    .iter()
+                    .any(|&i| source_available(&self.records[i])))
+        {
+            list = list.child(self.original_buttons_for(ws));
+        }
+        if rows > 0 {
+            let ws_rows = ws.clone();
+            list = list.child(
+                gpui::list(
+                    self.history.list.clone().expect("filtered list"),
+                    move |position: usize, _, cx| {
+                        let s = ws_rows.read(cx);
+                        s.history
+                            .visible
+                            .get(position)
+                            .and_then(|&i| {
+                                s.records
+                                    .get(i)
+                                    .map(|r| s.history_row_for(&ws_rows, r, i))
+                            })
+                            .map(|row| row.into_any_element())
+                            .unwrap_or_else(|| div().into_any_element())
+                    },
+                )
+                .flex_1()
+                .min_h_0(),
+            );
+        } else if self.history_unavailable {
+            list = list.child(self.empty_failed(
+                "history-list",
+                EmptySize::Page,
+                ErrorScope::History,
+                "",
+                self.loading,
+                Self::ws_click(ws, |s, _, cx| {
+                    s.refresh(crate::shell::Refresh::History, cx)
+                }),
+            ));
+        } else if self.loading || !self.ready {
+            let skel_rows = crate::skeleton::fill_rows(
+                (self.size.height - 180.).max(310.),
+                62.,
+                6,
+                18,
+            );
+            list = list.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .pt(dp(4.))
+                    .child(crate::skeleton::list_rows("history-list-skel", p, skel_rows)),
+            );
+        } else if !self.history.query.is_empty() {
+            list = list.child(
+                self.empty_state(
+                    "history-no-results",
+                    EmptySize::Page,
+                    EmptyKind::NoResults,
+                    self.lang.fmt(
+                        "emptyStates.noResults.historyTitle",
+                        &[("query", self.history.query.clone())],
+                    ),
+                )
+                .description(self.t("emptyStates.noResults.historyDesc"))
+                .wireframe(Wireframe::NoResults)
+                .primary(EmptyAction::new(
+                    "clear-history-search",
+                    self.t("emptyStates.clearSearch"),
+                    Self::ws_click(ws, |s, w, cx| {
+                        s.reset_input("search");
+                        s.history.dirty = true;
+                        s.focus_input("search", w, cx);
+                        cx.notify();
+                    }),
+                )),
+            );
+        } else {
+            let (title, desc) = if notes {
+                (
+                    self.t("emptyStates.firstUse.quickNotesTitle"),
+                    self.t("emptyStates.firstUse.quickNotesDesc"),
+                )
+            } else {
+                let binding = &self.prefs.dictation_hotkey;
+                let hotkey = self.lang.shortcut(binding);
+                (
+                    self.t("emptyStates.firstUse.historyTitle"),
+                    self.lang
+                        .fmt("emptyStates.firstUse.historyDesc", &[("trigger", hotkey)]),
+                )
+            };
+            list = list.child(
+                self.empty_state(
+                    if notes {
+                        "quick-notes-first-use"
+                    } else {
+                        "history-first-use"
+                    },
+                    EmptySize::Page,
+                    EmptyKind::FirstUse,
+                    title,
+                )
+                .description(desc)
+                .wireframe(Wireframe::HistoryList)
+                .primary(EmptyAction::new(
+                    "history-shortcuts",
+                    self.t("emptyStates.firstUse.viewShortcuts"),
+                    Self::ws_click(ws, |s, _, cx| s.open_settings("shortcuts", "", cx)),
+                )),
+            );
+        }
+        list
+    }
+
+    fn original_buttons_for(&self, ws: &Entity<Workspace>) -> Div {
         let p = self.p;
         let selecting = self.history.originals.is_some();
         row()
@@ -451,7 +605,7 @@ impl Workspace {
                         "history.selectOriginals"
                     }),
                 )
-                .on_press(self.click(cx, move |s, _, cx| {
+                .on_press(Self::ws_click(ws, move |s, _, cx| {
                     s.history.originals = (!selecting).then(HashSet::new);
                     cx.notify();
                 })),
@@ -459,7 +613,7 @@ impl Workspace {
             .when(selecting, |d| {
                 d.child(
                     p.button("select-originals", self.t("history.selectAllOriginals"))
-                        .on_press(self.click(cx, |s, _, cx| {
+                        .on_press(Self::ws_click(ws, |s, _, cx| {
                             s.history.originals = Some(
                                 s.history
                                     .visible
@@ -474,7 +628,7 @@ impl Workspace {
                 )
                 .child(
                     p.primary("copy-originals", self.t("history.copyOriginals"))
-                        .on_press(self.click(cx, |s, _, cx| {
+                        .on_press(Self::ws_click(ws, |s, _, cx| {
                             let text = s
                                 .history
                                 .visible
@@ -498,7 +652,12 @@ impl Workspace {
             })
     }
 
-    fn history_row(&self, r: &DictationSession, i: usize, cx: &Context<Self>) -> Stateful<Div> {
+    fn history_row_for(
+        &self,
+        ws: &Entity<Workspace>,
+        r: &DictationSession,
+        i: usize,
+    ) -> Stateful<Div> {
         let p = self.p;
         let id = r.id.clone();
         let selected = self.selected.as_ref() == Some(&id);
@@ -532,13 +691,13 @@ impl Workspace {
                 let checked = ids.contains(&id);
                 let key = id.clone();
                 p.control(("original", i))
-                    .rounded(dp(5.))
+                    .rounded(radius::micro())
                     .size(dp(18.))
                     .border_1()
                     .border_color(p.line)
                     .bg(p.bg)
                     .when(checked, |d| d.bg(p.blue).child(icon("check", 13., p.bg)))
-                    .on_press(self.click(cx, move |s, _, cx| {
+                    .on_press(Self::ws_click(ws, move |s, _, cx| {
                         if let Some(ids) = s.history.originals.as_mut() {
                             if !ids.remove(&key) {
                                 ids.insert(key.clone());
@@ -552,11 +711,11 @@ impl Workspace {
             .w_full()
             .gap(dp(8.))
             .mb(dp(4.))
-            .rounded(dp(16.))
+            .rounded(radius::inner(radius::CARD, 12.))
             .border_1()
             .border_color(transparent_black())
             .px(dp(12.))
-            .py(dp(10.))
+            .py(dp(12.))
             .when_else(
                 selected,
                 |d| d.bg(p.surface).border_color(p.line),
@@ -592,7 +751,7 @@ impl Workspace {
                         ),
                     ),
             )
-            .on_press(self.click(cx, move |s, w, cx| {
+            .on_press(Self::ws_click(ws, move |s, w, cx| {
                 let target = s
                     .records
                     .get(i)
@@ -703,7 +862,11 @@ impl Workspace {
                     pos.saturating_sub(2000)
                 };
                 clip.controls.seek_ms(target);
-                cx.notify()
+                if let Some(player) = &self.history.audio_view {
+                    gpui::App::notify(cx, player.entity_id());
+                } else {
+                    cx.notify();
+                }
             }
             "escape" if self.history.originals.is_some() => {
                 self.history.originals = None;
@@ -711,7 +874,11 @@ impl Workspace {
             }
             "escape" if self.history.playing.is_some() => {
                 self.history.playing = None;
-                cx.notify()
+                if let Some(player) = &self.history.audio_view {
+                    gpui::App::notify(cx, player.entity_id());
+                } else {
+                    cx.notify();
+                }
             }
             "escape" if self.history.detail && self.size.width < 964. => {
                 self.show_history_list();

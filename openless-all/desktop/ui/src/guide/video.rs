@@ -419,7 +419,7 @@ impl Render for Video {
         let rect = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let save = rect.clone();
         let p = Palette::new(true);
-        let radius = dp(20.);
+        let radius = radius::xl();
         let ctrl_btn = |id: &'static str, glyph: &'static str, size: f32| {
             row()
                 .id(id)
@@ -491,13 +491,13 @@ impl Render for Video {
         }));
         let controls = row()
             .absolute()
-            .bottom(dp(10.))
-            .left(dp(10.))
-            .right(dp(10.))
+            .bottom(dp(8.))
+            .left(dp(8.))
+            .right(dp(8.))
             .px(dp(8.))
             .h(dp(36.))
-            .gap(dp(7.))
-            .rounded(dp(13.))
+            .gap(dp(8.))
+            .rounded(radius::inner(radius::XL, 8.))
             .bg(Hsla::from(rgb(0x141418)).opacity(0.76))
             .border_1()
             .border_color(white().opacity(0.14))
