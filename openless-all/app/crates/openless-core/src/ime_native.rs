@@ -5,6 +5,7 @@ pub mod updates;
 pub use engine::NativeImeEngine;
 mod lattice;
 mod lexicon;
+pub mod ocr;
 mod phonetic;
 mod rank;
 #[cfg(test)]
