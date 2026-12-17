@@ -8,6 +8,7 @@ export struct ModelFormField {
   @Prop placeholder: string = '';
   @Prop value: string = '';
   @Prop secret: boolean = false;
+  @Prop outlined: boolean = false;
   onInput: (value: string) => void = (value: string) => {};
 
   build() {
@@ -23,7 +24,7 @@ export struct ModelFormField {
         .showPasswordIcon(this.secret)
         .fontSize(Type.languageTile).fontFamily('monospace').fontColor(Palette.text1()).placeholderColor(Palette.text3())
         .backgroundColor(Palette.cardAlt()).borderRadius(14).height(46)
-        .border({ width: 0.75, color: Palette.line() })
+        .border({ width: 0.75, color: Palette.line(), radius: this.outlined ? 14 : undefined })
         .padding({ left: 12, right: 12 }).width('100%')
         .onChange((value: string) => this.onInput(value))
     }.width('100%').alignItems(HorizontalAlign.Start)

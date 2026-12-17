@@ -1,6 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { I18n } from '../common/I18n';
-import { usesSystemDictation } from '../common/DictationRoute';
 import { ModelConfiguration } from '../data/ModelConfiguration';
 import { Nav } from '../components/Nav';
 import { ModelFormField } from '../components/models/ModelFormField';
@@ -15,6 +14,8 @@ import {
 } from '../components/Kit';
 import { Api, CredentialStatus } from '../data/Api';
 import { Channel, ChannelTest, EndpointPreset, ProviderDescriptor, SettingsSnapshot, UserPreferences } from '../data/Types';
+
+const BAILIAN_PROTOCOLS: string[] = ['auto', 'dashscope-realtime', 'qwen-realtime', 'multimodal', 'qwen-multimodal', 'async-transcription'];
 
 const UNSUPPORTED_PROVIDERS: string[] = [
   'apple-speech', 'apple-whisper', 'local-whisper', 'foundry-local-whisper', 'sherpa-onnx-local',
@@ -54,6 +55,7 @@ struct CredentialInput {
   @Prop hint: string = '';
   @Prop placeholder: string = '';
   @Prop secret: boolean = true;
+  @Prop outlined: boolean = false;
   @Prop @Watch('onSeed') seed: string = '';
   onInput: (value: string) => void = (value: string) => {};
   @State private draft: string = '';
@@ -67,7 +69,7 @@ struct CredentialInput {
   }
 
   build() {
-    ModelFormField({ label: this.label, hint: this.hint, placeholder: this.placeholder, value: this.draft, secret: this.secret,
+    ModelFormField({ outlined: this.outlined, label: this.label, hint: this.hint, placeholder: this.placeholder, value: this.draft, secret: this.secret,
       onInput: (value: string) => {
         this.draft = value;
         this.onInput(value);
@@ -300,7 +302,7 @@ export struct CredentialsPage {
     return this.descriptorsOf(kind).filter((descriptor: ProviderDescriptor) => {
       const auth: string = descriptor.authRequirement;
       return !UNSUPPORTED_PROVIDERS.includes(descriptor.providerType) && auth !== 'none' &&
-        auth !== 'oauth' && auth !== 'siwc' && (kind !== 'omni' ||
+        auth !== 'oauth' && (kind !== 'llm' || auth !== 'o_auth') && auth !== 'siwc' && (kind !== 'omni' ||
         !this.omniChannels.some((entry: Channel) => entry.providerType === descriptor.providerType));
     });
   }
@@ -336,10 +338,27 @@ export struct CredentialsPage {
         { label: 'SecretKey', account: 'tencent_cloud.secret_key', secret: true, placeholder: keyHint }, model, endpoint
       ];
     }
-    return [
+    const fields: FieldSpec[] = [
       { label: 'API Key', account: kind === 'llm' ? 'ark.api_key' : kind + '.api_key', secret: true, placeholder: keyHint },
       model, endpoint
     ];
+    if (kind === 'asr' && providerType === 'bailian') {
+      fields.push({ label: '识别协议', account: 'asr.advanced_config', secret: false, placeholder: '' });
+      fields.push({ label: '热词表 ID', account: 'asr.vocabulary_id', secret: false, placeholder: 'vocab-…' });
+    }
+    if (kind === 'llm' && this.descriptorsOf(kind).find((item: ProviderDescriptor) => item.providerType === providerType)?.defaultRequestFormat) {
+      fields.push({ label: '请求格式', account: 'ark.request_format', secret: false, placeholder: '' },
+        { label: '思考模式', account: 'ark.messages_thinking', secret: false, placeholder: '' },
+        { label: '最大输出 Token', account: 'ark.max_tokens', secret: false, placeholder: '8192' },
+        { label: '思考预算', account: 'ark.thinking_budget', secret: false, placeholder: '1024' });
+      if (['ark', 'openai'].includes(providerType)) {
+        fields.push({ label: '快速模式', account: 'ark.service_tier', secret: false, placeholder: '' });
+      }
+      if (['custom', 'custom_responses', 'custom_messages'].includes(providerType)) {
+        fields.push({ label: '采样温度', account: 'ark.temperature', secret: false, placeholder: '0 – 2' });
+      }
+    }
+    return fields;
   }
 
   private editorBusy(): boolean {
@@ -470,6 +489,8 @@ export struct CredentialsPage {
     this.providerPickerOpen = false;
     if (this.editorProviderType !== providerType) {
       this.drafts.clear();
+      this.editorService = '';
+      this.editorAuthMode = '';
       this.editorModels = [];
       this.editorEndpointSeed = '';
       this.editorModelSeed = '';
@@ -488,7 +509,7 @@ export struct CredentialsPage {
 
   private fieldEdits(): FieldEdit[] {
     const edits: FieldEdit[] = [];
-    for (const spec of this.fieldSpecs(this.editorKind, this.editorProviderType)) {
+    for (const spec of this.visibleFields()) {
       const value: string | undefined = this.drafts.get(spec.account)?.trim();
       if (value === undefined) continue;
       if (spec.secret ? value.length > 0 : value !== (this.savedFields.get(spec.account) ?? '')) {
@@ -670,6 +691,7 @@ export struct CredentialsPage {
   }
 
   private fieldSeed(spec: FieldSpec): string {
+    if (this.editorKind !== 'omni' && this.drafts.has(spec.account)) return this.drafts.get(spec.account) ?? '';
     if (spec.secret) return '';
     if (spec.account === this.endpointAccountOf(this.editorKind)) return this.editorEndpointSeed;
     if (spec.account === this.modelAccountOf(this.editorKind)) return this.editorModelSeed;
@@ -772,6 +794,7 @@ export struct CredentialsPage {
   }
 
   private effectiveField(account: string): string {
+    if (this.draftRevision < 0) return '';
     return (this.drafts.get(account) ?? this.savedFields.get(account) ?? '').trim();
   }
 
@@ -794,6 +817,19 @@ export struct CredentialsPage {
       return this.t('请输入有效的接口地址');
     }
     if (!nativeAsr && !discovery && model.length === 0) return this.t('模型名称不能为空');
+    if (this.editorKind === 'llm') {
+      const temp: string = this.effectiveField('ark.temperature');
+      if (temp && (!/^\d+(\.\d+)?$/.test(temp) || Number(temp) > 2)) return this.t('采样温度应在 0 到 2 之间');
+      if (this.requestFormat() === 'messages') {
+        const max: string = this.effectiveField('ark.max_tokens') || '8192';
+        const budget: string = this.effectiveField('ark.thinking_budget') || '1024';
+        if (!/^\d+$/.test(max) || Number(max) < 1 || Number(max) > 4294967295) return this.t('请输入有效的最大输出 Token');
+        if (this.effectiveField('ark.messages_thinking') === 'budget' &&
+          (!/^\d+$/.test(budget) || Number(budget) < 1024 || Number(budget) >= Number(max))) {
+          return this.t('思考预算须至少为 1024 且小于最大输出 Token');
+        }
+      }
+    }
     if (auth === 'volcengine') {
       const single: boolean = this.editorService === 'agent_plan' || this.editorAuthMode === 'api_key';
       if (single ? !this.hasField('volcengine.api_key') :
@@ -810,9 +846,49 @@ export struct CredentialsPage {
     return '';
   }
 
+  private bailianConfig(): Record<string, Object> | undefined {
+    try {
+      const config = JSON.parse(this.effectiveField('asr.advanced_config') || '{}') as Record<string, Object>;
+      if (!config || typeof config !== 'object' || Array.isArray(config)) return undefined;
+      if (config.bailianProtocol !== undefined && !BAILIAN_PROTOCOLS.includes(config.bailianProtocol as string)) return undefined;
+      return config;
+    } catch { return undefined; }
+  }
+
+  private bailianProtocol(): string {
+    return (this.bailianConfig()?.bailianProtocol as string) ?? 'auto';
+  }
+
+  private setBailianProtocol(index: number): void {
+    const config = this.bailianConfig();
+    if (!config || index < 0 || index >= BAILIAN_PROTOCOLS.length) return;
+    const next: Record<string, Object> = {};
+    for (const key of Object.keys(config)) {
+      if (key !== 'bailianProtocol') next[key] = config[key];
+    }
+    if (index !== 0) next.bailianProtocol = BAILIAN_PROTOCOLS[index];
+    this.updateDraft('asr.advanced_config', JSON.stringify(next));
+  }
+
+  private requestFormat(): string {
+    return this.effectiveField('ark.request_format') || this.currentDescriptor()?.defaultRequestFormat || 'chat_completions';
+  }
+
   private visibleFields(): FieldSpec[] {
+    if (this.draftRevision < 0) return [];
     return this.fieldSpecs(this.editorKind, this.editorProviderType).filter((spec: FieldSpec) => {
       const single: boolean = this.editorService === 'agent_plan' || this.editorAuthMode === 'api_key';
+      if (spec.account === 'asr.vocabulary_id') {
+        const protocol: string = this.bailianProtocol();
+        if (protocol !== 'auto') return protocol === 'dashscope-realtime';
+        const model: string = this.editorModelSeed.trim() || this.currentDescriptor()?.defaultModel || '';
+        return !model || model === 'qwen-audio-3.0-asr-flash-streaming' || model.startsWith('fun-asr-realtime') ||
+          model.startsWith('paraformer-realtime') || model.startsWith('sensevoice-realtime');
+      }
+      if (spec.account === 'ark.service_tier') return this.editorProviderType === 'ark' || this.requestFormat() !== 'messages';
+      if (spec.account === 'ark.messages_thinking' || spec.account === 'ark.max_tokens') return this.requestFormat() === 'messages';
+      if (spec.account === 'ark.thinking_budget') return this.requestFormat() === 'messages' && this.effectiveField('ark.messages_thinking') === 'budget';
+      if (spec.account === 'volcengine.auth_mode') return this.editorService !== 'agent_plan';
       if (spec.account === 'volcengine.api_key') return single;
       if (spec.account === 'volcengine.app_key' || spec.account === 'volcengine.access_key') return !single;
       return true;
@@ -851,24 +927,9 @@ export struct CredentialsPage {
     }
   }
 
-  private localChannels(): Channel[] {
-    return this.llmChannels.filter((channel: Channel) => channel.providerType === 'lmstudio' && this.configuredChannel('llm', channel));
-  }
-
   private cloudChannels(kind: string): Channel[] {
     return this.channelsOf(kind).filter((channel: Channel) => !UNSUPPORTED_PROVIDERS.includes(channel.providerType) &&
-      this.configuredChannel(kind, channel) && (kind !== 'llm' || channel.providerType !== 'lmstudio'));
-  }
-
-  private async selectSystemSpeech(): Promise<void> {
-    if (this.pageBusy || this.loading || this.editorOpen) return;
-    this.pageBusy = true;
-    try {
-      this.prefs = (await Api.writeBool('/harmonySystemSpeechEnabled', true)).preferences;
-      this.onPreferencesChanged();
-      this.error = '';
-    } catch (error) { this.error = (error as Error).message; }
-    finally { this.pageBusy = false; }
+      this.configuredChannel(kind, channel));
   }
 
   private openDelete(kind: string, channel: Channel): void {
@@ -903,7 +964,6 @@ export struct CredentialsPage {
           } else if (this.status.pipelineMode === 'traditional') {
             this.channelGroup('asr')
             this.channelGroup('llm')
-            this.localModelGroup()
           }
         }
       }
@@ -972,9 +1032,23 @@ export struct CredentialsPage {
         }
         if (this.status.pipelineMode === 'traditional') {
           Divider().color(Palette.line()).strokeWidth(0.5).opacity(0.55)
-          SettingSwitch({ label: this.t('自动润色'), hint: this.t('语音转写后自动优化表达'),
-            checked: this.autoPolish(), showDivider: false, onToggle: (value: boolean) => this.toggleAutoPolish(value) })
-            .enabled(!this.pageBusy && !this.loading)
+          Row({ space: 12 }) {
+            Column({ space: 3 }) {
+              Text(this.t('自动润色')).fontSize(16).fontWeight(500).fontColor(Palette.text1())
+              Text(this.t('语音转写后自动优化表达')).fontSize(Type.caption).fontColor(Palette.text3())
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+            Button({ type: ButtonType.Capsule }) {
+              Stack({ alignContent: Alignment.Start }) {
+                Column().width(27).height(27).borderRadius(14).backgroundColor(Color.White)
+                  .shadow({ radius: 5, offsetY: 2, color: '#33000000' })
+                  .translate({ x: this.autoPolish() ? 20 : 0 })
+                  .animation({ duration: this.reduceMotion ? 0 : 200, curve: Curve.EaseOut })
+              }.width(51).height(31).padding(2)
+            }.width(51).height(31).padding(0).borderRadius(16).clip(true)
+              .backgroundColor(this.autoPolish() ? Palette.accent() : $r('app.color.c_settings_switch_off'))
+              .accessibilityText(this.t('自动润色')).accessibilityChecked(this.autoPolish())
+              .onClick(() => this.toggleAutoPolish(!this.autoPolish()))
+          }.width('100%').enabled(!this.pageBusy && !this.loading)
         }
       }
       .width('100%').padding(16)
@@ -995,11 +1069,6 @@ export struct CredentialsPage {
   channelGroup(kind: string) {
     SettingsSection({ title: this.kindLabel(kind) }) {
       Column() {
-        if (kind === 'asr') {
-          RowItem({ title: this.t('本机语音输入'), subtitle: this.t('鸿蒙原生 ASR · 无需密钥'),
-            value: usesSystemDictation(this.prefs.harmonySystemSpeechEnabled, this.status.pipelineMode) ? '✓' : '', valueAccent: true,
-            showChevron: false, onTap: () => this.selectSystemSpeech() })
-        }
         if (this.cloudChannels(kind).length === 0 && kind !== 'asr') {
           RowItem({ title: this.loading ? this.t('读取中…') : this.t('还没有提供商'),
             subtitle: this.t('添加一个服务商并保存配置。'), showDivider: true })
@@ -1056,39 +1125,6 @@ export struct CredentialsPage {
   }
 
   @Builder
-  localModelGroup() {
-    SettingsSection({ title: this.t('本地语言模型'), footer: this.t('连接运行 LM Studio 的电脑；手机上的 localhost 指向手机自身。') }) {
-      Column() {
-        ForEach(this.localChannels(), (channel: Channel) => {
-          Row() {
-            RowItem({ localize: false, title: this.displayName(channel), subtitle: 'LM Studio · ' + this.channelSubtitle(channel, 'llm'),
-              value: channel.id === this.activeOf('llm') && channel.enabled ? '✓' : '', valueAccent: true,
-              showDivider: false, onTap: () => this.activateChannel('llm', channel) }).layoutWeight(1)
-            TextButton({ label: this.t(this.testingChannelId === channel.id ? '测试中' : '测试渠道'),
-              onTap: () => this.testChannel('llm', channel) })
-              .enabled(this.testingChannelId.length === 0 && !this.pageBusy && !this.loading)
-              .id('credentials-test-llm-' + channel.id)
-            TextButton({ label: this.t(channel.enabled ? '停用渠道' : '启用渠道'),
-              onTap: () => this.toggleChannelEnabled('llm', channel) })
-              .enabled(this.testingChannelId.length === 0 && !this.pageBusy && !this.loading)
-              .id('credentials-toggle-llm-' + channel.id)
-            IconButton({ symbol: 'edit', onTap: () => this.openEdit('llm', channel) })
-              .accessibilityText(this.t('配置提供商') + ': ' + channel.name)
-            IconButton({ symbol: 'close', onTap: () => this.openDelete('llm', channel) })
-              .accessibilityText(this.t('删除提供商') + ': ' + channel.name)
-          }.width('100%').padding({ right: 8 }).transition(TransitionEffect.OPACITY)
-          Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: 16 })
-        }, (channel: Channel) => channel.id)
-        RowItem({ title: this.t('+ 配置 LM Studio'), subtitle: this.t('接口地址、模型名称；API Key 可选'),
-          showDivider: false, showChevron: true, onTap: () => {
-            this.openCreate('llm');
-            if (this.editorOpen) this.chooseProvider('lmstudio');
-          } }).enabled(!this.loading && !this.pageBusy)
-      }.width('100%')
-    }
-  }
-
-  @Builder
   editorCard() {
     if (this.editorStep === 'delete') {
       SettingsActionSheet({ title: this.t('删除提供商？'), message: this.editorName + '\n' + this.t('将删除这个渠道及其本机凭据，此操作不可撤销。'),
@@ -1099,7 +1135,7 @@ export struct CredentialsPage {
       }
     } else {
     Column() {
-      SettingsSheetHeader({ title: this.editorChannelId.length > 0 ? this.t('配置提供商') :
+      SettingsSheetHeader({ outlined: this.editorKind !== 'omni', title: this.editorChannelId.length > 0 ? this.t('配置提供商') :
         (this.editorKind === 'asr' ? this.t('添加语音识别提供商') : this.t('添加文字处理提供商')),
         confirm: this.editorStep === 'edit', usable: !this.editorBusy(),
         confirmUsable: this.editorFieldsReady && this.validationMessage().length === 0,
@@ -1151,7 +1187,7 @@ export struct CredentialsPage {
   @Builder
   providerPicker() {
     Column() {
-      SettingsSheetHeader({ title: this.t('选择提供商'), onClose: () => { this.providerPickerOpen = false; } })
+      SettingsSheetHeader({ outlined: this.editorKind !== 'omni', title: this.t('选择提供商'), onClose: () => { this.providerPickerOpen = false; } })
       Scroll() {
         Column() {
           ForEach(this.providerOptions(this.editorKind), (descriptor: ProviderDescriptor) => {
@@ -1160,7 +1196,8 @@ export struct CredentialsPage {
               value: descriptor.providerType === this.editorProviderType ? '✓' : '', valueAccent: true,
               showDivider: false, onTap: () => this.chooseProvider(descriptor.providerType) })
           }, (descriptor: ProviderDescriptor) => descriptor.providerType)
-        }.width('100%')
+        }.width('100%').border({ width: this.editorKind === 'omni' ? 0 : 0.75, color: Palette.line(), radius: 16 })
+          .clip(this.editorKind !== 'omni')
       }.width('100%').constraintSize({ maxHeight: 360 }).scrollBar(BarState.Auto)
     }.width('100%').padding(8)
   }
@@ -1202,7 +1239,7 @@ export struct CredentialsPage {
           .font({ size: Type.label })
           .fontColor(Palette.text1())
           .backgroundColor(Palette.bgElevated())
-          .borderRadius(Radius.control).clip(true)
+          .border({ width: this.editorKind === 'omni' ? 0 : 0.75, color: Palette.line(), radius: this.editorKind === 'omni' ? Radius.control : 14 }).clip(true)
           .layoutWeight(1)
           .enabled(!this.editorBusy() && this.availableModels().length > 0)
           .onSelect((index: number) => this.selectModel(index))
@@ -1214,7 +1251,7 @@ export struct CredentialsPage {
 
   @Builder
   editStep() {
-    Column({ space: Space.sm }) {
+    Column({ space: this.editorKind === 'omni' ? Space.sm : 12 }) {
       Column({ space: 6 }) {
         Text(this.t('提供商')).fontSize(Type.actionMessage).fontWeight(600).fontColor(Palette.text2()).width('100%').padding({ left: 4 })
         Button({ type: ButtonType.Normal }) {
@@ -1226,7 +1263,7 @@ export struct CredentialsPage {
             Text(this.editorChannelId.length > 0 ? this.t('已配置') : this.t('选择 ﹀')).fontSize(Type.formHint).fontColor(Palette.accent())
           }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })
         }.width('100%').borderRadius(Radius.smallCard).clip(true).backgroundColor(Palette.cardAlt())
-          .border({ width: 0.75, color: Palette.line() })
+          .border({ width: 0.75, color: Palette.line(), radius: this.editorKind === 'omni' ? Radius.smallCard : 16 })
           .enabled(this.editorChannelId.length === 0 && !this.editorBusy())
           .onClick(() => { this.providerPickerOpen = true; })
           .bindSheet($$this.providerPickerOpen, this.providerPicker, {
@@ -1238,24 +1275,49 @@ export struct CredentialsPage {
           })
       }.width('100%')
       ForEach(this.visibleFields(), (spec: FieldSpec) => {
-        if (spec.account === 'volcengine.service') {
+        if (spec.account === 'asr.advanced_config') {
+          SectionTitle({ title: this.t(spec.label) })
+          Select(BAILIAN_PROTOCOLS.map((item: string): SelectOption => ({ value: item })))
+            .selected(BAILIAN_PROTOCOLS.indexOf(this.bailianProtocol())).enabled(this.bailianConfig() !== undefined)
+            .width('100%').height(46).backgroundColor(Palette.cardAlt()).fontColor(Palette.text1())
+            .border({ width: 0.75, color: Palette.line(), radius: 14 }).clip(true)
+            .onSelect((index: number) => this.setBailianProtocol(index))
+        } else if (spec.account === 'ark.request_format') {
+          SectionTitle({ title: this.t(spec.label) })
+          Select([{ value: 'Chat Completions' }, { value: 'Responses' }, { value: 'Messages' }])
+            .selected(['chat_completions', 'responses', 'messages'].indexOf(this.requestFormat()))
+            .width('100%').height(46).backgroundColor(Palette.cardAlt()).fontColor(Palette.text1())
+            .border({ width: 0.75, color: Palette.line(), radius: 14 }).clip(true)
+            .onSelect((index: number) => this.updateDraft(spec.account, ['chat_completions', 'responses', 'messages'][index]))
+        } else if (spec.account === 'ark.messages_thinking') {
+          SectionTitle({ title: this.t(spec.label) })
+          Segmented({ items: [this.t('自适应'), this.t('指定预算')], selected: this.effectiveField(spec.account) === 'budget' ? 1 : 0,
+            onSelect: (index: number) => this.updateDraft(spec.account, index === 1 ? 'budget' : 'adaptive') })
+            .border({ width: 0.75, color: Palette.line(), radius: 14 }).clip(true)
+        } else if (spec.account === 'ark.service_tier') {
+          SettingSwitch({ label: this.t(spec.label), checked: this.effectiveField(spec.account) === 'fast', showDivider: false,
+            onToggle: (value: boolean) => this.updateDraft(spec.account, value ? 'fast' : '') })
+            .border({ width: 0.75, color: Palette.line(), radius: 14 }).clip(true)
+        } else if (spec.account === 'volcengine.service') {
           SectionTitle({ title: this.t(spec.label), hint: this.t('Agent Plan 仅使用 API Key。') })
           Segmented({ items: [this.t('标准服务'), 'Agent Plan'], selected: this.editorService === 'agent_plan' ? 1 : 0,
             onSelect: (index: number) => this.updateDraft(spec.account, index === 1 ? 'agent_plan' : 'standard') })
+            .border({ width: 0.75, color: Palette.line(), radius: 14 }).clip(true)
         } else if (spec.account === 'volcengine.auth_mode') {
           if (this.editorService !== 'agent_plan') {
             SectionTitle({ title: this.t(spec.label) })
             Segmented({ items: ['App ID + Token', 'API Key'], selected: this.editorAuthMode === 'api_key' ? 1 : 0,
               onSelect: (index: number) => this.updateDraft(spec.account, index === 1 ? 'api_key' : 'app_id_token') })
+              .border({ width: 0.75, color: Palette.line(), radius: 14 }).clip(true)
           }
         } else {
-          CredentialInput({ label: this.t(spec.label),
+          CredentialInput({ outlined: this.editorKind !== 'omni', label: this.t(spec.label),
             hint: spec.secret ? this.t(this.editorProviderType === 'lmstudio' ? '本地部署可留空' : '保存到系统密钥库') : '',
             placeholder: this.t(spec.secret && this.savedSecrets.has(spec.account) ? '已保存，留空保留' : spec.placeholder),
             secret: spec.secret, seed: this.fieldSeed(spec),
             onInput: (value: string) => this.updateDraft(spec.account, value) })
         }
-      }, (spec: FieldSpec) => spec.account)
+      }, (spec: FieldSpec) => this.editorKind === 'omni' ? spec.account : this.editorProviderType + ':' + spec.account)
 
       if (this.presetEndpoints().length > 0) {
         SectionTitle({ title: this.t('常用接入点') })
@@ -1278,7 +1340,7 @@ export struct CredentialsPage {
       }
       if (this.editorChannelId.length > 0) {
         Divider().strokeWidth(0.5).color(Palette.line())
-        ModelFormField({ label: this.t('名称'), placeholder: this.t('给这个渠道起个名字'), value: this.editorName,
+        ModelFormField({ outlined: this.editorKind !== 'omni', label: this.t('名称'), placeholder: this.t('给这个渠道起个名字'), value: this.editorName,
           onInput: (value: string) => { this.editorName = value; } })
         SettingSwitch({ label: this.t('启用该渠道'), hint: this.t('停用后保留凭据，不用于听写。'), checked: this.editorEnabled,
           showDivider: false, onToggle: (value: boolean) => this.toggleEditorEnabled(value) })

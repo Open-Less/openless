@@ -8,6 +8,7 @@ export struct SettingsSheetHeader {
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @Prop title: string = '';
   @Prop confirm: boolean = false;
+  @Prop outlined: boolean = false;
   @Prop usable: boolean = true;
   @Prop confirmUsable: boolean = true;
   onClose: () => void = () => {};
@@ -16,11 +17,13 @@ export struct SettingsSheetHeader {
   build() {
     Row({ space: 10 }) {
       IconButton({ symbol: 'close', onTap: () => this.onClose() })
+        .border({ width: this.outlined ? 0.75 : 0, color: Palette.line(), radius: 22 })
         .enabled(this.usable).accessibilityText('关闭')
       Text(I18n.t(this.title, this.uiLanguage)).fontSize(Type.navTitle).fontWeight(600)
         .fontColor(Palette.text1()).textAlign(TextAlign.Center).layoutWeight(1)
       if (this.confirm) {
         IconButton({ symbol: 'check', onTap: () => this.onConfirm() })
+          .border({ width: this.outlined ? 0.75 : 0, color: Palette.line(), radius: 22 })
           .enabled(this.usable && this.confirmUsable).accessibilityText('完成')
       } else {
         Blank().width(44).height(44)
