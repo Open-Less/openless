@@ -4,8 +4,29 @@ use super::{
 };
 use std::{cmp::Reverse, collections::HashSet};
 const BEAM: usize = 32;
+// A long composition keeps more candidates alive: the mid-sentence window must
+// not lose a rare but syntactically correct reading like 照 once the left
+// context has settled.
+const LONG_BEAM: usize = 64;
+const LONG_INPUT: usize = 14;
+// Long input shows a few whole-sentence predictions, then short words and
+// single characters so a wrong sentence does not force a long page walk.
+const LONG_SENTENCES: usize = 3;
+const MAX_BEAM: usize = LONG_BEAM;
 // 5.2 natural-log units behind the best path within the same channel.
 const RELATIVE_BEAM: i64 = 520;
+const RELATIVE_LONG: i64 = 200;
+
+fn beam_width(n: usize) -> usize {
+    if n >= LONG_INPUT {
+        LONG_BEAM
+    } else {
+        BEAM
+    }
+}
+fn relative_beam(n: usize) -> i64 {
+    RELATIVE_BEAM + if n >= LONG_INPUT { RELATIVE_LONG } else { 0 }
+}
 
 fn channel(languages: u8, edited: bool, completion: bool, first_end: usize) -> usize {
     if languages == 2 && !edited && !completion && (1..=6).contains(&first_end) {
@@ -77,27 +98,33 @@ struct Path<'a> {
 
 /// The byte boundaries implied by a user-confirmed syllable prefix.
 /// `boundaries` holds the *internal* syllable ends only: an edge may start on
-/// one of them, but no edge may span across one.
+/// one of them, but no edge may span across one. `starts` are the only legal
+/// edge starts inside the locked region, so no edge can begin in the middle of
+/// a syllable the user already confirmed.
 struct Lock {
     end: usize,
     boundaries: Vec<usize>,
+    starts: Vec<usize>,
 }
 
 // A stale lock that no longer matches the live composition is dropped instead
 // of failing the decode: an earlier choice cannot be enforced on new input.
-fn locked(raw: &str, prefix: &[String]) -> Option<Lock> {
+fn locked(mode: Mode, raw: &str, prefix: &[String]) -> Option<Lock> {
     // The same explicit bound the segment planner documents for lock counts.
     if prefix.is_empty() || prefix.len() > 128 {
         return None;
     }
+    let full = mode == Mode::Keys(Scheme::Full);
     let bytes = raw.as_bytes();
     let mut at = 0;
     let mut boundaries = Vec::with_capacity(prefix.len());
+    let mut starts = vec![0];
     for (i, syllable) in prefix.iter().enumerate() {
         let len = syllable.len();
         if len == 0
             || at + len > bytes.len()
             || !bytes[at..at + len].eq_ignore_ascii_case(syllable.as_bytes())
+            || (full && !crate::ime_pro::syllables().contains(&syllable.as_str()))
         {
             return None;
         }
@@ -106,17 +133,20 @@ fn locked(raw: &str, prefix: &[String]) -> Option<Lock> {
             break;
         }
         boundaries.push(at);
+        starts.push(at);
         // One explicit apostrophe is the separator for this boundary.
         if bytes.get(at) == Some(&b'\'') {
             at += 1;
+            starts.push(at);
         }
     }
     Some(Lock {
         end: at,
         boundaries,
+        starts,
     })
 }
-fn prune(paths: &mut Vec<Path>) {
+fn prune(paths: &mut Vec<Path>, cap: usize) {
     paths.sort_by(|a, b| {
         (a.completion, Reverse(a.score), &a.text, a.edited).cmp(&(
             b.completion,
@@ -129,18 +159,36 @@ fn prune(paths: &mut Vec<Path>) {
         a.text == b.text && a.last == b.last && a.edited == b.edited && a.completion == b.completion
     });
     let mut classes = 0u32;
-    let mut protected = Vec::new();
+    let mut kept = Vec::new();
     let mut rest = Vec::new();
     for p in paths.drain(..) {
         let mask = 1u32 << channel(p.languages, p.edited, p.completion, p.first_end);
         if classes & mask == 0 {
             classes |= mask;
-            protected.push(p)
-        } else if rest.len() < BEAM {
+            kept.push(p)
+        } else {
             rest.push(p)
         }
     }
-    paths.extend(protected.into_iter().chain(rest).take(BEAM));
+    // The lexical prior spans about 2000 units, so a correct but rarer reading
+    // can sit far below a frequent homophone. Keep one survivor per distinct
+    // last-two-token context so the syntax layer still gets to see it; the cap
+    // keeps the widened beam bounded.
+    let mut contexts: HashSet<(&str, &str)> = HashSet::new();
+    let mut diverse = Vec::new();
+    let mut fill = Vec::new();
+    for p in rest {
+        let key = (p.history[0], p.history[1]);
+        if kept.len() + diverse.len() < cap && contexts.insert(key) {
+            diverse.push(p);
+        } else if kept.len() + diverse.len() + fill.len() < cap {
+            fill.push(p);
+        }
+    }
+    kept.extend(diverse);
+    kept.extend(fill);
+    kept.truncate(cap);
+    paths.extend(kept);
 }
 
 pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -> Vec<Choice> {
@@ -148,7 +196,9 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     let n = req.raw.len();
     // Hard prefix locks are applied at the lattice boundary: candidates must
     // consume exactly the confirmed syllables without skipping an inner one.
-    let lock = locked(req.raw, req.locked_prefix);
+    let lock = locked(req.stamp.mode, req.raw, req.locked_prefix);
+    let cap = beam_width(n);
+    let relative = relative_beam(n);
     // If lexical coverage fails, allow ASCII gaps at a high per-byte cost.
     // Keep fallback edges decode-local: a later edit can close the gap.
     let mut reachable = vec![u8::MAX; n + 1];
@@ -209,6 +259,15 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         if end > 1 && req.raw.as_bytes()[end - 1] == b'\'' && req.raw.as_bytes()[end - 2] != b'\'' {
             target.extend(prefixes[end - 1].iter().filter(|p| !p.completion).cloned());
         }
+        // A path may not stop halfway through a syllable the user confirmed:
+        // only a confirmed boundary (or an apostrophe after it) can end a
+        // partial candidate inside the locked region.
+        if let Some(lock) = &lock {
+            if end < lock.end && !lock.starts.contains(&end) {
+                target.clear();
+                continue;
+            }
+        }
         let mut floor = i64::MIN;
         let mut best = [i64::MIN; 22];
         edges.retain(|(at, edge, _)| {
@@ -221,17 +280,19 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             }
             // Inside the confirmed prefix only exact spellings are allowed:
             // the user already chose these syllables, so a repair there would
-            // be a different segmentation than the one they locked.
+            // be a different segmentation than the one they locked. The edge
+            // must also begin on a confirmed boundary, never inside a syllable.
             edge.tier == phonetic::EXACT
                 && edge.end <= lock.end
+                && lock.starts.contains(at)
                 && !lock.boundaries.iter().any(|&b| *at < b && b < edge.end)
         });
         edges.sort_unstable_by_key(|&(at, e, prior)| {
             (e.completion, Reverse(prefixes[at][0].score + prior))
         });
-        let mut memo = [(0, [""; 2]); BEAM];
+        let mut memo = [(0, [""; 2]); MAX_BEAM];
         for &(at, edge, prior) in edges.iter() {
-            let mut valid = 0u32;
+            let mut valid = 0u64;
             // End-of-sentence evidence only applies to a complete composition,
             // not a single dictionary lookup or a partial tail.
             let eos = if end == n && at > 0 && !edge.completion {
@@ -264,7 +325,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 // segmentations while retaining a winner per channel. The last
                 // beam has no relative cutoff so rare direct hits stay pageable.
                 let cutoff = if end < n {
-                    floor.min(*winner).max(winner.saturating_sub(RELATIVE_BEAM))
+                    floor.min(*winner).max(winner.saturating_sub(relative))
                 } else {
                     floor.min(*winner)
                 };
@@ -273,7 +334,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 }
                 // Different surfaces with identical LM histories have the same
                 // edge delta. Personal and switch costs remain path-specific.
-                let bit = 1u32 << path.state;
+                let bit = 1u64 << path.state;
                 if valid & bit == 0 {
                     memo[path.state] = lex.models().advance(req, last, path.history, &edge.word);
                     valid |= bit;
@@ -300,9 +361,9 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     tier: path.tier.max(edge.tier),
                     spatial: path.spatial || edge.spatial,
                 });
-                if target.len() >= BEAM + 12 || (target.len() == BEAM && floor == i64::MIN) {
-                    prune(target);
-                    if target.len() == BEAM && target.iter().all(|p| !p.completion) {
+                if target.len() >= cap + 12 || (target.len() == cap && floor == i64::MIN) {
+                    prune(target, cap);
+                    if target.len() == cap && target.iter().all(|p| !p.completion) {
                         floor = target.iter().map(|p| p.score).min().unwrap();
                     }
                 }
@@ -312,10 +373,10 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             target.retain(|p| {
                 p.score
                     >= best[channel(p.languages, p.edited, p.completion, p.first_end)]
-                        .saturating_sub(RELATIVE_BEAM)
+                        .saturating_sub(relative)
             });
         }
-        prune(target);
+        prune(target, cap);
         target.sort_unstable_by_key(|p| Reverse(p.score));
         if end < n {
             for i in 0..target.len() {
@@ -344,6 +405,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         .any(|p| !p.completion && p.tier == phonetic::EXACT);
     let mut choices = Vec::new();
     let mut seen = HashSet::new();
+    let mut sentences = 0;
     for (at, beam) in graph.into_iter().enumerate().rev() {
         for path in beam {
             if at == n
@@ -353,6 +415,15 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 && !path.completion
             {
                 continue;
+            }
+            // A long composition offers only a few whole-sentence predictions;
+            // the rest of the page decays into shorter prefixes and single
+            // characters so a wrong sentence is one short step away.
+            if at == n && !path.completion && n >= LONG_INPUT {
+                if sentences >= LONG_SENTENCES {
+                    continue;
+                }
+                sentences += 1;
             }
             if let Some((_, source)) = path.last {
                 seen.insert((at, path.text.clone()));
@@ -369,7 +440,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 ));
             }
         }
-        if seen.len() >= BEAM * 2 {
+        if seen.len() >= cap * 2 {
             break;
         }
     }
@@ -404,7 +475,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     {
         choices[2..=i].rotate_right(1);
     }
-    choices.truncate(BEAM * 2);
+    choices.truncate(cap * 2);
     for (i, c) in choices.iter_mut().enumerate() {
         c.id = CandidateId(i as u64 + 1);
     }

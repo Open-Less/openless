@@ -126,20 +126,57 @@ const TAIL_LIMIT: usize = 12;
 
 /// A valid orthographic segmentation disables destructive correction for the
 /// whole query.  In particular `xian` must retain both `xian` and `xi'an`,
-/// while edits are reserved for genuinely unsegmentable input.
+/// while edits are reserved for genuinely unsegmentable input. An apostrophe
+/// is an explicit boundary, so it never makes a readable string illegible.
 fn legally_segmented(raw: &[u8]) -> bool {
     let mut ok = vec![false; raw.len() + 1];
     ok[0] = true;
     for i in 0..raw.len() {
-        if ok[i] {
-            for s in ime_pro::syllables() {
-                if raw[i..].starts_with(s.as_bytes()) {
-                    ok[i + s.len()] = true;
-                }
+        if !ok[i] {
+            continue;
+        }
+        if raw[i] == b'\'' {
+            ok[i + 1] = true;
+            continue;
+        }
+        for s in ime_pro::syllables() {
+            if raw[i..].starts_with(s.as_bytes()) {
+                ok[i + s.len()] = true;
             }
         }
     }
     ok[raw.len()]
+}
+
+// A learned mixed-input score high enough to keep an English hint for a word
+// this user really types in this position.
+const ENGLISH_LEARNED: i32 = 300;
+
+/// Pinyin input is never reclassified as English on a mere substring: a
+/// pinyin-like string such as `wohen` must not surface `hen` just because it
+/// is an English word. An English hint needs an explicit signal: the exact
+/// whole input (`hello`), an uppercase run the user typed on purpose (`AIni`),
+/// a span that cannot be read as pinyin at all (`docker`), or a word the
+/// personal model already scores high enough for this context.
+fn english_allowed(req: &Request<'_>, start: usize, end: usize, word: &str) -> bool {
+    let raw = req.raw.as_bytes();
+    if start == 0 && end == raw.len() {
+        return true;
+    }
+    if start < end && raw[start..end].iter().all(u8::is_ascii_uppercase) {
+        return true;
+    }
+    if !legally_segmented(&raw[start..end]) {
+        return true;
+    }
+    // A pinyin-legal fragment is never English, however frequent, unless this
+    // user really types that exact string in this context.
+    let close = end == raw.len() || !(raw[end].is_ascii_alphabetic() || raw[end] == b'\'');
+    let policy = req.stamp.policy;
+    close
+        && policy.permits(DataUse::Learning)
+        && policy.permits(DataUse::Context)
+        && (req.personal)(req.previous, word) >= ENGLISH_LEARNED
 }
 
 #[cfg(test)]
@@ -205,7 +242,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         for end in 2..=len {
             let key = &folded[..end];
             if let Some(name) = crate::ime_joint::english::canonical(key) {
-                if name == key {
+                if name == key || !english_allowed(req, start, start + end, name) {
                     continue;
                 }
                 let ambiguous = crate::ime_joint::english::ambiguous(key)
@@ -267,6 +304,9 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         let mut budget = 64;
         let mut corrected = Vec::new();
         let mut mixed_budget = 128;
+        // One legality scan per start offset, not per walked node: the answer
+        // cannot change while the walk continues.
+        let repair_forbidden = full && legally_segmented(&raw[start..]);
         let mut stack = vec![Walk {
             initials: 0,
             first_end: 0,
@@ -288,10 +328,9 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             first_end,
         }) = stack.pop()
         {
-            let correction = full
-                && touch.is_some()
-                && req.touches.is_empty()
-                && !legally_segmented(&raw[start..]);
+            // A guessed repair is an edit that real touch evidence does not
+            // back; coordinates confirm a substitution, so they stay allowed.
+            let correction = touch.is_some() && req.touches.is_empty() && !repair_forbidden;
             if initials > 0 {
                 if mixed_budget == 0 {
                     continue;
@@ -310,6 +349,9 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             if at > start && (!wubi || key.is_none() || confirm) {
                 if key.is_none() && !correction && (wubi || node.postings().next().is_none()) {
                     node.tails(floor, |word, frequency| {
+                        if source == Kind::English && !english_allowed(req, start, at, word) {
+                            return floor;
+                        }
                         floor = offer(
                             &mut tails,
                             Edge {
@@ -341,6 +383,11 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                     }
                 } else {
                     for (word, frequency) in node.postings() {
+                        // Every pack share this walk, so the English gate must
+                        // sit before both the completion and the exact channel.
+                        if source == Kind::English && !english_allowed(req, start, at, word) {
+                            continue;
+                        }
                         if odd {
                             floor = offer(
                                 &mut tails,
@@ -518,11 +565,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                                     // bare final initial cannot be told apart from
                                     // an unfinished syllable, so it must not outrank
                                     // a plausible single-edit repair of that tail.
-                                    tier: if end == raw.len() {
-                                        CORRECTED
-                                    } else {
-                                        INITIAL
-                                    },
+                                    tier: if end == raw.len() { CORRECTED } else { INITIAL },
                                 },
                             );
                         }

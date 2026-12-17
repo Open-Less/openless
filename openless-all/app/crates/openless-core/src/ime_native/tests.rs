@@ -2,7 +2,9 @@ use super::{
     lexicon::{Dictionary, Pack},
     *,
 };
+use crate::ime_compact_lm::CompactLm;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use std::time::Duration;
 
 mod updates;
@@ -963,9 +965,7 @@ fn the_engine_accepts_a_confirmed_syllable_prefix() {
         .unwrap();
     assert_eq!(reply.choices()[0].text, "西安");
     // The plain entry point keeps the unconstrained ranking.
-    let (_, reply) = engine
-        .query(&mut session("xian"), &[], &|_, _| 0)
-        .unwrap();
+    let (_, reply) = engine.query(&mut session("xian"), &[], &|_, _| 0).unwrap();
     assert_eq!(reply.choices()[0].text, "先");
 }
 
@@ -999,9 +999,7 @@ fn a_locked_prefix_excludes_the_unconstrained_cjk_tail() {
     .unwrap();
     engine.set_cjk(&Readings::parse(&tsv).unwrap()).unwrap();
     // Unconstrained decoding still appends the exact-syllable CJK tail.
-    let (_, reply) = engine
-        .query(&mut session("xian"), &[], &|_, _| 0)
-        .unwrap();
+    let (_, reply) = engine.query(&mut session("xian"), &[], &|_, _| 0).unwrap();
     assert!(reply.choices().iter().any(|c| c.source == Kind::Cjk));
     // A locked prefix describes one specific segmentation, so the whole-raw
     // tail of a different spelling must not be offered at all.
@@ -1011,4 +1009,264 @@ fn a_locked_prefix_excludes_the_unconstrained_cjk_tail() {
         .unwrap();
     assert_eq!(reply.choices()[0].text, "西安");
     assert!(reply.choices().iter().all(|c| c.source != Kind::Cjk));
+}
+
+fn chars_model(rows: &[(u64, u8)], vocabulary: &[&str], counts: [usize; 3]) -> Arc<CompactLm> {
+    use crate::ime_resources::{ResourceKey, ResourceOwner};
+    let vocabulary = vocabulary
+        .iter()
+        .map(|w| format!("\"{w}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    let header = format!(
+        "{{\"format\":\"OLZHNG1\",\"version\":1,\"order\":3,\"vocabulary\":[{vocabulary}],\
+         \"counts\":[{},{},{}],\"quantization_bits\":8,\"backoff_penalty_log2\":1.0}}",
+        counts[0], counts[1], counts[2]
+    );
+    let mut bytes = b"OLZHNG1\0".to_vec();
+    bytes.extend((header.len() as u32).to_le_bytes());
+    bytes.extend(header.as_bytes());
+    for &(key, q) in rows {
+        bytes.extend(key.to_le_bytes());
+        bytes.push(q);
+    }
+    let key = ResourceKey {
+        kind: "lm".into(),
+        locale: "zh".into(),
+        content_hash: "fixture".into(),
+        format_version: 1,
+    };
+    Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap())
+}
+
+/// English is a hint, not a fallback classification: a pinyin string stays
+/// Chinese unless the whole input is an English word, the user typed an
+/// uppercase run, or this exact context has been learned as English.
+#[test]
+fn english_hints_need_an_exact_word_uppercase_run_or_learned_frequency() {
+    let english = [
+        ("hen", "hen", 1_000_000_000),
+        ("ming", "ming", 1_000_000_000),
+        ("wo", "wo", 1_000_000_000),
+        ("ai", "AI", 40),
+        ("hello", "Hello", 90),
+    ];
+    let d = Dictionary::new(vec![
+        fixture(
+            Kind::Pinyin,
+            &[
+                ("wo", "我", 900),
+                ("hen", "很", 800),
+                ("ming", "明", 900),
+                ("yue", "月", 700),
+                ("bu", "不", 900),
+                ("zhao", "照", 800),
+                ("ai", "爱", 800),
+            ],
+        ),
+        fixture(Kind::English, &english),
+    ]);
+    // `hen`/`ming`/`wo` are loud English words but partial spans here, so no
+    // English hint may appear and the Chinese sentence stays intact.
+    let reply = query(&d, "wohenmingyuebuzhaowo", FULL);
+    assert!(
+        reply.choices.iter().all(|c| c.source != Kind::English),
+        "{:?}",
+        reply
+            .choices
+            .iter()
+            .map(|c| (&c.text, c.source))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(reply.choices[0].text, "我很明月不照我");
+    // A whole input that really is an English word still offers English.
+    assert!(query(&d, "ai", FULL)
+        .choices
+        .iter()
+        .any(|c| c.source == Kind::English && c.text == "AI"));
+    assert_eq!(top(&d, "hello", FULL), "Hello");
+    // Fragment hints stay reachable for pinyin, not as English.
+    assert!(!query(&d, "wohen", FULL)
+        .choices
+        .iter()
+        .any(|c| c.source == Kind::English));
+    // A span that no pinyin syllable can cover reads as English even when it
+    // sits inside a Chinese sentence (`docker` is not a readable pinyin run).
+    let d2 = Dictionary::new(vec![
+        fixture(
+            Kind::Pinyin,
+            &[
+                ("shan", "山", 900),
+                ("he", "和", 900),
+                ("shan he", "山河", 500),
+            ],
+        ),
+        fixture(Kind::English, &[("docker", "Docker", 90)]),
+    ]);
+    assert_eq!(top(&d2, "shandockerhe", FULL), "山Docker和");
+    // A pinyin-legal span is only English when the user has learned it there.
+    let raw = "woai";
+    let (_, stamp) = reserve(&mut session(raw), &d, FULL);
+    let mut req = request(raw, stamp);
+    req.previous = "我";
+    let plain = decode(&req, &d, &mut Default::default()).unwrap();
+    assert!(plain.choices.iter().all(|c| c.source != Kind::English));
+    assert_eq!(plain.choices[0].text, "我爱");
+    req.personal = &|p, w| if p == "我" && w == "AI" { 600 } else { 0 };
+    assert_eq!(
+        decode(&req, &d, &mut Default::default()).unwrap().choices[0].text,
+        "我AI"
+    );
+}
+
+/// The reported long-sentence regression: with a crowd of louder homophones
+/// the correct 照 survives only because the long-input beam is wider than the
+/// short-input beam, and the trigram at the next token then lifts it to first.
+#[test]
+fn long_sentence_beam_and_trigram_rescue_a_rare_correct_character() {
+    let vocabulary = ["<unk>", "我", "恨", "明", "月", "不", "照"];
+    let model = chars_model(
+        &[
+            (1, 40),
+            (2, 60),
+            (3, 40),
+            (4, 50),
+            (5, 30),
+            (6, 80),
+            ((5 << 21) | 6, 8),
+            ((5 << 42) | (6 << 21) | 1, 8),
+        ],
+        &vocabulary,
+        [6, 1, 1],
+    );
+    let mut rows = vec![
+        ("wo", "我", 1000),
+        ("hen", "恨", 900),
+        ("ming", "明", 1000),
+        ("yue", "月", 900),
+        ("bu", "不", 1000),
+        ("zhao", "照", 500),
+    ];
+    // 35 louder homophones of 照: at the `zhao` node 照 is last, so a 32-wide
+    // beam drops it before the following token can supply the context.
+    let crowd: Vec<_> = (0..35).map(|i| ("zhao", format!("照{i}"), 600)).collect();
+    rows.extend(crowd.iter().map(|(k, w, f)| (*k, w.as_str(), *f)));
+    let mut d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+    let raw = "wohenmingyuebuzhaowo";
+    // Lexical unigrams alone prefer a louder homophone.
+    assert_ne!(top(&d, raw, FULL), "我恨明月不照我");
+    d.set_models(rank::Models {
+        chars: Some(model),
+        words: None,
+    });
+    let reply = query(&d, raw, FULL);
+    assert_eq!(reply.choices[0].text, "我恨明月不照我");
+    // The whole-sentence window stays short and then decays into prefixes.
+    let sentences = reply
+        .choices
+        .iter()
+        .take_while(|c| c.bytes.end == raw.len())
+        .count();
+    assert!(sentences <= 3, "{sentences}");
+    assert!(reply.choices[sentences].bytes.end < raw.len());
+    assert!(
+        reply.choices[sentences..]
+            .iter()
+            .take(3)
+            .any(|c| !c.completion),
+        "{:?}",
+        reply.choices[sentences..]
+            .iter()
+            .map(|c| &c.text)
+            .collect::<Vec<_>>()
+    );
+}
+
+/// A wrong long prediction is one short step away from a shorter reading.
+#[test]
+fn long_input_shows_only_a_few_whole_sentences() {
+    let rows = [
+        ("wo", "我", 900),
+        ("hen", "很", 900),
+        ("ming", "明", 900),
+        ("yue", "月", 900),
+        ("bu", "不", 900),
+        ("zhao", "照", 900),
+        ("wo", "我", 950),
+    ];
+    let mut d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+    // A crowd of equally plausible full sentences must not fill the page.
+    let crowd: Vec<_> = (0..40).map(|i| ("zhao", format!("着{i}"), 100)).collect();
+    d.mount(
+        "test",
+        Some(fixture(
+            Kind::Domain,
+            &crowd
+                .iter()
+                .map(|(k, w, f)| (*k, w.as_str(), *f))
+                .collect::<Vec<_>>(),
+        )),
+    )
+    .unwrap();
+    let raw = "wohenmingyuebuzhaowo";
+    let reply = query(&d, raw, FULL);
+    let sentences = reply
+        .choices
+        .iter()
+        .take_while(|c| c.bytes.end == raw.len() && !c.completion)
+        .count();
+    assert_eq!(sentences, 3, "{:?}", reply.choices);
+    // The shortened prefixes follow immediately, not after a long page walk.
+    for choice in reply.choices.iter().skip(3).take(3) {
+        assert!(choice.bytes.end < raw.len());
+    }
+}
+
+/// A lock only ever accepts legal syllables, and it never lets an edge start
+/// in the middle of a syllable the user already confirmed.
+#[test]
+fn a_lock_requires_legal_syllables_and_full_syllable_starts() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("xian", "先", 900),
+            ("xi an", "西安", 1),
+            ("xi", "西", 300),
+            ("an", "安", 200),
+            ("x", "甲", 10),
+            ("i", "乙", 10),
+            ("a", "啊", 10),
+        ],
+    )]);
+    // `x` + `i` + `an` consumes the same bytes at an inner offset; only a
+    // boundary-aware lock prevents it.
+    let unlocked = top(&d, "xian", FULL);
+    assert_eq!(unlocked, "先");
+    let reply = locked_query(&d, "xian", &["xi", "an"]);
+    assert_eq!(reply.choices[0].text, "西安");
+    assert!(
+        reply
+            .choices
+            .iter()
+            .all(|c| !(c.bytes.end == 4 && c.text.contains('甲'))),
+        "{:?}",
+        reply.choices.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+    // No partial candidate may stop halfway through a confirmed syllable, so
+    // `xi` + `a` can never surface as `西啊` for the locked `xi|an`.
+    assert!(
+        reply
+            .choices
+            .iter()
+            .all(|c| c.bytes.end != 3 || !c.text.ends_with('啊')),
+        "{:?}",
+        reply.choices.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+    // A token that is not a syllable cannot be confirmed even if the bytes
+    // happen to line up, so the lock is ignored instead of changing the plan.
+    assert_eq!(
+        locked_query(&d, "xian", &["xi", "a", "n"]).choices[0].text,
+        "先"
+    );
+    assert_eq!(locked_query(&d, "xian", &["xian"]).choices[0].text, "先");
 }

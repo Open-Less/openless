@@ -41,6 +41,38 @@ pub(super) fn history<'a>(req: &Request<'a>) -> [&'a str; 2] {
     ctx
 }
 const WEIGHT: i64 = 14;
+// 的/地/得 carry structure, not content: the conditional window is exactly
+// what disambiguates them, so their evidence (and the evidence of the token
+// next to them) is weighted above ordinary content tokens.
+const PARTICLE_WEIGHT: i64 = 2;
+fn particle(token: &str) -> bool {
+    matches!(token, "的" | "地" | "得")
+}
+fn weighted(previous: &str, token: &str, gain: i64) -> i64 {
+    if particle(token) || particle(previous) {
+        gain * PARTICLE_WEIGHT
+    } else {
+        gain
+    }
+}
+// Hard, model-free cases: a particle never opens a sentence and never repeats
+// another particle. Everything else stays with the 2/3-gram evidence.
+fn particle_cost(previous: &str, text: &str) -> i64 {
+    if !particle(text) {
+        return 0;
+    }
+    if previous.is_empty() || previous == "<s>" {
+        return -400;
+    }
+    if previous
+        .chars()
+        .next_back()
+        .is_some_and(|c| matches!(c, '的' | '地' | '得'))
+    {
+        return -700;
+    }
+    0
+}
 impl Models {
     pub(super) fn end(&self, word: &str) -> i64 {
         self.words.as_ref().map_or(0, |m| gain(m, &[word], "</s>"))
@@ -61,7 +93,7 @@ impl Models {
         mut context: [&'a str; 2],
         text: &'a str,
     ) -> (i64, [&'a str; 2]) {
-        let mut score = 0;
+        let mut score = particle_cost(last.map_or_else(|| prefix(req), |p| p.0), text);
         let previous = last.map_or_else(|| prefix(req), |p| p.0);
         if let Some(m) = &self.words {
             // A shared OLZHNG1 table backs off one bit per missing order.
@@ -82,13 +114,33 @@ impl Models {
                 };
                 return (chars + words, [context[1], text]);
             }
-            score += gain(m, &[previous], text);
+            // Use the widest available order: a word trigram when both history
+            // slots are filled, otherwise the bigram. Summing both would count
+            // the same observation twice.
+            let trigram = !context[0].is_empty() && context[0] != "<s>" && context[1] == previous;
+            let (value, skipped) = if trigram {
+                m.score_token(&[context[0], context[1]], text)
+            } else {
+                m.score_token(&[], text)
+            };
+            let gain = if trigram && skipped == 0 {
+                evidence(m, text, 2, value, skipped)
+            } else {
+                gain(m, &[previous], text)
+            };
+            score += weighted(previous, text, gain);
+            // The chars pass below advances the same walk one character at a
+            // time, so only a words-only table may store a word here.
+            if self.chars.is_none() {
+                context = [context[1], text];
+            }
         }
         if let Some(m) = &self.chars {
             let mut n = if context[0].is_empty() { 1 } else { 2 };
             for (i, c) in text.char_indices() {
                 let token = &text[i..i + c.len_utf8()];
-                score += gain(m, &context[2 - n..], token);
+                let before = context[2 - n];
+                score += weighted(before, token, gain(m, &context[2 - n..], token));
                 context = [context[1], token];
                 n = (n + 1).min(2);
             }

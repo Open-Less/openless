@@ -50,8 +50,42 @@ No AOCI, target-directory override, device performance claim, or push is part of
   `xi+an` on `xian` makes 西安 lead even when it is far rarer than 先. A lock that no longer
   matches the live composition is dropped rather than failing the decode, and the unlocked
   suffix keeps its normal ranking.
+- Lock hardening: in the full-pinyin scheme every locked token must be a real syllable, and
+  an edge inside the locked region must start exactly on a confirmed boundary. Without the
+  second rule a pack entry such as `x` + `i` + `an` could consume the same bytes at an inner
+  offset and defeat the lock. A partial candidate also cannot stop halfway through a
+  confirmed syllable, so `xi` + `a` never surfaces inside a locked `xi|an`.
 - These are local decode changes only: no host write, no learning, no frontend or platform
   file is touched by this slice.
+
+### L1 ordering follow-up: mixed input, long-sentence beam, prediction budget
+
+- **Mixed input is not reclassified.** An edge from the English lexical packs (or the
+  conventional English form table) is only kept when one explicit signal exists: the exact
+  whole input (`hello`), an uppercase run the user typed on purpose (`HELLO`/`AIni`), a span
+  that no pinyin syllable can cover at all (`docker` inside `shandockerhe`), or a
+  close-delimited word the personal model already scores high enough for this context
+  (`>= 300`, and only when learning and context use are permitted). Pinyin-legal substrings
+  therefore never turn into English hints, so `wohen...` no longer surfaces `hen`/`ming`
+  just because those are English words. Whole-input English words still appear (short
+  ambiguous ones such as `ai` stay behind the Chinese reading, as before).
+- **Long-sentence beam and context scoring.** Inputs of 14 bytes or more now keep a 64-wide
+  beam (32 below) with a widened relative cutoff, and pruning additionally protects one
+  survivor per distinct last-two-token context. That keeps a rare but syntactically correct
+  reading such as 照 alive until the next token can score it: a crowd of 35 louder `zhao`
+  homophones no longer evicts 我恨明月不照我, and the following trigram then ranks it first.
+  The word table now uses its widest available order (trigram when the two history slots are
+  filled, bigram otherwise) instead of only the bigram, and it advances the history itself
+  when no character table is mounted. 的/地/得 evidence, plus the evidence of the token next
+  to them, is weighted 2x, while a particle that opens a sentence (-400) or repeats another
+  particle (-700) gets a model-free cost. Unigram-only ranking is unchanged.
+- **Long predictions are budgeted.** From 14 input bytes on, at most three whole-sentence
+  candidates are emitted; every further full-span path is skipped so the remaining slots
+  decay immediately into shorter prefixes and single characters. A wrong long prediction is
+  therefore one short step away instead of a long page walk. Short inputs keep the previous
+  behaviour, including the reserved alternative-segmentation slot.
+- These are still local decode changes only: no host write, no learning, no frontend or
+  platform file is touched.
 
 ### B18: deterministic draft-only speech layer
 
@@ -153,9 +187,15 @@ billion hits, a repair still surfaces when nothing exact covers the input, singl
 segmentation (including the unconstrained CJK tail), the lock tolerates an apostrophe and an
 unlocked suffix, and a stale lock is ignored rather than failing the decode.
 
-Final local result: `cargo test -p openless-core --lib ime`: **637 passed, 0 failed,
+The L1 ordering follow-up is covered too: pinyin substrings never become English hints while
+whole-input words, uppercase runs, non-pinyin spans (`docker`) and learned context still do;
+a 35-homophone crowd no longer hides the correct 照 in a long sentence and the trigram ranks
+it first; only three whole sentences are shown for long input and shortened prefixes follow
+immediately; and a lock rejects non-syllable tokens and inner-syllable edge starts.
+
+Final local result: `cargo test -p openless-core --lib ime`: **641 passed, 0 failed,
 6 ignored** (1819 filtered out); `cargo test -p openless-core` (all targets, 54 test binaries):
-**2811 passed, 0 failed**;
+**2815 passed, 0 failed, 17 ignored**;
 `cargo clippy -p openless-core --all-targets -- -D warnings`: clean. Python exporter
 self-tests: **2 passed**, artifact `--check` passed, and `git diff --check` passed. The
 existing ignored tests remain ignored; no device/SLA result is inferred from unit tests.
