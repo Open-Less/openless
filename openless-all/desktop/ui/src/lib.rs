@@ -36,6 +36,8 @@ mod vocabulary;
 
 #[cfg(feature = "perf-bench")]
 pub mod bench;
+#[doc(hidden)]
+pub mod overlay_selftest;
 
 pub use guide::onboarding_complete;
 pub use playback::Transport;

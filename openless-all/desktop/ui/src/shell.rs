@@ -287,9 +287,10 @@ pub struct Workspace {
     groups: [Branch; 2],
     page_dir: i8,
     pub changed: Instant,
-    notifications_view: Entity<NotificationOverlay>,
+    pub(crate) notifications_view: Entity<NotificationOverlay>,
     pub(crate) unread_notifications: usize,
-    toasts_view: Entity<ToastOverlay>,
+    pub(crate) notification_inbox_open: bool,
+    pub(crate) toasts_view: Entity<ToastOverlay>,
     sidebar_view: Entity<SidebarView>,
     sidebar_key: u64,
     page_body_view: Entity<PageBodyView>,
@@ -321,6 +322,10 @@ impl Workspace {
             cx.new(|cx| ToastOverlay::new(palette, weak.clone(), close_label, cx));
         let notifications_view =
             cx.new(|cx| NotificationOverlay::new(palette, lang, weak.clone(), cx));
+        cx.observe(&notifications_view, |ws, overlay, cx| {
+            ws.sync_notification_badge(&overlay, cx);
+        })
+        .detach();
         let sidebar_view = cx.new(|_| SidebarView {
             workspace: weak.clone(),
         });
@@ -372,6 +377,7 @@ impl Workspace {
             changed: Instant::now(),
             notifications_view,
             unread_notifications: 0,
+            notification_inbox_open: false,
             toasts_view,
             sidebar_view,
             sidebar_key: 0,
@@ -911,31 +917,55 @@ impl Workspace {
     }
 
     pub(crate) fn notify(&mut self, spec: NotificationSpec, cx: &mut Context<Self>) -> u64 {
-        self.notifications_view
-            .update(cx, |overlay, cx| overlay.push(spec, cx))
+        let (id, count) = self.notifications_view.update(cx, |overlay, cx| {
+            let id = overlay.push(spec, cx);
+            (id, overlay.unread_count())
+        });
+        if self.unread_notifications != count {
+            self.unread_notifications = count;
+            cx.notify();
+        }
+        id
     }
 
     pub(crate) fn resolve_notification(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.notifications_view
-            .update(cx, |overlay, cx| overlay.resolve_by_key(key, cx));
-    }
-
-    pub(crate) fn sync_notification_badge(&mut self, cx: &mut Context<Self>) {
-        let count = self.notifications_view.read(cx).unread_count();
+        let count = self.notifications_view.update(cx, |overlay, cx| {
+            overlay.resolve_by_key(key, cx);
+            overlay.unread_count()
+        });
         if self.unread_notifications != count {
             self.unread_notifications = count;
             cx.notify();
         }
     }
 
+    pub(crate) fn sync_notification_badge(
+        &mut self,
+        overlay: &Entity<NotificationOverlay>,
+        cx: &mut Context<Self>,
+    ) {
+        let (count, open) = {
+            let overlay = overlay.read(cx);
+            (overlay.unread_count(), overlay.inbox_open())
+        };
+        if self.unread_notifications != count || self.notification_inbox_open != open {
+            self.unread_notifications = count;
+            self.notification_inbox_open = open;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
-        self.notifications_view
-            .update(cx, |overlay, cx| overlay.toggle_inbox(cx));
+        let open = self.notifications_view.update(cx, |overlay, cx| {
+            overlay.toggle_inbox(cx);
+            overlay.inbox_open()
+        });
+        self.notification_inbox_open = open;
         cx.notify();
     }
 
-    pub(crate) fn notification_inbox_open(&self, cx: &App) -> bool {
-        self.notifications_view.read(cx).inbox_open()
+    pub(crate) fn notification_inbox_open(&self, _cx: &App) -> bool {
+        self.notification_inbox_open
     }
 
     pub(crate) fn close_notification_inbox(&mut self, cx: &mut Context<Self>) -> bool {
@@ -943,16 +973,20 @@ impl Workspace {
             .notifications_view
             .update(cx, |overlay, cx| overlay.close_inbox(cx));
         if closed {
+            self.notification_inbox_open = false;
             cx.notify();
         }
         closed
     }
 
     pub(crate) fn handle_overlay_escape(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
-        if self
-            .notifications_view
-            .update(cx, |overlay, cx| overlay.handle_escape(w, cx))
-        {
+        let (handled, count, open) = self.notifications_view.update(cx, |overlay, cx| {
+            let handled = overlay.handle_escape(w, cx);
+            (handled, overlay.unread_count(), overlay.inbox_open())
+        });
+        if handled {
+            self.unread_notifications = count;
+            self.notification_inbox_open = open;
             cx.notify();
             return true;
         }

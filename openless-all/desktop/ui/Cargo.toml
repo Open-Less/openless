@@ -9,6 +9,10 @@ publish = false
 [features]
 perf-bench = []
 
+[[test]]
+name = "overlay_reentrancy"
+harness = false
+
 [dependencies]
 accesskit = "=0.25.2"
 hound = "3.5"

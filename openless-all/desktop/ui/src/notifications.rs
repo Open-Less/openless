@@ -285,7 +285,6 @@ impl NotificationOverlay {
             let id = existing.id;
             self.items.insert(0, existing);
             self.live_text = announcement;
-            self.notify_workspace_count(cx);
             cx.notify();
             return id;
         }
@@ -308,7 +307,6 @@ impl NotificationOverlay {
             }
         }
         self.live_text = announcement;
-        self.notify_workspace_count(cx);
         cx.notify();
         id
     }
@@ -330,7 +328,6 @@ impl NotificationOverlay {
         }
         self.items.retain(|i| i.in_inbox || i.on_screen);
         if changed || self.items.len() != before {
-            self.notify_workspace_count(cx);
             cx.notify();
         }
     }
@@ -343,7 +340,7 @@ impl NotificationOverlay {
         }
     }
 
-    fn dismiss_from_screen(&mut self, id: u64, handled: bool, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_from_screen(&mut self, id: u64, handled: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
             if item.on_screen && item.exiting_screen.is_none() {
@@ -353,10 +350,10 @@ impl NotificationOverlay {
                 item.in_inbox = false;
             }
         }
+        self.items.retain(|i| i.in_inbox || i.on_screen);
         if self.hovered_card == Some(id) {
             self.hovered_card = None;
         }
-        self.notify_workspace_count(cx);
         cx.notify();
     }
 
@@ -371,11 +368,10 @@ impl NotificationOverlay {
             }
         }
         self.items.retain(|i| i.in_inbox || i.on_screen);
-        self.notify_workspace_count(cx);
         cx.notify();
     }
 
-    fn clear_all_screen(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_all_screen(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         for item in &mut self.items {
             if item.on_screen && item.exiting_screen.is_none() {
@@ -388,7 +384,6 @@ impl NotificationOverlay {
         self.stack_hovered = false;
         self.stack_tapped_open = false;
         self.hovered_card = None;
-        self.notify_workspace_count(cx);
         cx.notify();
     }
 
@@ -403,11 +398,10 @@ impl NotificationOverlay {
             }
         }
         self.items.retain(|i| i.in_inbox || i.on_screen);
-        self.notify_workspace_count(cx);
         cx.notify();
     }
 
-    fn invoke_action(
+    pub(crate) fn invoke_action(
         &mut self,
         item_id: u64,
         action_index: usize,
@@ -423,14 +417,13 @@ impl NotificationOverlay {
         if let Some(cb) = callback {
             self.inbox_open = false;
             self.dismiss_from_screen(item_id, true, cx);
-            let _ = self.workspace.update(cx, |ws, cx| cb(ws, w, cx));
+            // Defer workspace callback until after NotificationOverlay's entity lease ends,
+            // so callbacks that push/resolve notifications cannot re-entrantly lease this view.
+            let ws = self.workspace.clone();
+            w.defer(cx, move |w, cx| {
+                let _ = ws.update(cx, |ws, cx| cb(ws, w, cx));
+            });
         }
-    }
-
-    fn notify_workspace_count(&self, cx: &mut Context<Self>) {
-        let _ = self.workspace.update(cx, |ws, cx| {
-            ws.sync_notification_badge(cx);
-        });
     }
 
     fn relative_time(lang: Language, created: SystemTime) -> SharedString {

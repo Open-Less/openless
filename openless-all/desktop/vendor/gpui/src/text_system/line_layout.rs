@@ -177,11 +177,7 @@ impl LineLayout {
                 continue;
             }
 
-            let gap = if byte_ix >= prev_byte_end && byte_ix <= text.len() {
-                &text[prev_byte_end..byte_ix]
-            } else {
-                ""
-            };
+            let gap = text.get(prev_byte_end..byte_ix).unwrap_or("");
             let gap_has_joiner = gap.chars().any(LineWrapper::is_non_breaking_joiner);
             let gap_has_zwsp = gap.contains('\u{200B}');
 
@@ -239,17 +235,15 @@ impl LineLayout {
         let has_zwsp = text.contains('\u{200B}');
         for (run_ix, run) in self.runs.iter().enumerate() {
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
-                let ch = text[glyph.index..].chars().next().unwrap();
+                let Some(ch) = text.get(glyph.index..).and_then(|s| s.chars().next()) else {
+                    continue;
+                };
                 if ch == '\n' {
                     prev_ch = ch;
                     prev_byte_end = (glyph.index + ch.len_utf8()).min(text.len());
                     continue;
                 }
-                let gap = if glyph.index >= prev_byte_end && glyph.index <= text.len() {
-                    &text[prev_byte_end..glyph.index]
-                } else {
-                    ""
-                };
+                let gap = text.get(prev_byte_end..glyph.index).unwrap_or("");
                 let gap_has_joiner = gap.chars().any(LineWrapper::is_non_breaking_joiner);
                 let gap_has_zwsp = gap.contains('\u{200B}');
                 if first_non_whitespace_seen && !gap_has_joiner {

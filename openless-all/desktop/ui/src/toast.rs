@@ -439,7 +439,7 @@ impl ToastOverlay {
         }
     }
 
-    fn trigger_action(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_action(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(active) = self.active.as_ref() else {
             return;
         };
@@ -456,9 +456,6 @@ impl ToastOverlay {
             .clone()
             .unwrap_or_else(|| SharedString::from("Restored"));
         let id = active.req.id;
-        let _ = self
-            .workspace
-            .update(cx, |ws, cx| (action.callback)(ws, w, cx));
         if is_undo {
             let req = ToastRequest {
                 id,
@@ -473,6 +470,13 @@ impl ToastOverlay {
         } else {
             self.dismiss(cx);
         }
+        // Defer workspace callback until after ToastOverlay's entity lease ends,
+        // so callbacks that push/update toasts cannot re-entrantly lease this view.
+        let ws = self.workspace.clone();
+        let callback = action.callback;
+        w.defer(cx, move |w, cx| {
+            let _ = ws.update(cx, |ws, cx| callback(ws, w, cx));
+        });
     }
 
     fn measure_toast_width(
@@ -879,7 +883,7 @@ impl Render for ToastOverlay {
             );
             if new_icon_t < 1. {
                 let scale = 0.5 + 0.5 * new_icon_t;
-                let rot_turns = -(40.0 / 360.0) * (1. - new_icon_t);
+                let rot_rad = -40.0_f32.to_radians() * (1. - new_icon_t);
                 // Rotate inner icon subtly during swap while scaling tile in from 0.5x.
                 if let ToastKind::Status(ToastTone::Done) = active.req.kind {
                     tile = row()
@@ -890,7 +894,7 @@ impl Render for ToastOverlay {
                         .bg(p.subtle)
                         .child(
                             icon("check", 14., p.accent())
-                                .with_transformation(Transformation::rotate(percentage(rot_turns))),
+                                .with_transformation(Transformation::rotate(radians(rot_rad))),
                         );
                 }
                 motion::project(tile, scale, Point::default(), new_icon_t, false)
