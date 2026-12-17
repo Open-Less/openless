@@ -1,4 +1,5 @@
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
+import { symbolOf } from '../Icons'
 import type { LiveRow } from '../../imeactor/ImeLiveController'
 
 @Component
@@ -47,36 +48,38 @@ export struct ImeExpandedCandidates {
 export struct ImeHeaderBar {
   @Link panel: string
   @LocalStorageProp('preedit') @Watch('compositionChanged') draft: string = ''
-  private actions: string[] = ['键盘', '表情', '剪贴板', '润色', '翻译', '收起']
+  private actions: string[] = ['工具', '键盘', '剪贴板', '收起']
+  private icons: string[] = ['square_grid_2x2', 'keyboard', 'copy', 'chevron_down']
   private compositionChanged(): void {
     if (!this.draft && this.panel === '候选') this.panel = ''
   }
   build() {
-    Column() {
+    // The native panel clips negative coordinates. Float into its transparent top gutter.
+    Stack({ alignContent: Alignment.BottomStart }) {
       if (this.draft && (!this.panel || this.panel === '候选')) {
-        Text(this.draft).fontColor('#000000').fontSize('14vp').height(18).width('100%').padding({ left: 10 })
-          .maxLines(1).onClick(() => session.commitRawPreedit(this.draft))
+        Text(this.draft).fontColor('#171C24').fontSize('14vp').height(19).constraintSize({ maxWidth: '96%' })
+          .padding({ left: 9, right: 9 }).backgroundColor('#E5E8ED').borderRadius(6)
+          .position({ x: 0, y: 0 }).zIndex(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .onClick(() => session.commitRawPreedit(this.draft))
         Row() {
           Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(36)
           Text(this.panel === '候选' ? '⌃' : '⌄').fontSize(22).width(44).height(36).textAlign(TextAlign.Center)
             .onClick(() => { this.panel = this.panel ? '' : '候选' })
-        }.height(36).width('100%')
+        }.height(38).width('100%')
       } else {
         Row() {
-          Stack() {
-            if (this.panel) { Text('×').fontSize(26) }
-            else { Image($r('app.media.openless_icon')).width(30).height(30).borderRadius(8) }
-          }.layoutWeight(1).height(54).accessibilityText(this.panel ? '关闭' : 'OpenLess')
-          .onClick(() => { this.panel = this.panel ? '' : '工具' })
-          ForEach(this.actions, (name: string) => {
-            Text(name === '收起' ? '⌄' : name).layoutWeight(1).height(54).textAlign(TextAlign.Center)
-              .fontSize(name === '收起' ? '23vp' : '14vp').fontColor(this.panel === name ? '#13845F' : '#232934')
-              .accessibilityText(name).onClick(() => {
+          ForEach(this.actions, (name: string, i: number) => {
+            Stack() {
+              SymbolGlyph(symbolOf(i === 0 && this.panel ? 'close' : this.icons[i])).fontSize('20vp')
+                .fontColor([this.panel === name ? '#1565BC' : '#232934'])
+            }.width(36).height(32).borderRadius(8).backgroundColor('#F7F9FC')
+              .accessibilityText(i === 0 && this.panel ? '关闭' : name).onClick(() => {
                 if (name === '收起') session.hide()
+                else if (i === 0 && this.panel) this.panel = ''
                 else this.panel = this.panel === name ? '' : name
               })
           })
-        }.height(54).width('100%')
+        }.height(38).width('100%').justifyContent(FlexAlign.SpaceBetween).padding({ left: 4, right: 4 })
       }
     }.height(54).width('100%')
   }

@@ -54,8 +54,10 @@ struct InputMethodPanel {
           } else {
             ImeQwertyKeyboard({ panel: $panel, h: this.keyHeight(true), digits: this.numbers() })
           }
-        }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(true)
+        }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !['数字', '符号', '表情'].includes(this.panel))
       }
-    }.width('100%').height('100%').padding({ left: 5, right: 5 }).backgroundColor('#E5E8ED')
+    }.width('100%').height('100%').padding({ left: 5, right: 5 }).linearGradient({ direction: GradientDirection.Bottom, colors: [[Color.Transparent, 0],
+      [Color.Transparent, this.mode === 'voice' ? 0 : 16 / this.heightVp],
+      ['#E5E8ED', this.mode === 'voice' ? 0 : 16 / this.heightVp], ['#E5E8ED', 1]] })
   }
 }

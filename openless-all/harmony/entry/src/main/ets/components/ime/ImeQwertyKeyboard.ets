@@ -24,7 +24,8 @@ export struct ImeQwertyKeyboard {
   }
   @Builder letters(keys: string, tips: string) {
     ForEach(keys.split(''), (key: string, i: number) => {
-      ImeKey({ label: this.zh || this.shift ? key.toUpperCase() : key, hint: tips[i], labelSize: 21,
+      ImeKey({ label: this.zh || this.shift ? key.toUpperCase() : key, hint: this.zh && this.digits && tips === '1234567890' ? '' : tips[i], preview: true,
+        edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: 21,
         tap: () => this.typeLetter(key) })
     })
   }
@@ -33,7 +34,7 @@ export struct ImeQwertyKeyboard {
       if (this.digits) {
         Row({ space: 4 }) {
           ForEach('1234567890'.split(''), (d: string) => {
-            ImeKey({ label: d, labelSize: 16, tap: () => session.actorLiteral(d) })
+            ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0, labelSize: 16, tap: () => session.actorLiteral(d) })
           })
         }.height(28).width('100%')
       }
@@ -41,7 +42,7 @@ export struct ImeQwertyKeyboard {
       Row({ space: 4 }) { this.letters('asdfghjkl', '~@#!%&*()') }.width('90%').height(this.h)
       Row({ space: 4 }) {
         ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.5,
-          color: this.shift ? '#95C9FF' : '#CFD5DE', tap: () => this.changeCase() })
+          shiftState: this.zh && this.draft ? -1 : this.shift, color: '#CFD5DE', tap: () => this.changeCase() })
         this.letters('zxcvbnm', "'/-_:;?")
         ImeKey({ label: '⌫', weight: 1.5, color: '#CFD5DE', tap: () => session.backspace() })
       }.height(this.h).width('100%')
