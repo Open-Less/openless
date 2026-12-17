@@ -67,12 +67,12 @@ export class SymbolGesture {
 export function letterSymbol(row: number, position: number, split: boolean, chinese: boolean): string {
   const hints: string[][] = chinese ? [
     ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
-    ['~', '@', '#', '￥', '%', '&', '*', '（', '）'],
-    ['，', '。', '？', '！', '：', '；', "'"]
+    ['~', '@', '#', '！', '%', '&', '*', '（', '）'],
+    ["'", '/', '-', '_', '：', '；', '？']
   ] : [
     ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
-    ['~', '@', '#', '$', '%', '&', '*', '(', ')'],
-    [',', '.', '?', '!', ':', ';', "'"]
+    ['~', '@', '#', '!', '%', '&', '*', '(', ')'],
+    ["'", '/', '-', '_', ':', ';', '?']
   ];
   const duplicated = split && ((row === 1 && position >= 5) || (row === 2 && position >= 4));
   if (row < 0 || row >= hints.length) return '';

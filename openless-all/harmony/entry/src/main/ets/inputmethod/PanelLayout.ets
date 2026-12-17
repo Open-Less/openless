@@ -1,4 +1,4 @@
-import { KEYBOARD_CHROME } from './KeyboardMetrics';
+import { KEYBOARD_CHROME, DEFAULT_HEIGHT, ROW_GAP, KEY_GAP, DIGIT_EXTENSION } from './KeyboardMetrics';
 import { openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
@@ -20,15 +20,9 @@ export function resolveTypingLayout(requested: string, widthVp: number, heightVp
   return requested;
 }
 
-// Device class sets the initial height without shrinking a tablet's typing
-// rows beneath the full header. Unknown classes use a conservative viewport
-// fallback; saved user heights always take priority over this default.
-export function defaultPanelHeight(deviceType: string, widthVp: number, heightVp: number): number {
-  if (deviceType === 'tablet') return 360;
-  if (deviceType === 'phone') return 300;
-  if (Number.isFinite(widthVp) && Number.isFinite(heightVp) &&
-    Math.min(widthVp, heightVp) >= 600 && Math.max(widthVp, heightVp) >= 900) return 360;
-  return 300;
+// Tablets adapt horizontally; the typing rows keep the same physical vp size.
+export function defaultPanelHeight(_deviceType: string, _widthVp: number, _heightVp: number): number {
+  return DEFAULT_HEIGHT;
 }
 
 // These are IME panel modes, not application overlay windows.
@@ -37,7 +31,7 @@ class PanelLayout {
   private settings?: preferences.Preferences;
   private mode: string = 'standard';
   private scale: number = 1;
-  private panelHeight: number = 300;
+  private panelHeight: number = DEFAULT_HEIGHT;
   private heightCustomized: boolean = false;
   private x: number = 0.5;
   private y: number = 0.7;
@@ -68,9 +62,8 @@ class PanelLayout {
       const scale = this.clamp(Number(await settings.get('scale', 1)), 0.8, 1.2);
       const savedHeight = Number(await settings.get('height', fallbackHeight));
       const heightCustomized = Boolean(await settings.get('height_customized', false));
-      // Migrate the pre-device-aware tablet default (300vp) only when it was
-      // never explicitly adjusted; user-selected 300vp remains untouched.
-      const migratedHeight = fallbackHeight === 360 && !heightCustomized && savedHeight === 300
+      // Migrate only unmodified legacy defaults.
+      const migratedHeight = !heightCustomized && (savedHeight === 300 || savedHeight === 360)
         ? fallbackHeight : savedHeight;
       const panelHeight = this.clamp(migratedHeight, 220, 420);
       const x = this.clamp(Number(await settings.get('x', 0.5)), 0, 1);
@@ -145,27 +138,28 @@ class PanelLayout {
     }
     const layout = resolveTypingLayout(this.mode, screen.width / density, screen.height / density);
     const floating = layout === 'floating';
-    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale + ':' + this.panelHeight;
+    const digits = imeStorage.get<boolean>('numberRowEnabled') !== false;
+    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale + ':' + this.panelHeight + ':' + digits;
     // A resize can itself emit display/keyboard notifications. Do not resize
     // again unless the screen or requested layout actually changed.
     if (this.geometry === geometry) return;
     this.geometry = '';
-    // Four typing rows, matching the iOS body and Android letter layout.
-    // Digits remain on key hints and in the existing 123 layer; screen height
-    // must not silently add a fifth row and change the keyboard's structure.
-    const requestedHeight = floating ? Math.round(304 * this.scale) : this.panelHeight + BOTTOM_SAFE_INSET_VP;
+    // The safe area belongs to the native window, never to the typing rows.
+    const inset = floating ? 0 : BOTTOM_SAFE_INSET_VP;
+    const extra = digits && this.panelHeight === DEFAULT_HEIGHT ? DIGIT_EXTENSION : 0;
+    const requestedHeight = floating ? Math.round(304 * this.scale) : this.panelHeight + extra + inset;
     // Toolbar and composition occupy the same slot; only the three row gaps are extra.
     // 65% remains a preferred safety cap, not permission to compress the
     // encoding/candidate header. Preserve 12vp rows on very short screens,
     // but never ask the native panel to extend beyond the physical display.
-    const minimumPanelVp = KEYBOARD_CHROME + 21 + 4 * 12 + (floating ? 30 : 0);
+    const minimumPanelVp = KEYBOARD_CHROME + inset + 3 * ROW_GAP + 4 * 12 + (floating ? 30 : 0);
     const maxPanelVp = Math.min(screen.height / density, requestedHeight,
       Math.max(minimumPanelVp, Math.floor(screen.height * 0.65 / density)));
-    const showNumberRow = false;
+    const showNumberRow = digits && maxPanelVp - inset - (floating ? 30 : 0) >= 240;
     const rows = 4;
     this.width = floating ? Math.round(Math.min(screen.width * 0.9, 400 * this.scale * density)) : screen.width;
     const split = layout === 'split';
-    const gap = 5;
+    const gap = KEY_GAP;
     const columns = split ? 12 : 10;
     const gaps = split ? 10 : 9;
     // Width adaptation is independent of the user's fixed-panel height.
@@ -174,9 +168,9 @@ class PanelLayout {
     const keyWidth = (keyboardWidth - gaps * gap) / columns;
     // Do not cap fixed rows at 52vp or round each row down: the selected total
     // height must be used in full. Floating keeps its independent key-width cap.
-    const availableKeyHeight = (maxPanelVp - KEYBOARD_CHROME - (floating ? 30 : 0) - (rows - 1) * 7) / rows;
+    const availableKeyHeight = (maxPanelVp - inset - KEYBOARD_CHROME - (floating ? 30 : 0) - (rows - 1) * ROW_GAP) / rows;
     const keyHeight = Math.max(12, floating ? Math.min(keyWidth, availableKeyHeight) : availableKeyHeight);
-    const fittedHeight = rows * keyHeight + (rows - 1) * 7 + KEYBOARD_CHROME + (floating ? 30 : 0);
+    const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + KEYBOARD_CHROME + (floating ? 30 : 0);
     this.height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
     if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }
@@ -241,7 +235,7 @@ class PanelLayout {
     });
   }
 
-  // Fixed keyboard height matches Android's 300vp default / 220..420vp range.
+  // Keep Android's 220..420vp customization range.
   // Floating keeps resize(delta)'s independent scale and voice its small window.
   resizePanel(delta: number): void {
     if (!Number.isFinite(delta)) return;

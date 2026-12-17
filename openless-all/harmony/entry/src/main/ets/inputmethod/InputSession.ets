@@ -939,6 +939,9 @@ class InputSession {
     imeStorage.setOrCreate('status', '可输入');
     imeStorage.setOrCreate('enterLabel', '换行');
     imeStorage.setOrCreate('rimeReady', false);
+    imeStorage.setOrCreate('rimeStarting', false);
+    // Before editor classification only allow the password-safe direct path.
+    imeStorage.setOrCreate('chinese', false);
     imeStorage.setOrCreate('password', true);
     imeStorage.setOrCreate('editorVerified', false);
     this.resetCandidates();
@@ -989,6 +992,8 @@ class InputSession {
   }
 
   private prepareRime(context: InputMethodExtensionContext, generation: number, learning: boolean): void {
+    // Ordinary keys use this same bounded FIFO, behind session creation.
+    imeStorage.setOrCreate('rimeStarting', true);
     const epoch = this.queueEpoch;
     this.queue = this.queue.then(async (): Promise<void> => {
       if (generation !== this.generation || epoch !== this.queueEpoch) return;
@@ -1001,7 +1006,10 @@ class InputSession {
       this.publish(state);
       console.info('[OpenLess IME] editor ready learning=' + learning);
       if (this.fullAccess()) this.checkPublicDictionary(false);
-    }).catch(() => { if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '中文引擎加载失败，可切换英文'); });
+    }).catch(() => { if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '中文引擎加载失败，可切换英文'); })
+      .finally(() => {
+        if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('rimeStarting', false);
+      });
   }
 
   detach(): void {

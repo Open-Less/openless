@@ -1,4 +1,4 @@
-import { HEADER_HEIGHT, PREEDIT_HEIGHT, CANDIDATE_HEIGHT, KEYBOARD_CHROME, SPACE_VOICE_DELAY } from '../inputmethod/KeyboardMetrics';
+import { DEFAULT_HEIGHT, DIGIT_HEIGHT, DIGIT_PADDING_SAVING, ROW_GAP, KEY_GAP, HEADER_HEIGHT, PREEDIT_HEIGHT, CANDIDATE_HEIGHT, KEYBOARD_CHROME, SPACE_VOICE_DELAY } from '../inputmethod/KeyboardMetrics';
 import { curves } from '@kit.ArkUI';
 import { inputMethod } from '@kit.IMEKit';
 import { FrameCallback } from '@kit.ArkUI';
@@ -75,12 +75,12 @@ export function rawPreeditWidth(keyboardWidth: number): number {
 /** 主标签字号：下限 12，上限 min(用户字号(+符号 2), 行高*0.46)。 */
 export function glyphPrimarySize(configuredFontSize: number, keyHeight: number, symbol: boolean): number {
   const requested = symbol ? configuredFontSize + 2 : configuredFontSize;
-  return Math.max(12, Math.min(requested, keyHeight * 0.46));
+  return Math.max(12, Math.min(requested, keyHeight * 0.46, symbol ? 21 : 20));
 }
 
-/** 右上角提示字号：min 8，上限 min(10, 行高*0.21)。 */
+/** Top-centred secondary label. */
 export function glyphSecondarySize(keyHeight: number): number {
-  return Math.max(8, Math.min(10, keyHeight * 0.21));
+  return Math.max(8, Math.min(11, keyHeight * 0.25));
 }
 
 /** Shift/Del/Enter 等功能文字：按行高封顶，上限 25。 */
@@ -515,8 +515,8 @@ struct InputMethodPanel {
   @LocalStorageLink('candidatesLoading') candidatesLoading: boolean = false;
   @LocalStorageLink('toolbarActions') toolbarActions: string[] = ['layout', 'emoji', 'clipboard', 'settings'];
   @LocalStorageLink('keyFontSize') keyFontSize: number = 22;
-  @LocalStorageLink('keyboardPanelHeight') keyboardPanelHeight: number = 300;
-  @LocalStorageLink('keyboardPanelDefaultHeight') keyboardPanelDefaultHeight: number = 300;
+  @LocalStorageLink('keyboardPanelHeight') keyboardPanelHeight: number = DEFAULT_HEIGHT;
+  @LocalStorageLink('keyboardPanelDefaultHeight') keyboardPanelDefaultHeight: number = DEFAULT_HEIGHT;
   @LocalStorageLink('keyboardPanelActualHeight') keyboardPanelActualHeight: number = 300;
   @LocalStorageLink('keyboardBottomSafeInset') keyboardBottomSafeInset: number = 24;
   @LocalStorageLink('swipeSymbols') swipeSymbols: boolean = true;
@@ -551,6 +551,7 @@ struct InputMethodPanel {
   @LocalStorageLink('dictionaryStatus') dictionaryStatus: string = '公共词库：自动更新';
   @LocalStorageLink('dictionaryAuto') dictionaryAuto: boolean = true;
   @LocalStorageLink('rimeReady') rimeReady: boolean = false;
+  @LocalStorageLink('rimeStarting') rimeStarting: boolean = false;
   @LocalStorageLink('page') page: number = 0;
   @LocalStorageLink('hasNext') hasNext: boolean = false;
   @LocalStorageLink('password') @Watch('onKeyHoldContextChanged') password: boolean = false;
@@ -563,7 +564,18 @@ struct InputMethodPanel {
   @LocalStorageLink('writeInFlight') writeInFlight: boolean = false;
   @LocalStorageLink('commitNeedsConfirmation') commitNeedsConfirmation: boolean = false;
   @LocalStorageLink('keyboardLayout') @Watch('onKeyHoldContextChanged') keyboardLayout: string = 'standard';
-  @LocalStorageLink('keyHeight') @Watch('onKeyHoldContextChanged') keyHeight: number = 52;
+  @LocalStorageLink('keyHeight') @Watch('onKeyHoldContextChanged') baseKeyHeight: number = 44;
+  private get digitsVisible(): boolean {
+    return this.utility === 0 && this.layer === 0 && this.showNumberRow && this.numberRowEnabled &&
+      this.mainInputMode !== 'voice' && (this.voicePhase === 'idle' || this.voiceHolding);
+  }
+  private get keyHeight(): number {
+    return this.digitsVisible ? this.baseKeyHeight - (DIGIT_HEIGHT + ROW_GAP - DIGIT_PADDING_SAVING) / 4 : this.baseKeyHeight;
+  }
+  private numberRowChanged(): void {
+    this.onKeyHoldContextChanged();
+    panelLayout.refresh();
+  }
   @LocalStorageLink('keyWidth') @Watch('onKeyHoldContextChanged') keyWidth: number = 52;
   @LocalStorageLink('keyboardWidth') @Watch('onKeyHoldContextChanged') keyboardWidth: number = 574;
   @LocalStorageLink('showNumberRow') @Watch('onKeyHoldContextChanged') showNumberRow: boolean = false;
@@ -581,7 +593,7 @@ struct InputMethodPanel {
   @LocalStorageLink('speechWords') speechWords:SpeechWord[]=[];
   @LocalStorageLink('speechWordRevision') speechWordRevision:string='';
   @LocalStorageLink('speechDraftEnabled') speechDraftEnabled: boolean = false;
-  @LocalStorageLink('numberRowEnabled') numberRowEnabled:boolean=true;
+  @LocalStorageLink('numberRowEnabled') @Watch('numberRowChanged') numberRowEnabled:boolean=true;
   @LocalStorageLink('secondaryPreview') secondaryPreview:boolean=true;
   @LocalStorageLink('holdDelay') holdDelay:number=350;
   @LocalStorageLink('swipeDistance') swipeTravel:number=26;
@@ -704,6 +716,7 @@ struct InputMethodPanel {
 
   private hint(index: number, position: number): string {
     if (this.layer !== 0) return '';
+    if (index === 0 && this.digitsVisible) return '';
     return letterSymbol(index, position, this.keyboardLayout === 'split', this.chinese);
   }
 
@@ -719,6 +732,7 @@ struct InputMethodPanel {
   }
 
   private armSymbol(id: string, symbol: string, mode: string): void {
+    if (!symbol) return;
     const current = this.layer === 2 ? symbol : liveSymbolHint(id, symbol, this.chinese);
     if (this.symbolGesture.arm(id, current, this.keyContext(), mode, this.liveSwipeEnabled())) {
       if (this.previewId !== id || !this.previewArmed) inputSession.feedback('lock');
@@ -733,7 +747,7 @@ struct InputMethodPanel {
 
   private swipeDistance(): number { return Math.max(16, Math.min(64, this.swipeTravel)); }
 
-  private keyGap(): number { return 5; }
+  private keyGap(): number { return KEY_GAP; }
 
   private keyHoldContext(): string {
     // keyContext() 含 inputSession.bindingVersion()/generation/layer/语言/layout/utility/symbolPage，
@@ -784,7 +798,7 @@ struct InputMethodPanel {
     if (action !== AccessibilityAction.ACCESSIBILITY_CLICK) {
       return AccessibilityActionInterceptResult.ACTION_CONTINUE;
     }
-    const editable = this.connected && !this.pendingCommit && !this.actorBlocked && (!this.chinese || this.rimeReady || this.actorActive);
+    const editable = this.connected && !this.pendingCommit && !this.actorBlocked && (!this.chinese || this.rimeReady || this.rimeStarting || this.actorActive);
     if (!editable) return AccessibilityActionInterceptResult.ACTION_CONTINUE;
     if (keyId === 'backspace:letters' || keyId === 'backspace:numpad') {
       inputSession.backspace();
@@ -896,12 +910,12 @@ struct InputMethodPanel {
       Button({ type: ButtonType.Normal }) {
         Stack({ alignContent: Alignment.Center }) {
           Text(letter && this.chinese ? key.toUpperCase() : this.layer === 2 ? key : localizedSymbol(key, this.chinese))
-            .fontSize(glyphPrimarySize(this.keyFontSize, this.keyHeight, !letter))
+            .fontSize(id.startsWith('digit:') ? 17 : glyphPrimarySize(this.keyFontSize, this.keyHeight, !letter))
             .fontColor(this.previewId === id && this.previewArmed ? '#FFFFFF' : this.highContrast ? '#000000' : INK)
             .translate({ x: this.chinese && (id === 'comma' || id === 'period') ? this.keyFontSize * 0.22 : 0,
               y: this.chinese && (id === 'comma' || id === 'period') ? -this.keyFontSize * 0.17 :
-                hint && this.secondaryPreview && this.keyHeight >= 24 ? glyphSecondarySize(this.keyHeight) / 2 : 0 })
-          if (hint && this.secondaryPreview && this.keyHeight >= 24) {
+                hint && !id.startsWith('digit:') && this.secondaryPreview && this.keyHeight >= 24 ? glyphSecondarySize(this.keyHeight) / 2 : 0 })
+          if (hint && !id.startsWith('digit:') && this.secondaryPreview && this.keyHeight >= 24) {
             Column() {
               Text(liveSymbolHint(id, hint, this.chinese)).fontSize(glyphSecondarySize(this.keyHeight)).fontColor(this.previewId === id && this.previewArmed ? '#FFFFFF' : this.highContrast ? '#000000' : MUTED)
                 .height(glyphSecondarySize(this.keyHeight) + 2).width('100%').textAlign(TextAlign.Center)
@@ -911,8 +925,8 @@ struct InputMethodPanel {
         }.width('100%').height('100%')
       }.width('100%').height('100%').keySurface().padding(0)
         .backgroundColor(this.highContrast ? (this.previewId === id && this.previewArmed ? '#000000' : '#FFFFFF') : this.previewId === id && this.previewArmed ? ACCENT : (auxiliary ? FUNCTION_KEY : KEY))
-        .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady || this.actorActive) && !this.actorBlocked).pressMotion().focusable(false)
-        .accessibilityText(letter ? key + '，长按切换大小写' + (this.liveSwipeEnabled() ? '，上滑输入' + hint : '') :
+        .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady || this.rimeStarting || this.actorActive) && !this.actorBlocked).pressMotion().focusable(false)
+        .accessibilityText(letter ? key + '，长按切换大小写' + (hint && this.liveSwipeEnabled() ? '，上滑输入' + hint : '') :
           this.layer === 2 ? key : localizedSymbol(key, this.chinese) + (hint ? '，长按输入' + hint : ''))
         .onTouch((event: TouchEvent) => {
           if (event.type === TouchType.Down && event.touches.length) {
@@ -960,7 +974,7 @@ struct InputMethodPanel {
           .shadow({ radius: 8, color: '#33000000', offsetY: 2 }).translate({ y: -50 })
           .hitTestBehavior(HitTestMode.None)
       }
-    }.height(this.keyHeight).width(this.keyWidth * weight).zIndex(this.previewId === id || this.popupId===id ? 10 : 0)
+    }.height(id.startsWith('digit:') ? DIGIT_HEIGHT : this.keyHeight).width(this.keyWidth * weight).zIndex(this.previewId === id || this.popupId===id ? 10 : 0)
   }
 
   private insert(text: string): void {
@@ -1149,7 +1163,15 @@ struct InputMethodPanel {
       this.returnLayer = this.layer;
     }
     if (this.utility === 1 && this.toolTab === tab) this.closeAux();
-    else { this.toolTab = tab; this.toolPosition = tab; this.utility = 1; this.expanded = false; }
+    else {
+      this.clearPreview(this.previewId);
+      this.toolTab = tab;
+      this.toolPosition = tab;
+      this.expanded = false;
+      this.getUIContext().animateTo({ duration: this.reducedMotion ? 0 : 180, curve: Curve.EaseOut }, () => {
+        this.utility = 1;
+      });
+    }
   }
 
   private fullPinyin(): void {
@@ -2011,8 +2033,8 @@ struct InputMethodPanel {
             .onClick(() => { panelLayout.resizePanel(this.keyboardPanelDefaultHeight - this.keyboardPanelHeight); })
           if (this.keyboardLayout === 'floating' || this.keyboardLayout === 'voice') {
             Text('固定键盘高度在普通、分离和单手布局中生效；悬浮布局保留独立尺寸。').fontSize(12).fontColor(MUTED)
-          } else if (Math.abs(this.keyboardPanelActualHeight - this.keyboardPanelHeight) > 1) {
-            Text('受当前屏幕空间限制，实际高度 ' + Math.round(this.keyboardPanelActualHeight).toString()).fontSize(12).fontColor(MUTED)
+          } else if (this.keyboardPanelActualHeight - this.keyboardBottomSafeInset < this.keyboardPanelHeight - 1) {
+            Text('受当前屏幕空间限制，实际高度 ' + Math.round(this.keyboardPanelActualHeight - this.keyboardBottomSafeInset).toString()).fontSize(12).fontColor(MUTED)
           }
         }.width('100%').panelCard()
       }.width('100%').padding({ top: 4, bottom: 8 })
@@ -2213,20 +2235,20 @@ struct InputMethodPanel {
       ForEach(this.row(index), (key: string, position: number) => {
         if (this.keyboardLayout === 'split' && position === (index === 2 ? 4 : 5)) { Blank().layoutWeight(2) }
         this.characterKey(key, this.hint(index, position), 'letter:' + index + ':' + position + ':' + key, 1, this.layer === 0)
-      }, (key: string, position: number) => position.toString() + ':' + key)
+      }, (key: string, position: number) => position.toString() + ':' + key + ':' + this.hint(index, position))
       if (index === 1 && this.layer === 0 && this.keyboardLayout !== 'split') { Blank().layoutWeight(0.5) }
       if (index === 2) {
         if (this.actorActive) {
         Button('⌫', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(25)
           .fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
-          .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady || this.actorActive)).accessibilityText('删除光标前的文字；左滑选删，上滑清空，右拉恢复')
+          .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady || this.rimeStarting || this.actorActive)).accessibilityText('删除光标前的文字；左滑选删，上滑清空，右拉恢复')
           .onTouch((event:TouchEvent)=>{this.deleteTouch(event);})
           .onClick(() => { this.deleteClick(); })
           .gesture(LongPressGesture({ duration:this.actorActive?this.holdDelay:500, repeat: true }).onAction(() => { this.deleteClick(true); }))
         } else {
         Button('⌫', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(glyphFunctionSize(this.keyHeight))
           .fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
-          .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).accessibilityText('删除光标前的文字')
+          .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady || this.rimeStarting)).accessibilityText('删除光标前的文字')
           .onAreaChange((_oldValue: Area, newValue: Area) => {
             this.keyHold.setBounds('backspace:letters', this.areaSize(newValue.width), this.areaSize(newValue.height));
           })
@@ -2280,7 +2302,7 @@ struct InputMethodPanel {
       }
     }.height(this.keyHeight).layoutWeight(weight).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
       .accessibilityText(this.fullAccess && !this.password ? '空格，长按语音输入' : '空格')
-      .enabled(this.connected && !this.pendingCommit && !this.actorBlocked && (!this.chinese || this.rimeReady || this.actorActive))
+      .enabled(this.connected && !this.pendingCommit && !this.actorBlocked && (!this.chinese || this.rimeReady || this.rimeStarting || this.actorActive))
       .onAreaChange((_oldValue: Area, newValue: Area) => {
         this.keyHold.setBounds(keyId, this.areaSize(newValue.width), this.areaSize(newValue.height));
       })
@@ -2359,7 +2381,7 @@ struct InputMethodPanel {
       Button(this.enterLabel, { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1.25 : 1.8)
         .fontSize(Math.min(16, glyphFunctionSize(this.keyHeight))).fontColor('#FFFFFF')
         .backgroundColor(ACTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
-        .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { inputSession.enter(); })
+        .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady || this.rimeStarting)).onClick(() => { inputSession.enter(); })
     }.width('100%').height(this.keyHeight)
   }
 
@@ -2370,7 +2392,7 @@ struct InputMethodPanel {
         if (this.keyboardLayout === 'split' && index === 5) { Blank().layoutWeight(2) }
         this.characterKey(digit, digitSymbol(digit, this.chinese), 'digit:' + digit, 1, false)
       }, (digit: string) => digit)
-    }.height(this.keyHeight).width('100%')
+    }.height(DIGIT_HEIGHT).width('100%')
   }
 
   @Builder
@@ -2427,13 +2449,13 @@ struct InputMethodPanel {
   }
 
   private menuTileSize(): number {
-    return panelTileSize(this.keyboardWidth);
+    return Math.min(72, panelTileSize(this.keyboardWidth));
   }
 
   private menuTileSelected(label: string): boolean {
     return (label === '拇指模式' && this.keyboardLayout === 'split') ||
       (label === '自动适配' && this.keyboardLayout === 'standard') ||
-      (label === '悬浮模式' && this.keyboardLayout === 'floating') ||
+      ((label === '悬浮模式' || label === '悬浮键盘') && this.keyboardLayout === 'floating') ||
       (label === '单手模式' && this.keyboardLayout === 'onehand') ||
       (label === '悬浮语音' && this.keyboardLayout === 'voice') ||
       (label === '按键音' && this.keySound) || (label === '上滑输入' && this.swipeSymbols);
@@ -2459,14 +2481,18 @@ struct InputMethodPanel {
 
   @Builder
   commonTool(index: number) {
-    if (index === 0) { this.menuTile($r('app.media.ime_settings'), '设置', () => { inputSession.settings(); }, this.fullAccess) }
+    if (index === 10) { this.menuTile($r('app.media.ime_keyboard'), '键盘选择', () => { this.toolSwiper.changeIndex(1, !this.reducedMotion); }) }
+    else if (index === 11) { this.menuTile($r('app.media.ime_language'), '翻译', () => { this.openAux(11); }) }
+    else if (index === 12) { this.menuTile($r('app.media.ime_floating'), '悬浮键盘', () => { this.selectLayout(this.keyboardLayout === 'floating' ? 'standard' : 'floating'); }) }
+    else if (index === 13) { this.menuTile($r('app.media.ime_onehand'), '单手模式', () => { this.selectOneHand(); }) }
+    else if (index === 0) { this.menuTile($r('app.media.ime_settings'), '设置', () => { inputSession.settings(); }, this.fullAccess) }
     else if (index === 1) { this.menuTile($r('app.media.ime_clipboard'), '剪贴板', () => { this.openAux(5); }) }
-    else if (index === 2) { this.menuTile($r('app.media.ime_polish'), '润色模式', () => { this.openAux(6); }) }
-    else if (index === 3) { this.menuTile($r('app.media.ime_font'), '字号与高度', () => { this.utility = 7; }) }
+    else if (index === 2) { this.menuTile($r('app.media.ime_polish'), '润色', () => { this.openAux(6); }) }
+    else if (index === 3) { this.menuTile($r('app.media.ime_font'), '大小与位置', () => { this.utility = 7; }) }
     else if (index === 4) { this.menuTile($r('app.media.ime_sound'), '按键音', () => { inputSession.toggleKeyOption('keySound'); }, this.fullAccess, '状态') }
-    else if (index === 5) { this.menuTile($r('app.media.ime_tools'), '定制工具栏', () => { this.shortcutSlot = 0; this.utility = 3; }) }
+    else if (index === 5) { this.menuTile($r('app.media.ime_tools'), '工具栏', () => { this.shortcutSlot = 0; this.utility = 3; }) }
     else if (index === 6) { this.menuTile($r('app.media.ime_switch'), '切换输入法', () => { this.inputMethods(); }) }
-    else if (index === 7) { this.menuTile($r('app.media.ime_emoji'), '表情', () => { this.utility = 2; }) }
+    else if (index === 7) { this.menuTile($r('app.media.ime_emoji'), '表情', () => { this.utility = this.actorActive ? 13 : 2; }) }
     else if (index === 8) { this.menuTile($r('app.media.ime_swipe'), '上滑输入', () => { inputSession.toggleKeyOption('swipeSymbols'); }, true, '状态') }
     else { this.menuTile($r('app.media.ime_tools'), '编辑', () => { this.utility = 10; }, this.connected && this.editorVerified && !this.password && !this.pendingCommit && !this.commitNeedsConfirmation) }
   }
@@ -2483,9 +2509,10 @@ struct InputMethodPanel {
   }
 
   private toolRows(): number[][] {
-    const count = Math.max(1, Math.floor(this.keyboardWidth / (this.menuTileSize() + 8)));
+    const count = Math.min(4, Math.max(1, Math.floor(this.keyboardWidth / (this.menuTileSize() + 8))));
     const rows: number[][] = [];
-    const items = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    // Android ImeToolbarConfig order, followed by Harmony-specific controls.
+    const items = [7, 3, 10, 5, 1, 11, 2, 12, 13, 6, 0, 4, 8, 9];
     for (let i = 0; i < items.length; i += count) rows.push(items.slice(i, i + count));
     return rows;
   }
@@ -2740,6 +2767,7 @@ struct InputMethodPanel {
       this.toolPage(1)
       this.toolPage(2)
     }.width(this.keyboardWidth).layoutWeight(1).backgroundColor(PANEL_SURFACE).borderRadius(16)
+      .transition(TransitionEffect.translate({ y: 12 }).combine(TransitionEffect.OPACITY))
       .index(this.toolTab).indicator(false).loop(false)
       .duration(this.reducedMotion ? 0 : 220).curve(Curve.EaseOut).onChange((index: number) => {
         this.toolTab = index;
@@ -2931,8 +2959,7 @@ struct InputMethodPanel {
     if (this.previewId !== '') return true;
     if (this.dismissedHeaderNotice === this.headerNoticeIdentity()) return false;
     return this.settingsStatus !== '' || this.symbolFeedback !== '' ||
-      (this.voicePhase === 'idle' && this.status !== '可输入' && this.status !== 'Rime 拼音' && this.status !== '等待输入框') ||
-      (this.connected && this.chinese && !this.rimeReady);
+      (this.voicePhase === 'idle' && this.status !== '可输入' && this.status !== 'Rime 拼音' && this.status !== '等待输入框' && this.status !== '正在准备中文输入…');
   }
 
   @Builder
@@ -3018,7 +3045,7 @@ struct InputMethodPanel {
     if (!this.fullAccess && (this.status === '可输入' || this.status === 'Rime 拼音' || this.status === '等待输入框')) {
       return this.securityStatus;
     }
-    if (this.connected && this.chinese && !this.rimeReady && this.status === '可输入') return '正在准备中文输入…';
+    // Rime initialization is deliberately not a blocking overlay: the keyboard is usable immediately.
     // Idle chrome stays quiet; symbol hints are already shown on the keys.
     if (this.status === '可输入' || this.status === 'Rime 拼音') return '';
     return this.status;
@@ -3028,8 +3055,8 @@ struct InputMethodPanel {
   headerNotice() {
     Row({ space: 4 }) {
       Button({ type: ButtonType.Normal }) {
-        Image($r('app.media.ime_tools')).width(22).height(22)
-      }.width(40).height(HEADER_BODY_HEIGHT).padding(0).backgroundColor(PANEL_ELEVATED).borderRadius(20)
+        Image($r('app.media.openless_icon')).width(23).height(23)
+      }.width(44).height(HEADER_BODY_HEIGHT).padding(0).backgroundColor(PANEL_ELEVATED).borderRadius(20)
         .pressMotion().focusable(false).accessibilityText('输入法工具')
         .onClick(() => { this.openTools(0); })
       Text(this.headerHint()).fontSize(12).fontColor(MUTED).maxLines(2)
@@ -3177,10 +3204,10 @@ struct InputMethodPanel {
         // Stable Stack (API 7): hold only adds a non-hit-test visual sibling.
         // Never replace/hide the key receiving Down/Move/Up/Cancel.
         Stack({ alignContent: Alignment.Center }) {
-          Column({ space: 7 }) {
-            if (this.showNumberRow && this.numberRowEnabled) { this.digitRow() }
+          Column({ space: ROW_GAP }) {
+            if (this.digitsVisible) { this.digitRow() }
           Stack(){
-            Column({space:7}){this.keyRow(0);this.keyRow(1);this.keyRow(2)}
+            Column({space:ROW_GAP}){this.keyRow(0);this.keyRow(1);this.keyRow(2)}
             if(this.actorActive&&this.layer===0&&this.letterMode===LetterGestureMode.OverlayHandwriting&&this.proConfig().handwriting){
               Canvas(this.handwritingContext()).width('100%').height(this.keyHeight*3+14).backgroundColor(Color.Transparent)
                 .responseRegion([{x:0,y:0,width:'100%',height:this.keyHeight*2+7},{x:this.keyWidth*1.5+this.keyGap(),y:2*(this.keyHeight+7),width:Math.max(1,this.keyboardWidth-2*(this.keyWidth*1.5+this.keyGap())),height:this.keyHeight}])
@@ -3198,7 +3225,8 @@ struct InputMethodPanel {
       }.width(this.keyboardWidth).layoutWeight(1)
         .onAreaChange((_old: Area, area: Area) => { this.panelLeft = this.areaSize(area.globalPosition.x ?? 0); })
       }
-    }.width('100%').height('100%').padding({ left: 6, right: 6, top: 4, bottom: 8 + Math.max(0, this.keyboardBottomSafeInset) }).backgroundColor(BACKGROUND)
+    }.width('100%').height('100%').padding({ left: 6, right: 6, top: this.digitsVisible ? 2 : 4,
+      bottom: 8 - (this.digitsVisible ? DIGIT_PADDING_SAVING - 2 : 0) + Math.max(0, this.keyboardBottomSafeInset) }).backgroundColor(BACKGROUND)
       .alignItems(this.keyboardLayout === 'onehand' ? (this.actorLeftHand ? HorizontalAlign.Start : HorizontalAlign.End) : HorizontalAlign.Center)
       .borderRadius(this.keyboardLayout === 'floating' ? 12 : 0).clip(true)
       .onBlur(() => { inputSession.cancelFrontend(); })

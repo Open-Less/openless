@@ -74,7 +74,7 @@ function makePanel(screen) {
       }
       assert.ok(width > 0 && width <= screen.width);
       assert.ok(height > 0 && height <= screen.height);
-      const minimumFourRowVp = this.flag === 1 ? 171 : 141;
+      const minimumFourRowVp = this.flag === 1 ? 171 : 165;
       assert.ok(
         height <= Math.max(screen.height * 0.7, minimumFourRowVp * screen.densityPixels) + 0.5,
         'preferred cap may only be exceeded to preserve the declared minimum four-row UI',
@@ -115,7 +115,7 @@ async function host(saved = {}, deviceType = 'tablet', viewport = {}, initialCon
     inputMethodEngine: { PanelFlag: { FLG_FIXED: 0, FLG_FLOATING: 1 } },
     display: { getDefaultDisplaySync: () => screen },
     deviceInfo: { deviceType },
-    imeStorage: { setOrCreate: (key, value) => state.set(key, value) },
+    imeStorage: { get: (key) => state.get(key), setOrCreate: (key, value) => state.set(key, value) },
     openImePreferences: async (context) => context.settings ?? ({
       get: async (key, fallback) => (values.has(key) ? values.get(key) : fallback),
       put: async (key, value) => values.set(key, value),
@@ -154,32 +154,37 @@ function adaptiveGeometry(h) {
   );
   if (h.state.get('keyboardLayout') === 'floating') assert.ok(size <= keyWidth + 0.01);
   assert.ok(size >= 12);
-  const rows = h.state.get('showNumberRow') ? 5 : 4;
-  const fitted =
-    rows * size + (rows - 1) * 7 + 72 + (h.state.get('keyboardLayout') === 'floating' ? 30 : 0);
+  const digits = h.state.get('showNumberRow') ? 28 + 7 - 6 : 0;
+  const fitted = 4 * (size - digits / 4) + digits + 21 + 72 +
+    (h.state.get('keyboardLayout') === 'floating' ? 30 : 24);
   assert.ok(
     Math.abs(h.panel.height / h.screen.densityPixels - fitted) < 0.5,
     'panel height must follow the fitted rows rather than leaving an empty band',
   );
 }
 adaptiveGeometry(h);
-assert.equal(h.defaultPanelHeight('tablet', 711, 1137), 360);
-assert.equal(h.defaultPanelHeight('phone', 1600, 2560), 300);
-assert.equal(h.defaultPanelHeight('unknown', 1600, 2560), 360);
-assert.equal(h.defaultPanelHeight('unknown', 500, 900), 300);
+assert.equal(h.defaultPanelHeight('tablet', 711, 1137), 269);
+assert.equal(h.defaultPanelHeight('phone', 1600, 2560), 269);
+assert.equal(h.defaultPanelHeight('unknown', 1600, 2560), 269);
+assert.equal(h.defaultPanelHeight('unknown', 500, 900), 269);
 const phone = await host({}, 'phone');
-assert.equal(phone.state.get('keyboardPanelHeight'), 300, 'phone keeps the lower default');
+assert.equal(phone.state.get('keyboardPanelHeight'), 269);
+phone.state.set('numberRowEnabled', false);
+await phone.layout.refresh();
+assert.equal(phone.state.get('keyHeight'), 44);
+assert.equal(phone.state.get('showNumberRow'), false);
+assert.ok(Math.abs(phone.panel.height / phone.screen.densityPixels - 293) < 0.5);
 adaptiveGeometry(phone);
 assert.equal(h.state.get('keyboardLayout'), 'standard');
 assert.equal(
   h.state.get('showNumberRow'),
-  false,
-  'wide portrait must retain the four-row typing structure',
+  true,
+  'portrait honors the enabled number row',
 );
 assert.equal(
-  h.state.get('keyHeight'),
-  (360 + 24 - 93) / 4,
-  'tablet default height reserves the shared 54vp header without shrinking rows',
+  h.state.get('keyHeight') - 29 / 4,
+  42,
+  'digit row and safe inset are reserved exactly once',
 );
 const standardHeight = h.panel.height;
 const initialResizes = h.panel.resizes;
@@ -209,7 +214,7 @@ h.layout.select('floating');
 await h.layout.queue;
 assert.equal(h.panel.flag, 1);
 assert.ok(h.panel.width < h.screen.width);
-assert.equal(h.state.get('showNumberRow'), false);
+assert.equal(h.state.get('showNumberRow'), true);
 adaptiveGeometry(h);
 const originalWidth = h.panel.width;
 h.layout.resize(0.1);
@@ -720,7 +725,7 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
 // Android full-height contract: 54vp header + 18vp outer chrome + 21vp
 // inter-row gaps, with all remaining height allocated to exactly four rows.
 {
-  const h = await host({}, 'phone');
+  const h = await host({ height: 300, height_customized: true }, 'phone');
   assert.equal(h.state.get('keyboardPanelHeight'), 300);
   assert.equal(h.state.get('keyboardPanelActualHeight'), 324);
   assert.equal(h.panel.height / h.screen.densityPixels, 324);
@@ -729,7 +734,7 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
   assert.equal(h.state.get('keyboardPanelHeight'), 340);
   assert.equal(h.state.get('keyboardPanelActualHeight'), 364);
   assert.equal(h.values.get('height'), 340);
-  assert.equal(h.state.get('keyHeight'), (364 - 93) / 4);
+  assert.equal(h.state.get('keyHeight'), (364 - 24 - 93) / 4);
   assert.ok(h.state.get('keyHeight') > 52, 'large height uses the full body instead of the old 52vp cap');
   adaptiveGeometry(h);
   const restored = await host(Object.fromEntries(h.values));
@@ -764,7 +769,7 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
     adaptiveGeometry(h);
   }
   const migrated = await host({ height: 300 });
-  assert.equal(migrated.state.get('keyboardPanelHeight'), 360, 'legacy tablet default migrates upward');
+  assert.equal(migrated.state.get('keyboardPanelHeight'), 269, 'legacy tablet default becomes compact');
   const explicit = await host({ height: 300, height_customized: true });
   assert.equal(explicit.state.get('keyboardPanelHeight'), 300, 'explicit tablet height remains 300');
 }
@@ -774,7 +779,7 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
   await h.layout.refresh();
   assert.equal(h.state.get('keyboardPanelHeight'), 420, 'screen cap never rewrites requested height');
   assert.equal(h.state.get('keyboardPanelActualHeight'), 208, '65 percent safety cap remains effective');
-  assert.equal(h.state.get('keyHeight'), (208 - 93) / 4);
+  assert.equal(h.state.get('keyHeight'), (208 - 24 - 93) / 4);
   adaptiveGeometry(h);
   h.screen.height = 2560;
   await h.layout.refresh();
@@ -821,6 +826,7 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
   h.layout.resizePanel(40);
   h.layout.detach();
   h.values.set('height', 360);
+  h.values.set('height_customized', true);
   const replacement = h.makePanel(h.screen);
   await h.layout.attach(replacement, {});
   const resizes = replacement.resizes;
@@ -860,8 +866,8 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
   await settlePending(() => h.panel.resizePending, 'current failing height update must wait');
   finish.reject(new Error('unsupported height'));
   await h.layout.queue;
-  assert.equal(h.state.get('keyboardPanelHeight'), 360, 'current failure restores the working height');
-  assert.equal(h.state.get('keyboardPanelActualHeight'), 384);
+  assert.equal(h.state.get('keyboardPanelHeight'), 269, 'current failure restores the working height');
+  assert.ok(Math.abs(h.state.get('keyboardPanelActualHeight') - 314) < 0.5);
   assert.equal(h.values.get('height'), undefined, 'failed height is not persisted');
   assert.match(h.state.get('status'), /高度调整失败/);
   adaptiveGeometry(h);
