@@ -47,6 +47,7 @@ pub fn validate_sync_documents(
     }
     timestamp(&set.exported_at)?;
     source_device(&set.source_device)?;
+    super::strip_legacy_leaked_device_channels(&mut set);
     let mut seen = BTreeSet::new();
     for doc in &set.documents {
         identifier(&doc.id)?;

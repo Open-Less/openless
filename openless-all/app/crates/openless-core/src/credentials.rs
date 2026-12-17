@@ -634,6 +634,12 @@ impl CredentialMetadata {
         channels
     }
 
+    /// Returns persisted channels verbatim without renumbering `order`, so
+    /// sync export/restore verification stays lossless.
+    pub fn raw_channels(&self, kind: ChannelKind) -> &[ChannelSummary] {
+        self.channels.get(&kind).map(Vec::as_slice).unwrap_or(&[])
+    }
+
     pub fn active_provider(&self, slot: ProviderSlot) -> String {
         self.active_providers
             .get(&slot)
