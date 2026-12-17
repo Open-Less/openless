@@ -2390,10 +2390,9 @@ internal class ImeTypingPanel(
                 }
             }
             val mode=if(studioOwner!=null || preferGlide()) ImeLetterGestureMode.read(uxPrefs) else ImeLetterGestureMode.NormalTap
-            if(mode==ImeLetterGestureMode.OverlayHandwriting && studioOwner?.handwritingEnabled==true && studioOwner?.blocked==false) {
-                if(event.actionMasked==MotionEvent.ACTION_DOWN){val action=specOf(hit(event.x,event.y))?.action;inkPointer=action is ImeKeyAction.Text && action.value.length==1 && action.value[0].isLetter()}
-                if(inkPointer){val handled=letterInk.feed(event);if(event.actionMasked==MotionEvent.ACTION_UP||event.actionMasked==MotionEvent.ACTION_CANCEL||event.actionMasked==MotionEvent.ACTION_POINTER_DOWN)inkPointer=false;return handled}
-            }
+            // Overlay ink never owns a stream from DOWN. A held letter keeps the
+            // ordinary long-press/up-swipe path; only a real drag becomes a stroke.
+            if(routeInk(event, overlayInkEnabled(mode))) return true
             if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
                 cancelTouch()
                 return true
@@ -2407,7 +2406,7 @@ internal class ImeTypingPanel(
                     }
                     if(listening || processing) return true
                     val i = event.actionIndex
-                    beginPointer(event.getPointerId(i),event.getX(i),event.getY(i),event.eventTime,mode)
+                    beginPointer(event.getPointerId(i),event.getX(i),event.getY(i),event.eventTime,mode,overlayInkEnabled(mode))
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if(captures.keys.any { event.findPointerIndex(it) < 0 }) { cancelTouch(); return true }
@@ -2434,6 +2433,71 @@ internal class ImeTypingPanel(
             }
             return true
         }
+
+        private val inkGate = ImeOverlayInkGate(touchSlop)
+        private var inkDown: MotionEvent? = null
+
+        private fun overlayInkEnabled(mode: ImeLetterGestureMode): Boolean =
+            mode == ImeLetterGestureMode.OverlayHandwriting &&
+                studioOwner?.handwritingEnabled == true && studioOwner?.blocked == false
+
+        /** Overlay ink owns a stream only after it clearly leaves its letter key. */
+        private fun routeInk(event: MotionEvent, enabled: Boolean): Boolean {
+            if (!enabled) { inkGate.end(); recycleInkDown(); return false }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    recycleInkDown()
+                    val action = specOf(hit(event.x, event.y))?.action
+                    val letter = event.pointerCount == 1 && action is ImeKeyAction.Text &&
+                        action.value.length == 1 && action.value[0].isLetter()
+                    inkGate.begin(event.getPointerId(0), event.x, event.y, letter)
+                    if (letter) inkDown = MotionEvent.obtain(event)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (inkPointer) { letterInk.feed(event); return true }
+                    if (!inkGate.armed) return false
+                    val id = inkGate.pointer
+                    val index = event.findPointerIndex(id)
+                    val state = arbiter.session(id)?.state
+                    // A held key owns its own popup: never convert it to ink afterwards.
+                    if (index < 0 || (state != null && state != ImeTouchArbiter.State.PRESSED)) {
+                        inkGate.abandon(); recycleInkDown(); return false
+                    }
+                    if (!inkGate.claim(event.getX(index), event.getY(index), true)) return false
+                    beginInk(id)
+                    inkDown?.let { letterInk.feed(it) }
+                    recycleInkDown()
+                    letterInk.feed(event)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL,
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                    inkGate.end(); recycleInkDown()
+                    if (!inkPointer) return false
+                    letterInk.feed(event)
+                    inkPointer = false
+                    return true
+                }
+            }
+            return false
+        }
+
+        /** Ink takes the pointer: drop the key press without emitting a tap. */
+        private fun beginInk(pointer: Int) {
+            captures.remove(pointer)?.let { capture ->
+                capture.repeatValid = false; capture.visualActive = false
+                capture.key.isPressed = false; capture.key.activeOverride = null; capture.key.cursorSlideActive = false
+                capture.key.invalidate()
+            }
+            visualOwner = null; pressed = null; preview.visibility = INVISIBLE
+            arbiter.up(pointer, false)
+            // The space row keeps cursor dragging, except while a stroke owns the surface.
+            arbiter.suspendCursor()
+            publishKeys()
+            inkPointer = true
+        }
+
+        private fun recycleInkDown() { inkDown?.recycle(); inkDown = null }
 
         private fun updateVoicePointer(event: MotionEvent) {
             if (!voiceSlide.active) return
@@ -2470,7 +2534,7 @@ internal class ImeTypingPanel(
             }
         }
 
-        private fun beginPointer(pointerId: Int, x: Float, y: Float, time: Long, mode: ImeLetterGestureMode) {
+        private fun beginPointer(pointerId: Int, x: Float, y: Float, time: Long, mode: ImeLetterGestureMode, inkEnabled: Boolean = false) {
             val field = hitField ?: return
             if(!arbiter.active) timerOffset=android.os.SystemClock.uptimeMillis()-time
             val exact = (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager).isTouchExplorationEnabled ||
@@ -2494,10 +2558,16 @@ internal class ImeTypingPanel(
             captures[pointerId] = capture
             sampleGlide(capture,x,y)
             val kind = when(spec.action) { ImeKeyAction.Space -> ImeTouchArbiter.Kind.SPACE; ImeKeyAction.Backspace -> ImeTouchArbiter.Kind.DELETE; is ImeKeyAction.Text -> ImeTouchArbiter.Kind.TEXT; else -> ImeTouchArbiter.Kind.FUNCTION }
-            val normal = capture.path == null && mode != ImeLetterGestureMode.OverlayHandwriting
+            val normal = capture.path == null
+            // Overlay ink owns the letter area's horizontal gesture, and a live stroke
+            // temporarily suspends the space row's cursor drags.
+            val letterCursor = kind == ImeTouchArbiter.Kind.TEXT && normal && !inkEnabled &&
+                uxPrefs.getBoolean("ime_letter_cursor", true) &&
+                (spec.action as? ImeKeyAction.Text)?.value?.singleOrNull()?.isLetter() == true
+            val spaceCursor = kind == ImeTouchArbiter.Kind.SPACE && !inkPointer
             val behavior = ImeTouchArbiter.Behavior(kind, normal && spec.secondary != null && uxPrefs.getBoolean("ime_swipe_symbols",true),
                 normal && spec.secondary != null && uxPrefs.getBoolean("ime_long_press_symbols",true),
-                kind == ImeTouchArbiter.Kind.SPACE || (kind == ImeTouchArbiter.Kind.TEXT && normal && uxPrefs.getBoolean("ime_letter_cursor",true) && (spec.action as ImeKeyAction.Text).value.singleOrNull()?.isLetter() == true),
+                spaceCursor || letterCursor,
                 kind == ImeTouchArbiter.Kind.SPACE, cancelOnKeyExit = spec.id.startsWith("number_"))
             val letter = currentLayer == ImeKeyboardLayer.LETTERS && key.letter in 'a'..'z'
             val swipeDp = uxPrefs.getInt("ime_swipe_distance", if (letter) 31 else 26).coerceIn(if (letter) 26 else 16, 64)
@@ -2623,6 +2693,7 @@ internal class ImeTypingPanel(
         fun cancelTouch(reason: ImeUiTrace.CancelReason = ImeUiTrace.CancelReason.EXPLICIT) {
             uiTrace.cancel(reason)
             if (inkPointer) { inkPointer = false; letterInk.reset() }
+            inkGate.end(); recycleInkDown()
             keyboardSwipe.cancel()
             arbiter.cancel()
             captures.values.forEach { it.repeatValid=false;it.key.isPressed=false;it.key.activeOverride=null;it.key.cursorSlideActive=false;it.key.invalidate() }

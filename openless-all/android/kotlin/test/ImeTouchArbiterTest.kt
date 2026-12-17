@@ -78,5 +78,17 @@ class ImeTouchArbiterTest {
         assertEquals(2,output.count{it.action==ImeTouchArbiter.Action.DELETE_ONE})
         reducer.cancel();reducer.tick(30000);assertFalse(reducer.active)
     }
+    @Test fun suspendingACursorDragNeverFinishesOrResumesIt() {
+        arbiter.down(7,ImeTouchArbiter.Behavior(ImeTouchArbiter.Kind.SPACE, cursor=true),policy,100f,100f,0)
+        arbiter.move(7,160f,100f,10)
+        arbiter.move(7,240f,100f,11)
+        assertTrue(actions(ImeTouchArbiter.Action.CURSOR).isNotEmpty())
+        effects.clear()
+        arbiter.suspendCursor()
+        arbiter.move(7,240f,100f,20)
+        arbiter.up(7)
+        assertTrue(actions(ImeTouchArbiter.Action.CURSOR).isEmpty())
+        assertTrue(actions(ImeTouchArbiter.Action.TAP).isEmpty())
+    }
     @Test fun fractionalScrollSlowAndReverse(){val f=ImeFractionalMotion();assertEquals(2,(1..20).sumOf{f.consume(.125f)});assertEquals(.5f,f.remainder,0f);assertEquals(-2,(1..20).sumOf{f.consume(-.125f)});assertEquals(0f,f.remainder,0f);f.consume(.4f);f.reset();assertEquals(0f,f.remainder,0f)}
 }

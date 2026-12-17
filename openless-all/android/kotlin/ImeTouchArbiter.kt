@@ -146,6 +146,15 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
         if (previous == State.VOICE) effect(s, Action.VOICE_END, 1)
         effect(s, Action.RELEASE)
     }
+    /** A stroke that started elsewhere owns the surface: stop every live cursor drag
+     *  without finishing it as a tap or deleting. */
+    fun suspendCursor() {
+        sessions.values.toList().forEach { s ->
+            if (s.state != State.CURSOR) return@forEach
+            s.state = State.SUPPRESSED
+            effect(s, Action.RELEASE)
+        }
+    }
     fun cancel() {
         val old = sessions.values.toList(); sessions.clear(); multiCycle = false
         old.forEach { suppress(it) }

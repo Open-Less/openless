@@ -137,6 +137,8 @@ internal class ImeCandidateStrip(
     private val grid by lazy { CandidateGrid(context) }
     private var window = ImeExpandedWindow(0, 0, 0)
     private var boundIndices: IntArray? = null
+    private var expandedRows: ImeExpandedRows? = null
+    private var expandedRowsKey: Any? = null
     private val expandedScroll = object : ScrollView(context) {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             return dispatchLeased(event) { super.dispatchTouchEvent(event) }
@@ -686,6 +688,12 @@ internal class ImeCandidateStrip(
         }
         val inset = if (expanded) dp(2) else dp(12)
         if (view.paddingLeft != inset || view.paddingTop != 0) view.setPadding(inset, 0, inset, 0)
+        // Expanded candidates are never elided: a long sentence owns its whole row
+        // and wraps instead of ending in an ellipsis.
+        val lines = if (expanded) Int.MAX_VALUE else 1
+        val truncate = if (expanded) null else TextUtils.TruncateAt.END
+        if (view.maxLines != lines) view.maxLines = lines
+        if (view.ellipsize != truncate) view.ellipsize = truncate
         applyCandidateInteractive(view, slot, expanded)
     }
 
@@ -777,12 +785,55 @@ internal class ImeCandidateStrip(
         return expandedIndices
     }
 
+    /** Row geometry of the expanded grid; recomputed only when items or style change. */
+    private fun expandedRowsFor(all: IntArray): ImeExpandedRows {
+        val gear = candidatePrefs.getInt("ime_candidate_size", 1)
+        val columns = 4
+        val available = (grid.width.takeIf { it > 0 } ?: expandedScroll.width.takeIf { it > 0 }
+            ?: resources.displayMetrics.widthPixels).coerceAtLeast(columns)
+        val key = listOf(all, gear, displayFamily, available, singleCharOnly,
+            resources.displayMetrics.density, resources.configuration.fontScale,
+            resources.configuration.locales.toLanguageTags())
+        if (expandedRowsKey == key) expandedRows?.let { if (it.count == all.size) return it }
+        rowMeasurePaint.typeface = Typeface.create(displayFamily, Typeface.NORMAL)
+        rowMeasurePaint.textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+            semanticTokens.typography.candidateSp(gear), resources.displayMetrics)
+        rowMeasurePaint.textLocales = resources.configuration.locales
+        val inset = dp(4)
+        val columnWidth = available / columns
+        val fullWidth = (columnWidth * columns - inset).coerceAtLeast(1)
+        val rows = ImeExpandedRows.build(all.size, columns, columnWidth - inset, fullWidth, dp(46),
+            width = { position ->
+                val label = items[all[position]].label
+                kotlin.math.ceil(android.text.Layout.getDesiredWidth(label, rowMeasurePaint).toDouble()).toInt() + inset
+            },
+            wrappedLines = { position ->
+                val label = items[all[position]].label
+                val layout = android.text.StaticLayout.Builder
+                    .obtain(label, 0, label.length, rowMeasurePaint, fullWidth)
+                    .setIncludePad(false)
+                    .build()
+                layout.lineCount
+            })
+        expandedRowsKey = key
+        return rows
+    }
+
     private fun reconcileExpanded() {
         ensureExpanded()
         expandedView.showMode(singleCharOnly)
         val all = filteredExpandedItems()
-        val next = ImeExpandedWindow.at(all.size, expandedScroll.scrollY,
-            expandedScroll.height.takeIf { it > 0 } ?: dp(240), dp(46).coerceAtLeast(1))
+        val rows = expandedRowsFor(all)
+        expandedRows = rows
+        grid.rows = rows
+        val viewport = expandedScroll.height.takeIf { it > 0 } ?: dp(240)
+        // Keep a row of overscroll on each edge so a fast fling never lands on blank space.
+        // An overscrolled or transiently stale offset is clamped to the real range.
+        val margin = dp(46) * 2
+        val scrollY = expandedScroll.scrollY.coerceIn(0, (rows.height - viewport).coerceAtLeast(0))
+        val visible = rows.visible(scrollY - margin, scrollY + viewport + margin)
+        val next = if (visible.isEmpty()) ImeExpandedWindow(0, 0, rows.height)
+            else ImeExpandedWindow(visible.first, visible.last + 1, rows.height)
         if (boundIndices === all && window == next) return
         val recycle = grid.width > 0 && expandedSlots.size == next.size
         // ScrollView derives its range from its child's bottom. During a pure
@@ -813,7 +864,10 @@ internal class ImeCandidateStrip(
                     MeasureSpec.makeMeasureSpec(next.height, MeasureSpec.EXACTLY))
                 layout(left, top, right, top + next.height)
             }
-        } else if (recycle) grid.placeCells()
+        }
+        // The ring may keep a different number of slots than the previous window, so
+        // every reconcile repositions what is currently bound.
+        grid.placeCells()
     }
 
     private fun bindExpanded(all: IntArray, visibleCount: Int) {
@@ -915,9 +969,13 @@ internal class ImeCandidateStrip(
         val index = active[(base + delta).coerceIn(0, active.lastIndex)]
         hardwareId = items[index].identity.presentationId
         if (isExpanded) {
-            val top = displayed.indexOf(index) / 4 * dp(46)
+            val position = displayed.indexOf(index)
+            val layout = expandedRows
+            val row = layout?.let { if (position in 0 until it.count) it.row[position] else -1 } ?: -1
+            val top = layout?.let { if (row >= 0) it.rowTop[row] else 0 } ?: (position / 4 * dp(46))
+            val extent = layout?.let { if (row >= 0) it.rowHeight[row] else dp(46) } ?: dp(46)
             val y = expandedScroll.scrollY
-            if (top < y || top + dp(46) > y + expandedScroll.height) expandedScroll.scrollTo(0, top)
+            if (top < y || top + extent > y + expandedScroll.height) expandedScroll.scrollTo(0, top)
             reconcileExpanded()
         } else {
             reconcileRow(index); scroll.scrollTo(rowTrack.left + rowOffsets[index], 0); reconcileRow()
@@ -1040,11 +1098,14 @@ internal class ImeCandidateStrip(
         }
     }
 
-    /** Four-column virtual rows: fixed cell geometry bounds shaping to the viewport. */
+    /** Four-column virtual rows: fixed cell geometry bounds shaping to the viewport.
+     *  A label too wide for one cell owns its whole row and wraps to a taller row. */
     private inner class CandidateGrid(context: Context) : ViewGroup(context) {
         private val columns = 4
         var totalItems = 0
         var recycling = false
+        /** Row geometry bound with the current window; null until the first reconcile. */
+        var rows: ImeExpandedRows? = null
         override fun requestLayout() { if (!recycling) super.requestLayout() }
 
         private fun rowHeightPx(): Int = dp(46)
@@ -1052,17 +1113,21 @@ internal class ImeCandidateStrip(
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val available = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(columns)
             val colWidth = available / columns
-            val rowH = rowHeightPx()
-            val rows = (totalItems + columns - 1) / columns
+            val layout = rows
             for (index in 0 until childCount) {
                 val child = getChildAt(index)
                 if (child.visibility == GONE) continue
-                child.measure(
+                val position = if (window.size > 0) window.position(index) else -1
+                val row = layout?.let { if (position in 0 until it.count) it.row[position] else -1 } ?: -1
+                if (layout != null && row >= 0) child.measure(
+                    MeasureSpec.makeMeasureSpec(colWidth * layout.span[position], MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(layout.rowHeight[row], MeasureSpec.EXACTLY))
+                else child.measure(
                     MeasureSpec.makeMeasureSpec(colWidth, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(rowH, MeasureSpec.EXACTLY),
-                )
+                    MeasureSpec.makeMeasureSpec(rowHeightPx(), MeasureSpec.EXACTLY))
             }
-            setMeasuredDimension(available, resolveSize(rows * rowH, heightMeasureSpec))
+            val measured = layout?.height ?: ((totalItems + columns - 1) / columns * rowHeightPx())
+            setMeasuredDimension(available, resolveSize(measured, heightMeasureSpec))
         }
 
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -1070,20 +1135,30 @@ internal class ImeCandidateStrip(
         }
 
         fun placeCells() {
-            val colWidth = width / columns
-            val rowH = rowHeightPx()
+            val colWidth = (width / columns).coerceAtLeast(1)
+            val fallbackRow = rowHeightPx()
+            val layout = rows
             for (index in 0 until childCount) {
                 val child = getChildAt(index)
                 if (child.visibility == GONE) continue
-                if (child.isLayoutRequested) child.measure(
-                    MeasureSpec.makeMeasureSpec(colWidth, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(rowH, MeasureSpec.EXACTLY))
-                val position = window.position(index)
-                val col = position % columns
-                val rowIdx = position / columns
-                val x = col * colWidth + (colWidth - child.measuredWidth) / 2
-                val y = rowIdx * rowH
-                child.layout(x, y, x + child.measuredWidth, y + rowH)
+                val position = if (window.size > 0) window.position(index) else -1
+                val row = layout?.let { if (position in 0 until it.count) it.row[position] else -1 } ?: -1
+                if (layout == null || row < 0) {
+                    if (child.isLayoutRequested) child.measure(
+                        MeasureSpec.makeMeasureSpec(colWidth, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(fallbackRow, MeasureSpec.EXACTLY))
+                    val x = (colWidth - child.measuredWidth) / 2
+                    child.layout(x, 0, x + child.measuredWidth, fallbackRow)
+                    continue
+                }
+                val w = colWidth * layout.span[position]
+                val h = layout.rowHeight[row]
+                if (child.isLayoutRequested || child.measuredWidth != w || child.measuredHeight != h) child.measure(
+                    MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+                val x = layout.column[position] * colWidth
+                val y = layout.rowTop[row]
+                child.layout(x, y, x + w, y + h)
             }
         }
 
