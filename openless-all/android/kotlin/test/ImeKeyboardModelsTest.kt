@@ -46,6 +46,21 @@ class ImeKeyboardModelsTest {
     }
 
     @Test
+    fun englishOneShotShiftRedrawsAsOffAfterLetter() {
+        val before = allKeys(letterCase = ImeLetterCase.SHIFT)
+        val active = before.single { it.action == ImeKeyAction.Shift }
+        assertEquals(ImeLetterCase.SHIFT, active.shiftCase)
+        assertEquals("A", textValue(before.first { it.label == "A" }.action))
+
+        // consumeShiftOnce publishes LOWER; updateSpec skips equal keys.
+        val after = allKeys(letterCase = ImeLetterCase.LOWER)
+        val off = after.single { it.action == ImeKeyAction.Shift }
+        assertEquals("a", textValue(after.first { it.label == "a" }.action))
+        assertEquals(ImeLetterCase.LOWER, off.shiftCase)
+        assertTrue(active != off)
+    }
+
+    @Test
     fun textValuesFollowLetterCase() {
         val lower = allKeys(letterCase = ImeLetterCase.LOWER).findByLabel("q")
         val shift = allKeys(letterCase = ImeLetterCase.SHIFT).findByLabel("Q")

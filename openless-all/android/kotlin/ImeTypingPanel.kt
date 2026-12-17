@@ -1727,7 +1727,7 @@ internal class ImeTypingPanel(
             val isReturnToLetters = spec.id == "mode_numbers" && currentLayer != ImeKeyboardLayer.LETTERS
             val isEnter = isReturnToLetters || (spec.action == ImeKeyAction.Enter && spec.label.lowercase() !in setOf("换行", "回车", "return", "enter", "↵"))
             val isFunction = spec.auxiliary || spec.action == ImeKeyAction.Enter
-            val isShiftActive = spec.action == ImeKeyAction.Shift && currentLetterCase != ImeLetterCase.LOWER
+            val isShiftActive = spec.action == ImeKeyAction.Shift && spec.shiftCase != ImeLetterCase.LOWER
             val designScale = minOf(grid.width / 1080f, grid.height / 628f).coerceAtLeast(0.1f)
             val numeric = currentLayer == ImeKeyboardLayer.NUMBERS
             val radius = if (numeric) dpf(5.5f) else palette.keyRadius(grid.width.toFloat(), grid.height.toFloat())
@@ -1881,8 +1881,8 @@ internal class ImeTypingPanel(
 
         private fun drawShiftIcon(canvas: Canvas, cx: Float, cy: Float, side: Float) {
             val s = (side * 0.21f).coerceIn(dpf(7f), dpf(11f))
-            val filled = currentLetterCase != ImeLetterCase.LOWER
-            val caps = currentLetterCase == ImeLetterCase.CAPS_LOCK
+            val filled = spec.shiftCase != ImeLetterCase.LOWER
+            val caps = spec.shiftCase == ImeLetterCase.CAPS_LOCK
             val yOffset = if (caps) -dpf(1.8f) else 0f
             val center = cy + yOffset
             path.reset()

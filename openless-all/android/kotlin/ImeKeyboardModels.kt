@@ -26,6 +26,8 @@ internal data class ImeKeySpec(
     val weight: Float = 1f,
     val secondary: String? = null,
     val auxiliary: Boolean = false,
+    // LOWER and SHIFT share a label, but require different key redraws.
+    val shiftCase: ImeLetterCase = ImeLetterCase.LOWER,
 )
 
 internal object ImeKeyboardLayouts {
@@ -103,6 +105,7 @@ internal object ImeKeyboardLayouts {
                     label = if(language == ImeTypingLanguage.PINYIN && composing) "分词" else if (letterCase == ImeLetterCase.CAPS_LOCK) "⇪" else "⇧",
                     action = if(language == ImeTypingLanguage.PINYIN && composing) ImeKeyAction.Text("'") else ImeKeyAction.Shift,
                     weight = SHIFT_WEIGHT,
+                    shiftCase = if (language == ImeTypingLanguage.PINYIN && composing) ImeLetterCase.LOWER else letterCase,
                     auxiliary = true,
                 ),
             )
