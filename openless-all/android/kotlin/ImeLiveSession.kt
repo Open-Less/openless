@@ -96,6 +96,11 @@ class ImeLiveSession(
     private val preserveDraft: (String,String) -> Unit = { _,_ -> },
     private val recognizeHandwriting: ((List<List<Pair<Float,Float>>>) -> List<Pair<String,Float>>)? = null,
     private val hostScene: String? = null,
+    // Cursor context and next-word prediction are personal: password fields, hosts that
+    // opted out of personalized learning and sensitive packages never supply them. The
+    // service also refuses to start this session for those fields; this is the in-session
+    // guard so a stale session can never leak surrounding text into prediction.
+    private val contextEnabled: Boolean = true,
 ) {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "OpenLessImeLive").apply { isDaemon = true } }
     private val closed = AtomicBoolean(false)
@@ -1231,7 +1236,10 @@ class ImeLiveSession(
      */
     private fun remember(snapshot: ImeLiveSnapshot) {
         lastSnapshot = snapshot
-        val tail = RimePrediction.tail(snapshot.before)
+        // Committed text is only ever handed to local prediction, and only for a field
+        // that may use personalized input at all.
+        val allowed = contextEnabled && !english && !toolEditor
+        val tail = if (allowed) RimePrediction.tail(snapshot.before) else ""
         if (tail != contextWindow) { contextWindow = tail; decoder.updateContext(tail) }
     }
     /**
@@ -1494,13 +1502,21 @@ class ImeLiveSession(
     /** Contextual re-rank of one query page; keeps the page identity and ordering contract. */
     private fun withContextRank(rows: List<List<String>>, primary: Int?): List<List<String>> {
         val context = contextWindow
-        if (primary == null || context.isEmpty() || primary !in rows.indices) return rows
+        if (!contextEnabled || primary == null || context.isEmpty() || primary !in rows.indices) return rows
         val ranked = runCatching { decoder.rankContext(context, rows[primary]) }.getOrDefault(rows[primary])
         if (ranked === rows[primary] || ranked == rows[primary]) return rows
         return rows.toMutableList().also { it[primary] = ranked }
     }
     private fun predict(known: ImeLiveSnapshot? = null) {
         paintStudio()
+        // Next-word prediction reads committed text; a field that may not use it gets no
+        // clipboard suggestion either, because both expose the surrounding document.
+        if (!contextEnabled) {
+            // Drop rows a previous composition left behind instead of showing candidates
+            // that were derived from text this field must not use.
+            if (lastRows.isNotEmpty()) { lastRows = emptyList(); render(raw, lastRows, "事务输入就绪") }
+            return
+        }
         val request = ++predictionRequest
         if(initialPro.optBoolean("clipboard_auto",false) && clipboardEnabled && recommendClipboard()) return
         if (!decoder.predictionsEnabled || toolEditor) return

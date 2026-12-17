@@ -153,6 +153,8 @@ internal object RimePrediction {
     )
 
     private val complementChars = complementVerbs
+    // Longest key first, materialized once: structural() runs on the key hot path.
+    private val verbObjectOrder = verbObjects.entries.sortedByDescending { it.key.length }
 
     private fun particle(before: String): Pair<String, String>? {
         adverbs.firstOrNull { before.endsWith(it) }?.let { return it to "地" }
@@ -181,8 +183,7 @@ internal object RimePrediction {
         }
         particle(before)?.let { (left, suffix) -> emit(left, listOf(suffix), 62.0) }
         // Longest matching verb-object / adjective key wins; shorter keys would be noise.
-        verbObjects.entries.sortedByDescending { it.key.length }
-            .firstOrNull { before.endsWith(it.key) }?.let { emit(it.key, it.value, 54.0) }
+        verbObjectOrder.firstOrNull { before.endsWith(it.key) }?.let { emit(it.key, it.value, 54.0) }
         suffixWords[before.last()]?.let { emit(before.last().toString(), it, 48.0) }
         return out
     }

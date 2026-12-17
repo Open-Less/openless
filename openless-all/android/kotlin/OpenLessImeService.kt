@@ -289,6 +289,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             } },
             exited = { android.os.Handler(Looper.getMainLooper()).post { if (liveIme === model) { temporaryFeature=null;liveIme = null; liveImePort = null; typingPanel?.clearExperiment(); decoder.close(); liveImeDecoder = null; renderEnglishCandidates(emptyList()) } } },
             learning = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed() && ImeContactNames.names(this).isEmpty(),
+            // Cursor context / next-word prediction: password fields, hosts with
+            // IME_FLAG_NO_PERSONALIZED_LEARNING and sensitive packages stay out.
+            contextEnabled = currentInputEditorInfo?.let {
+                ImePrivacyPolicy.allowsCursorContext(it.inputType, it.imeOptions, it.packageName)
+            } == true,
             calibration = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_actor_calibration", false), english = latinInputMode == LatinInputMode.ENGLISH,
             hostScene = currentInputEditorInfo?.let { ImeHostScene.classify(it.packageName, it.inputType, it.imeOptions) },
             rank32Enabled = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_rank32_enabled", false),

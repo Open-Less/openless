@@ -34,9 +34,13 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     // Committed-context cache maintained by the session from snapshots it already
     // verified. Used to re-order a page; the native prediction table is fetched once
     // per committed context, not once per keystroke.
+    //
+    // Key and table travel as one immutable value: two independent volatile fields
+    // would let a reader observe a new context with the previous table and silently
+    // reorder a page against the wrong sentence.
+    private data class ContextRank(val context: String, val table: Map<String, Int>)
     @Volatile private var committedContext: String = ""
-    @Volatile private var contextRankKey: String = ""
-    @Volatile private var contextRankTable: Map<String, Int> = emptyMap()
+    @Volatile private var contextRank: ContextRank? = null
     override fun updateContext(context: String) { if (context != committedContext) committedContext = context }
     override fun rankContext(context: String, rows: List<String>): List<String> {
         if (!fullPinyinRecall || rows.size < 3) return rows
@@ -44,11 +48,14 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
         // only primed the decoder still gets contextual ordering.
         val effective = context.ifEmpty { committedContext }
         if (effective.isEmpty()) return rows
-        if (effective != contextRankKey) {
-            contextRankKey = effective
-            contextRankTable = runCatching { RimePrediction.predictionTable(effective) }.getOrDefault(emptyMap())
+        val table = contextRank?.takeIf { it.context == effective }?.table ?: RimeTaskQueue.run {
+            // The prediction table is a Rime request: it belongs on the Rime lane. Re-check
+            // inside the lane so a serialized second caller cannot fetch the same context twice.
+            contextRank?.takeIf { it.context == effective }?.table ?: ContextRank(effective,
+                runCatching { RimePrediction.predictionTable(effective) }.getOrDefault(emptyMap()))
+                .also { contextRank = it }.table
         }
-        return RimePrediction.promote(rows, contextRankTable)
+        return RimePrediction.promote(rows, table)
     }
     override fun partialChoices(raw: String): Map<String, String> =
         menu?.takeIf { it.raw == raw.lowercase() }?.partial.orEmpty()

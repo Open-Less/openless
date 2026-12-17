@@ -57,6 +57,18 @@ class ImeNextWordPredictionTest {
         assertEquals("𠀀一二", RimePrediction.tail("前言𠀀一二", 3))
     }
 
+    @Test fun rerankOnlyReordersAndNeverChangesTheRowSet() {
+        val page = listOf("你", "尼", "拟", "泥", "呢")
+        val promoted = RimePrediction.promote(page, mapOf("泥" to 0, "拟" to 1, "呢" to 2))
+        // The verified head keeps its slot; the rest follow prediction order.
+        assertEquals("你", promoted.first())
+        assertEquals(page.toSet(), promoted.toSet())
+        assertEquals(page.size, promoted.size)
+        assertEquals(listOf("泥", "拟", "呢", "尼"), promoted.drop(1))
+        // Unranked rows keep their original relative order and no row disappears.
+        assertEquals(page, RimePrediction.promote(page, emptyMap()))
+    }
+
     // ------------------------------------------------------------------
     // Session integration: no editor round trip on the candidate hot path.
     // ------------------------------------------------------------------
@@ -68,6 +80,7 @@ class ImeNextWordPredictionTest {
             fixture.settle()
             fixture.model.input("i")
             val rows = fixture.await { it.any { row -> row.text == "ni候选" } }
+            fixture.settle()
             // The raw spelling row is never exposed as a candidate while it is typed.
             assertFalse(rows.any { row -> row.text == "ni" })
             // One draft capture per keystroke; the full editor read belongs to start().
@@ -94,6 +107,9 @@ class ImeNextWordPredictionTest {
             fixture.model.choose(base.first { it.text == "你好" })
             fixture.awaitEditor("你好")
             val predictions = fixture.await { rows -> rows.any { row -> row.id == "prediction" } }
+            // Render frames are offered from inside the actor action; drain it before
+            // asserting on counters and on the model calls the same action made.
+            fixture.settle()
             assertTrue(predictions.any { it.text == "世界" })
             // The prediction reused the write ACK snapshot: only start() and choose() read
             // the editor, and prediction itself never captures anything.
@@ -104,6 +120,7 @@ class ImeNextWordPredictionTest {
             fixture.model.choosePrediction(predictions.first { it.text == "世界" })
             fixture.awaitEditor("你好世界")
             val snowball = fixture.await { rows -> rows.any { row -> row.text == "真好" } }
+            fixture.settle()
             assertTrue(snowball.all { it.id == "prediction" })
             assertEquals(listOf("你好", "你好世界"), fixture.predicatedOn)
             assertEquals("你好世界", fixture.contexts.last())
@@ -120,11 +137,30 @@ class ImeNextWordPredictionTest {
             fixture.model.input("n")
             fixture.model.input("i")
             val rows = fixture.await { it.any { row -> row.text == "拟" } }
+            fixture.settle()
             // rankContext reversed the page; the raw spelling row is never exposed.
             assertEquals(listOf("拟", "尼", "你"), rows.map { it.text })
             assertEquals("我想", fixture.rankedWith.last())
             assertEquals("我想", fixture.contexts.last())
             assertEquals(1, fixture.fullCaptures)
+        } finally {
+            fixture.model.close().get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test fun sensitiveFieldNeverReceivesContextOrPrediction() {
+        val fixture = Fixture("上一句", contextEnabled = false)
+        try {
+            fixture.model.input("ni")
+            val rows = fixture.await { it.any { row -> row.text == "ni候选" } }
+            fixture.settle()
+            assertTrue(rows.any { it.text == "ni候选" })
+            // Password / opt-out / sensitive-package session: no committed tail leaves the
+            // session, no contextual re-rank runs and no next-word model is consulted.
+            assertEquals(emptyList<String>(), fixture.contexts.toList())
+            assertEquals(emptyList<String>(), fixture.rankedWith.toList())
+            assertEquals(emptyList<String>(), fixture.predicatedOn.toList())
+            assertTrue(fixture.rendered.all { frame -> frame.none { it.id == "prediction" } })
         } finally {
             fixture.model.close().get(5, TimeUnit.SECONDS)
         }
@@ -138,12 +174,15 @@ class ImeNextWordPredictionTest {
         private var text: String,
         private val decodeWith: (String) -> List<String> = { listOf("${it}候选") },
         private val decoderPredict: (String) -> List<String> = { emptyList() },
+        contextEnabled: Boolean = true,
     ) {
         private val frames = LinkedBlockingQueue<List<ImeLiveRow>>()
         private val editorTexts = LinkedBlockingQueue<String>()
         val predicatedOn = Collections.synchronizedList(mutableListOf<String>())
         val contexts = Collections.synchronizedList(mutableListOf<String>())
         val rankedWith = Collections.synchronizedList(mutableListOf<String>())
+        /** Every rendered frame, so a test can prove no prediction frame ever appeared. */
+        val rendered = Collections.synchronizedList(mutableListOf<List<ImeLiveRow>>())
         var statePushes = 0
         var draftCaptures = 0
         var fullCaptures = 0
@@ -261,7 +300,7 @@ class ImeNextWordPredictionTest {
                 rankedWith.add(context)
                 return rows.reversed()
             }
-        }, { _, rows, _ -> frames.offer(rows) }, {})
+        }, { _, rows, _ -> frames.offer(rows); rendered.add(rows) }, {}, contextEnabled = contextEnabled)
 
         init {
             model.start("{}")
