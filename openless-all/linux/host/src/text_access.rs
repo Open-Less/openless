@@ -953,6 +953,14 @@ impl openless_core::ports::HostContextAdapter for InsertionTarget {
 }
 
 impl InsertionTarget {
+    /// How long to wait for a route's write to become visible before it counts
+    /// as a silent miss. `PasteSent` routes return as soon as the synthetic
+    /// Ctrl+V is dispatched, so the field commits asynchronously; sampling once
+    /// (a 40ms window) misread a successful paste as `Missed` and the router
+    /// would then insert the same text again through the next route.
+    const VERIFY_POLLS: usize = 5;
+    const VERIFY_POLL_DELAY: Duration = Duration::from_millis(60);
+
     /// Lightweight read-only check used by the insertion router. It never
     /// writes: `Missed` only when the captured field provably did not change,
     /// `Unknown` for every ambiguous read (focus moved, app rewrote the text,
@@ -966,9 +974,12 @@ impl InsertionTarget {
         if expected.is_empty() {
             return WriteVerification::Written;
         }
-        for attempt in 0..3 {
+        // Poll until the field changes: the first read catches synchronous
+        // routes with no added latency, the remaining ones absorb an
+        // asynchronous paste commit.
+        for attempt in 0..Self::VERIFY_POLLS {
             if attempt > 0 {
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Self::VERIFY_POLL_DELAY);
             }
             if self.target.validate().is_err() {
                 return WriteVerification::Unknown;
