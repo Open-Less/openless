@@ -9,6 +9,7 @@ import type { PermissionStatus } from '../../api/contracts';
 import { openSystemSettings } from '../../api/permissions';
 import { ProvidersSection } from '../providers/ChannelList';
 import { Button } from '../../ui/controls/Button';
+import { HeadingText } from '../../ui/layout/HeadingText';
 
 interface OnboardingProps {
   onComplete: () => void | Promise<void>;
@@ -122,13 +123,14 @@ export function Onboarding({ onComplete }: OnboardingProps) {
           }}
         >
           <div>
-            <div style={{ fontSize: 12, color: 'var(--ol-ink-4)', marginBottom: 4 }}>
+            <div className="ol-text-numeric" style={{ fontSize: 12, color: 'var(--ol-ink-4)', marginBottom: 4 }}>
               {t('onboarding.androidStepCounter', { current: stepIndex + 1, total: steps.length })}
             </div>
-            <div style={{ fontSize: 17, fontWeight: 'var(--ol-font-weight-demibold)' }}>
-              {current.title}
+            <div className="ol-card-title" style={{ fontSize: 17, fontWeight: 'var(--ol-font-weight-demibold)' }}>
+              <HeadingText>{current.title}</HeadingText>
             </div>
             <div
+              className="ol-text-description"
               style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.55, marginTop: 5 }}
             >
               {current.desc}
@@ -236,11 +238,14 @@ function AndroidMicrophoneStep() {
       <div
         style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
       >
-        <div>
-          <div style={{ fontSize: 13, fontWeight: 'var(--ol-font-weight-semibold)' }}>
-            {t('onboarding.micTitle')}
+        <div style={{ minWidth: 0 }}>
+          <div className="ol-card-title" style={{ fontSize: 13, fontWeight: 'var(--ol-font-weight-semibold)' }}>
+            <HeadingText>{t('onboarding.micTitle')}</HeadingText>
           </div>
-          <div style={{ fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.5, marginTop: 4 }}>
+          <div
+            className="ol-text-description"
+            style={{ fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.5, marginTop: 4 }}
+          >
             {t('onboarding.micDesc')}
           </div>
         </div>
@@ -312,10 +317,16 @@ function BrandHeader({
         }}
       />
       <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: compact ? 17 : 18, fontWeight: 'var(--ol-font-weight-demibold)' }}>
-          {title}
+        <div
+          className="ol-card-title"
+          style={{ fontSize: compact ? 17 : 18, fontWeight: 'var(--ol-font-weight-demibold)' }}
+        >
+          <HeadingText>{title}</HeadingText>
         </div>
-        <div style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', marginTop: 2, lineHeight: 1.45 }}>
+        <div
+          className="ol-text-description"
+          style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', marginTop: 2, lineHeight: 1.45 }}
+        >
           {desc}
         </div>
       </div>

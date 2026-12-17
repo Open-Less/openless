@@ -1,0 +1,1178 @@
+use crate::{
+    access::{self, Accessible},
+    locale::Language,
+    motion::{
+        self, EASE_IN, EASE_IOS_SHEET, EASE_OUT, NOTIF_CLOSE_GAP_MS, NOTIF_DISMISS_MS,
+        NOTIF_DISMISS_OFFSET_X, NOTIF_ENTER_MS, NOTIF_ENTER_OFFSET, NOTIF_EXPAND_MS, REDUCED,
+        Scalar,
+    },
+    shell::Workspace,
+    widgets::*,
+};
+use gpui::{prelude::*, *};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Instant, SystemTime},
+};
+
+pub(crate) type NotifCallback = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotifKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+    Update,
+    Security,
+    Sync,
+}
+
+impl NotifKind {
+    fn default_icon(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Success => "check",
+            Self::Warning => "alert",
+            Self::Error => "alert",
+            Self::Update => "download",
+            Self::Security => "shield",
+            Self::Sync => "cloud",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct NotifAction {
+    pub(crate) label: SharedString,
+    pub(crate) primary: bool,
+    pub(crate) danger: bool,
+    pub(crate) callback: NotifCallback,
+}
+
+impl NotifAction {
+    pub(crate) fn primary(label: impl Into<SharedString>, callback: NotifCallback) -> Self {
+        Self {
+            label: label.into(),
+            primary: true,
+            danger: false,
+            callback,
+        }
+    }
+
+    pub(crate) fn secondary(label: impl Into<SharedString>, callback: NotifCallback) -> Self {
+        Self {
+            label: label.into(),
+            primary: false,
+            danger: false,
+            callback,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn danger(label: impl Into<SharedString>, callback: NotifCallback) -> Self {
+        Self {
+            label: label.into(),
+            primary: true,
+            danger: true,
+            callback,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct NotificationSpec {
+    pub(crate) dedup_key: Option<SharedString>,
+    pub(crate) title: SharedString,
+    pub(crate) body: SharedString,
+    pub(crate) kind: NotifKind,
+    pub(crate) icon: Option<&'static str>,
+    pub(crate) actions: Vec<NotifAction>,
+    /// Decision notifications (updates, sync conflicts, security/permissions) remain
+    /// in the bell inbox even after being dismissed from the floating screen stack.
+    pub(crate) needs_decision: bool,
+}
+
+impl NotificationSpec {
+    pub(crate) fn new(
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+        kind: NotifKind,
+    ) -> Self {
+        Self {
+            dedup_key: None,
+            title: title.into(),
+            body: body.into(),
+            kind,
+            icon: None,
+            actions: Vec::new(),
+            needs_decision: false,
+        }
+    }
+
+    pub(crate) fn key(mut self, key: impl Into<SharedString>) -> Self {
+        self.dedup_key = Some(key.into());
+        self
+    }
+
+    pub(crate) fn decision(mut self) -> Self {
+        self.needs_decision = true;
+        self
+    }
+
+    pub(crate) fn action(mut self, action: NotifAction) -> Self {
+        if self.actions.len() < 2 {
+            self.actions.push(action);
+        }
+        self
+    }
+}
+
+struct NotificationItem {
+    id: u64,
+    spec: NotificationSpec,
+    created_at: SystemTime,
+    entered: Instant,
+    on_screen: bool,
+    exiting_screen: Option<Instant>,
+    in_inbox: bool,
+    height_dp: Rc<Cell<f32>>,
+    offset_y: Scalar,
+    scale: Scalar,
+    clip_h: Scalar,
+}
+
+impl NotificationItem {
+    fn new(id: u64, spec: NotificationSpec, now: Instant) -> Self {
+        Self {
+            id,
+            spec,
+            created_at: SystemTime::now(),
+            entered: now,
+            on_screen: true,
+            exiting_screen: None,
+            in_inbox: true,
+            height_dp: Rc::new(Cell::new(0.)),
+            offset_y: Scalar::at(0.),
+            scale: Scalar::at(1.),
+            clip_h: Scalar::at(112.),
+        }
+    }
+
+    fn measured_h(&self) -> f32 {
+        let h = self.height_dp.get();
+        if h > 10. { h } else { 104. }
+    }
+}
+
+/// Isolated top-right 344dp stacked notification overlay + sidebar bell inbox popover.
+pub(crate) struct NotificationOverlay {
+    palette: Palette,
+    lang: Language,
+    workspace: WeakEntity<Workspace>,
+    focus: FocusHandle,
+    seq: u64,
+    items: Vec<NotificationItem>,
+    stack_hovered: bool,
+    stack_tapped_open: bool,
+    hovered_card: Option<u64>,
+    inbox_open: bool,
+    live_text: SharedString,
+    last_title_count: Option<usize>,
+}
+
+impl NotificationOverlay {
+    pub(crate) fn new(
+        palette: Palette,
+        lang: Language,
+        workspace: WeakEntity<Workspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            palette,
+            lang,
+            workspace,
+            focus: cx.focus_handle(),
+            seq: 0,
+            items: Vec::new(),
+            stack_hovered: false,
+            stack_tapped_open: false,
+            hovered_card: None,
+            inbox_open: false,
+            live_text: SharedString::default(),
+            last_title_count: None,
+        }
+    }
+
+    pub(crate) fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
+        if self.palette.dark != palette.dark || self.palette.fonts.ui != palette.fonts.ui {
+            self.palette = palette;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_lang(&mut self, lang: Language, cx: &mut Context<Self>) {
+        if self.lang.code != lang.code {
+            self.lang = lang;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn unread_count(&self) -> usize {
+        self.items.iter().filter(|i| i.in_inbox).count()
+    }
+
+    pub(crate) fn inbox_open(&self) -> bool {
+        self.inbox_open
+    }
+
+    pub(crate) fn toggle_inbox(&mut self, cx: &mut Context<Self>) {
+        self.inbox_open = !self.inbox_open;
+        if self.inbox_open {
+            self.stack_tapped_open = false;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_inbox(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.inbox_open {
+            self.inbox_open = false;
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn handle_escape(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
+        if self.inbox_open {
+            self.inbox_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.focus.is_focused(w)
+            && let Some(front_id) = self
+                .items
+                .iter()
+                .find(|i| i.on_screen && i.exiting_screen.is_none())
+                .map(|i| i.id)
+        {
+            self.dismiss_from_screen(front_id, false, cx);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn push(&mut self, spec: NotificationSpec, cx: &mut Context<Self>) -> u64 {
+        let now = Instant::now();
+        // Deduplicate by key so repeated system signals update the card in place
+        // and bring it to the front instead of spamming duplicates.
+        if let Some(key) = spec.dedup_key.as_ref()
+            && let Some(pos) = self
+                .items
+                .iter()
+                .position(|i| i.spec.dedup_key.as_ref() == Some(key))
+        {
+            let mut existing = self.items.remove(pos);
+            let announcement = Self::announcement_for(&spec);
+            existing.spec = spec;
+            existing.created_at = SystemTime::now();
+            existing.entered = now;
+            existing.on_screen = true;
+            existing.exiting_screen = None;
+            existing.in_inbox = true;
+            let id = existing.id;
+            self.items.insert(0, existing);
+            self.live_text = announcement;
+            self.notify_workspace_count(cx);
+            cx.notify();
+            return id;
+        }
+
+        self.seq = self.seq.wrapping_add(1).max(1);
+        let id = self.seq;
+        let announcement = Self::announcement_for(&spec);
+        let item = NotificationItem::new(id, spec, now);
+        self.items.insert(0, item);
+        // Cap inbox history at 40 items (preserving needs_decision items first).
+        if self.items.len() > 40 {
+            if let Some(pos) = self
+                .items
+                .iter()
+                .rposition(|i| !i.spec.needs_decision && !i.on_screen)
+            {
+                self.items.remove(pos);
+            } else {
+                self.items.pop();
+            }
+        }
+        self.live_text = announcement;
+        self.notify_workspace_count(cx);
+        cx.notify();
+        id
+    }
+
+    /// Removes any notification matching `dedup_key` from both screen and inbox
+    /// once the underlying condition (e.g. sync conflict or hotkey failure) is resolved.
+    pub(crate) fn resolve_by_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let before = self.items.len();
+        let now = Instant::now();
+        let mut changed = false;
+        for item in &mut self.items {
+            if item.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key) {
+                item.in_inbox = false;
+                if item.on_screen && item.exiting_screen.is_none() {
+                    item.exiting_screen = Some(now);
+                }
+                changed = true;
+            }
+        }
+        self.items.retain(|i| i.in_inbox || i.on_screen);
+        if changed || self.items.len() != before {
+            self.notify_workspace_count(cx);
+            cx.notify();
+        }
+    }
+
+    fn announcement_for(spec: &NotificationSpec) -> SharedString {
+        if spec.body.trim().is_empty() {
+            spec.title.clone()
+        } else {
+            format!("{} —\u{00A0}{}", spec.title, spec.body).into()
+        }
+    }
+
+    fn dismiss_from_screen(&mut self, id: u64, handled: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            if item.on_screen && item.exiting_screen.is_none() {
+                item.exiting_screen = Some(now);
+            }
+            if handled || !item.spec.needs_decision {
+                item.in_inbox = false;
+            }
+        }
+        if self.hovered_card == Some(id) {
+            self.hovered_card = None;
+        }
+        self.notify_workspace_count(cx);
+        cx.notify();
+    }
+
+    fn dismiss_from_inbox(&mut self, id: u64, force_remove: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            if item.on_screen && item.exiting_screen.is_none() {
+                item.exiting_screen = Some(now);
+            }
+            if force_remove || !item.spec.needs_decision {
+                item.in_inbox = false;
+            }
+        }
+        self.items.retain(|i| i.in_inbox || i.on_screen);
+        self.notify_workspace_count(cx);
+        cx.notify();
+    }
+
+    fn clear_all_screen(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        for item in &mut self.items {
+            if item.on_screen && item.exiting_screen.is_none() {
+                item.exiting_screen = Some(now);
+            }
+            if !item.spec.needs_decision {
+                item.in_inbox = false;
+            }
+        }
+        self.stack_hovered = false;
+        self.stack_tapped_open = false;
+        self.hovered_card = None;
+        self.notify_workspace_count(cx);
+        cx.notify();
+    }
+
+    fn clear_all_inbox(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        for item in &mut self.items {
+            if item.on_screen && item.exiting_screen.is_none() {
+                item.exiting_screen = Some(now);
+            }
+            if !item.spec.needs_decision {
+                item.in_inbox = false;
+            }
+        }
+        self.items.retain(|i| i.in_inbox || i.on_screen);
+        self.notify_workspace_count(cx);
+        cx.notify();
+    }
+
+    fn invoke_action(
+        &mut self,
+        item_id: u64,
+        action_index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let callback = self
+            .items
+            .iter()
+            .find(|i| i.id == item_id)
+            .and_then(|i| i.spec.actions.get(action_index))
+            .map(|a| a.callback.clone());
+        if let Some(cb) = callback {
+            self.inbox_open = false;
+            self.dismiss_from_screen(item_id, true, cx);
+            let _ = self.workspace.update(cx, |ws, cx| cb(ws, w, cx));
+        }
+    }
+
+    fn notify_workspace_count(&self, cx: &mut Context<Self>) {
+        let _ = self.workspace.update(cx, |ws, cx| {
+            ws.sync_notification_badge(cx);
+        });
+    }
+
+    fn relative_time(lang: Language, created: SystemTime) -> SharedString {
+        let secs = created.elapsed().map(|d| d.as_secs()).unwrap_or(0);
+        if secs < 60 {
+            lang.t("desktop.justNow")
+        } else if secs < 3600 {
+            lang.fmt("desktop.minutesAgo", &[("count", (secs / 60).to_string())])
+        } else if secs < 86_400 {
+            lang.fmt(
+                "desktop.hoursAgo",
+                &[("count", (secs / 3600).to_string())],
+            )
+        } else {
+            lang.fmt(
+                "desktop.daysAgo",
+                &[("count", (secs / 86_400).to_string())],
+            )
+        }
+    }
+
+    fn badge_tile(p: Palette, kind: NotifKind, custom_icon: Option<&'static str>) -> Div {
+        let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
+        let (bg, fg) = match kind {
+            NotifKind::Success => (p.green.opacity(if p.dark { 0.18 } else { 0.12 }), p.green),
+            NotifKind::Error => (p.red.opacity(if p.dark { 0.18 } else { 0.12 }), p.red),
+            NotifKind::Warning | NotifKind::Security => {
+                (amber.opacity(if p.dark { 0.18 } else { 0.14 }), amber)
+            }
+            NotifKind::Info | NotifKind::Update | NotifKind::Sync => (p.subtle, p.accent()),
+        };
+        row()
+            .size(dp(32.))
+            .flex_shrink_0()
+            .justify_center()
+            .rounded(radius::inner(radius::CARD_SM, 12.))
+            .bg(bg)
+            .child(icon(custom_icon.unwrap_or_else(|| kind.default_icon()), 16., fg))
+    }
+
+    fn render_card_body(
+        p: Palette,
+        lang: Language,
+        item: &NotificationItem,
+        show_content: bool,
+        in_inbox: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let id = item.id;
+        let time = Self::relative_time(lang, item.created_at);
+        // Order buttons so the primary action is ALWAYS last (bottom-right), per 4B.
+        let mut ordered: Vec<(usize, &NotifAction)> = item.spec.actions.iter().enumerate().collect();
+        ordered.sort_by_key(|(_, a)| a.primary);
+
+        let content = col()
+            .flex_1()
+            .min_w_0()
+            .gap(dp(4.))
+            .child(
+                row()
+                    .w_full()
+                    .gap(dp(8.))
+                    .child({
+                        use crate::hover::HoverExt as _;
+                        label(item.spec.title.clone(), 14., p.ink)
+                            .line_height(dp(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .hover_if_truncated(p, 14., FontWeight::SEMIBOLD, item.spec.title.clone())
+                    })
+                    .child(
+                        p.numeric(time, 12., p.muted)
+                            .flex_shrink_0(),
+                    ),
+            )
+            .when(!item.spec.body.is_empty(), |d| {
+                d.child(
+                    paragraph(item.spec.body.clone(), 13., p.secondary)
+                        .line_height(dp(20.))
+                        .line_clamp(3)
+                        .text_ellipsis(),
+                )
+            })
+            .when(!ordered.is_empty(), |d| {
+                d.child(
+                    row()
+                        .w_full()
+                        .pt(dp(6.))
+                        .gap(dp(8.))
+                        .justify_end()
+                        .children(ordered.into_iter().map(|(act_idx, act)| {
+                            let btn_id: ElementId = if in_inbox {
+                                ("inbox-act", id * 4 + act_idx as u64).into()
+                            } else {
+                                ("notif-act", id * 4 + act_idx as u64).into()
+                            };
+                            let btn = if act.danger {
+                                p.solid(btn_id, p.red)
+                                    .named(act.label.clone())
+                                    .px(dp(12.))
+                                    .h(dp(32.))
+                                    .rounded(radius::inner(radius::CARD_SM, 12.))
+                                    .child(act.label.clone())
+                            } else if act.primary {
+                                p.primary(btn_id, act.label.clone())
+                                    .h(dp(32.))
+                                    .px(dp(12.))
+                                    .rounded(radius::inner(radius::CARD_SM, 12.))
+                            } else {
+                                p.button(btn_id, act.label.clone())
+                                    .h(dp(32.))
+                                    .px(dp(12.))
+                                    .rounded(radius::inner(radius::CARD_SM, 12.))
+                            };
+                            btn.on_press(cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.invoke_action(id, act_idx, w, cx);
+                            }))
+                        })),
+                )
+            });
+
+        row()
+            .w_full()
+            .items_start()
+            .gap(dp(12.))
+            .opacity(if show_content { 1. } else { 0. })
+            .child(Self::badge_tile(p, item.spec.kind, item.spec.icon))
+            .child(content)
+    }
+
+    fn render_inbox_popover(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        let inbox_items: Vec<&NotificationItem> =
+            self.items.iter().filter(|i| i.in_inbox).collect();
+        let has_decision = inbox_items.iter().any(|i| i.spec.needs_decision);
+        let has_clearable = inbox_items.iter().any(|i| !i.spec.needs_decision);
+        let top_dp = if cfg!(target_os = "macos") { 44. } else { 16. };
+
+        let header = row()
+            .w_full()
+            .px(dp(4.))
+            .pb(dp(8.))
+            .justify_between()
+            .child(
+                row()
+                    .gap(dp(8.))
+                    .child(
+                        label(self.lang.t("desktop.notifications"), 15., p.ink)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .when(!inbox_items.is_empty(), |d| {
+                        d.child(p.numeric_badge(inbox_items.len().to_string(), 22.))
+                    }),
+            )
+            .when(has_clearable, |d| {
+                d.child(
+                    row()
+                        .id("inbox-clear-all")
+                        .named(self.lang.t("desktop.notificationsClearAll"))
+                        .whitespace_nowrap()
+                        .flex_shrink_0()
+                        .h(dp(26.))
+                        .px(dp(8.))
+                        .rounded(radius::sm())
+                        .cursor_pointer()
+                        .text_size(dp(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.accent())
+                        .hover(move |s| s.bg(p.subtle))
+                        .on_press(cx.listener(|s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.clear_all_inbox(cx);
+                        }))
+                        .child(self.lang.t("desktop.notificationsClearAll")),
+                )
+            });
+
+        let list = if inbox_items.is_empty() {
+            col()
+                .w_full()
+                .py(dp(36.))
+                .items_center()
+                .gap(dp(8.))
+                .child(
+                    row()
+                        .size(dp(36.))
+                        .justify_center()
+                        .rounded(radius::md())
+                        .bg(p.surface)
+                        .child(icon("bell", 18., p.muted)),
+                )
+                .child(label(self.lang.t("desktop.notificationsEmpty"), 13., p.muted))
+                .into_any_element()
+        } else {
+            col()
+                .id("inbox-list")
+                .w_full()
+                .max_h(dp(410.))
+                .overflow_y_scroll()
+                .gap(dp(8.))
+                .children(inbox_items.into_iter().map(|item| {
+                    let id = item.id;
+                    let can_close = !item.spec.needs_decision;
+                    let close_label = self.lang.t("common.close");
+                    div()
+                        .relative()
+                        .w_full()
+                        .p(dp(12.))
+                        .rounded(radius::inner(radius::CARD_SM, 8.))
+                        .bg(p.card)
+                        .border_1()
+                        .border_color(p.line)
+                        .child(Self::render_card_body(p, self.lang, item, true, true, cx))
+                        .when(can_close, |d| {
+                            d.child(
+                                row()
+                                    .id(("inbox-dismiss", id))
+                                    .named(close_label)
+                                    .absolute()
+                                    .top(dp(6.))
+                                    .right(dp(6.))
+                                    .size(dp(22.))
+                                    .justify_center()
+                                    .rounded(dp(8.))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.hover))
+                                    .on_press(cx.listener(move |s, _, _, cx| {
+                                        cx.stop_propagation();
+                                        s.dismiss_from_inbox(id, true, cx);
+                                    }))
+                                    .child(icon("x", 12., p.muted)),
+                            )
+                        })
+                }))
+                .into_any_element()
+        };
+
+        let panel = col()
+            .id("notification-inbox-popover")
+            .occlude()
+            .absolute()
+            .top(dp(top_dp))
+            .left(dp(234.))
+            .w(dp(360.))
+            .p(dp(12.))
+            .gap(dp(4.))
+            .rounded(radius::card_sm())
+            .bg(p.bg)
+            .border_1()
+            .border_color(if p.dark { p.ink.opacity(0.10) } else { p.line })
+            .shadow(notif_front_shadows(p.dark))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(list)
+            .when(has_decision, |d| {
+                d.child(
+                    div()
+                        .pt(dp(6.))
+                        .px(dp(4.))
+                        .child(label(self.lang.t("desktop.notificationsClearHint"), 11.5, p.muted)),
+                )
+            });
+
+        div()
+            .id("inbox-scrim")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    s.inbox_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(panel)
+    }
+}
+
+fn notif_front_shadows(dark: bool) -> Vec<BoxShadow> {
+    if dark {
+        vec![
+            BoxShadow {
+                color: Hsla::from(rgb(0x000000)).opacity(0.46),
+                offset: point(px(0.), px(16.)),
+                blur_radius: px(36.),
+                spread_radius: px(0.),
+            },
+            BoxShadow {
+                color: Hsla::from(rgb(0x000000)).opacity(0.28),
+                offset: point(px(0.), px(4.)),
+                blur_radius: px(10.),
+                spread_radius: px(0.),
+            },
+        ]
+    } else {
+        vec![
+            BoxShadow {
+                color: Hsla::from(rgb(0x09090b)).opacity(0.10),
+                offset: point(px(0.), px(16.)),
+                blur_radius: px(36.),
+                spread_radius: px(0.),
+            },
+            BoxShadow {
+                color: Hsla::from(rgb(0x09090b)).opacity(0.05),
+                offset: point(px(0.), px(3.)),
+                blur_radius: px(10.),
+                spread_radius: px(0.),
+            },
+        ]
+    }
+}
+
+fn notif_list_shadows(dark: bool) -> Vec<BoxShadow> {
+    if dark {
+        vec![BoxShadow {
+            color: Hsla::from(rgb(0x000000)).opacity(0.24),
+            offset: point(px(0.), px(4.)),
+            blur_radius: px(12.),
+            spread_radius: px(0.),
+        }]
+    } else {
+        vec![BoxShadow {
+            color: Hsla::from(rgb(0x09090b)).opacity(0.05),
+            offset: point(px(0.), px(3.)),
+            blur_radius: px(10.),
+            spread_radius: px(0.),
+        }]
+    }
+}
+
+impl Render for NotificationOverlay {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        let cfg = motion::config();
+        let reduced = crate::capsule::reduced_motion();
+        let disabled = crate::capsule::transitions_disabled();
+
+        // Sync unread count into window title so background tabs/windows show waiting count.
+        let unread = self.unread_count();
+        if self.last_title_count != Some(unread) {
+            self.last_title_count = Some(unread);
+            if unread > 0 {
+                w.set_window_title(&format!("({unread}) OpenLess"));
+            } else {
+                w.set_window_title("OpenLess");
+            }
+        }
+
+        // Complete finished screen dismissals.
+        let dismiss_dur = if disabled {
+            0.
+        } else if reduced {
+            cfg.scale_ms(REDUCED)
+        } else {
+            cfg.scale_ms(NOTIF_DISMISS_MS)
+        };
+        let mut any_dropped = false;
+        for item in &mut self.items {
+            if let Some(ex) = item.exiting_screen
+                && now.duration_since(ex).as_secs_f32() * 1000. >= dismiss_dur
+            {
+                item.on_screen = false;
+                item.exiting_screen = None;
+                any_dropped = true;
+            }
+        }
+        if any_dropped {
+            self.items.retain(|i| i.in_inbox || i.on_screen);
+            if !self.items.iter().any(|i| i.on_screen) {
+                self.stack_hovered = false;
+                self.stack_tapped_open = false;
+                self.hovered_card = None;
+            }
+        }
+
+        let live_node = access::live_region("notification-live-region", self.live_text.clone(), true);
+
+        let visible_indices: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.on_screen)
+            .map(|(idx, _)| idx)
+            .collect();
+
+        let inbox_layer = self.inbox_open.then(|| self.render_inbox_popover(cx));
+
+        if visible_indices.is_empty() {
+            return div()
+                .absolute()
+                .inset_0()
+                .child(live_node)
+                .children(inbox_layer);
+        }
+
+        let p = self.palette;
+        let rem = f32::from(w.rem_size()).max(1.);
+        let expanded = (self.stack_hovered || self.stack_tapped_open) && !self.inbox_open;
+
+        // Determine active (non-exiting) slots so exiting cards slide out cleanly
+        // while remaining cards close the gap in 400ms.
+        let mut active_slot = 0usize;
+        let mut front_h = 104.0_f32;
+        for &idx in &visible_indices {
+            let item = &self.items[idx];
+            if item.exiting_screen.is_none() {
+                if active_slot == 0 {
+                    front_h = item.measured_h();
+                }
+                active_slot += 1;
+            }
+        }
+
+        // Precompute enter progress of the newest active card so the card behind it
+        // keeps showing its content while the new card is still sliding over it.
+        let newest_entering = visible_indices
+            .iter()
+            .find_map(|&idx| {
+                let item = &self.items[idx];
+                if item.exiting_screen.is_none() {
+                    let dur = cfg.scale_ms(if reduced { REDUCED } else { NOTIF_ENTER_MS });
+                    let t = (now.duration_since(item.entered).as_secs_f32() * 1000. / dur.max(1.))
+                        .clamp(0., 1.);
+                    Some(t < 0.72)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(false);
+
+        let mut need_frame = false;
+        let mut expanded_y = 0.0_f32;
+        let mut active_rank = 0usize;
+        let mut rendered_cards: Vec<(usize, AnyElement)> = Vec::new();
+        let mut max_stack_bottom = 0.0_f32;
+        let border_col = if p.dark { p.ink.opacity(0.10) } else { p.line };
+        let close_label = self.lang.t("common.close");
+
+        for &idx in &visible_indices {
+            let item = &mut self.items[idx];
+            let id = item.id;
+            let is_exiting = item.exiting_screen.is_some();
+            let slot = active_rank;
+            if !is_exiting {
+                active_rank += 1;
+            }
+
+            // Stacked view shows at most 3 cards; expanded shows all on-screen cards.
+            if !expanded && !is_exiting && slot >= 3 {
+                continue;
+            }
+
+            let own_h = item.measured_h();
+            let (target_y, target_scale, target_clip_h) = if expanded {
+                let y = expanded_y;
+                if !is_exiting {
+                    expanded_y += own_h + 8.;
+                }
+                (y, 1.0, own_h)
+            } else {
+                let rank = slot.min(2) as f32;
+                let y = rank * 12.;
+                let sc = match slot {
+                    0 => 1.0,
+                    1 => 0.95,
+                    _ => 0.90,
+                };
+                (y, sc, front_h)
+            };
+
+            let move_dur = if expanded {
+                NOTIF_EXPAND_MS
+            } else {
+                NOTIF_CLOSE_GAP_MS
+            };
+            let current_y = item.offset_y.value(target_y, move_dur, EASE_IOS_SHEET, w);
+            let current_scale = item.scale.value(target_scale, NOTIF_EXPAND_MS, EASE_IOS_SHEET, w);
+            let current_clip = item.clip_h.value(target_clip_h, NOTIF_EXPAND_MS, EASE_IOS_SHEET, w);
+            max_stack_bottom = max_stack_bottom.max(current_y + current_clip);
+
+            // Enter & exit offsets/alphas
+            let (enter_dy, enter_alpha) = if disabled {
+                (0., 1.)
+            } else {
+                let dur = cfg.scale_ms(if reduced { REDUCED } else { NOTIF_ENTER_MS });
+                let t = (now.duration_since(item.entered).as_secs_f32() * 1000. / dur.max(1.))
+                    .clamp(0., 1.);
+                if t < 1. {
+                    need_frame = true;
+                }
+                if reduced {
+                    (0., EASE_OUT.at(t))
+                } else {
+                    let m = EASE_IOS_SHEET.at(t);
+                    let alpha = EASE_OUT.at((t / 0.55).min(1.));
+                    (-NOTIF_ENTER_OFFSET * (1. - m), alpha)
+                }
+            };
+
+            let (exit_dx, exit_alpha) = if let Some(ex) = item.exiting_screen {
+                if disabled {
+                    (0., 0.)
+                } else {
+                    let dur = cfg.scale_ms(if reduced { REDUCED } else { NOTIF_DISMISS_MS });
+                    let t =
+                        (now.duration_since(ex).as_secs_f32() * 1000. / dur.max(1.)).clamp(0., 1.);
+                    if t < 1. {
+                        need_frame = true;
+                    }
+                    let eased = EASE_IN.at(t);
+                    let dx = if reduced {
+                        0.
+                    } else {
+                        NOTIF_DISMISS_OFFSET_X * eased
+                    };
+                    (dx, (1. - eased).clamp(0., 1.))
+                }
+            } else {
+                (0., 1.)
+            };
+
+            let show_content = expanded || slot == 0 || (slot == 1 && newest_entering);
+            let is_front_stacked = !expanded && slot == 0;
+            let shadows = if is_front_stacked {
+                notif_front_shadows(p.dark)
+            } else {
+                notif_list_shadows(p.dark)
+            };
+
+            let height_cell = item.height_dp.clone();
+            let card_hovered = self.hovered_card == Some(id) && !is_exiting;
+            let body = Self::render_card_body(p, self.lang, item, show_content, false, cx);
+
+            let card_inner = div()
+                .w(dp(344.))
+                .p(dp(12.))
+                .on_children_prepainted(move |bounds, w, _| {
+                    if let Some(child) = bounds.first() {
+                        let h_dp = f32::from(child.size.height) * 16. / rem + 24.;
+                        let prev = height_cell.get();
+                        if (h_dp - prev).abs() > 0.5 {
+                            height_cell.set(h_dp);
+                            w.request_animation_frame();
+                        }
+                    }
+                })
+                .child(body);
+
+            let card_surface = div()
+                .id(("notif-card", id))
+                .occlude()
+                .relative()
+                .w(dp(344.))
+                .when(!expanded, |d| d.h(dp(current_clip)).overflow_hidden())
+                .rounded(radius::card_sm())
+                .bg(p.bg)
+                .border_1()
+                .border_color(border_col)
+                .shadow(shadows)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        // Touch / tap fallback to spread stack when not hovered
+                        if !s.stack_hovered
+                            && !s.stack_tapped_open
+                            && s.items.iter().filter(|i| i.on_screen).count() > 1
+                        {
+                            s.stack_tapped_open = true;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(card_inner);
+
+            // macOS-style 24dp close button pinned to top-left corner on card hover
+            let close_btn = (card_hovered && (expanded || slot == 0)).then(|| {
+                row()
+                    .id(("notif-close", id))
+                    .named(close_label.clone())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size(dp(24.))
+                    .justify_center()
+                    .rounded(dp(10.))
+                    .bg(p.bg)
+                    .border_1()
+                    .border_color(border_col)
+                    .shadow(notif_list_shadows(p.dark))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.hover))
+                    .active(move |s| s.bg(p.active))
+                    .on_press(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.dismiss_from_screen(id, false, cx);
+                    }))
+                    .child(icon("x", 12., p.secondary))
+            });
+
+            let wrapped = div()
+                .id(("notif-wrap", id))
+                .absolute()
+                .top(dp(current_y - 6.))
+                .right_0()
+                .pt(dp(6.))
+                .pl(dp(6.))
+                .on_hover(cx.listener(move |s, hovered, _, cx| {
+                    if *hovered {
+                        if s.hovered_card != Some(id) {
+                            s.hovered_card = Some(id);
+                            cx.notify();
+                        }
+                    } else if s.hovered_card == Some(id) {
+                        s.hovered_card = None;
+                        cx.notify();
+                    }
+                }))
+                .child(card_surface)
+                .children(close_btn);
+
+            let projected = motion::project(
+                wrapped,
+                current_scale,
+                point(
+                    dp(exit_dx).to_pixels(w.rem_size()),
+                    dp(enter_dy).to_pixels(w.rem_size()),
+                ),
+                (enter_alpha * exit_alpha).clamp(0., 1.),
+                true,
+            );
+            rendered_cards.push((slot, projected));
+        }
+
+        if need_frame {
+            w.request_animation_frame();
+        }
+
+        // Paint back-to-front so slot 0 (newest) is always rendered on top of older cards.
+        rendered_cards.sort_by(|a, b| b.0.cmp(&a.0));
+
+        let show_clear_all = expanded && active_rank > 0;
+        let container_h = if show_clear_all {
+            expanded_y + 36.
+        } else {
+            max_stack_bottom + 12.
+        };
+        let top_dp = if cfg!(target_os = "macos") { 39. } else { 12. };
+
+        let stack = div()
+            .id("notification-stack")
+            .track_focus(&self.focus)
+            .absolute()
+            .top(dp(top_dp))
+            .right(dp(16.))
+            .w(dp(352.))
+            .h(dp(container_h.max(40.)))
+            .pl(dp(8.))
+            .on_hover(cx.listener(|s, hovered, _, cx| {
+                if s.stack_hovered != *hovered {
+                    s.stack_hovered = *hovered;
+                    if !*hovered {
+                        s.stack_tapped_open = false;
+                        s.hovered_card = None;
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key.as_str() == "escape" && s.handle_escape(w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(rendered_cards.into_iter().map(|(_, el)| el))
+            .when(show_clear_all, |d| {
+                d.child(
+                    row()
+                        .absolute()
+                        .top(dp(expanded_y))
+                        .right_0()
+                        .child(
+                            row()
+                                .id("notif-clear-all")
+                                .named(self.lang.t("desktop.notificationsClearAll"))
+                                .occlude()
+                                .whitespace_nowrap()
+                                .flex_shrink_0()
+                                .h(dp(30.))
+                                .px(dp(12.))
+                                .justify_center()
+                                .rounded(radius::inner(radius::CARD_SM, 12.))
+                                .bg(p.bg)
+                                .border_1()
+                                .border_color(border_col)
+                                .shadow(notif_list_shadows(p.dark))
+                                .cursor_pointer()
+                                .text_size(dp(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.secondary)
+                                .hover(move |s| s.bg(p.hover).text_color(p.ink))
+                                .on_press(cx.listener(|s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.clear_all_screen(cx);
+                                }))
+                                .child(self.lang.t("desktop.notificationsClearAll")),
+                        ),
+                )
+            });
+
+        div()
+            .absolute()
+            .inset_0()
+            .child(live_node)
+            .child(stack)
+            .children(inbox_layer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NotifAction, NotifCallback, NotifKind, NotificationSpec};
+    use std::rc::Rc;
+
+    #[test]
+    fn decision_notification_spec_limits_actions_to_two_and_sets_flags() {
+        let cb: NotifCallback = Rc::new(|_, _, _| {});
+        let spec = NotificationSpec::new("Sync conflict", "Review changes", NotifKind::Sync)
+            .key("cloud-sync-conflict")
+            .decision()
+            .action(NotifAction::secondary("Later", cb.clone()))
+            .action(NotifAction::primary("Review", cb.clone()))
+            .action(NotifAction::secondary("Ignored third", cb));
+
+        assert_eq!(
+            spec.dedup_key.as_ref().map(|k| k.as_ref()),
+            Some("cloud-sync-conflict")
+        );
+        assert!(spec.needs_decision);
+        assert_eq!(spec.actions.len(), 2);
+        assert_eq!(NotifKind::Security.default_icon(), "shield");
+    }
+}

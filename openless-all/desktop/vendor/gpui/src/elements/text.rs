@@ -357,10 +357,7 @@ impl TextLayout {
                 let (truncate_width, truncation_suffix) =
                     if let Some(text_overflow) = text_style.text_overflow.clone() {
                         let width = known_dimensions.width.or(match available_space.width {
-                            crate::AvailableSpace::Definite(x) => match text_style.line_clamp {
-                                Some(max_lines) => Some(x * max_lines),
-                                None => Some(x),
-                            },
+                            crate::AvailableSpace::Definite(x) => Some(x),
                             _ => None,
                         });
 
@@ -380,32 +377,145 @@ impl TextLayout {
                 }
 
                 let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
-                let mut truncated_runs;
-                let (text, active_runs) = if let Some(truncate_width) = truncate_width {
-                    truncated_runs = runs.clone();
-                    let truncated = line_wrapper.truncate_line(
-                        text.clone(),
-                        truncate_width,
-                        &truncation_suffix,
-                        &mut truncated_runs,
-                    );
-                    (truncated, truncated_runs.as_slice())
+                let shape_result = if let (Some(max_lines), Some(w), Some(trunc_w)) =
+                    (text_style.line_clamp, wrap_width, truncate_width)
+                {
+                    // Multi-line clamp + ellipsis: wrap at actual width first so early wraps
+                    // never overestimate capacity like the legacy `w * max_lines` heuristic.
+                    window
+                        .text_system()
+                        .shape_text_with_wrap(
+                            text.clone(),
+                            font_size,
+                            &runs,
+                            Some(w),
+                            None,
+                            text_style.text_wrap,
+                        )
+                        .and_then(|full_lines| {
+                            let total_visual: usize = full_lines
+                                .iter()
+                                .map(|l| l.wrap_boundaries.len() + 1)
+                                .sum();
+                            if total_visual <= max_lines {
+                                return Ok((text.len(), full_lines));
+                            }
+                            // Find the byte offset where the `max_lines`-th visual line begins.
+                            let mut visual_seen = 0usize;
+                            let mut para_byte_start = 0usize;
+                            let mut target_start_byte = 0usize;
+                            let mut target_para_end = text.len();
+                            for wl in &full_lines {
+                                let para_len = wl.text.len();
+                                let count = wl.wrap_boundaries.len() + 1;
+                                if visual_seen + count >= max_lines {
+                                    let idx_in_para = max_lines - visual_seen - 1;
+                                    let local_start = if idx_in_para == 0 {
+                                        0
+                                    } else {
+                                        let wb = wl.wrap_boundaries[idx_in_para - 1];
+                                        wl.unwrapped_layout
+                                            .runs
+                                            .get(wb.run_ix)
+                                            .and_then(|r| r.glyphs.get(wb.glyph_ix))
+                                            .map_or(0, |g| g.index)
+                                    };
+                                    target_start_byte = para_byte_start + local_start;
+                                    target_para_end = para_byte_start + para_len;
+                                    break;
+                                }
+                                visual_seen += count;
+                                para_byte_start += para_len + 1; // +1 for '\n'
+                            }
+                            let tail_slice = &text[target_start_byte..target_para_end];
+                            let mut dummy_runs = vec![text_style.to_run(tail_slice.len())];
+                            let mut truncated_tail = line_wrapper.truncate_line(
+                                SharedString::from(tail_slice.to_string()),
+                                trunc_w,
+                                &truncation_suffix,
+                                &mut dummy_runs,
+                            );
+                            // If overflow came from a later paragraph after `\n`, still append ellipsis.
+                            if truncated_tail.as_ref() == tail_slice
+                                && !truncation_suffix.is_empty()
+                            {
+                                let candidate =
+                                    format!("{tail_slice}{truncation_suffix}");
+                                let mut cand_runs = vec![text_style.to_run(candidate.len())];
+                                truncated_tail = line_wrapper.truncate_line(
+                                    SharedString::from(candidate),
+                                    trunc_w,
+                                    &truncation_suffix,
+                                    &mut cand_runs,
+                                );
+                            }
+                            let clamped_text = SharedString::from(format!(
+                                "{}{}",
+                                &text[..target_start_byte],
+                                truncated_tail
+                            ));
+                            let mut clamped_runs = runs.clone();
+                            let target_len = clamped_text.len();
+                            let mut acc = 0usize;
+                            let mut kept = Vec::new();
+                            for mut run in clamped_runs.drain(..) {
+                                if acc >= target_len {
+                                    break;
+                                }
+                                let rem = target_len - acc;
+                                if run.len > rem {
+                                    run.len = rem;
+                                }
+                                acc += run.len;
+                                kept.push(run);
+                            }
+                            if acc < target_len {
+                                if let Some(last) = kept.last_mut() {
+                                    last.len += target_len - acc;
+                                } else {
+                                    kept.push(text_style.to_run(target_len));
+                                }
+                            }
+                            let len = clamped_text.len();
+                            let reshaped = window.text_system().shape_text_with_wrap(
+                                clamped_text,
+                                font_size,
+                                &kept,
+                                Some(w),
+                                Some(max_lines),
+                                text_style.text_wrap,
+                            )?;
+                            Ok((len, reshaped))
+                        })
                 } else {
-                    (text.clone(), runs.as_slice())
+                    let mut truncated_runs;
+                    let (text, active_runs) = if let Some(truncate_width) = truncate_width {
+                        truncated_runs = runs.clone();
+                        let truncated = line_wrapper.truncate_line(
+                            text.clone(),
+                            truncate_width,
+                            &truncation_suffix,
+                            &mut truncated_runs,
+                        );
+                        (truncated, truncated_runs.as_slice())
+                    } else {
+                        (text.clone(), runs.as_slice())
+                    };
+                    let len = text.len();
+                    window
+                        .text_system()
+                        .shape_text_with_wrap(
+                            text,
+                            font_size,
+                            active_runs,
+                            wrap_width,
+                            text_style.line_clamp,
+                            text_style.text_wrap,
+                        )
+                        .map(|lines| (len, lines))
                 };
-                let len = text.len();
 
-                let Some(lines) = window
-                    .text_system()
-                    .shape_text(
-                        text,
-                        font_size,
-                        active_runs,
-                        wrap_width,            // Wrap if we know the width.
-                        text_style.line_clamp, // Limit the number of lines if line_clamp is set.
-                    )
-                    .log_err()
-                else {
+                let Some((len, lines)) = shape_result.log_err() else {
                     element_state.0.borrow_mut().replace(TextLayoutInner {
                         lines: Default::default(),
                         len: 0,

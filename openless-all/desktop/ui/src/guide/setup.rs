@@ -78,7 +78,7 @@ impl Workspace {
             .overflow_hidden()
             .gap(dp(16.))
             .w(dp(width))
-            .when(model, |d| d.h(dp(680.)))
+            .h(dp(680.))
             .max_w(relative(0.95))
             .max_h(relative(0.94))
             .on_click(|_, _, cx| cx.stop_propagation())
@@ -92,7 +92,12 @@ impl Workspace {
                         col()
                             .gap(dp(4.))
                             .flex_1()
-                            .child(paragraph(heading, 20., p.ink).font_weight(FontWeight::SEMIBOLD))
+                            .child(
+                                paragraph(heading, 20., p.ink)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .line_clamp(1)
+                                    .text_ellipsis(),
+                            )
                             .when(model, |d| {
                                 d.child(paragraph(
                                     self.t("settings.channels.autoSaveHint"),

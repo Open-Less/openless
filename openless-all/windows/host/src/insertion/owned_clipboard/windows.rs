@@ -34,8 +34,14 @@ fn owner() -> Result<Handle, String> {
 impl Clipboard {
     fn open() -> Result<Self, String> {
         let owner = owner()?;
-        for attempt in 0..3 { if unsafe { OpenClipboard(owner) } != 0 { return Ok(Self); }
-            if attempt < 2 { std::thread::sleep(std::time::Duration::from_millis(10)); } }
+        for attempt in 0..10 {
+            if unsafe { OpenClipboard(owner) } != 0 {
+                return Ok(Self);
+            }
+            if attempt < 9 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
         Err("clipboard unavailable".into())
     }
 }
@@ -58,16 +64,61 @@ unsafe fn same(format: u32, expected: &[u8]) -> bool {
     GlobalUnlock(handle); matches
 }
 fn write(format_id: u32, bytes: Vec<u8>, expected: Option<u64>) -> Result<Receipt, String> {
-    let _clipboard = Clipboard::open()?;
+    let (token, marker_id) = {
+        let _clipboard = Clipboard::open()?;
+        unsafe {
+            if expected.is_some_and(|r| r != GetClipboardSequenceNumber() as u64) {
+                return Err("clipboard ownership changed".into());
+            }
+            let token = marker(&format_id.to_string(), &bytes);
+            let marker_id = format(MARKER);
+            if marker_id == 0 {
+                return Err("clipboard marker unavailable".into());
+            }
+            if EmptyClipboard() == 0 {
+                return Err("clipboard clear failed".into());
+            }
+            put(format_id, &bytes)?;
+            let token_bytes = token.bytes().chain(Some(0)).collect::<Vec<_>>();
+            put(marker_id, &token_bytes)?;
+            (token, marker_id)
+        }
+    };
+    // CloseClipboard() has now run, allowing Windows to synthesize CF_LOCALE / CF_TEXT /
+    // CF_OEMTEXT (or CF_DIB / CF_BITMAP) and finalize GetClipboardSequenceNumber().
+    // Re-open read-only (no writes, so closing does not bump the sequence number) to verify
+    // our marker + payload digest and record the post-synthesis sequence number.
+    let expected_digest = digest(&bytes);
+    let _verify = Clipboard::open()?;
     unsafe {
-        if expected.is_some_and(|r| r != GetClipboardSequenceNumber() as u64) { return Err("clipboard ownership changed".into()); }
-        let token = marker(&format_id.to_string(), &bytes);
-        let marker = format(MARKER); if marker == 0 { return Err("clipboard marker unavailable".into()); }
-        if EmptyClipboard() == 0 { return Err("clipboard clear failed".into()); }
-        put(format_id, &bytes)?;
-        let token_bytes = token.bytes().chain(Some(0)).collect::<Vec<_>>();
-        put(marker, &token_bytes)?;
-        Ok(Receipt { revision: GetClipboardSequenceNumber() as u64, token, format: format_id.to_string(), digest: digest(&bytes), size: bytes.len() })
+        let revision = GetClipboardSequenceNumber() as u64;
+        if !same(marker_id, token.as_bytes()) {
+            return Err("clipboard ownership changed".into());
+        }
+        let memory = GetClipboardData(format_id);
+        if memory.is_null() {
+            return Err("clipboard write was not retained".into());
+        }
+        let size = GlobalSize(memory);
+        if size < bytes.len() {
+            return Err("clipboard write was not retained".into());
+        }
+        let data = GlobalLock(memory);
+        if data.is_null() {
+            return Err("clipboard lock failed".into());
+        }
+        let matches = digest(std::slice::from_raw_parts(data, bytes.len())) == expected_digest;
+        GlobalUnlock(memory);
+        if !matches {
+            return Err("clipboard ownership changed".into());
+        }
+        Ok(Receipt {
+            revision,
+            token,
+            format: format_id.to_string(),
+            digest: expected_digest,
+            size: bytes.len(),
+        })
     }
 }
 pub(super) fn write_text(text: &str, expected: Option<u64>) -> Result<Receipt, String> {

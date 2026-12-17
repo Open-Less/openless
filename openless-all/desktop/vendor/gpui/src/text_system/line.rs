@@ -69,6 +69,7 @@ impl ShapedLine {
     ) -> Result<()> {
         paint_line(
             origin,
+            &self.text,
             &self.layout,
             line_height,
             TextAlign::default(),
@@ -141,6 +142,7 @@ impl WrappedLine {
 
         paint_line(
             origin,
+            &self.text,
             &self.layout.unwrapped_layout,
             line_height,
             align,
@@ -185,8 +187,38 @@ impl WrappedLine {
     }
 }
 
+fn opening_bracket_trim(
+    text: &str,
+    byte_index: usize,
+    font_id: crate::FontId,
+    font_size: Pixels,
+    glyph_id: crate::GlyphId,
+    align: &TextAlign,
+    text_system: &crate::TextSystem,
+) -> Pixels {
+    if !matches!(align, TextAlign::Left) {
+        return px(0.);
+    }
+    let Some(ch) = text.get(byte_index..).and_then(|s| s.chars().next()) else {
+        return px(0.);
+    };
+    if !super::LineWrapper::is_trim_start_bracket(ch) {
+        return px(0.);
+    }
+    let Ok(bounds) = text_system.glyph_typographic_bounds(font_id, font_size, glyph_id) else {
+        return px(0.);
+    };
+    // Only trim fullwidth glyphs whose left side-bearing has a genuine blank half (> 0.25em).
+    if bounds.origin.x > font_size * 0.25 {
+        (bounds.origin.x - font_size * 0.04).clamp(px(0.), font_size * 0.5)
+    } else {
+        px(0.)
+    }
+}
+
 fn paint_line(
     origin: Point<Pixels>,
+    text: &str,
     layout: &LineLayout,
     line_height: Pixels,
     align: TextAlign,
@@ -233,6 +265,16 @@ fn paint_line(
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
                 if glyph_ix == 0 && run_ix == 0 {
+                    let trim = opening_bracket_trim(
+                        text,
+                        glyph.index,
+                        run.font_id,
+                        layout.font_size,
+                        glyph.id,
+                        &align,
+                        &text_system,
+                    );
+                    glyph_origin.x -= trim;
                     first_glyph_x = glyph_origin.x;
                 }
 
@@ -265,6 +307,15 @@ fn paint_line(
                         strikethrough_origin.y += line_height;
                     }
 
+                    let trim = opening_bracket_trim(
+                        text,
+                        glyph.index,
+                        run.font_id,
+                        layout.font_size,
+                        glyph.id,
+                        &align,
+                        &text_system,
+                    );
                     glyph_origin.x = aligned_origin_x(
                         origin,
                         align_width.unwrap_or(layout.width),
@@ -272,7 +323,7 @@ fn paint_line(
                         &align,
                         layout,
                         wraps.peek(),
-                    );
+                    ) - trim;
                     glyph_origin.y += line_height;
                 }
                 prev_glyph_position = glyph.position;

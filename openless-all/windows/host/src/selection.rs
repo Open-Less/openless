@@ -10,6 +10,8 @@ pub(crate) struct SelectionInsertionTarget {
     dictation_control: Option<Vec<i32>>,
     windows: Option<WindowsSelectionTarget>,
     windows_app: Option<openless_core::app_style_routing::InputApp>,
+    captured_via_clipboard: bool,
+    read_only_target: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +25,12 @@ struct WindowsSelectionTarget {
 }
 
 impl SelectionInsertionTarget {
+    fn is_native_bound(&self) -> bool {
+        !self.captured_via_clipboard
+            && self.dictation_control.is_some()
+            && self.dictation_position.is_some()
+    }
+
     pub(crate) fn ime_submit_target(&self) -> Option<crate::windows_ime_ipc::ImeSubmitTarget> {
         use crate::windows_ime_ipc::ImeSubmitTarget;
 
@@ -73,13 +81,59 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
             || windows_app_for_window(foreground),
             |target| crate::activity_app_icons::app_for_pid(target.focused_process_id),
         );
+        let (_is_password, read_only_target) = crate::host_document::focused_is_password_or_readonly();
         return SelectionInsertionTarget {
             windows,
             windows_app,
             dictation_control: crate::host_document::focused_input_identity(),
             dictation_position: crate::host_document::focused_input_position(),
+            read_only_target,
             ..Default::default()
         };
+    }
+}
+
+pub(crate) fn capture_selection_text(
+    target: &mut SelectionInsertionTarget,
+) -> Result<Option<String>, openless_core::BackendError> {
+    let (is_password, is_read_only) = crate::host_document::focused_is_password_or_readonly();
+    target.read_only_target = is_read_only;
+    if is_password {
+        return Err(openless_core::BackendError::new(
+            openless_core::BackendErrorCode::InvalidArgument,
+            "selectionPolishSecureInputBlocked",
+        ));
+    }
+
+    if let Some(text) = read_selection_for_validation() {
+        if !text.is_empty() {
+            return Ok(Some(text));
+        }
+    }
+
+    // If UIA/Win32 explicitly reported a 0-length caret, avoid sending Ctrl+C
+    // (editors like VS Code copy the whole current line when nothing is selected).
+    if target.dictation_position.is_some_and(|(_, len)| len == 0) {
+        return Ok(None);
+    }
+
+    if !window_target_is_current(target) {
+        return Err(openless_core::BackendError::new(
+            openless_core::BackendErrorCode::Cancelled,
+            "selectionPolishTargetChanged",
+        ));
+    }
+
+    match crate::insertion::capture_selection_via_clipboard() {
+        Ok(Some(text)) if !text.is_empty() => {
+            target.captured_via_clipboard = true;
+            Ok(Some(text))
+        }
+        Ok(_) => Ok(None),
+        Err(error) => {
+            log::warn!("[selection] Windows clipboard selection capture failed: {error}");
+            Ok(None)
+        }
     }
 }
 
@@ -127,11 +181,41 @@ pub(crate) fn selection_result_fallback(
     }
 }
 
+fn map_selection_paste_status(
+    status: crate::types::InsertStatus,
+    fallback: impl FnOnce() -> Result<openless_core::InsertOutcome, openless_core::BackendError>,
+) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
+    match status {
+        crate::types::InsertStatus::Inserted => Ok(openless_core::InsertOutcome::Inserted),
+        crate::types::InsertStatus::PasteSent => Ok(openless_core::InsertOutcome::PasteSent),
+        crate::types::InsertStatus::CopiedFallback => {
+            Ok(openless_core::InsertOutcome::CopiedFallback)
+        }
+        crate::types::InsertStatus::Failed | crate::types::InsertStatus::NotRequested => fallback(),
+    }
+}
+
 pub(crate) fn insert_selection_result(
     target: &SelectionInsertionTarget,
     source_text: &str,
     text: &str,
 ) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
+    if target.read_only_target {
+        return selection_result_fallback(target, text);
+    }
+
+    if !target.is_native_bound() {
+        let expected = *target.original_clipboard.lock();
+        let status = crate::insertion::TextInserter::new().insert_guarded(
+            text,
+            false,
+            crate::types::PasteShortcut::CtrlV,
+            expected,
+            || window_target_is_current(target),
+        );
+        return map_selection_paste_status(status, || selection_result_fallback(target, text));
+    }
+
     direct_delivery::deliver(
         || {
             let _delivery = crate::insertion::clipboard_delivery::lock();
@@ -142,7 +226,23 @@ pub(crate) fn insert_selection_result(
                 target,
             ))
         },
-        |error| direct_delivery::fallback_result(error, selection_result_fallback(target, text)),
+        |error| {
+            if error.code == openless_core::BackendErrorCode::OutcomeUnknown {
+                return direct_delivery::fallback_result(
+                    error,
+                    selection_result_fallback(target, text),
+                );
+            }
+            let expected = *target.original_clipboard.lock();
+            let status = crate::insertion::TextInserter::new().insert_guarded(
+                text,
+                false,
+                crate::types::PasteShortcut::CtrlV,
+                expected,
+                || selection_insertion_target_is_current(target),
+            );
+            map_selection_paste_status(status, || selection_result_fallback(target, text))
+        },
     )
 }
 
@@ -227,11 +327,27 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
     }
 }
 
+fn window_target_is_current(target: &SelectionInsertionTarget) -> bool {
+    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    target.windows.is_some_and(|captured| {
+        capture_windows_selection_target().is_some_and(|current| {
+            current.foreground_window == captured.foreground_window
+                && current.foreground_process_id == captured.foreground_process_id
+        })
+    })
+}
+
 pub(crate) fn capture_is_current(target: &SelectionInsertionTarget) -> bool {
-    native_input_target_is_current(target)
-        && target
-            .dictation_position
-            .is_none_or(|position| crate::host_document::focused_input_position() == Some(position))
+    if target.is_native_bound() {
+        native_input_target_is_current(target)
+            && target
+                .dictation_position
+                .is_none_or(|position| crate::host_document::focused_input_position() == Some(position))
+    } else {
+        window_target_is_current(target)
+    }
 }
 
 pub(crate) fn verified_caret(target: &SelectionInsertionTarget) -> bool {
@@ -292,40 +408,61 @@ pub(crate) fn validate_selection_insertion_target(
     target: &SelectionInsertionTarget,
     expected_selection: &str,
 ) -> SelectionInsertionTargetValidation {
-    if !selection_insertion_target_is_current(target) {
+    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return SelectionInsertionTargetValidation::TargetChanged;
     }
-    {
-        let Some(captured) = target.windows else {
-            return SelectionInsertionTargetValidation::TargetUnavailable;
-        };
-        let Some(current_before_copy) = capture_windows_selection_target() else {
-            return SelectionInsertionTargetValidation::TargetUnavailable;
-        };
-        if !windows_selection_targets_match(captured, current_before_copy) {
-            return SelectionInsertionTargetValidation::TargetChanged;
-        }
+    let Some(captured) = target.windows else {
+        return SelectionInsertionTargetValidation::TargetUnavailable;
+    };
 
-        let current_selection = crate::host_document::read_selection_full();
-        if !selection_text_matches(expected_selection, current_selection.as_deref()) {
-            return SelectionInsertionTargetValidation::SelectionChanged;
-        }
-
-        let Some(current_after_copy) = capture_windows_selection_target() else {
+    if !target.is_native_bound() {
+        let Some(current) = capture_windows_selection_target() else {
             return SelectionInsertionTargetValidation::TargetUnavailable;
         };
-        if !windows_selection_targets_match(captured, current_after_copy) {
+        if current.foreground_window != captured.foreground_window
+            || current.foreground_process_id != captured.foreground_process_id
+        {
             return SelectionInsertionTargetValidation::TargetChanged;
         }
-        if !selection_insertion_target_is_current(target) {
-            return SelectionInsertionTargetValidation::TargetChanged;
+        if !target.captured_via_clipboard {
+            if let Some(current_selection) = read_selection_for_validation() {
+                if !current_selection.is_empty() && current_selection != expected_selection {
+                    return SelectionInsertionTargetValidation::SelectionChanged;
+                }
+            }
         }
         return SelectionInsertionTargetValidation::Valid;
     }
+
+    if !selection_insertion_target_is_current(target) {
+        return SelectionInsertionTargetValidation::TargetChanged;
+    }
+    let Some(current_before_copy) = capture_windows_selection_target() else {
+        return SelectionInsertionTargetValidation::TargetUnavailable;
+    };
+    if !windows_selection_targets_match(captured, current_before_copy) {
+        return SelectionInsertionTargetValidation::TargetChanged;
+    }
+
+    let current_selection = crate::host_document::read_selection_full();
+    if !selection_text_matches(expected_selection, current_selection.as_deref()) {
+        return SelectionInsertionTargetValidation::SelectionChanged;
+    }
+
+    let Some(current_after_copy) = capture_windows_selection_target() else {
+        return SelectionInsertionTargetValidation::TargetUnavailable;
+    };
+    if !windows_selection_targets_match(captured, current_after_copy) {
+        return SelectionInsertionTargetValidation::TargetChanged;
+    }
+    if !selection_insertion_target_is_current(target) {
+        return SelectionInsertionTargetValidation::TargetChanged;
+    }
+    SelectionInsertionTargetValidation::Valid
 }
 
 pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionTarget) -> bool {
-    reactivate_insertion_target(target, true)
+    reactivate_insertion_target(target, target.is_native_bound())
 }
 
 pub(crate) fn reactivate_dictation_insertion_target(target: &SelectionInsertionTarget) -> bool {
@@ -653,5 +790,44 @@ mod tests {
         assert!(!windows_target_matches_for_reactivation(
             0x1001, 4242, 0x1001, 9999, false, false
         ));
+    }
+
+    #[test]
+    fn windows_tiered_target_binding_distinguishes_native_vs_clipboard_fallback() {
+        let mut target = SelectionInsertionTarget {
+            windows: Some(windows_target(10)),
+            dictation_control: Some(vec![1, 2, 3]),
+            dictation_position: Some((0, 6)),
+            ..Default::default()
+        };
+        assert!(target.is_native_bound());
+        target.captured_via_clipboard = true;
+        assert!(!target.is_native_bound());
+        target.captured_via_clipboard = false;
+        target.dictation_position = None;
+        assert!(!target.is_native_bound());
+    }
+
+    #[test]
+    fn windows_paste_status_mapping_handles_inserted_paste_sent_copied_and_fallback() {
+        let mut fallback_calls = 0usize;
+        assert_eq!(
+            map_selection_paste_status(crate::types::InsertStatus::PasteSent, || {
+                fallback_calls += 1;
+                Ok(openless_core::InsertOutcome::CopiedFallback)
+            })
+            .unwrap(),
+            openless_core::InsertOutcome::PasteSent
+        );
+        assert_eq!(fallback_calls, 0);
+        assert_eq!(
+            map_selection_paste_status(crate::types::InsertStatus::Failed, || {
+                fallback_calls += 1;
+                Ok(openless_core::InsertOutcome::CopiedFallback)
+            })
+            .unwrap(),
+            openless_core::InsertOutcome::CopiedFallback
+        );
+        assert_eq!(fallback_calls, 1);
     }
 }

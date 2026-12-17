@@ -138,9 +138,14 @@ impl Render for Waiting {
                     },
                 )
                 .child(
-                    paragraph(lang.t(status), 13., p.muted)
+                    div()
+                        .w_full()
                         .max_w(dp(380.))
-                        .text_center(),
+                        .min_h(dp(62.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(paragraph(lang.t(status), 13., p.muted).text_center()),
                 )
                 .child(
                     p.button("quit-loader", lang.t("common.cancel"))

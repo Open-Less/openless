@@ -82,22 +82,56 @@ impl Workspace {
                 async move { tokio::task::spawn_blocking(move || rasterize(path)).await? },
                 move |s, result, cx| match result {
                     Ok(png) => s.save_icon(key, Some(png), cx),
-                    Err(_) => s.toast(s.t("style.pack.iconInvalid"), true, cx),
+                    Err(err) => {
+                        let reason = err.to_string();
+                        let base = s.t("style.pack.iconInvalid");
+                        let detail = if reason.trim().is_empty() {
+                            base
+                        } else {
+                            format!("{base} ({reason})").into()
+                        };
+                        s.toast(detail, true, cx);
+                    }
                 },
             );
         });
     }
     pub(super) fn save_icon(&self, key: String, png: Option<Vec<u8>>, cx: &mut Context<Self>) {
+        let is_reset = png.is_none();
+        let prev_icon_path = is_reset
+            .then(|| {
+                self.styles
+                    .iter()
+                    .find(|p| p.id == key)
+                    .and_then(|p| p.icon_path.clone())
+            })
+            .flatten();
         let core = self.desktop.core.clone();
+        let undo_key = key.clone();
         self.work(
             cx,
-            async move { Ok(core.set_style_pack_icon(&key, png.as_deref())?) },
-            |s, r, cx| {
-                if let Err(error) = r {
-                    s.toast(error.to_string(), true, cx);
-                } else {
-                    s.toast(s.t("style.pack.iconSaved"), false, cx);
+            async move {
+                let prev_bytes = prev_icon_path.and_then(|p| std::fs::read(p).ok());
+                core.set_style_pack_icon(&key, png.as_deref())?;
+                Ok(prev_bytes)
+            },
+            move |s, r, cx| match r {
+                Err(error) => s.toast(error.to_string(), true, cx),
+                Ok(prev_bytes) if is_reset => {
+                    if let Some(bytes) = prev_bytes {
+                        let key = undo_key.clone();
+                        s.toast_undo(
+                            s.t("desktop.iconRestored"),
+                            std::rc::Rc::new(move |s, _, cx| {
+                                s.save_icon(key.clone(), Some(bytes.clone()), cx);
+                            }),
+                            cx,
+                        );
+                    } else {
+                        s.toast(s.t("desktop.iconRestored"), false, cx);
+                    }
                 }
+                Ok(_) => s.toast(s.t("style.pack.iconSaved"), false, cx),
             },
         );
     }

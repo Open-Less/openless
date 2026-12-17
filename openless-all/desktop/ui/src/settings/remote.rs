@@ -14,10 +14,12 @@ pub(super) struct Remote {
     pending: bool,
     generation: u64,
     pub(super) error: Option<String>,
+    pin_error: Option<SharedString>,
 }
 impl Remote {
     pub(super) fn leave(&mut self) {
         self.pin = None;
+        self.pin_error = None;
         self.pending = false;
         self.generation += 1;
     }
@@ -109,9 +111,15 @@ impl Workspace {
                 }
                 state.pending = false;
                 match result {
-                    Ok(pin) => state.pin = Some(pin),
-                    Err(error) => s.toast(error.to_string(), true, cx),
+                    Ok(pin) => {
+                        state.pin = Some(pin);
+                        state.pin_error = None;
+                    }
+                    Err(error) => {
+                        state.pin_error = Some(error.to_string().into());
+                    }
                 }
+                let _ = cx;
             },
         );
     }
@@ -120,29 +128,33 @@ impl Workspace {
         let v = &self.prefs;
         let state = &self.settings.remote;
         let port = p
-            .button("phone-port", v.remote_input_port.to_string())
+            .tabular(p.button("phone-port", v.remote_input_port.to_string()))
             .on_press(self.click(cx, |s, w, cx| {
                 let name = s.t("settings.remoteInput.portLabel");
                 s.dialog(
                     name.clone(),
-                    "1024 – 65535",
+                    "1024\u{00A0}–\u{00A0}65535",
                     s.t("channelEditor.save"),
                     vec![Field::new(name, s.prefs.remote_input_port.to_string())],
                     w,
                     cx,
                     |s, fields, _, cx| {
+                        let range_err = s.lang.fmt(
+                            "desktop.numberRangeError",
+                            &[("min", "1024".into()), ("max", "65535".into())],
+                        );
                         let Ok(port) = fields[0].trim().parse::<u16>() else {
-                            return s.problem("1024 – 65535", cx);
+                            return s.problem(range_err, cx);
                         };
                         if port < 1024 {
-                            return s.problem("1024 – 65535", cx);
+                            return s.problem(range_err, cx);
                         }
                         s.confirmed(cx);
                         s.edit("/remoteInputPort", port, cx)
                     },
                 )
             }));
-        let mut card = self
+        let card = self
             .group_card("settings.remoteInput.title")
             .child(self.switch_row(
                 "/remoteInputEnabled",
@@ -163,16 +175,14 @@ impl Workspace {
                 ],
                 cx,
             ));
-        if !v.remote_input_enabled {
-            return card.child(paragraph(
+        let body = if !v.remote_input_enabled {
+            col().child(paragraph(
                 self.t("settings.remoteInput.securityHint"),
                 13.,
                 p.muted,
-            ));
-        }
-        let status = self.desktop.core.services().remote_input.status();
-        if let Some(reason) = &state.error {
-            return card.child(self.empty_failed(
+            ))
+        } else if let Some(reason) = &state.error {
+            col().child(self.empty_failed(
                 "remote-input-failed",
                 EmptySize::Card,
                 ErrorScope::RemoteInput,
@@ -182,141 +192,200 @@ impl Workspace {
                     s.settings.remote.error = None;
                     s.update_remote(cx);
                 }),
-            ));
-        }
-        let Ok(status) = status else {
-            return card.child(paragraph(
-                self.t("settings.remoteInput.waitingStart"),
-                13.,
-                p.muted,
-            ));
-        };
-        if !status.running {
-            return card.child(paragraph(
-                self.t(if status.starting || state.applying {
-                    "settings.remoteInput.starting"
-                } else {
-                    "settings.remoteInput.waitingStart"
-                }),
-                13.,
-                p.muted,
-            ));
-        }
-        let fingerprint = status
-            .ca_fingerprint_sha256
-            .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
-        if let Some(hash) = fingerprint {
-            let formatted = hash
-                .as_bytes()
-                .chunks_exact(2)
-                .map(|b| String::from_utf8_lossy(b).to_uppercase())
-                .collect::<Vec<_>>()
-                .join(" ");
-            card = card
-                .child(
-                    self.setting(
-                        "settings.remoteInput.certFingerprintLabel",
-                        "settings.remoteInput.certHint",
-                        p.tool(
-                            "copy-sha",
-                            "copy",
-                            self.t("settings.remoteInput.certFingerprintCopy"),
-                        )
-                        .on_press(self.click(cx, move |s, _, cx| s.copy(hash.to_uppercase(), cx))),
-                    ),
-                )
-                .child(
-                    paragraph(formatted, 13., p.text)
-                        .p(dp(12.))
-                        .rounded(radius::inner(radius::CARD, 16.))
-                        .bg(p.bg),
-                )
-                .child(
-                    paragraph(self.t("settings.remoteInput.certVerifyHint"), 12., p.muted)
-                        .pt(dp(7.)),
-                )
-                .child(paragraph(
-                    self.t("settings.remoteInput.certProfileHint"),
-                    12.,
-                    p.muted,
-                ));
-        } else {
-            card = card.child(paragraph(
-                self.t("settings.remoteInput.certFingerprintUnavailable"),
-                13.,
-                p.red,
-            ));
-        }
-        if status.urls_stale {
-            card = card.child(paragraph(
-                self.t("settings.remoteInput.urlsStale"),
-                13.,
-                p.red,
             ))
-        }
-        for (i, url) in status.urls.into_iter().enumerate() {
-            let link = format!("{}/cert.mobileconfig", url.trim_end_matches('/'));
-            card = card.child(
-                self.setting(
-                    "settings.remoteInput.urlLabel",
-                    "",
-                    row()
-                        .gap(dp(7.))
-                        .child(p.button(("url", i), url.clone()).on_press(self.click(
-                            cx,
-                            move |s, _, cx| {
-                                if let Some(pin) = &s.settings.remote.pin {
-                                    s.copy(
-                                        format!(
-                                            "{url}\n{}: {}",
-                                            s.t("settings.remoteInput.pinLabel"),
-                                            pin.expose_secret()
-                                        ),
-                                        cx,
-                                    );
-                                } else {
-                                    s.copy(url.clone(), cx)
-                                }
-                            },
-                        )))
-                        .child(
-                            p.tool(
-                                ("cert", i),
-                                "link",
-                                self.t("settings.remoteInput.certSetupLink"),
+        } else {
+            let status = self.desktop.core.services().remote_input.status();
+            match status {
+                Err(_) => col().child(paragraph(
+                    self.t("settings.remoteInput.waitingStart"),
+                    13.,
+                    p.muted,
+                )),
+                Ok(status) if !status.running => col().child(paragraph(
+                    self.t(if status.starting || state.applying {
+                        "settings.remoteInput.starting"
+                    } else {
+                        "settings.remoteInput.waitingStart"
+                    }),
+                    13.,
+                    p.muted,
+                )),
+                Ok(status) => {
+                    let mut inner = col();
+                    let fingerprint = status
+                        .ca_fingerprint_sha256
+                        .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
+                    if let Some(hash) = fingerprint {
+                        let formatted = hash
+                            .as_bytes()
+                            .chunks_exact(2)
+                            .map(|b| String::from_utf8_lossy(b).to_uppercase())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        inner = inner
+                            .child(
+                                self.setting(
+                                    "settings.remoteInput.certFingerprintLabel",
+                                    "settings.remoteInput.certHint",
+                                    p.tool(
+                                        "copy-sha",
+                                        "copy",
+                                        self.t("settings.remoteInput.certFingerprintCopy"),
+                                    )
+                                    .on_press(self.click(cx, move |s, _, cx| {
+                                        s.copy(hash.to_uppercase(), cx)
+                                    })),
+                                ),
                             )
-                            .on_press(self.click(cx, move |s, _, cx| s.copy(link.clone(), cx))),
-                        ),
-                ),
-            );
-        }
-        let pin = state
-            .pin
-            .as_ref()
-            .map(|pin| pin.expose_secret().to_owned())
-            .unwrap_or_else(|| "…".into());
-        card.child(
-            self.setting(
-                "settings.remoteInput.pinLabel",
-                "",
-                row()
-                    .gap(dp(12.))
-                    .child(label(pin, 18., p.ink).font_weight(FontWeight::SEMIBOLD))
-                    .child(
-                        p.button("renew", self.t("settings.remoteInput.regeneratePin"))
-                            .on_press(self.click(cx, |s, _, cx| s.load_pairing_code(true, cx))),
-                    ),
-            ),
-        )
-        .child(paragraph(
-            self.t("settings.remoteInput.securityHint"),
-            13.,
-            p.muted,
-        ))
-        .child(paragraph(
-            self.t("settings.remoteInput.certTrustWarning"),
-            13.,
-            p.muted,
-        ))
+                            .child(
+                                paragraph(formatted, 13., p.text)
+                                    .p(dp(12.))
+                                    .rounded(radius::inner(radius::CARD, 16.))
+                                    .bg(p.bg),
+                            )
+                            .child(
+                                paragraph(
+                                    self.t("settings.remoteInput.certVerifyHint"),
+                                    12.,
+                                    p.muted,
+                                )
+                                .pt(dp(7.)),
+                            )
+                            .child(paragraph(
+                                self.t("settings.remoteInput.certProfileHint"),
+                                12.,
+                                p.muted,
+                            ));
+                    } else {
+                        inner = inner.child(paragraph(
+                            self.t("settings.remoteInput.certFingerprintUnavailable"),
+                            13.,
+                            p.red,
+                        ));
+                    }
+                    inner = inner.child(crate::motion::Disclosure {
+                        id: "remote-urls-stale".into(),
+                        body: status.urls_stale.then(|| {
+                            row()
+                                .w_full()
+                                .gap(dp(10.))
+                                .child(
+                                    paragraph(
+                                        self.t("settings.remoteInput.urlsStale"),
+                                        13.,
+                                        p.red,
+                                    )
+                                    .flex_1(),
+                                )
+                                .child(
+                                    p.button("remote-restart", self.t("desktop.restartService"))
+                                        .on_press(self.click(cx, |s, _, cx| {
+                                            s.settings.remote.config = None;
+                                            s.update_remote(cx);
+                                        })),
+                                )
+                        }),
+                    });
+                    for (i, url) in status.urls.into_iter().enumerate() {
+                        let link = format!("{}/cert.mobileconfig", url.trim_end_matches('/'));
+                        inner = inner.child(
+                            self.setting(
+                                "settings.remoteInput.urlLabel",
+                                "",
+                                row()
+                                    .gap(dp(7.))
+                                    .child(p.button(("url", i), url.clone()).on_press(self.click(
+                                        cx,
+                                        move |s, _, cx| {
+                                            if let Some(pin) = &s.settings.remote.pin {
+                                                s.copy(
+                                                    format!(
+                                                        "{url}\n{}: {}",
+                                                        s.t("settings.remoteInput.pinLabel"),
+                                                        pin.expose_secret()
+                                                    ),
+                                                    cx,
+                                                );
+                                            } else {
+                                                s.copy(url.clone(), cx)
+                                            }
+                                        },
+                                    )))
+                                    .child(
+                                        p.tool(
+                                            ("cert", i),
+                                            "link",
+                                            self.t("settings.remoteInput.certSetupLink"),
+                                        )
+                                        .on_press(self.click(cx, move |s, _, cx| {
+                                            s.copy(link.clone(), cx)
+                                        })),
+                                    ),
+                            ),
+                        );
+                    }
+                    let pin = state
+                        .pin
+                        .as_ref()
+                        .map(|pin| pin.expose_secret().to_owned())
+                        .unwrap_or_else(|| "…".into());
+                    inner
+                        .child(
+                            self.setting(
+                                "settings.remoteInput.pinLabel",
+                                "",
+                                row()
+                                    .gap(dp(12.))
+                                    .child(
+                                        p.numeric(pin, 18., p.ink)
+                                            .min_w(dp(72.))
+                                            .justify_end()
+                                            .flex_shrink_0()
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(
+                                        p.button(
+                                            "renew",
+                                            self.t("settings.remoteInput.regeneratePin"),
+                                        )
+                                        .on_press(self.click(cx, |s, _, cx| {
+                                            s.load_pairing_code(true, cx)
+                                        })),
+                                    ),
+                            ),
+                        )
+                        .child(crate::motion::Disclosure {
+                            id: "remote-pin-error".into(),
+                            body: state.pin_error.clone().map(|err| {
+                                row()
+                                    .w_full()
+                                    .pt(dp(4.))
+                                    .gap(dp(10.))
+                                    .child(paragraph(err, 12.5, p.red).flex_1())
+                                    .child(
+                                        p.button("retry-pin", self.t("emptyStates.tryAgain"))
+                                            .on_press(self.click(cx, |s, _, cx| {
+                                                s.load_pairing_code(false, cx)
+                                            })),
+                                    )
+                            }),
+                        })
+                        .child(paragraph(
+                            self.t("settings.remoteInput.securityHint"),
+                            13.,
+                            p.muted,
+                        ))
+                        .child(paragraph(
+                            self.t("settings.remoteInput.certTrustWarning"),
+                            13.,
+                            p.muted,
+                        ))
+                }
+            }
+        };
+        card.child(crate::motion::Disclosure {
+            id: "remote-status-body".into(),
+            body: Some(body),
+        })
     }
 }

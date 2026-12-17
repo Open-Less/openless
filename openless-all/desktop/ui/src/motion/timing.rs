@@ -64,13 +64,30 @@ pub const LIST_OFFSET: f32 = 8.0;
 pub const LIST_STAGGER_MS: f32 = 30.0;
 pub const LIST_STAGGER_CAP: f32 = 8.0;
 
-pub const TOAST_OFFSET: f32 = 12.0;
+pub const EASE_TOAST_ENTER: Ease = Ease(0.25, 0.1, 0.25, 1.0);
+pub const EASE_IOS_SHEET: Ease = Ease(0.32, 0.72, 0.0, 1.0);
+
+pub const TOAST_OFFSET: f32 = 10.0;
+pub const TOAST_EXIT_OFFSET: f32 = 6.0;
 pub const TOAST_START_SCALE: f32 = 0.96;
-pub const TOAST_DURATION_MS: f32 = 220.0;
+pub const TOAST_DURATION_MS: f32 = 500.0;
 pub const TOAST_STIFFNESS: f32 = 600.0;
 pub const TOAST_DAMPING: f32 = 30.0;
-pub const TOAST_OPACITY_MS: f32 = 150.0;
-pub const TOAST_EXIT_MS: f32 = 150.0;
+pub const TOAST_OPACITY_MS: f32 = 320.0;
+pub const TOAST_EXIT_MS: f32 = 220.0;
+pub const TOAST_SHEEN_MS: f32 = 900.0;
+pub const TOAST_MORPH_WIDTH_MS: f32 = 380.0;
+pub const TOAST_LINE_OUT_MS: f32 = 180.0;
+pub const TOAST_LINE_IN_DELAY_MS: f32 = 100.0;
+pub const TOAST_LINE_IN_END_MS: f32 = 400.0;
+pub const TOAST_ICON_SWAP_MS: f32 = 320.0;
+
+pub const NOTIF_ENTER_MS: f32 = 560.0;
+pub const NOTIF_ENTER_OFFSET: f32 = 56.0;
+pub const NOTIF_EXPAND_MS: f32 = 380.0;
+pub const NOTIF_DISMISS_MS: f32 = 260.0;
+pub const NOTIF_DISMISS_OFFSET_X: f32 = 48.0;
+pub const NOTIF_CLOSE_GAP_MS: f32 = 400.0;
 
 pub const PAGE_DURATION_MS: f32 = 360.0;
 pub const PAGE_OPACITY_MS: f32 = 220.0;
@@ -91,6 +108,7 @@ pub const BACKDROP_DURATION_MS: f32 = DURATION_MD_MS;
 pub const DURATION_HOVER_MS: f32 = 120.0;
 pub const DURATION_SM_MS: f32 = 200.0;
 pub const DURATION_SM_EXIT_MS: f32 = 140.0;
+pub const MORPH_WIDTH_MS: f32 = 240.0;
 pub const DURATION_MD_MS: f32 = 300.0;
 pub const DURATION_MD_EXIT_MS: f32 = 200.0;
 pub const DURATION_LG_MS: f32 = 380.0;
@@ -577,9 +595,16 @@ mod tests {
         assert!(PREVIEW_EXIT_MS < PREVIEW_DURATION_MS);
         assert!(DRAWER_EXIT_MS < DRAWER_DURATION_MS);
         assert!(TOAST_EXIT_MS < TOAST_DURATION_MS);
+        assert_eq!(TOAST_DURATION_MS, 500.0);
+        assert_eq!(TOAST_EXIT_MS, 220.0);
+        assert_eq!(NOTIF_ENTER_MS, 560.0);
+        assert_eq!(NOTIF_EXPAND_MS, 380.0);
+        assert_eq!(NOTIF_DISMISS_MS, 260.0);
+        assert_eq!(NOTIF_CLOSE_GAP_MS, 400.0);
         assert!(TOOLTIP_EXIT_MS < TOOLTIP_DURATION_MS);
         assert!(PAGE_EXIT_MS < PAGE_DURATION_MS);
         assert!(SECTION_EXIT_MS < SECTION_DURATION_MS);
+        assert_eq!(MORPH_WIDTH_MS, 240.0);
         assert_eq!(REDUCED, 150.0);
 
         let (overshoot, _) = bezier_peak(EASE_OVERSHOOT, DURATION_SM_MS * 1.5);

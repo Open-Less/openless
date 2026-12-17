@@ -213,6 +213,8 @@ impl Workspace {
             move |s, _, cx| {
                 let core = s.desktop.core.clone();
                 let id = id.clone();
+                let err_recording = s.t("desktop.stopRecordingFirst").to_string();
+                let err_missing = s.t("desktop.entryUnavailable").to_string();
                 s.history.playing = None;
                 s.save_dialog(
                     cx,
@@ -228,15 +230,12 @@ impl Workspace {
                             for session in active {
                                 ensure!(
                                     id.as_deref().is_some_and(|i| i != session.to_string()),
-                                    "Stop recording before deleting its history"
+                                    "{err_recording}"
                                 );
                             }
                             let entries = core.list_history()?;
                             let ids = if let Some(id) = id {
-                                ensure!(
-                                    entries.iter().any(|r| r.id == id),
-                                    "History entry is no longer available"
-                                );
+                                ensure!(entries.iter().any(|r| r.id == id), "{err_missing}");
                                 core.delete_history(&id)?;
                                 vec![id]
                             } else {
@@ -465,6 +464,20 @@ impl Workspace {
             } else {
                 dir.unwrap().join(file)
             };
+            let display = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("openless-recording-{id}.wav"));
+            let progress_id = view
+                .update(cx, |s, cx| {
+                    let msg = s
+                        .lang
+                        .fmt("desktop.exporting", &[("name", display.clone())]);
+                    s.start_progress_toast(msg, cx)
+                })
+                .unwrap_or(0);
+            let reveal_path = path.clone();
             let exported = tokio::task::spawn_blocking(move || -> Result<()> {
                 let source = archive(&root, &id)?;
                 ensure!(
@@ -482,17 +495,49 @@ impl Workspace {
                 Ok(())
             })
             .await;
-            let _ = view.update(cx, |s, cx| {
-                let ok = matches!(exported, Ok(Ok(())));
-                s.toast(
-                    s.t(if ok {
-                        "common.saved"
-                    } else {
-                        "history.exportError"
-                    }),
-                    !ok,
-                    cx,
-                );
+            let _ = view.update(cx, |s, cx| match exported {
+                Ok(Ok(())) => {
+                    let msg = s
+                        .lang
+                        .fmt("desktop.exported", &[("name", display.clone())]);
+                    let path_display = reveal_path.display().to_string();
+                    let reveal = crate::toast::ToastAction {
+                        label: s.t("desktop.revealInFiles"),
+                        callback: std::rc::Rc::new(move |_, _, _| {
+                            crate::actions::reveal_in_file_manager(&reveal_path);
+                        }),
+                    };
+                    if !s.finish_progress_toast(
+                        progress_id,
+                        msg.clone(),
+                        crate::toast::ToastTone::Done,
+                        Some(reveal.clone()),
+                        cx,
+                    ) {
+                        let spec = crate::notifications::NotificationSpec::new(
+                            msg,
+                            path_display,
+                            crate::notifications::NotifKind::Success,
+                        )
+                        .action(crate::notifications::NotifAction::primary(
+                            reveal.label,
+                            reveal.callback,
+                        ));
+                        s.notify(spec, cx);
+                    }
+                }
+                _ => {
+                    let err_msg = s.t("history.exportError");
+                    if !s.finish_progress_toast(
+                        progress_id,
+                        err_msg.clone(),
+                        crate::toast::ToastTone::Error,
+                        None,
+                        cx,
+                    ) {
+                        s.toast(err_msg, true, cx);
+                    }
+                }
             });
         })
         .detach();
@@ -511,6 +556,7 @@ impl Workspace {
         let core = self.desktop.core.clone();
         let id = id.to_owned();
         let target = id.clone();
+        let progress_id = self.start_progress_toast(self.t("desktop.retranscribing"), cx);
         self.work(
             cx,
             async move {
@@ -522,13 +568,82 @@ impl Workspace {
                 .await
                 .map_err(anyhow::Error::msg)
             },
-            move |s, result, _| {
-                if s.history.generation != generation || s.selected.as_ref() != Some(&target) {
+            move |s, result, cx| {
+                let still_here =
+                    s.history.generation == generation && s.selected.as_ref() == Some(&target);
+                if !still_here {
+                    let open_id = target.clone();
+                    match result {
+                        Ok(_) => {
+                            let done_msg = s.t("desktop.retranscribeDone");
+                            let open_action = crate::toast::ToastAction {
+                                label: s.t("desktop.viewRecord"),
+                                callback: std::rc::Rc::new(move |s, _, cx| {
+                                    s.open_record_by_id(&open_id, cx);
+                                }),
+                            };
+                            let _ = s.finish_progress_toast(
+                                progress_id,
+                                done_msg.clone(),
+                                crate::toast::ToastTone::Done,
+                                Some(open_action.clone()),
+                                cx,
+                            );
+                            let spec = crate::notifications::NotificationSpec::new(
+                                done_msg,
+                                SharedString::default(),
+                                crate::notifications::NotifKind::Success,
+                            )
+                            .action(crate::notifications::NotifAction::primary(
+                                open_action.label,
+                                open_action.callback,
+                            ));
+                            s.notify(spec, cx);
+                        }
+                        Err(error) => {
+                            let message = error.to_string();
+                            let reason = message
+                                .strip_prefix("historyRetranscribe")
+                                .unwrap_or("Provider");
+                            let detail = s
+                                .lang
+                                .find(&format!("history.retranscribeErrors.{reason}"))
+                                .unwrap_or_else(|| s.t("history.retranscribeErrors.Provider"));
+                            let _ = s.finish_progress_toast(
+                                progress_id,
+                                s.t("emptyStates.failed.retranscribeTitle"),
+                                crate::toast::ToastTone::Error,
+                                None,
+                                cx,
+                            );
+                            let spec = crate::notifications::NotificationSpec::new(
+                                s.t("emptyStates.failed.retranscribeTitle"),
+                                detail,
+                                crate::notifications::NotifKind::Error,
+                            )
+                            .action(crate::notifications::NotifAction::primary(
+                                s.t("desktop.viewRecord"),
+                                std::rc::Rc::new(move |s, _, cx| {
+                                    s.open_record_by_id(&open_id, cx);
+                                }),
+                            ));
+                            s.notify(spec, cx);
+                        }
+                    }
                     return;
                 }
                 s.history.pending = None;
-                s.history.recognition = Some(match result {
-                    Ok(value) => Ok(value.text.into()),
+                match result {
+                    Ok(value) => {
+                        s.history.recognition = Some(Ok(value.text.into()));
+                        let _ = s.finish_progress_toast(
+                            progress_id,
+                            s.t("desktop.retranscribeDone"),
+                            crate::toast::ToastTone::Done,
+                            None,
+                            cx,
+                        );
+                    }
                     Err(error) => {
                         let message = error.to_string();
                         let reason = message
@@ -537,12 +652,20 @@ impl Workspace {
                         if reason == "Missing" {
                             s.history.audio_missing = true;
                         }
-                        Err(s
+                        let detail = s
                             .lang
                             .find(&format!("history.retranscribeErrors.{reason}"))
-                            .unwrap_or_else(|| s.t("history.retranscribeErrors.Provider")))
+                            .unwrap_or_else(|| s.t("history.retranscribeErrors.Provider"));
+                        s.history.recognition = Some(Err(detail));
+                        let _ = s.finish_progress_toast(
+                            progress_id,
+                            s.t("emptyStates.failed.retranscribeTitle"),
+                            crate::toast::ToastTone::Error,
+                            None,
+                            cx,
+                        );
                     }
-                });
+                }
             },
         );
     }

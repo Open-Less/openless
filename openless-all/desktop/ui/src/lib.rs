@@ -18,7 +18,9 @@ mod empty;
 mod error_map;
 mod hover;
 mod motion;
+mod notifications;
 mod skeleton;
+mod toast;
 mod widgets;
 
 mod capsule;
@@ -587,7 +589,22 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                         if result.is_ok()
                             && let Err(error) = platform.start(&s.desktop.core)
                         {
-                            s.toast(error.to_string(), true, cx);
+                            let body = error.to_string();
+                            let spec = crate::notifications::NotificationSpec::new(
+                                s.t("desktop.hotkeyFailedTitle"),
+                                body,
+                                crate::notifications::NotifKind::Error,
+                            )
+                            .key("platform-start-failed")
+                            .decision()
+                            .action(crate::notifications::NotifAction::primary(
+                                s.t("desktop.openPermissions"),
+                                std::rc::Rc::new(|s, _, cx| {
+                                    s.go(Page::Settings, cx);
+                                    s.route_settings("privacy", "", cx);
+                                }),
+                            ));
+                            s.notify(spec, cx);
                         }
                         s.started(result, cx);
                     }
@@ -619,7 +636,14 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     HostMessage::Action(HostAction::OpenSystemSettings(pane)) => {
                         s.open_permission(&pane, cx)
                     }
-                    HostMessage::Action(HostAction::Notify(text)) => s.toast(text, true, cx),
+                    HostMessage::Action(HostAction::Notify(text)) => {
+                        let spec = crate::notifications::NotificationSpec::new(
+                            s.t("desktop.systemNoticeTitle"),
+                            text,
+                            crate::notifications::NotifKind::Warning,
+                        );
+                        s.notify(spec, cx);
+                    }
                     HostMessage::Action(HostAction::ShowMain | HostAction::FocusMain) => {}
                     HostMessage::Action(
                         HostAction::ShowSelectionPreview | HostAction::HideSelectionPreview,
@@ -633,7 +657,11 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     HostMessage::Action(HostAction::RequestRestart) => s.request_restart(cx),
                     HostMessage::Action(HostAction::ShowLessComputer) => {
                         s.desktop.core.services().less_computer.cancel_pending();
-                        s.toast(s.t("desktop.agentRetired"), false, cx);
+                        s.toast_status(
+                            s.t("desktop.agentRetired"),
+                            crate::toast::ToastTone::Warning,
+                            cx,
+                        );
                     }
                     HostMessage::UsageChanged => {
                         if s.page == Page::Usage {

@@ -27,6 +27,7 @@ enum Tab {
     Polish,
     Recognition,
 }
+#[derive(Clone)]
 struct Polished {
     text: SharedString,
     pack: String,
@@ -50,6 +51,7 @@ pub struct History {
     tab_dir: i8,
     originals: Option<HashSet<String>>,
     visible: Vec<usize>,
+    visible_ids: Vec<String>,
     can_clear: bool,
     query: String,
     notes: bool,
@@ -68,6 +70,7 @@ pub struct History {
     audio_duration: Option<u64>,
     learning: Option<(String, String, LearningResult)>,
     learning_done: Option<String>,
+    learning_error: Option<SharedString>,
     content: ScrollHandle,
     panels: crate::motion::Surface,
     document: crate::motion::Surface,
@@ -131,6 +134,7 @@ impl History {
         self.tab = Tab::Result;
         self.content.set_offset(Point::default());
         self.learning_done = None;
+        self.learning_error = None;
         if let Some((_, token, _)) = self.learning.take() {
             core.cancel_history_learning(&token);
         }
@@ -138,6 +142,13 @@ impl History {
     fn filter(&mut self, records: &[DictationSession], query: String, notes: bool) {
         if self.dirty || self.query != query || self.notes != notes {
             let reset = self.query != query || self.notes != notes;
+            let list = self
+                .list
+                .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, px(180.)));
+            let old = list.logical_scroll_top();
+            let anchor_id = (!reset && old.item_ix > 0)
+                .then(|| self.visible_ids.get(old.item_ix).cloned())
+                .flatten();
             self.dirty = false;
             self.can_clear = records
                 .iter()
@@ -160,13 +171,23 @@ impl History {
                 })
                 .map(|(i, _)| i)
                 .collect();
-            let list = self
-                .list
-                .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, px(180.)));
-            let old = list.logical_scroll_top();
+            self.visible_ids = self
+                .visible
+                .iter()
+                .map(|&i| records[i].id.clone())
+                .collect();
             list.reset(self.visible.len());
-            if !reset && old.item_ix < self.visible.len() {
-                list.scroll_to(old);
+            if !reset {
+                if let Some(anchor_id) = anchor_id
+                    && let Some(new_ix) = self.visible_ids.iter().position(|id| id == &anchor_id)
+                {
+                    list.scroll_to(ListOffset {
+                        item_ix: new_ix,
+                        offset_in_item: old.offset_in_item,
+                    });
+                } else if old.item_ix < self.visible.len() {
+                    list.scroll_to(old);
+                }
             }
             self.query = query;
             self.notes = notes;
@@ -410,6 +431,45 @@ impl Workspace {
         if !narrow || detail {
             panels = if let Some(i) = selected {
                 panels.child(self.history_detail(i, narrow, window, cx))
+            } else if !self.ready && !self.history_unavailable {
+                panels.child(
+                    p.card()
+                        .rounded(radius::card())
+                        .flex_1()
+                        .gap(dp(12.))
+                        .child(
+                            row()
+                                .h(dp(30.))
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .w(dp(180.))
+                                        .h(dp(14.))
+                                        .rounded(dp(7.))
+                                        .bg(p.line.opacity(0.75)),
+                                )
+                                .child(
+                                    div()
+                                        .size(dp(28.))
+                                        .rounded(radius::md())
+                                        .bg(p.line.opacity(0.6)),
+                                ),
+                        )
+                        .child(
+                            col()
+                                .flex_1()
+                                .rounded(radius::inner(radius::CARD, 16.))
+                                .border_1()
+                                .border_color(p.line.opacity(0.6))
+                                .bg(p.bg)
+                                .p(dp(16.))
+                                .child(crate::skeleton::document_lines(
+                                    "history-detail-skel",
+                                    p,
+                                    8,
+                                )),
+                        ),
+                )
             } else {
                 panels.child(
                     p.card().flex_1().child(
@@ -462,24 +522,25 @@ impl Workspace {
             false,
         );
         let rows = self.history.visible.len();
-        let mut list = p
-            .card()
-            .p(dp(12.))
-            .gap(dp(12.))
-            .rounded(radius::card())
-            .overflow_hidden()
-            .size_full()
-            .child(search);
-        if !notes
+        let show_originals = !notes
             && (self.history.originals.is_some()
                 || self
                     .history
                     .visible
                     .iter()
-                    .any(|&i| source_available(&self.records[i])))
-        {
-            list = list.child(self.original_buttons_for(ws));
-        }
+                    .any(|&i| source_available(&self.records[i])));
+        let mut list = p
+            .card()
+            .p(dp(12.))
+            .rounded(radius::card())
+            .overflow_hidden()
+            .size_full()
+            .child(search)
+            .child(crate::motion::Disclosure {
+                id: "history-originals-bar".into(),
+                body: show_originals
+                    .then(|| div().pt(dp(12.)).child(self.original_buttons_for(ws))),
+            });
         if rows > 0 {
             let ws_rows = ws.clone();
             list = list.child(
@@ -499,6 +560,7 @@ impl Workspace {
                             .unwrap_or_else(|| div().into_any_element())
                     },
                 )
+                .mt(dp(12.))
                 .flex_1()
                 .min_h_0(),
             );
@@ -513,20 +575,27 @@ impl Workspace {
                     s.refresh(crate::shell::Refresh::History, cx)
                 }),
             ));
-        } else if self.loading || !self.ready {
+        } else if !self.ready {
             let skel_rows = crate::skeleton::fill_rows(
                 (self.size.height - 180.).max(310.),
-                62.,
-                6,
-                18,
+                99.,
+                4,
+                14,
             );
             list = list.child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .pt(dp(4.))
-                    .child(crate::skeleton::list_rows("history-list-skel", p, skel_rows)),
+                    .mt(dp(12.))
+                    .child(crate::skeleton::list_rows_sized(
+                        "history-list-skel",
+                        p,
+                        skel_rows,
+                        95.,
+                        4.,
+                        true,
+                    )),
             );
         } else if !self.history.query.is_empty() {
             list = list.child(
@@ -593,62 +662,75 @@ impl Workspace {
     fn original_buttons_for(&self, ws: &Entity<Workspace>) -> Div {
         let p = self.p;
         let selecting = self.history.originals.is_some();
-        row()
-            .gap(dp(5.))
-            .flex_wrap()
+        let toggle_label = self.t(if selecting {
+            "common.cancel"
+        } else {
+            "history.selectOriginals"
+        });
+        col()
+            .w_full()
             .child(
-                p.button(
-                    "toggle-originals",
-                    self.t(if selecting {
-                        "common.cancel"
-                    } else {
-                        "history.selectOriginals"
-                    }),
-                )
-                .on_press(Self::ws_click(ws, move |s, _, cx| {
-                    s.history.originals = (!selecting).then(HashSet::new);
-                    cx.notify();
-                })),
+                row().gap(dp(6.)).child(
+                    p.morph(
+                        "toggle-originals-morph",
+                        p.control("toggle-originals")
+                            .bg(p.surface)
+                            .named(toggle_label.clone())
+                            .on_press(Self::ws_click(ws, move |s, _, cx| {
+                                s.history.originals = (!selecting).then(HashSet::new);
+                                cx.notify();
+                            })),
+                        toggle_label,
+                        p.text,
+                    ),
+                ),
             )
-            .when(selecting, |d| {
-                d.child(
-                    p.button("select-originals", self.t("history.selectAllOriginals"))
-                        .on_press(Self::ws_click(ws, |s, _, cx| {
-                            s.history.originals = Some(
-                                s.history
-                                    .visible
-                                    .iter()
-                                    .map(|&i| &s.records[i])
-                                    .filter(|r| source_available(r))
-                                    .map(|r| r.id.clone())
-                                    .collect(),
-                            );
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    p.primary("copy-originals", self.t("history.copyOriginals"))
-                        .on_press(Self::ws_click(ws, |s, _, cx| {
-                            let text = s
-                                .history
-                                .visible
-                                .iter()
-                                .map(|&i| &s.records[i])
-                                .filter(|r| {
-                                    s.history
-                                        .originals
-                                        .as_ref()
-                                        .is_some_and(|ids| ids.contains(&r.id))
-                                })
-                                .map(|r| r.raw_transcript.as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n\n");
-                            if !text.is_empty() {
-                                s.copy(text, cx);
-                                s.history.originals = None;
-                            }
-                        })),
-                )
+            .child(crate::motion::Disclosure {
+                id: "history-originals-actions".into(),
+                body: selecting.then(|| {
+                    row()
+                        .pt(dp(6.))
+                        .gap(dp(6.))
+                        .flex_wrap()
+                        .child(
+                            p.button("select-originals", self.t("history.selectAllOriginals"))
+                                .on_press(Self::ws_click(ws, |s, _, cx| {
+                                    s.history.originals = Some(
+                                        s.history
+                                            .visible
+                                            .iter()
+                                            .map(|&i| &s.records[i])
+                                            .filter(|r| source_available(r))
+                                            .map(|r| r.id.clone())
+                                            .collect(),
+                                    );
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            p.primary("copy-originals", self.t("history.copyOriginals"))
+                                .on_press(Self::ws_click(ws, |s, _, cx| {
+                                    let text = s
+                                        .history
+                                        .visible
+                                        .iter()
+                                        .map(|&i| &s.records[i])
+                                        .filter(|r| {
+                                            s.history
+                                                .originals
+                                                .as_ref()
+                                                .is_some_and(|ids| ids.contains(&r.id))
+                                        })
+                                        .map(|r| r.raw_transcript.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n\n");
+                                    if !text.is_empty() {
+                                        s.copy(text, cx);
+                                        s.history.originals = None;
+                                    }
+                                })),
+                        )
+                }),
             })
     }
 
@@ -682,6 +764,7 @@ impl Workspace {
                 None => "quickNote.emptyTitle",
             })
         };
+        let show_check = self.history.originals.is_some() && source_available(r);
         let check = self
             .history
             .originals
@@ -705,11 +788,11 @@ impl Workspace {
                             cx.notify();
                         }
                     }))
+                    .into_any_element()
             });
         row()
             .id(("history", i))
             .w_full()
-            .gap(dp(8.))
             .mb(dp(4.))
             .rounded(radius::inner(radius::CARD, 12.))
             .border_1()
@@ -721,7 +804,12 @@ impl Workspace {
                 |d| d.bg(p.surface).border_color(p.line),
                 |d| d.hover(move |s| s.bg(p.hover.opacity(0.7))),
             )
-            .children(check)
+            .child(crate::motion::RevealX {
+                id: ("original-slot", i).into(),
+                open: show_check,
+                width_dp: 26.,
+                body: check,
+            })
             .child(
                 col()
                     .flex_1()
@@ -740,16 +828,26 @@ impl Workspace {
                         p.body(summary, 12., p.text)
                             .line_height(dp(17.4))
                             .line_clamp(2)
+                            .text_ellipsis()
                             .max_h(dp(35.))
                             .overflow_hidden(),
                     )
-                    .child(
-                        row().child(
-                            p.badge(self.history_style(r))
+                    .child({
+                        let style_label = self.history_style(r);
+                        row().min_w_0().child(
+                            p.badge(style_label.clone())
                                 .max_w_full()
-                                .overflow_hidden(),
-                        ),
-                    ),
+                                .min_w_0()
+                                .truncate()
+                                .hover_if_truncated_inset(
+                                    p,
+                                    11.,
+                                    FontWeight::NORMAL,
+                                    16.,
+                                    style_label,
+                                ),
+                        )
+                    }),
             )
             .on_press(Self::ws_click(ws, move |s, w, cx| {
                 let target = s
@@ -793,6 +891,27 @@ impl Workspace {
         self.history.reveal = reveal;
         self.history.detail = true;
         cx.notify()
+    }
+    pub(super) fn open_record_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some((idx, source)) = self
+            .records
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.id == id)
+            .map(|(i, r)| (i, r.source))
+        else {
+            self.go(Page::History, cx);
+            return;
+        };
+        self.go(
+            if source == HistorySource::QuickNote {
+                Page::QuickNote
+            } else {
+                Page::History
+            },
+            cx,
+        );
+        self.select_record(idx, true, cx);
     }
     pub(crate) fn history_key(
         &mut self,

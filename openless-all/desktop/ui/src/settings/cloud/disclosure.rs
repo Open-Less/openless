@@ -47,20 +47,21 @@ impl Workspace {
                 .check(&self.desktop.core)
                 .is_ok_and(|v| !v.enabled && !v.recovery_required)
             {
-                self.dialog(
+                let spec = crate::notifications::NotificationSpec::new(
                     self.t("cloudSyncE2ee.setupPromptTitle"),
                     self.t("cloudSyncE2ee.setupPromptBody"),
+                    crate::notifications::NotifKind::Sync,
+                )
+                .key("cloud-sync-setup")
+                .action(crate::notifications::NotifAction::secondary(
+                    self.t("cloudSyncE2ee.setupPromptLater"),
+                    std::rc::Rc::new(|_, _, _| {}),
+                ))
+                .action(crate::notifications::NotifAction::primary(
                     self.t("cloudSyncE2ee.setupPromptOpen"),
-                    vec![],
-                    w,
-                    cx,
-                    |s, _, _, cx| {
-                        s.confirmed(cx);
-                        s.open_settings("cloudServices", "", cx)
-                    },
-                );
-                self.dialog_options(480., false, true);
-                self.dialog_dismiss_label(self.t("cloudSyncE2ee.setupPromptLater"));
+                    std::rc::Rc::new(|s, _, cx| s.open_settings("cloudServices", "", cx)),
+                ));
+                self.notify(spec, cx);
                 return;
             }
         }
@@ -152,8 +153,15 @@ impl Workspace {
                     col()
                         .gap(dp(5.))
                         .flex_shrink_0()
-                        .child(paragraph(title, 14., p.ink).font_weight(FontWeight::SEMIBOLD))
-                        .child(paragraph(body, 13., p.secondary)),
+                        .child(
+                            paragraph(title, 14., p.ink)
+                                .text_wrap_balance()
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            paragraph(body, 13., p.secondary)
+                                .max_w(Palette::prose_max_w(13., 40.)),
+                        ),
                 )
             });
             col()
@@ -163,28 +171,32 @@ impl Workspace {
                     paragraph(s.t("syncDisclosure.apiKeyNotice"), 14., p.ink)
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(paragraph(
-                    s.t("syncDisclosure.apiProviderUse"),
-                    13.,
-                    p.secondary,
-                ))
-                .child(paragraph(s.t("syncDisclosure.intro"), 13., p.secondary))
-                .child(label(CONSENT_VERSION, 12., p.muted))
+                .child(
+                    paragraph(s.t("syncDisclosure.apiProviderUse"), 13., p.secondary)
+                        .max_w(Palette::prose_max_w(13., 40.)),
+                )
+                .child(
+                    paragraph(s.t("syncDisclosure.intro"), 13., p.secondary)
+                        .max_w(Palette::prose_max_w(13., 40.)),
+                )
+                .child(p.numeric(CONSENT_VERSION, 12., p.muted))
                 .children(sections)
-                .child(paragraph(
-                    s.t("syncDisclosure.draftBoundary"),
-                    13.,
-                    p.secondary,
-                ))
-                .child(paragraph(
-                    s.t(if updated {
-                        "syncDisclosure.cancelHint"
-                    } else {
-                        "syncDisclosure.firstTimeCancelHint"
-                    }),
-                    13.,
-                    p.secondary,
-                ))
+                .child(
+                    paragraph(s.t("syncDisclosure.draftBoundary"), 13., p.secondary)
+                        .max_w(Palette::prose_max_w(13., 40.)),
+                )
+                .child(
+                    paragraph(
+                        s.t(if updated {
+                            "syncDisclosure.cancelHint"
+                        } else {
+                            "syncDisclosure.firstTimeCancelHint"
+                        }),
+                        13.,
+                        p.secondary,
+                    )
+                    .max_w(Palette::prose_max_w(13., 40.)),
+                )
                 .child(s.review_check(
                     if updated {
                         "syncDisclosure.checkbox"

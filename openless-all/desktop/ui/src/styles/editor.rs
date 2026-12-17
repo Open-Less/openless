@@ -184,6 +184,17 @@ impl Editor {
         w: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Self {
+        Self::new_with_opened(pack, selection, lang, Instant::now(), w, cx)
+    }
+
+    fn new_with_opened(
+        pack: StylePack,
+        selection: bool,
+        lang: crate::locale::Language,
+        opened: Instant,
+        w: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
         use Property::*;
         let fields = [
             Name,
@@ -230,7 +241,7 @@ impl Editor {
             scroll: ScrollHandle::new(),
             focused: None,
             reveal: Default::default(),
-            opened: Instant::now(),
+            opened,
             quit: false,
         }
     }
@@ -265,7 +276,7 @@ fn example_title(lang: crate::locale::Language, i: usize) -> SharedString {
 
 impl Workspace {
     pub(crate) fn style_editor_open(&self) -> bool {
-        self.packs.editor.is_some()
+        self.packs.editor.is_some() || self.packs.creating
     }
 
     pub(crate) fn edit_style(
@@ -283,7 +294,13 @@ impl Workspace {
             }
             return;
         }
+        let opened = Instant::now();
         self.packs.creating = true;
+        self.packs.creating_epoch += 1;
+        self.packs.creating_opened = Some(opened);
+        let epoch = self.packs.creating_epoch;
+        self.ui.change_surface();
+        w.focus(&self.focus);
         let mut template: StylePack =
             serde_json::from_value(DEFAULTS["template"].clone()).expect("shared style template");
         template.id.clear();
@@ -298,21 +315,39 @@ impl Workspace {
                 .map_err(anyhow::Error::from)
                 .and_then(|r| r.map_err(Into::into));
             let _ = view.update_in(cx, |s, w, cx| {
-                s.packs.creating = false;
+                let active = s.packs.creating && s.packs.creating_epoch == epoch;
+                if active {
+                    s.packs.creating = false;
+                }
+                let opened = if active {
+                    s.packs.creating_opened.take().unwrap_or_else(Instant::now)
+                } else {
+                    Instant::now()
+                };
                 match result {
                     Ok(pack) => {
                         s.show_saved_style(&pack);
-                        if s.page == Page::Styles && page == s.changed && !s.has_dialog() {
-                            s.open_style_editor(pack, w, cx);
+                        if active && s.page == Page::Styles && page == s.changed && !s.has_dialog()
+                        {
+                            s.open_style_editor_with_opened(pack, opened, false, w, cx);
+                        } else if active {
+                            s.ui.change_surface();
+                            s.ui.refocus = true;
                         }
                         s.toast(s.t("style.pack.createSuccess"), false, cx)
                     }
-                    Err(e) => s.toast(
-                        s.lang
-                            .fmt("style.pack.createFailed", &[("err", e.to_string())]),
-                        true,
-                        cx,
-                    ),
+                    Err(e) => {
+                        if active {
+                            s.ui.change_surface();
+                            s.ui.refocus = true;
+                        }
+                        s.toast(
+                            s.lang
+                                .fmt("style.pack.createFailed", &[("err", e.to_string())]),
+                            true,
+                            cx,
+                        );
+                    }
                 }
                 cx.notify();
             });
@@ -331,8 +366,27 @@ impl Workspace {
         }
     }
     fn open_style_editor(&mut self, pack: StylePack, w: &mut Window, cx: &mut Context<Self>) {
-        self.ui.change_surface();
-        self.packs.editor = Some(Editor::new(pack, self.packs.selection, self.lang, w, cx));
+        self.open_style_editor_with_opened(pack, Instant::now(), true, w, cx);
+    }
+    fn open_style_editor_with_opened(
+        &mut self,
+        pack: StylePack,
+        opened: Instant,
+        change_surface: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if change_surface {
+            self.ui.change_surface();
+        }
+        self.packs.editor = Some(Editor::new_with_opened(
+            pack,
+            self.packs.selection,
+            self.lang,
+            opened,
+            w,
+            cx,
+        ));
         w.focus(&self.focus);
         self.queue_style_preview(cx);
         if !self.prefs.marketplace_dev_login.trim().is_empty() {
@@ -416,6 +470,29 @@ impl Workspace {
         cx.notify();
     }
 
+    fn insert_style_example(
+        &mut self,
+        index: usize,
+        example: StylePackExample,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(e) = self.packs.editor.as_mut().filter(|e| !e.saving) else {
+            return;
+        };
+        let pos = index.min(e.examples.len());
+        let hint = example_title(self.lang, pos);
+        let fields = Editor::example(&example, hint, w, cx);
+        e.examples.insert(pos, fields);
+        e.draft.examples.insert(pos, example);
+        for (idx, group) in e.examples.iter().enumerate().skip(pos) {
+            group[0].update(cx, |v, cx| {
+                v.set_placeholder(example_title(self.lang, idx), w, cx)
+            });
+        }
+        cx.notify();
+    }
+
     fn remove_style_example(&mut self, key: EntityId, w: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.packs.editor.as_mut().filter(|e| !e.saving) else {
             return;
@@ -431,7 +508,7 @@ impl Workspace {
             .iter()
             .any(|v| v.read(cx).focus_handle(cx).is_focused(w));
         e.examples.remove(i);
-        e.draft.examples.remove(i);
+        let removed = e.draft.examples.remove(i);
         for (index, group) in e.examples.iter().enumerate().skip(i) {
             group[0].update(cx, |v, cx| {
                 v.set_placeholder(example_title(self.lang, index), w, cx)
@@ -444,6 +521,13 @@ impl Workspace {
                 w.focus(&self.focus);
             }
         }
+        self.toast_undo(
+            self.t("desktop.exampleRemoved"),
+            std::rc::Rc::new(move |s, w, cx| {
+                s.insert_style_example(i, removed.clone(), w, cx);
+            }),
+            cx,
+        );
         cx.notify();
     }
 
@@ -451,13 +535,25 @@ impl Workspace {
         let Some(e) = self.packs.editor.as_ref().filter(|e| !e.saving) else {
             return;
         };
+        let prev_draft = e.draft.clone();
         let pack = self
             .styles
             .iter()
             .find(|p| p.id == e.initial.id)
             .unwrap_or(&e.initial)
             .clone();
+        let initial_pack = pack.clone();
         self.replace_style_form(pack, w, cx);
+        self.toast_undo(
+            self.t("desktop.draftReverted"),
+            std::rc::Rc::new(move |s, w, cx| {
+                s.replace_style_form(prev_draft.clone(), w, cx);
+                if let Some(ed) = s.packs.editor.as_mut() {
+                    ed.initial = initial_pack.clone();
+                }
+            }),
+            cx,
+        );
     }
     fn replace_style_form(&mut self, pack: StylePack, w: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.packs.editor.as_mut() else {
@@ -489,13 +585,26 @@ impl Workspace {
     }
 
     pub(crate) fn save_style(&mut self, publish: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.save_style_with(publish, false, w, cx);
+    }
+
+    pub(super) fn save_style_with(
+        &mut self,
+        publish: bool,
+        export: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(e) = self.packs.editor.as_mut().filter(|e| !e.saving) else {
             return;
         };
         if !e.dirty() {
+            let id = e.initial.id.clone();
             if publish {
-                let id = e.initial.id.clone();
                 self.publish(&id, None, w, cx);
+            }
+            if export {
+                self.export_style(&id, cx);
             }
             return;
         }
@@ -526,9 +635,14 @@ impl Workspace {
                             s.replace_style_form(saved.clone(), w, cx);
                         }
                         s.show_saved_style(&saved);
-                        s.toast(s.t("style.pack.saveSuccess"), false, cx);
+                        if !export {
+                            s.toast(s.t("style.pack.saveSuccess"), false, cx);
+                        }
                         if publish && !s.packs.editor.as_ref().is_some_and(|e| e.quit) {
                             s.publish(&saved.id, None, w, cx);
+                        }
+                        if export {
+                            s.export_style(&saved.id, cx);
                         }
                     }
                     Err(err) => {
@@ -568,6 +682,18 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.packs.editor.is_none() && self.packs.creating {
+            self.packs.creating = false;
+            self.packs.creating_opened = None;
+            self.packs.creating_epoch += 1;
+            self.ui.change_surface();
+            self.ui.refocus = true;
+            cx.notify();
+            if quit {
+                self.request_quit(cx);
+            }
+            return;
+        }
         let Some(e) = self.packs.editor.as_ref().filter(|e| !e.saving) else {
             return;
         };

@@ -8,6 +8,7 @@ import {
   type ContributionLevel,
 } from '../../ui/controls/GitHubActivity';
 import { useActivityAppRanking } from './useActivityAppRanking';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import './overview.css';
 
 function localDateKey(date: Date): string {
@@ -87,7 +88,9 @@ export function ActivityHeatmap({
         style={{ width: '100%' }}
         summary={
           <aside className="ol-overview-year" aria-label={t('overview.activityYearTitle')}>
-            <p className="ol-overview-year-title">{t('overview.activityYearTitle')}</p>
+            <p className="ol-overview-year-title">
+              <HeadingText>{t('overview.activityYearTitle')}</HeadingText>
+            </p>
             <dl className="ol-overview-year-stats">
               <div className="ol-overview-year-stat">
                 <dt className="ol-overview-year-label">{t('overview.activityActiveDays')}</dt>

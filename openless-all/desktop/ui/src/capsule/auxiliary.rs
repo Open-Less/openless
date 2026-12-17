@@ -35,6 +35,18 @@ impl Workspace {
         text: SharedString,
         cx: &mut Context<Self>,
     ) {
+        if phase == Phase::Error && text.chars().count() > 26 {
+            let spec = crate::notifications::NotificationSpec::new(
+                self.t("desktop.selectionNoticeTitle"),
+                text.clone(),
+                crate::notifications::NotifKind::Warning,
+            )
+            .action(crate::notifications::NotifAction::primary(
+                self.t("desktop.viewHistory"),
+                std::rc::Rc::new(|s, _, cx| s.go(crate::shell::Page::History, cx)),
+            ));
+            self.notify(spec, cx);
+        }
         if self.overlay.audio.is_none() && !self.overlay.preview {
             self.selection_notice(phase, text, 0, cx);
         } else {

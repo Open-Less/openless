@@ -32,6 +32,7 @@ import {
 } from './navigation';
 import { getPage, Overview } from './pages';
 import { Button } from '../../ui/controls/Button';
+import { HeadingText } from '../../ui/layout/HeadingText';
 
 interface FloatingShellProps {
   os?: OS;
@@ -315,6 +316,7 @@ function MobileTopBar({
         />
         <span
           style={{
+            minWidth: 0,
             fontSize: 16,
             fontWeight: 'var(--ol-font-weight-semibold)',
             letterSpacing: '-0.02em',
@@ -512,16 +514,17 @@ function ProviderSetupPrompt({
           <Icon name="settings" size={17} />
         </div>
         <div
+          className="ol-modal-title"
           style={{
             fontSize: 14,
             fontWeight: 'var(--ol-font-weight-semibold)',
             color: 'var(--ol-ink)',
           }}
         >
-          {t('shell.providerPrompt.title')}
+          <HeadingText>{t('shell.providerPrompt.title')}</HeadingText>
         </div>
       </div>
-      <div style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.55 }}>
+      <div className="ol-text-description" style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.55 }}>
         {t('shell.providerPrompt.body')}
       </div>
       <Button
