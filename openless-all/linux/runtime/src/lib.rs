@@ -140,25 +140,39 @@ pub fn run(renderer: Option<Renderer>) {
         let text_access = host.text_access.clone();
         let shortcuts = host.global_shortcuts.clone();
         let shutdown = host.shutdown.clone();
-        let shortcut_prefs = host.backend.as_ref().map(|b| b.get_preferences());
         std::thread::Builder::new()
             .name("openless-input-probe".into())
             .spawn(move || {
                 if shutdown.is_requested() {
                     return;
                 }
-                // Probe every authorizable desktop channel concurrently. A cold
-                // start used to wait for one thread at a time (and never touched
-                // IBus or a granted remote-desktop keyboard), so channels stayed
-                // off until the user enabled them one by one in settings.
+                // Probe every desktop channel that can be authorized without a
+                // user gesture, concurrently. A cold start used to wait for one
+                // channel at a time (and never touched IBus or a granted
+                // remote-desktop keyboard), so they stayed off until the user
+                // enabled them one by one in settings.
+                //
+                // Global shortcuts are *not* authorized here. `hotkeys::spawn`
+                // owns that portal session (Wayland + no ready IME hotkeys, with
+                // an X11 XGrabKey fallback). A second concurrent `enable()` would
+                // close and re-bind that session behind the hotkey manager's
+                // back, which can prompt twice and leaves the loop with a waker
+                // attached to a session it did not create. So this only reports
+                // what the owner already established.
                 let mut probes = Vec::new();
-                if let Some(prefs) = shortcut_prefs {
+                {
                     let shortcuts = shortcuts.clone();
                     probes.push(startup_probe::Probe::new("global-shortcuts", move || {
-                        shortcuts
-                            .enable(&prefs)
-                            .map(|_| "桌面全局快捷键（Portal）已自动授权".to_string())
-                            .map_err(|error| error.to_string())
+                        let status = shortcuts.status();
+                        if status["enabled"] == true {
+                            Ok("桌面全局快捷键（Portal）已就绪".to_string())
+                        } else {
+                            Err(status
+                                .get("error")
+                                .and_then(|error| error.as_str())
+                                .unwrap_or("not authorized by the hotkey manager")
+                                .to_string())
+                        }
                     }));
                 }
                 {
@@ -182,8 +196,9 @@ pub fn run(renderer: Option<Renderer>) {
                 }));
                 let outcomes = startup_probe::run_all(probes);
                 if shutdown.is_requested() {
+                    // Undo only what these probes own: the hotkey manager keeps
+                    // its own portal session and lifecycle shutdown handles it.
                     text_access.disable();
-                    shortcuts.disable();
                     openless_linux_host::ibus::disable();
                     return;
                 }

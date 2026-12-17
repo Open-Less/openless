@@ -27,6 +27,7 @@ impl Probe {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct ProbeOutcome {
     pub name: &'static str,
     pub result: Result<String, String>,
@@ -36,30 +37,41 @@ pub(crate) struct ProbeOutcome {
 /// Run every probe on its own thread and join them all. One failing or slow
 /// channel never blocks the others and never aborts the batch.
 pub(crate) fn run_all(probes: Vec<Probe>) -> Vec<ProbeOutcome> {
-    let started = Instant::now();
     let handles: Vec<_> = probes
         .into_iter()
         .map(|probe| {
             let name = probe.name;
+            // The clock starts inside the thread, so `elapsed` describes this
+            // channel only. Measuring it after the join reported the whole
+            // batch duration for whichever probe happened to finish last.
             let handle = std::thread::Builder::new()
                 .name(format!("openless-probe-{name}"))
-                .spawn(move || (probe.run)());
+                .spawn(move || {
+                    let started = Instant::now();
+                    ((probe.run)(), started.elapsed())
+                });
             (name, handle)
         })
         .collect();
     handles
         .into_iter()
         .map(|(name, handle)| {
-            let result = match handle {
+            let (result, elapsed) = match handle {
                 Ok(handle) => handle.join().unwrap_or_else(|_| {
-                    Err("probe thread panicked before reporting a result".into())
+                    (
+                        Err("probe thread panicked before reporting a result".into()),
+                        Duration::ZERO,
+                    )
                 }),
-                Err(error) => Err(format!("probe thread could not start: {error}")),
+                Err(error) => (
+                    Err(format!("probe thread could not start: {error}")),
+                    Duration::ZERO,
+                ),
             };
             ProbeOutcome {
                 name,
                 result,
-                elapsed: started.elapsed(),
+                elapsed,
             }
         })
         .collect()
@@ -142,6 +154,27 @@ mod tests {
         assert!(
             spread < Duration::from_millis(DELAY_MS / 2),
             "probes started {spread:?} apart; they were not concurrent"
+        );
+    }
+
+    #[test]
+    fn each_probe_reports_only_its_own_duration() {
+        // A slow probe must not be charged for, or bill, the fast one.
+        let probes = vec![
+            Probe::new("fast", || Ok("fast".into())),
+            Probe::new("slow", || {
+                std::thread::sleep(Duration::from_millis(80));
+                Ok("slow".into())
+            }),
+        ];
+        let outcomes = run_all(probes);
+        assert!(
+            outcomes[0].elapsed < Duration::from_millis(60),
+            "{outcomes:?}"
+        );
+        assert!(
+            outcomes[1].elapsed >= Duration::from_millis(60),
+            "{outcomes:?}"
         );
     }
 }

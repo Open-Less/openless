@@ -966,7 +966,6 @@ impl InsertionTarget {
         if expected.is_empty() {
             return WriteVerification::Written;
         }
-        let mut unchanged = true;
         for attempt in 0..3 {
             if attempt > 0 {
                 std::thread::sleep(Duration::from_millis(20));
@@ -982,7 +981,6 @@ impl InsertionTarget {
             }
             // The field changed, but not by the expected span: the application
             // rewrote or reformatted it, so a retry would risk a duplicate.
-            unchanged = false;
             if position.count != self.position.count.saturating_add(len) {
                 return WriteVerification::Unknown;
             }
@@ -998,11 +996,9 @@ impl InsertionTarget {
                 _ => WriteVerification::Unknown,
             };
         }
-        if unchanged {
-            WriteVerification::Missed
-        } else {
-            WriteVerification::Unknown
-        }
+        // Every attempt saw the identical pre-write snapshot, so no route wrote
+        // anything into this field. Any deviation returned `Unknown` above.
+        WriteVerification::Missed
     }
     pub(crate) fn insert(&self, text: &str, cancelled: &AtomicBool) -> Result<(), BackendError> {
         self.target.validate()?;
