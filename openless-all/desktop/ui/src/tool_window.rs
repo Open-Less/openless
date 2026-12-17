@@ -33,7 +33,7 @@ impl<T: Render> ToolWindow<T> {
             show: !cfg!(windows),
             focus: !cfg!(windows),
             titlebar: Some(TitlebarOptions {
-                title: Some(title),
+                title: Some(title.clone()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -44,10 +44,12 @@ impl<T: Render> ToolWindow<T> {
                 dimensions.height.min(px(minimum[1])),
             )),
             display_id,
-            app_id: Some("OpenLess".into()),
+            app_id: Some(crate::WINDOW_APP_ID.into()),
             ..Default::default()
         };
         let handle = cx.open_window(options, |w, cx| {
+            #[cfg(target_os = "linux")]
+            w.set_window_title(&title);
             crate::access::attach(w, cx);
             let view = cx.new(|cx| {
                 cx.observe_window_activation(w, |_, w, cx| crate::access::activation(w, cx))

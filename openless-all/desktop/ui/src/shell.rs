@@ -953,6 +953,9 @@ impl Workspace {
                     .pb(dp(12.))
                     .gap(dp(8.))
                     .cursor_pointer()
+                    .when(cfg!(target_os = "linux"), |brand| {
+                        brand.child(img("app/logo.png").size(dp(20.)))
+                    })
                     .child(
                         label("OpenLess", 15., p.ink)
                             .line_height(dp(18.))

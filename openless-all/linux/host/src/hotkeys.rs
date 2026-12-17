@@ -9,6 +9,7 @@ static NEXT_PRESS_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 #[derive(Default)]
 struct HotkeyPressIds {
     dictation: std::sync::atomic::AtomicU64,
+    trigger_symbol: std::sync::atomic::AtomicU32,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -309,11 +310,14 @@ fn event_from_signal(
                 0 => {
                     let press_id = next_press_id();
                     press_ids
+                        .trigger_symbol
+                        .store(symbol, std::sync::atomic::Ordering::Relaxed);
+                    press_ids
                         .dictation
                         .store(press_id, std::sync::atomic::Ordering::Release);
                     press_id
                 }
-                press_id => press_id,
+                _ => return None, // Auto-repeat while this physical press is held.
             };
             Some(LinuxHotkeyEvent::DictationPressed {
                 symbol,
@@ -330,14 +334,21 @@ fn event_from_signal(
                 .swap(0, std::sync::atomic::Ordering::AcqRel),
             at,
         }),
-        ("DictationKeyCombined", true) => Some(LinuxHotkeyEvent::DictationCombined {
-            symbol,
-            states,
-            press_id: press_ids
-                .dictation
-                .load(std::sync::atomic::Ordering::Acquire),
-            at,
-        }),
+        ("DictationKeyCombined", true) => {
+            let press_id = press_ids.dictation.load(std::sync::atomic::Ordering::Acquire);
+            // Older Fcitx addons synthesize Combined(trigger) + Released on
+            // focus loss. Only a different key constitutes a real chord.
+            let trigger = press_ids.trigger_symbol.load(std::sync::atomic::Ordering::Relaxed);
+            if press_id == 0 || symbol == trigger {
+                return None;
+            }
+            Some(LinuxHotkeyEvent::DictationCombined {
+                symbol,
+                states,
+                press_id,
+                at,
+            })
+        }
         ("QaShortcutEvent", true) => Some(LinuxHotkeyEvent::QaPressed),
         ("QuickNoteEvent", true) => Some(LinuxHotkeyEvent::QuickNotePressed),
         ("SelectionPolishEvent", true) => Some(LinuxHotkeyEvent::SelectionPolishPressed),
@@ -469,8 +480,11 @@ mod tests {
             panic!("expected dictation press")
         };
         assert_ne!(press_id, 0);
+        for member in ["DictationKeyEvent", "DictationKeyCombined"] {
+            assert_eq!(event_from_signal(member, 1, 2, true, at, &press_ids), None);
+        }
         assert!(matches!(
-            event_from_signal("DictationKeyCombined", 1, 2, true, at, &press_ids),
+            event_from_signal("DictationKeyCombined", 3, 2, true, at, &press_ids),
             Some(LinuxHotkeyEvent::DictationCombined {
                 press_id: combined_press_id,
                 ..
@@ -485,10 +499,10 @@ mod tests {
                 at,
             })
         );
-        assert!(matches!(
+        assert_eq!(
             event_from_signal("DictationKeyCombined", 1, 2, true, at, &press_ids),
-            Some(LinuxHotkeyEvent::DictationCombined { press_id: 0, .. })
-        ));
+            None
+        );
         assert_eq!(
             event_from_signal("QaShortcutEvent", 0, 0, true, at, &press_ids),
             Some(LinuxHotkeyEvent::QaPressed)

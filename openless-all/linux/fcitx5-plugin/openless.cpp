@@ -361,7 +361,8 @@ public:
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusOut,
             EventWatcherPhase::PreInputMethod, [this](Event &) {
                 if (physicalDictation_.held) {
-                    dictationKeyCombined(physicalDictation_.sym,physicalDictation_.states,true);
+                    // Focus changes can lose the key-up, but are not a second key.
+                    // Combined would cancel an already started dictation.
                     dictationKeyEvent(physicalDictation_.sym,physicalDictation_.states,false);
                 }
                 if (physicalTranslation_.held) translationModifierEvent(physicalTranslation_.sym,physicalTranslation_.states,false);

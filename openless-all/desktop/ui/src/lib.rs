@@ -264,14 +264,21 @@ fn main_options(saved: Option<WindowBounds>, cx: &mut App) -> WindowOptions {
         }),
         show: !cfg!(windows),
         focus: !cfg!(windows),
-        app_id: Some("OpenLess".into()),
+        app_id: Some(WINDOW_APP_ID.into()),
         ..Default::default()
     }
 }
+// Linux uses the case-sensitive desktop file stem for both Wayland and X11.
+const WINDOW_APP_ID: &str = if cfg!(target_os = "linux") { "openless" } else { "OpenLess" };
+
 fn focus_workspace(view: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
     main_window::register(window);
     #[cfg(target_os = "linux")]
-    x11::install_icon(window, cx);
+    {
+        // Wayland does not apply the initial TitlebarOptions to xdg_toplevel.
+        window.set_window_title("OpenLess");
+        x11::install_icon(window, cx);
+    }
     let focus = view.read(cx).focus.clone();
     window.focus(&focus);
     window.on_next_frame(move |w, cx| {

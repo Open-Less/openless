@@ -7,3 +7,4 @@ Icon=openless
 Terminal=false
 Categories=Utility;Accessibility;
 StartupNotify=true
+StartupWMClass=openless

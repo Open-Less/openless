@@ -87,6 +87,16 @@ impl LinuxPlatformApi {
     }
 }
 
+// Desktop Linux has no separate TCC-style grant. Probe the same filtered
+// capture sources as the picker; opening the stream remains authoritative.
+fn microphone_state(devices: &[MicrophoneDevice]) -> PermissionState {
+    if devices.is_empty() {
+        PermissionState::NoDevice
+    } else {
+        PermissionState::Granted
+    }
+}
+
 impl PlatformApi for LinuxPlatformApi {
     fn capabilities(&self) -> BoxFuture<'static, Result<PlatformCapabilities, BackendError>> {
         let capabilities = self.capabilities.clone();
@@ -121,9 +131,10 @@ impl PlatformApi for LinuxPlatformApi {
     fn microphone_permission(
         &self,
     ) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
-        Box::pin(async {
+        let devices = self.microphone_devices();
+        Box::pin(async move {
             Ok(PermissionSnapshot {
-                microphone: PermissionState::Unknown,
+                microphone: microphone_state(&devices.await?),
                 accessibility: PermissionState::Unsupported,
             })
         })
@@ -141,12 +152,8 @@ impl PlatformApi for LinuxPlatformApi {
     }
 
     fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async {
-            Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                "Linux microphone permission is managed by the desktop audio portal",
-            ))
-        })
+        // No OS prompt to launch. The caller rechecks microphone_permission.
+        Box::pin(async { Ok(()) })
     }
 
     fn request_accessibility_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
@@ -385,7 +392,32 @@ fn selectable_microphone(name: &str, _channels: u16) -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 mod microphone_filter_tests {
-    use super::{keep_microphone, parse_pulse_sources, selectable_microphone};
+    use super::{
+        keep_microphone, microphone_state, parse_pulse_sources, selectable_microphone,
+        LinuxPlatformApi, MicrophoneDevice, PermissionState, PlatformApi,
+    };
+
+    #[test]
+    fn permission_tracks_selectable_inputs() {
+        assert_eq!(microphone_state(&[]), PermissionState::NoDevice);
+        let input = MicrophoneDevice {
+            id: "cpal:0:USB".into(),
+            name: "USB".into(),
+            is_default: false,
+        };
+        assert_eq!(microphone_state(&[input]), PermissionState::Granted);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a desktop session with an available capture device"]
+    async fn desktop_input_is_granted_without_opening_a_stream() {
+        let api = LinuxPlatformApi::default();
+        api.request_microphone_permission().await.unwrap();
+        assert_eq!(
+            api.microphone_permission().await.unwrap().microphone,
+            PermissionState::Granted
+        );
+    }
 
     const PACTL_LIST_SOURCES: &str = "Source #57\n\
 \tName: alsa_output.pci-0000_01_00.1.pro-output-3.monitor\n\
