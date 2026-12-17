@@ -826,10 +826,22 @@ impl Workspace {
                             )
                             .into_any_element()
                     } else if self.loading || !self.ready {
+                        let skel_rows = crate::skeleton::fill_rows(
+                            (self.size.height * 0.42).max(186.),
+                            62.,
+                            3,
+                            10,
+                        );
                         div()
                             .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
                             .p(dp(12.))
-                            .child(crate::skeleton::list_rows("overview-recent-skel", p, 3))
+                            .child(crate::skeleton::list_rows(
+                                "overview-recent-skel",
+                                p,
+                                skel_rows,
+                            ))
                             .into_any_element()
                     } else {
                         div()
@@ -1107,7 +1119,7 @@ impl Workspace {
             .bg(p.bg)
             .border_1()
             .border_color(p.line)
-            .rounded(dp(16.))
+            .rounded(radius::inner(radius::CARD, 12.))
             .overflow_hidden()
             .when(progress > 0.02, |d| {
                 d.shadow(vec![BoxShadow {
@@ -1122,8 +1134,8 @@ impl Workspace {
                     .id("app-ranking")
                     .cursor_pointer()
                     .h(dp(closed_h))
-                    .px(dp(14.))
-                    .gap(dp(10.))
+                    .px(dp(16.))
+                    .gap(dp(12.))
                     .flex_shrink_0()
                     .hover(move |d| d.bg(p.surface.opacity(0.65)))
                     .child(
@@ -1207,10 +1219,10 @@ impl Workspace {
                 })
                 .children(o.apps.iter().enumerate().map(|(i, (name, count))| {
                     row()
-                        .gap(dp(10.))
+                        .gap(dp(8.))
                         .h(dp(34.))
                         .px(dp(8.))
-                        .rounded(dp(10.))
+                        .rounded(radius::inner(radius::LG, 8.))
                         .flex_shrink_0()
                         .hover(move |d| d.bg(p.surface))
                         .child(
@@ -1223,7 +1235,7 @@ impl Workspace {
                                 .size(dp(20.))
                                 .flex_shrink_0()
                                 .object_fit(ObjectFit::Contain)
-                                .rounded(dp(5.))
+                                .rounded(radius::micro())
                                 .into_any_element()
                         } else {
                             let initial: SharedString = name
@@ -1236,7 +1248,7 @@ impl Workspace {
                                 .size(dp(20.))
                                 .flex_shrink_0()
                                 .justify_center()
-                                .rounded(dp(5.))
+                                .rounded(radius::micro())
                                 .bg(p.surface)
                                 .child(
                                     label(initial, 10., p.muted).font_weight(FontWeight::SEMIBOLD),
@@ -1265,8 +1277,8 @@ impl Workspace {
             .min_w_0()
             .relative()
             .flex_shrink_0()
-            .p(dp(if compact { 10. } else { 16. }))
-            .rounded(dp(24.))
+            .p(dp(if compact { 12. } else { 16. }))
+            .rounded(radius::card())
             .h(dp(card_h))
             .bg(p.card)
             .border_1()

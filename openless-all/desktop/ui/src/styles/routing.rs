@@ -338,19 +338,38 @@ impl Workspace {
         let mut page = col().size_full().gap(dp(20.)).child(header);
         if self.packs.routing.is_none() {
             if self.packs.route_busy {
+                let skel_rows = crate::skeleton::fill_rows(
+                    (self.size.height - 210.).max(310.),
+                    62.,
+                    6,
+                    18,
+                );
                 return page.child(
                     row()
                         .flex_1()
+                        .min_h_0()
                         .gap(dp(16.))
                         .child(
                             p.card()
                                 .flex_1()
-                                .child(crate::skeleton::list_rows("routing-left-skel", p, 4)),
+                                .min_h_0()
+                                .overflow_hidden()
+                                .child(crate::skeleton::list_rows(
+                                    "routing-left-skel",
+                                    p,
+                                    skel_rows,
+                                )),
                         )
                         .child(
                             p.card()
                                 .flex_1()
-                                .child(crate::skeleton::list_rows("routing-right-skel", p, 4)),
+                                .min_h_0()
+                                .overflow_hidden()
+                                .child(crate::skeleton::list_rows(
+                                    "routing-right-skel",
+                                    p,
+                                    skel_rows,
+                                )),
                         ),
                 );
             }
@@ -498,15 +517,15 @@ impl Workspace {
                                     )
                                 });
                                 Some(
-                                    div().w_full().pb(dp(3.)).child(
+                                    div().w_full().pb(dp(4.)).child(
                                         row()
                                             .id(("member", i))
                                             .h(dp(38.))
                                             .w_full()
-                                            .rounded(dp(10.))
+                                            .rounded(radius::inner(radius::CARD, 16.))
                                             .cursor_pointer()
-                                            .px(dp(10.))
-                                            .gap(dp(10.))
+                                            .px(dp(12.))
+                                            .gap(dp(8.))
                                             .hover(move |d| d.bg(p.surface))
                                             .child(p.check(checked))
                                             .child(

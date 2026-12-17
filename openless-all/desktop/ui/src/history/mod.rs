@@ -452,7 +452,7 @@ impl Workspace {
                 gpui_component::input::Input::new(&search_state)
                     .prefix(icon("search", 14., p.muted))
                     .cleanable(true)
-                    .rounded(dp(12.))
+                    .rounded(radius::inner(radius::CARD, 12.))
                     .text_size(dp(13.))
                     .h(dp(36.)),
             ),
@@ -466,7 +466,7 @@ impl Workspace {
             .card()
             .p(dp(12.))
             .gap(dp(12.))
-            .rounded(dp(28.))
+            .rounded(radius::card())
             .overflow_hidden()
             .size_full()
             .child(search);
@@ -514,11 +514,19 @@ impl Workspace {
                 }),
             ));
         } else if self.loading || !self.ready {
+            let skel_rows = crate::skeleton::fill_rows(
+                (self.size.height - 180.).max(310.),
+                62.,
+                6,
+                18,
+            );
             list = list.child(
                 div()
                     .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
                     .pt(dp(4.))
-                    .child(crate::skeleton::list_rows("history-list-skel", p, 5)),
+                    .child(crate::skeleton::list_rows("history-list-skel", p, skel_rows)),
             );
         } else if !self.history.query.is_empty() {
             list = list.child(
@@ -683,7 +691,7 @@ impl Workspace {
                 let checked = ids.contains(&id);
                 let key = id.clone();
                 p.control(("original", i))
-                    .rounded(dp(5.))
+                    .rounded(radius::micro())
                     .size(dp(18.))
                     .border_1()
                     .border_color(p.line)
@@ -703,11 +711,11 @@ impl Workspace {
             .w_full()
             .gap(dp(8.))
             .mb(dp(4.))
-            .rounded(dp(16.))
+            .rounded(radius::inner(radius::CARD, 12.))
             .border_1()
             .border_color(transparent_black())
             .px(dp(12.))
-            .py(dp(10.))
+            .py(dp(12.))
             .when_else(
                 selected,
                 |d| d.bg(p.surface).border_color(p.line),
