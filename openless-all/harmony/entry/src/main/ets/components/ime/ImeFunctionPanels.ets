@@ -55,6 +55,9 @@ export struct ImeVoice {
 @Component
 struct AssistantPanel {
   @Prop polish: boolean = false
+  @State private styleOpen: boolean = false
+  @State private style: string = '标准'
+  private styles: string[] = ['原文', '轻度润色', '标准', '清晰结构', '正式表达']
   @LocalStorageProp('actorStudio') studio: LiveStudio = { raw: '', source: 'zh', target: 'en', preview: '', status: '', ink: [] }
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('fullAccess') access: boolean = false
@@ -73,12 +76,21 @@ struct AssistantPanel {
         Text(!this.access ? '请先开启完全访问' : '请在设置中启用输入引擎和对应功能')
         Button('设置').onClick(() => session.settings())
       } else {
-        if (!this.polish) {
-          Row({ space: 20 }) {
-            Text(this.studio.source).onClick(() => session.actorTranslationLanguage(true))
-            Text('→')
-            Text(this.studio.target).onClick(() => session.actorTranslationLanguage(false))
+        Row({ space: 10 }) {
+          if (!this.polish) {
+            Text(this.studio.source).padding(8).backgroundColor(ImeTheme.key).borderRadius(8).onClick(() => session.actorTranslationLanguage(true))
+            Text('→').fontColor(ImeTheme.label)
+            Text(this.studio.target).padding(8).backgroundColor(ImeTheme.key).borderRadius(8).onClick(() => session.actorTranslationLanguage(false))
+          } else {
+            Text('风格 · ' + this.style).padding(8).backgroundColor(ImeTheme.key).borderRadius(8).onClick(() => this.styleOpen = !this.styleOpen)
           }
+        }.width('100%').justifyContent(FlexAlign.Center)
+        if (this.polish && this.styleOpen) {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.styles, (item: string) => {
+              Text(item).fontSize('13vp').padding({ left: 12, right: 12, top: 7, bottom: 7 }).backgroundColor(item === this.style ? ImeTheme.accent : ImeTheme.key).fontColor(item === this.style ? Color.White : ImeTheme.label).borderRadius(14).onClick(() => { this.style = item; this.styleOpen = false })
+            })
+          }.width('100%').height(40)
         }
         Scroll() {
           Text(this.polish ? this.studio.aiPreview || this.studio.aiStatus || '选中文字后点击润色' :
@@ -100,6 +112,30 @@ struct AssistantPanel {
 }
 
 @Component
+struct RemoteComputerPanel {
+  @State private device: string = '选择目标电脑'
+  @State private open: boolean = false
+  private devices: string[] = ['暂无已配对电脑', '开发电脑 · 未连接']
+  build() {
+    Column({ space: 12 }) {
+      Text('输入到电脑').fontSize('18vp').fontWeight(FontWeight.Medium)
+      Text(this.device).width('100%').height(42).padding({ left: 14, right: 14 }).backgroundColor(ImeTheme.key).borderRadius(10)
+        .onClick(() => this.open = !this.open)
+      if (this.open) {
+        Column({ space: 4 }) {
+          ForEach(this.devices, (item: string) => {
+            Text(item).width('100%').height(36).padding({ left: 14 }).backgroundColor(ImeTheme.key).borderRadius(8)
+              .onClick(() => { this.device = item; this.open = false })
+          })
+        }.width('100%')
+      }
+      Text(this.device === '选择目标电脑' ? '请先在电脑端开启远程输入并完成配对' : '连接状态：未连接').fontSize('13vp').fontColor(ImeTheme.label)
+        .layoutWeight(1).textAlign(TextAlign.Center)
+    }.width('100%').height('100%').padding(12).justifyContent(FlexAlign.Start)
+  }
+}
+
+@Component
 export struct ImeFunctionPanels {
   @Link panel: string
   @Link keyboard: string
@@ -112,7 +148,8 @@ export struct ImeFunctionPanels {
   @State notice: string = ''
   private layouts: string[] = ['拼音九键', '拼音二十六键', '手写', '五笔键盘', '双拼键盘', '笔画键盘']
   private tools: string[][] = [['键盘', '表情', '剪贴板', '语音', '手写', '数字行', '润色', '翻译'],
-    ['全选', '复制', '剪切', '粘贴', '按键音', '上滑符号', '云候选', '设置']]
+    ['输入到电脑', '全选', '复制', '剪切', '粘贴', '按键音', '上滑符号', '云候选'],
+    ['设置']]
   private select(name: string): void {
     if (this.layouts.includes(name)) {
       const scheme = name === '五笔键盘' || name === '双拼键盘'
@@ -175,6 +212,7 @@ export struct ImeFunctionPanels {
       else if (this.panel === '剪贴板') { ImeClipboard() }
       else if (this.panel === '润色') { AssistantPanel({ polish: true }) }
       else if (this.panel === '翻译') { AssistantPanel({ polish: false }) }
+      else if (this.panel === '输入到电脑') { RemoteComputerPanel() }
       else { ImeInk({ panel: $panel, h: this.h }) }
     }.width('100%').height('100%')
   }
