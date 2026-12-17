@@ -636,7 +636,7 @@ where
     let rate = config.sample_rate as _;
     let stream = StreamRc::new(
         core.clone(),
-        &format!("cpal-playback-{}", std::process::id()),
+        "OpenLess playback",
         properties,
     )?;
 
@@ -897,7 +897,7 @@ where
     let rate = config.sample_rate as _;
     let stream = StreamRc::new(
         core.clone(),
-        &format!("cpal-capture-{}", std::process::id()),
+        "OpenLess microphone",
         properties,
     )?;
     let listener = stream

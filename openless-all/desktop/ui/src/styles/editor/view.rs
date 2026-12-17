@@ -287,6 +287,7 @@ impl Workspace {
                 row()
                     .gap(dp(10.))
                     .items_start()
+                    .child(self.style_artwork(pack))
                     .child(col().flex_1().gap(dp(4.)).child(title).child(paragraph(
                         description,
                         12.,
