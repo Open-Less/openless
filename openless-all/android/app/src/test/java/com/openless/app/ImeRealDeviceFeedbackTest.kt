@@ -99,6 +99,7 @@ class ImeRealDeviceFeedbackTest {
             val clipboard=service.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("copy","new content"))
             (field("clipboardHistoryListener").get(service) as android.content.ClipboardManager.OnPrimaryClipChangedListener).onPrimaryClipChanged()
+            org.junit.Assert.assertEquals("new content", OpenLessClipboardHistory.load(service).first().text)
             assertNotNull(panel.findViewWithTag<View>("ime-cand-quick-chip"))
             clipboard.clearPrimaryClip()
             (field("clipboardHistoryListener").get(service) as android.content.ClipboardManager.OnPrimaryClipChangedListener).onPrimaryClipChanged()

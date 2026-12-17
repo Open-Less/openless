@@ -104,20 +104,21 @@ class ImePrivacyBypassTest {
         val service = Robolectric.buildService(OpenLessImeService::class.java).get()
         val type = OpenLessImeService::class.java
         val manager = service.getSystemService(ClipboardManager::class.java)!!
-        val listener = type.getDeclaredField("clipboardHistoryListener").apply { isAccessible = true }
-            .get(service) as ClipboardManager.OnPrimaryClipChangedListener
         service.getSharedPreferences("openless_ime_ui", 0).edit().putBoolean("ime_actor_enabled", false).commit()
         OpenLessClipboardHistory.clearNonFavorites(service)
         assertFalse(service.isInputViewShown)
-        manager.addPrimaryClipChangedListener(listener)
+        fun attach(name: String, value: Any) = InputMethodService::class.java.getDeclaredField(name)
+            .apply { isAccessible = true }.set(service, value)
+        attach("mInputEditorInfo", EditorInfo().apply { inputType = InputType.TYPE_NULL })
+        val listener = type.getDeclaredField("clipboardHistoryListener").apply { isAccessible = true }
+            .get(service) as ClipboardManager.OnPrimaryClipChangedListener
         val copies = listOf("第一条文本", "第二条文本", "第三条文本")
+        manager.addPrimaryClipChangedListener(listener)
         try {
             copies.forEach { manager.setPrimaryClip(ClipData.newPlainText("copy", it)) }
         } finally {
             manager.removePrimaryClipChangedListener(listener)
         }
-        fun attach(name: String, value: Any) = InputMethodService::class.java.getDeclaredField(name)
-            .apply { isAccessible = true }.set(service, value)
         attach("mInputEditorInfo", EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
         attach("mIsInputViewShown", true)
         attach("mDecorViewVisible", true)
@@ -161,6 +162,8 @@ class ImePrivacyBypassTest {
         manager.setPrimaryClip(ClipData.newPlainText("actor","actor-must-not-auto-read"));listener.onPrimaryClipChanged()
         assertEquals(before,OpenLessClipboardHistory.load(service))
         prefs.edit().putBoolean("ime_actor_enabled",false).commit()
+        // Robolectric's paused clock otherwise reuses the private clip's timestamp.
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1))
         manager.setPrimaryClip(ClipData.newPlainText("normal","permitted-public-copy"));listener.onPrimaryClipChanged()
         assertEquals("permitted-public-copy",OpenLessClipboardHistory.load(service).first().text)
         OpenLessClipboardHistory.clearNonFavorites(service)
