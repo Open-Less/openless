@@ -9,6 +9,8 @@ import { SystemSpeech, SystemSpeechSnapshot } from '../common/SystemSpeech';
 import { usesSystemDictation } from '../common/DictationRoute';
 
 interface NativeReply { ok: boolean; error?: string; }
+export interface RecordingStyle { id: string; name: string; }
+interface StyleReply extends NativeReply { value: RecordingStyle[]; }
 interface StartReply extends NativeReply { value: string; }
 export interface VoiceResult { rawText: string; polishedText: string; wordAlternatives?:SpeechWord[]; }
 interface StopReply extends NativeReply { value: VoiceResult; }
@@ -233,7 +235,14 @@ export class VoiceClient {
     }
   }
 
-  async stop(intent: string = ''): Promise<VoiceResult> {
+  async recordingStyles(): Promise<RecordingStyle[]> {
+    const run = this.run;
+    if (!run?.session) return [];
+    const result: StyleReply = JSON.parse(await nativeHost.invokeAsync('ime_recording_styles', JSON.stringify({ session: run.session })));
+    return this.run === run && result.ok ? result.value : [];
+  }
+
+  async stop(intent: string = '', choice: string = ''): Promise<VoiceResult> {
     const run = this.run;
     if (!run) throw new Error('录音已结束');
     try {
@@ -250,6 +259,12 @@ export class VoiceClient {
       await this.dispose(run, false);
       this.check(run);
       if (run.failure) throw new Error(run.failure);
+      // Stop capturing before any picker IPC, but apply the selection before Core finalizes.
+      if (choice) {
+        requireSuccess(await nativeHost.invokeAsync('ime_recording_choice', JSON.stringify({ session: run.session,
+          language: intent === 'translate' ? choice : undefined, style: intent === 'polish' ? choice : undefined })));
+        this.check(run);
+      }
       const reply: StopReply = JSON.parse(await nativeHost.invokeAsync('stop_dictation', JSON.stringify({session: run.session, streaming: run.speech !== undefined,
         translate: intent ? intent === 'translate' : undefined})));
       this.check(run);

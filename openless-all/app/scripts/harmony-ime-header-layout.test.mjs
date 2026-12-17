@@ -278,9 +278,7 @@ assert.ok(
   '工具栏不直接启动录音',
 );
 assert.ok(
-  builderBody('inputTool').includes(
-    "this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && this.voicePhase === 'idle'",
-  ),
+  builderBody('toolPage').includes('.enabled(this.fullAccess && this.voiceCanStart())'),
   '输入方式-语音菜单必须 FULL',
 );
 assert.ok(
@@ -416,7 +414,7 @@ assert.equal(hintText.call({ ...idle, fullAccess: false, status: '写入失败' 
 assert.equal(hintText.call({ ...idle, fullAccess: false, preedit: 'ni' }), 'ni');
 assert.ok(builderBody('keyboardToolbar').includes('this.openTools(0)'));
 assert.ok(builderBody('keyboardToolbar').includes('inputSession.hide()'));
-assert.ok(builderBody('keyboardToolbar').includes('this.utility = 11'));
+assert.ok(builderBody('keyboardToolbar').includes('this.openAux(11)'));
 const pageState = {
   invalidations: 0,
   utility: 0,
@@ -532,14 +530,16 @@ assert.ok(bottom.includes('当前中文，点击切换英文，长按切换输�
 assert.ok(bottom.includes("this.bottomKey('符号'"));
 assert.ok(bottom.includes("this.bottomKey('123'"));
 assert.ok(
-  builderBody('inputTool').includes("'符号键盘'"),
+  builderBody('toolPage').includes("this.runShortcut('symbols')"),
   'symbols stay explicitly reachable after bottom consolidation',
 );
-assert.ok(builderBody('inputTool').includes("'数字键盘'"));
-assert.ok(builderBody('toolPage').includes('[0, 1, 2, 3, 4].slice(0, this.menuSplit(5))'));
-assert.ok(builderBody('toolPage').includes('[0, 1, 2, 3, 4].slice(this.menuSplit(5))'));
+assert.ok(builderBody('toolPage').includes("this.runShortcut('numbers')"));
+assert.ok(builderBody('toolPage').includes('this.keyboardPicker()'));
+const pickerRows = builderBody('keyboardPicker').split('Row({ space: 8 })').slice(1);
+assert.deepEqual(pickerRows.map(row => row.match(/this\.keyboardChoice\(/g)?.length), [3, 3]);
+assert.ok(builderBody('keyboardChoice').includes('.layoutWeight(1)'));
 assert.ok(
-  builderBody('inputTool').includes('this.selectVoicePage()'),
+  builderBody('toolPage').includes('this.selectVoicePage()'),
   'voice menu navigates rather than silently starting recording',
 );
 
@@ -549,7 +549,7 @@ assert.ok(
   'voice polish entry does not pretend to read the selected style',
 );
 assert.ok(
-  builderBody('keyboardToolbar').includes('this.utility = 6'),
+  builderBody('keyboardToolbar').includes('this.openAux(6)'),
   'voice polish opens existing supported controls',
 );
 assert.ok(

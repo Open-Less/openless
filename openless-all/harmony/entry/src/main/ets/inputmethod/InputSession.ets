@@ -6,7 +6,7 @@ import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, c
 import { vibrator } from '@kit.SensorServiceKit';
 import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
 import { preferences } from '@kit.ArkData';
-import { VoiceClient } from './VoiceClient';
+import { RecordingStyle, VoiceClient } from './VoiceClient';
 import { SpeechFrame, SpeechWord } from '../imeactor/ImeSpeechDraft';
 import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -403,6 +403,14 @@ class InputSession {
       this.stopLive();
     }
     return accepted;
+  }
+  selectActorScheme(wubi: boolean): boolean {
+    const config = this.actorProConfig();
+    const current = config.scheme || 'full';
+    config.scheme = wubi ? (current === 'wubi98' ? current : 'wubi86') :
+      (current === 'full' || current.startsWith('wubi') ? 'flypy' : current);
+    config.t9 = false;
+    return this.saveActorPro(config);
   }
   selectNinePinyin(): boolean {
     const config = this.actorProConfig();
@@ -2140,7 +2148,9 @@ class InputSession {
     if (imeStorage.get<boolean>('voiceHolding')) this.cancelVoice();
   }
 
-  async stopVoice(): Promise<void> {
+  recordingStyles(): Promise<RecordingStyle[]> { return this.voice.recordingStyles(); }
+
+  async stopVoice(intent: string = '', choice: string = ''): Promise<void> {
     if(!this.voiceAllowed()){this.cancelVoice();return;}
     if (imeStorage.get<string>('voicePhase') !== 'recording') return;
     const generation = this.generation;
@@ -2149,7 +2159,8 @@ class InputSession {
     imeStorage.setOrCreate('voiceLevel', 0);
     imeStorage.setOrCreate('status', '正在识别');
     try {
-      const result = await this.voice.stop(this.voiceIntent);
+      if (intent === 'polish' || intent === 'translate') this.voiceIntent = intent;
+      const result = await this.voice.stop(this.voiceIntent, choice);
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
       if (!this.requireFullAccess('语音输入')) {
         imeStorage.setOrCreate('voicePhase', 'idle');

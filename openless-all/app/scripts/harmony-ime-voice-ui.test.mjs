@@ -24,9 +24,10 @@ function member(name) {
   return source.slice(start, stops.length ? Math.min(...stops) : source.length);
 }
 const probeMembers = ['voice', 'voiceCanStart', 'voiceCanEdit', 'voiceBody',
-  'onVoicePhaseChanged', 'onVoiceLevelChanged', 'voiceCanConfirm'].map(member).join('\n');
+  'onVoicePhaseChanged', 'onVoiceLevelChanged', 'voiceCanConfirm', 'auxiliary', 'openAux', 'closeAux',
+  'openTools', 'lookupStroke', 'clipTabWidth'].map(member).join('\n');
 const compiled = ts.transpileModule(
-  `${marked('harmony-header-geometry')}\n${marked('harmony-voice-ui')}\nexport class VoiceProbe {${probeMembers}\n}`,
+  `${readFileSync(new URL('../inputmethod/KeyboardMetrics.ts', panelURL), 'utf8')}\n${marked('harmony-header-geometry')}\n${marked('harmony-voice-ui')}\nexport class VoiceProbe {${probeMembers}\n}`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
 ).outputText;
 const api = {};
@@ -40,6 +41,35 @@ const idle = {
   keyboardPanelActualHeight: 244, keyboardBottomSafeInset: 24, keyboardLayout: 'standard',
 };
 const probe = (patch = {}) => Object.assign(new api.VoiceProbe(), idle, patch);
+
+test('auxiliary panels preserve the local keyboard across tool and tab switches', () => {
+  for (const [utility, layer] of [[0, 0], [0, 1], [0, 2], [9, 0], [12, 0], [16, 0]]) {
+    const p = probe({ utility, layer });
+    p.openTools(0);
+    p.openAux(5);
+    p.openAux(8);
+    p.openAux(11);
+    assert.equal(p.layer, 0);
+    p.openAux(6);
+    p.closeAux();
+    assert.deepEqual([p.utility, p.layer], [utility, layer]);
+    p.openAux(11);
+    p.openAux(11);
+    assert.deepEqual([p.utility, p.layer], [utility, layer]);
+  }
+});
+
+test('stroke lookup prioritizes exact codes, accepts wildcards and clears on reset', () => {
+  const strokeTable = readFileSync(new URL('../../resources/rawfile/stroke/han.tsv', panelURL), 'utf8').split('\n');
+  const p = probe({ strokeTable });
+  p.lookupStroke('h');
+  assert.equal(p.strokeCandidates[0], '一');
+  p.lookupStroke('h*h');
+  assert.ok(p.strokeCandidates.includes('三'));
+  assert.equal(new Set(p.strokeCandidates).size, p.strokeCandidates.length);
+  p.lookupStroke('');
+  assert.equal(p.strokeCandidates.length, 0);
+});
 
 test('voice start: every unsafe state rejects, including preedit and pending recovery', () => {
   starts = 0;
@@ -81,12 +111,14 @@ test('voice footer: local editing is idle-only, respects host safety, works in B
   assert.equal((buttons.match(/\.enabled\(this\.voiceCanEdit\(\)\)/g) || []).length, 2);
   assert.ok(buttons.includes('if (this.voiceCanEdit()) inputSession.backspace()'));
   assert.ok(buttons.includes('if (this.voiceCanEdit()) inputSession.enter()'));
-  for (const builder of ['voiceStartPanel', 'voicePanel']) {
-    assert.ok(member(builder).includes('this.voiceEditButtons()'));
-    const back = member(builder).slice(member(builder).lastIndexOf("Button('返回键盘')"));
-    assert.ok(back.includes('.onClick('));
-    assert.ok(!back.includes('.enabled('), 'return/cancellation must remain available');
-  }
+  const idlePanel = member('voiceStartPanel');
+  assert.ok(idlePanel.includes('this.voiceEditButtons()'));
+  assert.ok(idlePanel.includes("'返回键盘', () => {") && idlePanel.includes("inputSession.setMainInputMode('text')"));
+  const recording = member('voicePanel');
+  assert.ok(!recording.includes('this.voiceEditButtons()'));
+  for (const mode of ['polish', 'translate']) assert.ok(recording.includes(`this.pickRecording('${mode}')`));
+  const back = recording.slice(recording.lastIndexOf("Button('返回键盘')"));
+  assert.ok(back.includes('inputSession.cancelVoice()') && !back.includes('.enabled('));
 });
 
 test('review keeps preview and confirmation, with no unsafe new write', () => {
@@ -101,7 +133,7 @@ test('review keeps preview and confirmation, with no unsafe new write', () => {
   assert.ok(panel.includes('.enabled(this.voiceCanConfirm())'));
   assert.ok(panel.includes('if (this.voiceCanConfirm()) inputSession.confirmVoice()'));
   const stop = panel.slice(panel.indexOf("Button('说完了')"), panel.indexOf("Button('返回键盘')"));
-  assert.ok(stop.includes('inputSession.stopVoice()'));
+  assert.ok(stop.includes('inputSession.stopVoice(this.voiceAction, this.voiceChoice)'));
   assert.ok(!stop.includes('fullAccess') && !stop.includes('.enabled('));
 });
 
@@ -179,15 +211,17 @@ test('mode thumb geometry uses the actual toolbar policy for every width 160–1
   assert.equal(api.modeThumbOffset(144, NaN), 0);
   assert.equal(api.modeThumbOffset(144, -10), 0);
   assert.equal(api.modeThumbOffset(144, 99), api.modeThumbOffset(144, 2));
-  const toolbar = member('keyboardToolbar');
-  assert.ok(toolbar.includes('Stack({ alignContent: Alignment.Start })'));
-  assert.equal((toolbar.match(/\.translate\(/g) || []).length, 1);
-  assert.ok(toolbar.includes('modeThumbWidth(modeControlWidth(this.keyboardWidth))'));
-  assert.ok(toolbar.includes('modeThumbOffset(modeControlWidth(this.keyboardWidth)'));
-  assert.ok(toolbar.includes('.animation({ duration: this.reducedMotion ? 0 : 200, curve: Curve.EaseOut })'));
-  assert.ok(toolbar.includes('.accessibilitySelected(this.typingModeSelected(mode))'));
-  assert.ok(!toolbar.includes('.gesture('));
-  assert.ok(!toolbar.includes('this.typingModeSelected(mode) ? FUNCTION_KEY'));
+  for (const keyboardWidth of [160, 240, 320, 600, 1200]) {
+    const width = probe({ keyboardWidth }).clipTabWidth();
+    assert.ok(width > 0 && width * 2 + 6 + 72 <= keyboardWidth);
+  }
+  const tabs = member('clipTabs');
+  assert.ok(tabs.includes('Stack({ alignContent: Alignment.Start })'));
+  assert.equal((tabs.match(/\.translate\(/g) || []).length, 1);
+  assert.ok(tabs.includes('this.utility === 8 ? this.clipTabWidth() : 0'));
+  assert.ok(tabs.includes('duration: this.reducedMotion ? 0 : 180'));
+  assert.ok(tabs.includes('.accessibilitySelected('));
+  assert.ok(!tabs.includes('.shadow(') && !tabs.includes('Button('));
 });
 
 test('compact body reserves footer first: 220vp setting and short/floating windows fit', () => {

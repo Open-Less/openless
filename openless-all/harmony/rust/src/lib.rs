@@ -446,6 +446,30 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .block_on(b.services().auxiliary.ime_speech_polish(source));
             openless_core::ime_sixteen::runtime::finish_polish(handle, result.as_deref().ok())?
         }
+        "ime_recording_styles" => {
+            let target = b.dictation_style_target().ok_or("录音未就绪")?;
+            if json!(target.session_id) != args["session"] {
+                return Err("录音已结束".into());
+            }
+            json!(target.available_styles.iter().filter(|p| p.enabled)
+                .map(|p| json!({"id":p.id,"name":p.name})).collect::<Vec<_>>())
+        }
+        "ime_recording_choice" => {
+            let id = serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?;
+            if let Some(language) = args["language"].as_str() {
+                let target = b.dictation_translation_target().filter(|t| t.session_id == id)
+                    .ok_or("录音已结束")?;
+                if !target.mutable {
+                    b.toggle_dictation_translation_for_session(id).map_err(|e| e.to_string())?;
+                }
+                b.select_dictation_translation_target(id, language.to_owned()).map_err(|e| e.to_string())?;
+            } else {
+                let style_pack_id = required(&args, "style")?.to_owned();
+                b.update_dictation_style(id, openless_core::DictationStyleSelection::StylePack { style_pack_id })
+                    .map_err(|e| e.to_string())?;
+            }
+            json!(true)
+        }
         "stop_dictation" => json!(host
             .runtime
             .block_on(b.stop_dictation_session_with_options(
