@@ -190,7 +190,12 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
                     }
                 } else if (current != null) {
                     failure?.let { Feedback(it) }
-                    Box(Modifier.weight(1f)) { VocabularySecondary(current, ::accept) }
+                    // The current Android capability snapshot has no evidenced native
+                    // share/sync operation. Keep both actions visibly unavailable; the
+                    // port also rejects direct stale intents before dispatch.
+                    Box(Modifier.weight(1f)) {
+                        VocabularySecondary(current, ::accept, shareAvailable = false, syncAvailable = false)
+                    }
                 } else {
                     Feedback("Loading vocabulary…")
                 }

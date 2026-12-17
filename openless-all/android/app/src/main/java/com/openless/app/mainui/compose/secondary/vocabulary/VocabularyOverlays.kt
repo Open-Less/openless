@@ -57,7 +57,7 @@ internal val VocabularyPanel.overlay: OpenLessOverlay get() = when (this) {
 @Composable
 internal fun VocabularyOverlays(
     state: VocabularySecondaryState, anchor: IntOffset?, send: (VocabularyAction) -> Unit,
-    onEvent: (VocabularyEvent) -> Unit,
+    onEvent: (VocabularyEvent) -> Unit, syncAvailable: Boolean,
 ) {
     val panel = state.panel
     val menu = panel == VocabularyPanel.Menu
@@ -71,7 +71,7 @@ internal fun VocabularyOverlays(
                 enabled = !state.locked && (menu || panel == VocabularyPanel.None),
                 actions = listOf(
                     MenuAction("Select words", state.visible.isNotEmpty() && !state.locked),
-                    MenuAction("Sync to keyboard (unavailable)", false),
+                    MenuAction("Sync to keyboard", syncAvailable && !state.locked),
                     MenuAction("Clear dictionary", available, destructive = true),
                     MenuAction("Cancel", !state.locked),
                 ),
@@ -79,7 +79,7 @@ internal fun VocabularyOverlays(
                 onChoice = { index ->
                     when (index) {
                         0 -> send(VocabularyAction.Select)
-                        1 -> send(VocabularyAction.Sync)
+                        1 -> if (syncAvailable) send(VocabularyAction.Sync)
                         2 -> send(VocabularyAction.Clear)
                         3 -> cancel()
                     }
