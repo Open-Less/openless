@@ -37,6 +37,7 @@ export function symbolOf(id: string): Resource {
   if (id === 'sparkles') return $r('sys.symbol.star');
   if (id === 'person') return $r('sys.symbol.person');
   if (id === 'download') return $r('sys.symbol.square_and_arrow_down');
+  if (id === 'install') return $r('sys.symbol.arrow_down_to_line');
   if (id === 'shield') return $r('sys.symbol.checkmark_shield');
   if (id === 'doc') return $r('sys.symbol.doc_text');
   if (id === 'cloud') return $r('sys.symbol.cloud');

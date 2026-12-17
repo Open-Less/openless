@@ -2178,6 +2178,9 @@ export struct StylePage {
     this.marketDetailError = '';
     this.marketDetailLoading = true;
     try {
+      // Yield the first frame to the card summary before entering the native bridge.
+      await new Promise<void>((resolve) => { setTimeout(() => resolve(), 32); });
+      if (!this.viewActive || generation !== this.marketDetailGeneration || this.marketView === 'list') return;
       const detail: MarketplaceDetail = await Api.marketplaceDetail(id);
       if (!this.viewActive || generation !== this.marketDetailGeneration || id !== this.marketSelectedId) return;
       this.marketDetailData = detail;
@@ -2252,13 +2255,23 @@ export struct StylePage {
       (this.confirmedLikeCounts.get(pack.id) ?? pack.likeCount ?? 0).toString();
   }
 
-  private selectMarketPack(id: string): void {
-    if (this.busy) return;
+  private selectMarketPack(pack: MarketplacePack): void {
+    if (this.busy || this.marketView !== 'list') return;
+    const id = pack.id;
+    const reuse = this.marketSelectedId === id && (this.marketDetailLoading || this.marketDetailData?.id === id);
     this.marketSelectedId = id;
-    this.marketSelectedPack = this.marketPacks.find((pack: MarketplacePack) => pack.id === id);
+    this.marketSelectedPack = pack;
     if (this.marketSearchExpanded) this.getUIContext().getFocusController().clearFocus();
     this.marketView = 'detail';
-    this.loadMarketDetail(id);
+    if (!reuse) this.loadMarketDetail(id);
+  }
+
+  private async downloadMarketDetail(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try { notify(await Api.downloadMarketplacePack(this.marketSelectedId, this.marketDetailName())); }
+    catch (error) { notify('下载失败：' + (error as Error).message); }
+    finally { this.busy = false; }
   }
 
   private closeMarketSearch(): void {
@@ -2452,13 +2465,14 @@ export struct StylePage {
 
   @Builder
   marketRoot() {
-    Column() {
-      Column() { this.marketListRoot() }.width('100%').layoutWeight(1)
-        .visibility(this.marketView === 'list' ? Visibility.Visible : Visibility.None)
-      Column() { this.marketDetailBody() }.width('100%').layoutWeight(1)
-        .visibility(this.marketView === 'detail' ? Visibility.Visible : Visibility.None)
-      Column() { this.marketContentBody() }.width('100%').layoutWeight(1)
-        .visibility(this.marketView === 'content' ? Visibility.Visible : Visibility.None)
+    Stack() {
+      Column() { this.marketListRoot() }.width('100%').height('100%')
+        .visibility(this.marketView === 'list' ? Visibility.Visible : Visibility.Hidden)
+      if (this.marketView === 'detail') {
+        this.marketDetailBody()
+      } else if (this.marketView === 'content') {
+        this.marketContentBody()
+      }
     }.width('100%').height('100%')
   }
 
@@ -2733,7 +2747,7 @@ export struct StylePage {
           MarketStyleCard({ name: pack.name, description: pack.description ?? '', author: pack.authorLogin || '社区',
             downloads: pack.downloadCount ?? 0, installed: this.marketInstalled(pack), active: this.marketActive(pack), busy: this.busy,
             liked: this.marketLiked(pack.id), likes: this.confirmedLikeCounts.get(pack.id) ?? pack.likeCount ?? 0,
-            onOpen: () => this.selectMarketPack(pack.id), onInstall: () => this.install(pack.id), onLike: () => this.like(pack.id) })
+            onOpen: () => this.selectMarketPack(pack), onInstall: () => this.install(pack.id), onLike: () => this.like(pack.id) })
         }, (pack: MarketplacePack) => pack.id)
       }.width('100%')
     }
@@ -2863,7 +2877,16 @@ export struct StylePage {
   @Builder
   marketDetailBody() {
     Column({ space: Space.md }) {
-      this.marketDetailHeader(this.marketDetailName())
+      Row({ space: 4 }) {
+        this.marketTool('close', '关闭', true, () => { this.marketView = 'list'; })
+        Text(this.marketDetailName()).fontSize(Type.navTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
+          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        this.marketTool(this.marketLiked(this.marketSelectedId) ? 'heart_fill' : 'heart',
+          this.marketLiked(this.marketSelectedId) ? '取消收藏' : '收藏', !this.busy, () => this.like(this.marketSelectedId))
+        this.marketTool('download', '下载到本地', !this.busy, () => this.downloadMarketDetail())
+        this.marketTool(this.installedMarketPack() ? 'check' : 'install', this.installedMarketPack() ? '已安装' : '安装到本地',
+          !this.busy && !this.installedMarketPack(), () => this.install(this.marketSelectedId))
+      }.width('100%').height(52)
       Scroll() {
         Column({ space: Space.md }) {
           Surface({ inset: Space.md }) {
@@ -2884,8 +2907,7 @@ export struct StylePage {
           Group() {
             RowItem({ title: '语音提示词', showChevron: true, onTap: () => this.openMarketContent(0) })
             RowItem({ title: '使用示例', showChevron: true, showDivider: false, onTap: () => this.openMarketContent(1) })
-            TextButton({ label: this.marketLiked(this.marketSelectedId) ? '取消点赞' : '点赞',
-              usable: !this.busy && this.marketSelectedId.length > 0, onTap: () => this.like(this.marketSelectedId) })
+
           }
           if (this.error.length > 0) {
             ErrorNote({ message: this.error, onRetry: () => this.reload() })
@@ -2897,6 +2919,14 @@ export struct StylePage {
         }.width('100%').padding({ bottom: Space.md })
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
+  }
+
+  @Builder
+  marketTool(icon: string, label: string, usable: boolean, action: () => void) {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph(symbolOf(icon)).fontSize(20).fontColor([icon === 'heart_fill' ? Palette.accent() : Palette.text1()])
+    }.width(44).height(44).padding(0).backgroundColor($r('app.color.subpage_glass'))
+      .accessibilityText(label).enabled(usable).onClick(() => action())
   }
 
   @Builder

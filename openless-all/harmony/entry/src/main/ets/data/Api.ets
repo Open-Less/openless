@@ -557,6 +557,20 @@ export class Api {
     await Api.value('marketplace_install', '{"packId":' + JSON.stringify(packId) + '}');
   }
 
+  /**
+   * Download the marketplace pack ZIP through the system save picker without
+   * installing it. Returns a user-facing status line ('已取消' stays silent).
+   */
+  static async downloadMarketplacePack(packId: string, name: string): Promise<string> {
+    const safeName: string = (name.length > 0 ? name : 'style-pack').replace(/[\\/:*?"<>|]/g, '-');
+    const target: string | null = JSON.parse(await Api.value('pick_style_pack_zip_target',
+      '{"fileName":' + JSON.stringify('OpenLess-' + safeName + '.zip') + '}')) as string | null;
+    if (target === null || target.length === 0) return '已取消';
+    await Api.value('marketplace_download',
+      '{"packId":' + JSON.stringify(packId) + ',"targetPath":' + JSON.stringify(target) + '}');
+    return '已下载到本地';
+  }
+
   // ── Dictation (ArkTS audio capture + shared pipeline) ──────────────────────
   static async startDictation(owner: string = 'pc'): Promise<void> {
     await Api.value('start_dictation', JSON.stringify({ owner: owner }));
