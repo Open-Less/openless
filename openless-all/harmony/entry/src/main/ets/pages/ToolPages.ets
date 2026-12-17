@@ -126,7 +126,7 @@ export struct TranslationPage {
     }
   }
 
-  private translationOn(): boolean {
+  private hasDefaultTarget(): boolean {
     return this.config.targetLanguage.length > 0;
   }
 
@@ -335,9 +335,9 @@ export struct TranslationPage {
                 Row() {
                 Text('默认输出语言').fontSize(Type.body).fontColor($r('app.color.subpage_ink')).layoutWeight(1)
                 Text(this.targetName()).fontSize(Type.body).fontWeight(FontWeight.Medium)
-                  .fontColor(this.translationOn() ? Palette.accent() : $r('app.color.subpage_tertiary'))
+                  .fontColor(this.hasDefaultTarget() ? Palette.accent() : $r('app.color.subpage_tertiary'))
                 SymbolGlyph(symbolOf('chevron_down')).fontSize(14)
-                  .fontColor([this.translationOn() ? Palette.accent() : $r('app.color.subpage_tertiary')])
+                  .fontColor([this.hasDefaultTarget() ? Palette.accent() : $r('app.color.subpage_tertiary')])
                 }.width('100%')
               }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
                 .backgroundColor(Color.Transparent).borderRadius(Radius.pill)
@@ -350,6 +350,8 @@ export struct TranslationPage {
                   autoCancel: true, onStateChange: (event) => { this.outputOpen = event.isVisible; } })
             }.width('100%')
           }
+          Text('仅在翻译时未指定目标语言的情况下使用。设置默认语言不会自动开启翻译。')
+            .fontSize(Type.caption).fontColor(Palette.text3()).width('100%')
           }.width('100%')
           Column({ space: 8 }) {
           this.translationHeading('目标语言')
@@ -416,8 +418,8 @@ export struct TranslationPage {
           }
           }.width('100%')
 
-          if (this.translationOn() && !this.config.effective) {
-            Text('目标与唯一工作语言相同，不会触发翻译').fontSize(Type.caption).fontColor(Palette.text3()).width('100%')
+          if (this.hasDefaultTarget() && !this.config.effective) {
+            Text('默认输出语言与唯一工作语言相同，使用该默认语言时不会翻译').fontSize(Type.caption).fontColor(Palette.text3()).width('100%')
           }
           Column({ space: 8 }) {
           this.translationHeading('模型')

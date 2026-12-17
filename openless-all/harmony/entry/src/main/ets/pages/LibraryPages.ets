@@ -300,7 +300,7 @@ export struct VocabPage {
     if (validation.length > 0) { notify(validation); return; }
     this.busy = true;
     try {
-      await Api.updateVocabulary(id, next);
+      if (next !== this.detailPhrase()) await Api.updateVocabulary(id, next);
       this.editingPhrase = false;
       this.editDraft = '';
       this.closeSheet();
@@ -338,14 +338,21 @@ export struct VocabPage {
 
   private async setEnabled(enabled: boolean): Promise<void> {
     const id: string = this.selectedId;
-    if (id.length === 0) return;
+    if (id.length === 0 || this.busy) return;
+    this.busy = true;
     try {
       await Api.setVocabularyEnabled(id, enabled);
+      this.entries = this.entries.map((entry: DictionaryEntry): DictionaryEntry => {
+        if (entry.id !== id) return entry;
+        return { id: entry.id, phrase: entry.phrase, enabled: enabled, note: entry.note,
+          hits: entry.hits, createdAt: entry.createdAt };
+      });
       notify(enabled ? '已启用该词条' : '已停用该词条');
-      await this.reload();
     } catch (error) {
       this.error = (error as Error).message;
       notify('操作失败：' + this.error);
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -561,7 +568,9 @@ export struct VocabPage {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.history_more')).width(20).height(20).fillColor($r('app.color.subpage_ink'))
         }
-        .id('vocab-more').width(44).height(44).padding(0).backgroundColor($r('app.color.subpage_glass'))
+        .id('vocab-more').width(44).height(44)
+        .constraintSize({ minWidth: 44, maxWidth: 44, minHeight: 44, maxHeight: 44 })
+        .flexShrink(0).borderRadius(22).padding(0).backgroundColor($r('app.color.subpage_glass'))
         .borderWidth(0.75).borderColor(Palette.glassEdge())
         .accessibilityText('更多').bindMenu(this.vocabularyMenu)
       }
@@ -638,6 +647,11 @@ export struct VocabPage {
     IconButton({ symbol: symbol, onTap: action }).id('vocab-action-' + symbol).accessibilityText(label)
   }
 
+  // ForEach reuses stale row content if the key only contains the ID.
+  private entryKey(entry: DictionaryEntry): string {
+    return entry.id + ':' + (entry.enabled ? '1' : '0') + ':' + entry.phrase;
+  }
+
   @Builder
   narrowBody() {
     Column() {
@@ -662,7 +676,7 @@ export struct VocabPage {
               .width('100%').height(this.collapsingIds.indexOf(entry.id) >= 0 ? 0 : undefined)
               .opacity(this.fadingIds.indexOf(entry.id) >= 0 ? 0 : 1)
               .clip(true).transition(this.rowTransition())
-            }, (entry: DictionaryEntry) => entry.id)
+            }, (entry: DictionaryEntry) => this.entryKey(entry))
           }.width('100%')
         }
       }
@@ -805,7 +819,7 @@ export struct VocabPage {
               this.selectEntry(entry.id);
             }
           })
-        }, (entry: DictionaryEntry) => entry.id)
+        }, (entry: DictionaryEntry) => this.entryKey(entry))
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -1034,7 +1048,8 @@ export struct VocabPage {
           .onChange((value: string) => { if (this.sheetMode === SHEET_DETAIL) this.editDraft = value; else this.draft = value; })
         Text(this.formValue().length.toString() + '/20').fontSize(Type.caption2).fontColor(Palette.text3())
           .margin({ right: Space.md })
-      }.width('100%').backgroundColor(Palette.control()).borderRadius(Radius.card).clip(true)
+      }.width('100%').height(52).backgroundColor(Palette.card())
+      .border({ width: 1, color: Palette.line(), radius: 26 }).clip(true)
       if (this.formValue().trim().length > 0 && this.formError().length > 0) {
         Text(this.formError()).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
       }
