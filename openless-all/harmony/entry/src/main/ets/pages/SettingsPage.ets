@@ -3,6 +3,7 @@ import { curves, LengthMetrics } from '@kit.ArkUI';
 import { CredentialsPage } from './CredentialsPage';
 import { usesSystemDictation } from '../common/DictationRoute';
 import { ImeSettings } from '../components/settings/ImeSettings';
+import { SettingsInfo } from '../components/settings/SettingsInfo';
 import { HELP_SECTIONS, PRIVACY_SECTIONS, RELEASE_SECTIONS, SupportDocument, TERMS_SECTIONS } from
   '../components/settings/SupportDocument';
 import { symbolOf } from '../components/Icons';
@@ -1519,7 +1520,11 @@ export struct SettingsPage {
   detailBody() {
     Scroll(this.detailScroller) {
       Column({ space: this.route === 'settings-account' ? 20 : Space.lg }) {
-        this.groups()
+        if (this.route === 'settings-help' || this.route === 'settings-about' || this.route === 'settings-privacy') {
+          SettingsInfo({ route: this.route })
+        } else {
+          this.groups()
+        }
       }
       .width('100%')
       .padding({ top: this.route === 'settings-account' ? 4 : 0, bottom: Space.lg })
@@ -2089,9 +2094,27 @@ export struct SettingsPage {
       RowItem({ title: 'Rare UI 参考设计', subtitle: 'MIT + Commons Clause + Attribution', showChevron: true, showDivider: false,
         onTap: () => this.openLicenseSource('https://github.com/swamimalode07/rare-ui/blob/main/LICENSE') })
     }
-    SettingsSection({ title: '第三方组件', footer: '以下列出鸿蒙主应用、输入法与共享 Rust 核心使用的主要组件。许可中的 OR 表示可选许可，AND 表示须同时遵守；各组件版权和免责声明以链接原文为准。此列表不替代完整传递依赖清单。' }) {
-      RowItem({ title: 'librime', value: 'BSD-3-Clause', showChevron: true,
-        onTap: () => this.openLicenseSource('https://github.com/rime/librime/blob/master/LICENSE') })
+    SettingsSection({ title: '语音与文字处理', footer: '默认构建随包提供 Zipformer 中文流式模型。模型许可仅适用于模型资源，不代表随包分发同名推理引擎。' }) {
+      RowItem({ title: 'Zipformer 中文 14M', value: 'Apache-2.0', showChevron: true,
+        onTap: () => this.openLicenseSource('https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23') })
+      RowItem({ title: 'MicYou DSP', subtitle: 'GPLv3 及附加例外，详见许可原文', showChevron: true,
+        onTap: () => this.openLicenseSource('https://github.com/Open-Less/openless/blob/main/openless-all/app/crates/micyou-dsp/LICENSE') })
+      RowItem({ title: 'ferrous-opencc', value: 'Apache-2.0', showChevron: true, showDivider: false,
+        onTap: () => this.openLicenseSource('https://github.com/apoint123/ferrous-opencc') })
+    }
+    SettingsSection({ title: '输入法词库来源', footer: '中文词条来自雾凇拼音及其上游贡献者。英文词频取自 OpenSubtitles2018，经筛选、排序并转为 TSV，衍生数据沿用 CC BY-SA 4.0。' }) {
+      RowItem({ title: 'Rime Ice · 雾凇拼音', value: 'GPL-3.0', showChevron: true,
+        onTap: () => this.openLicenseSource('https://github.com/iDvel/rime-ice/tree/88bf44d41b4f33ed2578b896e9d9606b572f7592') })
+      RowItem({ title: 'FrequencyWords', subtitle: 'Hermit Dave · CC BY-SA 4.0', showChevron: true, showDivider: false,
+        onTap: () => this.openLicenseSource('https://github.com/hermitdave/FrequencyWords/tree/525f9b560de45753a5ea01069454e72e9aa541c6') })
+    }
+    SettingsSection({ title: '鸿蒙宿主与 Rust 核心', footer: 'ArkTS 入口仅依赖本地 libopenless_harmony.so 接口，无第三方 OHPM 运行时依赖。以上为主要 Rust 依赖，并非完整传递依赖清单。OR 表示任选其一，AND 表示同时适用。' }) {
+      RowItem({ title: 'futures-util', value: 'MIT OR Apache-2.0', showChevron: true,
+        onTap: () => this.openLicenseSource('https://crates.io/crates/futures-util') })
+      RowItem({ title: 'base64', value: 'MIT OR Apache-2.0', showChevron: true,
+        onTap: () => this.openLicenseSource('https://crates.io/crates/base64') })
+      RowItem({ title: 'log', value: 'MIT OR Apache-2.0', showChevron: true,
+        onTap: () => this.openLicenseSource('https://crates.io/crates/log') })
       RowItem({ title: 'Serde / serde_json', value: 'MIT OR Apache-2.0', showChevron: true,
         onTap: () => this.openLicenseSource('https://github.com/serde-rs/serde') })
       RowItem({ title: 'Tokio', value: 'MIT', showChevron: true,
@@ -2104,13 +2127,11 @@ export struct SettingsPage {
         onTap: () => this.openLicenseSource('https://github.com/briansmith/ring') })
       RowItem({ title: 'rusqlite', value: 'MIT', showChevron: true,
         onTap: () => this.openLicenseSource('https://github.com/rusqlite/rusqlite') })
-      RowItem({ title: 'SQLite', value: 'Public Domain', showChevron: true,
+      RowItem({ title: 'SQLite', value: 'Public Domain', showChevron: true, showDivider: false,
         onTap: () => this.openLicenseSource('https://www.sqlite.org/copyright.html') })
-      RowItem({ title: 'Open Runde', value: 'OFL-1.1', showChevron: true, showDivider: false,
-        onTap: () => this.openLicenseSource('https://github.com/lauridskern/open-runde/blob/main/OFL.txt') })
     }
     SettingsSection({ title: '源代码', footer: '许可原文在浏览器打开，返回后仍停留在本页。完整依赖与许可请以项目源代码为准。' }) {
-      RowItem({ title: 'OpenLess', value: 'AGPL-3.0-only', showChevron: true, showDivider: false,
+      RowItem({ title: 'OpenLess / openless-core', value: 'AGPL-3.0-only', showChevron: true, showDivider: false,
         onTap: () => this.openLicenseSource('https://github.com/Open-Less/openless') })
     }
   }

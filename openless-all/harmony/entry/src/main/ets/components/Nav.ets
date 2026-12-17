@@ -86,15 +86,15 @@ export class Nav {
       { id: 'settings-desktop', title: '平板与 PC', symbol: 'square_grid_2x2', section: '通用', color: '#5856D6',
         summary: '主窗口听写与导航快捷键', groups: ['shortcuts'] },
       { id: 'settings-help', title: '帮助中心', symbol: 'help', section: '帮助与关于', color: '#30B0C7',
-        summary: '听写、翻译、词典与故障排查', groups: ['help'] },
+        summary: '开启键盘、风格与翻译、历史与词典', groups: ['help'] },
       { id: 'settings-about', title: '版本说明', symbol: 'list', section: '帮助与关于', color: '#FF9500',
-        summary: '当前版本、更新日志与检查更新', groups: ['release'] },
+        summary: '离线语音、全拼键盘、风格与同步', groups: ['release'] },
       { id: 'settings-privacy-policy', title: '隐私协议', symbol: 'shield', section: '', color: '#34C759',
         summary: '权限、数据处理、同步与删除', groups: ['policy'] },
       { id: 'settings-terms', title: '服务条款', symbol: 'doc', section: '', color: '#8E8E93',
         summary: '使用规则、第三方服务与开源许可', groups: ['terms'] },
       { id: 'settings-privacy', title: '隐私与数据', symbol: 'settings', section: '帮助与关于', color: '#34C759',
-        summary: '历史保留、录音与本机数据', groups: ['privacy'] },
+        summary: '录音、剪贴板与日常打字内容', groups: ['privacy'] },
       { id: 'settings-license', title: '开源许可', symbol: 'list', section: '帮助与关于', color: '#8E8E93',
         summary: '协议与组件署名', groups: ['licenses'] },
       { id: 'settings-advanced', title: '开发者模式', symbol: 'settings', section: '帮助与关于', color: '#5856D6',
@@ -149,6 +149,8 @@ export class Nav {
   }
 
   static label(id: string): string {
+    if (id === 'settings-help') return '帮助';
+    if (id === 'settings-privacy') return '隐私';
     const settings: SettingsDestination | undefined = Nav.settingsPage(id);
     if (settings !== undefined) return settings.title;
     const items: NavItem[] = Nav.items().concat(Nav.tools());
