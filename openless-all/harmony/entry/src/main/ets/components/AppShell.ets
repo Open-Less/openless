@@ -18,12 +18,6 @@ import { QaPage, TranslationPage } from '../pages/ToolPages';
 
 import { LocalAsrPage } from '../pages/ModelsPage';
 
-// MotionV2.cachedSettle: critically damped k=420*0.9, settled at 440ms.
-function tabSettle(t: number): number {
-  const x = Math.sqrt(378) * 0.44 * t;
-  return t >= 1 ? 1 : 1 - Math.exp(-x) * (1 + x);
-}
-
 /**
  * Routing and window chrome only. ProductNavigation owns the persistent dock;
  * pages own data; AdaptiveLayout owns reusable content reflow. Breakpoints refer
@@ -41,7 +35,14 @@ export struct AppShell {
   private previousRoute: string = Nav.OVERVIEW;
   private generation: number = 0;
   @State private pageX: string | number = 0;
-  @State private pageAlpha: number = 1;
+  private swipeDock(event: GestureEvent): void {
+    const index = Nav.DOCK_MAIN.indexOf(this.route);
+    if (index < 0 || this.dockHidden() || this.overlayOpen || this.dockMoreOpen) return;
+    const dx = event.offsetX;
+    if (Math.abs(dx) < Math.max(36, Math.abs(event.offsetY) * 1.3)) return;
+    const next = index + (dx < 0 ? 1 : -1);
+    if (next >= 0 && next < Nav.DOCK_MAIN.length) Nav.openPrimary(Nav.DOCK_MAIN[next]);
+  }
   @State private pageLight: number = 1;
   @State private previousPage: image.PixelMap | undefined = undefined;
   @State private previousX: number = 0;
@@ -59,17 +60,9 @@ export struct AppShell {
     const ui = this.getUIContext();
     this.previousPage = undefined;
     this.pageX = 0;
-    this.pageAlpha = 1;
     this.pageLight = 1;
     if (this.reduceMotion || this.usesRail()) return;
-    if (from >= 0 && to >= 0) {
-      this.pageX = to > from ? 14 : -14;
-      this.pageAlpha = 0.45;
-      ui.animateTo({ duration: 200, curve: curves.customCurve(tabSettle) }, () => { this.pageX = 0; });
-      ui.animateTo({ duration: 200, curve: curves.customCurve((t: number) => Math.min(1, 2 * tabSettle(t))) },
-        () => { this.pageAlpha = 1; });
-      return;
-    }
+    const dockSlide = from >= 0 && to >= 0;
     // Capture the outgoing viewport before ArkUI reconciles the new route. Never
     // mount a second settings page or run its subscriptions during a transition.
     try {
@@ -77,20 +70,21 @@ export struct AppShell {
     } catch {
       this.previousPage = undefined;
     }
-    const back = Nav.returningRoute === this.route || to >= 0;
+    const back = !dockSlide && (Nav.returningRoute === this.route || to >= 0);
+    const direction: number = to > from ? 1 : -1;
     this.popping = back;
     this.previousX = 0;
     this.previousLight = 1;
-    this.pageX = back ? '-22%' : '100%';
+    this.pageX = dockSlide ? `${direction * 100}%` : (back ? '-22%' : '100%');
     this.pageLight = back ? 0.94 : 1;
-    ui.animateTo({ duration: back ? 320 : 380,
+    ui.animateTo({ duration: dockSlide ? 300 : (back ? 320 : 380),
       curve: back ? curves.cubicBezierCurve(0.28, 0.08, 0.22, 1) : curves.cubicBezierCurve(0.22, 1, 0.36, 1),
       onFinish: () => { if (this.generation === token) this.previousPage = undefined; }
     }, () => {
       this.pageX = '0%';
       this.pageLight = 1;
-      this.previousX = back ? 100 : -22;
-      this.previousLight = back ? 1 : 0.94;
+      this.previousX = dockSlide ? direction * -100 : (back ? 100 : -22);
+      this.previousLight = dockSlide || back ? 1 : 0.94;
     });
   }
   @StorageLink('detailId') detailId: string = '';
@@ -214,7 +208,10 @@ export struct AppShell {
           .padding({ bottom: this.dockHidden() ? this.bottomInset : 0 })
           .id('shell-content-viewport')
           .backgroundColor(this.previousPage && !this.popping ? Palette.bg() : Color.Transparent)
-          .translate({ x: this.pageX }).opacity(this.pageAlpha).brightness(this.pageLight)
+          .translate({ x: this.pageX }).brightness(this.pageLight)
+          .gesture(PanGesture({ direction: Nav.DOCK_MAIN.includes(this.route) && !this.dockHidden() && !this.overlayOpen ?
+            PanDirection.Horizontal : PanDirection.None, distance: 16 })
+            .onActionEnd((event: GestureEvent) => this.swipeDock(event)))
         if (this.dockMoreOpen && !this.dockHidden()) {
           Stack() {}
             .width('100%').height('100%')

@@ -233,7 +233,14 @@ export struct CredentialsPage {
       const snapshot: SettingsSnapshot = await Api.writePipelineMode(mode);
       this.onPreferencesChanged();
       this.prefs = snapshot.preferences;
-      this.status = await Api.credentialStatus();
+      const updated = await Api.credentialStatus();
+      if (this.reduceMotion) {
+        this.status = updated;
+      } else {
+        this.getUIContext().animateTo({ duration: 240, curve: Curve.EaseOut }, () => {
+          this.status = updated;
+        });
+      }
       this.error = '';
     } catch (error) {
       this.error = (error as Error).message;
@@ -967,10 +974,15 @@ export struct CredentialsPage {
           }
           this.statusCard()
           if (this.isMultimodal()) {
-            this.channelGroup('omni')
+            Column({ space: Space.md }) {
+              this.audioSummary()
+              this.channelGroup('omni')
+            }.width('100%').transition(this.pipelineTransition(12))
           } else if (this.status.pipelineMode === 'traditional') {
-            this.channelGroup('asr')
-            this.channelGroup('llm')
+            Column({ space: Space.md }) {
+              this.channelGroup('asr')
+              this.channelGroup('llm')
+            }.width('100%').transition(this.pipelineTransition(-12))
           }
         }
       }
@@ -1060,7 +1072,15 @@ export struct CredentialsPage {
       }
       .width('100%').padding(16)
     }
-    if (this.isMultimodal()) {
+  }
+
+  private pipelineTransition(offset: number): TransitionEffect {
+    return this.reduceMotion ? TransitionEffect.IDENTITY :
+      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: offset }));
+  }
+
+  @Builder
+  audioSummary() {
       SettingsSection({ title: this.t('多模态音频直出') }) {
         Column({ space: 6 }) {
           Text(this.t('端到端音频理解与润色')).fontSize(Type.label).fontWeight(600).fontColor(Palette.text1())
@@ -1069,7 +1089,6 @@ export struct CredentialsPage {
             .fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
         }.padding(16).width('100%')
       }
-    }
   }
 
   @Builder
