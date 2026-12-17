@@ -10573,7 +10573,12 @@ impl OpenLessBackend {
                     && current_context.polish.history_max_turns > 0
                 {
                     match delivery_history
-                        .recent_within_minutes(current_context.polish.context_window_minutes)
+                        .recent_for_dictation(
+                            current_context.polish.context_window_minutes,
+                            current_context.polish.history_max_turns,
+                            &current_context.polish.style_pack_id,
+                            current_context.polish.translation_active,
+                        )
                     {
                         Ok(sessions) => {
                             let refreshed_turns =
@@ -11976,7 +11981,16 @@ impl OpenLessBackend {
         } else {
             match self
                 .history
-                .recent_within_minutes(preferences.polish_context_window_minutes)
+                .recent_for_dictation(
+                    preferences.polish_context_window_minutes,
+                    preferences.polish_context_max_turns,
+                    &style_pack.id,
+                    crate::shared_types::translation_effective(
+                        options.translation_requested,
+                        preferences.translation_target_language.trim(),
+                        &preferences.working_languages,
+                    ),
+                )
             {
                 Ok(sessions) => sessions,
                 Err(error) => {

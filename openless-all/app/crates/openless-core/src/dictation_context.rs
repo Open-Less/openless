@@ -990,6 +990,19 @@ pub fn eligible_polish_context_turns(
     )
 }
 
+pub(crate) fn eligible_polish_session(
+    session: &DictationSession,
+    style_id: &str,
+    translation_active: bool,
+) -> bool {
+    session.error_code.is_none()
+        && !session.final_text.trim().is_empty()
+        && session.style_pack_id.as_deref() == Some(style_id)
+        && (!session.translation_active
+            || translation_active
+            || session.polish_source.as_deref().is_some_and(|s| !s.trim().is_empty()))
+}
+
 pub(crate) fn eligible_polish_context_turns_with_limit(
     sessions: Vec<DictationSession>,
     active_style_pack_id: &str,
@@ -999,13 +1012,10 @@ pub(crate) fn eligible_polish_context_turns_with_limit(
     let limit = limit.min(crate::shared_types::MAX_POLISH_CONTEXT_TURNS) as usize;
     sessions
         .into_iter()
-        .filter(|session| session.error_code.is_none() && !session.final_text.trim().is_empty())
-        .filter(|session| session.style_pack_id.as_deref() == Some(active_style_pack_id))
+        .filter(|session| eligible_polish_session(session, active_style_pack_id, current_translation_active))
         .filter_map(|session| {
             let polished_text = if session.translation_active && !current_translation_active {
-                session
-                    .polish_source
-                    .filter(|source| !source.trim().is_empty())?
+                session.polish_source?
             } else {
                 session.final_text
             };
