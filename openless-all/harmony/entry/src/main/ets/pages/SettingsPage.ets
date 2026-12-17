@@ -23,7 +23,7 @@ import { AppearanceSegment } from '../components/settings/AppearanceSegment';
 import { Labels } from '../common/Labels';
 import { I18n } from '../common/I18n';
 import { PcShortcuts, ShortcutPreferences } from '../common/PcShortcuts';
-import { Layout, Leading, Palette, Radius, Space, Type } from '../common/Theme';
+import { Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import {
   EmptyHint,
   ErrorNote,
@@ -807,7 +807,7 @@ export struct SettingsPage {
     try {
       const result: string = await Api.requestMicrophone();
       this.micPermission = result;
-      notify(result === 'granted' ? '麦克风权限已授权' : '未获得授权；可到系统设置里手动开启');
+      notify(result === 'granted' ? '麦克风权限已开启' : '未获得授权；可到系统设置里手动开启');
       this.error = '';
     } catch (error) {
       this.error = (error as Error).message;
@@ -824,17 +824,26 @@ export struct SettingsPage {
     }
   }
 
-  private micPermissionLabel(): string {
-    if (this.micPermission === 'granted') return '已授权';
-    if (this.micPermission === 'denied') return '已拒绝';
-    if (this.micPermission === 'indeterminate') return '未授权';
-    return '未知';
-  }
-
-  private micPermissionHint(): string {
-    if (this.micPermission === 'granted') return '已授权：听写、电平测试与输入法语音都可以直接使用。';
-    if (this.micPermission === 'denied') return '已被拒绝：系统不会再弹授权框，只能到系统设置里手动开启。';
-    return '首次听写时会弹系统授权框；也可以在这里主动请求，或直接跳系统设置。';
+  @Builder
+  private micPermissionRow() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 6 }) {
+        Text(I18n.t('麦克风权限', this.uiLanguage))
+          .fontSize(Type.body).lineHeight(Leading.body).fontColor(Palette.text1()).layoutWeight(1)
+        Text(I18n.t(this.micPermission === 'granted' ? '已开启' : '前往授权', this.uiLanguage))
+          .fontSize(Type.body).lineHeight(Leading.body)
+          .fontColor(this.micPermission === 'granted' ? Palette.success() : Palette.danger())
+        // iosChevR: scale the prototype's 24-unit viewBox to 15 vp.
+        Polyline({ width: 15, height: 15 })
+          .points([[9.5 * 15 / 24, 6.5 * 15 / 24], [15 * 15 / 24, 7.5], [9.5 * 15 / 24, 17.5 * 15 / 24]])
+          .fill(Color.Transparent).stroke(Palette.text3()).strokeWidth(2.3 * 15 / 24)
+          .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round).accessibilityLevel('no')
+      }
+      .width('100%').constraintSize({ minHeight: Size.touch })
+      .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
+    }
+    .width('100%').padding(0).backgroundColor(Color.Transparent)
+    .onClick(() => { if (this.micPermission === 'granted') this.openMicSettings(); else this.requestMic(); })
   }
 
   // ── Data ────────────────────────────────────────────────────────────────────
@@ -1854,9 +1863,7 @@ export struct SettingsPage {
           popupColor: Palette.bgElevated(), radius: 16, enableArrow: false,
           onStateChange: (event: PopupStateChangeParam) => { this.captureOpen = event.isVisible; }
         })
-      RowItem({ title: '麦克风权限', value: this.micPermissionLabel(), valueAccent: true,
-        subtitle: this.micPermissionHint(), showChevron: true, showDivider: false,
-        onTap: () => { if (this.micPermission === 'granted') this.openMicSettings(); else this.requestMic(); } })
+      this.micPermissionRow()
     }
     SettingsSection({ title: '音频处理' }) {
       RowItem({ title: '语音增强', subtitle: 'RNNoise 降噪 · AGC · 去混响 · 10 段均衡器', showChevron: true,
