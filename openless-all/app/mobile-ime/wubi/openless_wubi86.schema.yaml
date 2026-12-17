@@ -1,0 +1,25 @@
+schema:
+  schema_id: openless_wubi86
+  name: 五笔86（实验私有）
+  version: '1'
+engine:
+  processors: [speller, selector, express_editor]
+  segmentors: [abc_segmentor, fallback_segmentor]
+  translators: [table_translator]
+  filters: [uniquifier]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+  max_code_length: 4
+  auto_select: false
+  auto_clear: false
+translator:
+  dictionary: wubi86
+  enable_user_dict: false
+  enable_sentence: false
+  enable_encoder: false
+  encode_commit_history: false
+  enable_completion: true
+  enable_commit_history: false
+  comment_format:
+    - xform/^/〔/
+    - xform/$/〕/

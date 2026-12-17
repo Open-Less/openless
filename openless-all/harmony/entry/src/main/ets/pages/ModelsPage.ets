@@ -1,0 +1,69 @@
+import { Labels } from '../common/Labels';
+import { Layout } from '../common/Theme';
+import { AdaptiveColumns } from '../components/AdaptiveLayout';
+import { SettingsSection } from '../components/settings/SettingsSection';
+import { Banner, ErrorNote, PageScaffold, RowItem, notify } from '../components/Kit';
+import { SystemSpeechCard } from '../components/models/SystemSpeechCard';
+import { Nav } from '../components/Nav';
+import { Api, DictationRouting } from '../data/Api';
+
+
+/** System speech trials are independent of the main dictation pipeline. */
+@Component
+export struct LocalAsrPage {
+  @StorageLink('bp') bp: string = Layout.SM;
+  @StorageLink('phoneLayout') phoneLayout: boolean = true;
+  @State private dictation: DictationRouting = { pipelineMode: '', speech: '读取中…' };
+  @State private error: string = '';
+
+  aboutToAppear(): void {
+    this.reload();
+  }
+
+  private async reload(): Promise<void> {
+    try {
+      this.dictation = await Api.activeDictation();
+      this.error = '';
+    } catch (error) {
+      this.error = (error as Error).message;
+    }
+  }
+
+  build() {
+    PageScaffold({ title: '系统语音试用', subtitle: '试用本机离线识别，不改变主听写配置',
+      actionLabel: '刷新', actionSymbol: 'refresh', onAction: () => this.reload() }) {
+      if (this.error.length > 0) {
+        ErrorNote({ message: this.error, onRetry: () => this.reload() })
+      }
+      AdaptiveColumns({ bp: this.bp, singleColumn: this.phoneLayout, secondaryWidth: 280,
+        primary: () => { this.trialContent() }, secondary: () => { this.engineContent() } })
+    }
+  }
+
+  @Builder
+  trialContent() {
+    SystemSpeechCard({ onCopy: (text: string): void => {
+      Api.copyText(text).then((): void => {
+        notify('已复制识别结果');
+      }).catch((): void => {
+        notify('复制失败，请重试');
+      });
+    } })
+    Banner({ title: '试用结果只在本页显示',
+      text: '不会写入听写历史、自动上屏或发送给润色服务。需要时可手动复制。', tone: 'neutral' })
+  }
+
+  @Builder
+  engineContent() {
+    SettingsSection({ title: '当前主听写' }) {
+      RowItem({ symbol: 'localasr', title: '主听写使用的语音服务', value: Labels.pipeline(this.dictation.pipelineMode),
+        subtitle: this.dictation.speech })
+      RowItem({ symbol: 'settings', title: '模型与服务配置', subtitle: '更改听写管线或当前渠道',
+        showDivider: false, showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
+    }
+    SettingsSection({ title: '本机语音输入', footer: '使用鸿蒙系统资源，不下载或管理应用本地模型。' }) {
+      RowItem({ title: '切换主听写引擎', subtitle: '在语音设置中选择本机语音或自定义 API',
+        showDivider: false, showChevron: true, onTap: () => Nav.go('settings-models') })
+    }
+  }
+}

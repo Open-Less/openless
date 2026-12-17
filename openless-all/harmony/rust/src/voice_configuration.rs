@@ -8,6 +8,7 @@ const FIELDS: &[&str] = &[
     "activeLlmProvider",
     "activeOmniProvider",
     "microphoneDeviceName",
+    "harmonySystemSpeechEnabled",
     "defaultMode",
     "activeStylePackId",
     "workingLanguages",
@@ -36,7 +37,12 @@ pub(super) fn export(host: &Host) -> Result<Value, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
         Err(error) => return Err(error.to_string()),
     };
-    Ok(json!({"version":1,"preferences":preferences,"channels":channels}))
+    let mut snapshot = json!({"version":1,"preferences":preferences,"channels":channels});
+    let omni = host.credentials.omni.load()?;
+    if !omni.channels.is_empty() || omni.selected.is_some() {
+        snapshot["omniChannels"] = json!(omni);
+    }
+    Ok(snapshot)
 }
 
 pub(super) fn import(host: &Host, snapshot: Value) -> Result<Value, String> {
@@ -60,6 +66,10 @@ pub(super) fn import(host: &Host, snapshot: Value) -> Result<Value, String> {
     }
     let channels: openless_core::credentials::CredentialMetadata =
         serde_json::from_value(snapshot["channels"].clone()).map_err(|e| e.to_string())?;
+    let omni = match snapshot.get("omniChannels") {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|e| e.to_string())?,
+        None => omni_channels::OmniChannels::default(),
+    };
     let directory = &host.backend.config().data_dir;
     let marker = directory.join("ime-voice-configuration.json");
     if std::fs::read(&marker)
@@ -70,7 +80,8 @@ pub(super) fn import(host: &Host, snapshot: Value) -> Result<Value, String> {
     {
         return Ok(json!(false));
     }
-    let mut preferences = json!(host.backend.get_preferences());
+    let (base, revision) = host.backend.settings_snapshot();
+    let mut preferences = json!(base);
     for (key, value) in fields {
         preferences[key] = value.clone();
     }
@@ -87,11 +98,15 @@ pub(super) fn import(host: &Host, snapshot: Value) -> Result<Value, String> {
     )
     .map_err(|e| e.to_string())?;
     std::fs::rename(temporary, directory.join("channels.json")).map_err(|e| e.to_string())?;
+    host.credentials.omni.update(|metadata| {
+        *metadata = omni;
+        Ok(())
+    })?;
     let _entered = host.runtime.enter();
     host.backend
         .update_settings(
             preferences,
-            openless_core::SettingsUpdateOptions::SETTINGS_DOCUMENT,
+            openless_core::SettingsUpdateOptions::SETTINGS_DOCUMENT.at_revision(revision),
             &openless_core::settings::NoopSettingsRuntime,
         )
         .map_err(|e| e.to_string())?;

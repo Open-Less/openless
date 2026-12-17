@@ -7,7 +7,6 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -487,16 +486,23 @@ class ImeTypingPanelInstrumentedTest {
             layoutPanel()
             heightBefore = panel.measuredHeight
 
-            val expand = findView(panel) {
-                it.isClickable && it.contentDescription?.contains("候选") == true
-            }
+            val candidateStrip = findView(panel) { it is ImeCandidateStrip } as? ImeCandidateStrip
+            assertNotNull("候选栏应存在", candidateStrip)
+            val expanded = candidateStrip!!.expandedView
+            assertEquals("候选层初始应折叠", View.GONE, expanded.visibility)
+            val expand = findView(panel) { it.tag == "ime-cand-expand" }
             expandFound = expand != null
+            assertTrue("展开按钮应可用", expand?.isEnabled == true)
             expand?.performClick()
             layoutPanel()
             heightAfter = panel.measuredHeight
 
-            expandedVisible = findView(panel) { it is ScrollView }?.visibility == View.VISIBLE
+            // Other features now have their own hidden ScrollViews. Verify the
+            // candidate strip's actual expansion surface, not the first scroll.
+            expandedVisible = expanded.visibility == View.VISIBLE
             gridStillVisible = taggedKey("letters_r1_c1") != null
+            expand?.performClick()
+            assertEquals("再次点击应折叠候选层", View.GONE, expanded.visibility)
         }
         assertTrue("展开按钮应存在", expandFound)
         assertTrue("展开后键盘仍应可见", gridStillVisible)
@@ -543,10 +549,13 @@ class ImeTypingPanelInstrumentedTest {
             buildPanel()
             panel.submitCandidates(listOf(ImeTypingPanel.Candidate("候", select = {})), preedit = null)
             layoutPanel()
-            findView(panel) { it.isClickable && it.contentDescription?.contains("候选") == true }?.performClick()
+            val candidateStrip = findView(panel) { it is ImeCandidateStrip } as? ImeCandidateStrip
+            assertNotNull("候选栏应存在", candidateStrip)
+            findView(panel) { it.tag == "ime-cand-expand" }?.performClick()
+            assertEquals("关闭前候选层应已展开", View.VISIBLE, candidateStrip!!.expandedView.visibility)
             panel.closeTransientUi()
             layoutPanel()
-            expandedVisible = findView(panel) { it is ScrollView }?.visibility == View.VISIBLE
+            expandedVisible = candidateStrip.expandedView.visibility == View.VISIBLE
         }
         assertFalse("closeTransientUi 应收起候选展开层", expandedVisible)
         assertTrue(actions.isEmpty())

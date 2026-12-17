@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
@@ -21,9 +22,16 @@ internal class ImeCandidateStrip(
     context: Context,
     private val palette: ImePalette,
     private val englishUi: Boolean,
+    private val onPreeditCursor: (Int) -> Unit = {},
     private val onExpansionChanged: (Boolean) -> Unit = {},
 ) : LinearLayout(context) {
 
+    private var displayFamily:String?=null
+    fun setDisplayFamily(family:String?) {
+        cancelInteractions();displayFamily=family
+        fun apply(view:View){if(view is TextView)view.typeface=Typeface.create(family,view.typeface?.style?:Typeface.NORMAL);if(view is android.view.ViewGroup)for(i in 0 until view.childCount)apply(view.getChildAt(i));view.requestLayout();view.invalidate()}
+        apply(this);apply(expandedView)
+    }
     data class Item(
         val label: String,
         val select: () -> Unit,
@@ -218,6 +226,14 @@ internal class ImeCandidateStrip(
             return
         }
         val view = preeditTextView(text)
+        view.setOnTouchListener { _, event ->
+            if(event.actionMasked==MotionEvent.ACTION_UP && !isBlocked && !interactionDisabled) {
+                val index=view.getOffsetForPosition(event.x,event.y).coerceIn(0,view.text.length)
+                val visible=view.text.take(index).toString().replace("│", "")
+                onPreeditCursor(visible.codePointCount(0,visible.length))
+            }
+            true
+        }
         preeditView = view
         row.addView(view, 0, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
     }
@@ -326,7 +342,7 @@ internal class ImeCandidateStrip(
             ellipsize = TextUtils.TruncateAt.END
             maxWidth = dp(220)
             setTextColor(palette.accent)
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            setTypeface(Typeface.create(displayFamily,Typeface.NORMAL), Typeface.BOLD)
             tag = "ime-cand-quick-chip"
             contentDescription = label
             isClickable = true
@@ -362,11 +378,12 @@ internal class ImeCandidateStrip(
         val view = slot.view ?: return
         val item = slot.item ?: return
         view.text = item.label
+        view.textSize = when(context.getSharedPreferences("openless_ime_ui",Context.MODE_PRIVATE).getInt("ime_candidate_size",1)){0->15f;2->22f;else->18f} - if(expanded)1f else 0f
         view.tag = if (expanded) "ime-cand-expanded-${slot.index}" else "ime-cand-${slot.index}"
         view.contentDescription = item.label
         val isPrimary = slot.index == 0 && !expanded
         view.setTextColor(if (isPrimary) palette.accent else palette.text)
-        view.setTypeface(Typeface.DEFAULT, if (isPrimary) Typeface.BOLD else Typeface.NORMAL)
+        view.setTypeface(Typeface.create(displayFamily,Typeface.NORMAL), if (isPrimary) Typeface.BOLD else Typeface.NORMAL)
         view.background = if (isPrimary) {
             GradientDrawable().apply {
                 cornerRadius = dp(8).toFloat()
@@ -378,7 +395,7 @@ internal class ImeCandidateStrip(
 
     private fun createCandidateView(slot: Slot, expanded: Boolean): TextView {
         val view = TextView(context).apply {
-            textSize = if (expanded) 17f else 18f
+            textSize = when(context.getSharedPreferences("openless_ime_ui",Context.MODE_PRIVATE).getInt("ime_candidate_size",1)){0->15f;2->22f;else->18f} - if(expanded)1f else 0f
             gravity = Gravity.CENTER
             includeFontPadding = false
             maxLines = 1
@@ -388,13 +405,32 @@ internal class ImeCandidateStrip(
             isClickable = true
             isFocusable = true
         }
+        // The same text view may be reused for a new revision with an identical label. Freeze
+        // its callback at DOWN; never retarget an in-progress click to a replacement slot item.
+        var pressedItem: Item? = null
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> pressedItem = slot.item
+                MotionEvent.ACTION_CANCEL -> pressedItem = null
+                MotionEvent.ACTION_UP -> if (event.x < 0 || event.y < 0 || event.x >= view.width || event.y >= view.height) pressedItem = null
+            }
+            false
+        }
+        view.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v:View) {}
+            override fun onViewDetachedFromWindow(v:View) { pressedItem=null }
+        })
         view.setOnClickListener {
+            val selected = pressedItem ?: slot.item
+            pressedItem = null
             if (!isSlotActive(slot, view, expanded)) return@setOnClickListener
-            slot.item?.select()
+            selected?.select()
         }
         view.setOnLongClickListener {
+            val selected = pressedItem ?: slot.item
+            pressedItem = null
             if (!isSlotActive(slot, view, expanded)) return@setOnLongClickListener true
-            val forget = slot.item?.forget
+            val forget = selected?.forget
             if (forget != null) {
                 forget()
                 true
@@ -484,7 +520,7 @@ internal class ImeCandidateStrip(
 
     private fun applyFilterTabVisual(tab: TextView, selected: Boolean) {
         tab.setTextColor(if (selected) Color.WHITE else palette.secondaryText)
-        tab.setTypeface(Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        tab.setTypeface(Typeface.create(displayFamily,Typeface.NORMAL), if (selected) Typeface.BOLD else Typeface.NORMAL)
         tab.background = GradientDrawable().apply {
             cornerRadius = dp(14).toFloat()
             setColor(if (selected) palette.accent else palette.auxiliary)

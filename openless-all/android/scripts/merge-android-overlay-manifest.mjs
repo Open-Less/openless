@@ -65,6 +65,9 @@ const SERVICE_SNIPPETS = [
             android:name=".OpenLessAccessibilityCommandReceiver"
             android:process=":accessibility"
             android:exported="false" />`,
+  `<activity android:name=".RemoteMicrophoneActivity" android:exported="false" />`,
+  `<activity android:name=".ImeContactsActivity" android:exported="false" android:launchMode="singleTask" />`,
+  `<activity android:name=".ImeSmsConsentActivity" android:exported="false" android:launchMode="singleTask" />`,
   `<activity
             android:name=".OverlayPermissionActivity"
             android:exported="false"

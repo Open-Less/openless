@@ -220,6 +220,9 @@
         "kind": {
           "type": "dictation_state_changed",
           "payload": {
+            "stylePackId": null,
+            "stylePackName": null,
+            "skipAutoStyle": false,
             "phase": "idle",
             "sessionId": null,
             "elapsedMs": 0,
@@ -383,6 +386,11 @@
             "serviceOrigin": "https://apic.openless.top:9443",
             "preview": {
               "previewId": "22222222-2222-4222-8222-222222222222",
+              "localUpdatedAt": null,
+              "remoteUpdatedAt": null,
+              "localDeviceOs": null,
+              "remoteDeviceOs": null,
+              "recommendedMode": null,
               "unconfirmedOperationId": null,
               "observedRevision": "1",
               "localGeneration": "1",

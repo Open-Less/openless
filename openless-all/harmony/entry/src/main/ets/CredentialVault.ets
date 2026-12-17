@@ -3,9 +3,37 @@ import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import nativeHost from 'libopenless_harmony.so';
 
-interface CredentialRecord { account: string; provider?: string; value?: string; }
+interface CredentialRecord { account: string; provider?: string | null; value?: string | null; }
+interface VaultReply { ok: boolean; value: CredentialRecord[]; }
+interface ReadyReply { ok: boolean; }
+
+/** Flush native key writes before reporting startup complete. Never log secrets. */
+async function flushStartupKeys(): Promise<void> {
+  const changes = JSON.parse(await nativeHost.invokeAsync('__credential_writes', '{}')) as VaultReply;
+  if (!changes.ok) throw new Error('加密密钥持久化队列读取失败');
+  for (const record of changes.value) {
+    const alias = new util.TextEncoder().encodeInto(JSON.stringify({ account: record.account, provider: record.provider ?? undefined }));
+    const attributes = new Map<asset.Tag, asset.Value>();
+    attributes.set(asset.Tag.ALIAS, alias);
+    if (record.value) {
+      attributes.set(asset.Tag.SECRET, new util.TextEncoder().encodeInto(record.value));
+      attributes.set(asset.Tag.DATA_LABEL_NORMAL_1, new util.TextEncoder().encodeInto('openless.credentials'));
+      attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_UNLOCKED);
+      attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+      await asset.add(attributes);
+    } else {
+      try { await asset.remove(attributes); }
+      catch (error) { if ((error as BusinessError).code !== 24000002) throw new Error('加密密钥移除失败'); }
+    }
+  }
+  if (changes.value.length > 0) {
+    const result = JSON.parse(await nativeHost.invokeAsync('__ack_credential_writes', JSON.stringify({ records: changes.value }))) as ReadyReply;
+    if (!result.ok) throw new Error('加密密钥持久化确认失败');
+  }
+}
 
 export async function restoreHarmonyCredentials(): Promise<number> {
+  let restored: number = 0;
   try {
     const query = new Map<asset.Tag, asset.Value>();
     query.set(asset.Tag.DATA_LABEL_NORMAL_1, new util.TextEncoder().encodeInto('openless.credentials'));
@@ -19,13 +47,17 @@ export async function restoreHarmonyCredentials(): Promise<number> {
       const secrets = await asset.query(secretQuery);
       args.value = util.TextDecoder.create('utf-8').decodeWithStream(secrets[0].get(asset.Tag.SECRET) as Uint8Array);
       const wire = await nativeHost.invokeAsync('__hydrate_credential', JSON.stringify(args));
-      const result: Record<string, Object> = JSON.parse(wire);
-      if (result['ok'] !== true) throw new Error('凭据恢复失败');
+      const result: ReadyReply = JSON.parse(wire) as ReadyReply;
+      if (!result.ok) throw new Error('凭据恢复失败');
+      restored++;
     }
-    console.info('[OpenLess Vault] secure credentials restored');
-    return records.length;
   } catch (error) {
-    if ((error as BusinessError).code !== 24000002) throw new Error(String(error));
-    return 0;
+    if ((error as BusinessError).code !== 24000002) throw new Error('安全凭据恢复失败');
   }
+  // E2EE local wrapping keys MUST be hydrated before Core reads its journals.
+  const ready = JSON.parse(await nativeHost.invokeAsync('__credentials_ready', '{}')) as ReadyReply;
+  if (!ready.ok) throw new Error('加密同步后端恢复失败');
+  await flushStartupKeys();
+  console.info('[OpenLess Vault] secure credentials restored');
+  return restored;
 }

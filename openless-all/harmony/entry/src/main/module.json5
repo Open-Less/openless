@@ -5,14 +5,32 @@
     "srcEntry": "./ets/entryability/EntryAbility.ets",
     "description": "$string:app_name",
     "mainElement": "EntryAbility",
+    // The full manifest requires a signing profile that covers 2-in-1.
     "deviceTypes": [
       "phone",
-      "tablet"
+      "tablet",
+      "2in1"
     ],
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
     "abilities": [
+      {
+        "name": "ImeTextCardAbility",
+        "srcEntry": "./ets/entryability/ImeTextCardAbility.ets",
+        "exported": false,
+        "label": "$string:app_name",
+        "startWindowIcon": "$media:openless_icon",
+        "startWindowBackground": "$color:start_window_background"
+      },
+      {
+        "name": "ImeSystemDataAbility",
+        "srcEntry": "./ets/entryability/ImeSystemDataAbility.ets",
+        "exported": false,
+        "label": "$string:app_name",
+        "startWindowIcon": "$media:openless_icon",
+        "startWindowBackground": "$color:start_window_background"
+      },
       {
         "name": "EntryAbility",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
@@ -31,7 +49,15 @@
           }
         ],
         "startWindowIcon": "$media:openless_icon",
-        "startWindowBackground": "$color:start_window_background"
+        "startWindowBackground": "$color:start_window_background",
+        // One UI for phone, tablet and 2-in-1: the window may rotate, split and
+        // float, and every layout decision comes from the window size class.
+        "orientation": "auto_rotation",
+        "supportWindowMode": [
+          "fullscreen",
+          "split",
+          "floating"
+        ]
       }
     ],
     "extensionAbilities": [
@@ -39,6 +65,7 @@
         "name": "OpenLessInputMethod",
         "srcEntry": "./ets/inputmethod/OpenLessInputMethod.ets",
         "type": "inputMethod",
+        "dataGroupIds": ["group.1516753898738609157"],
         "label": "$string:ime_name",
         "description": "$string:ime_description",
         "icon": "$media:openless_layered_icon",
@@ -47,7 +74,18 @@
     ],
     "requestPermissions": [
       {
+        "name": "ohos.permission.READ_PASTEBOARD",
+        "reason": "$string:clipboard_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility", "OpenLessInputMethod"],
+          "when": "inuse"
+        }
+      },
+      {
         "name": "ohos.permission.INTERNET"
+      },
+      {
+        "name": "ohos.permission.VIBRATE"
       },
       {
         "name": "ohos.permission.MICROPHONE",
@@ -55,7 +93,8 @@
         "usedScene": {
           "abilities": [
             "EntryAbility",
-            "OpenLessInputMethod"
+            "OpenLessInputMethod",
+            "ImeSystemDataAbility"
           ],
           "when": "inuse"
         }
