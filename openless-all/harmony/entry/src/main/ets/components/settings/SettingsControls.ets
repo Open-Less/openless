@@ -1,7 +1,8 @@
 import { ComposeListItem } from '@kit.ArkUI';
 import { I18n } from '../../common/I18n';
 import { Palette, Size, Space } from '../../common/Theme';
-import { CheckMark, stopButtonKeyBubbling } from '../Kit';
+import { SettingsPress, rowScale } from './SettingsPress';
+import { CheckMark, PressFeedback, stopButtonKeyBubbling } from '../Kit';
 
 /** API 23 native picker owns popup placement, scrolling, focus and dismissal. */
 @Component
@@ -50,6 +51,7 @@ export struct SettingsChoiceRow {
 /** Native list content with a single keyboard/touch action owner. */
 @Component
 export struct SettingsNavRow {
+  @State private feedback: PressFeedback = new PressFeedback();
   @Prop title: string;
   @Prop symbol: string = '';
   @Prop selected: boolean = false;
@@ -64,9 +66,9 @@ export struct SettingsNavRow {
           if (this.selected) {
             CheckMark({ ink: Palette.accent() }).margin({ right: Space.md })
           }
-        }.width('100%')
+        }.width('100%').hitTestBehavior(HitTestMode.None).scale(rowScale(this.feedback))
       }
-      .width('100%').padding(0).backgroundColor(Color.Transparent)
+      .width('100%').padding(0).borderRadius(0).attributeModifier(new SettingsPress(this.feedback, this.getUIContext()))
       .accessibilityText(this.title).accessibilitySelected(this.selected)
       .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())

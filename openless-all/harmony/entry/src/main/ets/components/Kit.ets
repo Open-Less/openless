@@ -92,7 +92,8 @@ export class PressFeedback {
     return this.key === key ? this.scale : 1;
   }
 
-  touch(ui: UIContext, event: TouchEvent, key: string = '', pressedScale: number = 0.985): void {
+  touch(ui: UIContext, event: TouchEvent, key: string = '', pressedScale: number = 0.985,
+    keepHighlight: boolean = false): void {
     const down = event.type === TouchType.Down;
     const point = event.touches[0];
     if (down && point) { this.downX = point.windowX; this.downY = point.windowY; }
@@ -101,7 +102,8 @@ export class PressFeedback {
       Math.hypot(point.windowX - this.downX, point.windowY - this.downY) < 8) return;
     if (!down && event.type !== TouchType.Up && event.type !== TouchType.Cancel && event.type !== TouchType.Move) return;
     if (AppStorage.get<boolean>('reduceMotion') === true) {
-      this.scale = 1;
+      this.key = key;
+      this.scale = down && keepHighlight ? pressedScale : 1;
       return;
     }
     ui.animateTo({ duration: down ? 85 : 340, curve: down ? Curve.EaseOut : curves.springMotion(0.34, 0.78) }, () => {

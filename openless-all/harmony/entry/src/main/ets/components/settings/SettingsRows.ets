@@ -1,7 +1,7 @@
 import { Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
 import { symbolOf } from '../Icons';
 import { PressFeedback, stopButtonKeyBubbling } from '../Kit';
-import { SettingsPress } from './SettingsPress';
+import { SettingsPress, rowScale } from './SettingsPress';
 
 /**
  * iOS settings rows that the shared kit does not cover.
@@ -62,7 +62,7 @@ export struct SettingsProfileRow {
         .layoutWeight(1)
       }
       .width('100%')
-      .constraintSize({ minHeight: 56 })
+      .constraintSize({ minHeight: 56 }).scale(rowScale(this.feedback))
       .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
       }
       .width('100%').padding(0)
@@ -117,7 +117,7 @@ export struct SettingsActionRow {
           }
         }
         .width('100%').constraintSize({ minHeight: Size.touch })
-        .padding({ left: Space.md, right: Space.md })
+        .padding({ left: Space.md, right: Space.md }).scale(rowScale(this.feedback))
       }
       .width('100%').padding(0).enabled(this.usable)
       .attributeModifier(new SettingsPress(this.feedback, this.getUIContext()))
@@ -154,7 +154,7 @@ export struct SettingsDangerRow {
       Button({ type: ButtonType.Normal }) {
         Text(this.label).fontSize(Type.body).lineHeight(Leading.body)
           .fontColor(this.usable ? Palette.danger() : Palette.text3())
-          .textAlign(TextAlign.Center).width('100%').maxLines(2)
+          .textAlign(TextAlign.Center).width('100%').maxLines(2).scale(rowScale(this.feedback))
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%').constraintSize({ minHeight: Size.touch })
@@ -228,7 +228,7 @@ export struct SettingsMeterRow {
         }
       }
       .width('100%')
-      .constraintSize({ minHeight: Size.touch })
+      .constraintSize({ minHeight: Size.touch }).scale(rowScale(this.feedback))
       .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
       }
       .width('100%').padding(0)

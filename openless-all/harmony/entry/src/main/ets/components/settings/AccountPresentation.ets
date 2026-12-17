@@ -1,6 +1,6 @@
 import { cardShadow, Palette, Radius, Type } from '../../common/Theme';
 import { Group, PressFeedback } from '../Kit';
-import { SettingsPress } from './SettingsPress';
+import { SettingsPress, rowScale } from './SettingsPress';
 import { SettingsAvatar } from '../../data/SettingsAvatar';
 import { symbolOf } from '../Icons';
 
@@ -73,7 +73,7 @@ export struct SettingsAccountEntry {
                 Text('GitHub 已登录 · ' + this.syncLabel).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(13.5).fontColor(Palette.text2())
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
               SymbolGlyph(symbolOf('chevron')).fontSize(12).fontColor([Palette.text3()])
-            }.width('100%')
+            }.width('100%').scale(rowScale(this.feedback))
           } else {
             Row({ space: 12 }) {
               Stack() {
@@ -82,7 +82,7 @@ export struct SettingsAccountEntry {
               Text('未登录 GitHub，仅在本机保存词典与风格')
                 .fontSize(Type.label).fontWeight(600).fontColor(Palette.text1()).layoutWeight(1)
               Text('前往登录').fontSize(Type.caption).fontColor(Palette.accent()).fontWeight(600)
-            }.width('100%')
+            }.width('100%').scale(rowScale(this.feedback))
           }
         }.width('100%').height(88).padding({ left: 16, right: 16, top: 14, bottom: 14 })
           .borderRadius(Radius.card).clip(true).attributeModifier(new SettingsPress(this.feedback, this.getUIContext()))
@@ -147,7 +147,7 @@ export struct AccountSettingRow {
         SymbolGlyph(symbolOf('chevron')).fontSize(12).fontColor([Palette.text3()])
       }
     }.width('100%').constraintSize({ minHeight: 52 })
-      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 }).scale(rowScale(this.feedback))
   }
 
   build() {

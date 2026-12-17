@@ -16,13 +16,11 @@ import {
   EmptyHint,
   CardPressModifier,
   PrimaryButton,
-  Segmented,
   ErrorNote,
   Group,
   RowItem,
   SheetTitle,
   Skeleton,
-  IconButton,
   TextButton,
   notify
 } from '../components/Kit';
@@ -110,7 +108,11 @@ export struct HistoryPage {
   @State private deleteOpen: boolean = false;
   @State private confirmTitle: string = '';
   @State private confirmMessage: string = '';
-  @State private statusFilter: number = 0;
+  private filterLabel(): string {
+    if (this.dateMode !== 4) return DATE_OPTIONS[this.dateMode];
+    return [this.startDate, this.endDate].map((date: Date) =>
+      `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`).join(' – ');
+  }
   private clearTarget: boolean = false;
   @State private mutationBusy: boolean = false;
   private readGeneration: number = 0;
@@ -215,6 +217,10 @@ export struct HistoryPage {
       const entries: HistoryEntry[] = await Api.history();
       if (!this.pageActive || generation !== this.readGeneration) return;
       this.entries = entries.sort((a: HistoryEntry, b: HistoryEntry) => this.entryTime(b) - this.entryTime(a));
+      if (this.selecting) {
+        const visible = new Set(this.filteredEntries().map((item: HistoryEntry) => item.id));
+        this.selectedIds = this.selectedIds.filter((id: string) => visible.has(id));
+      }
       this.error = '';
       if (this.detailId.length > 0 && this.activeEntry() === undefined) Store.put<string>('detailId', '');
       const settings: SettingsSnapshot = await Api.settings();
@@ -342,12 +348,9 @@ export struct HistoryPage {
     const to: number = this.rangeEnd();
     const result: HistoryEntry[] = [];
     const entries: HistoryEntry[] = this.entries;
-    const status: number = this.statusFilter;
     const dateFilter: boolean = this.dateFilter;
     for (let index = 0; index < entries.length; index++) {
       const entry: HistoryEntry = entries[index];
-      if (status === 1 && !this.hasAudio(entry)) continue;
-      if (status === 2 && !this.hasError(entry)) continue;
       if (dateFilter) {
         const created: number = new Date(entry.createdAt).getTime();
         if (isNaN(created) || created < from || created >= to) continue;
@@ -844,23 +847,24 @@ export struct HistoryPage {
 
   @Builder
   historyHeader() {
-    Row({ space: 8 }) {
+    Row({ space: 10 }) {
       if (this.selecting) {
-        Blank().width(96)
+        Blank().width(98)
         Text('选择记录')
           .fontSize(17).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
           .fontColor($r('app.color.subpage_ink')).layoutWeight(1)
       } else {
         Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('chevron_left')).fontSize(20).fontColor([Palette.text1()])
+          Image($r('app.media.translation_back')).width(20).height(20).fillColor(Palette.text1())
         }.width(44).height(44).historyGlass()
-          .onClick(() => { if (this.tab === 1) this.tab = 0; else Nav.back(); })
+          .stateEffect(false).attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
+          .onClick(() => { if (this.tab === 1) { this.flushDraft(); this.tab = 0; } else Nav.back(); })
           .accessibilityText('返回')
-        Text('历史').fontSize(17).fontWeight(600).textAlign(TextAlign.Center).layoutWeight(1)
-          .fontColor($r('app.color.subpage_ink')).opacity(this.historyScrolled && this.tab === 0 ? 1 : 0)
+        Text(this.tab === 1 ? '速记' : '历史').fontSize(17).fontWeight(600).textAlign(TextAlign.Center).layoutWeight(1)
+          .fontColor($r('app.color.subpage_ink')).opacity(this.historyScrolled || this.tab === 1 ? 1 : 0)
           .translate({ y: this.historyScrolled ? 0 : 4 })
           .animation({ duration: this.reduceMotion ? 0 : 210, curve: Curve.EaseOut })
-          .accessibilityLevel(this.historyScrolled && this.tab === 0 ? 'yes' : 'no')
+          .accessibilityLevel(this.historyScrolled || this.tab === 1 ? 'yes' : 'no')
       }
       if (this.tab === 1) {
         Blank().width(44)
@@ -870,17 +874,20 @@ export struct HistoryPage {
             .fillColor(this.allSelected() ? Palette.accent() : Palette.text1())
         }.width(44).height(44).historyGlass().backgroundColor(this.allSelected() ? $r('app.color.subpage_soft') : $r('app.color.subpage_glass'))
           .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
+          .borderColor(this.allSelected() ? $r('app.color.subpage_edge') : Palette.glassEdge())
+          .stateEffect(false).enabled(!this.mutationBusy && this.filteredEntries().length > 0)
           .accessibilityText(this.allSelected() ? '取消全选' : '全选')
           .onClick(() => { this.selectedIds = this.allSelected() ? [] : this.filteredEntries().map((entry: HistoryEntry) => entry.id); })
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.subpage_close')).width(18).height(18).fillColor(Palette.text1())
-        }.width(44).height(44).historyGlass().accessibilityText('退出选择')
+        }.width(44).height(44).historyGlass().accessibilityText('退出选择').stateEffect(false)
+          .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
           .onClick(() => { this.selecting = false; this.selectedIds = []; })
       } else {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.history_more')).width(19).height(19).fillColor($r('app.color.subpage_ink'))
         }.width(44).height(44).historyGlass().stateEffect(false)
-          .attributeModifier(new CardPressModifier(1, false, 0.88, 0.88))
+          .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
           .accessibilityText('更多操作').onClick(() => {
             this.getUIContext().getFocusController().clearFocus();
             this.cornerOpen = !this.cornerOpen;
@@ -896,7 +903,7 @@ export struct HistoryPage {
   cornerMenu() {
     Column() {
       this.cornerAction('选择记录', 'checkmark_square', false, () => {
-        this.cornerOpen = false; this.selecting = true; this.closeSearch();
+        this.cornerOpen = false; this.beginSelection();
       })
       this.cornerAction('按日期筛选', 'calendar', false, () => {
         this.cornerOpen = false; this.menuMode = 'date'; this.menuOpen = true;
@@ -912,16 +919,30 @@ export struct HistoryPage {
   @Builder
   cornerAction(label: string, icon: string, danger: boolean, action: () => void) {
     Button({ type: ButtonType.Normal }) {
-      Row({ space: 8 }) {
-        Text(label).fontSize(15.5).fontWeight(500).fontColor(danger ? Palette.danger() : Palette.text1()).layoutWeight(1)
+      Row({ space: 10 }) {
+        Text(label).fontSize(16).fontWeight(500).fontColor(danger ? Palette.danger() : Palette.text1()).layoutWeight(1)
         if (icon === 'calendar' && this.dateFilter) {
-          Text(DATE_OPTIONS[this.dateMode]).fontSize(12).fontWeight(600).fontColor(Palette.accent())
+          Text(this.filterLabel()).fontSize(12).fontWeight(600).fontColor(Palette.accent())
         }
-        SymbolGlyph(symbolOf(icon)).fontSize(17).fontColor([danger ? Palette.danger() : Palette.text1()])
+        if (icon === 'quicknote') {
+          SymbolGlyph(symbolOf(icon)).fontSize(17).fontColor([Palette.text1()])
+        } else {
+          Image(danger ? $r('app.media.history_delete') : icon === 'calendar' ?
+            $r('app.media.history_calendar') : $r('app.media.history_select'))
+            .width(17).height(17).fillColor(danger ? Palette.danger() : Palette.text1())
+        }
       }.width('100%')
-    }.width('100%').height(44).borderRadius(18).padding({ left: 14, right: 14 })
+    }.width('100%').height(44).borderRadius(20).padding({ left: 14, right: 14 })
       .backgroundColor(Color.Transparent).enabled(!this.mutationBusy)
       .onClick(() => action())
+  }
+
+  private beginSelection(id: string = ''): void {
+    if (this.selecting || this.mutationBusy) return;
+    this.getUIContext().getFocusController().clearFocus();
+    this.searchExpanded = false;
+    this.selectedIds = id ? [id] : [];
+    this.selecting = true;
   }
 
   private allSelected(): boolean {
@@ -930,14 +951,12 @@ export struct HistoryPage {
 
   @Builder
   historyTitle() {
-    Text('历史').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).width('100%').fontColor($r('app.color.subpage_ink'))
+    Text(this.selecting ? '选择记录' : '历史').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).width('100%').fontColor($r('app.color.subpage_ink'))
   }
 
   @Builder
   recordsPane() {
-    if (!this.selecting && this.filteredEntries().length === 0) this.historyTitle()
     if (this.isWide()) {
-      this.filterArea()
       this.errorNote()
       Row({ space: Space.md }) {
         Column() {
@@ -956,14 +975,15 @@ export struct HistoryPage {
       .layoutWeight(1)
       .alignItems(VerticalAlign.Top)
     } else {
-      if (this.dateFilter || this.statusFilter !== 0) { this.filterArea() }
       this.errorNote()
       Column() {
         this.listPane()
       }.width('100%').layoutWeight(1).clip(true)
     }
-    if (this.selecting) this.batchActions()
-    else this.historySearch()
+    Stack() {
+      if (this.selecting) this.batchActions()
+      else this.historySearch()
+    }.width('100%').height(64).margin({ bottom: Math.max(0, 16 - this.navBarBottomVp) })
   }
 
   @Builder
@@ -974,16 +994,17 @@ export struct HistoryPage {
         .layoutWeight(1).height(48).historyGlass().textAlign(TextAlign.Center)
         .fontSize(15).fontWeight(600).fontColor(Palette.text1())
       this.batchButton(true)
-    }.width('100%').height(52).margin({ bottom: 6 })
+    }.width('100%').height(52)
   }
 
   @Builder
   batchButton(danger: boolean) {
     Button({ type: ButtonType.Circle }) {
       Image(danger ? $r('app.media.history_delete') : $r('app.media.history_copy'))
-        .width(19).height(19).fillColor(danger ? Palette.danger() : Palette.text1())
+        .width(danger ? 19 : 18).height(danger ? 19 : 18).fillColor(danger ? Palette.danger() : Palette.text1())
     }.width(48).height(48).historyGlass()
-      .opacity(this.selectedIds.length > 0 && !this.mutationBusy ? 1 : 0.36)
+      .stateEffect(false).attributeModifier(new CardPressModifier(
+        this.selectedIds.length > 0 && !this.mutationBusy ? 1 : 0.36, false, 0.91, 0.91))
       .enabled(this.selectedIds.length > 0 && !this.mutationBusy)
       .accessibilityText(danger ? '删除所选记录' : '复制所选记录')
       .onClick(() => { if (danger) this.requestSelectedDelete(); else this.copySelected(); })
@@ -994,29 +1015,24 @@ export struct HistoryPage {
     SubpageSearchBar({ placeholder: '搜索历史记录…', value: $query, expanded: this.searchExpanded,
       inputId: 'history-search-input', closeId: 'history-search-close',
       onExpand: () => { this.searchExpanded = true; },
+      onEmptyBlur: () => { this.searchExpanded = false; },
       onInput: (value: string) => this.onQuery(value), onClose: () => this.closeSearch() })
   }
 
   @Builder
   filterArea() {
-    Column({ space: Space.sm }) {
-      Segmented({ items: ['全部', '有录音', '待处理'], selected: this.statusFilter,
-        onSelect: (index: number) => { this.statusFilter = index; } })
-      if (this.dateFilter) {
-        Button({ type: ButtonType.Capsule }) {
-          Row({ space: 8 }) {
-            SymbolGlyph(symbolOf('calendar')).fontSize(14).fontColor([Palette.accent()])
-            Text(DATE_OPTIONS[this.dateMode]).fontSize(13).fontWeight(600).fontColor(Palette.accent())
-            Image($r('app.media.subpage_close')).width(20).height(20).padding(5)
-              .fillColor(Palette.accent()).backgroundColor(Palette.accentSoft()).borderRadius(10)
-          }
-        }.height(32).padding({ left: 12, right: 8 }).backgroundColor($r('app.color.subpage_soft'))
-          .borderWidth(0.75).borderColor($r('app.color.subpage_edge'))
-          .accessibilityText('清除日期筛选：' + DATE_OPTIONS[this.dateMode]).onClick(() => { this.dateMode = 0; })
-      }
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
+    Row() {
+      Row({ space: 8 }) {
+        Image($r('app.media.history_calendar')).width(14).height(14).fillColor(Palette.accent())
+        Text(this.filterLabel()).fontSize(13).fontWeight(600).fontColor(Palette.accent())
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.subpage_close')).width(11).height(11).fillColor(Palette.accent())
+        }.width(20).height(20).padding(0).backgroundColor('#240B3CE8')
+          .responseRegion({ x: -6, y: -6, width: 32, height: 32 })
+          .accessibilityText('清除日期筛选：' + this.filterLabel()).onClick(() => { this.dateMode = 0; })
+      }.height(32).borderRadius(16).padding({ left: 12, right: 8 }).backgroundColor($r('app.color.subpage_soft'))
+        .borderWidth(0.75).borderColor($r('app.color.subpage_edge'))
+    }.width('100%')
   }
 
   @Builder
@@ -1033,6 +1049,10 @@ export struct HistoryPage {
 
   @Builder
   listPane() {
+    if (this.filteredEntries().length === 0) {
+      this.historyTitle()
+      if (this.dateFilter) this.filterArea()
+    }
     if (this.loading && this.entries.length === 0) {
       Skeleton({ rows: 4 })
     } else if (this.entries.length === 0) {
@@ -1048,7 +1068,7 @@ export struct HistoryPage {
       }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
     } else if (this.filteredEntries().length === 0) {
       Column() {
-        EmptyHint({ symbol: 'search', title: this.appliedQuery.trim() ? '未找到「' + this.appliedQuery.trim() + '」相关记录' : '当前筛选条件下暂无记录',
+        EmptyHint({ symbol: 'search', title: this.appliedQuery.trim() ? '未找到「' + this.appliedQuery.trim() + '」相关记录' : '「' + this.filterLabel() + '」暂无记录',
           hint: '检查关键词拼写，或放宽日期范围查看全部历史。' })
         TextButton({ label: this.appliedQuery.trim() ? '清空搜索' : '清除筛选', onTap: () => {
           if (this.appliedQuery.trim()) {
@@ -1057,9 +1077,11 @@ export struct HistoryPage {
             this.appliedQuery = '';
           } else {
             this.dateMode = 0;
-            this.statusFilter = 0;
           }
         } })
+        if (this.appliedQuery.trim() && this.dateFilter) {
+          TextButton({ label: '查看全部', onTap: () => { this.closeSearch(); this.dateMode = 0; } })
+        }
       }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
     } else {
       this.recordList(this.filteredEntries())
@@ -1069,8 +1091,9 @@ export struct HistoryPage {
   @Builder
   recordList(entries: HistoryEntry[]) {
       List({ space: 10, scroller: this.historyScroller }) {
-        if (!this.selecting) {
-          ListItem() { this.historyTitle() }.padding({ bottom: 4 })
+        ListItem() { this.historyTitle() }.padding({ bottom: 4 })
+        if (this.dateFilter) {
+          ListItem() { this.filterArea() }.padding({ bottom: 4 })
         }
         ForEach(entries, (entry: HistoryEntry, index: number) => {
           ListItem() {
@@ -1091,7 +1114,7 @@ export struct HistoryPage {
               usable: !this.mutationBusy,
               onCopy: () => this.copy(this.displayText(entry), '已复制文本'),
               onDelete: () => this.requestDelete(entry.id),
-              onLongPress: () => { this.selecting = true; this.selectedIds = [entry.id]; },
+              onLongPress: () => this.beginSelection(entry.id),
               hasAudio: this.hasAudio(entry),
               duration: durationText(entry.durationMs) || '时长未知',
               text: this.displayText(entry),
@@ -1186,15 +1209,6 @@ export struct HistoryPage {
 
   @Builder
   quickNotePane() {
-    Row() {
-      IconButton({ symbol: 'chevron_left', onTap: () => {
-        this.flushDraft();
-        this.tab = 0;
-      } }).accessibilityText('返回记录')
-      Blank()
-    }
-    .width('100%')
-
     Scroll() {
       Column({ space: Space.md }) {
         HistoryNoteComposer({

@@ -1,7 +1,7 @@
 import { I18n } from '../../common/I18n';
 import { Palette, Radius, Type } from '../../common/Theme';
 import { PressFeedback, stopButtonKeyBubbling } from '../Kit';
-import { SettingsPress } from './SettingsPress';
+import { SettingsPress, rowScale } from './SettingsPress';
 import { symbolOf } from '../Icons';
 
 /** Wireframe L1: flat duo icon, readable label, trailing live value and disclosure. */
@@ -55,7 +55,7 @@ export struct SettingsEntryRow {
         }
         SymbolGlyph(symbolOf('chevron')).fontSize(12).fontColor([Palette.text3()])
       }
-      .width('100%').constraintSize({ minHeight: this.featured ? 88 : 56 })
+      .width('100%').constraintSize({ minHeight: this.featured ? 88 : 56 }).scale(rowScale(this.feedback))
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
       }
       .width('100%').padding(0).borderRadius(0).attributeModifier(new SettingsPress(this.feedback, this.getUIContext()))
