@@ -1,3 +1,4 @@
+import { SettingsAvatar } from './SettingsAvatar';
 import { Api, GithubDeviceFlow } from './Api';
 
 export class LoginSnapshot {
@@ -99,6 +100,11 @@ export class LoginSession {
   }
 
   static signedOut(): void {
+    SettingsAvatar.clear();
+    AppStorage.setOrCreate('settingsAccountName', '');
+    AppStorage.setOrCreate('settingsSignedIn', false);
+    AppStorage.setOrCreate('settingsSyncEnabled', false);
+    LoginSession.avatarUrl = '';
     LoginSession.account = '';
     LoginSession.publish();
   }

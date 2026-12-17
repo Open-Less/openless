@@ -1,10 +1,33 @@
 import { cardShadow, Palette, Radius, Type } from '../../common/Theme';
-import { Group } from '../Kit';
+import { Group, PressFeedback } from '../Kit';
+import { SettingsPress } from './SettingsPress';
+import { SettingsAvatar } from '../../data/SettingsAvatar';
 import { symbolOf } from '../Icons';
 
 @Component
 struct AccountMark {
-  @Prop avatarUrl: string = '';
+  @Prop @Watch('updateAvatar') avatarUrl: string = '';
+  @State private bitmap: PixelMap | undefined = undefined;
+  private active: boolean = false;
+
+  aboutToAppear(): void {
+    this.active = true;
+    this.updateAvatar();
+  }
+
+  aboutToDisappear(): void {
+    this.active = false;
+  }
+
+  private updateAvatar(): void {
+    const url = this.avatarUrl;
+    this.bitmap = SettingsAvatar.cached(url);
+    if (this.bitmap || !url) return;
+    SettingsAvatar.load(url).then((bitmap: PixelMap | undefined) => {
+      if (this.active && this.avatarUrl === url) this.bitmap = bitmap;
+    });
+  }
+
   @Prop markSize: number = 58;
   @Prop loggedIn: boolean = false;
 
@@ -13,9 +36,9 @@ struct AccountMark {
       if (this.loggedIn) {
         Image($r('app.media.account_github')).width(this.markSize / 2).height(this.markSize / 2)
           .objectFit(ImageFit.Contain).fillColor(Palette.text1()).accessibilityLevel('no')
-        if (this.avatarUrl) {
+        if (this.bitmap) {
           // Keep the packaged mark underneath while loading and on failure.
-          Image(this.avatarUrl).width(this.markSize).height(this.markSize).objectFit(ImageFit.Cover)
+          Image(this.bitmap).syncLoad(true).width(this.markSize).height(this.markSize).objectFit(ImageFit.Cover)
             .borderRadius(this.markSize / 2).clip(true).backgroundColor(Color.Transparent)
             .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
         }
@@ -31,6 +54,7 @@ struct AccountMark {
 /** renderNav2SearchableBody: two genuinely different L1 account states. */
 @Component
 export struct SettingsAccountEntry {
+  @State private feedback: PressFeedback = new PressFeedback();
   @Prop avatarUrl: string = '';
   @Prop loggedIn: boolean = false;
   @Prop name: string = '';
@@ -40,23 +64,17 @@ export struct SettingsAccountEntry {
   build() {
     Stack() {
       Column() {
-        if (this.loggedIn) {
-          Button({ type: ButtonType.Normal }) {
+        Button({ type: ButtonType.Normal }) {
+          if (this.loggedIn) {
             Row({ space: 14 }) {
               AccountMark({ markSize: 58, loggedIn: true, avatarUrl: this.avatarUrl })
               Column({ space: 3 }) {
-                Text(this.name).fontSize(20).fontWeight(650).fontColor(Palette.text1())
-                Text('GitHub 已登录 · ' + this.syncLabel).fontSize(13.5).fontColor(Palette.text2())
+                Text(this.name).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(20).fontWeight(650).fontColor(Palette.text1())
+                Text('GitHub 已登录 · ' + this.syncLabel).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(13.5).fontColor(Palette.text2())
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
               SymbolGlyph(symbolOf('chevron')).fontSize(12).fontColor([Palette.text3()])
             }.width('100%')
-          }.width('100%').constraintSize({ minHeight: 88 })
-            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
-            .backgroundColor(Color.Transparent).borderRadius(Radius.card).clip(true)
-            .accessibilityText(this.name + '，账户与云同步，' + this.syncLabel)
-            .onClick(() => this.onTap())
-        } else {
-          Button({ type: ButtonType.Normal }) {
+          } else {
             Row({ space: 12 }) {
               Stack() {
                 SymbolGlyph(symbolOf('person')).fontSize(28).fontColor([Palette.accent()]).accessibilityLevel('no')
@@ -65,11 +83,11 @@ export struct SettingsAccountEntry {
                 .fontSize(Type.label).fontWeight(600).fontColor(Palette.text1()).layoutWeight(1)
               Text('前往登录').fontSize(Type.caption).fontColor(Palette.accent()).fontWeight(600)
             }.width('100%')
-          }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
-            .backgroundColor(Color.Transparent).borderRadius(Radius.card).clip(true)
-            .accessibilityText('未登录，账户与云同步，前往登录')
-            .onClick(() => this.onTap())
-        }
+          }
+        }.width('100%').height(88).padding({ left: 16, right: 16, top: 14, bottom: 14 })
+          .borderRadius(Radius.card).clip(true).attributeModifier(new SettingsPress(this.feedback, this.getUIContext()))
+          .accessibilityText(this.loggedIn ? this.name + '，账户与云同步，' + this.syncLabel : '未登录，账户与云同步，前往登录')
+          .onClick(() => this.onTap())
       }.width('100%').backgroundColor(Palette.card())
         .borderWidth('1px').borderColor(Palette.surfaceEdge()).borderRadius(Radius.card).clip(true)
     }.width('100%').borderRadius(Radius.card).clip(false).shadow(cardShadow())
@@ -100,6 +118,7 @@ export struct AccountSection {
 /** Plain-separator account row with an optional prototype vector. */
 @Component
 export struct AccountSettingRow {
+  @State private feedback: PressFeedback = new PressFeedback();
   @Prop title: string = '';
   @Prop value: string = '';
   @Prop icon: Resource | undefined = undefined;
@@ -135,7 +154,7 @@ export struct AccountSettingRow {
     Column() {
       if (this.interactive) {
         Button({ type: ButtonType.Normal }) { this.content() }
-          .width('100%').padding(0).borderRadius(0).backgroundColor(Color.Transparent)
+          .width('100%').padding(0).borderRadius(0).attributeModifier(new SettingsPress(this.feedback, this.getUIContext()))
           .accessibilityText(this.title + ' ' + this.value).onClick(() => this.onTap())
       } else { this.content() }
       if (this.showDivider) {

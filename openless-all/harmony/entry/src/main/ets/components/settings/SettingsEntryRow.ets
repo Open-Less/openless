@@ -1,6 +1,7 @@
 import { I18n } from '../../common/I18n';
 import { Palette, Radius, Type } from '../../common/Theme';
 import { PressFeedback, stopButtonKeyBubbling } from '../Kit';
+import { SettingsPress } from './SettingsPress';
 import { symbolOf } from '../Icons';
 
 /** Wireframe L1: flat duo icon, readable label, trailing live value and disclosure. */
@@ -57,10 +58,7 @@ export struct SettingsEntryRow {
       .width('100%').constraintSize({ minHeight: this.featured ? 88 : 56 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
       }
-      .width('100%').padding(0).stateEffect(false).backgroundColor(this.feedback.rowColor())
-      .hoverEffect(HoverEffect.None).onHover((inside: boolean) => this.feedback.hover(this.getUIContext(), inside))
-      .scale({ x: this.feedback.scale, y: this.feedback.scale })
-      .onTouch((event: TouchEvent) => this.feedback.touch(this.getUIContext(), event))
+      .width('100%').padding(0).borderRadius(0).attributeModifier(new SettingsPress(this.feedback, this.getUIContext()))
       .accessibilityText(I18n.t(this.title, this.uiLanguage) + ' ' + I18n.t(this.value, this.uiLanguage) + ' ' + I18n.t(this.subtitle, this.uiLanguage))
       .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())

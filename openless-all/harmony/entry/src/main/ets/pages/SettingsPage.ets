@@ -166,14 +166,14 @@ export struct SettingsPage {
   @State private appearanceSaving: boolean = false;
   @StorageLink('reduceMotion') private reduceMotion: boolean = false;
   @State private motionSaving: boolean = false;
-  @State private accountFeedback: PressFeedback = new PressFeedback();
+  @StorageLink('settingsSyncEnabled') private cachedSyncEnabled: boolean = false;
   @State private accentPress: PressFeedback = new PressFeedback();
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @State @Watch('onSettingsOverlay') private languageOpen: boolean = false;
   @State private languageSaving: boolean = false;
   @StorageLink('canvasStyle') canvasStyle: string = 'sky';
   @State private microphones: string[] = [];
-  @State private encrypted: EncryptedStatus | null = null;
+  @State @Watch('rememberSyncEnabled') private encrypted: EncryptedStatus | null = null;
   @State @Watch('onSettingsOverlay') private serverOpen: boolean = false;
   @State @Watch('onSettingsOverlay') private passwordOpen: boolean = false;
   @State private serverDraft: string = '';
@@ -186,8 +186,8 @@ export struct SettingsPage {
   @State private conflictSide: number = 0;
   @State private sheetError: string = '';
   @State private syncStatus: string = '未登录';
-  @State private syncAccount: string = '';
-  @State private syncLoggedIn: boolean = false;
+  @StorageLink('settingsAccountName') private syncAccount: string = '';
+  @StorageLink('settingsSignedIn') private syncLoggedIn: boolean = false;
   @State private syncHasSnapshot: boolean = false;
   @State private syncCountsText: string = '';
   @State private syncLast: string = '';
@@ -533,6 +533,10 @@ export struct SettingsPage {
     }
   }
 
+  private rememberSyncEnabled(): void {
+    if (this.viewActive && this.encrypted !== null) this.cachedSyncEnabled = this.encrypted.enabled === true;
+  }
+
   private async loadSyncStatus(): Promise<void> {
     this.syncStatusReady = false;
     try {
@@ -543,8 +547,11 @@ export struct SettingsPage {
     }
     try {
       const auth = await Api.marketplaceAuthStatus();
+      if (!this.viewActive) return;
+      const wasSignedIn = this.syncLoggedIn;
       this.syncLoggedIn = auth.signedIn === true;
       if (!this.syncLoggedIn) {
+        if (wasSignedIn) LoginSession.signedOut();
         this.syncAccount = '';
         this.syncStatus = '未登录市场 GitHub';
         this.syncHasSnapshot = false;
@@ -1431,12 +1438,8 @@ export struct SettingsPage {
         if (this.sectionEntries('账户').length > 0) {
           SettingsAccountEntry({ avatarUrl: this.profileAvatar(), loggedIn: this.syncLoggedIn, name: this.profileTitle(),
             syncLabel: this.syncing && this.encrypted?.enabled === true ? '正在加密云同步' :
-              this.encrypted?.enabled === true ? '已开启加密同步' : '未开启加密同步', onTap: () => Nav.go('settings-account') })
+              this.cachedSyncEnabled ? '已开启加密同步' : '未开启加密同步', onTap: () => Nav.go('settings-account') })
             .id('settings-entry-settings-account')
-            .borderRadius(Radius.card).colorBlend(this.accountFeedback.hovered ? '#0D787880' : Color.Transparent)
-            .scale({ x: this.accountFeedback.scale, y: this.accountFeedback.scale })
-            .onHover((inside: boolean) => this.accountFeedback.hover(this.getUIContext(), inside))
-            .onTouch((event: TouchEvent) => this.accountFeedback.touch(this.getUIContext(), event))
         }
         ForEach(['输入与语音', '通用', '帮助与关于'], (section: string) => {
           if (this.sectionEntries(section).length > 0) {

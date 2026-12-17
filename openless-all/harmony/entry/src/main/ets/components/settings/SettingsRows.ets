@@ -1,6 +1,7 @@
 import { Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
 import { symbolOf } from '../Icons';
-import { stopButtonKeyBubbling } from '../Kit';
+import { PressFeedback, stopButtonKeyBubbling } from '../Kit';
+import { SettingsPress } from './SettingsPress';
 
 /**
  * iOS settings rows that the shared kit does not cover.
@@ -17,6 +18,7 @@ import { stopButtonKeyBubbling } from '../Kit';
  */
 @Component
 export struct SettingsProfileRow {
+  @State private feedback: PressFeedback = new PressFeedback();
   @Prop symbol: string = 'person';
   @Prop title: string;
   @Prop status: string = '';
@@ -63,8 +65,8 @@ export struct SettingsProfileRow {
       .constraintSize({ minHeight: 56 })
       .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
       }
-      .width('100%').padding(0).backgroundColor(Color.Transparent)
-      .hoverEffect(HoverEffect.Highlight)
+      .width('100%').padding(0)
+      .attributeModifier(new SettingsPress(this.feedback, this.getUIContext()))
       .accessibilityText(this.title + (this.status.length > 0 ? '，' + this.status : ''))
       .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())
@@ -87,6 +89,7 @@ export struct SettingsProfileRow {
  */
 @Component
 export struct SettingsActionRow {
+  @State private feedback: PressFeedback = new PressFeedback();
   @Prop label: string;
   @Prop value: string = '';
   @Prop tone: string = 'accent';
@@ -116,8 +119,8 @@ export struct SettingsActionRow {
         .width('100%').constraintSize({ minHeight: Size.touch })
         .padding({ left: Space.md, right: Space.md })
       }
-      .width('100%').padding(0).backgroundColor(Color.Transparent)
-      .enabled(this.usable).hoverEffect(HoverEffect.Highlight)
+      .width('100%').padding(0).enabled(this.usable)
+      .attributeModifier(new SettingsPress(this.feedback, this.getUIContext()))
       .accessibilityText(this.label + (this.value.length > 0 ? '，' + this.value : ''))
       .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => { if (this.usable) this.onTap(); })
@@ -139,6 +142,7 @@ export struct SettingsActionRow {
  */
 @Component
 export struct SettingsDangerRow {
+  @State private feedback: PressFeedback = new PressFeedback();
   @Prop label: string;
   @Prop usable: boolean = true;
   @Prop showDivider: boolean = false;
@@ -154,8 +158,8 @@ export struct SettingsDangerRow {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%').constraintSize({ minHeight: Size.touch })
-      .padding({ left: Space.md, right: Space.md }).backgroundColor(Color.Transparent)
-      .enabled(this.usable).hoverEffect(HoverEffect.Highlight)
+      .padding({ left: Space.md, right: Space.md }).enabled(this.usable)
+      .attributeModifier(new SettingsPress(this.feedback, this.getUIContext()))
       .accessibilityText(this.label)
       .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => { if (this.usable) this.onTap(); })
@@ -178,6 +182,7 @@ export struct SettingsDangerRow {
  */
 @Component
 export struct SettingsMeterRow {
+  @State private feedback: PressFeedback = new PressFeedback();
   @Prop title: string;
   @Prop hint: string = '';
   @Prop label: string = '';
@@ -226,8 +231,8 @@ export struct SettingsMeterRow {
       .constraintSize({ minHeight: Size.touch })
       .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
       }
-      .width('100%').padding(0).backgroundColor(Color.Transparent)
-      .hoverEffect(HoverEffect.Highlight)
+      .width('100%').padding(0)
+      .attributeModifier(new SettingsPress(this.feedback, this.getUIContext()))
       .accessibilityText([this.title, this.hint, this.label].filter((text: string) => text.length > 0).join('，'))
       .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
       .onClick(() => this.onTap())
