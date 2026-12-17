@@ -18,6 +18,10 @@ name = "openless"
 path = "src/main.rs"
 test = false
 
+[[test]]
+name = "apple_speech"
+path = "../macos/host/tests/apple_speech.rs"
+
 [features]
 issue-1266-diagnostics = []
 perf-bench = ["openless-ui/perf-bench"]
