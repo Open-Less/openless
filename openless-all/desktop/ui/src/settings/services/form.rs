@@ -490,7 +490,11 @@ impl Workspace {
                 .is_some_and(|v| v.auth_requirement == AuthRequirement::None) =>
             {
                 body.child(paragraph(
-                    self.t("settings.providers.localEngineNoCredentials"),
+                    self.t(if cfg!(target_os = "linux") && id == "sherpa-onnx-local" {
+                        "desktop.linuxSherpaHint"
+                    } else {
+                        "settings.providers.localEngineNoCredentials"
+                    }),
                     13.,
                     p.muted,
                 ))

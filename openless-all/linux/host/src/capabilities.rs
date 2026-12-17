@@ -6,8 +6,6 @@ use openless_core::{
     PlatformCapabilities,
 };
 
-use crate::fcitx5_available;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinuxDesktopSession {
     X11,
@@ -67,12 +65,16 @@ impl LinuxCapabilitySnapshot {
     pub fn detect(tray_available: bool) -> Self {
         let wayland = std::env::var("WAYLAND_DISPLAY").ok();
         let x11 = std::env::var("DISPLAY").ok();
-        Self::from_environment(
+        let plugin = crate::plugin_diagnostics();
+        let mut snapshot = Self::from_environment(
             wayland.as_deref(),
             x11.as_deref(),
-            fcitx5_available(),
+            plugin["loaded"] == true,
             tray_available,
-        )
+        );
+        snapshot.capabilities.supports_ime_input &= plugin["insertionReady"] == true;
+        snapshot.capabilities.supports_desktop_hotkey &= plugin["hotkeysReady"] == true;
+        snapshot
     }
 }
 
@@ -168,7 +170,7 @@ impl PlatformApi for LinuxPlatformApi {
     fn hotkey_status(&self) -> BoxFuture<'static, Result<HotkeyStatus, BackendError>> {
         Box::pin(async {
             #[cfg(target_os = "linux")]
-            let ready = tokio::task::spawn_blocking(fcitx5_available)
+            let ready = tokio::task::spawn_blocking(|| crate::plugin_diagnostics()["hotkeysReady"] == true)
                 .await
                 .map_err(|error| {
                     BackendError::new(

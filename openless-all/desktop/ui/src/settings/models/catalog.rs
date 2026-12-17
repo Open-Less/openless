@@ -267,12 +267,7 @@ impl Workspace {
         let p = self.p;
         let settings = &engine.settings;
         let runtime = settings.runtime;
-        let title = match runtime {
-            Runtime::Foundry => "localAsr.foundryTitle",
-            Runtime::SherpaOnnx => "localAsr.sherpaTitle",
-            Runtime::Generic => "localAsr.qwenTitle",
-        };
-        let mut body = self.group_card(title);
+        let mut body = self.group_card(engine_title(runtime));
         if let Some(status) = &engine.status {
             let name = if status.loaded {
                 self.lang.fmt(
@@ -368,7 +363,8 @@ impl Workspace {
                 )
             }),
         ));
-        if runtime != Runtime::Generic {
+        // Linux's native recognizer uses automatic language detection.
+        if runtime != Runtime::Generic && !cfg!(target_os = "linux") {
             let mut choices = vec![
                 ("", "foundryLanguageAuto"),
                 ("zh", "foundryLanguageZh"),
@@ -881,10 +877,17 @@ impl Workspace {
         content
     }
     fn provider_label_for_models(&self, runtime: Runtime) -> SharedString {
-        self.t(match runtime {
-            Runtime::Foundry => "localAsr.foundryTitle",
-            Runtime::SherpaOnnx => "localAsr.sherpaTitle",
-            Runtime::Generic => "localAsr.qwenTitle",
-        })
+        self.t(engine_title(runtime))
+    }
+}
+
+fn engine_title(runtime: Runtime) -> &'static str {
+    match runtime {
+        Runtime::Foundry => "localAsr.foundryTitle",
+        Runtime::SherpaOnnx if cfg!(target_os = "linux") => {
+            "settings.providers.presets.asrSherpaOnnxLocal"
+        }
+        Runtime::SherpaOnnx => "localAsr.sherpaTitle",
+        Runtime::Generic => "localAsr.qwenTitle",
     }
 }

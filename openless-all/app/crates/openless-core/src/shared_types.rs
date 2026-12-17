@@ -1177,7 +1177,7 @@ impl UserPreferences {
             macos_newline_mode: MacosNewlineMode::default(),
             windows_sendinput_insertion_only: false,
             windows_show_openless_in_keyboard_list: true,
-            working_languages: default_working_languages(),
+            working_languages: profile.default_working_languages.clone(),
             translation_target_language: String::new(),
             translation_target_languages: Vec::new(),
             chinese_script_preference: ChineseScriptPreference::Auto,

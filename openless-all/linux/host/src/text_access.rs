@@ -38,20 +38,23 @@ struct NativeTarget {
     enabled: Arc<AtomicBool>,
     program: String,
     editable: bool,
+    keyboard: bool,
     alive: Arc<AtomicBool>,
 }
 
 impl TextAccess {
     pub fn status(&self) -> serde_json::Value {
         let enabled = self.enabled.load(Ordering::Acquire);
-        let available = enabled
-            && self.target.lock().unwrap().as_ref().is_some_and(|target| {
-                target.editable
-                    && target.alive.load(Ordering::Acquire)
-                    && target.epoch == self.generation.load(Ordering::Acquire)
-                    && target.captured.elapsed() < Duration::from_secs(1800)
-            });
-        serde_json::json!({ "enabled": enabled, "targetAvailable": available })
+        let current = self.target.lock().unwrap();
+        let live = current.as_ref().filter(|target| {
+            enabled
+                && target.alive.load(Ordering::Acquire)
+                && target.epoch == self.generation.load(Ordering::Acquire)
+                && target.captured.elapsed() < Duration::from_secs(1800)
+        });
+        serde_json::json!({ "enabled": enabled,
+            "targetAvailable": live.is_some_and(|target| target.editable),
+            "keyboardTargetAvailable": live.is_some_and(|target| target.keyboard) })
     }
     pub fn disable(&self) {
         self.enabled.store(false, Ordering::Release);
@@ -168,9 +171,13 @@ impl TextAccess {
                         enabled: enabled_for_events.clone(),
                         program,
                         editable: false,
+                        keyboard: false,
                         alive: Arc::new(AtomicBool::new(true)),
                     };
-                    candidate.editable = candidate.validate().is_ok();
+                    if let Ok(editable) = candidate.text_interfaces(true) {
+                        candidate.keyboard = true;
+                        candidate.editable = editable;
+                    }
                     if candidate.ensure_live().is_ok() {
                         *target.lock().unwrap() = Some(candidate);
                     }
@@ -394,6 +401,13 @@ impl NativeTarget {
     }
     fn validate_mode(&self, require_focus: bool) -> Result<(), BackendError> { self.validate_interfaces(require_focus,true) }
     fn validate_interfaces(&self, require_focus: bool, require_editable: bool) -> Result<(), BackendError> {
+        let editable = self.text_interfaces(require_focus)?;
+        if require_editable && !editable {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+    fn text_interfaces(&self, require_focus: bool) -> Result<bool, BackendError> {
         self.ensure_live()?;
         if crate::host_context::is_sensitive_program(&self.program) {
             return Err(unavailable());
@@ -422,11 +436,11 @@ impl NativeTarget {
         }
         if !permitted(role, &permitted_states)
             || !interfaces.iter().any(|value| value == TEXT)
-            || (require_editable && !interfaces.iter().any(|value| value == EDITABLE))
         {
             return Err(unavailable());
         }
-        self.ensure_live()
+        self.ensure_live()?;
+        Ok(interfaces.iter().any(|value| value == EDITABLE))
     }
     fn keyboard_snapshot(&self)->Result<Document,BackendError>{
         self.validate_interfaces(true,false)?;let position=self.position()?;let text=self.read_text(position.count)?;

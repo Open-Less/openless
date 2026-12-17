@@ -45,9 +45,10 @@ pub fn plugin_diagnostics() -> serde_json::Value {
             let addon = connection.with_proxy(owner, OBJECT_PATH, Duration::from_millis(750));
             let xml: Result<(String,), _> = addon.method_call("org.freedesktop.DBus.Introspectable", "Introspect", ());
             if let Ok((xml,)) = xml {
-                result["loaded"] = xml.contains(INTERFACE).into();
-                result["insertionReady"] = (xml.contains("CaptureFocusedDictationTarget") && xml.contains("CommitDictationTarget")).into();
-                result["hotkeysReady"] = (xml.contains("SetHotkeyRaw") && xml.contains("SetSkipAutoStyleHotkeyRaw") && xml.contains("HotkeyEvent")).into();
+                let loaded = xml.contains(INTERFACE);
+                result["loaded"] = loaded.into();
+                result["insertionReady"] = (loaded && xml.contains("CaptureFocusedDictationTarget") && xml.contains("CommitDictationTarget")).into();
+                result["hotkeysReady"] = (loaded && xml.contains("SetHotkeyRaw") && xml.contains("SetSkipAutoStyleHotkeyRaw") && xml.contains("DictationKeyEvent")).into();
                 result["metadataReady"] = xml.contains("DictationTargetProgram").into();
             }
         }
@@ -560,7 +561,6 @@ impl TextInserter for Fcitx5TextInserter {
                 clipboard_fallback,
                 ticket,
                 target,
-                references_enabled: context.dictation_references_enabled,
                 restore_clipboard: context.insertion.restore_clipboard_after_paste,
                 closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 delivery: Default::default(),
@@ -574,7 +574,6 @@ struct Fcitx5InsertionSession {
     clipboard_fallback: bool,
     ticket: String,
     target: std::sync::Arc<FcitxTargetLease>,
-    references_enabled: bool,
     restore_clipboard: bool,
     closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     delivery: std::sync::Arc<tokio::sync::Mutex<Option<BackendError>>>,
@@ -684,7 +683,13 @@ impl Fcitx5InsertionSession {
 }
 
 impl TextInsertionSession for Fcitx5InsertionSession {
-    fn supports_streaming(&self) -> bool { !self.references_enabled && self.target.captured.load(std::sync::atomic::Ordering::Acquire) && !self.target.released.load(std::sync::atomic::Ordering::Acquire) }
+    fn supports_streaming(&self) -> bool {
+        // The pipeline withholds polish deltas for actual reference materials.
+        // Merely enabling clipboard collection must not disable every stream.
+        self.target.captured.load(std::sync::atomic::Ordering::Acquire)
+            && !self.target.released.load(std::sync::atomic::Ordering::Acquire)
+            && crate::dictation_references::references(self.target.id).is_empty()
+    }
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
         let session = self.clone();
         Box::pin(async move { session.write_chunk(text).await })
@@ -1577,9 +1582,10 @@ mod tests {
             let target = Arc::new(FcitxTargetLease::new(openless_core::SessionId::new()));
             target.captured.store(true, Ordering::Release);
             let session = Fcitx5InsertionSession {
-                clipboard_fallback: true, ticket: target.ticket.clone(), target, references_enabled: false,
+                clipboard_fallback: true, ticket: target.ticket.clone(), target,
                 restore_clipboard: false, closed: Arc::default(), delivery: Default::default(),
             };
+            assert!(session.supports_streaming());
             let before = commits.load(Ordering::SeqCst);
             if streaming {
                 assert_eq!(session.write("first chunk".into()).await.unwrap_err().code, BackendErrorCode::OutcomeUnknown);

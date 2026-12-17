@@ -119,8 +119,8 @@ struct UserPreferencesWire {
     windows_sendinput_insertion_only: bool,
     #[serde(default = "default_true", rename = "windowsShowOpenlessInKeyboardList")]
     windows_show_openless_in_keyboard_list: bool,
-    #[serde(default = "default_working_languages")]
-    working_languages: Vec<String>,
+    #[serde(default, deserialize_with = "present")]
+    working_languages: Option<Vec<String>>,
     #[serde(default)]
     translation_target_language: String,
     #[serde(default)]
@@ -604,7 +604,7 @@ impl UserPreferencesWire {
                 wire.windows_sendinput_insertion_only,
             ),
             windows_show_openless_in_keyboard_list: wire.windows_show_openless_in_keyboard_list,
-            working_languages: wire.working_languages,
+            working_languages: wire.working_languages.unwrap_or(defaults.working_languages),
             translation_target_language: wire.translation_target_language,
             translation_target_languages: wire.translation_target_languages,
             chinese_script_preference: wire.chinese_script_preference,

@@ -40,6 +40,7 @@ impl Entry {
 }
 #[derive(Default)]
 struct State {
+    activation: Option<u32>,
     global: Option<(u32, u32)>,
     windows: HashMap<wayland_client::backend::ObjectId, Entry>,
     syncs: u32,
@@ -62,6 +63,20 @@ fn collect(entries: impl Iterator<Item = Entry>) -> Vec<WindowIdentity> {
     windows.sort_by(|a, b| a.identifier.cmp(&b.identifier));
     windows
 }
+// Inspect the registry only. Do not mint a launch token or enumerate windows.
+pub(crate) fn protocols() -> Option<(bool, bool)> {
+    std::env::var_os("WAYLAND_DISPLAY")?;
+    let connection = Connection::connect_to_env().ok()?;
+    let mut queue = connection.new_event_queue::<State>();
+    let qh = queue.handle();
+    let _registry = connection.display().get_registry(&qh, ());
+    connection.display().sync(&qh, ());
+    let mut state = State::default();
+    let deadline = Instant::now() + Duration::from_millis(250);
+    pump(&connection, &mut queue, &mut state, 1, deadline)?;
+    Some((state.global.is_some_and(|(_, v)| v > 0), state.activation.is_some()))
+}
+
 pub fn inventory() -> Option<Vec<WindowIdentity>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
     let deadline = Instant::now() + Duration::from_millis(250);
@@ -135,6 +150,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
+            wl_registry::Event::Global { name, interface, version }
+                if interface == "xdg_activation_v1" && version > 0 => state.activation = Some(name),
+            wl_registry::Event::GlobalRemove { name } if state.activation == Some(name) => {
+                state.activation = None;
+            }
             wl_registry::Event::Global {
                 name,
                 interface,

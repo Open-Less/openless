@@ -57,7 +57,8 @@ pub fn spawn(
                     Ok(listener) => { listener.set_waker(std::thread::current()); Some(listener) },
                     Err(error) => { eprintln!("[linux] fcitx5 热键监听不可用：{error}"); None }
                 };
-                let fcitx5_ready = listener.is_some() && openless_linux_host::fcitx5_available();
+                let hotkeys_ready = || openless_linux_host::plugin_diagnostics()["hotkeysReady"] == true;
+                let fcitx5_ready = listener.is_some() && hotkeys_ready();
                 let mut x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(
                     &backend.get_preferences(),
                     fcitx5_ready,
@@ -147,7 +148,7 @@ pub fn spawn(
                     if registration_at.elapsed()>=std::time::Duration::from_secs(2) {
                         registration_at=std::time::Instant::now();
                         let owner = listener.as_ref().and_then(|_| openless_linux_host::fcitx5_owner())
-                            .filter(|_| openless_linux_host::fcitx5_available());
+                            .filter(|_| hotkeys_ready());
                         if owner!=registered_owner {
                             registered_owner=None;
                             if owner.is_some() {

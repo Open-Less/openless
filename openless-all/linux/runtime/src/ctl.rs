@@ -346,7 +346,8 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
             let prefs = backend.get_preferences();
             let wayland = std::env::var("WAYLAND_DISPLAY").ok();
             let x11 = std::env::var("DISPLAY").ok();
-            let fcitx5 = openless_linux_host::fcitx5_available();
+            let input = openless_linux_host::input_status(&host.text_access, &host.global_shortcuts);
+            let fcitx5 = input["fcitx"]["loaded"] == true;
             let (keyring, _) = openless_linux_host::linux_access::probe_session();
             let clipboard = openless_linux_host::clipboard_candidates(
                 wayland.as_deref(),
@@ -381,9 +382,12 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 "socket": ctl_socket_path().display().to_string(),
                 "adapters": {
                     "fcitx5": fcitx5,
-                    "globalShortcutsPortal": host.global_shortcuts.status()["enabled"],
+                    "globalShortcutsPortal": input["global"]["enabled"],
+                    "ibusEngine": input["insertion"]["ibusEngine"]["available"],
+                    "remoteDesktopKeyboard": input["insertion"]["remoteDesktopKeyboard"]["available"],
+                    "recommendedInsertion": input["insertion"]["recommendedInsertion"],
                     "x11Hotkeys": host.x11_hotkeys_active.load(std::sync::atomic::Ordering::Acquire),
-                    "atspiTextAccess": host.text_access.status()["enabled"],
+                    "atspiTextAccess": input["text"]["enabled"],
                     "clipboardFallback": clipboard,
                     "clipboardBackendStatus": clipboard_status,
                 }

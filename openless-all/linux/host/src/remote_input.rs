@@ -371,7 +371,7 @@ async fn index(State(state): State<Arc<WebState>>) -> Html<String> {
         .remote_input
         .status()
         .map(|status| status.locale)
-        .unwrap_or_else(|_| "zh-CN".to_string());
+        .unwrap_or_else(|_| remote_input_locale(crate::LocalePref::System.resolve().tag()).into());
     let default_mode = if state.backend.get_preferences().remote_input_default_mode == "hold" {
         "hold"
     } else {

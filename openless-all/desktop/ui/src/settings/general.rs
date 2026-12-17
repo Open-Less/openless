@@ -374,14 +374,16 @@ impl Workspace {
                 v.insert_at_current_cursor,
                 cx,
             ))
-            .child(self.switch_row(
-                "/restoreClipboardAfterPaste",
-                "settings.recording.restoreClipboardLabel",
-                "settings.recording.restoreClipboardDesc",
-                v.restore_clipboard_after_paste,
-                cx,
-            ))
-            .when(!cfg!(target_os = "macos"), |d| {
+            .when(!cfg!(target_os = "linux"), |d| {
+                d.child(self.switch_row(
+                    "/restoreClipboardAfterPaste",
+                    "settings.recording.restoreClipboardLabel",
+                    "settings.recording.restoreClipboardDesc",
+                    v.restore_clipboard_after_paste,
+                    cx,
+                ))
+            })
+            .when(cfg!(windows), |d| {
                 d.child(if plain {
                     self.setting(
                         "settings.recording.pasteShortcutLabel",
@@ -507,7 +509,11 @@ impl Workspace {
             .child(self.switch_row(
                 "/streamingInsert",
                 "settings.advanced.streamingInsertLabel",
-                "",
+                if cfg!(target_os = "linux") {
+                    "desktop.linuxStreamingHint"
+                } else {
+                    ""
+                },
                 v.streaming_insert,
                 cx,
             ))

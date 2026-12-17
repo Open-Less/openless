@@ -80,6 +80,7 @@ pub struct PlatformProfile {
     /// The host can run Sherpa for automatic cloud ASR fallback.
     pub supports_sherpa_fallback: bool,
     pub default_asr_provider: String,
+    pub default_working_languages: Vec<String>,
     pub activity_apps_file: String,
     pub front_app_label_has_bundle_id: bool,
     /// Applied to snapshots only; remote cache bytes remain authoritative and unchanged.
@@ -135,6 +136,7 @@ impl PlatformProfile {
             capabilities: PlatformCapabilities::default(),
             supports_sherpa_fallback: false,
             default_asr_provider: "volcengine".into(),
+            default_working_languages: crate::shared_types::default_working_languages(),
             activity_apps_file: "activity-apps.json".into(),
             front_app_label_has_bundle_id: false,
             app_catalog_enricher: None,

@@ -16,7 +16,7 @@ pub mod activation;
 #[cfg(target_os = "linux")]
 mod capability_matrix;
 #[cfg(target_os = "linux")]
-pub use capability_matrix::matrix as capability_matrix;
+pub use capability_matrix::{input_status, matrix as capability_matrix};
 pub mod sandbox_secret;
 mod commit_epoch;
 pub mod foreign_toplevel;

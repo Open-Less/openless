@@ -28,6 +28,10 @@ mod filesystem;
 pub fn linux_platform_profile(capabilities: PlatformCapabilities) -> PlatformProfile {
     let mut profile = PlatformProfile::linux().with_capabilities(capabilities);
     profile.local_asr_storage_namespace = crate::INSTALL_DIRECTORY.into();
+    profile.supports_sherpa_fallback = crate::local_asr::AVAILABLE;
+    profile.default_working_languages = openless_core::language_catalog::native_language_name(
+        crate::LocalePref::System.resolve().tag(),
+    ).into_iter().collect();
     profile
 }
 
@@ -382,6 +386,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn linux_defaults_follow_system_and_preserve_explicit_preferences() {
+        let profile = default_linux_platform_profile();
+        let expected = openless_core::language_catalog::native_language_name(
+            crate::LocalePref::System.resolve().tag(),
+        ).unwrap();
+        let decode = |json| openless_core::UserPreferences::decode_value_with_profile(json, &profile).unwrap();
+        let fresh = decode(serde_json::json!({}));
+        assert_eq!(fresh.working_languages, vec![expected]);
+        assert!(fresh.streaming_insert && fresh.streaming_insert_save_clipboard);
+        let saved = decode(serde_json::json!({"workingLanguages":[],"streamingInsert":false,"streamingInsertDefaultMigrated":true}));
+        assert!(saved.working_languages.is_empty());
+        assert!(!saved.streaming_insert);
+    }
+
+    #[test]
     fn session_capabilities_preserve_linux_hotkey_shortcut_asr_and_activity_rules() {
         let baseline = PlatformProfile::linux();
         for (wayland, x11, session) in [
@@ -435,7 +454,7 @@ mod tests {
                     assert_eq!(profile.default_asr_provider, baseline.default_asr_provider);
                     assert_eq!(
                         profile.supports_sherpa_fallback,
-                        baseline.supports_sherpa_fallback
+                        crate::local_asr::AVAILABLE
                     );
                     assert_eq!(profile.activity_apps_file, baseline.activity_apps_file);
                     assert_eq!(

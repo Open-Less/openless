@@ -137,9 +137,10 @@ pub fn run(renderer: Option<Renderer>) {
 
     if !cli_headless {
         let text_access = host.text_access.clone();
+        let shortcuts = host.global_shortcuts.clone();
         let shutdown = host.shutdown.clone();
         std::thread::Builder::new()
-            .name("openless-atspi-auto".into())
+            .name("openless-input-probe".into())
             .spawn(move || {
                 if shutdown.is_requested() {
                     return;
@@ -150,6 +151,10 @@ pub fn run(renderer: Option<Renderer>) {
                     } else {
                         println!("[linux] AT-SPI2 文本目标已自动启用");
                     }
+                }
+                if !shutdown.is_requested() {
+                    let matrix = openless_linux_host::capability_matrix(&text_access, &shortcuts);
+                    log::debug!("[linux] startup capabilities: {matrix}");
                 }
             })
             .ok();
@@ -446,6 +451,7 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
     let config = openless_core::BackendConfig {
         data_dir: data_dir(),
         home_dir,
+        locale: openless_linux_host::LocalePref::System.resolve().tag().into(),
         ..openless_core::BackendConfig::for_profile(profile)
     };
     let host_actions = std::sync::Arc::new(if headless {
@@ -932,6 +938,38 @@ mod runtime_tests {
             x11_hotkeys_active: Default::default(),
             mic_monitor: Default::default(),
         }
+    }
+
+    #[test]
+    fn linux_model_commands_share_sherpa_catalog_and_storage() {
+        if !openless_linux_host::local_asr::AVAILABLE {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = test_host(dir.path());
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let parts = {
+            let _guard = runtime.enter();
+            openless_linux_host::LinuxBackendBuilder::from_shared_providers(
+                openless_core::BackendConfig {
+                    data_dir: dir.path().to_owned(),
+                    ..openless_core::BackendConfig::for_profile(
+                        openless_linux_host::default_linux_platform_profile(),
+                    )
+                },
+            ).unwrap().build().unwrap()
+        };
+        host.backend = Some(parts.backend.clone());
+        host.runtime = Some(runtime.clone());
+        let models = dispatch(&host, "local_asr_list_models", &json!({})).unwrap();
+        let catalog = dispatch(&host, "sherpa_onnx_asr_catalog", &json!({})).unwrap();
+        let id = models[0]["id"].as_str().unwrap();
+        assert_eq!(catalog[0]["alias"], id);
+        let path = dispatch(&host, "local_asr_model_dir", &json!({"modelId": id})).unwrap();
+        let alias_path = dispatch(&host, "sherpa_onnx_asr_model_dir", &json!({"modelAlias": id})).unwrap();
+        assert_eq!(path, alias_path);
+        assert!(Path::new(path.as_str().unwrap()).starts_with(dir.path().join("models")));
+        runtime.block_on(parts.backend.shutdown()).unwrap();
     }
 
     #[test]
