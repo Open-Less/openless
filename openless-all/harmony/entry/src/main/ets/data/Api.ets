@@ -156,6 +156,17 @@ export class Api {
     return await Api.writeSetting(pointer, value.toString(), expectedRevision);
   }
 
+  // The native settings bridge forces system speech off in multimodal mode.
+  static async selectSpeechSource(system: boolean, multimodal: boolean, revision: number): Promise<SettingsSnapshot> {
+    const mode = !system && multimodal ? 'multimodal' : 'traditional';
+    const edits: Record<string, string | boolean> = {
+      '/pipelineMode': mode, '/multimodalPipelineEnabled': mode === 'multimodal',
+      '/harmonySystemSpeechEnabled': system
+    };
+    const args = JSON.stringify({ expectedRevision: revision, edits: edits });
+    return JSON.parse(await Api.value('update_setting_fields', args)) as SettingsSnapshot;
+  }
+
   /** Switches traditional/multimodal pipeline atomically so effective_pipeline_mode stays aligned. */
   static async writePipelineMode(mode: string): Promise<SettingsSnapshot> {
     const revision: number = (await Api.settings()).revision;

@@ -16,6 +16,24 @@ export interface SystemSpeechSnapshot {
  * No transcript is logged or uploaded here; the caller owns final-text delivery.
  */
 export class SystemSpeech {
+  private static createEngine(): Promise<speechRecognizer.SpeechRecognitionEngine> {
+    const params: speechRecognizer.CreateEngineParams = {
+      language: 'zh-CN', online: 1, extraParams: { locate: 'CN', recognizerMode: 'short' }
+    };
+    return speechRecognizer.createEngine(params);
+  }
+
+  // Probe the same engine without starting capture or requesting permission.
+  static async checkReady(): Promise<boolean> {
+    try {
+      const engine = await SystemSpeech.createEngine();
+      engine.shutdown();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   private engine: speechRecognizer.SpeechRecognitionEngine | undefined = undefined;
   private generation: number = 0;
   private sessionId: string = '';
@@ -201,10 +219,7 @@ export class SystemSpeech {
         return;
       }
       this.arm(generation, sessionId, 10000, '准备离线识别超时，设备可能缺少系统语音资源。');
-      const params: speechRecognizer.CreateEngineParams = {
-        language: 'zh-CN', online: 1, extraParams: { locate: 'CN', recognizerMode: 'short' }
-      };
-      const engine: speechRecognizer.SpeechRecognitionEngine = await speechRecognizer.createEngine(params);
+      const engine: speechRecognizer.SpeechRecognitionEngine = await SystemSpeech.createEngine();
       if (!this.current(generation, sessionId)) {
         try { engine.shutdown(); } catch (error) { /* late creation must not acquire audio */ }
         return;
@@ -223,7 +238,7 @@ export class SystemSpeech {
       engine.startListening(startParams);
     } catch (error) {
       if (this.current(generation, sessionId)) {
-        this.fail('无法启动系统离线识别，请检查权限及设备语音资源后重试。');
+        this.fail('鸿蒙系统语音不可用，请检查设备支持情况、语音资源及权限，或切换到自定义语音 API。');
       }
     }
   }

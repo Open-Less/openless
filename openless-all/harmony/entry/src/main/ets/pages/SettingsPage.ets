@@ -1,4 +1,4 @@
-import { prepareSharedOfflineModel } from '../common/BundledOfflineModel';
+import { SystemSpeech } from '../common/SystemSpeech';
 import { curves, LengthMetrics } from '@kit.ArkUI';
 import { CredentialsPage } from './CredentialsPage';
 import { usesSystemDictation } from '../common/DictationRoute';
@@ -137,7 +137,10 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
  */
 @Component
 export struct SettingsPage {
-  @StorageLink('bundledOfflineModelState') private bundledOfflineModelState: string = 'checking';
+  @State private localPreview: boolean = false;
+  @State private modelStatus: string = '待检查';
+  @State private checkingModel: boolean = false;
+  private modelCheckId: number = 0;
   @StorageLink('bp') bp: string = 'md';
   @StorageLink('route') @Watch('onSettingsRoute') route: string = 'settings';
   @StorageLink('backendRevision') @Watch('onBackendRevision') revision: number = 0;
@@ -1732,24 +1735,64 @@ export struct SettingsPage {
     }
   }
 
-  private async checkOfflineModel(): Promise<void> {
-    if (this.bundledOfflineModelState === 'checking') return;
-    const context = this.getUIContext().getHostContext();
-    if (!context) return;
-    this.bundledOfflineModelState = 'checking';
+  private source(): string {
+    if (this.localPreview) return 'local';
+    return usesSystemDictation(this.prefs.harmonySystemSpeechEnabled, this.dictation.pipelineMode) ? 'system' : 'api';
+  }
+
+  private async selectSource(source: string): Promise<void> {
+    if (this.busy || source === this.source()) return;
+    this.modelCheckId++;
+    this.checkingModel = false;
+    this.modelStatus = '待检查';
+    this.localPreview = source === 'local';
+    if (this.localPreview || source === this.source()) return;
+    this.busy = true;
     try {
-      this.bundledOfflineModelState = await prepareSharedOfflineModel(context);
-    } catch (_) {
-      this.bundledOfflineModelState = 'io-error';
+      const system = source === 'system';
+      PersistentStorage.persistProp('customSpeechMultimodal', false);
+      const multi = system ? this.dictation.pipelineMode === 'multimodal' :
+        AppStorage.get<boolean>('customSpeechMultimodal') === true;
+      const snapshot = await Api.selectSpeechSource(system, multi, this.settingsRevision);
+      if (system) AppStorage.set('customSpeechMultimodal', multi);
+      this.acceptSnapshot(snapshot);
+      await this.refreshRouting();
+      this.error = '';
+    } catch (error) {
+      await this.reconcileFailure((error as Error).message);
+    } finally {
+      this.busy = false;
     }
   }
 
-  private systemSelected(): boolean {
-    return usesSystemDictation(this.prefs.harmonySystemSpeechEnabled, this.dictation.pipelineMode);
+  private async checkModel(): Promise<void> {
+    const id = ++this.modelCheckId;
+    const source = this.source();
+    this.checkingModel = true;
+    let result = '检查失败，请重试';
+    try {
+      if (source === 'local') {
+        result = '未就绪 · 本地识别模型暂未上线';
+      } else if (source === 'system') {
+        result = await SystemSpeech.checkReady() ? '已就绪' : '未就绪，设备不支持或缺少系统语音资源';
+      } else {
+        const status = await Api.credentialStatus();
+        const multi = status.pipelineMode === 'multimodal';
+        result = (multi ? '多模态模式' : '传统模式') +
+          ((multi ? status.omniConfigured : status.asrConfigured) ? ' · 配置已就绪' : ' · 请在开发者模式完善配置');
+      }
+    } catch (_) {
+      result = '检查失败，请重试';
+    } finally {
+      if (id === this.modelCheckId) {
+        this.modelStatus = source === this.source() ? result : '待检查';
+        this.checkingModel = false;
+      }
+    }
   }
 
   @Builder
-  engineRow(system: boolean, title: string, hint: string) {
+  engineRow(source: string, title: string, hint: string) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
         Column({ space: 2 }) {
@@ -1757,16 +1800,14 @@ export struct SettingsPage {
           Text(hint).fontSize(13).fontColor(Palette.text2())
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         CheckMark({ ink: Palette.accent() })
-          .opacity(this.systemSelected() === system ? 1 : 0)
-          .scale({ x: this.systemSelected() === system ? 1 : 0.65, y: this.systemSelected() === system ? 1 : 0.65 })
+          .opacity(this.source() === source ? 1 : 0)
+          .scale({ x: this.source() === source ? 1 : 0.65, y: this.source() === source ? 1 : 0.65 })
           .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
       }.width('100%')
     }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).backgroundColor(Color.Transparent)
-      .accessibilitySelected(this.systemSelected() === system).accessibilityText(title + '，' + hint)
-      .enabled(!this.busy && this.settingsRevision >= 0 && (!system || this.dictation.pipelineMode === 'traditional'))
-      .onClick(() => {
-        if (this.systemSelected() !== system) this.writeBool('/harmonySystemSpeechEnabled', system);
-      })
+      .accessibilitySelected(this.source() === source).accessibilityText(title + '，' + hint)
+      .enabled(!this.busy && (source === 'local' || (this.settingsRevision >= 0 && this.dictation.pipelineMode !== '')))
+      .onClick(() => this.selectSource(source))
   }
 
   @Builder
@@ -1778,39 +1819,31 @@ export struct SettingsPage {
           onTap: () => this.requestMic() })
       }
     }
-    SettingsSection({ title: '语音识别引擎' }) {
-      this.engineRow(true, '鸿蒙系统语音', this.dictation.pipelineMode === 'multimodal' ?
-        '使用本机识别前，请先切换为两段式管线' : '本机中文识别 · 离线可用')
+    SettingsSection({ title: '识别来源' }) {
+      this.engineRow('local', '本地运行模型', '暂未上线，仅预览，不改变当前识别方式')
       Divider().strokeWidth(0.5).color(Palette.line()).margin({ left: 16 })
-      this.engineRow(false, '自定义语音 API', '使用开发者模式配置的识别通道')
+      this.engineRow('system', '鸿蒙系统语音', '使用系统自带的中文语音识别')
+      Divider().strokeWidth(0.5).color(Palette.line()).margin({ left: 16 })
+      this.engineRow('api', '自定义语音 API', '使用开发者模式配置的传统模式或多模态模式')
     }
-    SettingsSection({ title: '模型与资源', footer: '随包模型尚未接入推理引擎，检查不会切换当前听写方式。' }) {
-      if (this.systemSelected()) {
-        RowItem({ title: '系统语音资源', value: '检查与测试', valueAccent: true, showChevron: true,
-          onTap: () => Nav.go(Nav.LOCALASR) })
-      }
-      RowItem({ title: '自定义语音端点', value: '配置 API', valueAccent: true,
-        showChevron: true, onTap: () => Nav.go('settings-advanced') })
+    SettingsSection({ title: '模型与资源' }) {
       Row({ space: 10 }) {
         Column({ space: 2 }) {
-          Text('Zipformer 14M 中文 · 31 MB').fontSize(16).fontWeight(500).fontColor(Palette.text1())
-          Text(this.bundledOfflineModelState === 'ready' ? '随包模型校验通过' :
-          this.bundledOfflineModelState === 'missing' ? '随包模型缺失' :
-          this.bundledOfflineModelState === 'invalid' ? '随包模型校验失败' :
-          this.bundledOfflineModelState === 'conflict' ? '已有模型目录，未覆盖' :
-          this.bundledOfflineModelState === 'io-error' ? '随包模型读取或安装失败' : '正在校验随包模型…')
+          Text(this.source() === 'local' ? '本地识别模型是否已就绪' :
+            this.source() === 'system' ? '鸿蒙系统语音是否已就绪' : '自定义语音 API 是否已就绪')
+            .fontSize(16).fontWeight(500).fontColor(Palette.text1())
+          Text(this.localPreview && this.modelStatus === '待检查' ? '本地识别模型暂未上线，敬请期待' : this.modelStatus)
             .fontSize(13).fontColor(Palette.text2())
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Button({ type: ButtonType.Capsule }) {
           Row({ space: 5 }) {
-            if (this.bundledOfflineModelState === 'checking') {
+            if (this.checkingModel) {
               LoadingProgress().width(14).height(14).color(Palette.accent())
             }
-            Text(this.bundledOfflineModelState === 'checking' ? '检查中…' :
-              this.bundledOfflineModelState === 'ready' ? '检查模型' : '重试').fontSize(13).fontColor(Palette.accent())
+            Text(this.checkingModel ? '检查中…' : '检查模型').fontSize(13).fontColor(Palette.accent())
           }
         }.height(34).padding({ left: 12, right: 12 }).backgroundColor(Palette.accentSoft())
-          .enabled(this.bundledOfflineModelState !== 'checking').onClick(() => this.checkOfflineModel())
+          .enabled(!this.busy && !this.checkingModel).onClick(() => this.checkModel())
       }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
     }
     SettingsSection({ title: '采集与权限', footer: this.isWide() ? '鸿蒙当前仅支持按需开启，不提供常驻监听。' : '鸿蒙当前仅支持按需开启；不提供键盘保活与常驻监听。' }) {
