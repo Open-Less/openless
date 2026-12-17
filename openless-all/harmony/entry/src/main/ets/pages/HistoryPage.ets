@@ -15,6 +15,7 @@ import { Layout, Motion, Palette, Radius, Size, Space, Type } from '../common/Th
 import {
   EmptyHint,
   CardPressModifier,
+  PrimaryButton,
   Segmented,
   ErrorNote,
   Group,
@@ -834,16 +835,26 @@ export struct HistoryPage {
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
   }
 
+  @Styles
+  historyGlass() {
+    .backgroundColor($r('app.color.subpage_glass')).backdropBlur(18)
+    .borderRadius(24).borderWidth(0.75).borderColor(Palette.glassEdge())
+    .shadow({ radius: 10, offsetY: 3, color: $r('app.color.c_dock_shadow') })
+  }
+
   @Builder
   historyHeader() {
     Row({ space: 8 }) {
       if (this.selecting) {
-        Blank().width(44)
-        Text(this.selectedIds.length > 0 ? `已选 ${this.selectedIds.length} 条` : '选择记录')
+        Blank().width(96)
+        Text('选择记录')
           .fontSize(17).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
           .fontColor($r('app.color.subpage_ink')).layoutWeight(1)
       } else {
-        IconButton({ symbol: 'chevron_left', onTap: () => { if (this.tab === 1) this.tab = 0; else Nav.back(); } })
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(symbolOf('chevron_left')).fontSize(20).fontColor([Palette.text1()])
+        }.width(44).height(44).historyGlass()
+          .onClick(() => { if (this.tab === 1) this.tab = 0; else Nav.back(); })
           .accessibilityText('返回')
         Text('历史').fontSize(17).fontWeight(600).textAlign(TextAlign.Center).layoutWeight(1)
           .fontColor($r('app.color.subpage_ink')).opacity(this.historyScrolled && this.tab === 0 ? 1 : 0)
@@ -856,15 +867,19 @@ export struct HistoryPage {
       } else if (this.selecting) {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.subpage_check')).width(19).height(19)
-        }.width(44).height(44).backgroundColor(this.allSelected() ? $r('app.color.subpage_soft') : $r('app.color.subpage_glass'))
+            .fillColor(this.allSelected() ? Palette.accent() : Palette.text1())
+        }.width(44).height(44).historyGlass().backgroundColor(this.allSelected() ? $r('app.color.subpage_soft') : $r('app.color.subpage_glass'))
           .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
           .accessibilityText(this.allSelected() ? '取消全选' : '全选')
           .onClick(() => { this.selectedIds = this.allSelected() ? [] : this.filteredEntries().map((entry: HistoryEntry) => entry.id); })
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.subpage_close')).width(18).height(18).fillColor(Palette.text1())
+        }.width(44).height(44).historyGlass().accessibilityText('退出选择')
+          .onClick(() => { this.selecting = false; this.selectedIds = []; })
       } else {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.history_more')).width(19).height(19).fillColor($r('app.color.subpage_ink'))
-        }.width(44).height(44).backgroundColor($r('app.color.subpage_glass')).stateEffect(false)
-          .borderWidth(0.75).borderColor(Palette.glassEdge())
+        }.width(44).height(44).historyGlass().stateEffect(false)
           .attributeModifier(new CardPressModifier(1, false, 0.88, 0.88))
           .accessibilityText('更多操作').onClick(() => {
             this.getUIContext().getFocusController().clearFocus();
@@ -941,7 +956,7 @@ export struct HistoryPage {
       .layoutWeight(1)
       .alignItems(VerticalAlign.Top)
     } else {
-      if (this.dateFilter) { this.filterArea() }
+      if (this.dateFilter || this.statusFilter !== 0) { this.filterArea() }
       this.errorNote()
       Column() {
         this.listPane()
@@ -953,18 +968,13 @@ export struct HistoryPage {
 
   @Builder
   batchActions() {
-    Row() {
+    Row({ space: 10 }) {
       this.batchButton(false)
-      Blank()
-      Button({ type: ButtonType.Circle }) {
-        Image($r('app.media.subpage_close')).width(18).height(18).fillColor(Palette.text1())
-      }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('退出选择')
-        .transition(TransitionEffect.rotate({ angle: -90 }).combine(TransitionEffect.scale({ x: 0.5, y: 0.5 }))
-          .combine(TransitionEffect.OPACITY).animation({ duration: this.reduceMotion ? 0 : 280, curve: Curve.Friction }))
-        .onClick(() => { this.selecting = false; this.selectedIds = []; })
-      Blank()
+      Text(this.selectedIds.length > 0 ? `已选 ${this.selectedIds.length} 条` : '选择记录')
+        .layoutWeight(1).height(48).historyGlass().textAlign(TextAlign.Center)
+        .fontSize(15).fontWeight(600).fontColor(Palette.text1())
       this.batchButton(true)
-    }.width('100%').height(48)
+    }.width('100%').height(52).margin({ bottom: 6 })
   }
 
   @Builder
@@ -972,7 +982,8 @@ export struct HistoryPage {
     Button({ type: ButtonType.Circle }) {
       Image(danger ? $r('app.media.history_delete') : $r('app.media.history_copy'))
         .width(19).height(19).fillColor(danger ? Palette.danger() : Palette.text1())
-    }.width(44).height(44).backgroundColor(Color.Transparent)
+    }.width(48).height(48).historyGlass()
+      .opacity(this.selectedIds.length > 0 && !this.mutationBusy ? 1 : 0.36)
       .enabled(this.selectedIds.length > 0 && !this.mutationBusy)
       .accessibilityText(danger ? '删除所选记录' : '复制所选记录')
       .onClick(() => { if (danger) this.requestSelectedDelete(); else this.copySelected(); })
@@ -992,7 +1003,16 @@ export struct HistoryPage {
       Segmented({ items: ['全部', '有录音', '待处理'], selected: this.statusFilter,
         onSelect: (index: number) => { this.statusFilter = index; } })
       if (this.dateFilter) {
-        TextButton({ label: DATE_OPTIONS[this.dateMode] + '  ×', onTap: () => { this.dateMode = 0; } })
+        Button({ type: ButtonType.Capsule }) {
+          Row({ space: 8 }) {
+            SymbolGlyph(symbolOf('calendar')).fontSize(14).fontColor([Palette.accent()])
+            Text(DATE_OPTIONS[this.dateMode]).fontSize(13).fontWeight(600).fontColor(Palette.accent())
+            Image($r('app.media.subpage_close')).width(20).height(20).padding(5)
+              .fillColor(Palette.accent()).backgroundColor(Palette.accentSoft()).borderRadius(10)
+          }
+        }.height(32).padding({ left: 12, right: 8 }).backgroundColor($r('app.color.subpage_soft'))
+          .borderWidth(0.75).borderColor($r('app.color.subpage_edge'))
+          .accessibilityText('清除日期筛选：' + DATE_OPTIONS[this.dateMode]).onClick(() => { this.dateMode = 0; })
       }
     }
     .width('100%')
@@ -1016,12 +1036,16 @@ export struct HistoryPage {
     if (this.loading && this.entries.length === 0) {
       Skeleton({ rows: 4 })
     } else if (this.entries.length === 0) {
-      EmptyHint({
-        symbol: 'history',
-        title: '暂无历史记录',
-        hint: '切换至 OpenLess 键盘说话，转写结果会自动保存在这里。'
-      })
-      TextButton({ label: '前往添加键盘', onTap: () => Nav.go('settings-installation') })
+      Scroll() {
+        Column() {
+          EmptyHint({
+            symbol: 'history',
+            title: '暂无历史记录',
+            hint: '切换至 OpenLess 键盘说话，转写结果会自动保存在这里。'
+          })
+          PrimaryButton({ label: '前往添加键盘', onTap: () => Nav.go('settings-installation') })
+        }.width('100%').padding({ left: 24, right: 24, bottom: 48 })
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
     } else if (this.filteredEntries().length === 0) {
       Column() {
         EmptyHint({ symbol: 'search', title: this.appliedQuery.trim() ? '未找到「' + this.appliedQuery.trim() + '」相关记录' : '当前筛选条件下暂无记录',

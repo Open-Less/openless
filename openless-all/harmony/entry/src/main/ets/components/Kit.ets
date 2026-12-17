@@ -1092,7 +1092,7 @@ export struct SlidingSelection {
         .width(this.slotWidth()).height(this.heightVp)
         .backgroundColor(this.accent ? $r('app.color.c_dock_selection') : Palette.card())
         .borderRadius(Radius.pill)
-        .shadow(this.accent ? { radius: 0, color: Color.Transparent, offsetY: 0 } : cardShadow())
+        .shadow(this.accent ? { radius: 10, color: Palette.accentSoft(), offsetY: 1 } : cardShadow())
         .translate({ x: this.thumbX })
         .visibility(this.selected >= 0 && this.selected < this.count ? Visibility.Visible : Visibility.Hidden)
         .hitTestBehavior(HitTestMode.None)

@@ -1,4 +1,3 @@
-import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { curves } from '@kit.ArkUI';
 import { I18n } from '../common/I18n';
 import { Layout, Leading, Palette, Radius, Size, Space, Type, dockShadow } from '../common/Theme';
@@ -44,23 +43,16 @@ export struct ProductDock {
     return Nav.rootOf(this.route) === id;
   }
 
-  private dark(): boolean {
-    return (this.getUIContext().getHostContext() as common.UIAbilityContext).config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
-  }
-
   @Styles
   glass() {
+    // One resource-backed tint for both controls, including live theme changes.
     .backgroundColor(Color.Transparent)
-    .backgroundEffect({ radius: this.dark() ? 20 : 18, saturation: this.dark() ? 1.4 : 1.8,
-      brightness: this.dark() ? 1 : 1.06, color: this.dark() ? '#E6222224' : '#A8FFFFFF' })
-    .radialGradient({ center: ['14%', '8%'], radius: '70%', colors: [
-      [this.dark() ? '#00FFFFFF' : '#61FFFFFF', 0], ['#00FFFFFF', 1]] })
+    .backgroundEffect({ radius: 22, saturation: 1.6, brightness: 1, color: $r('app.color.subpage_glass') })
+    .linearGradient({ angle: 180, colors: [['#18FFFFFF', 0], ['#00FFFFFF', 0.48]] })
     .borderRadius(Radius.pill)
-    .borderWidth(0.75).borderColor({ top: this.dark() ? '#1FFFFFFF' : '#F2FFFFFF',
-      left: this.dark() ? '#1FFFFFFF' : '#F2FFFFFF', right: this.dark() ? '#1FFFFFFF' : '#B8FFFFFF',
-      bottom: this.dark() ? '#1FFFFFFF' : '#8CFFFFFF' })
-    .outline({ width: 0.5, color: this.dark() ? Color.Transparent : '#0F000000', radius: Radius.pill })
-    .shadow(this.dark() ? { radius: 0, color: Color.Transparent } : dockShadow())
+    .borderWidth(0.75).borderColor({ top: '#85FFFFFF', left: Palette.glassEdge(),
+      right: Palette.glassEdge(), bottom: Palette.glassEdge() })
+    .shadow(dockShadow())
   }
 
   build() {
@@ -118,6 +110,7 @@ export struct ProductDock {
         DockIcon({ tab: id, tap: $tap, active: this.primaryActive(id),
           ink: this.primaryActive(id) ? Palette.accent(this.accentIndex) : Palette.text1() })
         Text(I18n.t(label, this.uiLanguage)).fontSize(Type.caption2).lineHeight(Leading.caption2)
+          .fontWeight(this.primaryActive(id) ? 600 : 500)
           .fontColor(this.primaryActive(id) ? Palette.accent(this.accentIndex) : Palette.text2())
           .animation({ duration: this.reduceMotion ? 0 : 160, curve: Curve.EaseOut })
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
