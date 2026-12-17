@@ -497,10 +497,26 @@ impl Workspace {
                 .child(self.number_row(
                     "/polishContextWindowMinutes",
                     "settings.recording.polishContextWindowLabel",
-                    "",
+                    "settings.recording.polishContextWindowDesc",
                     v.polish_context_window_minutes,
                     0,
-                    60,
+                    180,
+                    cx,
+                ))
+                .child(self.number_row(
+                    "/polishContextMaxTurns",
+                    "settings.recording.polishContextMaxTurnsLabel",
+                    "settings.recording.polishContextMaxTurnsDesc",
+                    v.polish_context_max_turns,
+                    0,
+                    100,
+                    cx,
+                ))
+                .child(self.switch_row(
+                    "/multimodalHistoryEnabled",
+                    "settings.recording.multimodalHistoryLabel",
+                    "settings.recording.multimodalHistoryDesc",
+                    v.multimodal_history_enabled,
                     cx,
                 )),
         )

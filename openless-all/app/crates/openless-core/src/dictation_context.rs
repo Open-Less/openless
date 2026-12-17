@@ -156,6 +156,7 @@ pub struct DictationPolishContext {
     pub output_language_preference: OutputLanguagePreference,
     pub llm_thinking_enabled: bool,
     pub context_window_minutes: u32,
+    pub history_max_turns: u32,
     /// Transcripts with at most this many non-whitespace characters skip
     /// polish (0 = off). See `DictationContext::skips_polish_for_short_text`.
     pub polish_skip_max_chars: u32,
@@ -167,6 +168,7 @@ pub struct DictationPolishContext {
     pub cursor_context: Option<String>,
     /// Newest-first turns captured when the session starts.
     pub prior_turns: Vec<PolishHistoryTurn>,
+    pub multimodal_history_enabled: bool,
     /// Structured request-only text; never persisted or used as the transcript.
     pub document_context: Option<crate::host_document::CursorContext>,
 }
@@ -386,8 +388,16 @@ impl DictationContext {
                 .clone()
                 .and_then(non_blank_owned);
         }
-        let prior_turns =
-            eligible_polish_context_turns(recent_history, &style_pack.id, translation_active);
+        let prior_turns = eligible_polish_context_turns_with_limit(
+            recent_history,
+            &style_pack.id,
+            translation_active,
+            if preferences.polish_context_window_minutes == 0 {
+                0
+            } else {
+                preferences.polish_context_max_turns
+            },
+        );
         let asr_fallback =
             local_asr_fallback(preferences, &asr, profile.supports_sherpa_fallback);
         // Before separate archive options existed, the master switch saved processed audio.
@@ -489,6 +499,7 @@ impl DictationContext {
                 output_language_preference: preferences.output_language_preference,
                 llm_thinking_enabled: preferences.llm_thinking_enabled,
                 context_window_minutes: preferences.polish_context_window_minutes,
+                history_max_turns: preferences.polish_context_max_turns,
                 polish_skip_max_chars: preferences.polish_skip_max_chars,
                 polish_strategy: crate::polish_strategy::PolishStrategyConfig {
                     enabled: preferences.polish_strategy_enabled,
@@ -498,6 +509,7 @@ impl DictationContext {
                 front_app: options.front_app.clone().and_then(non_blank_owned),
                 cursor_context: options.cursor_context.clone().and_then(non_blank_owned),
                 prior_turns,
+                multimodal_history_enabled: preferences.multimodal_history_enabled,
             },
             insertion: DictationInsertionContext::from_preferences(
                 preferences,
@@ -748,6 +760,11 @@ impl DictationContext {
             .polish
             .translation_active
             .then_some(self.polish.translation_target_language.as_str());
+        let recent_polished: Vec<String> = self
+            .multimodal_history_turns()
+            .iter()
+            .map(|turn| turn.polished_text.clone())
+            .collect();
         let compiled = crate::prompt_compose::compile_dictation_prompt(
             &crate::prompt_compose::PromptCompileRequest {
                 input_kind: crate::prompt_compose::PromptInputKind::AudioStream,
@@ -760,13 +777,24 @@ impl DictationContext {
                 front_app,
                 input_scene,
                 cursor_context: cursor_context.as_deref(),
-                recent_polished_turns: &[],
+                recent_polished_turns: &recent_polished,
                 expression_instructions: None,
                 has_materials: self.polish.has_materials || has_materials,
                 translation_target_language: translation_target,
             },
         );
         (compiled.system, compiled.user)
+    }
+
+    pub(crate) fn multimodal_history_turns(&self) -> &[PolishHistoryTurn] {
+        if self.polish.multimodal_history_enabled
+            && self.polish.context_window_minutes > 0
+            && self.is_plain_dictation_output()
+        {
+            self.active_prior_turns()
+        } else {
+            &[]
+        }
     }
 
     pub(crate) fn request_cursor_context(&self) -> Option<String> {
@@ -954,17 +982,40 @@ pub fn eligible_polish_context_turns(
     active_style_pack_id: &str,
     current_translation_active: bool,
 ) -> Vec<PolishHistoryTurn> {
-    const MAX_POLISH_CONTEXT_TURNS: usize = 2;
+    eligible_polish_context_turns_with_limit(
+        sessions,
+        active_style_pack_id,
+        current_translation_active,
+        crate::shared_types::DEFAULT_POLISH_CONTEXT_MAX_TURNS,
+    )
+}
 
+pub(crate) fn eligible_polish_session(
+    session: &DictationSession,
+    style_id: &str,
+    translation_active: bool,
+) -> bool {
+    session.error_code.is_none()
+        && !session.final_text.trim().is_empty()
+        && session.style_pack_id.as_deref() == Some(style_id)
+        && (!session.translation_active
+            || translation_active
+            || session.polish_source.as_deref().is_some_and(|s| !s.trim().is_empty()))
+}
+
+pub(crate) fn eligible_polish_context_turns_with_limit(
+    sessions: Vec<DictationSession>,
+    active_style_pack_id: &str,
+    current_translation_active: bool,
+    limit: u32,
+) -> Vec<PolishHistoryTurn> {
+    let limit = limit.min(crate::shared_types::MAX_POLISH_CONTEXT_TURNS) as usize;
     sessions
         .into_iter()
-        .filter(|session| session.error_code.is_none() && !session.final_text.trim().is_empty())
-        .filter(|session| session.style_pack_id.as_deref() == Some(active_style_pack_id))
+        .filter(|session| eligible_polish_session(session, active_style_pack_id, current_translation_active))
         .filter_map(|session| {
             let polished_text = if session.translation_active && !current_translation_active {
-                session
-                    .polish_source
-                    .filter(|source| !source.trim().is_empty())?
+                session.polish_source?
             } else {
                 session.final_text
             };
@@ -973,7 +1024,7 @@ pub fn eligible_polish_context_turns(
                 polished_text,
             })
         })
-        .take(MAX_POLISH_CONTEXT_TURNS)
+        .take(limit)
         .collect()
 }
 
@@ -1072,6 +1123,65 @@ mod tests {
     use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     use crate::style_packs::builtin_style_pack_for_mode;
+
+    #[test]
+    fn dictation_history_limit_counts_only_eligible_turns() {
+        let sessions: Vec<DictationSession> = (0..43)
+            .map(|index| {
+                serde_json::from_value(serde_json::json!({
+                    "id": index.to_string(),
+                    "createdAt": "2026-11-29T00:00:00Z",
+                    "rawTranscript": "raw",
+                    "finalText": format!("result {index}"),
+                    "mode": "raw",
+                    "stylePackId": if index == 0 { "other" } else { "active" },
+                    "errorCode": if index == 1 { Some("polishFailed") } else { None },
+                    "insertStatus": "notRequested",
+                }))
+                .unwrap()
+            })
+            .collect();
+        let turns = eligible_polish_context_turns_with_limit(sessions.clone(), "active", false, 17);
+        assert_eq!(turns.len(), 17);
+        assert_eq!(turns[0].polished_text, "result 2");
+        assert_eq!(turns[16].polished_text, "result 18");
+        assert!(eligible_polish_context_turns_with_limit(sessions.clone(), "active", false, 0).is_empty());
+
+        let profile = PlatformProfile::portable();
+        let prefs = crate::preference_patch::patch_preferences(
+            &UserPreferences::default(),
+            &std::collections::BTreeMap::from([
+                ("/polishContextWindowMinutes".into(), 120.into()),
+                ("/polishContextMaxTurns".into(), 40.into()),
+                ("/multimodalHistoryEnabled".into(), true.into()),
+            ]),
+            &profile,
+        )
+        .unwrap();
+        let saved = serde_json::to_value(prefs).unwrap();
+        let prefs = UserPreferences::decode_value_with_profile(saved, &profile).unwrap();
+        let mut style = builtin_style_pack_for_mode(prefs.default_mode);
+        style.id = "active".into();
+        let context = DictationContext::capture(
+            &prefs,
+            &style,
+            DictationProviderInvocations::new(
+                ProviderInvocation::for_provider(prefs.active_asr_provider.clone()),
+                ProviderInvocation::for_provider(prefs.active_llm_provider.clone()),
+                ProviderInvocation::for_provider(prefs.active_omni_provider.clone()),
+            ),
+            Vec::new(),
+            sessions,
+            &DictationStartOptions::default(),
+            &profile,
+        );
+        assert_eq!(context.polish.context_window_minutes, 120);
+        assert_eq!(context.polish.history_max_turns, 40);
+        let (_, user) = context.effective_omni_prompts(false);
+        assert_eq!(user.matches("result ").count(), 40);
+        assert!(user.contains("result 41"));
+        assert!(!user.contains("result 42"));
+    }
 
     fn fallback_preferences() -> UserPreferences {
         UserPreferences {

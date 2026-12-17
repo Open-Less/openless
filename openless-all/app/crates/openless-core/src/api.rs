@@ -10570,16 +10570,23 @@ impl OpenLessBackend {
                 };
                 if current_context.output_target != DictationOutputTarget::AskComposer
                     && current_context.polish.context_window_minutes > 0
+                    && current_context.polish.history_max_turns > 0
                 {
                     match delivery_history
-                        .recent_within_minutes(current_context.polish.context_window_minutes)
+                        .recent_for_dictation(
+                            current_context.polish.context_window_minutes,
+                            current_context.polish.history_max_turns,
+                            &current_context.polish.style_pack_id,
+                            current_context.polish.translation_active,
+                        )
                     {
                         Ok(sessions) => {
                             let refreshed_turns =
-                                crate::dictation_context::eligible_polish_context_turns(
+                                crate::dictation_context::eligible_polish_context_turns_with_limit(
                                     sessions,
                                     &current_context.polish.style_pack_id,
                                     current_context.polish.translation_active,
+                                    current_context.polish.history_max_turns,
                                 );
                             if refreshed_turns != current_context.polish.prior_turns {
                                 let mut updated = (*current_context).clone();
@@ -11968,12 +11975,22 @@ impl OpenLessBackend {
         let deferred_llm_error = providers.llm_error;
         let recent_history = if options.output_target == DictationOutputTarget::AskComposer
             || preferences.polish_context_window_minutes == 0
+            || preferences.polish_context_max_turns == 0
         {
             Vec::new()
         } else {
             match self
                 .history
-                .recent_within_minutes(preferences.polish_context_window_minutes)
+                .recent_for_dictation(
+                    preferences.polish_context_window_minutes,
+                    preferences.polish_context_max_turns,
+                    &style_pack.id,
+                    crate::shared_types::translation_effective(
+                        options.translation_requested,
+                        preferences.translation_target_language.trim(),
+                        &preferences.working_languages,
+                    ),
+                )
             {
                 Ok(sessions) => sessions,
                 Err(error) => {
