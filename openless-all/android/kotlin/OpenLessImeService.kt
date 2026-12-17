@@ -1186,10 +1186,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             consumedClip = runCatching { clipboardManager.primaryClipDescription?.timestamp }.getOrNull()?.takeIf { it > 0 } ?: clipboardChangedAtMs
             privateClipTimestamp = consumedClip
         }
-        // Snapshot before preview work: the notification itself carries no ClipData.
+        handler.removeCallbacks(retryClipboardRead)
         captureClipboard()
-        refreshClipOffer()
+        // Only preview work may be conflated, never the history snapshot.
+        if (isInputViewShown) refreshClipOffer()
     }
+    private val retryClipboardRead = Runnable { captureClipboard(catchUp = true) }
+    private fun readHistoryClip() = runCatching { clipboardManager.primaryClip }.getOrNull()
 
     private fun privateClipboardContext(): Boolean {
         val editor = currentInputEditorInfo
@@ -1206,7 +1209,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (privateClipboardContext() || liveQuarantined ||
             getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("ime_actor_enabled", false)) return
         val epoch = sessionEpoch
-        historyClipText()?.let { text ->
+        val clip = readHistoryClip()
+        if (clip == null) {
+            // A transient denial previously discarded this copy until panel open.
+            // Retry once, rechecking privacy; a newer notification cancels this read.
+            if (!catchUp) handler.postDelayed(retryClipboardRead, 80L)
+            return
+        }
+        historyClipText(clip)?.let { text ->
             val sequence = ++clipboardImportSequence
             OpenLessClipboardHistory.enqueueCopy(this, text, catchUp) {
                 handler.post {
@@ -1266,6 +1276,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         backendHeartbeatHandler.removeCallbacks(backendHeartbeatRunnable)
         keyboardHeader?.cancelInteractions()
         clipboardManager.removePrimaryClipChangedListener(clipboardHistoryListener)
+        handler.removeCallbacks(retryClipboardRead)
         clipboardExpiry.clear()
         clipboardPanel?.cancelInteractions()
         clipboardPolish.cancel()
@@ -2750,8 +2761,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         epoch == sessionEpoch && inputMode == InputMode.CLIPBOARD && isInputViewShown && !dictationEditingLocked() &&
             !isSensitiveField(currentInputEditorInfo) && !liveQuarantined
 
-    private fun historyClipText(): String? {
-        val clip = runCatching { clipboardManager.primaryClip }.getOrNull() ?: return null
+    private fun historyClipText(clip: android.content.ClipData): String? {
         val description = clip.description
         // Check the description on the same snapshot, not a racy second read.
         if (description.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true ||
@@ -2763,7 +2773,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun importPanelClip(): Boolean {
         if (!clipboardActionCurrent(sessionEpoch) || currentInputConnection == null) return false
-        val text = historyClipText() ?: return false
+        val text = historyClipText(readHistoryClip() ?: return false) ?: return false
         if (OpenLessClipboardHistory.load(this).firstOrNull()?.text == text) return false
         OpenLessClipboardHistory.recordCopy(this, text)
         return true

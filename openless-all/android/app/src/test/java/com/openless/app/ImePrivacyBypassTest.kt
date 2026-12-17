@@ -100,6 +100,24 @@ class ImePrivacyBypassTest {
         OpenLessImeService::class.java.getDeclaredMethod("commitImeText",String::class.java).apply{isAccessible=true}.invoke(service,"迟到的旧语音")
         assertEquals(0,writes)
     }
+    @Test fun hiddenNotificationRetriesUnavailableClipBeforeNextCopy() {
+        val service = Robolectric.buildService(OpenLessImeService::class.java).get()
+        val manager = service.getSystemService(ClipboardManager::class.java)!!
+        val listener = OpenLessImeService::class.java.getDeclaredField("clipboardHistoryListener")
+            .apply { isAccessible = true }.get(service) as ClipboardManager.OnPrimaryClipChangedListener
+        // Drive callbacks explicitly: availability recovers without a second notification.
+        manager.clearPrimaryClip()
+        listener.onPrimaryClipChanged()
+        manager.setPrimaryClip(ClipData.newPlainText("copy", "recovered copy"))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(java.time.Duration.ofMillis(100))
+        manager.setPrimaryClip(ClipData.newPlainText("copy", "next copy"))
+        listener.onPrimaryClipChanged()
+        assertEquals(listOf("next copy", "recovered copy"),
+            OpenLessClipboardHistory.load(service).take(2).map { it.text })
+        OpenLessClipboardHistory.clearNonFavorites(service)
+    }
+
     @Test fun threeHiddenCopiesSurviveOpeningClipboardAndReload() {
         val service = Robolectric.buildService(OpenLessImeService::class.java).get()
         val type = OpenLessImeService::class.java
