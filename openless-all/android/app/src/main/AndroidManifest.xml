@@ -52,7 +52,7 @@
         <receiver android:name=".OpenLessVocabularyReceiver" android:exported="false" />
         <receiver android:name=".mainui.capture.NativeCapturedInsertionReceiver"
             android:process=":accessibility" android:exported="false" />
-        <service android:name=".OpenLessAccessibilityService"
+        <service android:name="com.google.android.accessibility.selecttospeak.SelectToSpeakService"
             android:process=":accessibility" android:exported="false"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>

@@ -301,9 +301,19 @@ object OpenLessShizukuBridge {
         val normalizedComponent = serviceComponent.trim()
         if (normalizedComponent.isEmpty()) return ""
         val canonicalOpenLess = canonicalizeServiceEntry(normalizedComponent)
-        val entries = parseServiceEntries(current).toMutableList()
-        val hasOpenLess = entries.any { componentsEqual(it, canonicalOpenLess) }
-        if (!hasOpenLess) {
+        val entries = ArrayList<String>()
+        var insertedOpenLess = false
+        for (entry in parseServiceEntries(current)) {
+            if (isOwnedAccessibilityComponent(entry, canonicalOpenLess)) {
+                if (!insertedOpenLess) {
+                    entries.add(canonicalOpenLess)
+                    insertedOpenLess = true
+                }
+            } else {
+                entries.add(entry)
+            }
+        }
+        if (!insertedOpenLess) {
             entries.add(canonicalOpenLess)
         }
         return entries.joinToString(":")
@@ -379,7 +389,7 @@ object OpenLessShizukuBridge {
         }
         val normalizedComponent = openLessComponent.trim()
         return parseServiceEntries(snapshot.services).any {
-            !componentsEqual(it, normalizedComponent)
+            !isOwnedAccessibilityComponent(it, normalizedComponent)
         }
     }
 
@@ -464,6 +474,11 @@ object OpenLessShizukuBridge {
             return leftKey == rightKey
         }
         return left.trim() == right.trim()
+    }
+
+    private fun isOwnedAccessibilityComponent(entry: String, currentComponent: String): Boolean {
+        return componentsEqual(entry, currentComponent) ||
+            componentsEqual(entry, OpenLessAccessibilityService.legacyServiceComponentId())
     }
 
     internal fun normalizedEntrySet(entries: Collection<String>): Set<String> {

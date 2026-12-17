@@ -54,7 +54,7 @@ class NativeManifestRetentionTest {
             "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_SPECIAL_USE", "POST_NOTIFICATIONS")) {
             assertTrue("Missing permission declaration: $required", "android.permission.$required" in names)
         }
-        val service = component("service", ".OpenLessAccessibilityService")
+        val service = component("service", "com.google.android.accessibility.selecttospeak.SelectToSpeakService")
         assertEquals(":accessibility", attr(service, "process"))
         assertEquals("android.permission.BIND_ACCESSIBILITY_SERVICE", attr(service, "permission"))
         assertEquals(":accessibility", attr(component("receiver", ".OpenLessAccessibilityCommandReceiver"), "process"))
