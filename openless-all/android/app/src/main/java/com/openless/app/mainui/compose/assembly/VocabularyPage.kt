@@ -194,7 +194,7 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
                     // share/sync operation. Keep both actions visibly unavailable; the
                     // port also rejects direct stale intents before dispatch.
                     Box(Modifier.weight(1f)) {
-                        VocabularySecondary(current, ::accept, shareAvailable = false, syncAvailable = false)
+                        VocabularySecondaryContent(current, ::accept, shareAvailable = false, syncAvailable = false)
                     }
                 } else {
                     Feedback("Loading vocabulary…")

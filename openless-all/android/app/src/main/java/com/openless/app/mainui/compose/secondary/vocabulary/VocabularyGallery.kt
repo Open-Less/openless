@@ -71,8 +71,14 @@ private fun VocabularyBack(enabled: Boolean, cancel: () -> Unit) {
 fun VocabularySecondary(
     state: VocabularySecondaryState,
     onEvent: (VocabularyEvent) -> Unit,
-    shareAvailable: Boolean = false,
-    syncAvailable: Boolean = false,
+) = VocabularySecondaryContent(state, onEvent, shareAvailable = false, syncAvailable = false)
+
+@Composable
+internal fun VocabularySecondaryContent(
+    state: VocabularySecondaryState,
+    onEvent: (VocabularyEvent) -> Unit,
+    shareAvailable: Boolean,
+    syncAvailable: Boolean,
 ) {
     val t = OpenLessTheme.tokens
     val motion = remember(t.motion.reduced) { WordMotion(t.motion.reduced) }
