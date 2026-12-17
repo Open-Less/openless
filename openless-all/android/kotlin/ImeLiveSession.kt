@@ -1539,7 +1539,12 @@ class ImeLiveSession(
                             val local = segmentRows(raw, partial, emptyList())
                             lastRows = lastRows.filterNot { it.text in partial } + local
                         }
-                        if (!blocked) render(raw, lastRows, "事务候选", candidateEvent)
+                        // edit_composition advances the actor revision, but its raw-only
+                        // snapshot has neither the final menu nor Rime syllable boundaries.
+                        // Keep the displayed pair until publish_pro (or segment decode).
+                        val awaitingPinyin = command.optString("command") == "edit_composition" &&
+                            raw.isNotEmpty() && fullPinyinStrip(raw.dropWhile(::isPinyinHan))
+                        if (!blocked && !awaitingPinyin) render(raw, lastRows, "事务候选", candidateEvent)
                     }
                 }
             }

@@ -317,6 +317,60 @@ class ImeHotPathGlideTest {
         } finally { model.close().get(3, TimeUnit.SECONDS) }
     }
 
+    @Test fun pinyinKeepsSegmentedDraftAndMenuUntilNextDecode() {
+        val snapshot = ImeLiveSnapshot(JSONObject().put("document_revision", "1").put("selection", JSONObject()), "", "")
+        val port = object : ImeLivePort {
+            override fun capture() = error("No editor IPC")
+            override fun captureDraft() = CompletableFuture.completedFuture<ImeLiveSnapshot?>(snapshot)
+            override fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean) = error("No write")
+            override fun legacyBackspace() = error("No delete")
+        }
+        var draft = ""
+        val frames = LinkedBlockingQueue<Pair<String, List<String>>>()
+        val started = CompletableFuture<Unit>()
+        val pending = CompletableFuture<List<String>>()
+        val model = ImeLiveSession({ op, _, payload ->
+            val reply = JSONObject().put("ok", true)
+            if (op == "dispatch") {
+                val cmd = JSONObject(payload).getJSONObject("command")
+                val name = cmd.getString("command")
+                if (name == "edit_composition") draft += cmd.getString("text")
+                val candidates = JSONArray()
+                if (name == "publish_pro") candidates.put(JSONObject().put("id", "1")
+                    .put("text", cmd.getJSONArray("results").getJSONArray(0).getString(0)))
+                val event = if (name == "plan_pro") JSONObject().put("event", "pro_planned")
+                    .put("queries", JSONArray().put(draft)).put("ticket", "1")
+                else JSONObject().put("event", "state").put("scope", JSONObject()).put("snapshot", JSONObject()
+                    .put("revision", draft.length.toString()).put("raw", JSONObject().put("text", draft))
+                    .put("preferred", "1").put("candidates", candidates))
+                reply.put("response", JSONObject().put("events", JSONArray().put(event)).toString())
+            }
+            reply.toString()
+        }, port, object : ImeLiveDecoder {
+            override val fullPinyinRecall = true
+            override fun decode(raw: String): CompletableFuture<List<String>> = when (raw) {
+                "nihao" -> CompletableFuture.completedFuture(listOf("你好"))
+                "nihaom" -> pending.also { started.complete(Unit) }
+                else -> CompletableFuture.completedFuture(emptyList())
+            }
+        }, { raw, rows, _ -> frames.offer(raw to rows.map { it.text }) }, {})
+        try {
+            model.input("nihao")
+            val first = frames.poll(3, TimeUnit.SECONDS)!!
+            assertEquals("nihao", first.first)
+            assertTrue("你好" in first.second)
+            model.input("m")
+            started.get(3, TimeUnit.SECONDS)
+            assertTrue(frames.isEmpty()) // no raw-only frame to replace the segmented preedit
+            model.repaint()
+            assertEquals(first, frames.poll())
+            pending.complete(listOf("你好吗"))
+            val next = frames.poll(3, TimeUnit.SECONDS)!!
+            assertEquals("nihaom", next.first)
+            assertTrue("你好吗" in next.second)
+        } finally { pending.complete(emptyList()); model.close().get(3, TimeUnit.SECONDS) }
+    }
+
     @Test fun longDocumentBurstKeepsAllLettersButOnlyPlansTheLatestSpelling() {
         val source = "zhongguorenmin".repeat(2) + "shijieheping"
         val snapshot = ImeLiveSnapshot(JSONObject().put("document_revision", "1")
