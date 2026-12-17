@@ -1,7 +1,7 @@
 import { Nav } from '../components/Nav';
 import { symbolOf } from '../components/Icons';
 import { LengthMetrics } from '@kit.ArkUI';
-import { SubpageSearchBar } from '../components/library/SubpageSearchBar';
+import { MarketSearchBar } from '../components/library/MarketSearchBar';
 import { DATE_OPTIONS, HistoryDateFilter } from '../components/history/HistoryDateFilter';
 import { HistoryDetail } from '../components/history/HistoryDetail';
 import { HistoryNoteComposer } from '../components/history/HistoryNoteComposer';
@@ -1021,10 +1021,9 @@ export struct HistoryPage {
 
   @Builder
   historySearch() {
-    SubpageSearchBar({ placeholder: '搜索历史记录…', value: $query, expanded: this.searchExpanded, immersive: true,
+    MarketSearchBar({ placeholder: '搜索历史记录…', value: $query, expanded: this.searchExpanded,
       inputId: 'history-search-input', closeId: 'history-search-close',
       onExpand: () => { this.searchExpanded = true; },
-      onEmptyBlur: () => { this.searchExpanded = false; },
       onInput: (value: string) => this.onQuery(value), onClose: () => this.closeSearch() })
   }
 

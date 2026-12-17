@@ -591,7 +591,7 @@ export struct VocabPage {
           }.width('100%').height(44)
         }.width('100%')
       }.enabled(this.entries.length > 0).onClick(() => this.confirmClear())
-    }
+    }.width(176)
   }
 
   @Builder

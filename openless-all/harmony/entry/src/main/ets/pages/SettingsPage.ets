@@ -1473,8 +1473,8 @@ export struct SettingsPage {
       .backgroundColor(Color.Transparent)
       .backgroundEffect({ radius: 22, saturation: 1.6, brightness: 1, color: $r('app.color.subpage_glass') })
       .linearGradient({ angle: 180, colors: [['#18FFFFFF', 0], ['#00FFFFFF', 0.48]] })
-      .borderWidth(0.75).borderColor({ top: '#85FFFFFF', left: Palette.glassEdge(),
-        right: Palette.glassEdge(), bottom: Palette.glassEdge() })
+      .borderWidth(0.75).borderColor($r('app.color.subpage_edge'))
+      .outline({ width: 2, radius: 24, color: $r('app.color.subpage_soft') })
       .onClick(() => this.getUIContext().getFocusController().requestFocus('settings-search-input'))
   }
 
