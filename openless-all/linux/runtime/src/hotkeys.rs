@@ -62,22 +62,15 @@ pub fn spawn(
                     &backend.get_preferences(),
                     fcitx5_ready,
                 );
-                let allow_fcitx_retry = x11_listener.is_none();
-                if !allow_fcitx_retry {
-                    drop(listener.take());
-                }
-                let mut next_fcitx_retry = std::time::Instant::now()
-                    + if listener.is_some() || !allow_fcitx_retry {
-                        std::time::Duration::from_secs(365 * 24 * 60 * 60)
-                    } else {
-                        std::time::Duration::from_secs(2)
-                    };
+                let mut next_fcitx_retry = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                let mut ime_active = fcitx5_ready;
                 if let Some(x11) = &x11_listener {
                     x11.set_waker(std::thread::current());
                     x11_active.store(x11.is_active(), std::sync::atomic::Ordering::Release);
-                    println!("[linux] X11 全局快捷键回退已启用（XGrabKey）");
-                } else if !fcitx5_ready
-                    && std::env::var("WAYLAND_DISPLAY").ok().is_some_and(|v| !v.trim().is_empty())
+                    println!("[linux] X11 全局快捷键回退已连接（XGrabKey）");
+                }
+                let start_portal = || {
+                    if std::env::var("WAYLAND_DISPLAY").ok().is_some_and(|v| !v.trim().is_empty())
                     && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
                 {
 
@@ -93,7 +86,9 @@ pub fn spawn(
                             }
                         })
                         .ok();
-                }
+                    }
+                };
+                if !ime_active { start_portal(); }
                 global.set_waker(std::thread::current());
                 println!("[linux] 热键监听已启动（听写 / QA）");
                 let mut translation_at: Option<std::time::Instant> = None;
@@ -139,7 +134,7 @@ pub fn spawn(
                         if let Some(listener) = &listener { listener.drain(|_| {}); }
                         drop(fcitx_lease.take());
                         if std::mem::take(&mut resume_x11) {
-                            x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(&prefs, false);
+                            x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(&prefs, ime_active);
                             if let Some(x11) = &x11_listener { x11.set_waker(std::thread::current()); }
                         }
                         if global.finish_capture() {
@@ -149,9 +144,10 @@ pub fn spawn(
                         if let Some(reply) = release { let _ = reply.send(Ok(())); }
                     }
                     global.check_preferences(&prefs);
-                    if listener.is_some() && registration_at.elapsed()>=std::time::Duration::from_secs(2) {
+                    if registration_at.elapsed()>=std::time::Duration::from_secs(2) {
                         registration_at=std::time::Instant::now();
-                        let owner=openless_linux_host::fcitx5_owner();
+                        let owner = listener.as_ref().and_then(|_| openless_linux_host::fcitx5_owner())
+                            .filter(|_| openless_linux_host::fcitx5_available());
                         if owner!=registered_owner {
                             registered_owner=None;
                             if owner.is_some() {
@@ -161,9 +157,14 @@ pub fn spawn(
                                 }
                             }
                         }
+                        if ime_active && registered_owner.is_none() { start_portal(); }
+                        ime_active = registered_owner.is_some();
+                        if x11_listener.is_none() {
+                            x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(&prefs, ime_active);
+                            if let Some(x11) = &x11_listener { x11.set_waker(std::thread::current()); }
+                        }
                     }
-                    if allow_fcitx_retry
-                        && listener.is_none()
+                    if listener.is_none()
                         && std::time::Instant::now() >= next_fcitx_retry
                     {
                         match Fcitx5HotkeyListener::start() {
@@ -171,8 +172,7 @@ pub fn spawn(
                                 new_listener.set_waker(std::thread::current());
                                 eprintln!("[linux] fcitx5 热键监听已重新连接");
                                 listener = Some(new_listener);
-                                next_fcitx_retry = std::time::Instant::now()
-                                    + std::time::Duration::from_secs(365 * 24 * 60 * 60);
+                                registration_at = std::time::Instant::now() - std::time::Duration::from_secs(2);
                             }
                             Err(error) => {
                                 eprintln!("[linux] fcitx5 热键重连失败：{error}");
@@ -183,6 +183,7 @@ pub fn spawn(
                     }
                     let mut events = global.drain();
                     if let Some(x11) = &x11_listener {
+                        x11.set_standby(ime_active);
                         x11.sync_preferences(&prefs);
                         x11_active.store(x11.is_active(), std::sync::atomic::Ordering::Release);
                         for event in x11.drain() {
@@ -192,7 +193,7 @@ pub fn spawn(
                         }
                     }
                     if let Some(listener) = &listener {
-                        listener.drain(|event| { if !global.owns(&event) { events.push(event); } });
+                        listener.drain(|event| { if !x11_active.load(std::sync::atomic::Ordering::Acquire) && !global.owns(&event) { events.push(event); } });
                     }
                     for event in events { match event {
                         LinuxHotkeyEvent::DictationPressed { press_id, at, .. } => {
@@ -326,12 +327,13 @@ pub fn spawn(
                     if listener.as_ref().is_some_and(|listener| listener.take_error().is_some()) {
                         eprintln!("[linux] fcitx5 热键监听断开，保留桌面快捷键服务");
                         listener = None;
-                        if allow_fcitx_retry {
-                            next_fcitx_retry = std::time::Instant::now()
-                                + std::time::Duration::from_secs(2);
-                        }
+                        registered_owner = None;
+                        if ime_active { start_portal(); }
+                        ime_active = false;
+                        if let Some(x11) = &x11_listener { x11.set_standby(false); }
+                        next_fcitx_retry = std::time::Instant::now() + std::time::Duration::from_secs(2);
                     }
-                    let wake_after = if listener.is_none() && allow_fcitx_retry {
+                    let wake_after = if listener.is_none() {
                         next_fcitx_retry
                             .saturating_duration_since(std::time::Instant::now())
                             .min(std::time::Duration::from_millis(250))

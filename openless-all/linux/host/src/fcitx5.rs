@@ -636,6 +636,11 @@ impl Fcitx5InsertionSession {
                 let material_delivery = plan.is_some();
                 let result = tokio::task::spawn_blocking(move || {
                     if let Some(parts) = plan { return deliver_materials(&ticket, &parts, restore); }
+                    // Before dispatch a missing service is a definite non-write.
+                    // Once dispatched, a lost reply must remain OutcomeUnknown.
+                    if owner().is_none() {
+                        return Err(BackendError::new(BackendErrorCode::Unsupported, "Fcitx disconnected before commit"));
+                    }
                     commit_dictation_target(&ticket, &insertion_text)
                         .map(|()| InsertOutcome::Inserted)
                 })

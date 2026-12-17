@@ -31,6 +31,7 @@ mod audio_player;
 mod backend;
 pub mod local_asr;
 mod capabilities;
+mod routes;
 mod credentials;
 #[cfg(target_os = "linux")]
 mod systemd_credentials;

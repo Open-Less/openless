@@ -244,6 +244,7 @@ pub struct X11HotkeyListener {
     queue: Arc<Mutex<VecDeque<LinuxHotkeyEvent>>>,
     waker: Arc<Mutex<Option<std::thread::Thread>>>,
     desired: Arc<Mutex<HotkeyRuntimeTarget>>,
+    standby: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -256,7 +257,7 @@ impl X11HotkeyListener {
     ) -> Option<Self> {
         let wayland = std::env::var("WAYLAND_DISPLAY").ok();
         let x11 = std::env::var("DISPLAY").ok();
-        if !should_enable_x11_fallback(wayland.as_deref(), x11.as_deref(), fcitx5_ready) {
+        if !should_enable_x11_fallback(wayland.as_deref(), x11.as_deref(), false) {
             return None;
         }
         let api = X11Api::load()?;
@@ -275,6 +276,8 @@ impl X11HotkeyListener {
         let worker_desired = Arc::clone(&desired);
         let worker_active = Arc::clone(&active);
         let worker_stop = Arc::clone(&stop);
+        let standby = Arc::new(AtomicBool::new(fcitx5_ready));
+        let worker_standby = standby.clone();
 
         let worker = std::thread::Builder::new()
             .name("openless-x11-hotkeys".into())
@@ -286,6 +289,7 @@ impl X11HotkeyListener {
                     worker_desired,
                     worker_active,
                     worker_stop,
+                    worker_standby,
                     ready_tx,
                 );
             })
@@ -299,10 +303,15 @@ impl X11HotkeyListener {
             queue,
             waker,
             desired,
+            standby,
             active,
             stop,
             worker: Some(worker),
         })
+    }
+
+    pub fn set_standby(&self, standby: bool) {
+        self.standby.store(standby, Ordering::Release);
     }
 
     pub fn is_active(&self) -> bool {
@@ -349,6 +358,7 @@ fn run_x11_loop(
     desired: Arc<Mutex<HotkeyRuntimeTarget>>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    standby: Arc<AtomicBool>,
     ready_tx: std::sync::mpsc::SyncSender<bool>,
 ) {
     unsafe {
@@ -359,7 +369,6 @@ fn run_x11_loop(
             return;
         }
         let root = (api.default_root_window)(display);
-        active.store(true, Ordering::Release);
         let _ = ready_tx.send(true);
 
         let mut current_target: Option<HotkeyRuntimeTarget> = None;
@@ -368,6 +377,20 @@ fn run_x11_loop(
         let mut held: HashMap<(u8, c_uint), (u64, RawGrabSpec)> = HashMap::new();
 
         while !stop.load(Ordering::Acquire) {
+            // Keep the display connected, but never steal keys from the IME.
+            // Let an outstanding press receive its matching release first.
+            if standby.load(Ordering::Acquire) && held.is_empty() {
+                if current_target.take().is_some() {
+                    for (keycode, mask) in grabbed.drain(..) {
+                        (api.ungrab_key)(display, keycode, mask, root);
+                    }
+                    (api.flush)(display);
+                    lookup.clear();
+                }
+                active.store(false, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(40));
+                continue;
+            }
             let next_target = desired.lock().unwrap().clone();
             if current_target.as_ref() != Some(&next_target) {
                 for (keycode, mask) in grabbed.drain(..) {
@@ -405,6 +428,7 @@ fn run_x11_loop(
                     }
                 }
                 (api.flush)(display);
+                active.store(!grabbed.is_empty(), Ordering::Release);
                 current_target = Some(next_target);
             }
 

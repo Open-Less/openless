@@ -12,17 +12,7 @@ use std::sync::{
     Arc,
 };
 
-fn second_ime<T>(fcitx_ready: bool, capture: impl FnOnce() -> Option<T>) -> Option<T> {
-    if fcitx_ready { None } else { capture() }
-}
-#[cfg(test)]
-mod arbitration_tests {
-    #[test]
-    fn two_input_managers_never_compete_for_one_commit() {
-        assert_eq!(super::second_ime::<()>(true,||panic!("must not capture another IME")),None);
-        assert_eq!(super::second_ime(false,||Some("ibus")),Some("ibus"));
-    }
-}
+use crate::routes;
 pub struct LinuxTextInserter {
     fcitx: Fcitx5TextInserter,
     accessibility: Arc<TextAccess>,
@@ -46,21 +36,19 @@ impl TextInserter for LinuxTextInserter {
         crate::dictation_references::references(session)
     }
     fn capture_target_for_session(&self, session: SessionId) -> Option<CapturedTextTarget> {
-        let fcitx_ready = crate::fcitx5_available();
-        if fcitx_ready {
-            if let Some(target) = self.fcitx.capture_target_for_session(session) {
-                return Some(target);
-            }
-        }
-        if let Ok(target) = self.accessibility.capture_insertion() {
-            let target = Arc::new(target);
-            return Some(CapturedTextTarget {
-                inserter: Arc::new(FrozenInserter(Some(target.clone()))),
-                host_context: target,
-            });
-        }
-        if let Some(target) = second_ime(fcitx_ready,crate::ibus::capture) { return Some(target); }
-        if let Some(target) = crate::remote_desktop::capture(&self.accessibility) { return Some(target); }
+        let targets = routes::probe_all(vec![
+            Box::new(|| self.fcitx.capture_target_for_session(session)),
+            Box::new(|| {
+                let target = Arc::new(self.accessibility.capture_insertion().ok()?);
+                Some(CapturedTextTarget {
+                    inserter: Arc::new(FrozenInserter(Some(target.clone()))),
+                    host_context: target,
+                })
+            }),
+            Box::new(|| crate::ibus::capture()),
+            Box::new(|| crate::remote_desktop::capture(&self.accessibility)),
+        ]);
+        if let Some(target) = routes::bind(targets) { return Some(target); }
         let app = crate::active_window::active_input_app(&self.accessibility)?;
         Some(CapturedTextTarget {
             inserter: Arc::new(FrozenInserter(None)),
