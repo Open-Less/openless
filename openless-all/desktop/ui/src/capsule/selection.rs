@@ -142,6 +142,7 @@ impl Draft {
                         .multi_line(true)
                         .default_value(result)
                 });
+                #[cfg(not(target_os = "linux"))]
                 input.update(cx, |v, cx| v.focus(w, cx));
                 Draft {
                     desktop,

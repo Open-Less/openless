@@ -6129,6 +6129,7 @@ dependencies = [
  "async-channel 2.5.0",
  "cpal",
  "crossbeam-queue",
+ "gpui",
  "hound",
  "openless-ask-host",
  "openless-core",

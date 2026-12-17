@@ -309,8 +309,10 @@ impl WaylandWindow {
         output: Option<Output>,
     ) -> anyhow::Result<(Self, ObjectId)> {
         let surface = globals.compositor.create_surface(&globals.qh, ());
-        let overlay = params.kind == WindowKind::PopUp && !params.focus;
-        let role = if let Some(manager) = globals.layer_shell.as_ref().filter(|_| overlay) {
+        use super::super::overlay::Overlay;
+        let overlay = Overlay::for_window(params.kind, params.focus);
+        let role = if let Some(manager) = globals.layer_shell.as_ref().filter(|_| overlay.is_some())
+        {
             let layer = manager.get_layer_surface(
                 &surface,
                 output.as_ref().map(|output| &output.proxy),
@@ -326,25 +328,33 @@ impl WaylandWindow {
             );
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             layer.set_exclusive_zone(0);
-            // Match the screen-relative origin requested by the shared renderer.
-            let mut anchor = Anchor::Bottom;
-            if let Some(output) = output {
-                let screen = output.bounds.to_pixels(output.scale.max(1) as f32);
-                let right = (screen.right() - bounds.right()).0.max(0.).round() as i32;
-                let bottom = (screen.bottom() - bounds.bottom()).0.max(0.).round() as i32;
-                if (screen.center().x - bounds.center().x).0.abs() > 1. {
-                    anchor |= Anchor::Right;
-                    layer.set_margin(0, right, bottom, 0);
-                } else {
-                    layer.set_margin(0, 0, bottom, 0);
+            // Floating previews use the centered default and full input region.
+            if overlay == Some(Overlay::Notification) {
+                // Match the screen-relative origin requested by the shared renderer.
+                let mut anchor = Anchor::Bottom;
+                if let Some(output) = output {
+                    let screen = output.bounds.to_pixels(output.scale.max(1) as f32);
+                    let right = (screen.right() - bounds.right()).0.max(0.).round() as i32;
+                    let bottom = (screen.bottom() - bounds.bottom()).0.max(0.).round() as i32;
+                    if (screen.center().x - bounds.center().x).0.abs() > 1. {
+                        anchor |= Anchor::Right;
+                        layer.set_margin(0, right, bottom, 0);
+                    } else {
+                        layer.set_margin(0, 0, bottom, 0);
+                    }
                 }
+                layer.set_anchor(anchor);
+                let empty = globals.compositor.create_region(&globals.qh, ());
+                surface.set_input_region(Some(&empty));
+                empty.destroy();
             }
-            layer.set_anchor(anchor);
-            let empty = globals.compositor.create_region(&globals.qh, ());
-            surface.set_input_region(Some(&empty));
-            empty.destroy();
             SurfaceRole::Overlay(layer)
         } else {
+            if overlay.is_some() {
+                log::warn!(
+                    "No layer-shell available. The compositor controls focus and stacking for xdg-shell overlays"
+                );
+            }
             let shell = globals
                 .wm_base
                 .get_xdg_surface(&surface, &globals.qh, surface.id());

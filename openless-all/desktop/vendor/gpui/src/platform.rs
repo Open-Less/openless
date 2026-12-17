@@ -112,7 +112,22 @@ pub(crate) fn current_platform(headless: bool) -> Rc<dyn Platform> {
 
     match guess_compositor() {
         #[cfg(feature = "wayland")]
-        "Wayland" => Rc::new(WaylandClient::new()),
+        "Wayland" => {
+            // Mutter lacks layer-shell. Keep the session environment intact for portals,
+            // clipboard and host integration. Only GPUI uses XWayland in this case.
+            #[cfg(feature = "x11")]
+            if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+                && std::env::var("XDG_CURRENT_DESKTOP")
+                    .is_ok_and(|v| v.split(':').any(|part| part.eq_ignore_ascii_case("GNOME")))
+                && WaylandClient::supports_layer_shell() == Some(false)
+            {
+                match X11Client::new() {
+                    Ok(client) => return Rc::new(client),
+                    Err(error) => log::warn!("XWayland unavailable, using xdg-shell: {error:#}"),
+                }
+            }
+            Rc::new(WaylandClient::new())
+        }
 
         #[cfg(feature = "x11")]
         "X11" => Rc::new(

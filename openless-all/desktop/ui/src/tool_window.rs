@@ -31,7 +31,12 @@ impl<T: Render> ToolWindow<T> {
         let options = WindowOptions {
             kind: WindowKind::Floating,
             show: !cfg!(windows),
-            focus: !cfg!(windows),
+            focus: !cfg!(any(windows, target_os = "linux")),
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(WindowDecorations::Client),
+            #[cfg(target_os = "linux")]
+            titlebar: None,
+            #[cfg(not(target_os = "linux"))]
             titlebar: Some(TitlebarOptions {
                 title: Some(title.clone()),
                 ..Default::default()

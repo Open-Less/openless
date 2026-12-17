@@ -253,6 +253,7 @@ pub struct X11WindowState {
     client: X11ClientStatePtr,
     executor: ForegroundExecutor,
     atoms: XcbAtoms,
+    overlay: bool,
     x_root_window: xproto::Window,
     pub(crate) counter_id: sync::Counter,
     pub(crate) last_sync_counter: Option<sync::Int64>,
@@ -404,6 +405,7 @@ impl X11WindowState {
         scale_factor: f32,
         appearance: WindowAppearance,
         parent_window: Option<xproto::Window>,
+        native_touch: bool,
     ) -> anyhow::Result<Self> {
         let x_screen_index = params
             .display_id
@@ -434,7 +436,9 @@ impl X11WindowState {
 
         // OpenLess: notification overlays must never enter the WM's focus or
         // decoration policy, even for the interval before the first frame.
-        let overlay = params.kind == WindowKind::PopUp && !params.focus;
+        use super::super::overlay::Overlay;
+        let role = Overlay::for_window(params.kind, params.focus);
+        let overlay = role.is_some();
         let win_aux = xproto::CreateWindowAux::new()
             .override_redirect(u32::from(overlay))
             // https://stackoverflow.com/questions/43218127/x11-xlib-xcb-creating-a-window-requires-border-pixel-if-specifying-colormap-wh
@@ -546,7 +550,7 @@ impl X11WindowState {
                 )?;
             }
 
-            if overlay {
+            if role == Some(Overlay::Notification) {
                 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
                 xcb.shape_rectangles(
                     SO::SET,
@@ -647,7 +651,14 @@ impl X11WindowState {
                                 | xinput::XIEventMask::BUTTON_PRESS
                                 | xinput::XIEventMask::BUTTON_RELEASE
                                 | xinput::XIEventMask::ENTER
-                                | xinput::XIEventMask::LEAVE,
+                                | xinput::XIEventMask::LEAVE
+                                | if native_touch {
+                                    xinput::XIEventMask::TOUCH_BEGIN
+                                        | xinput::XIEventMask::TOUCH_UPDATE
+                                        | xinput::XIEventMask::TOUCH_END
+                                } else {
+                                    xinput::XIEventMask::default()
+                                },
                         ],
                     }],
                 ),
@@ -696,6 +707,7 @@ impl X11WindowState {
                 client,
                 executor,
                 display,
+                overlay,
                 x_root_window: visual_set.root,
                 bounds: bounds.to_pixels(scale_factor),
                 scale_factor,
@@ -794,6 +806,7 @@ impl X11Window {
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
         client_side_decorations_supported: bool,
+        native_touch: bool,
         x_main_screen_index: usize,
         x_window: xproto::Window,
         atoms: &XcbAtoms,
@@ -816,6 +829,7 @@ impl X11Window {
                 scale_factor,
                 appearance,
                 parent_window,
+                native_touch,
             )?)),
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             xcb: xcb.clone(),
@@ -1400,6 +1414,15 @@ impl PlatformWindow for X11Window {
             || "X11 MapWindow failed.",
             self.0.xcb.map_window(self.0.x_window),
         )?;
+        if self.0.state.borrow().overlay {
+            self.0
+                .xcb
+                .configure_window(
+                    self.0.x_window,
+                    &xproto::ConfigureWindowAux::new().stack_mode(xproto::StackMode::ABOVE),
+                )?
+                .check()?;
+        }
         Ok(())
     }
 
