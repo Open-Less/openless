@@ -12,7 +12,7 @@ export struct ImeKey {
   @State alternate: string = ''
   @Prop labelSize: number = 18
   @Prop weight: number = 1
-  @Prop color: string = '#FFFFFF'
+  @Prop color: string = '#FCFDFD'
   @Prop hold: string = ''
   @LocalStorageProp('swipeSymbols') swipe: boolean = true
   @State pressed: boolean = false
@@ -60,9 +60,9 @@ export struct ImeKey {
     if (this.shiftState >= 0) {
       Column({ space: 2 }) {
         Polygon().width(22).height(20).points([[11, 1], [21, 11], [16, 11], [16, 19], [6, 19], [6, 11], [1, 11]])
-          .stroke(this.shiftState ? '#1565BC' : '#171C24').strokeWidth(1.7)
-          .fill(this.shiftState ? '#1565BC' : Color.Transparent)
-        if (this.shiftState === 2) { Rect().width(13).height(2).fill('#1565BC') }
+          .stroke(this.shiftState ? '#1CC58E' : '#E6000000').strokeWidth(1.7)
+          .fill(this.shiftState ? '#1CC58E' : Color.Transparent)
+        if (this.shiftState === 2) { Rect().width(13).height(2).fill('#1CC58E') }
       }
     } else if (this.language) {
       Text() {
@@ -87,7 +87,7 @@ export struct ImeKey {
         if (this.hint && this.swipe) {
           Text(this.hint).fontSize('11vp').maxLines(1).minFontSize('8vp').maxFontSize('11vp').fontColor('#454D58').height('35%')
         }
-        Text(this.label).fontSize(`${this.labelSize}vp`).fontColor('#171C24').maxLines(1)
+        Text(this.label).fontSize(`${this.labelSize}vp`).fontColor(this.color === '#1CC58E' ? '#FFFFFF' : '#E6000000').maxLines(1)
           .minFontSize('10vp').maxFontSize(`${this.labelSize}vp`).layoutWeight(1)
       }.width('100%').height('100%')
     }
@@ -103,9 +103,9 @@ export struct ImeKey {
           .position({ x: '50%', y: 0 }).translate({ x: -27 + this.edge * 13, y: -53 })
           .hitTestBehavior(HitTestMode.None)
       }
-    }.height('100%').layoutWeight(this.weight).borderRadius(6).clip(false)
+    }.height('100%').layoutWeight(this.weight).borderRadius(5.5).clip(false)
     .accessibilityText(this.language ? `${this.label}，切换语言` : this.label)
-    .backgroundColor(this.pressed ? '#B3C5D8' : this.color).onTouch((e: TouchEvent) => this.touch(e))
+    .backgroundColor(this.pressed ? '#B5BAC2' : this.color).onTouch((e: TouchEvent) => this.touch(e))
   }
 }
 
@@ -118,13 +118,13 @@ export struct ImeBottomRow {
   @Prop h: number = 44
   build() {
     Row({ space: 4 }) {
-      ImeKey({ label: '符', color: '#CFD5DE', tap: () => { this.panel = '符号' } })
-      ImeKey({ label: '123', labelSize: 15, color: '#CFD5DE', tap: () => { this.panel = '数字' } })
+      ImeKey({ label: '符', color: '#BEC1C6', tap: () => { this.panel = '符号' } })
+      ImeKey({ label: '123', labelSize: 15, color: '#BEC1C6', tap: () => { this.panel = '数字' } })
       ImeKey({ label: this.zh ? '，' : ',', punctuation: true, preview: true, tap: () => session.insertSymbol(this.zh ? '，' : ',') })
       ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: 14, weight: 2.8, hold: 'voice', tap: () => session.space() })
       ImeKey({ label: this.zh ? '。' : '.', punctuation: true, preview: true, tap: () => session.insertSymbol(this.zh ? '。' : '.') })
-      ImeKey({ label: this.zh ? '中' : '英', language: true, weight: 1.1, color: '#CFD5DE', tap: () => session.toggleLanguage() })
-      ImeKey({ label: this.enter, labelSize: 16, weight: 1.6, color: '#A7D6FF', tap: () => session.enter() })
+      ImeKey({ label: this.zh ? '中' : '英', language: true, weight: 1.1, color: '#BEC1C6', tap: () => session.toggleLanguage() })
+      ImeKey({ label: this.enter, labelSize: 16, weight: 1.6, color: ['换行', '回车', 'return', 'enter', '↵'].includes(this.enter.toLowerCase()) ? '#BEC1C6' : '#1CC58E', tap: () => session.enter() })
     }.width('100%').height(this.h)
   }
 }

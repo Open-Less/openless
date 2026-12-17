@@ -20,14 +20,14 @@ export struct ImeClipboard {
     Row({ space: 12 }) {
       Text(item.pinned ? '取消置顶' : '置顶').onClick(() => session.pinClipboardItem(item.id))
       Text('复制').onClick(() => session.copyClipboardItem(item.id))
-      Text('删除').fontColor('#BB3030').onClick(() => session.deleteClipboardItem(item.id))
+      Text('删除').fontColor('#D70015').onClick(() => session.deleteClipboardItem(item.id))
     }.padding(10)
   }
   build() {
     Column({ space: 6 }) {
       Row() {
         Stack({ alignContent: Alignment.Start }) {
-          Row().width(84).height(30).backgroundColor('#27AE78').borderRadius(16)
+          Row().width(84).height(30).backgroundColor('#1CC58E').borderRadius(16)
             .translate({ x: this.phrases ? 84 : 0 }).animation({ duration: 160 })
           Row() {
             ForEach(['剪贴板', '常用语'], (title: string, i: number) => {
@@ -48,8 +48,8 @@ export struct ImeClipboard {
       if (this.preview) {
         Text(this.preview).maxLines(3)
         Row({ space: 24 }) {
-          Button('取消').onClick(() => session.cancelClipboardPreview(this.lease))
-          Button('粘贴').onClick(() => session.confirmClipboardPreview(this.lease))
+          Button('取消').backgroundColor('#BEC1C6').fontColor('#E6000000').onClick(() => session.cancelClipboardPreview(this.lease))
+          Button('粘贴').backgroundColor('#1CC58E').onClick(() => session.confirmClipboardPreview(this.lease))
         }
       } else {
         List({ space: 5 }) {

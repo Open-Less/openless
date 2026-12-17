@@ -42,9 +42,9 @@ export struct ImeQwertyKeyboard {
       Row({ space: 4 }) { this.letters('asdfghjkl', '~@#!%&*()') }.width('90%').height(this.h)
       Row({ space: 4 }) {
         ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.5,
-          shiftState: this.zh && this.draft ? -1 : this.shift, color: '#CFD5DE', tap: () => this.changeCase() })
+          shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', tap: () => this.changeCase() })
         this.letters('zxcvbnm', "'/-_:;?")
-        ImeKey({ label: '⌫', weight: 1.5, color: '#CFD5DE', tap: () => session.backspace() })
+        ImeKey({ label: '⌫', weight: 1.5, color: '#BEC1C6', tap: () => session.backspace() })
       }.height(this.h).width('100%')
       ImeBottomRow({ panel: $panel, h: this.h })
     }.width('100%')

@@ -39,7 +39,7 @@ export struct ImeVoice {
         Button(this.phase === 'idle' ? '录音' : this.phase === 'recording' ? '停止' : this.phase === 'review' ? '上屏' :
           this.canCopy() ? '复制' : '…',
           { type: ButtonType.Circle }).width(this.compact ? 52 : 72).aspectRatio(1)
-          .backgroundColor(this.phase === 'recording' ? '#DC5059' : '#13996E').enabled(this.canCopy() || ['idle', 'recording', 'review'].includes(this.phase))
+          .backgroundColor(this.phase === 'recording' ? '#D70015' : '#1CC58E').enabled(this.canCopy() || ['idle', 'recording', 'review'].includes(this.phase))
           .onClick(() => {
             if (this.canCopy()) session.copyVoice()
             else this.record()

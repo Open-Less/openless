@@ -22,7 +22,7 @@ struct Candidates {
   @Builder items() {
     ForEach(this.labels(), (text: string, i: number) => {
       Text(text).height(36).padding({ left: 11, right: 11 }).fontSize('19vp').maxLines(1)
-        .fontColor(i === 0 ? '#1565BC' : '#161A20').onClick(() => this.choose(i, text))
+        .fontColor(i === 0 ? '#1CC58E' : '#E6000000').onClick(() => this.choose(i, text))
     }, (text: string, i: number) => `${i}:${text}`)
   }
   build() {
@@ -57,8 +57,8 @@ export struct ImeHeaderBar {
     // The native panel clips negative coordinates. Float into its transparent top gutter.
     Stack({ alignContent: Alignment.BottomStart }) {
       if (this.draft && (!this.panel || this.panel === '候选')) {
-        Text(this.draft).fontColor('#171C24').fontSize('14vp').height(19).constraintSize({ maxWidth: '96%' })
-          .padding({ left: 9, right: 9 }).backgroundColor('#E5E8ED').borderRadius(6)
+        Text(this.draft).fontColor('#E6000000').fontSize('14vp').height(19).constraintSize({ maxWidth: '96%' })
+          .padding({ left: 9, right: 9 }).backgroundColor('#DADCE0').borderRadius(6)
           .position({ x: 0, y: 0 }).zIndex(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .onClick(() => session.commitRawPreedit(this.draft))
         Row() {
@@ -71,8 +71,8 @@ export struct ImeHeaderBar {
           ForEach(this.actions, (name: string, i: number) => {
             Stack() {
               SymbolGlyph(symbolOf(i === 0 && this.panel ? 'close' : this.icons[i])).fontSize('20vp')
-                .fontColor([this.panel === name ? '#1565BC' : '#232934'])
-            }.width(36).height(32).borderRadius(8).backgroundColor('#F7F9FC')
+                .fontColor([this.panel === name ? '#1CC58E' : '#E6000000'])
+            }.width(36).height(32).borderRadius(8).backgroundColor('#FCFDFD')
               .accessibilityText(i === 0 && this.panel ? '关闭' : name).onClick(() => {
                 if (name === '收起') session.hide()
                 else if (i === 0 && this.panel) this.panel = ''

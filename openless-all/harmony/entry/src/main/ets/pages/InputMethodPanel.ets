@@ -1,7 +1,7 @@
 import { ImeHeaderBar, ImeExpandedCandidates } from '../components/ime/ImeHeaderBar'
 import { ImeQwertyKeyboard } from '../components/ime/ImeQwertyKeyboard'
 import { ImeT9Keyboard } from '../components/ime/ImeT9Keyboard'
-import { ImeSymbolKeyboard } from '../components/ime/ImeSymbolKeyboard'
+import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyboard'
 import { ImeFunctionPanels, ImeVoice } from '../components/ime/ImeFunctionPanels'
 import { panelLayout, BOTTOM_SAFE_INSET_VP } from '../inputmethod/PanelLayout'
 
@@ -9,6 +9,7 @@ import { panelLayout, BOTTOM_SAFE_INSET_VP } from '../inputmethod/PanelLayout'
 @Component
 struct InputMethodPanel {
   @State panel: string = ''
+  @State symbolsLocked: boolean = true
   @State keyboard: string = '全键'
   @LocalStorageProp('keyboardPanelActualHeight') heightVp: number = 314
   @LocalStorageProp('keyboardBottomSafeInset') inset: number = BOTTOM_SAFE_INSET_VP
@@ -41,12 +42,16 @@ struct InputMethodPanel {
       if (this.mode === 'voice') {
         ImeVoice({ panel: $panel, compact: true })
       } else {
-        ImeHeaderBar({ panel: $panel })
+        if (this.panel === '符号') {
+          ImeSymbolBar({ panel: $panel, locked: $symbolsLocked })
+        } else {
+          ImeHeaderBar({ panel: $panel })
+        }
         Column() {
           if (this.panel === '候选') {
             ImeExpandedCandidates({ panel: $panel })
           } else if (['数字', '符号', '表情'].includes(this.panel)) {
-            ImeSymbolKeyboard({ panel: $panel, h: this.keyHeight() })
+            ImeSymbolKeyboard({ panel: $panel, locked: this.symbolsLocked, h: this.keyHeight() })
           } else if (this.panel || (this.keyboard === '手写' && this.zh)) {
             ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
           } else if (this.keyboard === '九键' && this.zh) {
@@ -58,6 +63,6 @@ struct InputMethodPanel {
       }
     }.width('100%').height('100%').padding({ left: 5, right: 5 }).linearGradient({ direction: GradientDirection.Bottom, colors: [[Color.Transparent, 0],
       [Color.Transparent, this.mode === 'voice' ? 0 : 16 / this.heightVp],
-      ['#E5E8ED', this.mode === 'voice' ? 0 : 16 / this.heightVp], ['#E5E8ED', 1]] })
+      ['#DADCE0', this.mode === 'voice' ? 0 : 16 / this.heightVp], ['#DADCE0', 1]] })
   }
 }
