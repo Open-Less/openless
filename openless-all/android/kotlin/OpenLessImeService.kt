@@ -1177,30 +1177,37 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         renderClipboardQuickChip()
     }
     private val clipboardManager by lazy { getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager }
-    // Restoring a saved keyboard mode must not silently resume clipboard reads.
-    private var clipboardReaderEpoch: Long? = null
     private var privateClipTimestamp = 0L
     private var clipboardImportSequence = 0L
     private val clipboardHistoryListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
         structuredClipboard = emptyList()
         clipboardChangedAtMs = System.currentTimeMillis()
-        if (isInputViewShown && isSensitiveField(currentInputEditorInfo)) {
+        if (privateClipboardContext()) {
             consumedClip = runCatching { clipboardManager.primaryClipDescription?.timestamp }.getOrNull()?.takeIf { it > 0 } ?: clipboardChangedAtMs
             privateClipTimestamp = consumedClip
         }
         // Snapshot before preview work: the notification itself carries no ClipData.
+        captureClipboard()
+        refreshClipOffer()
+    }
+
+    // A hidden IME may have neither an editor nor a connection.
+    private fun privateClipboardContext() =
+        (isInputViewShown || currentInputEditorInfo != null) && isSensitiveField(currentInputEditorInfo)
+
+    private fun captureClipboard(catchUp: Boolean = false) {
+        if (privateClipboardContext() || liveQuarantined || liveIme != null ||
+            getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("ime_actor_enabled", false)) return
         val epoch = sessionEpoch
-        if (clipboardReaderEpoch == epoch && clipboardPanel?.isShown == true) {
-            panelClipText()?.let { text ->
-                val sequence = ++clipboardImportSequence
-                OpenLessClipboardHistory.enqueueCopy(this, text) {
-                    handler.post {
-                        if (sequence == clipboardImportSequence && clipboardActionCurrent(epoch)) renderClipboardPanel()
-                    }
+        historyClipText()?.let { text ->
+            val sequence = ++clipboardImportSequence
+            OpenLessClipboardHistory.enqueueCopy(this, text, catchUp) {
+                handler.post {
+                    if (sequence == clipboardImportSequence && clipboardPanel?.isShown == true &&
+                        clipboardActionCurrent(epoch)) renderClipboardPanel()
                 }
             }
         }
-        refreshClipOffer()
     }
 
     private var learningMigrationComplete = false
@@ -1756,9 +1763,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         clipboardSelectionMode = false
         clipboardSelectionAnchor = -1
         clipboardSelectionActive = -1
-        clipboardReaderEpoch = null
         if (selected == InputMode.CLIPBOARD && clipboardActionCurrent(sessionEpoch)) {
-            clipboardReaderEpoch = sessionEpoch
             importPanelClip()
         }
         shiftState = ShiftState.OFF
@@ -2738,8 +2743,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         epoch == sessionEpoch && inputMode == InputMode.CLIPBOARD && isInputViewShown && !dictationEditingLocked() &&
             !isSensitiveField(currentInputEditorInfo) && !liveQuarantined
 
-    private fun panelClipText(): String? {
-        if (!clipboardActionCurrent(sessionEpoch) || currentInputConnection == null) return null
+    private fun historyClipText(): String? {
         val clip = runCatching { clipboardManager.primaryClip }.getOrNull() ?: return null
         val description = clip.description
         // Check the description on the same snapshot, not a racy second read.
@@ -2751,7 +2755,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun importPanelClip(): Boolean {
-        val text = panelClipText() ?: return false
+        if (!clipboardActionCurrent(sessionEpoch) || currentInputConnection == null) return false
+        val text = historyClipText() ?: return false
         if (OpenLessClipboardHistory.load(this).firstOrNull()?.text == text) return false
         OpenLessClipboardHistory.recordCopy(this, text)
         return true
@@ -3281,6 +3286,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         super.onStartInputView(info, restarting)
         handler.post { if (isInputViewShown) refreshClipOffer() }
         startLiveImeIfAllowed()
+        if (!isSensitiveField(info)) captureClipboard(catchUp = true)
         producerViewActive = true
         updateProducerTarget(info)
         refreshInteractionPolicy()
@@ -3321,7 +3327,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onWindowHidden() {
         codePaste.cancel()
-        clipboardReaderEpoch = null
         clipOffer = null
         calculation = null
         dismissQuickChip()
@@ -3347,7 +3352,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         closeHardwareAccessory()
         lastFeedbackAt = -100L
         keyFeedbackWorker.queue.clear()
-        clipboardReaderEpoch = null
         dangerousEditorRevision++
         displayMailbox.cancel()
         if(changingPresentationConfiguration && !finishingInput) {

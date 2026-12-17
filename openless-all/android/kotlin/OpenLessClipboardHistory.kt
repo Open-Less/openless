@@ -38,14 +38,15 @@ object OpenLessClipboardHistory {
 
     private fun file(context: Context): File = File(context.filesDir, FILE_NAME)
 
-    private val pending = java.util.concurrent.ConcurrentLinkedQueue<ClipboardEntry>()
+    private data class PendingCopy(val entry: ClipboardEntry, val catchUp: Boolean)
+    private val pending = java.util.concurrent.ConcurrentLinkedQueue<PendingCopy>()
     private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     // Never wait for an earlier fsync on the clipboard notification thread.
-    fun enqueueCopy(context: Context, text: String, completed: () -> Unit) {
+    fun enqueueCopy(context: Context, text: String, catchUp: Boolean = false, completed: () -> Unit) {
         if (text.isBlank() || ImeStructuredClipboard.ephemeral(text)) return
         val app = context.applicationContext
-        pending.add(ClipboardEntry(text, System.currentTimeMillis()))
+        pending.add(PendingCopy(ClipboardEntry(text, System.currentTimeMillis()), catchUp))
         writer.execute {
             synchronized(this) { if (pending.isNotEmpty()) load(app) }
             completed()
@@ -59,11 +60,16 @@ object OpenLessClipboardHistory {
         val first = pending.poll() ?: return current
         val entries = current.toMutableList()
         var next = first
+        var changed = false
         do {
-            prepend(entries, next)
+            // Compare after merging earlier notifications, not against a stale disk snapshot.
+            if (!next.catchUp || entries.firstOrNull()?.text != next.entry.text) {
+                prepend(entries, next.entry)
+                changed = true
+            }
             next = pending.poll() ?: break
         } while (true)
-        save(context, entries)
+        if (changed) save(context, entries)
         return entries
     }
 
