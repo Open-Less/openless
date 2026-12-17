@@ -17,12 +17,19 @@
 ## 调用链
 
 ```
-IME 手写键盘 ──► InputSession.commitInk ──► Hub.handwriting() ──► (空) ──► nativeHost.ink_candidates
-                                   └────► Hub.rerank(上下文, 候选)  ← 仅重排顺序
+IME 手写（无事务 actor）──► InputSession.inkCandidates ──► Hub.handwriting() ──► (空) ──► nativeHost.ink_candidates
+                                                                   └──► Hub.rerank(上下文, 候选)  ← 仅重排顺序
+IME 手写（事务 actor 活动）──► ImeLiveController.recognize(strokes)
+        ──► Hub.handwriting() ──► (非空) ──► recognize_handwriting external:true ──► publish_handwriting(ticket)
+                              └──► (空) ──► recognize_handwriting external:false（原生几何引擎）
 IME 事务候选 ──► ImeLiveController.predictor ──► Hub.predictNext() ──► (空) ──► HarmonyImeLiveDecoder(Rime)
 主 App 检查 ──► SettingsPage.checkModel ──► checkLocalVoice() ──► Hub.checkAll()
 主 App 调用 ──► runLocalVoice / runLocalText / runLocalMultimodal ──► Hub.runPath()
 ```
+
+两条手写路径最终都落到同一个 `state` 快照，所以 `lock_and_commit` 之后的授权链、
+`inkRevision` / `inkChoices` 与 `replaceInk` 全部不变；没有 `handwriting.ms` 时读到空候选，
+`ImeLiveController` 走的就是改动前那一次原生调用（严格多一层空函数的开销）。
 
 ## Context 策略与会话缓存
 
@@ -46,8 +53,12 @@ IME 事务候选 ──► ImeLiveController.predictor ──► Hub.predictNext
 
 * 所有 `predict` 在 Worker 线程执行；主线程只做 file stat 与特征编码（微秒级）。
 * `attach()` 与 `localLane()` 都是惰性的：没有 `<lane>.ms` 时连线程都不创建。
+* IME 侧再加一道耐心预算：`HarmonyImeLocalInference` 的预测 / 重排 / 手写最多等 1200 ms，
+  超时即用既有解码器；Worker 继续算完供下一次按键命中缓存，输入队列不被首个建图拖住。
 * 请求带超时（load 20 s / run 15 s）。超时后 `terminate()` 线程并标记 `worker_failed`，
   因为原生调用不可取消，继续排队会把后续请求一起拖死。
+* 输入张量随 `postMessage` 转移（transfer list）后发送端即失效，所以 Worker 掉线改走主线程
+  内联执行时必须**重新编码**，不能复用已转移的帧（否则 size 校验必然失败、回退形同虚设）。
 * Worker 起不来（或加载 NAPI 模块失败）时，回退到主线程内联执行（同样 NNRt→CPU、同样 LRU），
   并在执行前 `await` 让出一帧；这是旧路径的能力，不是新增阻塞点。
 * 任何异常都被收敛成 `LocalState`（`missing_model` / `invalid_model` / `load_failed` /
@@ -83,6 +94,20 @@ IME 事务候选 ──► ImeLiveController.predictor ──► Hub.predictNext
 cd /opt/openless-spare/openless-all/harmony
 hvigorw --mode module -p module=entry@default default@CompileArkTS --no-daemon   # 0 ArkTS 错误
 ```
+
+## 接口收敛（本轮复核）
+
+* 唯一的 lane 入口：`hub.run(lane, input)` / `runPath()`，主 App 侧为 `runLocalVoice` /
+  `runLocalText` / `runLocalMultimodal`；自定义模型走 `LaneAdapter`（或 `ModelAdapter<T>` + `LaneBinding<T>`）
+  + `hub.registerAdapter()`。
+* 删除了无实现/无调用的重复接口：`SinglePassAdapter`（无子类）、`OnnxAdapter`（`.onnx` 一律
+  `unsupported_backend`，从未实现）、以及 `VoiceLocalModel` / `TextLocalModel` /
+  `MultimodalLocalModel`（已被 `runLocal*` 取代且无调用方）。
+* `attach()` 换沙箱目录时重建参考适配器，sidecar 的绝对路径不会停在旧 `filesDir`；
+  由调用方 `registerAdapter()` 注册的 lane 不被覆盖。
+* `HarmonyImeLocalInference.status()` 只做文件系统检查，打开设置页不再顺手建图。
+* IME 手写已在**事务 actor 活动**的主路径接通：本地候选经 `recognize_handwriting external:true`
+  + `publish_handwriting(ticket)` 进入同一个事务快照，与原生候选共用后续授权链。
 
 已验证：编译门禁通过（并已用注入的假类型错误确认该门禁真的会拦）。**未装机**，真机行为
 （NNRt 设备枚举、Worker 内加载 NAPI 模块、真实权重精度）留待安装后按

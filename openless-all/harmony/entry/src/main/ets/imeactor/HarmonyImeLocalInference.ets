@@ -17,7 +17,31 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { HarmonyNativeInferenceHub, localInferenceHub, StrokePoint } from '../common/NativeLocalInference';
 import { InferenceLane } from '../inference/InferenceProtocol';
 import { HandwritingAdapter, TextPredictionAdapter } from '../inference/ReferenceAdapters';
-import { LivePoint } from './ImeLiveController';
+import type { LivePoint } from './ImeLiveController';
+
+/**
+ * How long the editor waits for a local result before using the existing decoder. The worker keeps
+ * running (so the next keystroke hits a warm session), but the IME queue is never parked on it:
+ * a first graph build can legitimately take seconds and must not delay typing.
+ */
+const PATIENCE_MS: number = 1200;
+
+/** Resolves with `fallback` when `work` is slower than `ms` or rejects; never throws. */
+async function patient<T>(work: Promise<T>, fallback: T, ms: number): Promise<T> {
+  let timer: number = 0;
+  const deadline: Promise<T> = new Promise<T>((resolve: (value: T) => void) => {
+    timer = setTimeout(() => {
+      resolve(fallback);
+    }, ms);
+  });
+  try {
+    return await Promise.race<T>([work, deadline]);
+  } catch (_) {
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export class HarmonyImeLocalInference {
   private context: common.Context;
@@ -68,12 +92,8 @@ export class HarmonyImeLocalInference {
     if (this.usable('text')) {
       const hub = this.hub;
       if (hub !== undefined) {
-        try {
-          const rows: string[] = await hub.predictNext(before, 8);
-          if (rows.length > 0) return rows;
-        } catch (_) {
-          // Fall through to the existing decoder.
-        }
+        const rows: string[] = await patient<string[]>(hub.predictNext(before, 8), [], PATIENCE_MS);
+        if (rows.length > 0) return rows;
       }
     }
     return fallback(before);
@@ -86,12 +106,9 @@ export class HarmonyImeLocalInference {
     if (!this.usable('text')) return candidates;
     const hub = this.hub;
     if (hub === undefined) return candidates;
-    try {
-      const ordered: string[] = await hub.rerank(before, candidates);
-      return ordered.length === candidates.length ? ordered : candidates;
-    } catch (_) {
-      return candidates;
-    }
+    const ordered: string[] = await patient<string[]>(hub.rerank(before, candidates), candidates,
+      PATIENCE_MS);
+    return ordered.length === candidates.length ? ordered : candidates;
   }
 
   /** Ink candidates; empty array means the native actor keeps ownership of the commit. */
@@ -107,24 +124,18 @@ export class HarmonyImeLocalInference {
       for (let p = 0; p < strokes[s].length; p++) stroke.push({ x: strokes[s][p].x, y: strokes[s][p].y });
       points.push(stroke);
     }
-    try {
-      return await hub.handwriting(points, 8);
-    } catch (_) {
-      return [];
-    }
+    return patient<string[]>(hub.handwriting(points, 8), [], PATIENCE_MS);
   }
 
-  /** Readiness line for the IME settings surface. */
-  async status(): Promise<string> {
+  /** Readiness line for the IME settings surface; filesystem only, never builds a graph. */
+  status(): string {
     const hub = this.lane();
     if (hub === undefined) return '本地推理不可用';
     const caps = hub.capabilities();
-    const ink = await hub.runPath('handwriting', hub.modelPath('handwriting'),
-      hub.adapterFor('handwriting'), undefined);
     return (caps.mindSpore ? 'MindSpore Lite 可用' : 'MindSpore Lite 不可用') +
       '（' + (hub.offThread() ? 'Worker' : '主线程回退') + '）' +
       '\nNNRt：' + (caps.nnrtDevices.join('、') || '未检测到设备') +
-      '\n手写：' + (this.usable('handwriting') ? ink.state : '缺少 handwriting.ms') +
-      '\n预测：' + (this.usable('text') ? 'text.ms 就绪' : '缺少 text.ms/.vocab');
+      '\n手写：' + (this.usable('handwriting') ? 'handwriting.ms/.labels 已就位' : '缺少 handwriting.ms/.labels') +
+      '\n预测：' + (this.usable('text') ? 'text.ms/.vocab 已就位' : '缺少 text.ms/.vocab');
   }
 }

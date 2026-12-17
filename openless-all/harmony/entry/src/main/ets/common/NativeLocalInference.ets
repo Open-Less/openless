@@ -85,12 +85,6 @@ export interface ModelAdapter<T> {
   decode(outputs: TensorPayload[]): string;
 }
 
-/** Single pass graph helper: encode -> predict -> decode, used by reference and custom lanes. */
-export abstract class SinglePassAdapter<T> implements ModelAdapter<T> {
-  abstract encode(input: T, specs: TensorSpec[]): ArrayBuffer[];
-  abstract decode(outputs: TensorPayload[]): string;
-}
-
 /** Bridges a typed adapter into the hub's lane-agnostic adapter slot. */
 export class LaneBinding<T> implements LaneAdapter {
   private adapter: ModelAdapter<T>;
@@ -108,11 +102,6 @@ export class LaneBinding<T> implements LaneAdapter {
   decode(outputs: TensorPayload[]): string {
     return this.adapter.decode(outputs);
   }
-}
-
-/** Optional ONNX lane, kept for parity with the previous implementation. Owns its own session. */
-export interface OnnxAdapter {
-  run(fd: number, input?: Object): Promise<LocalResult>;
 }
 
 interface PendingJob {
@@ -179,6 +168,8 @@ export class HarmonyNativeInferenceHub {
   private pending: Map<string, PendingJob> = new Map<string, PendingJob>();
   private sequence: number = 0;
   private adapters: Map<InferenceLane, LaneAdapter> = new Map<InferenceLane, LaneAdapter>();
+  /** Lanes whose adapter was supplied by the caller; `attach()` must not overwrite those. */
+  private overrides: Set<InferenceLane> = new Set<InferenceLane>();
   private lanes: Map<InferenceLane, LaneStatus> = new Map<InferenceLane, LaneStatus>();
   private inline: Map<string, InlineSession> = new Map<string, InlineSession>();
   private inlineClock: number = 0;
@@ -210,6 +201,7 @@ export class HarmonyNativeInferenceHub {
 
   /** Overrides the reference adapter for a lane (for example a real ASR front end). */
   registerAdapter(lane: InferenceLane, adapter: LaneAdapter): void {
+    this.overrides.add(lane);
     this.adapters.set(lane, adapter);
   }
 
@@ -217,12 +209,16 @@ export class HarmonyNativeInferenceHub {
     return this.adapters.get(lane);
   }
 
+  /**
+   * (Re)points the reference adapters at the current sandbox. Called on every attach, because the
+   * sidecar paths are absolute: a second context with another filesDir must not keep the old ones.
+   */
   private installReferenceAdapters(): void {
     if (this.modelDir.length === 0) return;
-    if (!this.adapters.has('text')) {
+    if (!this.overrides.has('text')) {
       this.adapters.set('text', new TextPredictionAdapter(this.modelDir + '/' + TextPredictionAdapter.VOCAB_FILE));
     }
-    if (!this.adapters.has('handwriting')) {
+    if (!this.overrides.has('handwriting')) {
       this.adapters.set('handwriting',
         new HandwritingAdapter(this.modelDir + '/' + HandwritingAdapter.LABEL_FILE));
     }
@@ -578,6 +574,27 @@ export class HarmonyNativeInferenceHub {
     return reply;
   }
 
+  /**
+   * Runs one encoded payload on the worker thread and retries in-thread when the worker itself is
+   * gone. The worker takes ownership of `encoded` through the postMessage transfer list, so those
+   * buffers are detached afterwards: the retry must re-encode through the adapter instead of
+   * reusing them (a detached frame has byteLength 0 and would fail the size check silently).
+   */
+  private async execute(path: string, adapter: LaneAdapter, input: Object, specs: TensorSpec[],
+    encoded: ArrayBuffer[]): Promise<WorkerReply> {
+    if (this.threadState !== 'live') return this.predictInline(path, encoded);
+    const reply: WorkerReply = await this.dispatch('run', path, encoded, this.runTimeoutMs);
+    if (reply.state !== 'worker_failed') return reply;
+    let retry: ArrayBuffer[] = [];
+    try {
+      retry = adapter.encode(input, specs);
+    } catch (_) {
+      return reply;
+    }
+    if (retry.length !== specs.length) return reply;
+    return this.predictInline(path, retry);
+  }
+
   /** Runs one lane payload through `path`. Never rejects; unavailability is a normal state. */
   async runPath(lane: InferenceLane, path: string, adapter: LaneAdapter | undefined,
     input: Object | undefined): Promise<LocalResult> {
@@ -599,13 +616,7 @@ export class HarmonyNativeInferenceHub {
     if (buffers.length !== loaded.inputs.length) {
       return { state: 'adapter_required', backend: loaded.backend };
     }
-    let reply: WorkerReply;
-    if (this.threadState === 'live') {
-      reply = await this.dispatch('run', path, buffers, this.runTimeoutMs);
-      if (reply.state === 'worker_failed') reply = await this.predictInline(path, buffers);
-    } else {
-      reply = await this.predictInline(path, buffers);
-    }
+    const reply: WorkerReply = await this.execute(path, adapter, input, loaded.inputs, buffers);
     if (reply.state !== 'ready') return { state: reply.state, backend: reply.backend };
     let text: string = '';
     try {
@@ -643,13 +654,7 @@ export class HarmonyNativeInferenceHub {
     } catch (_) {
       return [];
     }
-    let reply: WorkerReply;
-    if (this.threadState === 'live') {
-      reply = await this.dispatch('run', path, buffers, this.runTimeoutMs);
-      if (reply.state === 'worker_failed') reply = await this.predictInline(path, buffers);
-    } else {
-      reply = await this.predictInline(path, buffers);
-    }
+    const reply: WorkerReply = await this.execute(path, text, payload, loaded.inputs, buffers);
     if (reply.state !== 'ready') return [];
     try {
       return text.ranked(this.payloads(reply), limit);
@@ -703,13 +708,7 @@ export class HarmonyNativeInferenceHub {
     } catch (_) {
       return [];
     }
-    let reply: WorkerReply;
-    if (this.threadState === 'live') {
-      reply = await this.dispatch('run', path, buffers, this.runTimeoutMs);
-      if (reply.state === 'worker_failed') reply = await this.predictInline(path, buffers);
-    } else {
-      reply = await this.predictInline(path, buffers);
-    }
+    const reply: WorkerReply = await this.execute(path, ink, payload, loaded.inputs, buffers);
     if (reply.state !== 'ready') return [];
     try {
       return ink.ranked(this.payloads(reply), limit);
@@ -770,68 +769,6 @@ export class HarmonyNativeInferenceHub {
     this.inline.clear();
     if (this.threadState === 'live') this.dispatch('release', '', [], 1000);
     this.failThread('shutdown');
-  }
-}
-
-/** Legacy typed wrappers, now backed by the hub instead of owning sessions. */
-export class VoiceLocalModel {
-  private path: string;
-  private adapter: LaneAdapter | undefined;
-
-  constructor(path: string, adapter?: LaneAdapter) {
-    this.path = path;
-    this.adapter = adapter;
-  }
-
-  capabilities(): LocalCapabilities { return HarmonyNativeInferenceHub.shared().capabilities(); }
-
-  checkReady(): Promise<LocalResult> {
-    return HarmonyNativeInferenceHub.shared().runPath('voice', this.path, this.adapter, undefined);
-  }
-
-  infer(input: VoiceInput): Promise<LocalResult> {
-    return HarmonyNativeInferenceHub.shared().runPath('voice', this.path, this.adapter, input);
-  }
-}
-
-export class TextLocalModel {
-  private path: string;
-  private adapter: LaneAdapter | undefined;
-
-  constructor(path: string, adapter?: LaneAdapter) {
-    this.path = path;
-    this.adapter = adapter;
-  }
-
-  capabilities(): LocalCapabilities { return HarmonyNativeInferenceHub.shared().capabilities(); }
-
-  checkReady(): Promise<LocalResult> {
-    return HarmonyNativeInferenceHub.shared().runPath('text', this.path, this.adapter, undefined);
-  }
-
-  infer(input: string): Promise<LocalResult> {
-    const payload: TextPayload = { text: input };
-    return HarmonyNativeInferenceHub.shared().runPath('text', this.path, this.adapter, payload);
-  }
-}
-
-export class MultimodalLocalModel {
-  private path: string;
-  private adapter: LaneAdapter | undefined;
-
-  constructor(path: string, adapter?: LaneAdapter) {
-    this.path = path;
-    this.adapter = adapter;
-  }
-
-  capabilities(): LocalCapabilities { return HarmonyNativeInferenceHub.shared().capabilities(); }
-
-  checkReady(): Promise<LocalResult> {
-    return HarmonyNativeInferenceHub.shared().runPath('multimodal', this.path, this.adapter, undefined);
-  }
-
-  infer(input: AudioPrompt): Promise<LocalResult> {
-    return HarmonyNativeInferenceHub.shared().runPath('multimodal', this.path, this.adapter, input);
   }
 }
 

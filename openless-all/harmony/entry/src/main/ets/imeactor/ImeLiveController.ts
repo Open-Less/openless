@@ -125,7 +125,7 @@ export class ImeLiveController {
   constructor(private native: (operation: string, handle: string, payload: string) => Promise<string>,
     private port: LivePort, private decoder: (raw: string) => Promise<string[]>,
     private render: (raw: string, rows: LiveRow[], hint: string) => void,
-    private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}, private studio:(state:LiveStudio)=>void = ()=>{}, private cloudTranslate?: (handle:string,frame:string)=>Promise<string>, private predictor: (before:string)=>Promise<string[]> = async()=>[], private cloudAi?: (handle:string,frame:string)=>Promise<string>, private clipboardHistory:()=>LiveHistory[]=()=>[], private isolateOwner:()=>void=()=>{}) {}
+    private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}, private studio:(state:LiveStudio)=>void = ()=>{}, private cloudTranslate?: (handle:string,frame:string)=>Promise<string>, private predictor: (before:string)=>Promise<string[]> = async()=>[], private cloudAi?: (handle:string,frame:string)=>Promise<string>, private clipboardHistory:()=>LiveHistory[]=()=>[], private isolateOwner:()=>void=()=>{}, private inkReader:(strokes:LivePoint[][])=>Promise<string[]>=async()=>[]) {}
   start(config: string): void { this.enqueue(async () => {
     const created=await this.call('create',config); this.handle=created.handle || '';
     const snapshot=await this.capture(); await this.call('state',JSON.stringify(snapshot.state));
@@ -308,6 +308,30 @@ export class ImeLiveController {
   private inkRevision = '';
   private inkChoices: string[] = [];
 
+  /**
+   * Local MindSpore Lite recogniser first, native geometry engine second. The core publishes
+   * external candidates through a ticket (`recognize_handwriting external:true` ->
+   * `publish_handwriting`), so both branches answer with the same `state` event and the commit
+   * path below stays identical. With no local model the reader returns [] and this is exactly the
+   * previous native call.
+   */
+  private async recognize(strokes:LivePoint[][], active:()=>boolean):Promise<WireResponse>{
+    let local:string[]=[];
+    try{local=await this.inkReader(strokes);}catch(_){local=[];}
+    if(local.length&&active()){
+      const planned=await this.command({command:'recognize_handwriting',scope:this.scope,ink:{strokes},external:true},true,false);
+      const ticket=planned.events.find(e=>e.event==='handwriting_planned')?.ticket;
+      if(ticket&&!planned.events.some(e=>e.event==='rejected')){
+        const candidates=local.slice(0,8).map((text:string,index:number)=>({text:text,confidence:Math.max(0.05,1-index*0.1)}));
+        const published=await this.command({command:'publish_handwriting',ticket:ticket,candidates:candidates},true,false);
+        if(!published.events.some(e=>e.event==='rejected')&&published.events.some(e=>e.event==='state'&&e.snapshot))return published;
+        // A stale ticket is terminal for the local attempt; drop the pending ink and use native.
+        await this.command({command:'clear_handwriting'},true,false);
+      }
+    }
+    return this.command({command:'recognize_handwriting',scope:this.scope,ink:{strokes},external:false},true,false);
+  }
+
   commitInk(strokes:LivePoint[][], active:()=>boolean, show:(choices:string[])=>void):void {
     if(this.blocked || !this.proConfig.handwriting || !strokes.length) return;
     const focus = this.focus;
@@ -318,7 +342,7 @@ export class ImeLiveController {
       if(snapshot.state.selection.start!==snapshot.state.selection.end) return;
       await this.refresh(snapshot);
       if(!active()) return;
-      const response = await this.command({command:'recognize_handwriting',scope:this.scope,ink:{strokes},external:false},true,false);
+      const response = await this.recognize(strokes, active);
       const state = response.events.find(e=>e.event==='state' && e.snapshot)?.snapshot;
       if(!state || response.events.some(e=>e.event==='rejected')) return;
       const choices = state.candidates.map(c=>c.text);
