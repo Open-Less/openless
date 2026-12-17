@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +50,7 @@ fun OpenLessSelectionToolbar(
     deleteEnabled: Boolean,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    deleteFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     val barColors = MochiButtonDefaults.barColors()
@@ -75,6 +78,7 @@ fun OpenLessSelectionToolbar(
                 icon = "trash",
                 enabled = deleteEnabled,
                 colors = deleteColors,
+                focusRequester = deleteFocusRequester,
                 onClick = onDelete,
             )
         },
@@ -87,13 +91,16 @@ private fun SelectionToolbarIcon(
     icon: String,
     enabled: Boolean,
     colors: MochiButtonColors,
+    focusRequester: FocusRequester? = null,
     onClick: () -> Unit,
 ) {
     MochiBarIconButton(
         onClick = onClick,
         enabled = enabled,
         colors = colors,
-        modifier = Modifier.semantics { contentDescription = label },
+        modifier = Modifier
+            .then(focusRequester?.let(Modifier::focusRequester) ?: Modifier)
+            .semantics { contentDescription = label },
         contentKey = icon,
     ) {
         MochiLucideIcon(

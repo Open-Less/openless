@@ -79,10 +79,12 @@ fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEve
         tween(motion.selection, easing = WordGeometry.settle), label = "selection")
     val slide = motion.selectionProgress(state.selecting, animatedSlide)
     val addFocus = remember { FocusRequester() }
+    val deleteFocus = remember { FocusRequester() }
     var previous by remember { mutableStateOf(state.panel) }
     LaunchedEffect(state.panel) {
         if (!modal && !state.locked) {
             if (previous == VocabularyPanel.Add && !state.selecting) addFocus.requestFocus()
+            if (previous == VocabularyPanel.DeleteSelected && state.selecting) deleteFocus.requestFocus()
         }
         previous = state.panel
     }
@@ -126,6 +128,7 @@ fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEve
                     deleteEnabled = active,
                     onShare = { send(VocabularyAction.Share) },
                     onDelete = { send(VocabularyAction.Delete) },
+                    deleteFocusRequester = deleteFocus,
                     modifier = Modifier.align(Alignment.BottomCenter).graphicsLayer {
                         alpha = slide
                         translationY = (1f - slide) * (size.height + WordGeometry.barBottom.toPx())
