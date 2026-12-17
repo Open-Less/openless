@@ -25,7 +25,9 @@ internal class ImeToolEditor(
     language: (Boolean) -> Unit,
     sourceCursor: (Int) -> Unit = {},
 ) : LinearLayout(context) {
-    companion object { const val HEIGHT_DP = 104 }
+    // The editor is a real keyboard extension, not a header strip. Keep a stable
+    // full-width viewport so multiline input and its controls are never clipped.
+    companion object { const val HEIGHT_DP = 180 }
     private fun surface(color: Int, radius: Int) = android.graphics.drawable.GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()
     }

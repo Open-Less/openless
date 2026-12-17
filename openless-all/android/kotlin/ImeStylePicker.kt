@@ -1,11 +1,17 @@
 package com.openless.app
 
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.view.View
-import android.widget.PopupMenu
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CompletableFuture
+
+private fun android.content.Context.dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
 /** IME-owned chooser; a one-shot choice does not change the active style. */
 internal object ImeStylePicker {
@@ -39,15 +45,24 @@ internal object ImeStylePicker {
                 Toast.makeText(anchor.context, "暂无可用风格包，请先在设置中配置", Toast.LENGTH_SHORT).show()
                 return@post
             }
-            val menu = PopupMenu(anchor.context, anchor)
-            rows.forEachIndexed { index, row ->
-                menu.menu.add(0, index, index, (if (row.optBoolean("active")) "✓ " else "") + row.getString("name"))
+            // PopupMenu uses large platform rows and can cover the IME.  Keep the
+            // chooser inside the IME surface with compact, deterministic rows.
+            val list = LinearLayout(anchor.context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(anchor.context.dp(8), anchor.context.dp(6), anchor.context.dp(8), anchor.context.dp(6))
+                background = GradientDrawable().apply { setColor((anchor.context as? android.content.Context)?.let { ImePalette.resolve(false).surface } ?: 0xff202124.toInt()); cornerRadius = anchor.context.dp(12).toFloat() }
             }
-            menu.setOnMenuItemClickListener { item ->
-                if (valid()) selected(rows[item.itemId].getString("id"))
-                true
+            rows.forEach { row ->
+                list.addView(TextView(anchor.context).apply {
+                    text = (if (row.optBoolean("active")) "✓  " else "     ") + row.getString("name")
+                    textSize = 14f; gravity = Gravity.CENTER_VERTICAL
+                    setTextColor(ImePalette.resolve(false).text); setPadding(anchor.context.dp(10), 0, anchor.context.dp(10), 0)
+                    setOnClickListener { if (valid()) { selected(row.getString("id")) } }
+                }, LinearLayout.LayoutParams(-1, anchor.context.dp(40)))
             }
-            menu.show()
+            val popup = android.widget.PopupWindow(list, anchor.context.dp(220), android.view.ViewGroup.LayoutParams.WRAP_CONTENT, true).apply { elevation = anchor.context.dp(8).toFloat(); isOutsideTouchable = true }
+            popup.showAsDropDown(anchor.findViewWithTag<View>("ime-tool-styles") ?: anchor, 0, -anchor.height)
+            list.setOnClickListener { popup.dismiss() }
         } }
     }
 }

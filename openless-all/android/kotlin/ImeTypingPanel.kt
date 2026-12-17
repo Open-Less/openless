@@ -368,6 +368,7 @@ internal class ImeTypingPanel(
             "language" -> onAction(ImeKeyAction.Language)
             "kaomoji" -> openEmojiPanel()
             "clipboard" -> onClipboard()
+            "computer" -> showComputerInputPanel()
             "customize" -> showToolbarEditor()
             "modes" -> showLocal(ImeKeyboardPicker(context, palette, selectedKeyboard()) { choice ->
                 if (!listening && !processing) { closePanels(); onFeedback(); onKeyboardChoice(choice) }
@@ -418,6 +419,13 @@ internal class ImeTypingPanel(
         val list=LinearLayout(context).apply { orientation=VERTICAL; setBackgroundColor(palette.surface) }
         items.forEach { (title,action) -> list.addView(label(title,16f).apply {setOnClickListener{action()}},LayoutParams(LayoutParams.MATCH_PARENT,dp(44))) }
         showLocal(android.widget.ScrollView(context).apply { addView(list) })
+    }
+    private fun showComputerInputPanel() {
+        val list = LinearLayout(context).apply { orientation = VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(10)); setBackgroundColor(palette.surface) }
+        list.addView(label("输入到电脑", 18f), LayoutParams(-1, dp(42)))
+        list.addView(label("选择已配对电脑；连接状态将在此显示", 12f), LayoutParams(-1, dp(34)))
+        list.addView(label("暂无已配对电脑\n请在电脑端开启配对服务后重试", 14f).apply { setPadding(dp(8), dp(12), dp(8), dp(12)); setTextColor(palette.secondaryText) }, LayoutParams(-1, dp(90)))
+        showLocal(ScrollView(context).apply { isFillViewport = true; addView(list) })
     }
     private fun showToolbarEditor() {
         showLocal(ImeToolbarEditor(context, palette, uxPrefs, onClose = { closePanels() }) {
