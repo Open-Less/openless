@@ -58,6 +58,7 @@ export const MODEL_COPY: ModelTranslation[] = [
   { zh: '将删除这个渠道及其本机凭据，此操作不可撤销。', en: 'This deletes the channel and its local credentials. This cannot be undone.', ja: 'このチャネルと端末上の認証情報を削除します。取り消すことはできません。' },
   { zh: '正在删除…', en: 'Deleting…', ja: '削除中…' },
   { zh: '添加语音识别提供商', en: 'Add Speech Provider', ja: '音声認識プロバイダーを追加' },
+  { zh: '添加多模态提供商', en: 'Add Multimodal Provider', ja: 'マルチモーダルプロバイダーを追加' },
   { zh: '添加文字处理提供商', en: 'Add Text Provider', ja: 'テキスト処理プロバイダーを追加' },
   { zh: '正在读取渠道配置…', en: 'Loading channel settings…', ja: 'チャネル設定を読み込み中…' },
   { zh: '选择提供商', en: 'Choose Provider', ja: 'プロバイダーを選択' },

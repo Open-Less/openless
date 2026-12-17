@@ -102,8 +102,7 @@ export struct CredentialsPage {
 
   @StorageLink('overlayOpen') overlayFlag: boolean = false;
   @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
-  @State private testingChannelId: string = '';
-  @State private channelTestNote: string = '';
+  @State private testingKeys: string[] = [];
   @State private editorOpen: boolean = false;
   @State private editorStep: string = 'pick';
   @State private editorKind: string = 'asr';
@@ -290,11 +289,10 @@ export struct CredentialsPage {
   }
 
   private channelSubtitle(channel: Channel, kind: string): string {
-    const test: ChannelTest | null | undefined = channel.lastTest;
-    const status: string = this.t(test ? (test.ok ? '连接测试通过' : '连接测试失败') : '未测试');
+    const status: string = channel.lastTest ? '' : ' · ' + this.t('未测试');
     const summary: ChannelSummary | undefined = this.summaries.find((item: ChannelSummary) => item.kind === kind && item.id === channel.id);
     const model: string = summary?.model || this.t(Labels.provider(channel.providerType));
-    return model + (summary?.hasKey ? ' · ' + this.t('已配置 Key') : '') + ' · ' + status +
+    return model + (summary?.hasKey ? ' · ' + this.t('已配置 Key') : '') + status +
       (channel.enabled ? '' : ' · ' + this.t('已停用'));
   }
 
@@ -424,6 +422,7 @@ export struct CredentialsPage {
     this.editorOriginalName = channel.name;
     this.editorEnabled = channel.enabled !== false;
     this.editorTest = channel.lastTest ? (channel.lastTest.ok ? 'ok' : 'fail') : 'idle';
+    this.editorTestNote = this.testNote(channel.lastTest);
     await this.loadEditorFields();
   }
 
@@ -691,7 +690,7 @@ export struct CredentialsPage {
   }
 
   private fieldSeed(spec: FieldSpec): string {
-    if (this.editorKind !== 'omni' && this.drafts.has(spec.account)) return this.drafts.get(spec.account) ?? '';
+    if (this.drafts.has(spec.account)) return this.drafts.get(spec.account) ?? '';
     if (spec.secret) return '';
     if (spec.account === this.endpointAccountOf(this.editorKind)) return this.editorEndpointSeed;
     if (spec.account === this.modelAccountOf(this.editorKind)) return this.editorModelSeed;
@@ -729,7 +728,7 @@ export struct CredentialsPage {
   }
 
   private async toggleChannelEnabled(kind: string, channel: Channel): Promise<void> {
-    if (this.pageBusy || this.loading || this.editorOpen || this.testingChannelId.length > 0) return;
+    if (this.pageBusy || this.loading || this.editorOpen || this.testingKeys.length > 0) return;
     this.pageBusy = true;
     try {
       await Api.setChannelEnabled(kind, channel.id, !channel.enabled);
@@ -900,10 +899,18 @@ export struct CredentialsPage {
   }
 
   /** Probe the saved channel through N-API/Core without changing the active provider or credentials. */
+  private testNote(test?: ChannelTest | null): string {
+    if (!test) return '';
+    const status: string = this.t(test.ok ? '连接测试通过' : '连接测试失败');
+    const latency: string = typeof test.latencyMs === 'number' ? ' · ' + test.latencyMs + ' ms' : '';
+    const time: string = test.at ? ' · ' + new Date(test.at * 1000).toLocaleString() : '';
+    return status + latency + time + (test.ok ? '' : '\n' + this.t('连接失败：请检查密钥、接入点与模型名'));
+  }
+
   private async testChannel(kind: string, channel: Channel): Promise<void> {
-    if (this.testingChannelId.length > 0 || this.pageBusy || this.loading || this.editorOpen) return;
-    this.testingChannelId = channel.id;
-    this.channelTestNote = this.t('测试中');
+    const key: string = kind + ':' + channel.id;
+    if (this.testingKeys.includes(key) || this.pageBusy || this.loading || this.editorOpen) return;
+    this.testingKeys = this.testingKeys.concat([key]);
     const started: number = Date.now();
     try {
       let ok: boolean = false;
@@ -913,17 +920,21 @@ export struct CredentialsPage {
         // Transport/authentication failures are persisted like negative probe results.
       }
       const latency: number = Date.now() - started;
-      await Api.recordChannelTest(kind, channel.id, ok, latency, ok ? '' : 'validation_failed');
-      if (!this.pageActive) return;
-      this.channelTestNote = this.displayName(channel) + ' · ' +
-        this.t(ok ? '连接通过' : '连接失败：请检查密钥、接入点与模型名') + ' · ' + latency.toString() + ' ms';
-      await this.reload();
-    } catch (_) {
-      // Provider errors may contain remote payloads. Never echo credentials into the UI.
-      if (this.pageActive) this.channelTestNote = this.displayName(channel) + ' · ' +
-        this.t('连接失败：请检查密钥、接入点与模型名');
+      const result: ChannelTest = { ok, latencyMs: latency, at: Math.floor(Date.now() / 1000) };
+      try {
+        await Api.recordChannelTest(kind, channel.id, ok, latency, ok ? '' : 'validation_failed');
+      } catch (_) {
+        // Preserve the local result even when storage is unavailable.
+      }
+      const channels: Channel[] = this.channelsOf(kind).slice();
+      const current: Channel | undefined = channels.find((item: Channel) => item.id === channel.id);
+      if (!current) return;
+      current.lastTest = result;
+      if (kind === 'asr') this.asrChannels = channels;
+      else if (kind === 'omni') this.omniChannels = channels;
+      else this.llmChannels = channels;
     } finally {
-      this.testingChannelId = '';
+      this.testingKeys = this.testingKeys.filter((item: string) => item !== key);
     }
   }
 
@@ -955,10 +966,6 @@ export struct CredentialsPage {
             ErrorNote({ message: this.error, onRetry: () => { this.reload(); } })
           }
           this.statusCard()
-          if (this.channelTestNote.length > 0) {
-            Text(this.channelTestNote).fontSize(Type.caption).fontColor(Palette.text2())
-              .accessibilityText(this.channelTestNote).id('credentials-channel-test-result')
-          }
           if (this.isMultimodal()) {
             this.channelGroup('omni')
           } else if (this.status.pipelineMode === 'traditional') {
@@ -1086,34 +1093,40 @@ export struct CredentialsPage {
                   onTap: () => { if (channel.enabled && !this.pageBusy && !this.loading) this.activateChannel(kind, channel); } })
               }
               .layoutWeight(1)
-              TextButton({ label: this.t(this.testingChannelId === channel.id ? '测试中' : '测试渠道'),
+              TextButton({ label: this.t(this.testingKeys.includes(kind + ':' + channel.id) ? '测试中' : '测试渠道'),
                 onTap: () => this.testChannel(kind, channel) })
-                .enabled(this.testingChannelId.length === 0 && !this.pageBusy && !this.loading)
+                .enabled(!this.testingKeys.includes(kind + ':' + channel.id) && !this.pageBusy && !this.loading)
                 .id('credentials-test-' + kind + '-' + channel.id)
               TextButton({ label: this.t(channel.enabled ? '停用渠道' : '启用渠道'),
                 onTap: () => this.toggleChannelEnabled(kind, channel) })
-                .enabled(this.testingChannelId.length === 0 && !this.pageBusy && !this.loading)
+                .enabled(this.testingKeys.length === 0 && !this.pageBusy && !this.loading)
                 .id('credentials-toggle-' + kind + '-' + channel.id)
               IconButton({ symbol: 'edit', onTap: () => this.openEdit(kind, channel) })
-                .enabled(!this.pageBusy && !this.loading)
+                .enabled(!this.testingKeys.includes(kind + ':' + channel.id) && !this.pageBusy && !this.loading)
                 .accessibilityText(this.t('配置提供商') + ': ' + channel.name)
                 .id('credentials-edit-' + kind + '-' + channel.id)
               IconButton({ symbol: 'close', onTap: () => this.openDelete(kind, channel) })
-                .enabled(!this.pageBusy && !this.loading)
+                .enabled(!this.testingKeys.includes(kind + ':' + channel.id) && !this.pageBusy && !this.loading)
                 .accessibilityText(this.t('删除提供商') + ': ' + channel.name)
             }
             .width('100%')
             .padding({ right: Space.sm })
+            if (channel.lastTest && !this.testingKeys.includes(kind + ':' + channel.id)) {
+              Text(this.testNote(channel.lastTest)).width('100%').fontSize(Type.caption)
+                .fontColor(channel.lastTest.ok ? Palette.text2() : Palette.danger())
+                .padding({ left: Space.md, right: Space.md, bottom: Space.sm })
+                .id('credentials-channel-test-result-' + kind + '-' + channel.id)
+            }
             if (index < this.cloudChannels(kind).length) {
               Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: Space.md, right: Space.md })
             }
           }
           .width('100%')
           .transition(TransitionEffect.OPACITY)
-        }, (channel: Channel) => kind + '-' + channel.id)
+        }, (channel: Channel) => kind + '-' + channel.id + ':' + JSON.stringify(channel.lastTest))
         Button({ type: ButtonType.Normal }) {
           Row() {
-            Text(this.t('+ 添加提供商')).fontSize(Type.formValue).fontWeight(500).fontColor(Palette.accent()).layoutWeight(1)
+            Text(kind === 'omni' ? this.t('添加多模态提供商') : this.t('+ 添加提供商')).fontSize(Type.formValue).fontWeight(500).fontColor(Palette.accent()).layoutWeight(1)
             Text('›').fontSize(Type.cardTitle).fontColor(Palette.text3())
           }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 })
         }.width('100%').backgroundColor(Color.Transparent).borderRadius(0)
@@ -1135,8 +1148,9 @@ export struct CredentialsPage {
       }
     } else {
     Column() {
-      SettingsSheetHeader({ outlined: this.editorKind !== 'omni', title: this.editorChannelId.length > 0 ? this.t('配置提供商') :
-        (this.editorKind === 'asr' ? this.t('添加语音识别提供商') : this.t('添加文字处理提供商')),
+      SettingsSheetHeader({ outlined: true, title: this.editorChannelId.length > 0 ? this.t('配置提供商') :
+        this.t(this.editorKind === 'omni' ? '添加多模态提供商' :
+          (this.editorKind === 'asr' ? '添加语音识别提供商' : '添加文字处理提供商')),
         confirm: this.editorStep === 'edit', usable: !this.editorBusy(),
         confirmUsable: this.editorFieldsReady && this.validationMessage().length === 0,
         onClose: () => this.closeEditor(), onConfirm: () => this.saveEditor() })
@@ -1187,7 +1201,7 @@ export struct CredentialsPage {
   @Builder
   providerPicker() {
     Column() {
-      SettingsSheetHeader({ outlined: this.editorKind !== 'omni', title: this.t('选择提供商'), onClose: () => { this.providerPickerOpen = false; } })
+      SettingsSheetHeader({ outlined: true, title: this.t('选择提供商'), onClose: () => { this.providerPickerOpen = false; } })
       Scroll() {
         Column() {
           ForEach(this.providerOptions(this.editorKind), (descriptor: ProviderDescriptor) => {
@@ -1196,8 +1210,8 @@ export struct CredentialsPage {
               value: descriptor.providerType === this.editorProviderType ? '✓' : '', valueAccent: true,
               showDivider: false, onTap: () => this.chooseProvider(descriptor.providerType) })
           }, (descriptor: ProviderDescriptor) => descriptor.providerType)
-        }.width('100%').border({ width: this.editorKind === 'omni' ? 0 : 0.75, color: Palette.line(), radius: 16 })
-          .clip(this.editorKind !== 'omni')
+        }.width('100%').border({ width: 0.75, color: Palette.line(), radius: 16 })
+          .clip(true)
       }.width('100%').constraintSize({ maxHeight: 360 }).scrollBar(BarState.Auto)
     }.width('100%').padding(8)
   }
@@ -1239,7 +1253,7 @@ export struct CredentialsPage {
           .font({ size: Type.label })
           .fontColor(Palette.text1())
           .backgroundColor(Palette.bgElevated())
-          .border({ width: this.editorKind === 'omni' ? 0 : 0.75, color: Palette.line(), radius: this.editorKind === 'omni' ? Radius.control : 14 }).clip(true)
+          .border({ width: 0.75, color: Palette.line(), radius: 14 }).clip(true)
           .layoutWeight(1)
           .enabled(!this.editorBusy() && this.availableModels().length > 0)
           .onSelect((index: number) => this.selectModel(index))
@@ -1251,7 +1265,7 @@ export struct CredentialsPage {
 
   @Builder
   editStep() {
-    Column({ space: this.editorKind === 'omni' ? Space.sm : 12 }) {
+    Column({ space: 12 }) {
       Column({ space: 6 }) {
         Text(this.t('提供商')).fontSize(Type.actionMessage).fontWeight(600).fontColor(Palette.text2()).width('100%').padding({ left: 4 })
         Button({ type: ButtonType.Normal }) {
@@ -1263,7 +1277,7 @@ export struct CredentialsPage {
             Text(this.editorChannelId.length > 0 ? this.t('已配置') : this.t('选择 ﹀')).fontSize(Type.formHint).fontColor(Palette.accent())
           }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })
         }.width('100%').borderRadius(Radius.smallCard).clip(true).backgroundColor(Palette.cardAlt())
-          .border({ width: 0.75, color: Palette.line(), radius: this.editorKind === 'omni' ? Radius.smallCard : 16 })
+          .border({ width: 0.75, color: Palette.line(), radius: 16 })
           .enabled(this.editorChannelId.length === 0 && !this.editorBusy())
           .onClick(() => { this.providerPickerOpen = true; })
           .bindSheet($$this.providerPickerOpen, this.providerPicker, {
@@ -1311,13 +1325,13 @@ export struct CredentialsPage {
               .border({ width: 0.75, color: Palette.line(), radius: 14 }).clip(true)
           }
         } else {
-          CredentialInput({ outlined: this.editorKind !== 'omni', label: this.t(spec.label),
+          CredentialInput({ outlined: true, label: this.t(spec.label),
             hint: spec.secret ? this.t(this.editorProviderType === 'lmstudio' ? '本地部署可留空' : '保存到系统密钥库') : '',
             placeholder: this.t(spec.secret && this.savedSecrets.has(spec.account) ? '已保存，留空保留' : spec.placeholder),
             secret: spec.secret, seed: this.fieldSeed(spec),
             onInput: (value: string) => this.updateDraft(spec.account, value) })
         }
-      }, (spec: FieldSpec) => this.editorKind === 'omni' ? spec.account : this.editorProviderType + ':' + spec.account)
+      }, (spec: FieldSpec) => this.editorProviderType + ':' + spec.account)
 
       if (this.presetEndpoints().length > 0) {
         SectionTitle({ title: this.t('常用接入点') })
@@ -1340,7 +1354,7 @@ export struct CredentialsPage {
       }
       if (this.editorChannelId.length > 0) {
         Divider().strokeWidth(0.5).color(Palette.line())
-        ModelFormField({ outlined: this.editorKind !== 'omni', label: this.t('名称'), placeholder: this.t('给这个渠道起个名字'), value: this.editorName,
+        ModelFormField({ outlined: true, label: this.t('名称'), placeholder: this.t('给这个渠道起个名字'), value: this.editorName,
           onInput: (value: string) => { this.editorName = value; } })
         SettingSwitch({ label: this.t('启用该渠道'), hint: this.t('停用后保留凭据，不用于听写。'), checked: this.editorEnabled,
           showDivider: false, onToggle: (value: boolean) => this.toggleEditorEnabled(value) })
