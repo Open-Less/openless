@@ -1,4 +1,5 @@
 import { inputSession as session } from '../../inputmethod/InputSession'
+import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { ImeKey } from './ImeKey'
 
 @Component
@@ -7,6 +8,10 @@ export struct ImeT9Keyboard {
   @Prop h: number = 44
   @LocalStorageProp('t9Queries') queries: string[] = []
   @LocalStorageProp('preedit') draft: string = ''
+  private arbiter: ImeTouchArbiter = new ImeTouchArbiter()
+  @LocalStorageProp('swipeSymbols') swipe: boolean = true
+  @LocalStorageProp('swipeDistance') distance: number = 26
+  aboutToDisappear(): void { this.arbiter.cancel() }
   private groups: string[] = ['分词', 'ABC', 'DEF', 'GHI', 'JKL', 'MNO', 'PQRS', 'TUV', 'WXYZ']
   private actions: string[] = ['⌫', '重输', '回车']
 
@@ -38,6 +43,7 @@ export struct ImeT9Keyboard {
           Row({ space: 4 }) {
             ForEach([1, 2, 3], (n: number) => {
               ImeKey({ label: this.groups[row * 3 + n - 1], hint: `${row * 3 + n}`, hold: `${row * 3 + n}`,
+                arbiter: this.arbiter, code: this.groups[row * 3 + n - 1].toLowerCase(),
                 tap: () => {
                   if (row === 0 && n === 1) session.insert("'")
                   else session.t9Key(`${row * 3 + n}`)
@@ -53,6 +59,7 @@ export struct ImeT9Keyboard {
           ImeKey({ label: '回车', color: '#BEC1C6', tap: () => session.enter() })
         }.width('100%').height(this.h)
       }.layoutWeight(1)
+      .onTouch((e: TouchEvent) => this.arbiter.touch(e, this.draft, this.swipe ? this.distance : 0))
     }.height(this.h * 4 + 18).width('100%')
   }
 }

@@ -71,7 +71,7 @@
     },
     {
       "name": "ime_key_shadow",
-      "value": "#00000000"
+      "value": "#80000000"
     },
     {
       "name": "ime_key_stroke",

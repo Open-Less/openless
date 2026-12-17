@@ -1,0 +1,164 @@
+// Areas and window coordinates are in vp. Keep the down target through release,
+// even when the T9 candidate rail changes the width of the grid.
+interface KeyTarget {
+  code: string
+  area: Area
+  press: (active: boolean, secondary: boolean) => void
+  tap: () => void
+  secondary: () => void
+  hold?: () => void
+}
+
+class Contact {
+  key: KeyTarget
+  x: number
+  y: number
+  timer: number = -1
+  multi: boolean = false
+  held: boolean = false
+  swipe: boolean = false
+  done: boolean = false
+  cancelled: boolean = false
+
+  constructor(key: KeyTarget, point: TouchObject) {
+    this.key = key
+    this.x = point.windowX
+    this.y = point.windowY
+  }
+}
+
+// Frequent continuations only. An unknown or completed context is neutral.
+function continuations(raw: string): string {
+  const tail = raw.slice(-2).toLowerCase()
+  if (['zh', 'ch', 'sh'].includes(tail)) return 'iaueo'
+  if (['an', 'en', 'in', 'on'].includes(tail)) return 'g'
+  const last = tail.slice(-1)
+  if (!last) return ''
+  if ('zcs'.includes(last)) return 'hiau'
+  if ('jqx'.includes(last)) return 'iu'
+  if ('gkh'.includes(last)) return 'uaeo'
+  if ('bpmfdtnlryw'.includes(last)) return 'iaoue'
+  if (last === 'a') return 'nio'
+  if (last === 'i') return 'aneou'
+  if (last === 'u') return 'aion'
+  if (last === 'e') return 'ni'
+  if (last === 'o') return 'nu'
+  return ''
+}
+
+export class ImeTouchArbiter {
+  private keys: Map<string, KeyTarget> = new Map()
+  private active: Map<number, Contact> = new Map()
+  private order: Contact[] = []
+
+  register(code: string, area: Area, press: (active: boolean, secondary: boolean) => void,
+    tap: () => void, secondary: () => void, hold?: () => void): void {
+    this.keys.set(code, { code, area, press, tap, secondary, hold })
+  }
+
+  unregister(code: string): void {
+    this.keys.delete(code)
+    if (this.order.some((c: Contact) => c.key.code === code)) this.cancel()
+  }
+
+  private hit(x: number, y: number, raw: string): KeyTarget | undefined {
+    const next = continuations(raw)
+    let best: KeyTarget | undefined = undefined
+    let score = Number.MAX_VALUE
+    this.keys.forEach((key: KeyTarget) => {
+      const a = key.area
+      const w = Number(a.width), h = Number(a.height)
+      const dx = Math.abs(x - Number(a.globalPosition.x) - w / 2)
+      const dy = Math.abs(y - Number(a.globalPosition.y) - h / 2)
+      // 4/6 vp gutters plus at most 3 vp inside the adjacent cap.
+      if (w <= 0 || h <= 0 || dx > w / 2 + 7 || dy > h / 2 + 9) return
+      const likely = next.length > 0 && key.code.split('').some((s: string) => next.includes(s))
+      const distance = dx * dx / (w * w) + dy * dy / (h * h) - (likely ? 0.16 : 0)
+      if (distance < score) {
+        best = key
+        score = distance
+      }
+    })
+    return best
+  }
+
+  private down(p: TouchObject, raw: string, multi: boolean): void {
+    if (this.active.has(p.id)) return
+    const key = this.hit(p.windowX, p.windowY, raw)
+    if (!key) return
+    const c = new Contact(key, p)
+    c.multi = multi || this.active.size > 0
+    this.active.forEach((other: Contact) => {
+      other.multi = true
+      clearTimeout(other.timer)
+    })
+    this.active.set(p.id, c)
+    this.order.push(c)
+    key.press(true, false)
+    const hold = key.hold
+    if (!c.multi && hold) {
+      c.timer = setTimeout(() => {
+        if (this.active.get(p.id) !== c || c.multi || c.swipe) return
+        c.held = true
+        hold()
+      }, 400)
+    }
+  }
+
+  private release(id: number, c: Contact): void {
+    clearTimeout(c.timer)
+    this.active.delete(id)
+    c.done = true
+    if (!this.order.some((other: Contact) => !other.done && other.key.code === c.key.code)) {
+      c.key.press(false, false)
+    }
+    // Overlapping taps can lift in reverse order, including two on the same key.
+    while (this.order.length && this.order[0].done) {
+      const first = this.order.shift()!
+      if (first.held || first.cancelled) continue
+      if (first.swipe) first.key.secondary()
+      else first.key.tap()
+    }
+  }
+
+  cancel(): void {
+    this.active.forEach((c: Contact) => {
+      clearTimeout(c.timer)
+      c.key.press(false, false)
+    })
+    this.active.clear()
+    this.order = []
+  }
+
+  touch(e: TouchEvent, raw: string, threshold: number): void {
+    if (e.type === TouchType.Cancel) {
+      if (!e.changedTouches.length) this.cancel()
+      else e.changedTouches.forEach((point: TouchObject) => {
+        const contact = this.active.get(point.id)
+        if (contact) {
+          contact.cancelled = true
+          this.release(point.id, contact)
+        }
+      })
+      return
+    }
+    e.changedTouches.forEach((p: TouchObject) => {
+      if (e.type === TouchType.Down) {
+        this.down(p, raw, e.touches.length > 1)
+        return
+      }
+      const c = this.active.get(p.id)
+      if (!c) return
+      const dx = Math.abs(p.windowX - c.x), up = c.y - p.windowY
+      if (dx > 8 || Math.abs(up) > 8) clearTimeout(c.timer)
+      if (!c.multi && !c.held && threshold > 0) {
+        const swipe = up >= threshold && up > dx * 1.4
+        if (swipe !== c.swipe && (swipe || up < threshold * 0.55)) {
+          c.swipe = swipe
+          c.key.press(true, swipe)
+        }
+      }
+      if (e.type === TouchType.Up) this.release(p.id, c)
+    })
+  }
+}

@@ -1,4 +1,5 @@
 import { inputSession as session } from '../../inputmethod/InputSession'
+import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { ImeKey, ImeBottomRow } from './ImeKey'
 
 @Component
@@ -8,6 +9,10 @@ export struct ImeQwertyKeyboard {
   @Prop digits: boolean = true
   @LocalStorageProp('chinese') @Watch('resetCase') zh: boolean = true
   @LocalStorageProp('preedit') draft: string = ''
+  private arbiter: ImeTouchArbiter = new ImeTouchArbiter()
+  @LocalStorageProp('swipeSymbols') swipe: boolean = true
+  @LocalStorageProp('swipeDistance') distance: number = 26
+  aboutToDisappear(): void { this.arbiter.cancel() }
   @State shift: number = 0
   @LocalStorageProp('connected') @Watch('resetCase') connected: boolean = false
 
@@ -26,7 +31,7 @@ export struct ImeQwertyKeyboard {
     ForEach(keys.split(''), (key: string, i: number) => {
       ImeKey({ label: this.zh || this.shift ? key.toUpperCase() : key, hint: this.zh && this.digits && tips === '1234567890' ? '' : tips[i], preview: true,
         edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: 21,
-        tap: () => this.typeLetter(key) })
+        arbiter: this.arbiter, code: key, tap: () => this.typeLetter(key) })
     })
   }
   build() {
@@ -48,5 +53,6 @@ export struct ImeQwertyKeyboard {
       }.height(this.h).width('100%')
       ImeBottomRow({ panel: $panel, h: this.h })
     }.width('100%')
+    .onTouch((e: TouchEvent) => this.arbiter.touch(e, this.zh && !this.shift ? this.draft : '', this.swipe ? this.distance : 0))
   }
 }
