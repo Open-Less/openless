@@ -9,7 +9,6 @@ import { curves, LengthMetrics } from '@kit.ArkUI';
 import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import {
   Banner,
-  CardPressModifier,
   IconButton,
   CheckMark,
   CapsuleTrack,
@@ -660,7 +659,7 @@ export struct VocabPage {
                   Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: 18, right: 18 })
                 }
               }
-              .width('100%').height(this.collapsingIds.indexOf(entry.id) >= 0 ? 0 : 54.5)
+              .width('100%').height(this.collapsingIds.indexOf(entry.id) >= 0 ? 0 : undefined)
               .opacity(this.fadingIds.indexOf(entry.id) >= 0 ? 0 : 1)
               .clip(true).transition(this.rowTransition())
             }, (entry: DictionaryEntry) => entry.id)
@@ -701,7 +700,7 @@ export struct VocabPage {
           Button({ type: ButtonType.Capsule, stateEffect: false }) {
             Row({ space: 4 }) {
               if (index !== 0) {
-                Image(index === 1 ? $r('app.media.vocab_sparkles') : $r('app.media.vocab_pencil'))
+                Image(index === 1 ? $r('app.media.vocab_sparkles') : $r('app.media.edit_pencil'))
                   .width(13).height(13).fillColor(index === this.source ? Palette.text1() : Palette.text2())
               }
               Text(label).minFontSize(11).maxFontSize(14).maxLines(1)
@@ -748,11 +747,11 @@ export struct VocabPage {
           }
         }
       }
-      .width('100%').constraintSize({ minHeight: 54 }).padding({ left: 18, right: 18 })
+      .width('100%').height('100%').padding({ left: 18, right: 18 })
     }
-    .width('100%').padding(0).borderRadius(0)
+    .width('100%').height(54).padding(0).borderRadius(0).clip(true)
     .backgroundColor(this.selecting && this.selectedIds.indexOf(entry.id) >= 0 ? Palette.accentSoft() : Color.Transparent)
-    .attributeModifier(new CardPressModifier())
+    // Keep native press feedback full-size; Group clips the outer corners.
     .accessibilityText(entry.phrase + (this.selecting ? '，选择词条' : '，编辑词条'))
     .accessibilitySelected(this.selecting && this.selectedIds.indexOf(entry.id) >= 0)
     .onClick(() => this.selectEntry(entry.id))
@@ -868,7 +867,7 @@ export struct VocabPage {
                   .copyOption(CopyOptions.LocalDevice)
                 TextButton({
                   label: '编辑',
-                  symbol: 'edit',
+                  icon: $r('app.media.edit_pencil'),
                   usable: !this.busy,
                   onTap: () => {
                     this.startEditPhrase();
@@ -2395,7 +2394,7 @@ export struct StylePage {
         Blank().layoutWeight(1)
         Button({ type: ButtonType.Circle }) {
           Stack() {
-            Image($r('app.media.styles_pencil')).width(18).height(18).fillColor($r('app.color.subpage_ink'))
+            Image($r('app.media.edit_pencil')).width(18).height(18).fillColor($r('app.color.subpage_ink'))
               .opacity(this.stylesEditing ? 0 : 1)
               .animation({ duration: this.reduceStyleMotion ? 0 : 180, curve: Curve.EaseOut })
               .rotate({ angle: this.stylesEditing ? 90 : 0 })

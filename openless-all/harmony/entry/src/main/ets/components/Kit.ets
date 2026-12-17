@@ -370,6 +370,7 @@ export struct TextButton {
   @State private press: PressFeedback = new PressFeedback();
   @Prop label: string;
   @Prop symbol: string = '';
+  @Prop icon: Resource | undefined = undefined;
   @Prop tone: string = 'accent';
   @Prop usable: boolean = true;
   onTap: () => void = () => {
@@ -384,7 +385,9 @@ export struct TextButton {
   build() {
     Button({ type: ButtonType.Normal }) {
       Row({ space: Space.xxs }) {
-        if (this.symbol === 'check') {
+        if (this.icon !== undefined) {
+          Image(this.icon).width(18).height(18).objectFit(ImageFit.Contain).fillColor(this.ink())
+        } else if (this.symbol === 'check') {
           CheckMark({ iconSize: Size.iconSmall, ink: this.ink() })
         } else if (this.symbol.length > 0) {
           SymbolGlyph(symbolOf(this.symbol))

@@ -294,7 +294,7 @@ export struct TranslationPage {
         }
         Button({ type: ButtonType.Circle }) {
           Stack() {
-            Image($r('app.media.translation_pencil')).width(18).height(18).fillColor($r('app.color.subpage_ink'))
+            Image($r('app.media.edit_pencil')).width(18).height(18).fillColor($r('app.color.subpage_ink'))
               .opacity(this.editing ? 0 : 1).animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
               .rotate({ angle: this.editing ? 90 : 0 })
               .scale({ x: this.editing ? 0.45 : 1, y: this.editing ? 0.45 : 1 })
