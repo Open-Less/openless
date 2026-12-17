@@ -94,9 +94,9 @@ impl Workspace {
                 .child(
                     row()
                         .id("dsp")
-                        .gap(dp(14.))
-                        .p(dp(20.))
-                        .rounded(dp(20.))
+                        .gap(dp(12.))
+                        .p(dp(16.))
+                        .rounded(radius::card())
                         .bg(p.card)
                         .cursor_pointer()
                         .hover(move |d| d.bg(p.surface))

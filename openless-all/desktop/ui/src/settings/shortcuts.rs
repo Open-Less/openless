@@ -450,9 +450,9 @@ impl Workspace {
                 .child(
                     row()
                         .justify_center()
-                        .p(dp(18.))
+                        .p(dp(16.))
                         .bg(p.card)
-                        .rounded(dp(15.))
+                        .rounded(radius::inner(radius::DIALOG, 20.))
                         .child(label(binding, 18., p.ink).font_weight(FontWeight::SEMIBOLD)),
                 )
                 .child(paragraph(
@@ -476,8 +476,8 @@ impl Workspace {
             .justify_center()
             .min_w(dp(28.))
             .h(dp(28.))
-            .px(dp(9.))
-            .rounded(dp(7.))
+            .px(dp(8.))
+            .rounded(radius::inner(radius::LG, 8.))
             .border_1()
             .border_color(if muted { p.line } else { p.line_strong() })
             .bg(if muted { p.surface } else { p.bg })
@@ -547,7 +547,7 @@ impl Workspace {
             move |open| {
                 p.control(("shortcut-more", index))
                     .size(dp(28.))
-                    .rounded(dp(7.))
+                    .rounded(radius::inner(radius::LG, 8.))
                     .when_else(
                         open,
                         |d| d.opacity(1.).bg(p.hover),
@@ -579,7 +579,7 @@ impl Workspace {
                 SharedString::from(self.lang.shortcut(binding.unwrap()))
             })
             .gap(dp(4.))
-            .rounded(dp(8.))
+            .rounded(radius::inner(radius::LG, 8.))
             .cursor_pointer()
             .flex_shrink_0()
             .hover(|d| d.opacity(0.82))
@@ -619,9 +619,9 @@ impl Workspace {
                     .w_full()
                     .min_h(dp(50.))
                     .px(dp(12.))
-                    .py(dp(9.))
-                    .gap(dp(if stacked { 6. } else { 16. }))
-                    .rounded(dp(12.))
+                    .py(dp(8.))
+                    .gap(dp(if stacked { 8. } else { 16. }))
+                    .rounded(radius::inner(radius::CARD, 12.))
                     .hover(move |d| d.bg(p.surface.opacity(0.75)))
                     .when_else(
                         stacked,
@@ -668,9 +668,9 @@ impl Workspace {
                     .w_full()
                     .min_h(dp(50.))
                     .px(dp(12.))
-                    .py(dp(9.))
-                    .gap(dp(if stacked { 6. } else { 16. }))
-                    .rounded(dp(12.))
+                    .py(dp(8.))
+                    .gap(dp(if stacked { 8. } else { 16. }))
+                    .rounded(radius::inner(radius::CARD, 12.))
                     .when_else(
                         stacked,
                         |d| d.flex_col().items_start(),
@@ -778,8 +778,7 @@ impl Workspace {
         let mut has_rows = false;
         let mut list = self
             .group_card("")
-            .px(dp(8.))
-            .py(dp(8.))
+            .p(dp(12.))
             .w_full();
         for (index, command) in commands.into_iter().enumerate() {
             let binding = command.value(&self.prefs);

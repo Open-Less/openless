@@ -72,7 +72,7 @@ impl Workspace {
         let panel = col()
             .id("guide-setup")
             .occlude()
-            .rounded(dp(24.))
+            .rounded(radius::dialog())
             .bg(p.bg)
             .shadow_lg()
             .overflow_hidden()
@@ -84,13 +84,13 @@ impl Workspace {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 row()
-                    .px(dp(24.))
-                    .pt(dp(22.))
-                    .gap(dp(10.))
+                    .px(dp(20.))
+                    .pt(dp(20.))
+                    .gap(dp(12.))
                     .flex_shrink_0()
                     .child(
                         col()
-                            .gap(dp(5.))
+                            .gap(dp(4.))
                             .flex_1()
                             .child(paragraph(heading, 20., p.ink).font_weight(FontWeight::SEMIBOLD))
                             .when(model, |d| {
@@ -114,8 +114,8 @@ impl Workspace {
                         "setup-content"
                     })
                     .overflow_y_scroll()
-                    .px(dp(24.))
-                    .pb(dp(15.))
+                    .px(dp(20.))
+                    .pb(dp(16.))
                     .flex_auto()
                     .child(body.flex_shrink_0()),
             )
@@ -123,7 +123,7 @@ impl Workspace {
                 d.child(
                     row()
                         .justify_between()
-                        .px(dp(24.))
+                        .px(dp(20.))
                         .pb(dp(20.))
                         .gap(dp(8.))
                         .flex_shrink_0()

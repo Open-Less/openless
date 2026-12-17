@@ -312,7 +312,7 @@ impl Workspace {
                 row()
                     .gap(dp(8.))
                     .p(dp(8.))
-                    .rounded(dp(12.))
+                    .rounded(radius::md())
                     .bg(p.surface)
                     .child(paragraph(print.clone(), 13., p.text).flex_1().line_clamp(3))
                     .when_some(path, |d, path| {
@@ -322,7 +322,7 @@ impl Workspace {
                         d.child(
                             row()
                                 .hover_group(group.clone())
-                                .gap(dp(6.))
+                                .gap(dp(8.))
                                 .child(
                                     p.tool_in(
                                         ("view-image", idx),
@@ -334,6 +334,7 @@ impl Workspace {
                                         group.clone(),
                                         Placement::Top,
                                     )
+                                    .rounded(radius::sm())
                                     .on_press(Self::ws_click(ws, move |_, _, cx| {
                                         cx.open_with_system(&path)
                                     })),

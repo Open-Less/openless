@@ -1526,7 +1526,7 @@ pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
         260.0_f32
     })
     .min((viewport_dp - 16.).max(120.));
-    let pad_x = if spec.wrap { 11. } else { 10. };
+    let pad_x = if spec.wrap { 12. } else { 8. };
     let text_color: Hsla = if p.dark { p.ink } else { white().into() };
     let limit_bits = limit.to_bits();
     let rem_bits = f32::from(window.rem_size()).to_bits();
@@ -1561,9 +1561,9 @@ pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
     };
     let bubble = div()
         .px(dp(pad_x))
-        .py(dp(if spec.wrap { 8. } else { 6. }))
+        .py(dp(if spec.wrap { 8. } else { 4. }))
         .when(multiline, |d| d.w(dp(limit)))
-        .rounded(dp(10.))
+        .rounded(crate::widgets::radius::sm())
         .bg(if p.dark { rgb(0x232327) } else { rgb(0x18181b) })
         .border_1()
         .border_color(if p.dark {

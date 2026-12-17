@@ -383,7 +383,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(dp(12.))
+                    .rounded(radius::inner(radius::CARD, 16.))
                     .bg(p.surface)
                     .child(icon("cloud", 20., p.secondary)),
             )
@@ -529,8 +529,8 @@ impl Workspace {
                 )
             });
             let status_box = col()
-                .p(dp(14.))
-                .rounded(dp(14.))
+                .p(dp(12.))
+                .rounded(radius::inner(radius::CARD, 16.))
                 .bg(p.surface)
                 .child(
                     row()
@@ -721,10 +721,10 @@ impl Workspace {
             card = card.child(
                 row()
                     .justify_between()
-                    .gap(dp(10.))
+                    .gap(dp(12.))
                     .px(dp(12.))
-                    .py(dp(10.))
-                    .rounded(dp(12.))
+                    .py(dp(12.))
+                    .rounded(radius::inner(radius::CARD, 16.))
                     .bg(p.red.opacity(0.08))
                     .child(
                         col()

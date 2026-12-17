@@ -292,8 +292,8 @@ impl Workspace {
         let v = &self.prefs;
         col()
             .bg(self.p.surface)
-            .p(dp(13.))
-            .rounded(dp(13.))
+            .p(dp(12.))
+            .rounded(radius::inner(radius::CARD, 16.))
             .flex_shrink_0()
             .child(paragraph(
                 self.t("settings.recording.voiceActivationLocalOnly"),

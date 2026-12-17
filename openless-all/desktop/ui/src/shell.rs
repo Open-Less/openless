@@ -240,7 +240,7 @@ impl Render for ToastOverlay {
                 .max_w_full()
                 .p(dp(12.))
                 .gap(dp(12.))
-                .rounded(dp(24.))
+                .rounded(radius::card_sm())
                 .bg(if p.dark { rgb(0x1c1c1e) } else { rgb(0xffffff) })
                 .border_1()
                 .border_color(p.ink.opacity(if p.dark { 0.10 } else { 0.07 }))
@@ -249,7 +249,7 @@ impl Render for ToastOverlay {
                     row()
                         .flex_shrink_0()
                         .size(dp(36.))
-                        .rounded(dp(12.))
+                        .rounded(radius::inner(radius::CARD_SM, 12.))
                         .bg(tone)
                         .justify_center()
                         .child(icon(if entry.error { "x" } else { "check" }, 18., white())),
@@ -959,9 +959,9 @@ impl Workspace {
             .id(id)
             .tab(self.t(id), active)
             .h(dp(33.))
-            .px(dp(10.))
-            .rounded(dp(8.))
-            .gap(dp(10.))
+            .px(dp(12.))
+            .rounded(radius::sm())
+            .gap(dp(8.))
             .cursor_pointer()
             .text_size(dp(15.))
             .text_color(color)
@@ -1016,9 +1016,9 @@ impl Workspace {
             .id(id)
             .disclosure(self.t(id), state.open)
             .h(dp(33.))
-            .px(dp(10.))
-            .rounded(dp(8.))
-            .gap(dp(10.))
+            .px(dp(12.))
+            .rounded(radius::sm())
+            .gap(dp(8.))
             .cursor_pointer()
             .text_size(dp(15.))
             .text_color(color)
@@ -1069,20 +1069,20 @@ impl Workspace {
         let footer_text = [Page::Settings, Page::Usage]
             .map(|page| p.text_width(window, self.t(page.label()), 15., FontWeight::SEMIBOLD));
         let compact_footer =
-            footer_text.iter().sum::<f32>() > 226. - 20. - 4. - 2. * (20. + 16. + 10.);
+            footer_text.iter().sum::<f32>() > 226. - 24. - 4. - 2. * (24. + 16. + 8.);
         let ws_brand = ws.clone();
         col()
             .size_full()
             .bg(p.side)
             .border_r_1()
             .border_color(p.line)
-            .px(dp(10.))
+            .px(dp(12.))
             .pb(dp(12.))
             .pt(dp(if cfg!(target_os = "macos") { 44. } else { 16. }))
             .child(
                 row()
                     .id("brand")
-                    .px(dp(10.))
+                    .px(dp(12.))
                     .pb(dp(12.))
                     .gap(dp(8.))
                     .cursor_pointer()
@@ -1095,9 +1095,9 @@ impl Workspace {
                         label(self.t("shell.betaTag"), 10., p.blue)
                             .font_weight(FontWeight::SEMIBOLD)
                             .bg(p.subtle)
-                            .px(dp(6.))
+                            .px(dp(8.))
                             .py(dp(1.))
-                            .rounded(dp(5.)),
+                            .rounded(radius::micro()),
                     )
                     .on_press(move |event: &ClickEvent, _, cx| {
                         cx.stop_propagation();
@@ -1137,7 +1137,7 @@ impl Workspace {
                                     .flex_shrink_0()
                                     .max_w_full()
                                     .when(compact_footer, |d| {
-                                        d.text_size(dp(13.5)).px(dp(6.)).gap(dp(6.))
+                                        d.text_size(dp(13.5)).px(dp(8.)).gap(dp(4.))
                                     })
                             },
                         ),

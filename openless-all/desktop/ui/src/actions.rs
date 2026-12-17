@@ -156,7 +156,7 @@ impl Workspace {
         let input = Input::new(&state)
             .prefix(icon("search", 14., self.p.muted))
             .cleanable(true)
-            .rounded(dp(12.))
+            .rounded(radius::md())
             .text_size(dp(13.))
             .h(dp(36.));
         crate::access::input(
@@ -603,7 +603,7 @@ impl Workspace {
         };
         let body = col()
             .id("dialog-body")
-            .gap(dp(14.))
+            .gap(dp(16.))
             .flex_shrink()
             .overflow_y_scroll()
             .when(!message.is_empty(), |d| {
@@ -617,7 +617,7 @@ impl Workspace {
                     .enumerate()
                     .map(|(i, (title, state, lines, secret))| {
                         col()
-                            .gap(dp(5.))
+                            .gap(dp(4.))
                             .flex_shrink_0()
                             .child(
                                 label(title.clone(), 13., p.text).font_weight(FontWeight::MEDIUM),
@@ -628,7 +628,7 @@ impl Workspace {
                                         .tab_index(i as isize)
                                         .disabled(dialog.busy)
                                         .h(dp(36. + (*lines - 1) as f32 * 21.))
-                                        .rounded(dp(10.))
+                                        .rounded(radius::inner(radius::DIALOG, 20.))
                                         .when(*secret, |input| input.mask_toggle()),
                                 ),
                                 state,
@@ -672,9 +672,9 @@ impl Workspace {
         let panel = col()
             .id("dialog-panel")
             .occlude()
-            .rounded(dp(24.))
+            .rounded(radius::dialog())
             .shadow_lg()
-            .p(dp(23.))
+            .p(dp(20.))
             .bg(p.bg)
             .w(dp(if discarding {
                 440.
@@ -689,7 +689,7 @@ impl Workspace {
             }))
             .max_w(relative(0.94))
             .max_h(relative(0.91))
-            .gap(dp(18.))
+            .gap(dp(16.))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 row()
@@ -705,7 +705,7 @@ impl Workspace {
             .child(body)
             .child(
                 col()
-                    .gap(dp(10.))
+                    .gap(dp(12.))
                     .flex_shrink_0()
                     .children(problem_slot)
                     .child(

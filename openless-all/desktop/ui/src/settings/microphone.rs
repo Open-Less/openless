@@ -113,7 +113,7 @@ impl Workspace {
                 .px(dp(12.))
                 .gap(dp(8.))
                 .justify_between()
-                .rounded(dp(10.))
+                .rounded(radius::md())
                 .bg(p.bg)
                 .border_1()
                 .border_color(p.line)

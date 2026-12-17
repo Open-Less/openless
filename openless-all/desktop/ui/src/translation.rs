@@ -131,11 +131,11 @@ impl Workspace {
             .w_full()
             .h_full()
             .min_h(dp(58.))
-            .px(dp(10.))
-            .py(dp(9.))
+            .px(dp(12.))
+            .py(dp(8.))
             .min_w_0()
-            .gap(dp(9.))
-            .rounded(dp(16.))
+            .gap(dp(8.))
+            .rounded(radius::inner(radius::CARD, 16.))
             .border_1()
             .border_color(if checked {
                 p.line_strong()
@@ -306,10 +306,10 @@ impl Workspace {
                         row()
                             .id("translation-pack")
                             .max_w(relative(0.47))
-                            .rounded(dp(14.))
+                            .rounded_full()
                             .bg(p.subtle)
-                            .px(dp(9.))
-                            .py(dp(3.))
+                            .px(dp(8.))
+                            .py(dp(4.))
                             .child(
                                 label(style.clone(), 11.5, p.blue)
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -328,7 +328,7 @@ impl Workspace {
                         12.,
                         warning,
                     )
-                    .rounded(dp(16.))
+                    .rounded(radius::inner(radius::CARD, 16.))
                     .px(dp(12.))
                     .py(dp(8.))
                     .border_1()

@@ -227,15 +227,15 @@ impl Palette {
     }
 
     pub fn card(self) -> Div {
-        col().rounded(dp(24.)).bg(self.card).p(dp(16.))
+        col().rounded(radius::card()).bg(self.card).p(dp(16.))
     }
 
     pub fn control(self, id: impl Into<ElementId>) -> Stateful<Div> {
         row()
             .id(id)
             .justify_center()
-            .gap(dp(6.))
-            .rounded(dp(10.))
+            .gap(dp(8.))
+            .rounded(radius::md())
             .cursor_pointer()
             .flex_shrink_0()
             .whitespace_nowrap()
@@ -260,8 +260,8 @@ impl Palette {
         row()
             .id(id)
             .justify_center()
-            .gap(dp(6.))
-            .rounded(dp(10.))
+            .gap(dp(8.))
+            .rounded(radius::md())
             .cursor_pointer()
             .whitespace_nowrap()
             .flex_shrink_0()
@@ -280,7 +280,7 @@ impl Palette {
         let label = label.into();
         self.solid(id, self.ink)
             .named(label.clone())
-            .px(dp(14.))
+            .px(dp(16.))
             .h(dp(33.))
             .child(label)
     }
@@ -317,16 +317,16 @@ impl Palette {
     pub fn badge(self, label: impl Into<SharedString>) -> Div {
         row()
             .whitespace_nowrap()
-            .rounded(dp(10.))
-            .px(dp(7.))
-            .py(dp(3.))
+            .rounded(radius::sm())
+            .px(dp(8.))
+            .py(dp(4.))
             .text_size(dp(11.))
             .text_color(self.text)
             .bg(self.bg)
             .child(label.into())
     }
     pub fn header(self, name: impl Into<SharedString>) -> Div {
-        row().justify_between().gap(dp(10.)).flex_shrink_0().child(
+        row().justify_between().gap(dp(12.)).flex_shrink_0().child(
             label(name, 26., self.ink)
                 .font_family(self.fonts.title)
                 .font_weight(FontWeight::SEMIBOLD)
@@ -340,6 +340,66 @@ impl Palette {
         }
     }
 }
+
+/// Concentric 4px-grid corner radius tokens (`r = max(MICRO, R - p)`).
+/// Pills and circles stay `.rounded_full()` and render with `corner-shape: round`.
+pub mod radius {
+    use super::dp;
+    use gpui::Rems;
+
+    pub const MICRO: f32 = 4.;
+    pub const SM: f32 = 8.;
+    pub const MD: f32 = 12.;
+    pub const LG: f32 = 16.;
+    pub const XL: f32 = 20.;
+    pub const CARD_SM: f32 = 24.;
+    pub const CARD: f32 = 28.;
+    pub const DIALOG: f32 = 32.;
+
+    #[inline]
+    pub const fn inset(outer: f32, padding: f32) -> f32 {
+        let r = outer - padding;
+        if r < MICRO { MICRO } else { r }
+    }
+
+    #[inline]
+    pub fn micro() -> Rems {
+        dp(MICRO)
+    }
+    #[inline]
+    pub fn sm() -> Rems {
+        dp(SM)
+    }
+    #[inline]
+    pub fn md() -> Rems {
+        dp(MD)
+    }
+    #[inline]
+    pub fn lg() -> Rems {
+        dp(LG)
+    }
+    #[inline]
+    pub fn xl() -> Rems {
+        dp(XL)
+    }
+    #[inline]
+    pub fn card_sm() -> Rems {
+        dp(CARD_SM)
+    }
+    #[inline]
+    pub fn card() -> Rems {
+        dp(CARD)
+    }
+    #[inline]
+    pub fn dialog() -> Rems {
+        dp(DIALOG)
+    }
+    #[inline]
+    pub fn inner(outer: f32, padding: f32) -> Rems {
+        dp(inset(outer, padding))
+    }
+}
+
 pub fn dp(value: f32) -> Rems {
     rems(value / 16.)
 }
@@ -438,7 +498,7 @@ impl Palette {
         row()
             .size(dp(16.))
             .flex_shrink_0()
-            .rounded(dp(5.))
+            .rounded(radius::micro())
             .justify_center()
             .border_1()
             .when_else(
@@ -500,12 +560,12 @@ impl Segments {
         let p = self.palette;
         row()
             .relative()
-            .p(dp(3.))
+            .p(dp(4.))
             .gap(dp(4.))
             .bg(p.bg)
             .border_1()
             .border_color(p.line_strong())
-            .rounded(dp(14.))
+            .rounded(radius::md())
             .flex_shrink_0()
             .max_w_full()
             .child(
@@ -551,7 +611,8 @@ impl Segments {
                         });
                         pose.origin += bounds.origin;
                         w.paint_quad(
-                            fill(pose, p.surface).corner_radii(dp(10.).to_pixels(w.rem_size())),
+                            fill(pose, p.surface)
+                                .corner_radii(radius::inner(radius::MD, 4.).to_pixels(w.rem_size())),
                         );
                     },
                 )
@@ -589,7 +650,7 @@ impl Segments {
             .min_w_0()
             .h_auto()
             .min_h(dp(26.))
-            .px(dp(5.))
+            .px(dp(8.))
             .py(dp(4.))
             .child(
                 paragraph(text, 12., if selected { p.ink } else { p.muted })
@@ -616,9 +677,9 @@ impl Segments {
             .whitespace_nowrap()
             .h(dp(26.))
             .gap(dp(4.))
-            .px(dp(10.))
+            .px(dp(12.))
             .text_size(dp(12.))
-            .rounded(dp(10.))
+            .rounded(radius::inner(radius::MD, 4.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if selected { p.ink } else { p.muted })
             .when_else(
@@ -848,5 +909,79 @@ impl RenderOnce for MorphButton {
                 (el, state)
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::radius;
+
+    #[test]
+    fn radius_tokens_follow_4px_grid_and_concentric_inset_rule() {
+        let scale = [
+            radius::MICRO,
+            radius::SM,
+            radius::MD,
+            radius::LG,
+            radius::XL,
+            radius::CARD_SM,
+            radius::CARD,
+            radius::DIALOG,
+        ];
+        for r in scale {
+            assert!(r >= 4.0, "radius {r} must never go below 4");
+            assert_eq!(r % 4.0, 0.0, "radius {r} must lie on the 4px grid");
+        }
+        assert_eq!(radius::inset(radius::DIALOG, 16.), radius::LG);
+        assert_eq!(radius::inset(radius::DIALOG, 20.), radius::MD);
+        assert_eq!(radius::inset(radius::CARD, 16.), radius::MD);
+        assert_eq!(radius::inset(radius::CARD, 12.), radius::LG);
+        assert_eq!(radius::inset(radius::CARD, 8.), radius::XL);
+        assert_eq!(radius::inset(radius::CARD_SM, 12.), radius::MD);
+        assert_eq!(radius::inset(radius::CARD_SM, 8.), radius::LG);
+        assert_eq!(radius::inset(radius::XL, 12.), radius::SM);
+        assert_eq!(radius::inset(radius::XL, 8.), radius::MD);
+        assert_eq!(radius::inset(radius::LG, 8.), radius::SM);
+        assert_eq!(radius::inset(radius::LG, 4.), radius::MD);
+        assert_eq!(radius::inset(radius::MD, 4.), radius::SM);
+        assert_eq!(radius::inset(radius::SM, 12.), radius::MICRO);
+    }
+
+    #[test]
+    fn superellipse_125_sdf_matches_css_curve_and_unit_gradient() {
+        // Mirrors the exact shader formula in vendor/gpui/src/platform/*/shaders.*
+        fn superellipse_unit_sdf(ux: f32, uy: f32) -> f32 {
+            const N_MINUS_1: f32 = 1.37841423; // 2^1.25 - 1
+            const ONE_MINUS_INV_N: f32 = 0.57955179; // 1 - 2^-1.25
+            let m = ux.max(uy);
+            let qx = (ux / m).max(1e-6);
+            let qy = (uy / m).max(1e-6);
+            let qx_nm1 = qx.powf(N_MINUS_1);
+            let qy_nm1 = qy.powf(N_MINUS_1);
+            let q_sum = qx_nm1 * qx + qy_nm1 * qy;
+            let grad = (qx_nm1 * qx_nm1 + qy_nm1 * qy_nm1).sqrt();
+            (m * q_sum - q_sum.powf(ONE_MINUS_INV_N)) / grad
+        }
+
+        let n = 2.0_f32.powf(1.25);
+        // 1. Exact zero on 45-degree boundary point (2^(-1/n), 2^(-1/n))
+        let p45 = 2.0_f32.powf(-1.0 / n);
+        assert!(superellipse_unit_sdf(p45, p45).abs() < 1e-5);
+
+        // 2. Unit normal gradient at 45-degree boundary (for uniform AA width)
+        let eps = 1e-3_f32;
+        let step = eps / 2.0_f32.sqrt();
+        let d_out = superellipse_unit_sdf(p45 + step, p45 + step);
+        let d_in = superellipse_unit_sdf(p45 - step, p45 - step);
+        let slope = (d_out - d_in) / (2.0 * eps);
+        assert!((slope - 1.0).abs() < 1e-3, "expected unit slope, got {slope}");
+
+        // 3. C1 continuity with straight edge at (1 + delta, 0+)
+        assert!((superellipse_unit_sdf(1.1, 1e-5) - 0.1).abs() < 1e-4);
+        assert!((superellipse_unit_sdf(0.9, 1e-5) + 0.1).abs() < 1e-4);
+
+        // 4. Numerically stable deep inside near corner center (0+, 0+)
+        let d_center = superellipse_unit_sdf(1e-6, 1e-6);
+        assert!(d_center.is_finite() && d_center < -1.0);
     }
 }

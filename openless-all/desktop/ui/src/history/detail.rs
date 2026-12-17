@@ -199,8 +199,8 @@ impl Render for HistoryDocumentView {
             .track_scroll(&content_scroll)
             .text_size(dp(13.5))
             .line_height(dp(22.5))
-            .gap(dp(14.))
-            .p(dp(18.));
+            .gap(dp(16.))
+            .p(dp(16.));
         if let Some(el) = empty_or_error_el {
             body = body.child(el);
         } else {
@@ -219,7 +219,7 @@ impl Render for HistoryDocumentView {
         }
         col()
             .size_full()
-            .rounded(dp(15.))
+            .rounded(radius::inner(radius::CARD, 16.))
             .border_1()
             .border_color(p.line)
             .bg(p.bg)
@@ -229,7 +229,7 @@ impl Render for HistoryDocumentView {
                     .id("record-tabs")
                     .overflow_x_scroll()
                     .px(dp(12.))
-                    .py(dp(10.))
+                    .py(dp(8.))
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(p.line)
@@ -246,12 +246,14 @@ impl Render for HistoryDocumentView {
                     row()
                         .justify_end()
                         .flex_shrink_0()
-                        .px(dp(10.))
-                        .py(dp(7.))
+                        .px(dp(12.))
+                        .py(dp(8.))
                         .border_t_1()
                         .border_color(p.line)
                         .child(
-                            p.tool("copy-result", "copy", copy_hint).on_press(
+                            p.tool("copy-result", "copy", copy_hint)
+                                .rounded(radius::sm())
+                                .on_press(
                                 Workspace::ws_click(&ws, move |s, _, cx| {
                                     s.copy(text.to_string(), cx)
                                 }),
@@ -427,14 +429,14 @@ impl Workspace {
         Some(
             row()
                 .id(if asr { "asr-chip" } else { "polish-chip" })
-                .px(dp(11.))
-                .py(dp(7.))
+                .px(dp(12.))
+                .py(dp(8.))
                 .min_h(dp(32.))
                 .gap(dp(8.))
                 .flex_1()
                 .border_1()
                 .border_color(p.line)
-                .rounded(dp(12.))
+                .rounded(radius::inner(radius::CARD, 16.))
                 .bg(p.bg)
                 .child(label(title, 11.5, p.muted).flex_shrink_0())
                 .child(
@@ -610,12 +612,12 @@ impl Workspace {
                 .track_scroll(&self.history.content)
                 .text_size(dp(13.5))
                 .line_height(dp(22.5))
-                .gap(dp(14.))
-                .p(dp(18.))
+                .gap(dp(16.))
+                .p(dp(16.))
                 .child(self.polish_panel(&r, w, cx));
             col()
                 .flex_1()
-                .rounded(dp(15.))
+                .rounded(radius::inner(radius::CARD, 16.))
                 .border_1()
                 .border_color(p.line)
                 .bg(p.bg)
@@ -625,7 +627,7 @@ impl Workspace {
                         .id("record-tabs")
                         .overflow_x_scroll()
                         .px(dp(12.))
-                        .py(dp(10.))
+                        .py(dp(8.))
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(p.line)
@@ -642,12 +644,13 @@ impl Workspace {
                         row()
                             .justify_end()
                             .flex_shrink_0()
-                            .px(dp(10.))
-                            .py(dp(7.))
+                            .px(dp(12.))
+                            .py(dp(8.))
                             .border_t_1()
                             .border_color(p.line)
                             .child(
                                 p.tool("copy-result", "copy", self.t("common.copy"))
+                                    .rounded(radius::sm())
                                     .on_press(
                                         self.click(cx, move |s, _, cx| s.copy(text.to_string(), cx)),
                                     ),
@@ -693,7 +696,7 @@ impl Workspace {
         let audio_player = has_audio.then(|| self.player_view(id, w, cx));
         let learning = self.learning(id, cx);
         p.card()
-            .rounded(dp(28.))
+            .rounded(radius::card())
             .overflow_hidden()
             .flex_1()
             .gap(dp(12.))
@@ -878,17 +881,18 @@ impl Workspace {
             content = content.child(
                 col()
                     .flex_shrink_0()
-                    .rounded(dp(14.))
+                    .rounded(radius::md())
                     .bg(p.card)
-                    .gap(dp(9.))
+                    .gap(dp(8.))
                     .p(dp(12.))
                     .child(
                         row()
-                            .gap(dp(6.))
+                            .gap(dp(8.))
                             .child(label(title, 13., p.secondary).flex_1().overflow_hidden())
                             .when(!copy.is_empty(), |d| {
                                 d.child(
                                     p.tool(("copy-version", key), "copy", self.t("common.copy"))
+                                        .rounded(radius::sm())
                                         .on_press(self.click(cx, move |s, _, cx| {
                                             s.copy(copy.to_string(), cx)
                                         })),

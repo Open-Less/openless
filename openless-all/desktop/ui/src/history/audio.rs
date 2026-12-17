@@ -69,11 +69,11 @@ impl Render for AudioPlayerView {
         let player_weak = cx.weak_entity();
         row()
             .hover_group("history-audio")
-            .gap(dp(9.))
+            .gap(dp(8.))
             .flex_shrink_0()
-            .px(dp(7.))
+            .px(dp(8.))
             .py(dp(4.))
-            .rounded(dp(12.))
+            .rounded(radius::inner(radius::CARD, 16.))
             .bg(p.bg)
             .border_1()
             .border_color(p.line)
@@ -89,6 +89,7 @@ impl Render for AudioPlayerView {
                     "history-audio",
                     Placement::Top,
                 )
+                .rounded(radius::inner(radius::MD, 4.))
                 .on_press(Workspace::ws_click(&ws, move |s, _, cx| {
                     s.toggle_playback(&id, cx)
                 })),

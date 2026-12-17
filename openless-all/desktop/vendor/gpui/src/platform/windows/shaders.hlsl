@@ -223,9 +223,39 @@ float2 erf(float2 x) {
     return s - s / (x * x);
 }
 
+// Keep pills (`rounded_full`) and circles geometrically round (`corner-shape: round`).
+bool is_round_corner(float corner_radius, float2 half_size) {
+    return corner_radius >= min(half_size.x, half_size.y) - 0.5;
+}
+
+// First-order signed distance for CSS `corner-shape: superellipse(1.25)` (exponent n = 2^1.25)
+// on normalized corner-quadrant coordinates u = (x, y) / r with u.x > 0 and u.y > 0.
+float superellipse_unit_sdf(float2 u) {
+    const float N_MINUS_1 = 1.37841423;       // 2^1.25 - 1
+    const float ONE_MINUS_INV_N = 0.57955179; // 1 - 2^-1.25
+    float m = max(u.x, u.y);
+    float2 q = max(u / m, float2(1e-6, 1e-6));
+    float2 q_nm1 = pow(q, float2(N_MINUS_1, N_MINUS_1));
+    float q_sum = dot(q_nm1, q);
+    float grad = length(q_nm1);
+    return (m * q_sum - pow(max(q_sum, 1e-6), ONE_MINUS_INV_N)) / grad;
+}
+
 float blur_along_x(float x, float y, float sigma, float corner, float2 half_size) {
     float delta = min(half_size.y - corner - abs(y), 0.);
-    float curved = half_size.x - corner + sqrt(max(0., corner * corner - delta * delta));
+    float curved;
+    if (delta == 0.0 || corner <= 0.0) {
+        curved = half_size.x;
+    } else if (is_round_corner(corner, half_size)) {
+        curved = half_size.x - corner + sqrt(max(0., corner * corner - delta * delta));
+    } else {
+        const float N = 2.37841423;     // 2^1.25
+        const float INV_N = 0.42044821; // 2^-1.25
+        float v = min(abs(delta) / corner, 1.0);
+        float rem = 1.0 - pow(max(v, 1e-6), N);
+        float u = rem > 0.0 ? pow(max(rem, 1e-6), INV_N) : 0.0;
+        curved = half_size.x - corner + corner * u;
+    }
     float2 integral = 0.5 + 0.5 * erf((x + float2(-curved, curved)) * (sqrt(0.5) / sigma));
     return integral.y - integral.x;
 }
@@ -275,11 +305,11 @@ float4 to_device_position_transformed(float2 unit_vertex, Bounds bounds,
 }
 
 // Implementation of quad signed distance field
-float quad_sdf_impl(float2 corner_center_to_point, float corner_radius) {
+float quad_sdf_impl(float2 corner_center_to_point, float corner_radius, bool round_corner) {
     if (corner_radius == 0.0) {
         // Fast path for unrounded corners
         return max(corner_center_to_point.x, corner_center_to_point.y);
-    } else {
+    } else if (round_corner || corner_center_to_point.x <= 0.0 || corner_center_to_point.y <= 0.0) {
         // Signed distance of the point from a quad that is inset by corner_radius
         // It is negative inside this quad, and positive outside
         float signed_distance_to_inset_quad =
@@ -289,6 +319,8 @@ float quad_sdf_impl(float2 corner_center_to_point, float corner_radius) {
             min(0.0, max(corner_center_to_point.x, corner_center_to_point.y));
 
         return signed_distance_to_inset_quad - corner_radius;
+    } else {
+        return superellipse_unit_sdf(corner_center_to_point / corner_radius) * corner_radius;
     }
 }
 
@@ -299,7 +331,10 @@ float quad_sdf(float2 pt, Bounds bounds, Corners corner_radii) {
     float corner_radius = pick_corner_radius(center_to_point, corner_radii);
     float2 corner_to_point = abs(center_to_point) - half_size;
     float2 corner_center_to_point = corner_to_point + corner_radius;
-    return quad_sdf_impl(corner_center_to_point, corner_radius);
+    return quad_sdf_impl(
+        corner_center_to_point,
+        corner_radius,
+        is_round_corner(corner_radius, half_size));
 }
 
 GradientColor prepare_gradient_color(uint tag, uint color_space, Hsla solid, LinearColorStop colors[2]) {
@@ -442,15 +477,17 @@ float dash_alpha(
 // The components of `point` are expected to be positive.
 //
 // Negative on the outside and positive on the inside.
-float quarter_ellipse_sdf(float2 pt, float2 radii) {
-    // Scale the space to treat the ellipse like a unit circle
+float quarter_ellipse_sdf(float2 pt, float2 radii, bool round_corner) {
+    if (radii.x <= 0.0 || radii.y <= 0.0) {
+        return -1.0;
+    }
+    // Scale the space to treat the ellipse like a unit corner
     float2 circle_vec = pt / radii;
-    float unit_circle_sdf = length(circle_vec) - 1.0;
+    float unit_sdf = round_corner
+        ? (length(circle_vec) - 1.0)
+        : superellipse_unit_sdf(circle_vec);
     // Approximate up-scaling of the length by using the average of the radii.
-    //
-    // TODO: A better solution would be to use the gradient of the implicit
-    // function for an ellipse to approximate a scaling factor.
-    return unit_circle_sdf * (radii.x + radii.y) * -0.5;
+    return unit_sdf * (radii.x + radii.y) * -0.5;
 }
 
 /*
@@ -595,7 +632,8 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
     }
 
     // Signed distance of the point to the outside edge of the quad's border
-    float outer_sdf = quad_sdf_impl(corner_center_to_point, corner_radius);
+    bool round_corner = is_round_corner(corner_radius, half_size);
+    float outer_sdf = quad_sdf_impl(corner_center_to_point, corner_radius, round_corner);
 
     // Approximate signed distance of the point to the inside edge of the quad's
     // border. It is negative outside this edge (within the border), and
@@ -614,11 +652,11 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
         // Fast path for points that must be outside the inner edge
         inner_sdf = -1.0;
     } else if (reduced_border.x == reduced_border.y) {
-        // Fast path for circular inner edge.
+        // Fast path for uniform-width borders.
         inner_sdf = -(outer_sdf + reduced_border.x);
     } else {
         float2 ellipse_radii = max(float2(0.0, 0.0), float2(corner_radius, corner_radius) - reduced_border);
-        inner_sdf = quarter_ellipse_sdf(corner_center_to_point, ellipse_radii);
+        inner_sdf = quarter_ellipse_sdf(corner_center_to_point, ellipse_radii, round_corner);
     }
 
     // Negative when inside the border

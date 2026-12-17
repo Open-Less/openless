@@ -17,5 +17,6 @@ The two desktop workspaces use the same path override. The manifest excludes exa
 - `platform/mac/metal_renderer.rs` retains the Metal backdrop texture across rapid modal toggles before releasing after sustained non-blur idle.
 - `window.rs` exposes `Window::mark_view_dirty_now` so parent views can invalidate a specific cached child `AnyView` in the current frame without disturbing sibling caches or child `GlobalElementId`s.
 - `elements/uniform_list.rs` avoids redundant `measure_item` passes in `request_layout`/`prepaint` and exposes `UniformList::with_item_height` so fixed-height virtual lists skip throwaway row-0 rendering.
+- `platform/{mac/shaders.metal,blade/shaders.wgsl,windows/shaders.hlsl}` render rounded quads, shadows, and sprites with CSS `corner-shape: superellipse(1.25)` (`n = 2^1.25`) continuous corners while keeping pills and circles (`corner_radius >= min(w, h)/2 - 0.5`) geometrically round.
 
 When updating GPUI, retain the upstream license and repeat the native window checks on macOS, Windows, X11 and Wayland. Exercise interrupted transitions, resized windows and the capsule input regions.

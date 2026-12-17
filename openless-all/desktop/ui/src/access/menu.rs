@@ -562,7 +562,7 @@ impl Menu {
                     .px(dp(12.))
                     .gap(dp(8.))
                     .justify_between()
-                    .rounded(dp(10.))
+                    .rounded(crate::widgets::radius::md())
                     .bg(idle_bg)
                     .border_1()
                     .border_color(if shown {
@@ -766,10 +766,13 @@ impl Menu {
                         ))
                         .w_full()
                         .min_h(dp(32.))
-                        .px(dp(10.))
-                        .py(dp(6.))
+                        .px(dp(12.))
+                        .py(dp(8.))
                         .gap(dp(8.))
-                        .rounded(dp(9.))
+                        .rounded(crate::widgets::radius::inner(
+                            crate::widgets::radius::LG,
+                            4.,
+                        ))
                         .flex_shrink_0()
                         .when(is_highlighted, |d| d.bg(item_hover))
                         .when_else(
@@ -876,8 +879,8 @@ impl Menu {
                     |d| d.w(min_w),
                     |d| d.min_w(min_w).max_w(max_w),
                 )
-                .p(dp(5.))
-                .rounded(dp(14.))
+                .p(dp(4.))
+                .rounded(crate::widgets::radius::lg())
                 .bg(popover_bg)
                 .border_1()
                 .border_color(popover_border)
@@ -899,7 +902,7 @@ impl Menu {
                 panel = panel.child(
                     div()
                         .w_full()
-                        .pb(dp(5.))
+                        .pb(dp(4.))
                         .mb(dp(4.))
                         .border_b_1()
                         .border_color(p.line.opacity(0.75))
@@ -907,7 +910,10 @@ impl Menu {
                             Input::new(&input_state)
                                 .prefix(icon("search", 13., p.muted))
                                 .cleanable(true)
-                                .rounded(dp(9.))
+                                .rounded(crate::widgets::radius::inner(
+                                    crate::widgets::radius::LG,
+                                    4.,
+                                ))
                                 .text_size(dp(12.5))
                                 .h(dp(30.)),
                         ),
