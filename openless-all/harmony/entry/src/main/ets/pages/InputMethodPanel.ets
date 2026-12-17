@@ -1,0 +1,60 @@
+import { ImeHeaderBar, ImeExpandedCandidates } from '../components/ime/ImeHeaderBar'
+import { ImeQwertyKeyboard } from '../components/ime/ImeQwertyKeyboard'
+import { ImeT9Keyboard } from '../components/ime/ImeT9Keyboard'
+import { ImeSymbolKeyboard } from '../components/ime/ImeSymbolKeyboard'
+import { ImeFunctionPanels, ImeVoice } from '../components/ime/ImeFunctionPanels'
+import { panelLayout, BOTTOM_SAFE_INSET_VP } from '../inputmethod/PanelLayout'
+
+@Entry({ useSharedStorage: true })
+@Component
+struct InputMethodPanel {
+  @State panel: string = ''
+  @State keyboard: string = '全键'
+  @LocalStorageProp('keyboardPanelActualHeight') heightVp: number = 314
+  @LocalStorageProp('keyboardBottomSafeInset') inset: number = BOTTOM_SAFE_INSET_VP
+  @LocalStorageProp('keyboardLayout') mode: string = 'standard'
+  @LocalStorageProp('numberRowEnabled') @Watch('resize') digits: boolean = true
+  @LocalStorageProp('showNumberRow') fits: boolean = true
+  @LocalStorageProp('chinese') zh: boolean = true
+  @LocalStorageProp('connected') @Watch('reset') connected: boolean = false
+  @LocalStorageProp('voicePhase') @Watch('review') phase: string = 'idle'
+
+  private resize(): void { panelLayout.refresh() }
+  private reset(): void { this.panel = '' }
+  private review(): void {
+    // Auto-commit can pass through review synchronously. Don't replace the keyboard for it.
+    if (this.phase === 'review' || this.phase === 'preview_only') {
+      Promise.resolve().then(() => {
+        if (this.phase === 'review' || this.phase === 'preview_only') this.panel = '语音'
+      })
+    }
+  }
+  // The extension already converted panel pixels to vp. Reserve the bottom inset once.
+  private body(): number { return Math.max(0, this.heightVp - this.inset - 54 - 8) }
+  private numbers(): boolean { return this.digits && this.fits && this.body() >= 154 }
+  private keyHeight(qwerty: boolean = false): number {
+    return Math.max(12, Math.min(46, (this.body() - 18 - (qwerty && this.numbers() ? 34 : 0)) / 4))
+  }
+  build() {
+    Column() {
+      if (this.mode === 'voice') {
+        ImeVoice({ panel: $panel, compact: true })
+      } else {
+        ImeHeaderBar({ panel: $panel })
+        Column() {
+          if (this.panel === '候选') {
+            ImeExpandedCandidates({ panel: $panel })
+          } else if (['数字', '符号', '表情'].includes(this.panel)) {
+            ImeSymbolKeyboard({ panel: $panel, h: this.keyHeight() })
+          } else if (this.panel || this.keyboard === '手写') {
+            ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+          } else if (this.keyboard === '九键' && this.zh) {
+            ImeT9Keyboard({ panel: $panel, h: this.keyHeight() })
+          } else {
+            ImeQwertyKeyboard({ panel: $panel, h: this.keyHeight(true), digits: this.numbers() })
+          }
+        }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(true)
+      }
+    }.width('100%').height('100%').padding({ left: 5, right: 5 }).backgroundColor('#E5E8ED')
+  }
+}
