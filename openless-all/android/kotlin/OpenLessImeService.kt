@@ -257,8 +257,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             render = { draft, rows, hint ->
                 ImeFrameTrace.mark("OL.ime.engine")
                 val presentation = model.presentationSequence
-                // Snapshot the spelling with its rows before a later decode changes the menu.
-                val formatted = model.t9Spelling(draft, rows) ?: decoder.formattedSpelling(draft)
+                val formatted = model.presentedSpelling
                 displayMailbox.offer display@{
                 if (liveIme !== model || !model.canPresent(presentation)) return@display
                 if(!contactsLease.valid()){liveQuarantined=true;stopLiveIme();updateStatus("联系人来源或授权已变更，请重新聚焦");return@display}

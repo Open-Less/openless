@@ -35,6 +35,7 @@ interface ImeLiveDecoder {
     fun nextOffset(raw: String): Int? = null
     fun decodePage(raw: String, offset: Int, single: Boolean): CompletableFuture<ImeDecodedPage> =
         (if (single) decodePrefix(raw) else decodeVariant(raw)).thenApply { ImeDecodedPage(it, emptyMap(), null) }
+    fun formattedSpelling(draft: String): String? = null
     val fullPinyinRecall: Boolean get() = false
     fun partialChoices(raw: String): Map<String, String> = emptyMap()
     fun supersedeSpelling() {}
@@ -120,7 +121,8 @@ class ImeLiveSession(
         doubleSpaceEnabled=doubleSpace;autoSpaceLetters=letters;autoSpaceDigits=digits
         enqueue { command(JSONObject().put("command","configure_ux").put("auto_space_letters",letters).put("auto_space_digits",digits),paint=false) }
     }
-    private data class RenderState(val draft:String, val rows:List<ImeLiveRow>, val hint:String, val candidateEvent: Long? = null)
+    private data class RenderState(val draft:String, val rows:List<ImeLiveRow>, val hint:String, val candidateEvent: Long? = null, val formatted: String? = null)
+    internal val presentedSpelling: String? get() = rendered.formatted
     @Volatile private var rendered = RenderState("", emptyList(), "事务输入就绪")
     @Volatile private var renderedStudio: ImeStudioState? = null
     private val rendererLock=Any()
@@ -130,7 +132,8 @@ class ImeLiveSession(
     private fun render(draft: String, rows: List<ImeLiveRow>, hint: String, candidateEvent: Long? = null) {
         synchronized(rendererLock) {
             if (candidateEvent != null && candidateEvent != epoch.get()) return
-            rendered=RenderState(draft,rows.toList(),hint,candidateEvent)
+            val formatted = if (draft.isEmpty()) null else t9Spelling(draft, rows) ?: decoder.formattedSpelling(draft)
+            rendered=RenderState(draft,rows.toList(),hint,candidateEvent,formatted)
             presentationSequence++
             renderSink(draft,rows,hint)
         }
@@ -1539,12 +1542,15 @@ class ImeLiveSession(
                             val local = segmentRows(raw, partial, emptyList())
                             lastRows = lastRows.filterNot { it.text in partial } + local
                         }
-                        // edit_composition advances the actor revision, but its raw-only
-                        // snapshot has neither the final menu nor Rime syllable boundaries.
-                        // Keep the displayed pair until publish_pro (or segment decode).
-                        val awaitingPinyin = command.optString("command") == "edit_composition" &&
-                            raw.isNotEmpty() && fullPinyinStrip(raw.dropWhile(::isPinyinHan))
-                        if (!blocked && !awaitingPinyin) render(raw, lastRows, "事务候选", candidateEvent)
+                        // Retire old commit handles immediately. Only the display snapshot
+                        // survives until publish_pro supplies the new menu and spelling.
+                        if (command.optString("command") == "edit_composition" && raw.isNotEmpty()) {
+                            val suffix = raw.dropWhile(::isPinyinHan)
+                            val continuing = !english && !literalDraft && rendered.draft.isNotEmpty() &&
+                                (ImePinyinRecall.isSpelling(suffix) || (t9Enabled && suffix.isNotEmpty() && suffix.all { it in '2'..'9' }))
+                            if (fullPinyinStrip(suffix) || continuing) continue
+                        }
+                        if (!blocked) render(raw, lastRows, "事务候选", candidateEvent)
                     }
                 }
             }

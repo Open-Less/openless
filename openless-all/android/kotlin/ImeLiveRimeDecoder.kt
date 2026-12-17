@@ -33,7 +33,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     @Volatile private var menu: Menu? = null
     override fun partialChoices(raw: String): Map<String, String> =
         menu?.takeIf { it.raw == raw.lowercase() }?.partial.orEmpty()
-    internal fun formattedSpelling(draft: String): String? {
+    override fun formattedSpelling(draft: String): String? {
         val prefix = draft.takeWhile(::isPinyinHan)
         val suffix = draft.drop(prefix.length)
         return menu?.takeIf { it.raw == suffix.lowercase() }?.let { prefix + it.preedit }

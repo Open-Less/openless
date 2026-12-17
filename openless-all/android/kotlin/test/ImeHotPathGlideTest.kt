@@ -317,7 +317,10 @@ class ImeHotPathGlideTest {
         } finally { model.close().get(3, TimeUnit.SECONDS) }
     }
 
-    @Test fun pinyinKeepsSegmentedDraftAndMenuUntilNextDecode() {
+    @Test fun pinyinKeepsSegmentedDraftAndMenuUntilNextDecode() = checkPendingSpelling(true)
+    @Test fun continuedSpellingWithoutFullRecallAlsoWaitsForDecode() = checkPendingSpelling(false)
+
+    private fun checkPendingSpelling(fullRecall: Boolean) {
         val snapshot = ImeLiveSnapshot(JSONObject().put("document_revision", "1").put("selection", JSONObject()), "", "")
         val port = object : ImeLivePort {
             override fun capture() = error("No editor IPC")
@@ -329,7 +332,8 @@ class ImeHotPathGlideTest {
         val frames = LinkedBlockingQueue<Pair<String, List<String>>>()
         val started = CompletableFuture<Unit>()
         val pending = CompletableFuture<List<String>>()
-        val model = ImeLiveSession({ op, _, payload ->
+        lateinit var model: ImeLiveSession
+        model = ImeLiveSession({ op, _, payload ->
             val reply = JSONObject().put("ok", true)
             if (op == "dispatch") {
                 val cmd = JSONObject(payload).getJSONObject("command")
@@ -347,17 +351,26 @@ class ImeHotPathGlideTest {
             }
             reply.toString()
         }, port, object : ImeLiveDecoder {
-            override val fullPinyinRecall = true
+            override val fullPinyinRecall = fullRecall
+            override fun formattedSpelling(draft: String) = when {
+                draft == "nihao" && !started.isDone -> "ni hao"
+                draft == "nihaom" && pending.isDone -> "ni hao m"
+                else -> null
+            }
             override fun decode(raw: String): CompletableFuture<List<String>> = when (raw) {
                 "nihao" -> CompletableFuture.completedFuture(listOf("你好"))
                 "nihaom" -> pending.also { started.complete(Unit) }
                 else -> CompletableFuture.completedFuture(emptyList())
             }
-        }, { raw, rows, _ -> frames.offer(raw to rows.map { it.text }) }, {})
+        }, { raw, rows, _ ->
+            frames.offer(ImePinyinDisplay.from(raw, model.presentedSpelling).text to rows.map { it.text })
+        }, {})
         try {
             model.input("nihao")
-            val first = frames.poll(3, TimeUnit.SECONDS)!!
-            assertEquals("nihao", first.first)
+            val first = requireNotNull(frames.poll(3, TimeUnit.SECONDS)).let {
+                if (!fullRecall && "你好" !in it.second) requireNotNull(frames.poll(3, TimeUnit.SECONDS)) else it
+            }
+            assertEquals("ni'hao", first.first)
             assertTrue("你好" in first.second)
             model.input("m")
             started.get(3, TimeUnit.SECONDS)
@@ -366,7 +379,7 @@ class ImeHotPathGlideTest {
             assertEquals(first, frames.poll())
             pending.complete(listOf("你好吗"))
             val next = frames.poll(3, TimeUnit.SECONDS)!!
-            assertEquals("nihaom", next.first)
+            assertEquals("ni'hao'm", next.first)
             assertTrue("你好吗" in next.second)
         } finally { pending.complete(emptyList()); model.close().get(3, TimeUnit.SECONDS) }
     }
