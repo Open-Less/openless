@@ -28,6 +28,8 @@ export struct ImeInk {
   private revision: number = 0
   // 0 idle, 1 gate still undecided, 2 stroke owns the stream, 3 the key path owns it.
   private route: number = 0
+  // Android ImeOverlayInkGate arms only when the down lands on a letter key.
+  private armed: boolean = false
   private originX: number = 0
   private originY: number = 0
   private clear(): void {
@@ -103,12 +105,17 @@ export struct ImeInk {
       return
     }
     if (e.type === TouchType.Down) {
-      this.clear()
+      // Keep earlier strokes: handwriting recognises the whole accumulated set.
+      clearTimeout(this.timer)
+      this.revision++
+      this.choices = []
       this.releaseStroke()
       this.pointer = p.id
       this.originX = p.x
       this.originY = p.y
-      this.route = 1
+      // Only a letter key may turn into ink; the space row keeps its own gestures.
+      this.armed = this.strokes.length < 32 && arbiter.letter(p.windowX, p.windowY)
+      this.route = this.armed ? 1 : 3
       arbiter.touch(e, this.draft, this.distance, this.delay)
       return
     }
@@ -123,8 +130,17 @@ export struct ImeInk {
       return
     }
     if (this.route !== 1) return
+    // Releasing never starts a stroke: the key still owns its tap or alternate.
+    if (e.type === TouchType.Up) {
+      arbiter.touch(e, this.draft, this.distance, this.delay)
+      this.route = 0
+      this.pointer = -1
+      this.armed = false
+      this.releaseStroke()
+      return
+    }
     // A held key already opened its own popup/gesture: never convert it to ink later.
-    if (!arbiter.pending(p.id)) {
+    if (!this.armed || !arbiter.pending(p.id)) {
       this.route = 3
       arbiter.touch(e, this.draft, this.distance, this.delay)
       return

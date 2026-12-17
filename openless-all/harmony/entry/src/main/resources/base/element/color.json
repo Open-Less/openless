@@ -138,6 +138,34 @@
       "value": "#DFE8FF"
     },
     {
+      "name": "ime_function_stroke",
+      "value": "#0D000000"
+    },
+    {
+      "name": "ime_enter_shadow",
+      "value": "#3F000000"
+    },
+    {
+      "name": "ime_accent_foreground",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "ime_popup_accent_foreground",
+      "value": "#DADCE0"
+    },
+    {
+      "name": "ime_key_popup_background",
+      "value": "#FCFDFD"
+    },
+    {
+      "name": "ime_numeric_enter",
+      "value": "#C4C8CF"
+    },
+    {
+      "name": "ime_error",
+      "value": "#D70015"
+    },
+    {
       "name": "ol_bg",
       "value": "#F1F3F5"
     },

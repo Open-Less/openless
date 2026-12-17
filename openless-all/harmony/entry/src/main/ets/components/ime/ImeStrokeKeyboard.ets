@@ -1,9 +1,12 @@
 import { util } from '@kit.ArkTS'
 import { inputSession as session } from '../../inputmethod/InputSession'
+import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeKey } from './ImeKey'
 
 const MARKS = '一丨丿丶乙＊'
 const CODES = 'hspnz*'
+const PUNCTUATION: string[] = ['，', '。', '？', '！']
+const STROKES: string[][] = [['一', '丨', '丿'], ['丶', '乙', '通配'], ['123', '分词', '语音']]
 
 @Component
 export struct ImeStrokeKeyboard {
@@ -13,7 +16,6 @@ export struct ImeStrokeKeyboard {
   @State words: string[] = []
   @State status: string = '正在加载笔画…'
   private table: string[] = []
-  private rows: string[][] = [['一', '丨', '丿', '删除'], ['丶', '乙', '＊', '重输'], ['123', '，', '。', '语音']]
 
   aboutToAppear(): void { this.load() }
   private async load(): Promise<void> {
@@ -55,6 +57,8 @@ export struct ImeStrokeKeyboard {
   private press(key: string): void {
     const index = MARKS.indexOf(key)
     if (index >= 0) this.lookup(this.code + CODES.charAt(index))
+    else if (key === '通配') this.lookup(this.code + '*')
+    else if (key === '分词') session.insert("'")
     else if (key === '重输') this.lookup('')
     else if (key === '删除') {
       if (this.code) this.lookup(this.code.slice(0, -1))
@@ -62,6 +66,11 @@ export struct ImeStrokeKeyboard {
     } else if (key === '123') this.panel = '数字'
     else if (key === '语音') this.panel = key
     else this.choose(key)
+  }
+  private strike(label: string): string {
+    // ImeStrokePanel: stroke glyphs and the space bar use the key colour; every
+    // command and punctuation cell uses the auxiliary colour.
+    return MARKS.includes(label) || label === '通配' ? '#FCFDFD' : '#BEC1C6'
   }
   build() {
     Column({ space: 6 }) {
@@ -79,20 +88,39 @@ export struct ImeStrokeKeyboard {
           }
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).align(Alignment.Start)
       }.height(30).width('100%')
-      ForEach(this.rows, (row: string[]) => {
-        Row({ space: 4 }) {
-          ForEach(row, (key: string) => {
-            ImeKey({ label: key, labelSize: key.length > 1 ? 15 : 20,
-              color: key === '＊' || key.length === 1 ? '#FCFDFD' : '#BEC1C6', tap: () => this.press(key) })
+      // ImeStrokePanel.buildStrokeBody: punctuation rail 13.5%, stroke grid 69%,
+      // action rail 17.5% — a three-column body, never a flat 4x3 grid.
+      Row({ space: 3 }) {
+        Column({ space: 2 }) {
+          ForEach(PUNCTUATION, (mark: string) => {
+            ImeKey({ label: mark, labelSize: 17, flat: true, radius: 9, color: '#BEC1C6',
+              punctuation: true, tap: () => session.insertSymbol(mark) })
           })
-        }.width('100%').layoutWeight(1)
-      })
+        }.width('13.5%').height('100%').padding(1).borderRadius(6).backgroundColor(ImeTheme.functionKey)
+        Column({ space: 4 }) {
+          ForEach(STROKES, (row: string[]) => {
+            Row({ space: 4 }) {
+              ForEach(row, (key: string) => {
+                ImeKey({ label: key, labelSize: MARKS.includes(key) ? 26 : 15, flat: true, radius: 9,
+                  color: this.strike(key),
+                  tap: () => this.press(key) })
+              })
+            }.width('100%').layoutWeight(1)
+          })
+        }.layoutWeight(1).height('100%')
+        Column({ space: 2 }) {
+          ImeKey({ label: '⌫', labelSize: 22, flat: true, radius: 9, color: '#BEC1C6', tap: () => this.press('删除') })
+          ImeKey({ label: '重输', labelSize: 15, flat: true, radius: 9, color: '#BEC1C6', tap: () => this.press('重输') })
+          ImeKey({ label: '↵', labelSize: 22, flat: true, radius: 9, color: '#BEC1C6', tap: () => session.enter() })
+        }.width('17.5%').height('100%')
+      }.width('100%').layoutWeight(3)
       Row({ space: 4 }) {
-        ImeKey({ label: '符', color: '#BEC1C6', tap: () => { this.panel = '符号' } })
-        ImeKey({ label: '空格', weight: 2, hold: 'voice', tap: () => { if (this.code) this.choose(this.words[0]); else session.space() } })
-        ImeKey({ label: '中', language: true, tap: () => session.toggleLanguage() })
-        ImeKey({ label: '回车', labelSize: 15, color: '#BEC1C6', tap: () => session.enter() })
+        ImeKey({ label: '符', labelSize: 15, flat: true, radius: 9, color: '#BEC1C6', tap: () => { this.panel = '符号' } })
+        ImeKey({ label: '空格', labelSize: 15, weight: 2.4, micSpace: false, flat: true, radius: 9, hold: 'voice',
+          tap: () => { if (this.code) this.choose(this.words[0]); else session.space() } })
+        ImeKey({ label: '中', language: true, flat: true, radius: 9, tap: () => session.toggleLanguage() })
+        ImeKey({ label: '回车', labelSize: 15, flat: true, radius: 9, color: '#BEC1C6', tap: () => session.enter() })
       }.width('100%').layoutWeight(1)
-    }.width('100%').height(this.h * 4 + 18)
+    }.width('100%').height('100%')
   }
 }

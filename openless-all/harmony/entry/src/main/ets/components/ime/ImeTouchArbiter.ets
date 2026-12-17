@@ -69,6 +69,16 @@ export class ImeTouchArbiter {
     return !!c && !c.done && !c.cancelled && !c.multi && !c.swipe && !c.popup && !c.held
   }
 
+  /**
+   * Overlay handwriting may only start on a single Latin letter key, mirroring
+   * Android's ImeOverlayInkGate eligibility check.
+   */
+  letter(x: number, y: number): boolean {
+    const key = this.hit(x, y, '')
+    if (!key || key.code.length !== 1) return false
+    return key.code >= 'a' && key.code <= 'z'
+  }
+
   private hit(x: number, y: number, raw: string): KeyTarget | undefined {
     const next = continuations(raw)
     let best: KeyTarget | undefined = undefined

@@ -73,7 +73,7 @@ export struct ImeSymbolKeyboard {
       if (row === 2) {
         ImeKey({ label: '⌫', color: '#BEC1C6', weight: 1.5, tap: () => session.backspace() })
       }
-    }.width('100%').height(this.h)
+    }.width('100%').layoutWeight(1)
   }
 
   @Builder categories() {
@@ -82,49 +82,82 @@ export struct ImeSymbolKeyboard {
       ForEach(ICONS, (icon: string, i: number) => {
         Stack() {
           if (this.category === i) {
-            Row() {}.width('92%').constraintSize({ maxWidth: this.h * 0.92 }).aspectRatio(1)
+            Row() {}.width('92%').aspectRatio(1).constraintSize({ maxWidth: this.h * 0.92 })
               .borderRadius(this.h).backgroundColor(ImeTheme.separator)
           }
-          Text(icon).fontSize('17vp').maxLines(1).fontColor(i === this.category ? ImeTheme.label : ImeTheme.secondary)
+          // Android keeps every category glyph in the secondary ink colour; the
+          // separator disc alone marks the selection.
+          Text(icon).fontSize('19vp').maxLines(1).fontColor(ImeTheme.secondary)
         }.layoutWeight(1).height('100%').accessibilityText('符号分类：' + TITLES[i])
           .onClick(() => { this.category = i })
       })
-    }.width('100%').height(this.h)
+    }.width('100%').layoutWeight(1)
+  }
+
+  // ImeKeyboardLayouts.numbersRows + ImeNumericGeometry: a 5-column keypad, not
+  // three even rows. Left rail + - * /, 3x3 digits, right rail ⌫ @ ., then the
+  // bottom command row.
+  @Builder numericKey(label: string, size: number, gray: boolean, action: () => void) {
+    ImeKey({ label: label, labelSize: size, numeric: true, depth: 1,
+      color: gray ? '#BEC1C6' : '#FCFDFD', preview: true, tap: action })
+  }
+  @Builder numbers() {
+    Column({ space: 4 }) {
+      Row({ space: 4 }) {
+        Column({ space: 4 }) {
+          this.numericKey('+', 13, true, () => session.actorLiteral('+'))
+          this.numericKey('-', 13, true, () => session.actorLiteral('-'))
+          this.numericKey('*', 13, true, () => session.actorLiteral('*'))
+          this.numericKey('/', 13, true, () => session.actorLiteral('/'))
+        }.width('20%').height('100%')
+        Column({ space: 4 }) {
+          ForEach([['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9']], (row: string[]) => {
+            Row({ space: 4 }) {
+              ForEach(row, (d: string) => {
+                this.numericKey(d, 17, false, () => session.actorLiteral(d))
+              })
+            }.width('100%').layoutWeight(1)
+          })
+        }.layoutWeight(1).height('100%')
+        Column({ space: 4 }) {
+          ImeKey({ label: '⌫', numeric: true, depth: 1, color: '#BEC1C6', tap: () => session.backspace() })
+          this.numericKey('@', 13, true, () => session.actorLiteral('@'))
+          this.numericKey('.', 17, false, () => session.insertDecimal())
+        }.width('20%').height('100%')
+      }.width('100%').layoutWeight(3)
+      Row({ space: 4 }) {
+        this.numericKey('符号', 13, true, () => { this.panel = '符号' })
+        ImeKey({ label: '空格', labelSize: 13, numeric: true, depth: 1, micSpace: false, color: '#BEC1C6', tap: () => session.space() })
+        this.numericKey('0', 17, false, () => session.actorLiteral('0'))
+        ImeKey({ label: '返回', labelSize: 13, numeric: true, depth: 1, numericEnter: true, tap: () => { this.panel = '' } })
+        this.numericKey('回车', 13, true, () => session.enter())
+      }.width('100%').layoutWeight(1)
+    }.width('100%').height('100%')
   }
 
   private otherRows(): string[] {
-    return this.panel === '数字' ? ['+ 1 2 3 ⌫', '- 4 5 6 @', '* 7 8 9 .'] :
-      ['😀 😄 😂 😊 😍 😘 😎 😭', '👍 👏 🤝 🙏 💪 🎉 ✨ 🔥', '❤️ 💚 🌹 ☀️ ☕ 🎂 🥳 ⌫']
+    return ['😀 😄 😂 😊 😍 😘 😎 😭', '👍 👏 🤝 🙏 💪 🎉 ✨ 🔥', '❤️ 💚 🌹 ☀️ ☕ 🎂 🥳 ⌫']
   }
-  @Builder otherPages() {
+  @Builder emoji() {
     ForEach(this.otherRows(), (row: string) => {
       Row({ space: 4 }) {
         ForEach(row.split(' '), (key: string, i: number) => {
-          ImeKey({ label: key, preview: key !== '⌫', depth: this.panel === '数字' ? 1 : 3,
-            labelSize: this.panel === '数字' ? 18 : 20,
+          ImeKey({ label: key, preview: key !== '⌫', labelSize: 20,
             edge: i === 0 ? 1 : i === row.split(' ').length - 1 ? -1 : 0,
-            color: key === '⌫' || (this.panel === '数字' && (i === 0 || i === 4)) ? '#BEC1C6' : '#FCFDFD',
+            color: key === '⌫' ? '#BEC1C6' : '#FCFDFD',
             tap: () => {
               if (key === '⌫') session.backspace()
-              else if (key === '.') session.insertDecimal()
               else session.actorLiteral(key)
             } })
         })
-      }.width('100%').height(this.h)
+      }.width('100%').layoutWeight(1)
     })
     Row({ space: 4 }) {
-      if (this.panel === '数字') {
-        ImeKey({ label: '/', color: '#BEC1C6', tap: () => session.actorLiteral('/') })
-        ImeKey({ label: '符号', labelSize: 15, color: '#BEC1C6', tap: () => { this.panel = '符号' } })
-        ImeKey({ label: '空格', tap: () => session.space() })
-        ImeKey({ label: '0', preview: true, tap: () => session.actorLiteral('0') })
-      } else {
-        ImeKey({ label: '123', tap: () => { this.panel = '数字' } })
-        ImeKey({ label: '空格', weight: 2, tap: () => session.space() })
-      }
+      ImeKey({ label: '123', color: '#BEC1C6', tap: () => { this.panel = '数字' } })
+      ImeKey({ label: '空格', weight: 2, micSpace: false, tap: () => session.space() })
       ImeKey({ label: '返回', labelSize: 15, color: '#1CC58E', tap: () => { this.panel = '' } })
       ImeKey({ label: '回车', labelSize: 15, color: '#BEC1C6', tap: () => session.enter() })
-    }.height(this.h).width('100%')
+    }.width('100%').layoutWeight(1)
   }
   build() {
     Column({ space: 6 }) {
@@ -133,9 +166,11 @@ export struct ImeSymbolKeyboard {
         this.symbolRow(1)
         this.symbolRow(2)
         this.categories()
+      } else if (this.panel === '数字') {
+        this.numbers()
       } else {
-        this.otherPages()
+        this.emoji()
       }
-    }.width('100%')
+    }.width('100%').height('100%')
   }
 }

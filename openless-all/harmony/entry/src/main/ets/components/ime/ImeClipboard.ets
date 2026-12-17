@@ -21,52 +21,63 @@ export struct ImeClipboard {
     Row({ space: 12 }) {
       Text(item.pinned ? '取消置顶' : '置顶').onClick(() => session.pinClipboardItem(item.id))
       Text('复制').onClick(() => session.copyClipboardItem(item.id))
-      Text('删除').fontColor('#D70015').onClick(() => session.deleteClipboardItem(item.id))
+      Text('删除').fontColor(ImeTheme.error).onClick(() => session.deleteClipboardItem(item.id))
     }.padding(10)
   }
   build() {
     Column({ space: 6 }) {
+      // Android centres the 34 dp tab capsule between the header controls and
+      // reserves the trailing edge for the phrase add button.
       Row() {
+        Text('读取').fontSize(14).fontColor(ImeTheme.label).height(34).padding({ left: 8, right: 8 })
+          .onClick(() => session.pasteClipboard(true))
+        Blank()
+        // The capsule owns the key background; the accent pill slides underneath
+        // the two labels, so the labels must be built after the pill.
         Stack({ alignContent: Alignment.Start }) {
-          Row().width(84).height(30).backgroundColor('#1CC58E').borderRadius(16)
+          Row().width(84).height(30).backgroundColor(ImeTheme.accent).borderRadius(14)
             .translate({ x: this.phrases ? 84 : 0 }).animation({ duration: 160 })
           Row() {
             ForEach(['剪贴板', '常用语'], (title: string, i: number) => {
-              Text(title).width(84).height(32).textAlign(TextAlign.Center).fontSize(14)
+              Text(title).width(84).height(30).textAlign(TextAlign.Center).fontSize(14)
                 .fontColor(this.phrases === (i === 1) ? Color.White : ImeTheme.label)
                 .onClick(() => { this.phrases = i === 1 })
             })
           }
-        }.backgroundColor(ImeTheme.key).borderRadius(16)
+        }.backgroundColor(ImeTheme.key).borderRadius(17).padding(2)
         .gesture(PanGesture({ direction: PanDirection.Horizontal }).onActionEnd((e: GestureEvent) => {
           this.phrases = e.offsetX > 0
         }))
-        Text(this.phrases ? '管理' : '读取').margin({ left: 14 }).onClick(() => {
-          if (this.phrases) session.settings()
-          else session.pasteClipboard(true)
-        })
-      }
+        Blank()
+        Text(this.phrases ? '＋' : '').fontSize(20).fontColor(ImeTheme.label).width(36).height(34)
+          .textAlign(TextAlign.Center)
+          .accessibilityText(this.phrases ? '新增常用语' : '')
+          .onClick(() => { if (this.phrases) session.settings() })
+      }.width('100%').height(38).alignItems(VerticalAlign.Center)
       if (this.preview) {
         Text(this.preview).maxLines(3)
         Row({ space: 24 }) {
           Button('取消').backgroundColor(ImeTheme.functionKey).fontColor(ImeTheme.label).onClick(() => session.cancelClipboardPreview(this.lease))
-          Button('粘贴').backgroundColor('#1CC58E').onClick(() => session.confirmClipboardPreview(this.lease))
+          Button('粘贴').backgroundColor(ImeTheme.accent).onClick(() => session.confirmClipboardPreview(this.lease))
         }
       } else {
         List({ space: 5 }) {
           if (this.phrases) {
             ForEach(this.snippets(), (s: LiveSnippet) => {
               ListItem() {
-                Text(s.template).width('100%').padding(10).onClick(() => session.actorLiteral(s.template))
-              }.backgroundColor(ImeTheme.key).borderRadius(8)
+                Text(s.template).width('100%').fontSize(16).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .constraintSize({ minHeight: 48 }).onClick(() => session.actorLiteral(s.template))
+              }.backgroundColor(ImeTheme.key).borderRadius(9)
             })
             if (!this.snippets().length) { ListItem() { Text('暂无常用语') } }
           } else {
             ForEach(this.entries, (item: ClipboardEntry) => {
               ListItem() {
-                Text((item.pinned ? '★ ' : '') + item.text).maxLines(2).padding(10).width('100%')
+                Text((item.pinned ? '↑  ' : '') + item.text).maxLines(2).fontSize(16)
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 }).width('100%')
+                  .constraintSize({ minHeight: 48 })
                   .onClick(() => session.pasteClipboardItem(item.id))
-              }.backgroundColor(ImeTheme.key).borderRadius(8).swipeAction({ end: this.actions(item) })
+              }.backgroundColor(ImeTheme.key).borderRadius(9).swipeAction({ end: this.actions(item) })
             })
             if (!this.entries.length) { ListItem() { Text(this.status || '暂无剪贴板记录') } }
           }

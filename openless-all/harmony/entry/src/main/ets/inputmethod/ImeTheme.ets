@@ -24,4 +24,5 @@ export class ImeTheme {
   static readonly panel: Resource = $r('app.color.ime_panel_surface');
   static readonly elevated: Resource = $r('app.color.ime_panel_elevated');
   static readonly selected: Resource = $r('app.color.ime_panel_selected');
+  static readonly error: Resource = $r('app.color.ime_error');
 }

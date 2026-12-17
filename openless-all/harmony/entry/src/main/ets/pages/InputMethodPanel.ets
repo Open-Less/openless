@@ -33,6 +33,28 @@ struct InputMethodPanel {
   }
   private resize(): void { panelLayout.refresh() }
   private reset(): void { this.panel = '' }
+  // Android swipeInputMode(): STROKE -> CLIPBOARD -> ENGLISH, clamped at both ends.
+  private modeIndex(): number {
+    if (!this.zh) return 2
+    if (this.keyboard === '笔画键盘') return 0
+    if (this.panel === '剪贴板') return 1
+    return -1
+  }
+  private stepMode(direction: number): void {
+    const current = this.modeIndex()
+    const next = Math.max(0, Math.min(2, current < 0 ? (direction > 0 ? 1 : 0) : current + direction))
+    if (next === 0) {
+      this.panel = ''
+      this.keyboard = '笔画键盘'
+      if (!this.zh) session.toggleLanguage()
+    } else if (next === 1) {
+      this.panel = '剪贴板'
+    } else {
+      this.panel = ''
+      this.keyboard = '全键'
+      if (this.zh) session.toggleLanguage()
+    }
+  }
   private review(): void {
     if (this.phase === 'outcome_unknown') { this.panel = '语音'; return }
     // Auto-commit can pass through review synchronously. Don't replace the keyboard for it.
@@ -46,12 +68,16 @@ struct InputMethodPanel {
   private body(): number { return Math.max(0, this.heightVp - this.inset - 54 - 8) }
   private numbers(): boolean { return this.digits && this.fits && this.body() >= 154 }
   // Android splits the letter grid into equal rows, so an enabled number row is a
-  // full key row instead of a short strip.
-  private rows(qwerty: boolean): number { return qwerty && this.numbers() ? 5 : 4 }
+  // full key row instead of a short strip. The numeric layer also has five rows.
+  private rows(qwerty: boolean): number {
+    if (this.panel === '数字') return 5
+    return qwerty && this.numbers() ? 5 : 4
+  }
   private keyHeight(qwerty: boolean = false): number {
     // The qwerty column also holds the optional number row, so it owns one more gutter.
-    const gaps = qwerty && this.numbers() ? 24 : 18
-    return Math.max(12, Math.min(46, (this.body() - gaps) / this.rows(qwerty)))
+    const gaps = qwerty && this.numbers() ? 24 : this.panel === '数字' ? 24 : 18
+    // Android lets the grid fill the body; only clamp absurd values on tablets.
+    return Math.max(12, Math.min(64, (this.body() - gaps) / this.rows(qwerty)))
   }
   build() {
     Column() {
@@ -61,7 +87,7 @@ struct InputMethodPanel {
         if (this.panel === '符号') {
           ImeSymbolBar({ panel: $panel, locked: $symbolsLocked })
         } else {
-          ImeHeaderBar({ panel: $panel })
+          ImeHeaderBar({ panel: $panel, onStep: (direction: number) => this.stepMode(direction) })
         }
         Column() {
           if (this.panel === '候选') {

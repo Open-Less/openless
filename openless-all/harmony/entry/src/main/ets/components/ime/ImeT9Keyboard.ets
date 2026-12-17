@@ -56,16 +56,16 @@ export struct ImeT9Keyboard {
                 } })
             })
             ImeKey({ label: this.actions[row], color: '#BEC1C6', tap: () => this.action(row) })
-          }.width('100%').height(this.h)
+          }.width('100%').layoutWeight(1)
         })
         Row({ space: 4 }) {
           ImeKey({ label: '符号', color: '#BEC1C6', tap: () => { this.panel = '符号' } })
-          ImeKey({ label: this.holding ? '松开发送' : '空格', hold: 'voice', tap: () => session.space() })
+          ImeKey({ label: this.holding ? '松开发送' : '空格', micSpace: false, hold: 'voice', tap: () => session.space() })
           ImeKey({ label: '中', language: true, tap: () => session.toggleLanguage() })
           ImeKey({ label: this.enter, color: '#BEC1C6', tap: () => session.enter() })
-        }.width('100%').height(this.h)
+        }.width('100%').layoutWeight(1)
       }.layoutWeight(1)
       .onTouch((e: TouchEvent) => this.arbiter.touch(e, this.draft, this.swipe ? this.distance : 0, this.delay))
-    }.height(this.h * 4 + 18).width('100%')
+    }.height('100%').width('100%')
   }
 }

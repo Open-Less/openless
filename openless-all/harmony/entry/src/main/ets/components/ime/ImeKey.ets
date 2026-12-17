@@ -19,6 +19,16 @@ export struct ImeKey {
   @Prop hold: string = ''
   // Android numeric layers use a 1 dp shadow strip and a flatter cap; letters use 3 dp.
   @Prop depth: number = 3
+  // Android insets numeric caps by 2 x 1.5 dp inside the untouched hit box.
+  @Prop numeric: boolean = false
+  // Only the letter layers paint a microphone on the space bar; T9, numeric and
+  // stroke layers keep the "空格" label.
+  @Prop micSpace: boolean = true
+  // Stroke panel keys are flat, wider-radius caps (ImeActionButton), not keycaps.
+  @Prop flat: boolean = false
+  @Prop radius: number = 5.5
+  // The numeric layer's return-to-letters key uses its own grey, never the accent.
+  @Prop numericEnter: boolean = false
   @LocalStorageProp('swipeSymbols') swipe: boolean = true
   @LocalStorageProp('keyPopup') popup: boolean = true
   @LocalStorageProp('secondaryPreview') showHint: boolean = true
@@ -27,6 +37,7 @@ export struct ImeKey {
   @LocalStorageProp('inkActive') inkStroke: boolean = false
   @State pressed: boolean = false
   @State sliding: boolean = false
+  @State keyWidth: number = 0
   tap: () => void = () => {}
   arbiter?: ImeTouchArbiter
   code: string = ''
@@ -34,6 +45,7 @@ export struct ImeKey {
   private timer: number = -1
 
   private measure(area: Area): void {
+    this.keyWidth = Number(area.width)
     this.arbiter?.register(this.code, area, (active: boolean, secondary: boolean) => {
       this.pressed = active
       this.alternate = secondary ? this.hint : ''
@@ -51,15 +63,27 @@ export struct ImeKey {
   // Mirror ImePalette: pressed function/enter caps flatten to the key colour,
   // every other cap sinks to the pressed colour.
   private cap(): ResourceColor {
-    if (this.pressed) return this.function() || this.color === '#1CC58E' ? ImeTheme.key : ImeTheme.action
+    if (this.pressed) return this.function() || this.color === '#1CC58E' || this.numericEnter ? ImeTheme.key : ImeTheme.action
+    // An armed shift key reads as a normal key cap, not as a function key.
+    if (this.shiftState > 0) return ImeTheme.key
+    if (this.numericEnter) return $r('app.color.ime_numeric_enter')
     if (this.function()) return ImeTheme.functionKey
     return this.color === '#FCFDFD' ? ImeTheme.key : this.color === '#1CC58E' ? ImeTheme.accent : this.color
   }
 
   private capShadow(): ResourceColor {
-    if (this.pressed) return Color.Transparent
+    if (this.pressed || this.flat) return Color.Transparent
+    if (this.color === '#1CC58E') return $r('app.color.ime_enter_shadow')
     return this.color === '#FCFDFD' ? ImeTheme.shadow : $r('app.color.ime_function_shadow')
   }
+
+  private capStroke(): ResourceColor {
+    if (this.flat) return Color.Transparent
+    if (this.pressed) return '#55FFFFFF'
+    return this.function() ? $r('app.color.ime_function_stroke') : ImeTheme.stroke
+  }
+
+  private capRadius(): number { return this.radius }
 
   /** Android paints the secondary glyph in the top-right corner, not above the letter. */
   private showSecondary(): boolean {
@@ -79,8 +103,13 @@ export struct ImeKey {
     return code >= 48 && code <= 57 ? '24vp' : '27vp'
   }
 
+  /** Android sizes the popup as keyWidth + 72 design units and leaves a gap above the cap. */
+  private popupWidth(): number {
+    return this.keyWidth > 0 ? Math.max(48, this.keyWidth + 24) : 52
+  }
+
   private ink(): ResourceColor {
-    return this.color === '#1CC58E' ? '#FFFFFF' : ImeTheme.label
+    return this.color === '#1CC58E' ? $r('app.color.ime_accent_foreground') : ImeTheme.label
   }
 
   private secondaryInk(): ResourceColor {
@@ -190,16 +219,22 @@ export struct ImeKey {
         if (this.shiftState === 2) { Rect().width(13).height(2).fill('#1CC58E') }
       }
     } else if (this.language) {
+      // Android renders 中/英 (never "EN"): the target language is named in Chinese.
       Text() {
-        Span(this.label).fontWeight(FontWeight.Bold).fontColor(this.ink()).fontSize('15vp')
-        Span(this.label === '中' ? '/EN' : '/中').fontColor(this.secondaryInk()).fontSize('11vp')
+        Span(this.label === '中' ? '中' : '英').fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize('15vp')
+        Span(this.label === '中' ? '/英' : '/中').fontColor(this.secondaryInk()).fontSize('11vp')
       }.maxLines(1)
-    } else if (this.label === '空格') {
+    } else if (this.label === '空格' && this.micSpace) {
       if (this.sliding) {
         Text('◀ 移动光标 ▶').fontSize('10vp').maxLines(1).fontColor(ImeTheme.accent)
       } else {
         SymbolGlyph($r('sys.symbol.mic')).fontSize('17vp').fontColor([this.secondaryInk()])
       }
+    } else if (this.label === '⌫') {
+      // ImeTypingPanel.drawBackspaceIcon: outline arrow with an X, never a font glyph.
+      Path().width(26).height(18)
+        .commands('M7.5 0 L26 0 L26 18 L7.5 18 L0 9 Z M13.5 6 L19.5 12 M19.5 6 L13.5 12')
+        .stroke(this.ink()).strokeWidth(1.8).fill(Color.Transparent)
     } else if (this.punctuation) {
       // Center the ink rather than the font's full-width punctuation advance.
       Stack() {
@@ -234,25 +269,30 @@ export struct ImeKey {
       Column() {
         Stack() {
           this.face()
-        }.width('100%').layoutWeight(1).borderRadius(5.5).backgroundColor(this.cap())
-        .border({ width: 0.5, color: this.pressed ? '#55FFFFFF' : ImeTheme.stroke })
-        .translate({ y: this.pressed ? 1 : 0 })
-        Row().width('100%').height(this.depth).borderRadius(5.5).backgroundColor(this.capShadow())
+        }.width('100%').layoutWeight(1).borderRadius(this.capRadius()).backgroundColor(this.cap())
+        .border({ width: this.flat ? 0 : 0.5, color: this.capStroke() })
+        .translate({ y: this.pressed && !this.flat ? 1 : 0 })
+        if (!this.flat) {
+          Row().width('100%').height(this.depth).borderRadius(this.capRadius()).backgroundColor(this.capShadow())
+        }
       }.width('100%').height('100%')
+      .padding(this.numeric ? { left: 2, right: 2, top: 1.5, bottom: 1.5 } : { left: 0, right: 0, top: 0, bottom: 0 })
       if (this.preview && this.popup && this.pressed) {
-        Text(this.alternate || this.label).fontSize(this.popupSize()).fontColor(this.alternate ? '#FFFFFF' : this.ink())
+        Text(this.alternate || this.label).fontSize(this.popupSize())
+          .fontColor(this.alternate ? $r('app.color.ime_popup_accent_foreground') : this.ink())
           .fontWeight(this.alternate ? FontWeight.Medium : FontWeight.Normal)
           .textAlign(TextAlign.Center).maxLines(1).minFontSize('12vp').maxFontSize(this.popupSize())
-          .width(52).height(34)
-          .backgroundColor(this.alternate ? ImeTheme.accent : ImeTheme.key)
-          .borderRadius(this.alternate ? 11 : 12)
+          .width(this.popupWidth()).height(32)
+          .backgroundColor(this.alternate ? ImeTheme.accent : $r('app.color.ime_key_popup_background'))
+          .borderRadius(this.alternate ? 11 : 5)
           .border({ width: 0.5, color: ImeTheme.separator })
           .shadow({ radius: 8, color: '#33000000', offsetY: 3 })
-          .position({ x: '50%', y: 0 }).translate({ x: -26 + this.edge * 14, y: -26 })
+          .position({ x: '50%', y: 0 })
+          .translate({ x: -this.popupWidth() / 2 + this.edge * 14, y: -45 })
           .hitTestBehavior(HitTestMode.None)
       }
     }
-    .height('100%').layoutWeight(this.weight).borderRadius(5.5).clip(false)
+    .height('100%').layoutWeight(this.weight).borderRadius(this.radius).clip(false)
     .accessibilityText(this.language ? `${this.label}，切换语言` : this.label)
     .onAreaChange((previous: Area, current: Area) => this.measure(current))
     .onTouch((e: TouchEvent) => this.touch(e))

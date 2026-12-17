@@ -89,6 +89,9 @@ export struct ImeHeaderBar {
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('actorRows') rows: LiveRow[] = []
   @LocalStorageProp('candidates') words: string[] = []
+  // Android ImeKeyboardHeader.onModeStep: left/right swipe steps the input mode,
+  // a downward drag dismisses the keyboard.
+  onStep: (direction: number) => void = (direction: number) => {}
   @Builder brand() {
     Image($r('app.media.openless_icon')).width(26).height(26).borderRadius(6).objectFit(ImageFit.Contain)
   }
@@ -135,5 +138,12 @@ export struct ImeHeaderBar {
         }.height(38).width('100%').justifyContent(FlexAlign.SpaceBetween).padding({ left: 4, right: 4 })
       }
     }.height(54).width('100%')
+    .gesture(PanGesture({ direction: PanDirection.All, distance: 40 })
+      .onActionEnd((event: GestureEvent) => {
+        const dx = event.offsetX
+        const dy = event.offsetY
+        if (dy > 100 && dy > Math.abs(dx) * 1.2) session.hide()
+        else if (Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 1.4) this.onStep(dx < 0 ? 1 : -1)
+      }))
   }
 }

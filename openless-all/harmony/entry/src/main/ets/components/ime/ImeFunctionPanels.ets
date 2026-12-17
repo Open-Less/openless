@@ -40,7 +40,7 @@ export struct ImeVoice {
         Button(this.phase === 'idle' ? '录音' : this.phase === 'recording' ? '停止' : this.phase === 'review' ? '上屏' :
           this.canCopy() ? '复制' : '…',
           { type: ButtonType.Circle }).width(this.compact ? 52 : 72).aspectRatio(1)
-          .backgroundColor(this.phase === 'recording' ? '#D70015' : '#1CC58E').enabled(this.canCopy() || ['idle', 'recording', 'review'].includes(this.phase))
+          .backgroundColor(this.phase === 'recording' ? ImeTheme.error : ImeTheme.accent).enabled(this.canCopy() || ['idle', 'recording', 'review'].includes(this.phase))
           .onClick(() => {
             if (this.canCopy()) session.copyVoice()
             else this.record()
@@ -206,7 +206,7 @@ export struct ImeFunctionPanels {
                 .borderRadius(14).width('100%').layoutWeight(1)
             }.padding({ left: 4, right: 4, top: 4, bottom: 22 }).height('100%').width('100%')
           })
-        }.loop(false).height(Math.min(152, this.h * 4 + 18)).width('100%')
+        }.loop(false).indicator(true).height('100%').width('100%')
       } else if (this.panel === '键盘') {
         if (this.notice) { Text(this.notice).fontSize('13vp').maxLines(2).fontColor(ImeTheme.label) }
         Column() { this.grid(this.layouts, 3) }.padding(10).backgroundColor(ImeTheme.panel)
