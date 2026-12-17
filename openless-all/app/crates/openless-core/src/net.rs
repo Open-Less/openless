@@ -70,6 +70,32 @@ pub fn http() -> reqwest::Client {
     })
 }
 
+/// Warm HTTP response latency, not DNS/TLS setup or a marketplace listing download.
+#[cfg(target_os = "linux")]
+pub async fn linux_network_latency() -> Option<u64> {
+    let url = format!("{}/packs?limit=1", crate::MARKETPLACE_BASE_URL);
+    warm_latency(anonymous_no_redirect_http(), &url).await
+}
+
+#[cfg(target_os = "linux")]
+async fn warm_latency(client: HttpClient, url: &str) -> Option<u64> {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        // HEAD has no response body, so the pool can immediately reuse the connection.
+        let probe = || async {
+            let response = client.head(url).send().await.ok()?;
+            // A GET-only endpoint can reject HEAD even though the host is reachable.
+            (response.status().is_success() || response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED)
+                .then_some(())
+        };
+        probe().await?;
+        let start = std::time::Instant::now();
+        probe().await?;
+        Some(start.elapsed().as_millis() as u64)
+    })
+    .await
+    .ok()?
+}
+
 /// No-redirect HTTP client for credential-bearing requests.
 pub fn credential_http() -> reqwest::Client {
     credential_http_for_url("")
@@ -213,6 +239,30 @@ mod tests {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_latency_uses_second_head_on_same_connection() {
+        for (status, ready) in [("200 OK", true), ("503 Unavailable", false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/packs", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                for code in ["200 OK", status] {
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        request.push(socket.read_u8().await.unwrap());
+                    }
+                    assert!(request.starts_with(b"HEAD /packs "));
+                    let reply = format!("HTTP/1.1 {code}\r\nContent-Length: 0\r\n\r\n");
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                }
+            });
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            assert_eq!(super::warm_latency(client, &url).await.is_some(), ready);
+            server.await.unwrap();
+        }
+    }
 
     #[test]
     fn proxy_bypass_decision_is_pure() {

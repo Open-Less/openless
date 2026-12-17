@@ -227,14 +227,23 @@ impl Workspace {
         self.work(
             cx,
             async move {
-                let start = Instant::now();
-                let endpoint = format!("{}/packs?limit=1", openless_core::MARKETPLACE_BASE_URL);
-                openless_core::net::http()
-                    .get(endpoint)
-                    .timeout(Duration::from_secs(8))
-                    .send()
-                    .await?;
-                Ok(start.elapsed().as_millis() as u64)
+                #[cfg(target_os = "linux")]
+                {
+                    openless_core::net::linux_network_latency()
+                        .await
+                        .ok_or_else(|| anyhow::anyhow!("Network probe failed"))
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let start = Instant::now();
+                    let endpoint = format!("{}/packs?limit=1", openless_core::MARKETPLACE_BASE_URL);
+                    openless_core::net::http()
+                        .get(endpoint)
+                        .timeout(Duration::from_secs(8))
+                        .send()
+                        .await?;
+                    Ok(start.elapsed().as_millis() as u64)
+                }
             },
             |s, result, _| {
                 s.settings.privacy.testing = false;

@@ -2076,8 +2076,34 @@ async fn seed_legacy_state(fixture: &Fixture, server: &Server) -> LocalStorage {
     }
     settings.version = 1;
     settings.service_origin = None;
+    #[cfg(target_os = "linux")]
+    let settings = {
+        let mut record = serde_json::to_value(settings).unwrap();
+        record.as_object_mut().unwrap().remove("prompted");
+        record
+    };
     local.write("device", "client", settings).await.unwrap();
     local
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_sync_rejections_are_not_transport_failures() {
+    use super::protocol::{types::RemoteErrorCode as Code, Error};
+    for (status, code, reason) in [
+        (400, Code::UnsupportedProtocol, "unsupported_protocol"),
+        (400, Code::InvalidCryptoHeader, "invalid_response"),
+        (503, Code::ServiceUnavailable, "service_unavailable"),
+    ] {
+        let error = super::protocol_error(Error::Api {
+            status,
+            code,
+            retry_after_seconds: None,
+            current_revision: None,
+        });
+        assert_eq!(error.message, reason);
+    }
+    assert_eq!(super::protocol_error(Error::Transport).message, "transport_failed");
 }
 
 #[tokio::test]

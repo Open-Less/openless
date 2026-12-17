@@ -46,6 +46,9 @@ pub(crate) struct ClientSettings {
     pub last_generation: Option<String>,
     pub vault_id: Option<String>,
     pub key_id: Option<String>,
+    // Older Linux clients may predate the setup prompt. Missing UI state must
+    // not prevent the authenticated v1 record from reaching migrate_legacy.
+    #[cfg_attr(target_os = "linux", serde(default))]
     pub prompted: bool,
 }
 
