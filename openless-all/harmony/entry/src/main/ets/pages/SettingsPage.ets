@@ -1,4 +1,5 @@
 import { SystemSpeech } from '../common/SystemSpeech';
+import { checkLocalVoice } from '../common/NativeLocalInference';
 import { curves, LengthMetrics } from '@kit.ArkUI';
 import { CredentialsPage } from './CredentialsPage';
 import { usesSystemDictation } from '../common/DictationRoute';
@@ -1786,7 +1787,8 @@ export struct SettingsPage {
     let result = '检查失败，请重试';
     try {
       if (source === 'local') {
-        result = '未就绪 · 本地识别模型暂未上线';
+        const context = this.getUIContext().getHostContext();
+        result = context ? await checkLocalVoice(context) : '无法访问模型目录';
       } else if (source === 'system') {
         result = await SystemSpeech.checkReady() ? '已就绪' : '未就绪，设备不支持或缺少系统语音资源';
       } else {
@@ -1834,7 +1836,7 @@ export struct SettingsPage {
       }
     }
     SettingsSection({ title: '识别来源' }) {
-      this.engineRow('local', '本地运行模型', '暂未上线，仅预览，不改变当前识别方式')
+      this.engineRow('local', '本地运行模型', '检查本机引擎与模型文件，不改变当前识别方式')
       Divider().strokeWidth(0.5).color(Palette.line()).margin({ left: 16 })
       this.engineRow('system', '鸿蒙系统语音', '使用系统自带的中文语音识别')
       Divider().strokeWidth(0.5).color(Palette.line()).margin({ left: 16 })
@@ -1846,7 +1848,7 @@ export struct SettingsPage {
           Text(this.source() === 'local' ? '本地识别模型是否已就绪' :
             this.source() === 'system' ? '鸿蒙系统语音是否已就绪' : '自定义语音 API 是否已就绪')
             .fontSize(16).fontWeight(500).fontColor(Palette.text1())
-          Text(this.localPreview && this.modelStatus === '待检查' ? '本地识别模型暂未上线，敬请期待' : this.modelStatus)
+          Text(this.localPreview && this.modelStatus === '待检查' ? '点击检查模型，查看设备支持情况' : this.modelStatus)
             .fontSize(13).fontColor(Palette.text2())
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Button({ type: ButtonType.Capsule }) {
