@@ -15,7 +15,7 @@ import kotlin.coroutines.resumeWithException
 internal fun projectWords(rows: List<NativeVocabulary>, filter: VocabularyFilter): List<VocabularyWord> {
     require(rows.all { it.note.length <= 4096 })
     val visible = filterVocabularyRows(rows, filter).mapTo(hashSetOf()) { it.id }
-    return rows.map { VocabularyWord(it.id, it.phrase, it.id in visible) }
+    return rows.map { VocabularyWord(it.id, it.phrase, it.id in visible, it.enabled) }
 }
 
 internal class DictionaryRejected : Exception()
@@ -96,6 +96,8 @@ internal class VocabularyPort(
     private suspend fun perform(request: VocabularyEffect, filter: VocabularyFilter): VocabularyResult {
         val command = when (request) {
             is VocabularyEffect.Add -> "add_vocab"
+            is VocabularyEffect.Update -> "update_vocab"
+            is VocabularyEffect.SetEnabled -> "set_vocab_enabled"
             is VocabularyEffect.Delete -> "remove_vocab"
             // No identity-preserving undo, keyboard sync or confirmed share command.
             is VocabularyEffect.Share, is VocabularyEffect.Sync, is VocabularyEffect.Undo ->
@@ -106,6 +108,18 @@ internal class VocabularyPort(
             when (request) {
                 is VocabularyEffect.Add -> invoke(command, JSONObject().put("phrase", request.phrase)) { raw ->
                     decodeAddedWord(raw, filter)
+                }
+                is VocabularyEffect.Update -> invoke(command, JSONObject()
+                    .put("id", request.id)
+                    .put("phrase", request.phrase)) { raw ->
+                    check(raw === JSONObject.NULL)
+                    VocabularyResult.Applied
+                }
+                is VocabularyEffect.SetEnabled -> invoke(command, JSONObject()
+                    .put("id", request.id)
+                    .put("enabled", request.enabled)) { raw ->
+                    check(raw === JSONObject.NULL)
+                    VocabularyResult.Applied
                 }
                 is VocabularyEffect.Delete -> {
                     // No bulk endpoint. A partial batch must reconcile, never acknowledge the set.

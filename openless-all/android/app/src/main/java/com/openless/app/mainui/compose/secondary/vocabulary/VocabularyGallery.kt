@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.round
 import com.openless.app.mainui.compose.designsystem.OpenLessOverlayPage
 import com.openless.app.mainui.compose.designsystem.deletionTrack
+import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSwitch
 
 @Composable
 private fun VocabularyBack(enabled: Boolean, cancel: () -> Unit) {
@@ -213,7 +215,10 @@ private fun GalleryRows(
             val checked = word.id in state.selected
             val action = if (state.selecting) Modifier.toggleable(checked, enabled = selecting, role = Role.Checkbox) {
                 dispatch(state.input(VocabularyAction.Toggle(word.id)))
-            }.semantics { selected = checked } else Modifier
+            }.semantics { selected = checked } else Modifier.clickable(
+                enabled = enabled && !state.locked,
+                onClick = { dispatch(state.input(VocabularyAction.EditWord(word))) },
+            ).semantics { contentDescription = "Edit ${word.phrase}" }
             val exit = if (index == null) Modifier else Modifier.deletionTrack(
                 motion.deletion, index, exits.size, clock.asState(),
             )
@@ -231,7 +236,23 @@ private fun GalleryRows(
                     Spacer(Modifier.width(WordGeometry.gap * slide))
                 }
                 BasicText(word.phrase, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                     style = t.typography.body.copy(color = if (checked) t.colors.onAccentContainer else t.colors.contentPrimary))
+                if (!state.selecting) {
+                    OpenLessSwitch(
+                        checked = word.enabled,
+                        enabled = enabled && !state.locked,
+                        modifier = Modifier.semantics {
+                            contentDescription = if (word.enabled) "Disable ${word.phrase}" else "Enable ${word.phrase}"
+                            stateDescription = if (word.enabled) "Enabled" else "Disabled"
+                        },
+                        onCheckedChange = { next ->
+                            if (next != word.enabled) {
+                                dispatch(state.input(VocabularyAction.ToggleEnabled(word.id, next)))
+                            }
+                        },
+                    )
+                }
             }
         }
     }
