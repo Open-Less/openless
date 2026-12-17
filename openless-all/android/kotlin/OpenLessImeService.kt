@@ -261,7 +261,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 if (liveIme !== model || !model.canPresent(presentation)) return@display
                 if(!contactsLease.valid()){liveQuarantined=true;stopLiveIme();updateStatus("联系人来源或授权已变更，请重新聚焦");return@display}
                 typingPanel?.setStudioOwner(model)
-                typingPanel?.showHandwritingKeyboard(selectedKeyboardChoice() == "handwriting")
+                typingPanel?.showHandwritingKeyboard(model.handwritingEnabled && prefs.getString("ime_keyboard_choice", null) == "handwriting")
                 typingPanel?.setDraftCursor(model.draftCursor, resubmit = false)
                 if (model.blocked) liveQuarantined = true
                 typingPanel?.setExperimentalHistory(rows.filter{it.id.startsWith("clip")}.map{row->ImeTypingPanel.Candidate(row.text,{model.clipboardAction(row)})})
@@ -1215,6 +1215,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(mathProbe)
         codePaste.cancel()
         if (ImeSystemCode.changed === codeChanged) ImeSystemCode.changed = null
         keyFeedbackWorker.shutdownNow()
@@ -2162,8 +2163,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             }
         }
         if (actor == null && value.length == 1 && value[0] in ImeCalculation.SYMBOLS) {
-            calculation = currentCalculation()
-            renderClipboardQuickChip()
+            scheduleCalculation(true)
         }
         consumeShiftOnce()
     }
@@ -2516,6 +2516,30 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         } == true)) && draftEdit == null && currentInputConnection != null &&
         (liveIme?.let { !it.blocked && !it.hasDraft() && !it.editingToolDraft }
             ?: (!localChinese.composing && !rimePinyinController.hasCompositionWork() && englishComposingWord.isEmpty()))
+
+    // Selection notifications can arrive for every write. Never query the host
+    // inline here; live sessions already publish math from the verified snapshot.
+    private var mathEpoch = -1L
+    private val mathProbe = Runnable {
+        if (mathEpoch == sessionEpoch && liveIme == null && typingPanel != null) {
+            val next = currentCalculation()
+            if (next != calculation) {
+                calculation = next
+                renderClipboardQuickChip()
+            }
+        }
+    }
+    private fun scheduleCalculation(eligible: Boolean) {
+        handler.removeCallbacks(mathProbe)
+        if (calculation != null) {
+            calculation = null
+            renderClipboardQuickChip()
+        }
+        if (eligible && liveIme == null && typingPanel != null) {
+            mathEpoch = sessionEpoch
+            handler.postDelayed(mathProbe, 100L)
+        }
+    }
 
     private fun currentCalculation(): ImeCalculation? = runCatching {
         if (!inlineAllowed()) return null
@@ -3293,6 +3317,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        handler.removeCallbacks(mathProbe)
         codePaste.cancel()
         closeHardwareAccessory()
         lastFeedbackAt = -100L
@@ -3425,6 +3450,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         !liveQuarantined && pendingKeyboardChoice == null && draftEdit == null && !isSensitiveField(currentInputEditorInfo)
 
     override fun onFinishInput() {
+        handler.removeCallbacks(mathProbe)
         closeHardwareAccessory()
         hardwareCursor = null
         physicalInput = false
@@ -3493,11 +3519,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         // Host cursor notifications do not describe the extension's independent draft.
         if (liveIme?.editingToolDraft == true) { dangerousEditorRevision++; return }
-        val next = if (typingPanel != null && newSelStart > 0 && newSelStart == newSelEnd && candidatesStart < 0) currentCalculation() else null
-        if (next != calculation || clipOffer != null) {
-            calculation = next
-            renderClipboardQuickChip()
-        }
+        if (liveIme == null) scheduleCalculation(newSelStart > 0 && newSelStart == newSelEnd && candidatesStart < 0)
         dangerousEditorRevision++
         speechPreedit?.let { p->
             if(!speechFinished){p.observeSelection(newSelStart,newSelEnd,candidatesStart,candidatesEnd);if(!p.valid){speechNativeAllowed=false;speechDraft?.revoke()}}

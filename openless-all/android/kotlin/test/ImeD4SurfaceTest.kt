@@ -23,7 +23,15 @@ class ImeD4SurfaceTest {
     private val palette = ImePalette.resolve(false)
     private val header by lazy { ImeKeyboardHeader(service,palette,View(service),null,{},{},{},{}) }
     private val panel by lazy { ImeTypingPanel(service,palette,header,{},{},{false},{}) }
-    private val connection by lazy { BaseInputConnection(View(service),true) }
+    private var mathReads = 0
+    private val connection by lazy { object : BaseInputConnection(View(service),true) {
+        override fun getTextBeforeCursor(length: Int, flags: Int): CharSequence? {
+            if (length == ImeCalculation.LIMIT + 1) mathReads++
+            return super.getTextBeforeCursor(length, flags)
+        }
+    } }
+    private fun settleSelection() = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        .idleFor(100, java.util.concurrent.TimeUnit.MILLISECONDS)
     private val clipboard by lazy { service.getSystemService(ClipboardManager::class.java)!! }
     private fun field(name:String) = OpenLessImeService::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun attach() {
@@ -76,7 +84,11 @@ class ImeD4SurfaceTest {
             val layer = if (id.endsWith("result")) ImeKeyboardLayer.NUMBERS else ImeKeyboardLayer.SYMBOLS
             panel.renderKeyboard(layer,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"回车",false)
             connection.editable!!.clear(); connection.commitText("12+34",1)
-            service.onUpdateSelection(0,0,5,5,-1,-1)
+            val reads = mathReads
+            repeat(30) { service.onUpdateSelection(0,0,5,5,-1,-1) }
+            assertEquals(reads, mathReads)
+            settleSelection()
+            assertEquals(reads + 1, mathReads)
             val button = checkNotNull(header.findViewWithTag<TextView>(id))
             assertEquals(if(id.endsWith("result")) "=46" else "12+34=46", button.text)
             assertEquals(View.VISIBLE, (button.parent as View).visibility)
@@ -88,11 +100,13 @@ class ImeD4SurfaceTest {
 
     @Test fun changedEditorInvalidatesCalculationAndZeroDivisionClearsRow() {
         attach(); connection.commitText("100/4",1); service.onUpdateSelection(0,0,5,5,-1,-1)
+        settleSelection()
         val result = header.findViewWithTag<TextView>("ime-math-result")
         assertEquals("=25", result.text)
         connection.deleteSurroundingText(1,0); connection.commitText("0",1)
         result.performClick(); assertEquals("100/0",connection.editable.toString())
         service.onUpdateSelection(5,5,5,5,-1,-1)
+        settleSelection()
         assertNull(header.findViewWithTag<View>("ime-math-result"))
     }
 

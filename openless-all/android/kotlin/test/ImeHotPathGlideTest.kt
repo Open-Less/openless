@@ -158,6 +158,34 @@ class ImeHotPathGlideTest {
         } finally { decoder.close() }
     }
 
+    @Test fun nextKeyStopsLongPinyinProbesBeforeReplacementPlanIsReady() {
+        val entered = CompletableFuture<Unit>()
+        val resume = CompletableFuture<Unit>()
+        var probes = 0
+        val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), initialize = {},
+            generation = { 1L }, request = { op, _, _ -> when (op) {
+                "create_exact" -> JSONObject().put("session", "s")
+                "set_spelling" -> JSONObject().put("revision", 1)
+                "candidates" -> JSONObject().put("revision", 1).put("candidates", JSONArray(List(32) { "北京" }))
+                "select_absolute" -> {
+                    probes++
+                    entered.complete(Unit)
+                    resume.get(2, TimeUnit.SECONDS)
+                    JSONObject().put("commit", "北京")
+                }
+                "destroy" -> JSONObject()
+                else -> error(op)
+            } })
+        try {
+            val stale = decoder.decode("woxiangqubeijing")
+            entered.get(2, TimeUnit.SECONDS)
+            decoder.supersedeSpelling()
+            resume.complete(Unit)
+            assertEquals(emptyList<String>(), stale.get(2, TimeUnit.SECONDS))
+            assertEquals(1, probes)
+        } finally { resume.complete(Unit); decoder.close() }
+    }
+
     @Test fun longPinyinDefersRemainingSelectionsAndReusesSession() {
         val raw = "woxiangqubeijing"
         val labels = List(32) { "我想去北京" + ('一' + it) }
@@ -287,6 +315,63 @@ class ImeHotPathGlideTest {
             assertEquals(3, pages.get())
             assertNull(model.retryablePageLoader("2"))
         } finally { model.close().get(3, TimeUnit.SECONDS) }
+    }
+
+    @Test fun longDocumentBurstKeepsAllLettersButOnlyPlansTheLatestSpelling() {
+        val source = "zhongguorenmin".repeat(2) + "shijieheping"
+        val snapshot = ImeLiveSnapshot(JSONObject().put("document_revision", "1")
+            .put("document", "长".repeat(4096)).put("selection", JSONObject()), "长".repeat(64), "")
+        val first = CompletableFuture<ImeLiveSnapshot?>()
+        val started = CompletableFuture<Unit>()
+        val edits = LinkedBlockingQueue<String>()
+        val decoded = LinkedBlockingQueue<String>()
+        val published = CompletableFuture<Unit>()
+        var captures = 0
+        val port = object : ImeLivePort {
+            override fun capture() = error("Unexpected editor IPC")
+            override fun captureDraft(): CompletableFuture<ImeLiveSnapshot?> {
+                if (++captures == 1) { started.complete(Unit); return first }
+                return CompletableFuture.completedFuture(snapshot)
+            }
+            override fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean) = error("Unexpected write")
+            override fun legacyBackspace() = error("Unexpected delete")
+        }
+        var draft = ""
+        val model = ImeLiveSession({ op, _, payload ->
+            val response = JSONObject().put("ok", true)
+            if (op == "dispatch") {
+                val cmd = JSONObject(payload).getJSONObject("command")
+                val name = cmd.getString("command")
+                if (name == "publish_pro") published.complete(Unit)
+                if (name == "edit_composition") {
+                    draft += cmd.getString("text")
+                    edits.offer(draft)
+                }
+                val event = if (name == "plan_pro") JSONObject().put("event", "pro_planned")
+                    .put("queries", JSONArray().put(draft)).put("ticket", "1")
+                else JSONObject().put("event", "state").put("scope", JSONObject()).put("snapshot", JSONObject()
+                    .put("revision", "2").put("raw", JSONObject().put("text", draft))
+                    .put("preferred", "0").put("candidates", JSONArray()))
+                response.put("response", JSONObject().put("events", JSONArray().put(event)).toString())
+            }
+            response.toString()
+        }, port, object : ImeLiveDecoder {
+            override fun decode(raw: String): CompletableFuture<List<String>> {
+                decoded.offer(raw)
+                return CompletableFuture.completedFuture(emptyList())
+            }
+        }, { _, _, _ -> }, {})
+        try {
+            model.input(source.take(1))
+            started.get(2, TimeUnit.SECONDS)
+            source.drop(1).forEach { model.input(it.toString()) }
+            first.complete(snapshot)
+            assertEquals(source, decoded.poll(2, TimeUnit.SECONDS))
+            assertEquals(listOf(source.take(1), source), edits.toList())
+            published.get(2, TimeUnit.SECONDS)
+            assertEquals(3, captures) // two edits plus publication revalidation
+            assertEquals(0, decoded.size)
+        } finally { first.complete(snapshot); model.close().get(3, TimeUnit.SECONDS) }
     }
 
     @Test fun aSlowChineseGlideDoesNotHoldTheActorOrOverwriteTheFollowingTap() {

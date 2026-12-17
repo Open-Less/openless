@@ -9,7 +9,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** UI-independent integration model. NativeWrite never leaves this model/real editor port. */
-data class ImeLiveSnapshot(val state: JSONObject, val before: String, val after: String)
+data class ImeLiveSnapshot(val state: JSONObject, val before: String, val after: String) {
+    // Ports publish a new immutable snapshot on editor changes. Cache only the
+    // encoding, never the authority to write or the result of a fresh capture.
+    val wireState: String by lazy(LazyThreadSafetyMode.PUBLICATION) { state.toString() }
+}
 data class ImeLiveReceipt(val outcome: String, val snapshot: ImeLiveSnapshot?, val replaced: String)
 data class ImeLiveRow(val id: String, val text: String, val revision: String, val handwriting: Boolean = false)
 data class ImeStudioState(val raw:String,val source:String,val target:String,val preview:String?,val status:String,val ink:List<List<Pair<Float,Float>>>,val aiSource:String="",val aiPreview:String="",val aiStatus:String="",val aiSelection:Boolean=false,val aiBusy:Boolean=false)
@@ -33,6 +37,7 @@ interface ImeLiveDecoder {
         (if (single) decodePrefix(raw) else decodeVariant(raw)).thenApply { ImeDecodedPage(it, emptyMap(), null) }
     val fullPinyinRecall: Boolean get() = false
     fun partialChoices(raw: String): Map<String, String> = emptyMap()
+    fun supersedeSpelling() {}
     fun decode(raw: String): CompletableFuture<List<String>>
     fun wholeChoices(raw: String, rows: List<String>): Set<String> = rows.toSet()
     fun rankSaved(raw: String, rows: List<String>): List<String> = rows
@@ -517,28 +522,61 @@ class ImeLiveSession(
         command(JSONObject().put("command","configure_ux").put("auto_space_letters",autoSpaceLetters).put("auto_space_digits",autoSpaceDigits))
         predict()
     }
+    // Only the unclaimed queue tail is mutable. Any other actor message seals it,
+    // so backspace, selection, focus and write barriers retain their FIFO positions.
+    private class Letters(val text: StringBuilder, var event: Long)
+    private val admission = Any()
+    private var tail: Letters? = null
+
     fun input(value: String, literalDecimal: Boolean = false) {
         if (blocked || value.isEmpty()) return
         val event = invalidate()
-        enqueue {
-            val snapshot = captureDraft()
-            if (knownDocumentRevision.isNotEmpty() && knownDocumentRevision != snapshot.state.getString("document_revision")) { raw = ""; samples.clear() }
-            if (toolEditor && raw.codePointCount(0,raw.length) + value.codePointCount(0,value.length) > 1024) return@enqueue
-            val dualSemicolon=semicolonMode&&!literalDraft&&raw.all{it in 'a'..'z'||it==';'}&&raw.length%2==1&&(value==";"||value=="；")
-            val text=if(dualSemicolon)";"else if(value=="。" && formulaDraft(raw) && raw.any{it.isDigit()})"." else value
-            if(!toolEditor&&!translationEnabled&&!dualSemicolon&&!formulaDraft(raw+text)&&text.codePointCount(0,text.length)==1&&text in listOf(",",".","。","，",":",";","?","!","？","！","：","；","(",")","[","]","{","}","（","）","【","】","\"","'")){punctuationNow(text, literalDecimal = literalDecimal);return@enqueue}
-            if(raw.isEmpty())literalDraft=false
-            val last = raw.lastOrNull() ?: snapshot.before.lastOrNull()
-            // The layout already supplies localized glyphs. Do not rewrite URL/English
-            // bytes here; retain the existing decimal exception for the Pinyin period key.
-            val literal = if (!english && text == "。" && last != null && last in '0'..'9') "." else text
-            ink=emptyList()
-            lastSpaceAt = 0
-            if (toolEditor) resetAi()
-            val batch = confirmedTouch; confirmedTouch = null
-            editDraft(snapshot,literal,event); query(event); if (toolEditor) paintStudio()
-            if (!toolEditor && !translationEnabled && literal.singleOrNull()?.lowercaseChar() in 'a'..'z') learnConfirmed(batch,event,snapshot)
+        decoder.supersedeSpelling()
+        if (!english && !toolEditor && !translationEnabled && !calibration && value.singleOrNull() in 'a'..'z') {
+            synchronized(admission) {
+                val batch = tail
+                if (batch != null && batch.event + 1 == event && batch.text.length < 40) {
+                    batch.text.append(value)
+                    batch.event = event
+                    return
+                }
+                val letters = Letters(StringBuilder(value), event)
+                tail = letters
+                submitActor({}) {
+                    synchronized(admission) { if (tail === letters) tail = null }
+                    applyInput(letters.text.toString(), false, letters.event)
+                }
+            }
+        } else enqueue { applyInput(value, literalDecimal, event) }
+    }
+
+    private fun applyInput(value: String, literalDecimal: Boolean, event: Long) {
+        val snapshot = captureDraft()
+        if (knownDocumentRevision.isNotEmpty() && knownDocumentRevision != snapshot.state.getString("document_revision")) {
+            raw = ""
+            samples.clear()
         }
+        if (toolEditor && raw.codePointCount(0, raw.length) + value.codePointCount(0, value.length) > 1024) return
+        val dualSemicolon = (value == ";" || value == "；") && semicolonMode && !literalDraft &&
+            raw.length % 2 == 1 && raw.all { it in 'a'..'z' || it == ';' }
+        val text = if (dualSemicolon) ";" else if (value == "。" && formulaDraft(raw)) "." else value
+        if (!toolEditor && !translationEnabled && !dualSemicolon && text.length == 1 &&
+            text[0] in ",.。，:;?!？！：；()[]{}（）【】\"'" && !formulaDraft(raw + text)) {
+            punctuationNow(text, literalDecimal = literalDecimal)
+            return
+        }
+        if (raw.isEmpty()) literalDraft = false
+        val last = raw.lastOrNull() ?: snapshot.before.lastOrNull()
+        val literal = if (!english && text == "。" && last != null && last in '0'..'9') "." else text
+        ink = emptyList()
+        lastSpaceAt = 0
+        if (toolEditor) resetAi()
+        val batch = confirmedTouch
+        confirmedTouch = null
+        editDraft(snapshot, literal, event)
+        query(event)
+        if (toolEditor) paintStudio()
+        if (!toolEditor && !translationEnabled && literal.singleOrNull()?.lowercaseChar() in 'a'..'z') learnConfirmed(batch, event, snapshot)
     }
     fun backspace(valid: () -> Boolean = { true }, completed: () -> Unit = {}) {
         if (blocked) { completed();return }
@@ -1160,7 +1198,7 @@ class ImeLiveSession(
         undoArmed = false
         deleteGestureActive = false
         knownDocumentRevision = snapshot.state.getString("document_revision")
-        call("state", snapshot.state.toString())
+        call("state", snapshot.wireState)
         command(JSONObject().put("command", "refresh_context").put("document_revision", snapshot.state.getString("document_revision"))
             .put("selection", snapshot.state.getJSONObject("selection")).put("composition", raw).put("before", snapshot.before).put("after", snapshot.after), paint = paint)
     }
@@ -1257,7 +1295,7 @@ class ImeLiveSession(
             val (rows, prefix) = resultRows
             enqueue {
                 if(event!=epoch.get()||source!=raw)return@enqueue
-                call("state",captureDraft().state.toString())
+                call("state", captureDraft().wireState)
                 if (event != epoch.get()) return@enqueue
                 val clock=java.util.GregorianCalendar();val date=JSONObject().put("year",clock.get(java.util.Calendar.YEAR)).put("month",clock.get(java.util.Calendar.MONTH)+1).put("day",clock.get(java.util.Calendar.DAY_OF_MONTH)).put("hour",clock.get(java.util.Calendar.HOUR_OF_DAY)).put("minute",clock.get(java.util.Calendar.MINUTE))
                 // PR #1544 consumes the ticket before rejecting any query over
@@ -1499,7 +1537,12 @@ class ImeLiveSession(
         } }
         error("cleanup_unconfirmed")
     }
-    private fun enqueue(skipped: () -> Unit = {}, action: () -> Unit) {
+    private fun enqueue(skipped: () -> Unit = {}, action: () -> Unit) = synchronized(admission) {
+        tail = null
+        submitActor(skipped, action)
+    }
+
+    private fun submitActor(skipped: () -> Unit, action: () -> Unit) {
         if (closed.get()) { skipped(); return }
         pending.incrementAndGet()
         try { worker.execute {

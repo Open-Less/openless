@@ -38,7 +38,11 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
         val suffix = draft.drop(prefix.length)
         return menu?.takeIf { it.raw == suffix.lowercase() }?.let { prefix + it.preedit }
     }
-    private data class Job(val raw: String, val prefixOnly: Boolean, val glide: Boolean,
+    // Signal at key admission, not after the actor finishes planning the new
+    // spelling. Never run future continuations on the keyboard thread.
+    private val spellingEpoch = java.util.concurrent.atomic.AtomicLong()
+    override fun supersedeSpelling() { spellingEpoch.incrementAndGet() }
+    private data class Job(val epoch: Long, val raw: String, val prefixOnly: Boolean, val glide: Boolean,
                            val future: CompletableFuture<List<String>>, val primary: Boolean, val retry: Boolean = false, val correction: Boolean = false,
                            val offset: Int = 0, val onPage: ((ImeDecodedPage) -> Unit)? = null)
     private val pending = AtomicReference<Job?>(null)
@@ -93,7 +97,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
         val result = trackedResult()
         if (isWubi && !Regex("[a-z]{1,4}").matches(raw)) { result.complete(emptyList()); return result }
         if (!pinyin || closed.get() || !Regex("[a-z'][a-z']{0,127}[，。！？；：、,.!?;:]?").matches(raw)) { result.complete(emptyList()); return result }
-        val job = Job(raw, prefixOnly, glide, result, primary, correction = correction, offset = offset, onPage = onPage)
+        val job = Job(spellingEpoch.get(), raw, prefixOnly, glide, result, primary, correction = correction, offset = offset, onPage = onPage)
         pending.getAndSet(job)?.future?.complete(emptyList())
         if (closed.get()) {
             pending.compareAndSet(job, null)
@@ -132,6 +136,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                 while (!closed.get()) {
                     val job = pending.getAndSet(null) ?: break
                     try {
+                        fun superseded() = job.epoch != spellingEpoch.get() || closed.get() || pending.get() != null
+                        if (superseded()) continue
                         // Maintenance invalidates native sessions by bumping generation.
                         // Avoid re-entering synchronized init/preferences on every probe.
                         if (sessionGeneration != generation()) session = ""
@@ -148,7 +154,6 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             check(session.isNotEmpty() && generation() == currentGeneration)
                         }
                         val input = job.raw.takeWhile { it in 'a'..'z' || it=='\'' }; val suffix = job.raw.substring(input.length)
-                        fun superseded() = closed.get() || pending.get() != null
                         fun resetSpelling(): org.json.JSONObject? {
                             if (superseded()) return null
                             if (supportsSetSpelling && !isWubi) {
