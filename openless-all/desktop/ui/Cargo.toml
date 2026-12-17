@@ -1,6 +1,6 @@
 [package]
 name = "openless-ui"
-version = "2.0.5-Beta.1"
+version = "2.0.5-Beta.2"
 edition = "2024"
 rust-version = "1.99"
 license = "AGPL-3.0-only"

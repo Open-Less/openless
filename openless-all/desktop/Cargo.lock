@@ -5981,7 +5981,7 @@ dependencies = [
 
 [[package]]
 name = "openless-desktop"
-version = "2.0.5-Beta.1"
+version = "2.0.5-Beta.2"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6072,7 +6072,7 @@ dependencies = [
 
 [[package]]
 name = "openless-ui"
-version = "2.0.5-Beta.1"
+version = "2.0.5-Beta.2"
 dependencies = [
  "accesskit",
  "accesskit_macos",
