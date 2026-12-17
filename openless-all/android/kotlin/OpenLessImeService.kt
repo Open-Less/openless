@@ -1206,8 +1206,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun captureClipboard(catchUp: Boolean = false) {
         // Ordinary Pinyin also uses a live decoder; only the opt-in actor requires manual import.
-        if (privateClipboardContext() || liveQuarantined ||
-            getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("ime_actor_enabled", false)) return
+        // ime_actor_enabled controls transactional/learning features only.  It must
+        // not disable the user's explicit clipboard-history capture: doing so made
+        // every copy while the actor was enabled disappear from the history.
+        if (privateClipboardContext() || liveQuarantined) return
         val epoch = sessionEpoch
         val clip = readHistoryClip()
         if (clip == null) {

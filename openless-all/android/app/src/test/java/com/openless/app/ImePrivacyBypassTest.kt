@@ -177,8 +177,11 @@ class ImePrivacyBypassTest {
             manager.setPrimaryClip(sensitive);listener.onPrimaryClipChanged()
             assertEquals(before,OpenLessClipboardHistory.load(service))
         }
-        manager.setPrimaryClip(ClipData.newPlainText("actor","actor-must-not-auto-read"));listener.onPrimaryClipChanged()
-        assertEquals(before,OpenLessClipboardHistory.load(service))
+        // Actor mode must not suppress ordinary public clipboard history capture.
+        prefs.edit().putBoolean("ime_actor_enabled",true).commit()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1))
+        manager.setPrimaryClip(ClipData.newPlainText("actor","actor-public-copy"));listener.onPrimaryClipChanged()
+        assertEquals("actor-public-copy",OpenLessClipboardHistory.load(service).first().text)
         prefs.edit().putBoolean("ime_actor_enabled",false).commit()
         // Robolectric's paused clock otherwise reuses the private clip's timestamp.
         org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1))
