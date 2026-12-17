@@ -13,6 +13,7 @@ import { LoginSession, LoginSnapshot } from '../data/LoginSession';
 import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings/SettingsOverlays';
 import { SettingsChoiceRow, SettingsNavRow } from '../components/settings/SettingsControls';
 import { SettingsSection } from '../components/settings/SettingsSection';
+import { SettingsPress, rowScale } from '../components/settings/SettingsPress';
 import { SettingsEntryRow } from '../components/settings/SettingsEntryRow';
 import { AccountHero, AccountSection, AccountSettingRow, SettingsAccountEntry } from '../components/settings/AccountPresentation';
 import {
@@ -170,6 +171,10 @@ export struct SettingsPage {
   @StorageLink('reduceMotion') private reduceMotion: boolean = false;
   @State private motionSaving: boolean = false;
   @StorageLink('settingsSyncEnabled') private cachedSyncEnabled: boolean = false;
+  @State private micPress: PressFeedback = new PressFeedback();
+  @State private localPress: PressFeedback = new PressFeedback();
+  @State private systemPress: PressFeedback = new PressFeedback();
+  @State private apiPress: PressFeedback = new PressFeedback();
   @State private accentPress: PressFeedback = new PressFeedback();
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @State @Watch('onSettingsOverlay') private languageOpen: boolean = false;
@@ -842,8 +847,9 @@ export struct SettingsPage {
       }
       .width('100%').constraintSize({ minHeight: Size.touch })
       .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
+      .scale(rowScale(this.micPress))
     }
-    .width('100%').padding(0).backgroundColor(Color.Transparent)
+    .width('100%').padding(0).borderRadius(0).attributeModifier(new SettingsPress(this.micPress, this.getUIContext()))
     .onClick(() => { if (this.micPermission === 'granted') this.openMicSettings(); else this.requestMic(); })
   }
 
@@ -1824,6 +1830,10 @@ export struct SettingsPage {
     }
   }
 
+  private enginePress(source: string): PressFeedback {
+    return source === 'local' ? this.localPress : source === 'system' ? this.systemPress : this.apiPress;
+  }
+
   @Builder
   engineRow(source: string, title: string, hint: string) {
     Button({ type: ButtonType.Normal }) {
@@ -1836,8 +1846,9 @@ export struct SettingsPage {
           .opacity(this.source() === source ? 1 : 0)
           .scale({ x: this.source() === source ? 1 : 0.65, y: this.source() === source ? 1 : 0.65 })
           .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
-      }.width('100%')
-    }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).backgroundColor(Color.Transparent)
+      }.width('100%').scale(rowScale(this.enginePress(source)))
+    }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).borderRadius(0)
+      .attributeModifier(new SettingsPress(this.enginePress(source), this.getUIContext()))
       .accessibilitySelected(this.source() === source).accessibilityText(title + '，' + hint)
       .enabled(!this.busy && (source === 'local' || (this.settingsRevision >= 0 && this.dictation.pipelineMode !== '')))
       .onClick(() => this.selectSource(source))

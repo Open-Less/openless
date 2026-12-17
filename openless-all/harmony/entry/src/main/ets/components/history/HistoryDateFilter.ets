@@ -1,5 +1,5 @@
 import { Palette } from '../../common/Theme';
-import { IconButton } from '../Kit';
+import { CardPressModifier } from '../Kit';
 import { HistoryEntry } from '../../data/Types';
 
 export const DATE_OPTIONS: string[] = ['全部时间', '今天', '近 7 天', '近 30 天', '自定义范围'];
@@ -56,13 +56,15 @@ export struct HistoryDateFilter {
           if (this.mode === index) {
             Image($r('app.media.subpage_check')).width(13).height(13).fillColor(Color.White)
           }
-        }.width(22).height(22).borderRadius(11).borderWidth(1)
+        }.width(22).height(22).borderRadius(11).borderWidth(1.5)
           .borderColor(this.mode === index ? Palette.accent() : Palette.line())
           .backgroundColor(this.mode === index ? Palette.accent() : Color.Transparent)
       }.width('100%')
     }.layoutWeight(1).constraintSize({ minHeight: 54 }).padding({ left: 12, right: 12, top: 10, bottom: 10 })
       .borderRadius(16).borderWidth(1).borderColor(this.mode === index ? $r('app.color.subpage_edge') : Palette.line())
       .backgroundColor(this.mode === index ? $r('app.color.subpage_soft') : Palette.card())
+      .stateEffect(false).attributeModifier(new CardPressModifier(1, false, 0.95, 0.95))
+      .accessibilitySelected(this.mode === index)
       .onClick(() => {
         this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 240, curve: Curve.Friction }, () => {
           this.mode = index;
@@ -97,7 +99,12 @@ export struct HistoryDateFilter {
   build() {
     Column({ space: 14 }) {
       Row() {
-        IconButton({ symbol: 'close', onTap: this.onClose }).accessibilityText('关闭')
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.subpage_close')).width(18).height(18).fillColor(Palette.text1())
+        }.width(44).height(44).backgroundColor(Palette.card()).borderWidth(0.75).borderColor(Palette.surfaceEdge())
+          .shadow({ radius: 10, offsetY: 2, color: '#140F172A' }).stateEffect(false)
+          .attributeModifier(new CardPressModifier(1, false, 0.92, 0.92))
+          .accessibilityText('关闭').onClick(() => this.onClose())
         Text('按日期筛选').layoutWeight(1).textAlign(TextAlign.Center).fontWeight(600).fontSize(17).fontColor(Palette.text1())
         Blank().width(44)
       }.width('100%')

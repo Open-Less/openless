@@ -402,7 +402,7 @@ export struct HistoryPage {
     if (code === 'cancelled') return '已取消';
     if (code === 'transcribeFailed') return '识别未完成';
     if (code === 'emptyTranscript') return '未识别到文字';
-    if (code === 'polishFailed') return '润色未完成，原文已保留';
+    if (code === 'polishFailed') return '未完成润色 · 原文已保留';
     if (code === 'insertFailed') return '文字已保留，输入未完成';
     return '未完成';
   }
@@ -835,7 +835,7 @@ export struct HistoryPage {
       Stack() {
         this.sheetHost()
       }.width(0).height(0).position({ x: 0, y: 0 })
-    }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
+    }.width('100%').height('100%').padding({ left: 14, right: 14 })
   }
 
   @Styles
@@ -974,16 +974,25 @@ export struct HistoryPage {
       .width('100%')
       .layoutWeight(1)
       .alignItems(VerticalAlign.Top)
+      this.historyToolbar()
     } else {
       this.errorNote()
-      Column() {
-        this.listPane()
-      }.width('100%').layoutWeight(1).clip(true)
+      Stack({ alignContent: Alignment.Bottom }) {
+        Column() {
+          this.listPane()
+        }.width('100%').height('100%').padding({ left: 2, right: 2,
+          bottom: this.filteredEntries().length === 0 ? 92 : 0 }).clip(true)
+        this.historyToolbar()
+      }.width('100%').layoutWeight(1)
     }
+  }
+
+  @Builder
+  historyToolbar() {
     Stack() {
       if (this.selecting) this.batchActions()
       else this.historySearch()
-    }.width('100%').height(64).margin({ bottom: Math.max(0, 16 - this.navBarBottomVp) })
+    }.width('100%').height(64).margin({ bottom: Math.max(0, (this.selecting ? 16 : 14) - this.navBarBottomVp) })
   }
 
   @Builder
@@ -1012,7 +1021,7 @@ export struct HistoryPage {
 
   @Builder
   historySearch() {
-    SubpageSearchBar({ placeholder: '搜索历史记录…', value: $query, expanded: this.searchExpanded,
+    SubpageSearchBar({ placeholder: '搜索历史记录…', value: $query, expanded: this.searchExpanded, immersive: true,
       inputId: 'history-search-input', closeId: 'history-search-close',
       onExpand: () => { this.searchExpanded = true; },
       onEmptyBlur: () => { this.searchExpanded = false; },
@@ -1133,6 +1142,7 @@ export struct HistoryPage {
       .layoutWeight(1)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
+      .contentEndOffset(this.isWide() ? 0 : 92)
       .cachedCount(6)
       .onDidScroll(() => { this.historyScrolled = this.historyScroller.currentOffset().yOffset > 20; })
       .onDisAppear(() => { this.historyScrolled = false; })
