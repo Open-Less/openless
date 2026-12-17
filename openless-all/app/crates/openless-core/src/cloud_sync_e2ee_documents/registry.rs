@@ -943,6 +943,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "portable_setting",
     },
     PreferenceField {
+        rust_name: "convert_spoken_numbers_to_arabic",
+        key: "convertSpokenNumbersToArabic",
+        class: PreferenceClass::Portable,
+        shape: PreferenceShape::Boolean,
+        reason: "portable_setting",
+    },
+    PreferenceField {
         rust_name: "record_audio_for_debug",
         key: "recordAudioForDebug",
         class: PreferenceClass::Portable,

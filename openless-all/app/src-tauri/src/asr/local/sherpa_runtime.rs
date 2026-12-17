@@ -530,7 +530,11 @@ fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognize
         Some(openless_core::SherpaModelFamily::Paraformer) => {
             config.model_config.tokens = Some(path_to_string(&dir.join("tokens.txt"))?);
             config.model_config.paraformer = OfflineParaformerModelConfig {
-                model: Some(path_to_string(&dir.join("model.int8.onnx"))?),
+                model: Some(path_to_string(&dir.join(if alias == "paraformer-zh-en-small-int4-b64" {
+                    "model.int4-b64.onnx"
+                } else {
+                    "model.int8.onnx"
+                }))?),
             };
         }
         Some(openless_core::SherpaModelFamily::Whisper) => {

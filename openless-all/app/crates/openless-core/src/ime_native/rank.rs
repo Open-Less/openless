@@ -1,0 +1,169 @@
+use super::{phonetic::Edge, *};
+use crate::ime_compact_lm::CompactLm;
+use std::{sync::Arc, time::Duration};
+
+/// Independently parsed OLZHNG1 tables. Only add conditional evidence:
+/// the lexical prior already accounts for unigram frequency.
+#[derive(Default)]
+pub struct Models {
+    pub chars: Option<Arc<CompactLm>>,
+    pub words: Option<Arc<CompactLm>>,
+}
+fn gain(model: &CompactLm, history: &[&str], token: &str) -> i64 {
+    let (conditional, skipped) = model.score_token(history, token);
+    evidence(model, token, history.len(), conditional, skipped)
+}
+fn evidence(model: &CompactLm, token: &str, len: usize, conditional: f32, skipped: u8) -> i64 {
+    if usize::from(skipped) >= len {
+        return 0;
+    }
+    let (prior, missing) = model.score_token(&[], token);
+    if missing != 0 {
+        return 0;
+    }
+    ((conditional - prior).clamp(-4., 8.) * WEIGHT as f32) as i64
+}
+fn prefix<'a>(req: &Request<'a>) -> &'a str {
+    if req.stamp.policy.permits(DataUse::Context) && !req.previous.is_empty() {
+        req.previous
+    } else {
+        "<s>"
+    }
+}
+pub(super) fn history<'a>(req: &Request<'a>) -> [&'a str; 2] {
+    let p = prefix(req);
+    let mut ctx = ["", "<s>"];
+    if p != "<s>" {
+        for (slot, (i, c)) in ctx.iter_mut().rev().zip(p.char_indices().rev()) {
+            *slot = &p[i..i + c.len_utf8()];
+        }
+    }
+    ctx
+}
+const WEIGHT: i64 = 14;
+impl Models {
+    pub(super) fn end(&self, word: &str) -> i64 {
+        self.words.as_ref().map_or(0, |m| gain(m, &[word], "</s>"))
+    }
+    pub(super) fn upper(&self, text: &str) -> i64 {
+        8 * WEIGHT
+            * (i64::from(self.words.is_some())
+                + if self.chars.is_some() {
+                    text.chars().count() as i64
+                } else {
+                    0
+                })
+    }
+    pub(super) fn advance<'a>(
+        &self,
+        req: &Request<'_>,
+        last: Option<(&str, Kind)>,
+        mut context: [&'a str; 2],
+        text: &'a str,
+    ) -> (i64, [&'a str; 2]) {
+        let mut score = 0;
+        let previous = last.map_or_else(|| prefix(req), |p| p.0);
+        if let Some(m) = &self.words {
+            // A shared OLZHNG1 table backs off one bit per missing order.
+            // On single-character boundaries its fallback is the word bigram.
+            if self.chars.as_ref().is_some_and(|c| Arc::ptr_eq(c, m))
+                && previous == context[1]
+                && text.chars().nth(1).is_none()
+            {
+                let hist = &context[usize::from(context[0].is_empty())..];
+                let (value, skipped) = m.score_token(hist, text);
+                let chars = evidence(m, text, hist.len(), value, skipped);
+                let words = if hist.len() == 1 {
+                    chars
+                } else if skipped == 0 {
+                    gain(m, &[previous], text)
+                } else {
+                    evidence(m, text, 1, value + 1., skipped - 1)
+                };
+                return (chars + words, [context[1], text]);
+            }
+            score += gain(m, &[previous], text);
+        }
+        if let Some(m) = &self.chars {
+            let mut n = if context[0].is_empty() { 1 } else { 2 };
+            for (i, c) in text.char_indices() {
+                let token = &text[i..i + c.len_utf8()];
+                score += gain(m, &context[2 - n..], token);
+                context = [context[1], token];
+                n = (n + 1).min(2);
+            }
+        }
+        (score, context)
+    }
+}
+
+// OLX counts are not probabilities. Charge a log partition per token
+// (exp(21) observations); even a very frequent character costs a segment.
+pub(super) fn prior(edge: &Edge) -> i64 {
+    (100.0 * f64::from(edge.frequency.min(1_000_000_000)).ln()) as i64 - 2100
+        + edge.touch.unwrap_or(0)
+        - 500 * i64::from(edge.completion)
+}
+pub(super) fn l1(req: &Request<'_>, last: Option<(&str, Kind)>, edge: &Edge) -> i64 {
+    let policy = req.stamp.policy;
+    let previous = last.map_or(req.previous, |(word, _)| word);
+    let personal = if policy.permits(DataUse::Learning) && policy.permits(DataUse::Context) {
+        (req.personal)(previous, &edge.word).clamp(-2000, 2000)
+    } else {
+        0
+    };
+    let switch = last.is_some_and(|(_, k)| (k == Kind::English) != (edge.source == Kind::English));
+    let fragment = edge.source == Kind::English && last.is_some_and(|(_, k)| k == Kind::English);
+    i64::from(personal) - 600 * i64::from(fragment) - 80 * i64::from(switch)
+}
+
+// Host worker interface only. A proposal never mutates a published snapshot.
+impl Reply {
+    // An opt-in local worker may claim the current composition only. It
+    // receives no history and cannot turn this claim into a host write.
+    pub fn l3_claim(&self, current: Stamp) -> Option<&str> {
+        (current == self.stamp && current.layers.l3_slm && current.policy.permits(DataUse::Context))
+            .then_some(self.raw.as_str())
+    }
+
+    pub fn l2_window(&self) -> &[Choice] {
+        let n = if self.stamp.layers.l2_nnlm {
+            self.choices
+                .iter()
+                .take(16)
+                .take_while(|c| c.source != Kind::Cjk)
+                .count()
+        } else {
+            0
+        };
+        &self.choices[..n]
+    }
+    pub fn propose(
+        &self,
+        stamp: Stamp,
+        elapsed: Duration,
+        scores: &[(CandidateId, i32)],
+    ) -> Option<Vec<Choice>> {
+        let window = self.l2_window();
+        if stamp != self.stamp
+            || elapsed > Duration::from_millis(20)
+            || window.is_empty()
+            || scores.len() != window.len()
+            || !window.iter().zip(scores).all(|(c, s)| c.id == s.0)
+        {
+            return None;
+        }
+        let mut proposal = self.choices.clone();
+        for (choice, (_, score)) in proposal.iter_mut().zip(scores) {
+            choice.score += i64::from(*score);
+        }
+        proposal[..window.len()].sort_by_key(|c| {
+            (
+                std::cmp::Reverse(c.bytes.end),
+                c.completion,
+                std::cmp::Reverse(c.score),
+            )
+        });
+        Some(proposal)
+    }
+}

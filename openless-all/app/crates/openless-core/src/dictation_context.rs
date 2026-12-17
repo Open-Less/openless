@@ -226,6 +226,7 @@ pub struct DictationContext {
     pub(crate) normal_archive_successful_recording: bool,
     pub recording: RecordingPlan,
     pub pipeline_mode: PipelineMode,
+    pub convert_spoken_numbers_to_arabic: bool,
     pub correction_rules: Vec<crate::types::CorrectionRule>,
     /// Runtime-only commands, captured only for voice-started dictation.
     pub voice_activation: Option<crate::voice_activation::VoiceActivationTextPolicy>,
@@ -233,6 +234,8 @@ pub struct DictationContext {
     /// Local model a failed cloud ASR call is retried with, frozen at session
     /// start (see local_asr_fallback()); None when the fallback doesn't apply.
     pub asr_fallback: Option<ProviderInvocation>,
+    /// Automatic recovery must not replace a healthy cloud result in a race.
+    pub asr_fallback_on_failure_only: bool,
     pub(crate) failover: crate::channel_failover::Plan,
     pub llm: ProviderInvocation,
     /// Raw may start without an LLM. If translation is requested at stop,
@@ -458,10 +461,12 @@ impl DictationContext {
                 preferences.multimodal_pipeline_enabled,
                 preferences.pipeline_mode,
             ),
+            convert_spoken_numbers_to_arabic: preferences.convert_spoken_numbers_to_arabic,
             correction_rules: Vec::new(),
             voice_activation: None,
             asr,
             asr_fallback,
+            asr_fallback_on_failure_only: false,
             failover: Default::default(),
             llm,
             deferred_llm_error: None,
@@ -1015,9 +1020,36 @@ pub(crate) fn local_asr_fallback(
     {
         return None;
     }
+    sherpa_invocation(preferences, asr, &preferences.sherpa_onnx_model)
+}
+
+impl DictationContext {
+    pub(crate) fn resolve_installed_fallback(
+        &mut self,
+        preferences: &UserPreferences,
+        store: &crate::ModelStore,
+    ) {
+        if preferences.pipeline_mode == PipelineMode::Deepseek
+            || !crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES
+                .contains(&self.asr.provider_type.as_str())
+        {
+            return;
+        }
+        self.asr_fallback = store
+            .installed_sherpa_fallback(&preferences.sherpa_onnx_model)
+            .and_then(|model| sherpa_invocation(preferences, &self.asr, model));
+        self.asr_fallback_on_failure_only = !preferences.local_asr_fallback_enabled;
+    }
+}
+
+fn sherpa_invocation(
+    preferences: &UserPreferences,
+    asr: &ProviderInvocation,
+    model: &str,
+) -> Option<ProviderInvocation> {
     let provider = crate::local_asr_catalog::LocalAsrRuntime::SherpaOnnx.provider_id();
     let mut invocation = ProviderInvocation::new(provider, provider);
-    invocation.model = Some(non_blank(&preferences.sherpa_onnx_model)?);
+    invocation.model = Some(non_blank(model)?);
     invocation.language = non_blank(&preferences.sherpa_onnx_language_hint);
     invocation.keep_loaded_secs = Some(preferences.sherpa_onnx_keep_loaded_secs);
     invocation.prompt = asr.prompt.clone();

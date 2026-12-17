@@ -7,6 +7,10 @@ use std::time::SystemTime;
 
 pub trait FileHandle: Read + Write + Seek + Send + Sync + std::fmt::Debug {
     fn metadata(&self) -> io::Result<Metadata>;
+    /// Opaque change identity for a sandbox installation; unsupported ports always reverify.
+    fn installation_stamp(&self) -> Option<[u64; 7]> {
+        None
+    }
     fn sync_all(&self) -> io::Result<()>;
     fn sync_data(&self) -> io::Result<()>;
     fn set_len(&self, len: u64) -> io::Result<()>;
@@ -27,6 +31,9 @@ impl File {
     }
     pub fn metadata(&self) -> io::Result<Metadata> {
         self.0.metadata()
+    }
+    pub(crate) fn installation_stamp(&self) -> Option<[u64; 7]> {
+        self.0.installation_stamp()
     }
     pub fn sync_all(&self) -> io::Result<()> {
         self.0.sync_all()

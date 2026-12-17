@@ -1,0 +1,438 @@
+use super::{lexicon::Node, *};
+use crate::{
+    ime_pro,
+    ime_spatial::{decode_touch, LetterPrior},
+    ime_touch_tolerance::neighbors,
+};
+
+#[derive(Clone)]
+pub(super) struct Edge {
+    pub end: usize,
+    pub word: String,
+    pub source: Kind,
+    pub frequency: u32,
+    pub touch: Option<i64>,
+    pub completion: bool,
+}
+
+fn adjacent(req: &Request<'_>, at: usize, key: u8) -> Vec<(u8, i64)> {
+    let Some((_, point)) = req.touches.iter().find(|(pos, _)| *pos == at) else {
+        return vec![];
+    };
+    let priors: Vec<_> = neighbors(key)
+        .iter()
+        .chain([&key])
+        .map(|k| LetterPrior {
+            key: char::from(*k).to_string(),
+            probability: 1.0,
+        })
+        .collect();
+    decode_touch(req.stamp.policy, &Default::default(), *point, &priors, 3)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.posterior > 0.01 && p.key.as_bytes()[0] != key)
+        .map(|p| (p.key.as_bytes()[0], (p.posterior.ln() * 100.0) as i64 - 150))
+        .collect()
+}
+
+// Only traverse live trie prefixes. Spaces in the pack are syllable boundaries;
+// apostrophes in the request consume one original byte and force that boundary.
+const T9: [&[u8]; 8] = [
+    b"abc", b"def", b"ghi", b"jkl", b"mno", b"pqrs", b"tuv", b"wxyz",
+];
+struct Walk<'a> {
+    node: Node<'a>,
+    at: usize,
+    touch: Option<i64>,
+    odd: bool,
+    paired: bool,
+}
+
+const NAME_SPAN: usize = 16;
+const TAIL_LIMIT: usize = 12;
+
+#[cfg(test)]
+pub(super) fn edges(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> Vec<Edge> {
+    scan(req, lex, start).0
+}
+
+fn offer(tails: &mut Vec<Edge>, edge: Edge) -> u32 {
+    let compare = |a: &Edge, b: &Edge| {
+        b.frequency
+            .cmp(&a.frequency)
+            .then_with(|| a.word.cmp(&b.word))
+            .then_with(|| b.touch.unwrap_or(0).cmp(&a.touch.unwrap_or(0)))
+            .then_with(|| (a.source as u8).cmp(&(b.source as u8)))
+    };
+    if let Some(i) = tails.iter().position(|e| e.word == edge.word) {
+        if !compare(&edge, &tails[i]).is_lt() {
+            return tails.get(TAIL_LIMIT - 1).map_or(0, |e| e.frequency);
+        }
+        tails.remove(i);
+    }
+    let pos = tails.partition_point(|e| compare(e, &edge).is_lt());
+    tails.insert(pos, edge);
+    tails.truncate(TAIL_LIMIT);
+    tails.get(TAIL_LIMIT - 1).map_or(0, |e| e.frequency)
+}
+
+// The exclusive input high-water mark includes failed probes and EOF.
+pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<Edge>, usize) {
+    let mode = req.stamp.mode;
+    let raw = req.raw.as_bytes();
+    let mut result = Vec::new();
+    let literal = req.raw[start..].chars().next().unwrap();
+    if !matches!(mode, Mode::Keys(k) if k.is_wubi())
+        && !literal.is_ascii_alphabetic()
+        && literal != '\''
+        && !(mode == Mode::Nine && matches!(literal, '2'..='9'))
+    {
+        result.push(Edge {
+            end: start + literal.len_utf8(),
+            word: literal.into(),
+            source: Kind::Literal,
+            frequency: 1,
+            touch: None,
+            completion: false,
+        });
+    }
+    let mut read = start + literal.len_utf8();
+    // Conventional names may not occur in the English pack. Only match
+    // contiguous ASCII; the graph still decides both token boundaries.
+    if mode == Mode::Keys(Scheme::Full) && literal.is_ascii_alphabetic() {
+        let len = raw[start..]
+            .iter()
+            .take(NAME_SPAN)
+            .take_while(|b| b.is_ascii_alphabetic())
+            .count();
+        read = start + len + 1;
+        let folded = req.raw[start..start + len].to_ascii_lowercase();
+        for end in 2..=len {
+            let key = &folded[..end];
+            if let Some(name) = crate::ime_joint::english::canonical(key) {
+                if name == key {
+                    continue;
+                }
+                let ambiguous = crate::ime_joint::english::ambiguous(key)
+                    && req.raw[start..start + end] == *key;
+                result.push(Edge {
+                    end: start + end,
+                    word: name.into(),
+                    source: Kind::English,
+                    frequency: if ambiguous { 100 } else { 10_000_000 },
+                    touch: None,
+                    completion: false,
+                });
+            }
+        }
+    }
+    let mut tails = Vec::new();
+    let mut floor = 0;
+    for pack in lex.packs() {
+        let source = pack.kind;
+        let wubi = matches!(source, Kind::Wubi86 | Kind::Wubi98);
+        let enabled = match mode {
+            Mode::Keys(Scheme::Wubi86) => source == Kind::Wubi86 && start == 0,
+            Mode::Keys(Scheme::Wubi98) => source == Kind::Wubi98 && start == 0,
+            _ => !wubi,
+        };
+        if !enabled {
+            continue;
+        }
+        let chinese = !wubi && source != Kind::English;
+        let full = chinese && mode == Mode::Keys(Scheme::Full);
+        if full
+            && start == 0
+            && (3..=8).contains(&raw.len())
+            && raw.iter().all(u8::is_ascii_lowercase)
+        {
+            let code = raw
+                .iter()
+                .fold(0u64, |v, &b| v * 32 + u64::from(b - b'a' + 1));
+            for (word, frequency) in pack.abbreviated(code) {
+                result.push(Edge {
+                    end: raw.len(),
+                    word: word.into(),
+                    frequency,
+                    source,
+                    touch: Some(-450 * raw.len() as i64),
+                    completion: false,
+                });
+            }
+        }
+        let mut budget = 64;
+        let mut corrected = Vec::new();
+        let mut stack = vec![Walk {
+            node: pack.root(),
+            at: start,
+            touch: None,
+            odd: false,
+            paired: false,
+        }];
+        while let Some(Walk {
+            node,
+            at,
+            touch,
+            odd,
+            paired,
+        }) = stack.pop()
+        {
+            let correction = full && touch.is_some() && req.touches.is_empty();
+            if correction {
+                if budget == 0 {
+                    continue;
+                }
+                budget -= 1;
+            }
+            read = read.max(at + 2);
+            let key = raw.get(at).map(u8::to_ascii_lowercase);
+            let confirm = wubi && raw[at..] == *b" ";
+            if at > start && (!wubi || key.is_none() || confirm) {
+                if key.is_none() && !correction && (wubi || node.postings().next().is_none()) {
+                    node.tails(floor, |word, frequency| {
+                        floor = offer(
+                            &mut tails,
+                            Edge {
+                                end: at,
+                                word: word.into(),
+                                source,
+                                frequency,
+                                touch,
+                                completion: true,
+                            },
+                        );
+                        floor
+                    });
+                }
+                // Inspect at most 32 homophones per approximate state, never
+                // limiting the exact channel with the correction budget.
+                if correction {
+                    // The standalone nasal final en is shorter than the usual edit floor.
+                    if at - start >= 3 || (&raw[start..at] == b"em" && node.ends_in_n()) {
+                        corrected.extend(
+                            node.postings()
+                                .take(32)
+                                .map(|(word, f)| (at, f, word, touch)),
+                        );
+                    }
+                } else {
+                    for (word, frequency) in node.postings() {
+                        if odd {
+                            floor = offer(
+                                &mut tails,
+                                Edge {
+                                    end: at,
+                                    word: word.into(),
+                                    source,
+                                    frequency,
+                                    touch,
+                                    completion: true,
+                                },
+                            );
+                            continue;
+                        }
+                        if source == Kind::English
+                            && result.iter().any(|e| {
+                                e.source == source
+                                    && e.end == at
+                                    && e.word.eq_ignore_ascii_case(word)
+                                    && e.touch.is_none()
+                            })
+                        {
+                            continue;
+                        }
+                        result.push(Edge {
+                            end: at + usize::from(confirm),
+                            word: word.into(),
+                            source,
+                            frequency,
+                            touch,
+                            completion: false,
+                        });
+                    }
+                }
+            }
+            let Some(key) = key else { continue };
+            if let Some(next) = node.child(b' ').filter(|_| chinese) {
+                let pos = at + usize::from(key == b'\'');
+                if pos < raw.len() {
+                    stack.push(Walk {
+                        node: next,
+                        at: pos,
+                        touch,
+                        odd: false,
+                        paired: false,
+                    });
+                }
+            }
+            let double = match mode {
+                Mode::Keys(scheme) if chinese && scheme != Scheme::Full => Some(scheme),
+                _ => None,
+            };
+            if let Some(scheme) = double {
+                // Existing planner resolves pair_options (including alternate zero
+                // initials). Resolve one pair at a time, never choose a whole path.
+                if paired {
+                    continue;
+                }
+                let end = (at + 2).min(raw.len());
+                let Some(code) = req.raw.get(at..end).map(str::to_ascii_lowercase) else {
+                    continue;
+                };
+                let options: Vec<String> = if code.len() == 1 {
+                    ime_pro::syllables()
+                        .iter()
+                        .filter(|s| {
+                            ime_pro::encode(scheme, s).is_some_and(|pair| pair.starts_with(&code))
+                        })
+                        .map(|s| s.to_string())
+                        .collect()
+                } else {
+                    ime_pro::plan(
+                        req.stamp.policy,
+                        &ime_pro::Config {
+                            scheme,
+                            ..Default::default()
+                        },
+                        &code,
+                        false,
+                    )
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|q| q.cost == 0)
+                    .map(|q| q.text)
+                    .collect()
+                };
+                for s in options {
+                    if let Some(next) = s.bytes().try_fold(node, |n, b| n.child(b)) {
+                        stack.push(Walk {
+                            node: next,
+                            at: end,
+                            touch,
+                            odd: code.len() == 1,
+                            paired: true,
+                        });
+                    }
+                }
+                continue;
+            }
+            // One hard edit per path, shared with the spatial channel.
+            if full
+                && touch.is_none()
+                && req.touches.is_empty()
+                && budget > 0
+                && raw[at].is_ascii_lowercase()
+            {
+                let mut push = |node, end, penalty| {
+                    stack.push(Walk {
+                        node,
+                        at: end,
+                        touch: Some(penalty),
+                        odd: false,
+                        paired: false,
+                    });
+                };
+                if let Some(&b) = raw
+                    .get(at + 1)
+                    .filter(|b| b.is_ascii_lowercase() && **b != key)
+                {
+                    if let Some(next) = node.child(b).and_then(|n| n.child(key)) {
+                        push(next, at + 2, -350);
+                    }
+                }
+                if key == b'm' && !node.syllable_start() && ime_pro::nasal_typo(raw, at) {
+                    if let Some(next) = node.child(b'n') {
+                        push(next, at + 1, -350);
+                    }
+                }
+                if matches!(key, b'z' | b'c' | b's') && node.syllable_start() {
+                    if let Some(next) = node.child(key) {
+                        if raw.get(at + 1) == Some(&b'h') {
+                            push(next, at + 2, -480);
+                        } else if let Some(n) = next.child(b'h') {
+                            push(n, at + 1, -480);
+                        }
+                    }
+                }
+            }
+            let letters = match key {
+                b'z' if wubi => b"abcdefghijklmnopqrstuvwxyz".as_slice(),
+                b'2'..=b'9' if mode == Mode::Nine => T9[(key - b'2') as usize],
+                b'a'..=b'z' => std::slice::from_ref(&key),
+                _ => continue,
+            };
+            for &k in letters {
+                if let Some(next) = node.child(k) {
+                    stack.push(Walk {
+                        node: next,
+                        at: at + 1,
+                        touch,
+                        odd: false,
+                        paired: false,
+                    });
+                }
+            }
+            if !wubi && touch.is_none() && key.is_ascii_lowercase() {
+                for (k, penalty) in adjacent(req, at, key) {
+                    if let Some(next) = node.child(k) {
+                        stack.push(Walk {
+                            node: next,
+                            at: at + 1,
+                            touch: Some(penalty),
+                            odd: false,
+                            paired: false,
+                        });
+                    }
+                }
+            }
+        }
+        corrected.sort_unstable_by(|a, b| b.cmp(a));
+        result.extend(
+            corrected
+                .into_iter()
+                .take(8)
+                .map(|(end, frequency, word, touch)| Edge {
+                    end,
+                    frequency,
+                    word: word.into(),
+                    source,
+                    touch,
+                    completion: false,
+                }),
+        );
+    }
+    // An explicit uppercase run is a strong boundary even if its letters
+    // also happen to parse as pinyin. Prefer an existing lexical spelling.
+    if mode == Mode::Keys(Scheme::Full) && literal.is_ascii_uppercase() {
+        let len = raw[start..]
+            .iter()
+            .take(NAME_SPAN)
+            .take_while(|b| b.is_ascii_uppercase())
+            .count();
+        let end = start + len;
+        if len >= 2
+            && !result.iter().any(|e| {
+                e.source == Kind::English && e.end == end && !e.completion && e.touch.is_none()
+            })
+        {
+            result.push(Edge {
+                end,
+                word: req.raw[start..end].into(),
+                source: Kind::English,
+                frequency: 10_000_000,
+                touch: None,
+                completion: false,
+            });
+        }
+    }
+    result.extend(tails);
+    result.sort_unstable_by_key(|e| {
+        (
+            e.end,
+            e.completion,
+            e.touch.is_some(),
+            std::cmp::Reverse(e.frequency),
+        )
+    });
+    (result, read)
+}

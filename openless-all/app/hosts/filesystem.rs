@@ -80,6 +80,22 @@ impl Seek for NativeFile {
     }
 }
 impl FileHandle for NativeFile {
+    #[cfg(unix)]
+    fn installation_stamp(&self) -> Option<[u64; 7]> {
+        use std::os::unix::fs::MetadataExt;
+        let m = self.0.metadata().ok()?;
+        m.is_file().then(|| {
+            [
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.ctime() as u64,
+                m.ctime_nsec() as u64,
+                m.mtime() as u64,
+                m.mtime_nsec() as u64,
+            ]
+        })
+    }
     fn metadata(&self) -> io::Result<port::Metadata> {
         self.0.metadata().map(metadata)
     }

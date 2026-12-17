@@ -8,7 +8,10 @@ pub mod capture_lease;
 mod context;
 mod credentials;
 mod host_graph;
+pub mod ime_actor;
 pub mod insertion;
+#[path = "../../../app/shared/remote_tls/mobile_host.rs"]
+mod remote_microphone;
 use futures_util::future::BoxFuture;
 use jni::{
     objects::{JClass, JObject, JString},
@@ -204,6 +207,11 @@ fn startup(host: &Host) -> Result<Value, String> {
     )
 }
 const SUPPORTED: &[&str] = &[
+    "ime_translate",
+    "ime_ai",
+    "ime_speech_create",
+    "ime_speech_poll",
+    "ime_speech_polish",
     "get_startup_snapshot",
     "startup",
     "get_backend_snapshot",
@@ -286,11 +294,51 @@ fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> 
         .map_err(|e| e.to_string())
 }
 fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
+    if command == "ime_ai" {
+        let request = openless_core::ime_live_host::native_ai_work(
+            required(&args, "handle")?,
+            required(&args, "frame")?,
+        )?;
+        return host
+            .runtime
+            .block_on(host.backend.services().auxiliary.ime_ai(request))
+            .map(|s| json!(s))
+            .map_err(|_| "IME AI failed".into());
+    }
+    if command == "ime_translate" {
+        let request = openless_core::ime_live_host::native_translation_work(
+            args["handle"].as_str().ok_or("IME handle")?,
+            args["frame"].as_str().ok_or("IME frame")?,
+        )?;
+        if !request.cloud {
+            return Err("IME cloud translation not enabled".into());
+        }
+        return host
+            .runtime
+            .block_on(host.backend.services().auxiliary.ime_translate(request))
+            .map(|s| json!(s))
+            .map_err(|_| "IME translation failed".into());
+    }
     if !args.is_object() {
         return Err("command arguments must be a JSON object".into());
     }
     let b = &host.backend;
     Ok(match command {
+        "ime_speech_create" => openless_core::ime_sixteen::runtime::create_backend(
+            b,
+            args["generation"].as_u64().ok_or("generation")?,
+        )?,
+        "ime_speech_poll" => {
+            openless_core::ime_sixteen::runtime::poll_backend(b, required(&args, "handle")?)?
+        }
+        "ime_speech_polish" => {
+            let handle = required(&args, "handle")?;
+            let (source, control) = openless_core::ime_sixteen::runtime::claim_provider(handle)?;
+            let result = host
+                .runtime
+                .block_on(b.services().auxiliary.ime_speech_controlled(source, Some(control)));
+            openless_core::ime_sixteen::runtime::finish_polish(handle, result.as_deref().ok())?
+        }
         "get_startup_snapshot" | "startup" => startup(host)?,
         "capture_finish" => host
             .runtime
@@ -361,9 +409,15 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "get_history" | "list_history" => json!(b.list_history().map_err(|e| e.to_string())?),
         "get_history_page" => {
-            let offset = args["offset"].as_u64().ok_or("offset must be an unsigned integer")? as usize;
-            let limit = args["limit"].as_u64().ok_or("limit must be an unsigned integer")? as usize;
-            if limit == 0 || limit > 100 { return Err("limit must be between 1 and 100".into()); }
+            let offset = args["offset"]
+                .as_u64()
+                .ok_or("offset must be an unsigned integer")? as usize;
+            let limit = args["limit"]
+                .as_u64()
+                .ok_or("limit must be an unsigned integer")? as usize;
+            if limit == 0 || limit > 100 {
+                return Err("limit must be between 1 and 100".into());
+            }
             let records = b.list_history().map_err(|e| e.to_string())?;
             let items = records.iter().skip(offset).take(limit).collect::<Vec<_>>();
             json!({"total":records.len(),"items":items})
@@ -601,7 +655,24 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeInvoke(
         let command = text(&mut env, &command)?;
         let args: Value =
             serde_json::from_str(&text(&mut env, &args)?).map_err(|_| "invalid command JSON")?;
+        if command == "remote_microphone" {
+            return remote_microphone::call(args);
+        }
         dispatch(HOST.get().ok_or("Core not initialized")?, &command, args)
+    });
+    export(&mut env, &value)
+}
+/// Isolated native sender entry also usable by host JNI contract tests.
+#[no_mangle]
+pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeRemoteMicrophoneCall(
+    mut env: JNIEnv,
+    _class: JClass,
+    args: JString,
+) -> jstring {
+    let value = guarded(|| {
+        let args = serde_json::from_str(&text(&mut env, &args)?)
+            .map_err(|_| "invalid remote microphone JSON")?;
+        remote_microphone::call(args)
     });
     export(&mut env, &value)
 }
@@ -1108,6 +1179,26 @@ mod tests {
             let read = dispatch(&host, "get_settings_snapshot", json!({})).unwrap();
             assert_eq!(read, *result);
         }
+        close_preferences_fixture(host);
+    }
+    #[test]
+    fn native_speech_dispatch_uses_one_admission_and_retains_local_on_unconfigured_provider() {
+        let host = preferences_fixture("speech-final");
+        let created = dispatch(&host, "ime_speech_create", json!({"generation":41})).unwrap();
+        let handle = created["handle"].as_str().unwrap();
+        let final_frame: Value =
+            serde_json::from_str(&openless_core::ime_live_host::native_live_call(
+                "speech_final",
+                handle,
+                r#"{"text":"本地草稿"}"#,
+            ))
+            .unwrap();
+        assert_eq!(final_frame["text"], "本地草稿");
+        let result = dispatch(&host, "ime_speech_polish", json!({"handle":handle})).unwrap();
+        assert_eq!(result["settled"], true);
+        assert_eq!(result["target"], "本地草稿");
+        assert!(dispatch(&host, "ime_speech_polish", json!({"handle":handle})).is_err());
+        openless_core::ime_live_host::native_live_call("speech_destroy", handle, "{}");
         close_preferences_fixture(host);
     }
     #[test]

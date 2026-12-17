@@ -150,7 +150,11 @@ impl OfflineRecognizer {
                 model.sense_voice.use_itn = 1;
             }
             SherpaModelFamily::Paraformer => {
-                model.paraformer.model = paths.file("model.int8.onnx")?
+                model.paraformer.model = paths.file(if dir.file_name().and_then(|n| n.to_str()) == Some("paraformer-zh-en-small-int4-b64") {
+                    "model.int4-b64.onnx"
+                } else {
+                    "model.int8.onnx"
+                })?
             }
             SherpaModelFamily::Whisper => {
                 model.whisper.encoder = paths.file("encoder.int8.onnx")?;

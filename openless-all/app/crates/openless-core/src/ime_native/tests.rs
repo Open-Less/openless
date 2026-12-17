@@ -1,0 +1,686 @@
+use super::{
+    lexicon::{Dictionary, Pack},
+    *,
+};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+
+const FULL: Mode = Mode::Keys(Scheme::Full);
+
+/// External three-column TSV: case id, raw input, expected full output.
+#[test]
+#[ignore = "requires local OLX1 and OLZHNG1 resources"]
+fn external_replay() {
+    use crate::{
+        ime_compact_lm::CompactLm,
+        ime_resources::{ResourceKey, ResourceOwner},
+    };
+    use std::{env, fs, sync::Arc, time::Instant};
+    let load = |var: &str, file: &str| {
+        fs::read(std::path::Path::new(&env::var(var).unwrap()).join(file)).unwrap()
+    };
+    let mut d = Dictionary::new(
+        ["base.olx", "characters.olx", "english.olx"]
+            .map(|file| {
+                let b = load("IME_PACKS", file);
+                let hash = Sha256::digest(&b).into();
+                Pack::load(b, hash).unwrap()
+            })
+            .into(),
+    );
+    let file = env::var("IME_MODEL").unwrap();
+    let bytes = fs::read(&file).unwrap();
+    let key = ResourceKey {
+        kind: "lm".into(),
+        locale: "zh".into(),
+        content_hash: file,
+        format_version: 1,
+    };
+    let model = Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap());
+    d.set_models(rank::Models {
+        chars: Some(model.clone()),
+        words: Some(model),
+    });
+    for row in fs::read_to_string(env::var("IME_CASES").unwrap())
+        .unwrap()
+        .lines()
+    {
+        let mut fields = row.splitn(3, '\t');
+        let id = fields.next().unwrap();
+        let raw = fields.next().unwrap();
+        let expected = fields.next().unwrap();
+        let (_, stamp) = reserve(&mut session(raw), &d, FULL);
+        let req = request(raw, stamp);
+        let start = Instant::now();
+        let reply = decode(&req, &d, &mut Default::default());
+        let us = start.elapsed().as_micros();
+        let choices = reply.map(|r| r.choices).unwrap_or_default();
+        let rank = choices
+            .iter()
+            .position(|c| c.bytes.end == raw.len() && c.text == expected)
+            .map_or(0, |i| i + 1);
+        println!(
+            "case\t{id}\t{rank}\t{us}\t{}",
+            choices.first().map_or("", |c| c.text.as_str())
+        );
+    }
+}
+fn fixture(kind: Kind, rows: &[(&str, &str, u32)]) -> Pack {
+    let mut rows = rows.to_vec();
+    rows.sort();
+    let mut b = b"OLX1".to_vec();
+    b.push(kind as u8);
+    b.extend((rows.len() as u32).to_le_bytes());
+    let mut pool = Vec::new();
+    for (key, word, freq) in rows {
+        b.extend((pool.len() as u32).to_le_bytes());
+        pool.extend(key.as_bytes());
+        pool.push(0);
+        pool.extend(freq.to_le_bytes());
+        pool.extend(word.as_bytes());
+    }
+    b.extend((pool.len() as u32).to_le_bytes());
+    b.extend(pool);
+    let digest = Sha256::digest(&b).into();
+    Pack::load(b, digest).unwrap()
+}
+fn data() -> Dictionary {
+    Dictionary::new(vec![
+        fixture(
+            Kind::Pinyin,
+            &[
+                ("ni", "你", 20),
+                ("hao", "好", 40),
+                ("ni hao", "你好", 500),
+                ("ni hao", "拟好", 2),
+                ("xian", "先", 100),
+                ("xi an", "西安", 90),
+                ("zhu shou", "助手", 500),
+                ("xing", "行", 20),
+                ("hang", "行", 20),
+                ("an", "安", 2),
+                ("a", "啊", 3),
+                ("aa", "啊", 2),
+            ],
+        ),
+        fixture(Kind::English, &[("ai", "AI", 40), ("hello", "Hello", 90)]),
+    ])
+}
+fn session(raw: &str) -> ImeTransaction {
+    let mut tx = ImeTransaction::new(SessionId(10));
+    tx.enter_editor(
+        PrivacyPolicy {
+            field: FieldKind::Normal,
+            allow_personalization: true,
+        },
+        Target::Verified,
+    )
+    .unwrap();
+    tx.refresh(0..0, raw, "", " ").unwrap();
+    tx
+}
+fn reserve(tx: &mut ImeTransaction, d: &Dictionary, mode: Mode) -> (CandidateRequest, Stamp) {
+    let ticket = tx.reserve_candidates(CandidateSource::Local).unwrap();
+    let s = Stamp::new(&ticket, tx.policy(), d, mode, Default::default());
+    (ticket, s)
+}
+fn request(raw: &str, stamp: Stamp) -> Request<'_> {
+    Request {
+        raw,
+        stamp,
+        touches: &[],
+        previous: "",
+        personal: &|_, _| 0,
+    }
+}
+fn query(d: &Dictionary, raw: &str, mode: Mode) -> Reply {
+    let (_, stamp) = reserve(&mut session(raw), d, mode);
+    decode(&request(raw, stamp), d, &mut Default::default()).unwrap()
+}
+fn top(d: &Dictionary, raw: &str, mode: Mode) -> String {
+    query(d, raw, mode).choices[0].text.clone()
+}
+#[test]
+fn syllables_hard_boundaries_polyphones_and_distinct_spans() {
+    let d = data();
+    assert_eq!(top(&d, "xian", FULL), "先");
+    assert_eq!(top(&d, "xi'an", FULL), "西安");
+    assert_eq!(top(&d, "hang", FULL), top(&d, "xing", FULL));
+    let r = query(&d, "aa", FULL);
+    assert!(r
+        .choices
+        .iter()
+        .any(|c| c.text == "啊" && c.bytes == (0..1)));
+    assert!(r
+        .choices
+        .iter()
+        .any(|c| c.text == "啊" && c.bytes == (0..2)));
+    assert!(query(&d, "xi'an", FULL)
+        .choices
+        .iter()
+        .all(|c| c.text != "先"));
+}
+#[test]
+fn nine_key_mixed_and_prefix() {
+    let d = data();
+    assert_eq!(top(&d, "64426", Mode::Nine), "你好");
+    assert_eq!(top(&d, "AIzhushou", FULL), "AI助手");
+    assert_eq!(top(&d, "HELLOni", FULL), "Hello你");
+    assert!(query(&d, "hel", FULL).choices[0].completion);
+}
+#[test]
+fn literal_edges_keep_byte_offsets_until_transaction_publication() {
+    let d = data();
+    let raw = "AI2🙂ni";
+    let mut tx = session(raw);
+    let (ticket, stamp) = reserve(&mut tx, &d, FULL);
+    let r = decode(&request(raw, stamp), &d, &mut Default::default()).unwrap();
+    assert_eq!(r.choices[0].text, "AI2🙂你");
+    assert_eq!(r.choices[0].bytes, 0..raw.len());
+    r.publish(&mut tx, ticket, stamp).unwrap();
+    assert_eq!(tx.snapshot().unwrap().preferred().consume_range(), 0..6);
+}
+#[test]
+fn double_pairs_share_the_same_graph() {
+    let d = data();
+    for scheme in [
+        Scheme::Flypy,
+        Scheme::Natural,
+        Scheme::Microsoft,
+        Scheme::Sogou,
+    ] {
+        let pair = |s| crate::ime_pro::encode(scheme, s).unwrap();
+        let mode = Mode::Keys(scheme);
+        let raw = format!("AI{}{}", pair("zhu"), pair("shou"));
+        let r = query(&d, &raw, mode);
+        assert_eq!(r.choices[0].text, "AI助手");
+        assert_eq!(r.choices[0].bytes, 0..6);
+        assert_eq!(top(&d, &pair("an"), mode), "安");
+        assert!(query(&d, "n", mode)
+            .choices
+            .iter()
+            .any(|c| c.text == "你" && c.completion));
+    }
+}
+#[test]
+fn spatial_budget_and_beam_reserve_exact_path() {
+    let mut d = data();
+    let words: Vec<_> = (0..50).map(|i| format!("邻{i}")).collect();
+    let rows: Vec<_> = words
+        .iter()
+        .map(|w| ("mi", w.as_str(), 1_000_000))
+        .collect();
+    d.mount("test", Some(fixture(Kind::Domain, &rows))).unwrap();
+    let (_, s) = reserve(&mut session("ni"), &d, FULL);
+    let mut req = request("ni", s);
+    let p = crate::ime_spatial::center(b'm').unwrap();
+    let taps = [(0, p), (2, p)];
+    req.touches = &taps[..1];
+    let r = decode(&req, &d, &mut Default::default()).unwrap();
+    assert!(r.choices.iter().any(|c| c.text == "你"));
+    assert!(r.choices.iter().any(|c| c.text.starts_with('邻')));
+    req.raw = "nini";
+    req.touches = &taps;
+    assert!(decode(&req, &d, &mut Default::default())
+        .unwrap()
+        .choices
+        .iter()
+        .all(|c| c.text.matches('邻').count() <= 1));
+    assert_eq!(top(&d, "ni", FULL), "你");
+}
+#[test]
+fn wubi_isolated_exact_before_completion_and_personal_tie_break() {
+    let d = Dictionary::new(vec![
+        fixture(
+            Kind::Wubi86,
+            &[("a", "甲", 2), ("a", "乙", 1), ("abcd", "丙", 1000)],
+        ),
+        fixture(Kind::Wubi98, &[("a", "丁", 1)]),
+    ]);
+    let m = Mode::Keys(Scheme::Wubi86);
+    assert_eq!(top(&d, "a", m), "甲");
+    assert_eq!(top(&d, "a", Mode::Keys(Scheme::Wubi98)), "丁");
+    assert_eq!(top(&d, "abzd ", m), "丙");
+    let (_, s) = reserve(&mut session("a"), &d, m);
+    let mut req = request("a", s);
+    req.previous = "选";
+    req.personal = &|p, w| if p == "选" && w == "乙" { 500 } else { 0 };
+    assert_eq!(
+        decode(&req, &d, &mut Default::default()).unwrap().choices[0].text,
+        "乙"
+    );
+}
+#[test]
+fn overlays_hot_swap_and_stale_generation() {
+    let mut d = data();
+    let mut tx = session("ni");
+    let (t, s) = reserve(&mut tx, &d, FULL);
+    let old = decode(&request("ni", s), &d, &mut Default::default()).unwrap();
+    for slot in ["it", "medical", "hot"] {
+        let kind = if slot == "hot" {
+            Kind::Hot
+        } else {
+            Kind::Domain
+        };
+        d.mount(slot, Some(fixture(kind, &[("ni", slot, 400)])))
+            .unwrap();
+    }
+    let now = Stamp {
+        generation: d.generation(),
+        ..s
+    };
+    assert_eq!(old.publish(&mut tx, t, now), Err(Reject::Stale));
+    assert!(matches!(
+        decode(&request("ni", s), &d, &mut Default::default()),
+        Err(Reject::Stale)
+    ));
+    d.mount("hot", Some(fixture(Kind::Hot, &[("ni", "新", 800)])))
+        .unwrap();
+    d.mount("it", None).unwrap();
+    let r = query(&d, "ni", FULL);
+    assert_eq!(r.choices[0].text, "新");
+    assert!(r.choices.iter().any(|c| c.text == "medical"));
+    assert!(!r
+        .choices
+        .iter()
+        .any(|c| matches!(c.text.as_str(), "it" | "hot")));
+    d.mount("hot", None).unwrap();
+    d.mount("medical", None).unwrap();
+    assert_eq!(top(&d, "ni", FULL), "你");
+}
+#[test]
+fn incremental_replay_matches_full_after_append_delete_and_edit() {
+    let mut d = data();
+    d.mount(
+        "deep",
+        Some(fixture(Kind::Domain, &[(&"z".repeat(64), "深", 1)])),
+    )
+    .unwrap();
+    let mut cache = lattice::Cache::default();
+    let mut tx = session("ni");
+    let mut reused = 0;
+    for raw in [
+        "n",
+        "ni",
+        "nihao",
+        "nihao".repeat(5).as_str(),
+        "nihaonihaonihaonihaonihaoni",
+        "nihaonihaonihaonihao",
+        "nihaonihaonihaonihaoxian",
+        "xi'an",
+    ] {
+        tx.refresh(0..0, raw, "", "").unwrap();
+        let (_, s) = reserve(&mut tx, &d, FULL);
+        let req = request(raw, s);
+        let r = decode(&req, &d, &mut cache).unwrap();
+        reused += cache.reused;
+        assert_eq!(
+            r.choices,
+            decode(&req, &d, &mut Default::default()).unwrap().choices
+        );
+    }
+    assert!(reused > 0);
+}
+#[test]
+fn layer_gates_late_results_and_read_only_proposal() {
+    let d = data();
+    let r = query(&d, "nihao", FULL);
+    assert!(r.stamp.layers.l2_nnlm && !r.stamp.layers.l3_slm);
+    let scores: Vec<_> = r
+        .l2_window()
+        .iter()
+        .map(|c| (c.id, if c.text == "拟好" { 5000 } else { 0 }))
+        .collect();
+    assert_eq!(
+        r.propose(r.stamp, Duration::ZERO, &scores).unwrap()[0].text,
+        "拟好"
+    );
+    assert_eq!(r.choices[0].text, "你好");
+    assert!(r
+        .propose(r.stamp, Duration::from_millis(21), &scores)
+        .is_none());
+    let off = Stamp {
+        layers: ImeModelLayers {
+            l2_nnlm: false,
+            l3_slm: true,
+        },
+        ..r.stamp
+    };
+    assert!(r.propose(off, Duration::ZERO, &scores).is_none());
+    let local = decode(&request("nihao", off), &d, &mut Default::default()).unwrap();
+    assert!(local.l2_window().is_empty());
+    assert_eq!(r.l3_claim(r.stamp), None);
+    assert_eq!(local.l3_claim(r.stamp), None);
+    assert_eq!(local.l3_claim(off), Some("nihao"));
+    assert_eq!(local.choices, r.choices);
+}
+#[test]
+fn sensitive_and_no_personalization_never_consult_history() {
+    let d = data();
+    let (_, s) = reserve(&mut session("ni"), &d, FULL);
+    let mut req = request("ni", s);
+    req.personal = &|_, _| panic!();
+    req.stamp.policy.allow_personalization = false;
+    let mut cache = Default::default();
+    decode(&req, &d, &mut cache).unwrap();
+    req.stamp.policy.field = FieldKind::Password;
+    assert!(matches!(decode(&req, &d, &mut cache), Err(Reject::Privacy)));
+}
+#[test]
+fn transaction_raw_prefix_late_publish_and_ack_exactly_once() {
+    for outcome in [
+        WriteResult::Applied,
+        WriteResult::NotApplied,
+        WriteResult::OutcomeUnknown,
+    ] {
+        let d = data();
+        let mut tx = session("nihao");
+        let (ticket, s) = reserve(&mut tx, &d, FULL);
+        let r = decode(&request("nihao", s), &d, &mut Default::default()).unwrap();
+        let id = r
+            .choices
+            .iter()
+            .find(|c| c.text == "你" && c.bytes.end == 2)
+            .unwrap()
+            .id;
+        r.publish(&mut tx, ticket, s).unwrap();
+        assert_eq!(tx.snapshot().unwrap().raw().text(), "nihao");
+        let lock = tx.press(s.revision, id).unwrap();
+        let (late, stamp) = reserve(&mut tx, &d, FULL);
+        tx.pending_commit(lock).unwrap();
+        assert_eq!(
+            decode(&request("nihao", stamp), &d, &mut Default::default())
+                .unwrap()
+                .publish(&mut tx, late, stamp),
+            Err(Reject::Stale)
+        );
+        let Dispatch::Write(write) = tx
+            .host_write(tx.scope(), tx.replace_anchor(), Target::Verified)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(write.text(), "你");
+        assert!(tx
+            .host_write(tx.scope(), tx.replace_anchor(), Target::Verified)
+            .is_err());
+        let applied = outcome == WriteResult::Applied;
+        assert_eq!(
+            tx.ack(write.token, outcome).unwrap(),
+            applied.then_some(0..2)
+        );
+        assert!(tx.ack(write.token, outcome).is_err());
+        assert_eq!(tx.take_learning().is_some(), applied);
+        assert!(tx.take_learning().is_none());
+    }
+}
+#[test]
+fn reject_focus_revision_and_invalid_utf8_ranges() {
+    let d = data();
+    for case in 0..3 {
+        let mut tx = session("ni🙂");
+        let (ticket, s) = reserve(&mut tx, &d, FULL);
+        let mut r = decode(&request("ni🙂", s), &d, &mut Default::default()).unwrap();
+        match case {
+            0 => {
+                reserve(&mut tx, &d, FULL);
+            }
+            1 => {
+                tx.enter_editor(tx.policy(), Target::Verified).unwrap();
+            }
+            _ => r.choices[0].bytes.end = 3,
+        }
+        assert!(r.publish(&mut tx, ticket, s).is_err());
+    }
+}
+#[test]
+fn lexical_cost_and_tail_budget() {
+    let mut rows = vec![
+        ("shan", "山", 20_000_000),
+        ("he", "和", 30_000_000),
+        ("shan he", "山河", 1_000_000),
+    ];
+    let words: Vec<_> = (0..100).map(|i| format!("树{i}")).collect();
+    rows.extend(words.iter().map(|word| ("shu", word.as_str(), 20)));
+    let d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+    assert_eq!(top(&d, "shanhe", FULL), "山河");
+    let (_, stamp) = reserve(&mut session("sh"), &d, FULL);
+    let tail = phonetic::edges(&request("sh", stamp), &d, 0);
+    assert_eq!(tail.len(), 12);
+    assert!(tail.iter().all(|e| e.completion && e.end == 2));
+    assert!(phonetic::edges(&request("shan", stamp), &d, 0)
+        .iter()
+        .all(|e| !e.completion));
+    assert_eq!(top(&d, "shanQZXhe", FULL), "山QZX和");
+    assert_eq!(top(&d, "shanqzxhe", FULL), "山qzx和");
+    assert_eq!(top(&d, "shandockerhe", FULL), "山Docker和");
+}
+
+#[test]
+fn tail_frequency_is_global_across_blocks_and_packs() {
+    let words: Vec<_> = (0..140).map(|i| format!("字{i}")).collect();
+    let rows: Vec<_> = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| ("za", w.as_str(), i as u32 + 1))
+        .collect();
+    for reverse in [false, true] {
+        let mut packs = vec![
+            fixture(Kind::Pinyin, &rows),
+            fixture(Kind::Domain, &[("zuo", "座", 900), ("zuo", "字139", 1000)]),
+        ];
+        if reverse {
+            packs.reverse();
+        }
+        let d = Dictionary::new(packs);
+        let (_, stamp) = reserve(&mut session("z"), &d, FULL);
+        let tail = phonetic::edges(&request("z", stamp), &d, 0);
+        assert_eq!(tail.len(), 12);
+        assert_eq!(
+            tail.iter().map(|e| e.frequency).collect::<Vec<_>>(),
+            [1000, 900, 139, 138, 137, 136, 135, 134, 133, 132, 131, 130]
+        );
+    }
+}
+
+#[test]
+fn adjacent_nasal_finals_share_the_single_edit_budget() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("en", "恩", 100),
+            ("me", "么", 10000),
+            ("eng", "鞥", 100),
+            ("peng you", "朋友", 100),
+            ("ming tian", "明天", 100),
+            ("mang", "忙", 100),
+            ("dong", "东", 100),
+            ("jin", "金", 100),
+            ("men", "门", 100),
+            ("wo men", "我们", 10),
+            ("wo nen", "我嫩", 10000),
+        ],
+    )]);
+    for (raw, exact, word) in [
+        ("em", "en", "恩"),
+        ("emg", "eng", "鞥"),
+        ("pemgyou", "pengyou", "朋友"),
+        ("mimgtian", "mingtian", "明天"),
+        ("mamg", "mang", "忙"),
+        ("domg", "dong", "东"),
+        ("jim", "jin", "金"),
+        ("mem", "men", "门"),
+    ] {
+        assert_eq!(top(&d, raw, FULL), word, "{raw}");
+        assert_eq!(top(&d, exact, FULL), word, "{exact}");
+    }
+    assert_eq!(top(&d, "women", FULL), "我们");
+    for raw in ["mimgtiam", "mimgtain", "mi'mgtian"] {
+        assert!(!query(&d, raw, FULL)
+            .choices
+            .iter()
+            .any(|c| c.text == "明天"));
+    }
+}
+
+#[test]
+fn initials_retroflex_and_one_transposition_only() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("dong nan xi bei", "东南西北", 10),
+            ("shui", "水", 100),
+            ("lan", "蓝", 100),
+            ("tian", "天", 100),
+        ],
+    )]);
+    assert_eq!(top(&d, "dnxb", FULL), "东南西北");
+    assert_eq!(top(&d, "sui", FULL), "水");
+    assert_eq!(top(&d, "lantian", FULL), "蓝天");
+    assert_eq!(top(&d, "lantain", FULL), "蓝天");
+    for raw in ["lnatain", "lant'ain", "lanTAin"] {
+        assert!(!query(&d, raw, FULL)
+            .choices
+            .iter()
+            .any(|c| c.text == "蓝天"));
+    }
+}
+
+#[test]
+fn statistical_models_resolve_homophones_and_invalidate_tickets() {
+    use crate::{
+        ime_compact_lm::CompactLm,
+        ime_resources::{ResourceKey, ResourceOwner},
+    };
+    use std::sync::Arc;
+    // Same unigrams; the bigram and trigram each favor the rarer spelling.
+    let header = r#"{"format":"OLZHNG1","version":1,"order":3,"vocabulary":["<unk>","春","风","来","莱"],"counts":[2,1,1],"quantization_bits":8,"backoff_penalty_log2":1.0}"#;
+    let mut bytes = b"OLZHNG1\0".to_vec();
+    bytes.extend((header.len() as u32).to_le_bytes());
+    bytes.extend(header.as_bytes());
+    for (key, q) in [
+        (3u64, 80),
+        (4, 80),
+        ((2 << 21) | 3, 8),
+        ((1 << 42) | (2 << 21) | 3, 8),
+    ] {
+        bytes.extend(key.to_le_bytes());
+        bytes.push(q);
+    }
+    let key = ResourceKey {
+        kind: "lm".into(),
+        locale: "zh".into(),
+        content_hash: "fixture".into(),
+        format_version: 1,
+    };
+    let model = Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap());
+    let mut d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("chun", "春", 30),
+            ("feng", "风", 20),
+            ("lai", "来", 30),
+            ("lai", "莱", 35),
+        ],
+    )]);
+    let raw = "chunfenglai";
+    assert_eq!(top(&d, raw, FULL), "春风莱");
+    for chars in [true, false] {
+        let (_, stamp) = reserve(&mut session(raw), &d, FULL);
+        d.set_models(rank::Models {
+            chars: chars.then(|| model.clone()),
+            words: (!chars).then(|| model.clone()),
+        });
+        assert!(matches!(
+            decode(&request(raw, stamp), &d, &mut Default::default()),
+            Err(Reject::Stale)
+        ));
+        assert_eq!(top(&d, raw, FULL), "春风来");
+        // The LM winner starts outside both the intermediate and final beam.
+        let alternatives: Vec<_> = (0..40).map(|i| format!("莱{i}")).collect();
+        let mut rows = vec![
+            ("chun", "春", 30),
+            ("feng", "风", 20),
+            ("lai", "来", 30),
+            ("yu", "雨", 50),
+        ];
+        rows.extend(alternatives.iter().map(|w| ("lai", w.as_str(), 35)));
+        let mut wide = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+        wide.set_models(rank::Models {
+            chars: chars.then(|| model.clone()),
+            words: (!chars).then(|| model.clone()),
+        });
+        assert_eq!(top(&wide, "chunfenglaiyu", FULL), "春风来雨");
+    }
+}
+
+#[test]
+fn production_engine_reserves_and_rejects_replaced_resources() {
+    let mut engine =
+        NativeImeEngine::new(FULL, vec![fixture(Kind::Pinyin, &[("ni", "你", 20)])]).unwrap();
+    let mut tx = session("ni");
+    let (ticket, reply) = engine.query(&mut tx, &[], &|_, _| 0).unwrap();
+    assert_eq!(reply.l2_window()[0].text, "你");
+    assert!(reply.l3_claim(engine.stamp(&tx, &ticket)).is_none());
+    engine
+        .mount("hot", Some(fixture(Kind::Hot, &[("ni", "拟", 999)])))
+        .unwrap();
+    assert_eq!(engine.publish(&mut tx, ticket, reply), Err(Reject::Stale));
+    engine.layers = ImeModelLayers {
+        l2_nnlm: false,
+        l3_slm: true,
+    };
+    let (ticket, reply) = engine.query(&mut tx, &[], &|_, _| 0).unwrap();
+    assert!(reply.l2_window().is_empty());
+    assert_eq!(reply.l3_claim(engine.stamp(&tx, &ticket)), Some("ni"));
+    assert_eq!(reply.choices()[0].text, "拟");
+    engine.publish(&mut tx, ticket, reply).unwrap();
+}
+
+#[test]
+fn basic_cjk_is_complete_and_outside_the_daily_beam() {
+    use crate::ime_handwriting::Readings;
+    use std::fmt::Write;
+    let mut tsv = String::new();
+    for c in '\u{4e00}'..='\u{9fff}' {
+        let row = match c {
+            '你' => "ni\t100",
+            '鿿' => "xing\t1",
+            '行' => "xing,hang\t90",
+            '伱' => "ni\t1",
+            _ => "a\t1",
+        };
+        writeln!(tsv, "{c}\t{row}").unwrap();
+    }
+    assert_eq!(tsv.lines().count(), 20992);
+    let mut engine =
+        NativeImeEngine::new(FULL, vec![fixture(Kind::Pinyin, &[("ni", "你", 1)])]).unwrap();
+    engine.set_cjk(&Readings::parse(&tsv).unwrap()).unwrap();
+    assert_eq!(
+        engine.set_cjk(&Readings::parse("你\tni").unwrap()),
+        Err(Reject::Resource)
+    );
+    let (_, r) = engine.query(&mut session("ni"), &[], &|_, _| 0).unwrap();
+    assert_eq!(r.choices()[0].text, "你");
+    assert!(r.choices().iter().any(|c| c.text == "伱"));
+    assert!(r.l2_window().iter().all(|c| c.source != Kind::Cjk));
+    let (_, r) = engine.query(&mut session("xing"), &[], &|_, _| 0).unwrap();
+    assert_eq!(
+        r.choices()
+            .iter()
+            .filter(|c| c.source == Kind::Cjk)
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        ["行", "鿿"]
+    );
+}
+
+#[test]
+fn reject_corrupt_packs() {
+    let b = vec![0; 32];
+    assert!(Pack::load(b, [0; 32]).is_err());
+    let mut b = b"OLX1\x00\x01\0\0\0\0\0\0\0".to_vec();
+    b.extend(u32::MAX.to_le_bytes());
+    let digest = Sha256::digest(&b).into();
+    assert!(Pack::load(b, digest).is_err());
+}

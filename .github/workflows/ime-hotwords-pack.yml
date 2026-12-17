@@ -1,0 +1,29 @@
+name: Pack IME hotwords
+
+# 暂不开启 schedule，避免自动运行污染仓库。仅手动打包清单中固定哈希的快照。
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile hotwords and checksum
+        run: |
+          out="$RUNNER_TEMP/ime-hotwords"
+          python3 openless-all/app/scripts/ime-native.py "$out" hot
+          cd "$out"
+          mv hot.olx hotwords.olx
+          sha256sum hotwords.olx > SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ime-hotwords
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/ime-hotwords/hotwords.olx
+            ${{ runner.temp }}/ime-hotwords/SHA256SUMS

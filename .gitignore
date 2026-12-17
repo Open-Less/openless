@@ -8,6 +8,11 @@ xcuserdata/
 DerivedData/
 ChatGPT Image*.jpg
 .cursor
+# Build-fetched IME dictionaries must never be re-vendored.
+/openless-all/app/mobile-ime/wubi/*.dict.yaml
+/openless-all/app/mobile-ime/wubi/GPL-3.0.txt
+/openless-all/app/crates/openless-core/src/ime_host_bridge/data/*.tsv
+
 # Local config / secrets
 *.env
 config.local.json

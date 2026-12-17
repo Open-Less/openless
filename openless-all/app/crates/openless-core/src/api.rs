@@ -7936,10 +7936,8 @@ impl OpenLessBackend {
     }
 
     /// The local model dictation switches to when the selected cloud ASR
-    /// channel is turned off or unconfigured: only where local ASR runs, with a sherpa-onnx
-    /// model selected and its files installed — otherwise the disabled-channel
-    /// error stands. Model, language and keep-loaded time are filled in from
-    /// the same preferences a manual switch would use (DictationContext::capture).
+    /// channel is off or unconfigured. Use the same installed model priority
+    /// as runtime recovery; capture fills in language and keep-loaded settings.
     fn local_asr_switch_target(
         &self,
         preferences: &crate::UserPreferences,
@@ -7947,23 +7945,17 @@ impl OpenLessBackend {
         if !self.platform_profile().supports_sherpa_fallback {
             return None;
         }
-        let target = crate::LocalAsrTarget::parse(
-            crate::LocalAsrRuntime::SherpaOnnx,
-            preferences.sherpa_onnx_model.trim(),
-        )
-        .ok()?;
-        let installed = self
+        let model = self
             .deps
             .services
             .model_store
             .as_ref()?
-            .is_installed(&target)
-            .unwrap_or(false);
-        installed.then(|| {
-            crate::dictation_context::ProviderInvocation::for_provider(
-                crate::LocalAsrRuntime::SherpaOnnx.provider_id(),
-            )
-        })
+            .installed_sherpa_fallback(&preferences.sherpa_onnx_model)?;
+        let mut local = crate::dictation_context::ProviderInvocation::for_provider(
+            crate::LocalAsrRuntime::SherpaOnnx.provider_id(),
+        );
+        local.model = Some(model.to_owned());
+        Some(local)
     }
 
     async fn resolve_dictation_asr_provider(
@@ -9561,7 +9553,9 @@ impl OpenLessBackend {
                 ));
             }
         }
-        self.deps.dictation_engine.feed_audio(session_id, pcm)
+        self.deps.dictation_engine.feed_audio(session_id, pcm)?;
+        crate::ime_sixteen::runtime::capture_pcm(session_id, pcm);
+        Ok(())
     }
 
     fn reserve_dictation_session(
@@ -11997,6 +11991,11 @@ impl OpenLessBackend {
                 insertion_preferences,
             },
         );
+        if traditional && self.platform_profile().supports_sherpa_fallback {
+            if let Some(store) = &self.deps.services.model_store {
+                context.resolve_installed_fallback(&preferences, store);
+            }
+        }
         context.style_choices.automatic = style_pack;
         context.style_choices.polish = polish_style;
         context.style_choices.available = available_styles;
@@ -20532,7 +20531,12 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(capture().await.unwrap().asr.provider_type, "whisper");
+        let configured = capture().await.unwrap();
+        assert_eq!(configured.asr.provider_type, "whisper");
+        assert_eq!(
+            configured.asr_fallback.unwrap().model.as_deref(),
+            Some("sense-voice-small-zh")
+        );
     }
 
     #[tokio::test]
