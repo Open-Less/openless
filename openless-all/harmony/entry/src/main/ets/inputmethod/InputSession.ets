@@ -712,7 +712,9 @@ class InputSession {
     if(this.liveQuarantined){imeStorage.setOrCreate('status','请先启用事务输入并确认草稿');return;}
     if(this.live){if(this.live.hasDraft()){imeStorage.setOrCreate('status','请先启用事务输入并确认草稿');return;}this.live.insertLiteral(value);}
     else this.insert(value);
-    const recent=[value].concat(imeStorage.get<string[]>('kaomojiRecent')||[]).filter((s:string,index:number,rows:string[])=>rows.indexOf(s)===index).slice(0,24);
+    // HM-Q7: newest pick pinned first, deduped, cap widened 24 -> 48 so the
+    // recent grid stays full (panel tops up with defaults regardless).
+    const recent=[value].concat(imeStorage.get<string[]>('kaomojiRecent')||[]).filter((s:string,index:number,rows:string[])=>rows.indexOf(s)===index).slice(0,48);
     this.writeSetting('kaomojiRecent', recent.join('\n'), () => imeStorage.setOrCreate('kaomojiRecent', recent));
   }
   toggleUx(option:string):void {
@@ -1509,7 +1511,7 @@ class InputSession {
         numbers.forEach((value: number, key: string) => imeStorage.setOrCreate(key, value));
         flags.forEach((value: boolean, key: string) => imeStorage.setOrCreate(key, value));
         imeStorage.setOrCreate('candidateSize', Number.isInteger(size) && size >= 0 && size <= 2 ? size : 1);
-        imeStorage.setOrCreate('kaomojiRecent', recent.split('\n').filter((s: string) => s.length > 0 && s.length <= 128).slice(0, 24));
+        imeStorage.setOrCreate('kaomojiRecent', recent.split('\n').filter((s: string) => s.length > 0 && s.length <= 128).slice(0, 48));
         if (this.clipboardPanelVisible) this.prepareClipboardHistory();
         this.refreshClipboard();
         imeStorage.setOrCreate('keyFontSize', [20, 22, 24, 26].includes(font) ? font : 22);
