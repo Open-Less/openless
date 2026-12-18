@@ -48,6 +48,62 @@ pub struct LinuxLocalAsrRuntime {
     generation: Arc<std::sync::atomic::AtomicU64>,
     prepare_epoch: Arc<std::sync::atomic::AtomicU64>,
 }
+/// Linux streaming (Zipformer) recognizer used by voice activation. Wraps
+/// the shared sherpa engine so the standby worker can own a recognizer
+/// independent of the dictation-time local-ASR lease.
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+pub struct LinuxOnlineRecognizer(pub Arc<native::OnlineRecognizer>);
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+impl LinuxOnlineRecognizer {
+    pub async fn create(data_dir: PathBuf, model_dir: PathBuf) -> Result<Self, BackendError> {
+        engine::prepare_in(data_dir, false)
+            .await
+            .map_err(failure)?;
+        let recognizer = tokio::task::spawn_blocking(move || {
+            native::OnlineRecognizer::create(&model_dir).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| failure(e.to_string()))?
+        .map_err(failure)?;
+        Ok(Self(Arc::new(recognizer)))
+    }
+    pub fn create_stream(&self) -> Result<LinuxOnlineStream, BackendError> {
+        Ok(LinuxOnlineStream(self.0.create_stream().map_err(failure)?))
+    }
+    pub fn is_ready(&self, stream: &LinuxOnlineStream) -> bool {
+        self.0.is_ready(&stream.0)
+    }
+    pub fn is_endpoint(&self, stream: &LinuxOnlineStream) -> bool {
+        self.0.is_endpoint(&stream.0)
+    }
+    pub fn reset(&self, stream: &LinuxOnlineStream) {
+        self.0.reset(&stream.0)
+    }
+    pub fn decode(&self, stream: &LinuxOnlineStream) {
+        self.0.decode(&stream.0)
+    }
+    pub fn get_result(&self, stream: &LinuxOnlineStream) -> String {
+        self.0
+            .get_result(&stream.0)
+            .map(|r| r.text)
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+pub struct LinuxOnlineStream(pub native::OnlineStream);
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+impl LinuxOnlineStream {
+    pub fn accept_waveform(&self, rate: i32, samples: &[f32]) {
+        self.0.accept_waveform(rate, samples)
+    }
+    pub fn input_finished(&self) {
+        self.0.input_finished()
+    }
+}
+
 impl LinuxLocalAsrRuntime {
     pub fn new(data_dir: PathBuf, models_root: PathBuf) -> Self {
         Self {

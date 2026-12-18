@@ -1888,7 +1888,8 @@
       "marketplaceDevLoginDesc": "アップロード者を識別。空欄でアップロード・いいね無効。",
       "startupAtBoot": "起動時に自動起動",
       "startupAtBootDesc": "ログイン時に OpenLess を自動起動。",
-      "startupAtBootError": "自動起動の切り替えに失敗：{{message}}"
+      "startupAtBootError": "自動起動の切り替えに失敗：{{message}}",
+      "voiceActivationLinuxDesc": "Linux 版のオンデバイス音声コマンド書記：開始フレーズで開始し、終了フレーズで終了します。待機音声はメモリ内でのみ処理され、アップロードも保存もされません。ローカル Zipformer モデルが必要です。消費電力が増え、マイクインジケーターが点灯し続けます。"
     },
     "channels": {
       "backToList": "チャンネル一覧に戻る",

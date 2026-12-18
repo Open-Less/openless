@@ -1888,7 +1888,8 @@
       "marketplaceDevLoginDesc": "標識上傳者身分，為空時無法上傳或按讚。",
       "startupAtBoot": "開機自啟",
       "startupAtBootDesc": "登入系統時自動啟動 OpenLess。",
-      "startupAtBootError": "開機自啟切換失敗：{{message}}"
+      "startupAtBootError": "開機自啟切換失敗：{{message}}",
+      "voiceActivationLinuxDesc": "Linux 本機語音命令喚醒聽寫：說「開始語音錄入」開始，說「完成語音錄入」結束。待機音訊只在本機記憶體處理，不會上傳或儲存；需要已安裝本機 Zipformer 模型。會增加耗電並保持麥克風指示燈亮起。"
     },
     "channels": {
       "backToList": "返回渠道列表",

@@ -1888,7 +1888,8 @@
       "marketplaceDevLoginDesc": "업로더를 식별합니다. 빈칸 시 업로드 및 좋아요 비활성화.",
       "startupAtBoot": "부팅 시 자동 시작",
       "startupAtBootDesc": "로그인 시 OpenLess 자동 시작.",
-      "startupAtBootError": "자동 시작 전환 실패: {{message}}"
+      "startupAtBootError": "자동 시작 전환 실패: {{message}}",
+      "voiceActivationLinuxDesc": "Linux 로컬 음성 명령 받아쓰기: 시작 구절로 시작하고 종료 구절로 끝냅니다. 대기 오디오는 메모리에서만 처리되며 업로드하거나 저장하지 않습니다. 로컬 Zipformer 모델이 필요합니다. 전력 소비가 늘고 마이크 표시등이 켜져 있습니다."
     },
     "channels": {
       "backToList": "채널 목록으로 돌아가기",

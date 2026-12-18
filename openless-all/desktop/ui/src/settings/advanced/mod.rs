@@ -13,13 +13,11 @@ use serde_json::json;
 pub(super) struct Advanced {
     debug: diagnostics::Diagnostics,
     directions: Option<Vec<StableExpressionDirection>>,
-    pub(super) detailed_dsp: bool,
     sliders: std::collections::HashMap<String, Entity<gpui_component::slider::SliderState>>,
     search: search::Search,
 }
 impl Workspace {
     pub(super) fn open_advanced(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.settings.advanced.detailed_dsp = false;
         match id {
             "cursorContext" => self.read_expression(cx),
             "webSearch" => self.fetch_search_settings(cx),

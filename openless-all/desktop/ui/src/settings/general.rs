@@ -239,18 +239,15 @@ impl Workspace {
                     cx,
                 ))
             })
-            .when(cfg!(target_os = "linux"), |d| {
-                d.child(self.setting(
-                    "settings.recording.voiceActivationLabel",
-                    "settings.recording.voiceActivationDesc",
-                    p.badge(self.t("common.comingSoon")),
-                ))
-            })
-            .when(cfg!(windows), |d| {
+            .when(cfg!(any(windows, target_os = "linux")), |d| {
                 d.child(self.switch_row(
                     "/voiceActivationEnabled",
                     "settings.recording.voiceActivationLabel",
-                    "settings.recording.voiceActivationDesc",
+                    if cfg!(target_os = "linux") {
+                        "settings.recording.voiceActivationLinuxDesc"
+                    } else {
+                        "settings.recording.voiceActivationDesc"
+                    },
                     v.voice_activation_enabled,
                     cx,
                 ))

@@ -214,8 +214,16 @@ impl HoverLabelState {
         if self.suppressed_id.as_ref() == Some(&spec.id) {
             return (false, TimerCommand::None);
         }
-        // Keep a click-pinned help popover open until explicitly dismissed.
-        if self.active.as_ref().is_some_and(|a| a.pinned) {
+        // A click-pinned help popover (the `?` triggers) stays open until it
+        // is clicked again, Escape, or the pointer leaves its trigger.
+        // Only swallow enters for *other* triggers: the pinned trigger
+        // itself/reporting its group must remain eligible so leave_group can
+        // dismiss it when the pointer moves away to the right.
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.pinned && a.spec.id != spec.id)
+        {
             return (false, TimerCommand::None);
         }
 
@@ -350,12 +358,17 @@ impl HoverLabelState {
         self.speed.reset();
         if let Some(active) = &self.active
             && active.spec.group.as_ref() == Some(group)
-            && !active.pinned
             && !active.via_focus
         {
+            // Pinned `?` help labels close as soon as the pointer leaves
+            // the group (e.g. sliding right off the question mark).
+            // Hover-only group labels keep the 400ms warm-cooldown.
+            let was_pinned = active.pinned;
             let old = self.active.take().unwrap();
-            self.cooldown_group = Some(group.clone());
-            self.closed_at = Some(now);
+            if !was_pinned {
+                self.cooldown_group = Some(group.clone());
+                self.closed_at = Some(now);
+            }
             self.begin_exit(old, now);
             return true;
         }
@@ -1737,6 +1750,25 @@ mod tests {
         let (_, next_cmd) =
             s.enter_trigger(spec("btn", None), Some((2., 2.)), t_open + Duration::from_millis(40));
         assert!(matches!(next_cmd, TimerCommand::Schedule(_, LABEL_OPEN_DELAY)));
+    }
+
+    #[test]
+    fn pinned_help_closes_when_pointer_leaves_group_and_stays_closed() {
+        let t0 = Instant::now();
+        let mut s = HoverLabelState::default();
+        let mut help = spec("hint-x", Some("settings-help"));
+        help.placement = Placement::Right;
+        // Click the `?` to pin the help label open.
+        assert!(s.toggle_pin(help.clone(), t0));
+        assert!(s.active.as_ref().is_some_and(|a| a.pinned));
+        // Sliding right off the group must dismiss it immediately.
+        assert!(s.leave_group(&SharedString::from("settings-help"), t0 + Duration::from_millis(16)));
+        assert!(s.active.is_none());
+        // And it must not resurrect via the group warm-cooldown.
+        let (changed, cmd) =
+            s.enter_trigger(help, Some((200., 10.)), t0 + Duration::from_millis(32));
+        assert!(!changed);
+        assert!(matches!(cmd, TimerCommand::Schedule(_, LABEL_OPEN_DELAY)));
     }
 
     #[test]

@@ -1889,7 +1889,8 @@
       "marketplaceDevLoginDesc": "Identifies the uploader. Blank disables upload and likes.",
       "startupAtBoot": "Launch at login",
       "startupAtBootDesc": "Start OpenLess automatically when you sign in.",
-      "startupAtBootError": "Failed to toggle launch at login: {{message}}"
+      "startupAtBootError": "Failed to toggle launch at login: {{message}}",
+      "voiceActivationLinuxDesc": "On-device voice-command dictation on Linux: say the start phrase to begin and the finish phrase to end. Standby audio is processed in memory only and never uploaded or saved; requires the local Zipformer model. Increases power use and keeps the microphone indicator on."
     },
     "channels": {
       "backToList": "Back to channels",

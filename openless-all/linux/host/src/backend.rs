@@ -343,9 +343,17 @@ impl LinuxBackendBuilder {
             self.config.data_dir.join("models")
         };
         local_asr_runtime.set_initial_models_root(models_root.clone());
-        services.configure_model_store(Arc::new(openless_core::ModelStore::new(
+        let model_store = Arc::new(openless_core::ModelStore::new(
             openless_core::ModelStoreConfig::new(models_root)?,
-        )?));
+        )?);
+        services.configure_model_store(model_store.clone());
+        let voice_activation_runtime: Option<Arc<dyn openless_core::VoiceActivationRuntime>> =
+            Some(Arc::new(crate::voice_activation::LinuxVoiceActivationRuntime::new(
+                self.config.data_dir.clone(),
+                Some(model_store),
+                Arc::clone(&repositories.preferences),
+                backend_slot.clone(),
+            )));
         let backend = Arc::new(OpenLessBackend::new_with_repositories(
             self.config,
             BackendDependencies {
@@ -354,7 +362,7 @@ impl LinuxBackendBuilder {
                 dictation_engine,
                 task_spawner,
                 credential_store,
-                voice_activation_runtime: None,
+                voice_activation_runtime,
                 services,
                 local_asr_runtime: Some(local_asr_runtime),
                 marketplace_config: self.marketplace_config,

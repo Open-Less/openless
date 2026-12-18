@@ -31,6 +31,8 @@ mod audio_mute;
 mod audio_player;
 mod backend;
 pub mod local_asr;
+mod voice_activation;
+pub use voice_activation::LinuxVoiceActivationRuntime;
 mod capabilities;
 mod routes;
 mod credentials;
@@ -97,6 +99,8 @@ mod tray;
 pub mod update_check;
 
 pub use audio::LinuxCpalRecorder;
+#[cfg(target_os = "linux")]
+pub use audio::{StandbyCaptureHandle, StandbyTap};
 #[cfg(target_os = "linux")]
 pub use audio::{list_loopback_devices, start_reference_capture, MicrophoneMonitor, ReferenceCapture};
 pub use audio_cue::{play_cue_start, play_cue_stop, play_terminal_cue, terminal_start_cue, TerminalCue};

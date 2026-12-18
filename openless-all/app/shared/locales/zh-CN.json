@@ -1889,7 +1889,8 @@
       "marketplaceDevLoginDesc": "标识上传者身份，为空时无法上传或点赞。",
       "startupAtBoot": "开机自启",
       "startupAtBootDesc": "登录系统时自动启动 OpenLess。",
-      "startupAtBootError": "开机自启切换失败：{{message}}"
+      "startupAtBootError": "开机自启切换失败：{{message}}",
+      "voiceActivationLinuxDesc": "Linux 本地语音命令唤醒听写：说“开始语音录入”开始，说“完成语音录入”结束。待机音频只在内存中处理，不会上传或保存；需要已安装本地 Zipformer 模型。会增加功耗并保持麦克风指示灯亮起。"
     },
     "channels": {
       "backToList": "返回渠道列表",

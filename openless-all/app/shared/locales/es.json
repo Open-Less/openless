@@ -1888,7 +1888,8 @@
       "marketplaceDevLoginDesc": "Identifica a quien sube los paquetes. Si está vacío, no podrás subir ni marcar «Me gusta».",
       "startupAtBoot": "Abrir al iniciar sesión",
       "startupAtBootDesc": "Inicia OpenLess automáticamente cuando inicies sesión.",
-      "startupAtBootError": "No se pudo cambiar el inicio automático: {{message}}"
+      "startupAtBootError": "No se pudo cambiar el inicio automático: {{message}}",
+      "voiceActivationLinuxDesc": "Dictado por comandos de voz en Linux: diga la frase de inicio para empezar y la frase de fin para terminar. El audio en espera se procesa solo en memoria y nunca se sube ni se guarda; requiere el modelo Zipformer local. Aumenta el consumo y mantiene el indicador del micrófono encendido."
     },
     "channels": {
       "backToList": "Volver a los canales",

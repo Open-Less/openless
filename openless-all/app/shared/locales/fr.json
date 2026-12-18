@@ -1888,7 +1888,8 @@
       "marketplaceDevLoginDesc": "Identifie l’auteur des publications. Si le champ est vide, la publication et les mentions « J’aime » sont désactivées.",
       "startupAtBoot": "Ouvrir à la connexion",
       "startupAtBootDesc": "Démarre automatiquement OpenLess à l’ouverture de votre session.",
-      "startupAtBootError": "Impossible de modifier le démarrage automatique : {{message}}"
+      "startupAtBootError": "Impossible de modifier le démarrage automatique : {{message}}",
+      "voiceActivationLinuxDesc": "Dictée par commandes vocales sur Linux : dites la phrase de démarrage pour commencer et la phrase de fin pour terminer. L'audio en veille est traité uniquement en mémoire et n'est jamais envoyé ni enregistré ; le modèle Zipformer local est requis. Augmente la consommation et maintient le voyant du micro allumé."
     },
     "channels": {
       "backToList": "Retour aux canaux",

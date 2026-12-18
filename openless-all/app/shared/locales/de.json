@@ -1888,7 +1888,8 @@
       "marketplaceDevLoginDesc": "Identifiziert die hochladende Person. Leer lassen, um Hochladen und „Gefällt mir“ zu deaktivieren.",
       "startupAtBoot": "Bei Anmeldung starten",
       "startupAtBootDesc": "Startet OpenLess automatisch, wenn du dich anmeldest.",
-      "startupAtBootError": "Start bei Anmeldung konnte nicht geändert werden: {{message}}"
+      "startupAtBootError": "Start bei Anmeldung konnte nicht geändert werden: {{message}}",
+      "voiceActivationLinuxDesc": "Sprachbefehle zum Diktieren auf Linux: Die Startphrase beginnt die Aufnahme, die Endphrase beendet sie. Standby-Audio wird nur im Arbeitsspeicher verarbeitet und nie hochgeladen oder gespeichert; das lokale Zipformer-Modell wird benötigt. Erhöht den Stromverbrauch und hält die Mikrofonanzeige aktiv."
     },
     "channels": {
       "backToList": "Zurück zu den Kanälen",
