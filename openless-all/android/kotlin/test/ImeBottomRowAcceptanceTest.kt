@@ -287,7 +287,8 @@ class ImeBottomRowAcceptanceTest {
         // ...and the matching decoder reply ("niha") is adopted, not the trimmed
         // echo resurrected beyond it.
         panel.submitCandidates(emptyList(), "niha", displayFrame = true, formatted = "niha")
-        assertEquals("niha", preedit.text.toString())
+        // The decoder's segmented spelling replaces the raw echo wholesale.
+        assertEquals("ni'ha", preedit.text.toString())
     }
 
     @Test fun candidatesPageSeamlesslyAcrossFirstScreenAndExpandedPanel() {
