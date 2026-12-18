@@ -17,6 +17,14 @@ export const BOTTOM_SAFE_INSET_VP: number = 0;
  * 键盘始终完整留在画面内。 */
 export const MAX_BOTTOM_OFFSET_VP: number = 240;
 
+// HM-S5: distinguishes a bottom_offset this version deliberately persisted
+// from the huge auto-migrated value HM-R3 wrote on every save (derived from
+// the historical default y=0.7). Legacy files lack the marker.
+const BOTTOM_OFFSET_MARKER_KEY: string = 'bottom_offset_v2';
+// Sentinel for `preferences.get(key, default)` so a missing key is detectable
+// (a stored boolean `false` must not look like "never written").
+const ABSENT_VALUE: string = '__openless_absent__';
+
 // Only the default layout adapts automatically. Do not treat a portrait
 // tablet's large width, or an ordinary phone rotated sideways, as a reason
 // to split. Inputs are vp in the display's current orientation.
@@ -35,6 +43,12 @@ export function defaultPanelHeight(_deviceType: string, _widthVp: number, _heigh
 class PanelLayout {
   private panel?: inputMethodEngine.Panel;
   private settings?: preferences.Preferences;
+  private settingsContext?: InputMethodExtensionContext;
+  private settingsLoaded: boolean = false;
+  // True while a persisted field has been changed in memory but not yet
+  // flushed; an attach (reloadAppLayout on every keyboardShow) must not
+  // overwrite those unsaved values with stale preferences.
+  private dirty: boolean = false;
   private mode: string = 'standard';
   private scale: number = 1;
   private panelHeight: number = DEFAULT_HEIGHT;
@@ -75,29 +89,64 @@ class PanelLayout {
   private onehandLeftInset: number = 0;
   private onehandRightInset: number = 0;
 
+  /** Open the layout preferences, falling back to the plain store (same file
+   * name) if the shared opener rejects cache eviction — never leave
+   * `settings` undefined so every later save() silently drops (HM-S5 #1). */
+  private async openSettings(context: InputMethodExtensionContext): Promise<preferences.Preferences> {
+    try {
+      return await openImePreferences(context, 'ime_panel_layout');
+    } catch (_) {
+      return preferences.getPreferences(context, { name: 'ime_panel_layout' });
+    }
+  }
+
   async attach(panel: inputMethodEngine.Panel, context: InputMethodExtensionContext): Promise<void> {
     this.panel = panel;
     this.geometry = '';
     this.flag = inputMethodEngine.PanelFlag.FLG_FIXED;
     this.settings = undefined;
+    this.settingsContext = context;
+    // Every keyboardShow calls reloadAppLayout() -> attach(). Snapshot any
+    // in-memory adjustment that has not been flushed yet so the preference
+    // re-read below cannot clobber it (HM-S5 #1).
+    const hasPending = this.dirty;
+    const pendingMode = this.mode;
+    const pendingScale = this.scale;
+    const pendingHeight = this.panelHeight;
+    const pendingCustomized = this.heightCustomized;
+    const pendingX = this.x;
+    const pendingY = this.y;
+    const pendingBottom = this.bottomOffset;
+    const pendingFloatW = this.floatWidth;
+    const pendingFloatH = this.floatHeight;
     let fallbackHeight = this.resolveDefaultHeight(Number.NaN, Number.NaN);
     try {
       const screen = display.getDefaultDisplaySync();
       fallbackHeight = this.resolveDefaultHeight(screen.width / screen.densityPixels, screen.height / screen.densityPixels);
       // Read into locals: preference IO can finish after a newer panel attaches.
       // An old attach must not publish its settings or apply to that new owner.
-      const settings = await openImePreferences(context, 'ime_panel_layout');
+      const settings = await this.openSettings(context);
       const saved = await settings.get('mode', 'standard');
       const scale = this.clamp(Number(await settings.get('scale', 1)), 0.8, 1.2);
       const savedHeight = Number(await settings.get('height', fallbackHeight));
-      const heightCustomized = Boolean(await settings.get('height_customized', false));
-      // Migrate only unmodified legacy defaults.
-      const migratedHeight = !heightCustomized && (savedHeight === 300 || savedHeight === 360)
+      // HM-S5 #1: migrate legacy 300/360 defaults ONLY when no
+      // `height_customized` key exists at all (legacy installs). Once the key
+      // is present — true OR false, e.g. the settings page writing 300 with
+      // height_customized=false — the saved height is an explicit user choice
+      // and must survive reopen instead of snapping back to the default.
+      const rawCustomized = await settings.get('height_customized', ABSENT_VALUE);
+      const hasCustomizedKey = rawCustomized !== ABSENT_VALUE;
+      const heightCustomized = rawCustomized === true;
+      const migratedHeight = !hasCustomizedKey && (savedHeight === 300 || savedHeight === 360)
         ? fallbackHeight : savedHeight;
       const panelHeight = this.clamp(migratedHeight, 220, 420);
       const x = this.clamp(Number(await settings.get('x', 0.5)), 0, 1);
       const y = this.clamp(Number(await settings.get('y', 0.7)), 0, 1);
       const savedBottom = Number(await settings.get('bottom_offset', -1));
+      // HM-S5 #3: a marker written by save() proves bottom_offset was an
+      // explicit value stored by this schema.
+      const bottomMarker = await settings.get(BOTTOM_OFFSET_MARKER_KEY, ABSENT_VALUE);
+      const bottomTrusted = bottomMarker !== ABSENT_VALUE;
       const floatWidth = this.clamp(Number(await settings.get('float_width', 0)), 0, 720);
       const floatHeight = this.clamp(Number(await settings.get('float_height', 0)), 0, 720);
       let leftHand = false;
@@ -107,6 +156,7 @@ class PanelLayout {
       } catch (_) { /* one-hand defaults to the right edge */ }
       if (this.panel !== panel) return;
       this.settings = settings;
+      this.settingsLoaded = true;
       this.mode = saved === 'split' || saved === 'floating' || saved === 'onehand' || saved === 'voice'
         ? saved : 'standard';
       this.scale = scale;
@@ -116,17 +166,22 @@ class PanelLayout {
       this.y = y;
       this.floatWidth = floatWidth >= 240 ? floatWidth : 0;
       this.floatHeight = floatHeight >= 220 ? floatHeight : 0;
-      // HM-P1-F 迁移：旧 y 分数只描述悬浮窗顶边位置，固定形态（standard/split/
-      // onehand/voice）过去误把它当固定留白带，平板默认 y=0.7 直接算出并被
-      // 钳成 240vp（底部总留一大块空白）。因此只有 floating 才做旧 y 换算，
-      // 其余形态默认 bottomOffset=0（真正贴底）；且 y 仍是历史默认 0.7 视为
-      // 未调整，不再把默认值换算成大距底。旧 y 是顶边在可用空间中的比例，
-      // 距底 = (1 - y) * (screenH - baseH)，与旧 floatingTopPx 严格互逆。
-      if (savedBottom >= 0) {
+      // HM-P1-F/HM-S5 #3 迁移：旧 y 分数只描述悬浮窗顶边位置，固定形态
+      // （standard/split/onehand/voice）过去误把它当固定留白带，默认 y=0.7
+      // 被旧代码换算并被钳成 240vp 后随任意一次 save() 写盘，所以升级后
+      // 即使新迁移逻辑已不再自动换算，旧盘里的巨大 bottom_offset 仍会让
+      // “默认状态底部仍有很大一块避让空间”。这里以 marker 为准：缺失 marker
+      // 且数值正好命中旧自动换算签名 (= (1-0.7) * (screenH - baseH)) 的
+      // 视为脏迁移数据丢弃；非签名的无标记值仍按用户显式值保留（兼容旧版
+      // 手动拖过的距底），只有 floating 且未命中时由旧 y 分数重新换算。
+      const screenH = screen.height / screen.densityPixels;
+      const legacyBaseH = floatHeight >= 220 ? floatHeight : 304 * scale;
+      const legacyAutoBottom = this.clamp((1 - 0.7) * Math.max(0, screenH - legacyBaseH), 0, MAX_BOTTOM_OFFSET_VP);
+      const isLegacyAuto = savedBottom >= 0 && !bottomTrusted && Math.abs(savedBottom - legacyAutoBottom) <= 1;
+      if (savedBottom >= 0 && !isLegacyAuto) {
         this.bottomOffset = this.clamp(savedBottom, 0, MAX_BOTTOM_OFFSET_VP);
       } else if (this.mode === 'floating' && Math.abs(y - 0.7) > 0.001) {
         const baseH = this.floatHeight > 0 ? this.floatHeight : 304 * this.scale;
-        const screenH = screen.height / screen.densityPixels;
         const roomVp = Math.max(0, screenH - baseH);
         const maxVp = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, roomVp - 12));
         this.bottomOffset = this.clamp((1 - y) * roomVp, 0, maxVp);
@@ -134,17 +189,48 @@ class PanelLayout {
         this.bottomOffset = 0;
       }
       this.leftHand = leftHand;
+      if (hasPending) {
+        // The pending in-memory values are newer than the persisted ones read
+        // above; keep them and let save() below flush them to the new store.
+        this.mode = pendingMode;
+        this.scale = pendingScale;
+        this.panelHeight = pendingHeight;
+        this.heightCustomized = pendingCustomized;
+        this.x = pendingX;
+        this.y = pendingY;
+        this.bottomOffset = pendingBottom;
+        this.floatWidth = pendingFloatW;
+        this.floatHeight = pendingFloatH;
+        this.dirty = true;
+      } else {
+        this.dirty = false;
+      }
     } catch (_) {
       if (this.panel !== panel) return;
-      this.heightCustomized = false;
-      this.panelHeight = fallbackHeight;
+      if (hasPending) {
+        this.mode = pendingMode;
+        this.scale = pendingScale;
+        this.panelHeight = pendingHeight;
+        this.heightCustomized = pendingCustomized;
+        this.x = pendingX;
+        this.y = pendingY;
+        this.bottomOffset = pendingBottom;
+        this.floatWidth = pendingFloatW;
+        this.floatHeight = pendingFloatH;
+        this.dirty = true;
+      } else if (!this.settingsLoaded) {
+        this.heightCustomized = false;
+        this.panelHeight = fallbackHeight;
+      }
       console.warn('[OpenLess IME] layout preferences unavailable');
     }
     try { await this.apply(); }
     catch (_) {
       if (this.panel !== panel) return;
-      this.mode = 'standard'; await this.apply();
+      if (!hasPending) this.mode = 'standard';
+      await this.apply();
     }
+    if (this.dirty && this.panel === panel) await this.save();
   }
 
   detach(): void { this.panel = undefined; this.extensionHeight = 0; }
@@ -158,6 +244,10 @@ class PanelLayout {
   setExtensionHeight(heightVp: number): Promise<void> {
     const target = Number.isFinite(heightVp) ? Math.max(0, heightVp) : 0;
     if (Math.abs(target - this.extensionHeight) < 0.5) return Promise.resolve();
+    // HM-S5 #2: the raised card grows the window UP only. bottomOffset is the
+    // distance from the keyboard bottom to the screen bottom and is wholly
+    // independent of extensionHeight — never touch it here (apply() adds the
+    // extension exclusively to the top band).
     this.extensionHeight = target;
     this.geometry = '';
     // Callers (InputMethodPanel) await this so the ArkUI raised slot is
@@ -228,7 +318,20 @@ class PanelLayout {
     if (Math.abs(target - this.bottomOffset) < 0.5) return;
     this.bottomOffset = target;
     this.geometry = '';
-    void this.refresh();
+    this.dirty = true;
+    // HM-S5 #1: persist the bottom-handle result. Without this the value was
+    // applied in memory but never written to preferences, so every reopen
+    // reset bottomOffset to the default. Queue apply + save like the other
+    // mutators, bound to the owner panel captured at key time.
+    const panel = this.panel;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      if (!panel || this.panel !== panel) return;
+      await this.apply();
+      if (this.panel !== panel) return;
+      await this.save();
+    }).catch(() => {
+      if (this.panel === panel) imeStorage.setOrCreate('status', '键盘位置调整失败，请重新选择布局');
+    });
   }
 
   /**
@@ -258,6 +361,7 @@ class PanelLayout {
       this.floatWidth = 0;
       this.floatHeight = 0;
       this.geometry = '';
+      this.dirty = true;
       await this.apply();
       if (this.panel !== panel) return;
       await this.save();
@@ -281,6 +385,7 @@ class PanelLayout {
       this.floatHeight = 0;
       this.bottomOffset = 0;
       this.geometry = '';
+      this.dirty = true;
       if (this.mode === 'floating') await this.apply();
       if (this.panel !== panel) return;
       await this.save();
@@ -342,6 +447,7 @@ class PanelLayout {
           this.x = this.nextFloatX;
           this.bottomOffset = this.nextFloatY;
           this.geometry = '';
+          this.dirty = true;
           await this.apply();
           if (this.panel !== panel) break;
           await this.save();
@@ -498,6 +604,7 @@ class PanelLayout {
       const previous = this.mode;
       const previousBottomOffset = this.bottomOffset;
       this.mode = mode;
+      this.dirty = true;
       // HM-P1-F: 悬浮/语音移位的距底不能带回固定键盘变成底部留白带；回到
       // standard/split/onehand 一律用合理默认 0（真正贴底）。
       if ((previous === 'floating' || previous === 'voice') &&
@@ -564,6 +671,7 @@ class PanelLayout {
       const previousCustomized = this.heightCustomized;
       this.panelHeight = this.clamp(this.panelHeight + delta, 220, 420);
       this.heightCustomized = true;
+      this.dirty = true;
       try { await this.apply(); }
       catch (_) {
         if (this.panel !== panel) return;
@@ -587,6 +695,7 @@ class PanelLayout {
       this.floatWidth = 0;
       this.floatHeight = 0;
       this.geometry = '';
+      this.dirty = true;
       await this.apply();
       if (this.panel !== panel) return;
       await this.save();
@@ -621,6 +730,7 @@ class PanelLayout {
         while (this.mode === 'floating' && this.panel === panel) {
           this.x = this.nextX; this.bottomOffset = this.nextY / screen.densityPixels;
           this.y = this.clamp(1 - this.bottomOffset / Math.max(1, screen.height / screen.densityPixels - this.floatingBaseHeightVp()), 0, 1);
+          this.dirty = true;
           await panel.moveTo(Math.round(this.x * (screen.width - this.width)),
             this.floatingTopPx(screen.height, screen.densityPixels, this.height));
           if (this.panel !== panel || (this.x === this.nextX && Math.round(this.bottomOffset * screen.densityPixels) === this.nextY)) break;
@@ -639,14 +749,27 @@ class PanelLayout {
 
   private async save(): Promise<void> {
     try {
-      const settings = this.settings;
       const panel = this.panel;
-      if (!settings || !panel) return;
+      if (!panel) return;
+      let settings = this.settings;
+      const context = this.settingsContext;
+      if (!settings && context) {
+        // attach() could not open preferences; do not drop the user's change —
+        // lazily open the same store so the next launch reads it back.
+        try {
+          const opened = await this.openSettings(context);
+          if (this.panel !== panel) return;
+          this.settings = opened;
+          settings = opened;
+        } catch (_) { settings = undefined; }
+      }
+      if (!settings) return;
       const mode = this.mode;
       const scale = this.scale;
       const panelHeight = this.panelHeight;
       const heightCustomized = this.heightCustomized;
       const x = this.x;
+      const y = this.y;
       const floatWidth = this.floatWidth;
       const floatHeight = this.floatHeight;
       const bottomOffset = this.bottomOffset;
@@ -660,13 +783,20 @@ class PanelLayout {
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('x', x);
       if (this.panel !== panel || this.settings !== settings) return;
+      await settings.put('y', y);
+      if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('bottom_offset', bottomOffset);
+      if (this.panel !== panel || this.settings !== settings) return;
+      // Mark bottom_offset as an explicit value of this schema so attach()
+      // never mistakes it for HM-R3's legacy auto-migrated band.
+      await settings.put(BOTTOM_OFFSET_MARKER_KEY, true);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('float_width', floatWidth);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('float_height', floatHeight);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.flush();
+      if (this.panel === panel && this.settings === settings) this.dirty = false;
     } catch (_) { console.warn('[OpenLess IME] layout preferences not saved'); }
   }
 }
