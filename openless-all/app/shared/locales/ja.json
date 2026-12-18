@@ -2011,6 +2011,7 @@
       "pipelineIsolationNotice": "3つのパイプラインは設定を個別に保存します。設定画面やウィンドウを閉じたりアプリを再起動したりしても選択は保持され、切り戻すと元の設定を使えます。",
       "presets": {
         "lmstudio": "LM Studio",
+        "ollama": "Ollama",
         "ark": "ARK（Volcengine Ark）",
         "deepseek": "DeepSeek",
         "siliconflow": "SiliconFlow",

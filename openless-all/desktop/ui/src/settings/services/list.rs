@@ -394,6 +394,18 @@ impl Workspace {
             .gap(dp(13.))
             .child(top)
             .children(self.backup_channels(kind, active, cx));
+        // Linux: one-click local LLM endpoints (no Windows-only providers).
+        if cfg!(target_os = "linux") && kind == Kind::Llm {
+            let mut quick = row().gap(dp(8.)).flex_wrap();
+            for ty in ["ollama", "lmstudio"] {
+                let ty_owned = ty.to_owned();
+                let btn = p.button(ty, self.provider_label(Provider::Llm, ty)).on_press(self.click(cx, move |s, _, cx| {
+                    s.quick_local_llm_channel(ty_owned.clone(), cx);
+                }));
+                quick = quick.child(btn);
+            }
+            card = card.child(quick);
+        }
         if !state.loaded {
             return card.child(crate::skeleton::settings_rows("channels-skel", p, 3));
         }

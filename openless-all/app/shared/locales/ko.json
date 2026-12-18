@@ -2011,6 +2011,7 @@
       "pipelineIsolationNotice": "세 파이프라인은 설정을 각각 저장합니다. 설정이나 창을 닫고 앱을 다시 시작해도 선택은 유지되며, 다시 전환하면 기존 설정을 사용합니다.",
       "presets": {
         "lmstudio": "LM Studio",
+        "ollama": "Ollama",
         "ark": "ARK (Volcengine Ark)",
         "deepseek": "DeepSeek",
         "siliconflow": "SiliconFlow",

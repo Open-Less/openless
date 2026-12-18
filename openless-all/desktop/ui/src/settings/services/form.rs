@@ -753,6 +753,17 @@ impl Workspace {
                 "",
                 cx,
             ))
+            .when(cfg!(target_os = "linux") && matches!(id, "ollama" | "lmstudio"), |d| {
+                d.child(paragraph(
+                    self.t(if id == "ollama" {
+                        "desktop.linuxOllamaHint"
+                    } else {
+                        "desktop.linuxLmStudioHint"
+                    }),
+                    12.,
+                    p.muted,
+                ))
+            })
             .when(
                 matches!(id, "custom" | "custom_responses" | "custom_messages"),
                 |d| {

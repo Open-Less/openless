@@ -2011,6 +2011,7 @@
       "pipelineIsolationNotice": "Les trois pipelines conservent leurs réglages séparément. Le choix reste actif après la fermeture des réglages ou de la fenêtre et au redémarrage. Revenir à un pipeline restaure sa configuration.",
       "presets": {
         "lmstudio": "LM Studio",
+        "ollama": "Ollama",
         "opencode": "OpenCode Zen",
         "tencentTokenHub": "TokenHub Tencent Cloud",
         "customChatCompletions": "Personnalisé · Chat Completions",

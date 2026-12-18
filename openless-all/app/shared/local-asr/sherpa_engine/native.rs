@@ -77,6 +77,88 @@ pub(super) fn load(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Linux GPU providers Sherpa/ONNX Runtime may accept, in priority order.
+/// Only tried when a matching device/library is actually present, and every
+/// failure falls back to the next entry ending at CPU.
+#[cfg(target_os = "linux")]
+const GPU_PROVIDER_CANDIDATES: &[&str] = &["cuda", "rocm", "openvino", "vulkan"];
+
+/// Env override (`OPENLESS_SHERPA_PROVIDER`, e.g. "cpu"|"cuda"|"auto").
+/// Returns the forced provider, or None for auto-detection.
+fn forced_provider() -> Option<String> {
+    let value = std::env::var("OPENLESS_SHERPA_PROVIDER").ok()?;
+    let value = value.trim().to_ascii_lowercase();
+    if value.is_empty() || value == "auto" {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+/// Does this Linux host plausibly have the device/libraries for `provider`?
+#[cfg(target_os = "linux")]
+fn provider_present(provider: &str) -> bool {
+    use std::path::Path as StdPath;
+    let lib_dirs: &[&str] = &[
+        "/usr/lib64", "/usr/lib", "/usr/lib/x86_64-linux-gnu",
+        "/usr/local/lib64", "/usr/local/lib", "/opt/rocm/lib",
+        "/opt/intel/openvino/lib/intel64",
+    ];
+    let has_lib = |names: &[&str]| lib_dirs.iter().any(|d| names.iter().any(|n| StdPath::new(d).join(n).exists()));
+    match provider {
+        "cuda" => {
+            StdPath::new("/dev/nvidiactl").exists()
+                || std::env::var_os("CUDA_PATH").is_some()
+                || has_lib(&["libcuda.so", "libcudart.so"])
+        }
+        "rocm" => {
+            StdPath::new("/dev/kfd").exists()
+                || StdPath::new("/opt/rocm").exists()
+                || has_lib(&["libhip.so", "libamdhip64.so"])
+        }
+        "openvino" => {
+            StdPath::new("/dev/dri").exists()
+                || std::env::var_os("INTEL_OPENVINO_DIR").is_some()
+                || has_lib(&["libopenvino.so"])
+        }
+        "vulkan" => {
+            StdPath::new("/dev/dri").exists()
+                || has_lib(&["libvulkan.so.1", "libvulkan.so"])
+                || StdPath::new("/usr/share/vulkan/icd.d").is_dir()
+        }
+        _ => false,
+    }
+}
+
+/// Ordered provider attempts: forced env provider (then CPU), or probed GPU
+/// providers that are present, always ending in CPU.
+#[cfg(target_os = "linux")]
+fn provider_attempts() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(forced) = forced_provider() {
+        eprintln!("[sherpa] provider forced by OPENLESS_SHERPA_PROVIDER={forced}");
+        out.push(forced);
+    } else {
+        for candidate in GPU_PROVIDER_CANDIDATES {
+            if provider_present(candidate) {
+                eprintln!("[sherpa] GPU provider candidate present: {candidate}");
+                out.push((*candidate).to_string());
+            } else {
+                eprintln!("[sherpa] GPU provider unavailable, skipping: {candidate}");
+            }
+        }
+    }
+    if !out.iter().any(|p| p == "cpu") {
+        out.push("cpu".to_string());
+    }
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+fn provider_attempts() -> Vec<String> {
+    vec![forced_provider().unwrap_or_else(|| "cpu".to_string())]
+}
+
 fn features() -> ffi::FeatureConfig {
     ffi::FeatureConfig {
         sample_rate: 16_000,
@@ -139,7 +221,11 @@ impl OfflineRecognizer {
         config.lm_config.scale = 1.0;
         let model = &mut config.model_config;
         model.num_threads = 1;
-        model.provider = c"cpu".as_ptr();
+        let provider_cstrs: Vec<CString> = provider_attempts()
+            .into_iter()
+            .map(|p| CString::new(p).expect("provider name"))
+            .collect();
+        model.provider = provider_cstrs[0].as_ptr();
         if family != SherpaModelFamily::Qwen3Asr {
             model.tokens = paths.file("tokens.txt")?;
         }
@@ -177,7 +263,18 @@ impl OfflineRecognizer {
                 anyhow::bail!("Zipformer requires an online recognizer")
             }
         }
-        let ptr = unsafe { (api.SherpaOnnxCreateOfflineRecognizer)(&config) };
+        // Try each probed provider; a GPU build missing its EP fails here
+        // (null) instead of crashing, so fall through to the next, ending CPU.
+        let mut ptr = std::ptr::null();
+        for attempt in &provider_cstrs {
+            config.model_config.provider = attempt.as_ptr();
+            ptr = unsafe { (api.SherpaOnnxCreateOfflineRecognizer)(&config) };
+            if !ptr.is_null() {
+                eprintln!("[sherpa] offline recognizer ready with provider {}", attempt.to_string_lossy());
+                break;
+            }
+            eprintln!("[sherpa] provider {} unavailable, falling back", attempt.to_string_lossy());
+        }
         ensure!(!ptr.is_null(), "Create offline Sherpa recognizer failed");
         Ok(Self { api, ptr })
     }
@@ -247,6 +344,23 @@ impl OfflineStream<'_> {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod provider_tests {
+    use super::*;
+
+    #[test]
+    fn provider_attempts_always_end_in_cpu() {
+        let attempts = provider_attempts();
+        assert_eq!(attempts.last().map(String::as_str), Some("cpu"));
+        assert!(attempts.iter().all(|p| !p.is_empty()));
+    }
+
+    #[test]
+    fn gpu_candidates_are_in_priority_order() {
+        assert_eq!(GPU_PROVIDER_CANDIDATES, &["cuda", "rocm", "openvino", "vulkan"]);
+    }
+}
+
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) use online::*;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -284,11 +398,24 @@ mod online {
             model.num_threads = std::thread::available_parallelism()
                 .map(|n| n.get().clamp(1, 4) as i32)
                 .unwrap_or(2);
-            model.provider = c"cpu".as_ptr();
+            let provider_cstrs: Vec<CString> = provider_attempts()
+                .into_iter()
+                .map(|p| CString::new(p).expect("provider name"))
+                .collect();
+            model.provider = provider_cstrs[0].as_ptr();
             model.transducer.encoder = paths.file("encoder-epoch-99-avg-1.int8.onnx")?;
             model.transducer.decoder = paths.file("decoder-epoch-99-avg-1.onnx")?;
             model.transducer.joiner = paths.file("joiner-epoch-99-avg-1.int8.onnx")?;
-            let ptr = unsafe { (api.SherpaOnnxCreateOnlineRecognizer)(&config) };
+            let mut ptr = std::ptr::null();
+            for attempt in &provider_cstrs {
+                config.model_config.provider = attempt.as_ptr();
+                ptr = unsafe { (api.SherpaOnnxCreateOnlineRecognizer)(&config) };
+                if !ptr.is_null() {
+                    eprintln!("[sherpa] online recognizer ready with provider {}", attempt.to_string_lossy());
+                    break;
+                }
+                eprintln!("[sherpa] provider {} unavailable, falling back", attempt.to_string_lossy());
+            }
             ensure!(!ptr.is_null(), "Create online Sherpa recognizer failed");
             Ok(Self { api, ptr })
         }

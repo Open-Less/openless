@@ -99,6 +99,22 @@ stage_common() {
     return
   fi
   install -Dm755 "$DESKTOP_BIN" "$root/usr/lib/openless/openless"
+  # Bundle the pinned Sherpa-ONNX runtime when staged (offline first run).
+  # OPENLESS_SHERPA_RUNTIME_DIR points at a dir containing the exact pinned
+  # libs (libonnxruntime.so, libsherpa-onnx-c-api.so for v1.13.8); the app
+  # verifies their SHA-256s before loading, so a mismatch is ignored.
+  if [ -n "${OPENLESS_SHERPA_RUNTIME_DIR:-}" ]; then
+    for f in libsherpa-onnx-c-api.so libonnxruntime.so; do
+      require_file "$OPENLESS_SHERPA_RUNTIME_DIR/$f"
+    done
+    install -d "$root/usr/lib/openless/sherpa-onnx/v1.13.8"
+    install -Dm644 "$OPENLESS_SHERPA_RUNTIME_DIR/libsherpa-onnx-c-api.so" \
+      "$root/usr/lib/openless/sherpa-onnx/v1.13.8/libsherpa-onnx-c-api.so"
+    install -Dm644 "$OPENLESS_SHERPA_RUNTIME_DIR/libonnxruntime.so" \
+      "$root/usr/lib/openless/sherpa-onnx/v1.13.8/libonnxruntime.so"
+  else
+    echo "note: OPENLESS_SHERPA_RUNTIME_DIR unset; package ships without bundled Sherpa runtime (first run downloads it)" >&2
+  fi
   local notices="$root/usr/share/doc/openless"
   if [ -n "${OPENLESS_NOTICES_DIR:-}" ]; then
     install -Dm644 "$OPENLESS_NOTICES_DIR/THIRD-PARTY.txt" "$notices/THIRD-PARTY.txt"

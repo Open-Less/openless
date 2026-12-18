@@ -2031,6 +2031,7 @@
         "opencode": "OpenCode Zen",
         "tencentTokenHub": "腾讯云 TokenHub",
         "lmstudio": "LM Studio",
+        "ollama": "Ollama",
         "customChatCompletions": "自定义 · Chat Completions",
         "customResponses": "自定义 · Responses",
         "customMessages": "自定义 · Messages",

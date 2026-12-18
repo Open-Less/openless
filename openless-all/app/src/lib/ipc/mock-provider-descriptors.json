@@ -324,13 +324,29 @@
     "kind": "llm",
     "providerType": "lmstudio",
     "labelKey": "lmstudio",
-    "defaultEndpoint": "http://localhost:1234/v1",
+    "defaultEndpoint": "http://127.0.0.1:1234/v1",
     "defaultModel": null,
     "authRequirement": "endpoint_model_optional_api_key",
     "validationProbe": "llm_text",
     "staticModels": [],
     "defaultRequestFormat": null,
     "supportedRequestFormats": []
+  },
+  {
+    "kind": "llm",
+    "providerType": "ollama",
+    "labelKey": "ollama",
+    "defaultEndpoint": "http://127.0.0.1:11434/v1",
+    "defaultModel": null,
+    "authRequirement": "endpoint_model_optional_api_key",
+    "validationProbe": "llm_text",
+    "staticModels": [],
+    "defaultRequestFormat": "chat_completions",
+    "supportedRequestFormats": [
+      "chat_completions",
+      "responses",
+      "messages"
+    ]
   },
   {
     "kind": "llm",

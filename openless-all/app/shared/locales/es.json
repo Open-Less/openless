@@ -2011,6 +2011,7 @@
       "pipelineIsolationNotice": "Las tres canalizaciones guardan su configuración por separado. La selección se conserva al cerrar los ajustes o la ventana y al reiniciar la aplicación. Al volver se recupera la configuración anterior.",
       "presets": {
         "lmstudio": "LM Studio",
+        "ollama": "Ollama",
         "opencode": "OpenCode Zen",
         "tencentTokenHub": "TokenHub de Tencent Cloud",
         "customChatCompletions": "Personalizado · Chat Completions",

@@ -283,7 +283,8 @@ pub(super) async fn defaults(core: &OpenLessBackend, scope: &Scope) -> anyhow::R
         return Ok(());
     };
     let id = scope.id();
-    let overwrite = scope.provider_id() == "orcarouter";
+    let overwrite = scope.provider_id() == "orcarouter"
+        || (cfg!(target_os = "linux") && matches!(scope.provider_id(), "ollama" | "lmstudio"));
     for (key, value) in [
         (scope.endpoint_key(), &descriptor.default_endpoint),
         (scope.model_key(), &descriptor.default_model),
@@ -302,6 +303,31 @@ pub(super) async fn defaults(core: &OpenLessBackend, scope: &Scope) -> anyhow::R
 }
 
 impl Workspace {
+    /// Linux shortcut: create (or open) an Ollama / LM Studio channel with its
+    /// local endpoint prefilled (defaults() writes the 127.0.0.1 endpoint).
+    pub(crate) fn quick_local_llm_channel(&mut self, provider_type: String, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "linux") || !matches!(provider_type.as_str(), "ollama" | "lmstudio") {
+            return;
+        }
+        if let Some(existing) = self.settings.services.directory.llm.iter()
+            .find(|c| c.value.provider_type == provider_type).map(|c| c.value.clone()) {
+            self.open_channel(Kind::Llm, existing, false, cx);
+            return;
+        }
+        let core = self.desktop.core.clone();
+        let ty = provider_type;
+        self.work(cx, async move {
+            let id = core.create_channel(Kind::Llm, ty.clone(), String::new()).await?;
+            let scope = Scope::Channel(Kind::Llm, ChannelSummary {
+                id: id.clone(), name: String::new(), provider_type: ty, enabled: true, order: 0, last_test: None,
+            });
+            defaults(&core, &scope).await?;
+            Editor::load(&core, scope, true).await
+        }, move |s, result, cx| match result {
+            Ok(editor) => { s.settings.services.editor = Some(editor); s.refresh_channels(cx); cx.notify(); }
+            Err(_) => s.toast(s.t("common.operationFailed"), true, cx),
+        });
+    }
     pub(crate) fn channel_dirty(&self) -> bool {
         self.settings
             .services
