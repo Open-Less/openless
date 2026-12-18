@@ -74,9 +74,17 @@ export struct ImeT9Keyboard {
             ForEach([1, 2, 3], (n: number) => {
               // T9 groups are multi-character labels (ABC/分词): the same function
               // size Android's KeyCapView gives any non-single-character cap.
+              // HM-R1: a plain long press must NOT type the digit (ImeKey's
+              // hold callback routes through actorLiteral/insert, which in
+              // Chinese mode commits the raw digit and swallows the press —
+              // that is why nig键 looked dead). Digits stay on swipe-up
+              // (secondary gesture) only; the tap decodes via t9Key.
+              // code is the unique digit, not the Latin label: duplicate
+              // labels (重输, repeated groups) used to overwrite each
+              // other's arbiter registration and steal each other's taps.
               ImeKey({ label: this.groups[row * 3 + n - 1], labelSize: ImeMetrics.FUNCTION,
-                hint: `${row * 3 + n}`, hold: `${row * 3 + n}`,
-                arbiter: this.arbiter, code: this.groups[row * 3 + n - 1].toLowerCase(),
+                hint: `${row * 3 + n}`,
+                arbiter: this.arbiter, code: `t9-${row * 3 + n}`,
                 tap: () => {
                   if (row === 0 && n === 1) session.insert("'")
                   else session.t9Key(`${row * 3 + n}`)

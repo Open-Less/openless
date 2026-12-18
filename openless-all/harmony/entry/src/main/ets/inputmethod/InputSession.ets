@@ -20,6 +20,7 @@ import { IME_TOOL_ORDER, IME_TOOLBAR_DEFAULT, IME_TOOLBAR_SLOTS, imeToolKnown, i
 import { encodePhotoForOcr, ImeOcrBlock, imeOcrReadiness, recognizePhoto } from './ImePhotoOcr';
 import { panelLayout } from './PanelLayout';
 import { maybeSyncContactsVocabulary } from './ContactsVocabSync';
+import { pinyinSyllables } from './PinyinSyllables';
 
 import nativeHost from 'libopenless_harmony.so';
 import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
@@ -626,7 +627,23 @@ class InputSession {
     const before = Array.from(preedit).slice(0, clamped).join('');
     const encodingCursor = Array.from(before.replace(/[ \t\r\n]/g, '')).length;
     this.rimeCursorFor = encodingCursor >= this.encoding.length ? -1 : encodingCursor;
-    imeStorage.setOrCreate('draftCursor', encodingCursor >= this.encoding.length ? -1 : encodingCursor);
+    // HM-R1: draftCursor must carry the RAW preedit index (0..raw.length,
+    // -1 = end) in BOTH paths — the old code stored the no-space encoding
+    // index here, so the header's rawToDisplay[raw] lookup aimed at the
+    // wrong display slot (and pinned to the tail whenever spaces existed).
+    imeStorage.setOrCreate('draftCursor', clamped >= count ? -1 : clamped);
+  }
+  // Encoding index -> raw preedit index (Rime spaces count as raw chars but
+  // not encoding chars). -1 (end) stays -1.
+  private rawFromEncodingCursor(encodingCursor: number): number {
+    if (encodingCursor < 0) return -1;
+    const points = Array.from(imeStorage.get<string>('preedit') || '');
+    let seen = 0;
+    for (let i = 0; i < points.length; i++) {
+      if (seen >= encodingCursor) return i;
+      if (!/[ \t\r\n]/.test(points[i])) seen++;
+    }
+    return -1;
   }
   /** Current legacy-Rime caret, or -1 for end-of-encoding. */
   preeditCursor(): number {
@@ -668,8 +685,13 @@ class InputSession {
         return;
       }
       this.rimeCursorFor = cursor >= target.length ? -1 : cursor;
-      imeStorage.setOrCreate('draftCursor', cursor >= target.length ? -1 : cursor);
-      this.publish(state);
+      // draftCursor is the raw-preedit index; convert from the encoding
+      // index against the freshly published preedit (HM-R1).
+      imeStorage.setOrCreate('preedit', state.preedit || state.input);
+      imeStorage.setOrCreate('draftCursor', this.rawFromEncodingCursor(this.rimeCursorFor));
+      const rebuilt = state.input && !state.commit ? await this.prefetchCandidates(state) : state.candidates;
+      if (generation !== this.generation || epoch !== this.queueEpoch) return;
+      this.finishPublish(state, rebuilt, 0, false);
     }).catch(() => {
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '拼音编辑失败，请重试');
     }).finally(() => { this.pendingEdits--; });
@@ -984,13 +1006,80 @@ class InputSession {
     imeStorage.setOrCreate('t9Queries', [] as string[]);
   }
   t9Key(digit: string): void {
-    if (digit === '1' || this.live) { this.insert(digit === '1' ? '，' : digit); return; }
+    if (this.liveQuarantined) return;
+    if (digit === '1') { this.insert('，'); return; }
     if (!/^[2-9]$/.test(digit)) return;
+    if (this.live) { this.insert(digit); return; }
     this.playKeySound();
     this.rimeOperation('t9', digit);
   }
   t9Query(query: string): void {
-    if (!this.live && this.t9Digits) this.rimeOperation('t9Query', query);
+    if (this.liveQuarantined) return;
+    if (this.live) { this.insert(query); return; }
+    if (this.t9Digits && query) this.rimeOperation('t9Query', query);
+  }
+  // HM-R1: pure-TS T9 expansion (same digit->letter map and at-most-8
+  // suffix paths as the Rust core `t9`). Used only when the native
+  // `t9_queries` op is unavailable (stale host lib) or returns nothing
+  // usable, so a missing/broken native op can never again make the whole
+  // nine-key surface output nothing.
+  private static t9DigitOf(ch: string): string {
+    if ('abc'.indexOf(ch) >= 0) return '2';
+    if ('def'.indexOf(ch) >= 0) return '3';
+    if ('ghi'.indexOf(ch) >= 0) return '4';
+    if ('jkl'.indexOf(ch) >= 0) return '5';
+    if ('mno'.indexOf(ch) >= 0) return '6';
+    if ('pqrs'.indexOf(ch) >= 0) return '7';
+    if ('tuv'.indexOf(ch) >= 0) return '8';
+    return '9';
+  }
+  private localT9Queries(digits: string): string[] {
+    if (!digits || digits.length > 32 || !/^[2-9]+$/.test(digits)) return [];
+    const terms = pinyinSyllables();
+    const codes: string[] = terms.map((s: string): string => {
+      let code = '';
+      for (const ch of Array.from(s)) code += InputSession.t9DigitOf(ch);
+      return code;
+    });
+    const suffix: string[][] = [];
+    for (let i = 0; i <= digits.length; i++) suffix.push([]);
+    suffix[digits.length] = [''];
+    for (let pos = digits.length - 1; pos >= 0; pos--) {
+      const remaining = digits.slice(pos);
+      let rows: string[] = [];
+      const partial: string[] = [];
+      for (let t = 0; t < terms.length; t++) {
+        const code = codes[t];
+        if (remaining.startsWith(code)) {
+          for (const tail of suffix[pos + code.length]) {
+            rows.push(tail ? terms[t] + "'" + tail : terms[t]);
+          }
+        } else if (code.startsWith(remaining)) {
+          partial.push(terms[t]);
+        }
+      }
+      if (rows.length === 0) rows = partial;
+      rows.sort((a: string, b: string): number => {
+        const ca = a.split("'").length - 1;
+        const cb = b.split("'").length - 1;
+        return ca !== cb ? ca - cb : (a < b ? -1 : a > b ? 1 : 0);
+      });
+      const dedup: string[] = [];
+      for (const r of rows) if (!dedup.includes(r)) dedup.push(r);
+      suffix[pos] = dedup.slice(0, 8);
+    }
+    return suffix[0];
+  }
+  private async t9QueriesFor(digits: string): Promise<string[]> {
+    if (!digits) return [];
+    try {
+      const wire: string = await nativeHost.imeActorLiveCall('t9_queries', '', digits);
+      const queries: string[] = typeof wire === 'string' ? JSON.parse(wire) as string[] : [];
+      if (Array.isArray(queries) && queries.length > 0 && queries.every((q: string): boolean => typeof q === 'string' && q.length > 0)) {
+        return queries;
+      }
+    } catch (_) {}
+    return this.localT9Queries(digits);
   }
   private encoding: string = '';
   // Legacy-Rime pinyin caret (code points); -1 means end-of-encoding. The
@@ -998,6 +1087,9 @@ class InputSession {
   // applied by rebuilding the encoding (see rebuildEncoding).
   private rimeCursorFor: number = -1;
   private candidateRevision: number = 0;
+  // HM-R1: revision whose candidate list was already presented complete
+  // (single prefetch), so the generic queue tail never re-presents page 0.
+  private prefetchedRevision: number = -1;
   private presentation: PresentationBatch = new PresentationBatch();
   private actorPresentation: PresentationBatch = new PresentationBatch();
   private exposedCandidates: string[] = [];
@@ -2184,6 +2276,7 @@ class InputSession {
     this.candidatePageSize = 0;
     this.candidateBase = 0;
     this.candidatesAppended = false;
+    this.prefetchedRevision = -1;
     imeStorage.setOrCreate('candidatesLoading', false);
     this.encoding = '';
     this.rimeCursorFor = -1;
@@ -2197,15 +2290,25 @@ class InputSession {
   }
 
   private publish(state: RimeState): void {
+    this.finishPublish(state, state.candidates, state.page, state.hasNext);
+  }
+  // HM-R1: atomic publish. The old flow presented page-0 candidates, then
+  // 60ms later loadMoreCandidates appended page-1 (and onReachEnd appended
+  // page-2...), so the tail candidates visibly jumped/flickered in — worst
+  // on wide/landscape screens where the extra page is on-screen at once.
+  // Callers that hold the serial queue now prefetch every remaining page
+  // BEFORE finishing, so presentCandidates runs exactly once per revision
+  // with the full stable list. `present` stays the single render point.
+  private finishPublish(state: RimeState, candidates: string[], page: number, hasNext: boolean): void {
     if(this.live||this.liveQuarantined)return;
     clearTimeout(this.candidateTimer);
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
     this.cloudChoices = [];
-    this.localCandidates = state.candidates;
-    if (state.page === 0 && state.candidates.length > 0) this.candidatePageSize = state.candidates.length;
+    this.localCandidates = candidates;
+    if (page === 0 && candidates.length > 0) this.candidatePageSize = candidates.length;
     const previousBase = this.candidateBase;
-    this.candidateBase = state.candidateOffset ?? state.page * this.candidatePageSize;
+    this.candidateBase = state.candidateOffset ?? page * this.candidatePageSize;
     this.candidatesAppended = false;
     if (this.candidateRevision !== state.revision || this.encoding !== state.input || previousBase !== this.candidateBase) {
       this.candidateLease++;
@@ -2216,16 +2319,36 @@ class InputSession {
     this.encoding = state.input;
     if (!state.input && this.t9Digits) this.resetT9();
     imeStorage.setOrCreate('preedit', state.preedit || state.input);
-    this.presentCandidates(state.candidates);
-    imeStorage.setOrCreate('page', state.page);
-    imeStorage.setOrCreate('hasNext', state.hasNext);
+    this.presentCandidates(candidates);
+    this.prefetchedRevision = hasNext ? -1 : state.revision;
+    imeStorage.setOrCreate('page', page);
+    imeStorage.setOrCreate('hasNext', hasNext);
     imeStorage.setOrCreate('pendingCommit', !!state.commit);
     imeStorage.setOrCreate('commitNeedsConfirmation', false);
     imeStorage.setOrCreate('status', 'Rime 拼音');
     this.scheduleCloud();
-    if (state.input && !state.commit && state.hasNext && state.page === 0) {
-      this.candidateTimer = setTimeout(() => { this.loadMoreCandidates(); }, 60);
+  }
+  // Fetch every remaining candidate page for [state] in one pass (bounded),
+  // resolving with the concatenated list. Runs on the caller's serial queue,
+  // so it can never interleave with a newer key event; the trailing revision/
+  // input revalidation makes any staleness a no-op in finishPublish's caller.
+  private async prefetchCandidates(state: RimeState): Promise<string[]> {
+    let rows: string[] = state.candidates.slice();
+    let current: RimeState = state;
+    let guard = 0;
+    while (current.hasNext && current.candidates.length > 0 && guard < 16) {
+      guard++;
+      const offset = (current.candidateOffset ?? 0) + current.candidates.length;
+      let next: RimeState;
+      try {
+        next = await rimeRequest('candidates', current.session, offset.toString() + '@' + current.revision.toString());
+      } catch (_) { break; }
+      if (next.revision !== state.revision || next.input !== state.input || next.commit ||
+        next.candidateOffset !== offset || next.candidates.length === 0) break;
+      rows = rows.concat(next.candidates);
+      current = next;
     }
+    return rows;
   }
 
   private scheduleCloud(): void {
@@ -2918,9 +3041,18 @@ class InputSession {
         const digits = operation === 'backspace' ? this.t9Digits.slice(0, -1) :
           operation === 't9' ? this.t9Digits + argument : this.t9Digits;
         if (!this.rimeSession || digits.length > 32 || imeStorage.get<boolean>('pendingCommit')) return;
-        const queries: string[] = digits ? JSON.parse(await nativeHost.imeActorLiveCall('t9_queries', '', digits)) as string[] : [];
+        const queries: string[] = digits ? await this.t9QueriesFor(digits) : [];
         const query = operation === 't9Query' ? argument : queries[0] || '';
-        if (digits && !queries.includes(query)) return;
+        if (digits && !query) {
+          if (generation === this.generation && epoch === this.queueEpoch)
+            imeStorage.setOrCreate('status', '该键序无对应拼音，请重新输入');
+          return;
+        }
+        if (digits && !queries.includes(query)) {
+          if (generation === this.generation && epoch === this.queueEpoch)
+            imeStorage.setOrCreate('status', '九键解码失败，请重新输入');
+          return;
+        }
         const session = this.rimeSession;
         const current = (): boolean => generation === this.generation && epoch === this.queueEpoch &&
           session === this.rimeSession && client === this.client && !this.live && !this.liveQuarantined;
@@ -2932,7 +3064,9 @@ class InputSession {
         if (!current()) return;
         this.t9Digits = digits;
         imeStorage.setOrCreate('t9Queries', queries);
-        this.publish(decoded);
+        const all = decoded.input && !decoded.commit ? await this.prefetchCandidates(decoded) : decoded.candidates;
+        if (!current()) return;
+        this.finishPublish(decoded, all, 0, false);
         return;
       }
       if (operation === 'backspace' && (!this.rimeSession || !this.encoding)) {
@@ -2946,7 +3080,12 @@ class InputSession {
       const key = delimiter ? '39' : operation === 'backspace' ? '65288' : operation === 'space' ? '32' : argument;
       let state = await rimeRequest(operation === 'backspace' || operation === 'space' ? 'key' : delimiter ? 'key' : operation === 'literal' ? 'confirm' : operation, this.rimeSession, key);
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
-      if (switching && !state.commit) { this.publish(state); return; }
+      if (switching && !state.commit) {
+        const swAll = state.input && !state.commit ? await this.prefetchCandidates(state) : state.candidates;
+        if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
+        this.finishPublish(state, swAll, 0, false);
+        return;
+      }
       if (state.commit) {
         const typedCode = this.encoding;
         this.publish(state);
@@ -2982,7 +3121,17 @@ class InputSession {
       }
       if ((!grant || this.grantValid(grant)) && generation === this.generation && client === this.client &&
         epoch === this.queueEpoch) {
-        this.publish(state);
+        if (this.prefetchedRevision === state.revision && state.input && !state.commit) {
+          // This revision was already presented complete (switching/T9/
+          // rebuild prefetch paths above, or the commit-branch publish);
+          // presenting page 0 again is exactly the tail flicker HM-R1 removes.
+        } else if (state.input && !state.commit && state.hasNext) {
+          const all = await this.prefetchCandidates(state);
+          if (generation === this.generation && client === this.client && epoch === this.queueEpoch)
+            this.finishPublish(state, all, 0, false);
+        } else {
+          this.publish(state);
+        }
         if (switching && !state.input && !state.commit) this.applyLanguage(false);
         if (feedback) this.symbolMessage((delimiter ? '已加入拼音「' : this.compatibilityEditor ? '已发送「' : '已输入「') + argument + '」');
       }
@@ -3041,6 +3190,9 @@ class InputSession {
 
   loadMoreCandidates(): void {
     if(this.live||this.liveQuarantined)return;
+    // HM-R1: publish() now presents the complete candidate list atomically;
+    // a scroll-to-end must not append a second page afterwards (tail flicker).
+    if (this.prefetchedRevision === this.candidateRevision && this.candidateRevision >= 0 && this.localCandidates.length > 0) return;
     if (!this.client || !this.rimeSession || !this.encoding || !imeStorage.get<boolean>('hasNext') ||
       imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('candidatesLoading')) return;
     const generation = this.generation;

@@ -33,6 +33,11 @@ const SYLLABLES: string[] = (
 
 const SYLLABLE_SET: Set<string> = new Set<string>(SYLLABLES);
 
+/** All complete syllables (HM-R1: local T9 fallback expansion). */
+export function pinyinSyllables(): string[] {
+  return SYLLABLES;
+}
+
 /** True when [part] is a complete Mandarin syllable (Android complete()). */
 export function pinyinComplete(part: string): boolean {
   return SYLLABLE_SET.has(part);
