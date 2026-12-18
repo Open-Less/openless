@@ -8,6 +8,7 @@ import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyb
 import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
 import { ImeFunctionPanels, ImeVoice } from '../components/ime/ImeFunctionPanels'
 import { panelLayout, BOTTOM_SAFE_INSET_VP, raisedExtensionHeight } from '../inputmethod/PanelLayout'
+import { imeStorage } from '../inputmethod/InputSession'
 
 @Entry({ useSharedStorage: true })
 @Component
@@ -22,6 +23,15 @@ struct InputMethodPanel {
   @LocalStorageProp('chinese') zh: boolean = true
   @LocalStorageProp('connected') @Watch('reset') connected: boolean = false
   @LocalStorageProp('voicePhase') @Watch('review') phase: string = 'idle'
+  // Raised-card animation state (HM-Fix-2): the native window grows by the
+  // full target height immediately (PanelLayout), but the card itself
+  // animates height 0 -> target and opacity 0 -> 1 inside that already-grown
+  // window, so open/close never jumps the toolbar or the keyboard. A
+  // closing card stays mounted (raisedPanel) until the fade completes.
+  @State raisedHeight: number = 0
+  @State raisedOpacity: number = 0
+  @State raisedPanel: string = ''
+  private raisedAnim: number = 0
 
   @LocalStorageProp('actorActive') @Watch('syncKeyboard') live: boolean = false
   @LocalStorageProp('actorPro') @Watch('syncKeyboard') pro: string = '{}'
@@ -33,14 +43,52 @@ struct InputMethodPanel {
   @LocalStorageProp('onehandLeftInset') leftInset: number = 0
   @LocalStorageProp('onehandRightInset') rightInset: number = 0
   private surfaceApplied: boolean = false
-  aboutToAppear(): void { this.syncKeyboard(); this.syncRaisedCard() }
+  aboutToAppear(): void { this.syncKeyboard(); this.raisedPanel = this.panel; this.raisedHeight = raisedExtensionHeight(this.panel); this.raisedOpacity = this.raisedHeight > 0 ? 1 : 0; this.syncRaisedCard() }
   /**
    * Translation / polish / computer-input protrude UP as a raised card
    * above the candidate strip (Android RaisedKeyboardHost parity): the
    * native window grows by the card height while the keyboard and toolbar
    * below stay fully visible and typable. Closing releases the height.
    */
-  private syncRaisedCard(): void { panelLayout.setExtensionHeight(raisedExtensionHeight(this.panel)) }
+  private raisedDuration(): number { return imeStorage.get<boolean>('imeReducedMotion') === true ? 0 : 220 }
+  private syncRaisedCard(): void {
+    const targetPanel: string = this.panel
+    const target: number = raisedExtensionHeight(targetPanel)
+    const anim: number = ++this.raisedAnim
+    if (target > 0) {
+      // The window grows at once (no per-frame native resize); all visible
+      // motion happens inside it via animateTo below. Closing delays the
+      // release until the fade finishes (timer below), so the window never
+      // shrinks out from under the still-visible card.
+      panelLayout.setExtensionHeight(target)
+      this.raisedPanel = targetPanel
+      // First mount of an empty (height 0) card: start at 0, then animate.
+      this.getUIContext().animateTo({ duration: this.raisedDuration(), curve: Curve.EaseOut }, () => {
+        if (anim !== this.raisedAnim) return
+        this.raisedHeight = target
+        this.raisedOpacity = 1
+      })
+      return
+    }
+    if (!this.raisedPanel) { panelLayout.setExtensionHeight(0); return }
+    // Closing (or switching to a non-raised panel): fade/shrink in place,
+    // then release the window height and unmount in the same tick, so the
+    // keyboard below keeps its exact height. A reopen bumps raisedAnim, so
+    // this finish (and the delayed window release) is ignored.
+    // The timer fallback unmounts even if onFinish is somehow skipped.
+    setTimeout(() => {
+      if (anim !== this.raisedAnim) return
+      panelLayout.setExtensionHeight(0)
+      this.raisedPanel = ''
+      this.raisedHeight = 0
+      this.raisedOpacity = 0
+    }, this.raisedDuration() + 50)
+    this.getUIContext().animateTo({ duration: this.raisedDuration(), curve: Curve.EaseIn }, () => {
+      if (anim !== this.raisedAnim) return
+      this.raisedHeight = 0
+      this.raisedOpacity = 0
+    })
+  }
   private raised(): boolean { return raisedExtensionHeight(this.panel) > 0 }
   private syncKeyboard(): void {
     // Experimental T9 config only overrides the 26-key surface; it must
@@ -117,10 +165,15 @@ struct InputMethodPanel {
   // The extension already converted panel pixels to vp. Reserve the bottom
   // inset once, plus the raised pinyin pill band (PILL_RAISE_VP) and the
   // 54vp header, so keys never move when the pill appears.
-  // A raised card's band lives between header and keyboard inside the same
-  // window, so the keyboard proper is measured from the window height
-  // minus that band — key rows keep their exact pre-card height.
-  private body(): number { return Math.max(0, this.heightVp - this.inset - 54 - 8 - 18 - raisedExtensionHeight(this.panel)) }
+  // The raised card's band lives at the very top (above the header) inside
+  // the same window, so the keyboard proper is measured from the window
+  // height minus that band — key rows keep their exact pre-card height and
+  // never move while the card animates (the band is a fixed slot).
+  private raisedLive(): boolean { return raisedExtensionHeight(this.panel) > 0 || this.raisedPanel !== '' }
+  // Slot height stays reserved for the whole live period (opening, open,
+  // closing) so keyHeight()/body() are invariant while the card animates.
+  private raisedSlot(): number { const t: number = raisedExtensionHeight(this.panel); return t > 0 ? t : raisedExtensionHeight(this.raisedPanel) }
+  private body(): number { return Math.max(0, this.heightVp - this.inset - 54 - 8 - 18 - this.raisedSlot()) }
   private numbers(): boolean { return this.digits && this.fits && this.body() >= 154 }
   // Android splits the letter grid into equal rows, so an enabled number row is a
   // full key row instead of a short strip. The numeric layer also has five rows.
@@ -139,19 +192,22 @@ struct InputMethodPanel {
       if (this.mode === 'voice') {
         ImeVoice({ panel: $panel, compact: true })
       } else {
+        // Raised extension card at the very TOP (HM-Fix-2): translation /
+        // polish / computer input protrude above the toolbar. The slot is
+        // the full target height whenever the card is live (opening,
+        // open or closing), so nothing below it ever jumps; the card
+        // animates height/opacity inside the slot. PanelLayout already
+        // grew the native window by the same target height.
+        if (this.raisedPanel) {
+          Column() {
+            ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+              .height(this.raisedHeight).width('100%').opacity(this.raisedOpacity).clip(true)
+          }.height(raisedExtensionHeight(this.raisedPanel)).width('100%').clip(true)
+        }
         if (this.panel === '符号') {
           ImeSymbolBar({ panel: $panel })
         } else {
           ImeHeaderBar({ panel: $panel, onStep: (direction: number) => this.stepMode(direction) })
-        }
-        // Raised extension card: translation / polish / computer input sit
-        // in their own band ABOVE the keyboard (Android RaisedKeyboardHost).
-        // The keyboard below (and the toolbar above the card) stays fully
-        // visible and typable while the card is open; PanelLayout grew the
-        // window by the card height so no key row is ever compressed.
-        if (this.raised()) {
-          ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
-            .height(raisedExtensionHeight(this.panel)).width('100%')
         }
         Column() {
           if (this.panel === '候选') {
@@ -162,7 +218,7 @@ struct InputMethodPanel {
             // Android keeps the symbol page open until × closes it; the page never
             // carries a lock toggle, so it is always sticky.
             ImeSymbolKeyboard({ panel: $panel, h: this.keyHeight() })
-          } else if (this.raised()) {
+          } else if (this.raisedLive()) {
             // The card above owns translation/polish/computer; the keyboard
             // below stays live so the user can keep typing (e.g. editing the
             // text being translated) instead of being locked out.
@@ -184,7 +240,7 @@ struct InputMethodPanel {
           } else {
             ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
           }
-        }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !this.raised() && !['数字', '符号'].includes(this.panel))
+        }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !this.raisedLive() && !['数字', '符号'].includes(this.panel))
       }
     }.width('100%').height('100%')
     // Single-hand edge (spec G1 #1.6): PanelLayout publishes the pad that

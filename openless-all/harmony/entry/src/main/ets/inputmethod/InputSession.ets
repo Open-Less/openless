@@ -1217,9 +1217,20 @@ class InputSession {
   private clipboardLoaded: boolean = false;
   private clipboardLoading?: Promise<void>;
   private clipboardPanelVisible: boolean = false;
+  private clipboardPollTimer: number = -1;
   setClipboardPanelVisible(visible: boolean): void {
     this.clipboardPanelVisible = visible;
-    if (visible) this.prepareClipboardHistory();
+    if (visible) {
+      this.prepareClipboardHistory();
+      // (Re)arm the listener + safety-net poll whenever the panel opens:
+      // previously the panel only refreshed once and never re-registered
+      // an `update` listener that attach had failed to install.
+      this.watchClipboard();
+      this.startClipboardPoll();
+      this.refreshClipboard();
+    } else {
+      this.stopClipboardPoll();
+    }
   }
   private prepareClipboardHistory(): void { this.loadClipboardHistory().catch(() => {}); }
   private resetClipboardHistory(): void {
@@ -1307,7 +1318,11 @@ class InputSession {
     if (wasFullAccess && !this.fullAccess()) this.applyRestrictedMode();
     else if (!wasFullAccess && this.fullAccess() && imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
       this.watchClipboard();
-      if (this.clipboardPanelVisible) this.prepareClipboardHistory();
+      if (this.clipboardPanelVisible) {
+        this.prepareClipboardHistory();
+        this.startClipboardPoll();
+        this.refreshClipboard();
+      }
     }
   }
 
@@ -1348,11 +1363,33 @@ class InputSession {
   }
 
   private stopClipboardWatch(): void {
+    // HM-Fix-2: detaching the listener must NEVER wipe already-loaded
+    // history. resetClipboardHistory() here made a single 201 (or a
+    // routine detach) empty the whole list and mark it unusable.
+    // History is only reset by explicit epoch/cloud invalidation paths.
     this.clearOtpChip();
     this.clearClipboardSuggestions();
-    this.resetClipboardHistory();
+    this.stopClipboardPoll();
     try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
     this.clipboardBoard = undefined;
+  }
+  private stopClipboardPoll(): void {
+    if (this.clipboardPollTimer >= 0) {
+      clearInterval(this.clipboardPollTimer);
+      this.clipboardPollTimer = -1;
+    }
+  }
+  // Lightweight safety net while the clipboard panel is open (audit P0-3):
+  // re-reads the system clipboard periodically so copies made in other apps
+  // still land in history even if the `update` event is missed (no long-term
+  // grant / temp grant exhausted). refreshClipboard() re-checks every gate,
+  // so this is inert without FULL access / a granted read.
+  private startClipboardPoll(): void {
+    if (this.clipboardPollTimer >= 0) return;
+    this.clipboardPollTimer = setInterval(() => {
+      if (!this.clipboardPanelVisible || !this.fullAccess()) return;
+      this.refreshClipboard();
+    }, 1500);
   }
 
   /** FULL -> BASIC: stop every live restricted action without touching user prefs. */
@@ -2598,21 +2635,26 @@ class InputSession {
 
   private watchClipboard(): void {
     if (!this.fullAccess()) { this.stopClipboardWatch(); return; }
-    if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
-    if (!this.clipboardGranted()) {
-      // 无打扰：长期授权未给时不写「请先授权」状态，也不清本地历史（那曾在
-      // attach/settings 路径上反复把已加载记录打掉）。只发布未授权标记，面板
-      // 据此保留 PasteButton 兜底；已加载的本地历史继续可用。
-      imeStorage.setOrCreate('clipboardGranted', false);
-      return;
-    }
-    imeStorage.setOrCreate('clipboardGranted', true);
+    // HM-Fix-2 (audit P0-3): register the `update` listener whenever the IME
+    // is attached under FULL access, even before the long-term
+    // READ_PASTEBOARD grant is known. Previously an ungranted start left
+    // the listener unregistered forever, so copies made in other apps
+    // never arrived. Registering only *listens*; every actual read in
+    // refreshClipboard() is still fully gated (long-term or PasteButton
+    // temp grant), so this opens no permission hole.
     if (!this.clipboardBoard) {
       try {
         this.clipboardBoard = pasteboard.getSystemPasteboard();
         this.clipboardBoard.on('update', this.clipboardChanged);
       } catch (_) { this.clipboardBoard = undefined; }
     }
+    if (!this.clipboardGranted()) {
+      // 无打扰：无长期授权时只发布未授权标记（保留 PasteButton 兜底），
+      // 绝不清本地历史；监听已装上，授权一旦到位立刻开始同步。
+      imeStorage.setOrCreate('clipboardGranted', false);
+      return;
+    }
+    imeStorage.setOrCreate('clipboardGranted', true);
     this.refreshClipboard();
   }
 
@@ -2643,9 +2685,11 @@ class InputSession {
         read !== this.clipboardRead) return;
       if (error.code === 201) {
         // 201 = 系统拒绝本次读取（长期授权没给、且不是 PasteButton 刚给的
-        // 临时授权）。清临时旗、停监听、只留中性空状态，绝不再提示「先授权」。
+        // 临时授权）。HM-Fix-2: clear only the temp flag and publish the
+        // ungranted marker — NEVER stopClipboardWatch() (which used to
+        // reset history) and never unregister the `update` listener, so
+        // the next copy / a later grant syncs immediately. No nag text.
         this.clipboardTempGrant = false;
-        this.stopClipboardWatch();
         imeStorage.setOrCreate('clipboardGranted', false);
         imeStorage.setOrCreate('clipboardStatus', '暂无系统剪贴板内容，可用下方「读取」');
       } else {
