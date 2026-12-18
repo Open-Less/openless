@@ -70,13 +70,13 @@ impl LinuxResourceLayout {
         if let Some(root) = explicit_resource_root {
             return Ok(Self {
                 package_kind: LinuxPackageKind::Development,
-                resource_root: root.to_path_buf(),
+                resource_root: normalize_path(root),
             });
         }
         if let Some(app_dir) = app_dir {
             return Ok(Self {
                 package_kind: LinuxPackageKind::AppImage,
-                resource_root: app_dir.join("usr/lib/openless/resources"),
+                resource_root: normalize_path(&app_dir.join("usr/lib/openless/resources")),
             });
         }
         let executable = executable.parent().ok_or_else(|| {
@@ -120,7 +120,9 @@ pub struct LinuxResourceResolver(DirectoryResourceResolver);
 
 impl LinuxResourceResolver {
     pub fn new(root: PathBuf) -> Result<Self, BackendError> {
-        DirectoryResourceResolver::new(root).map(Self)
+        // Normalize at this boundary too so no caller can smuggle a
+        // `bin/../...` spelling into stored/displayed resource paths.
+        DirectoryResourceResolver::new(normalize_path(&root)).map(Self)
     }
 
     pub fn root(&self) -> &Path {
@@ -165,6 +167,30 @@ mod tests {
             PathBuf::from("/usr/lib/openless/resources")
         );
         assert!(!system.resource_root.to_string_lossy().contains("bin/../"));
+    }
+
+    #[test]
+    fn explicit_and_appimage_roots_are_normalized() {
+        let dev = LinuxResourceLayout::from_paths(
+            Path::new("/usr/bin/openless"),
+            None,
+            Some(Path::new("/opt/openless/bin/../resources")),
+        )
+        .unwrap();
+        assert_eq!(dev.resource_root, PathBuf::from("/opt/openless/resources"));
+        let appimage = LinuxResourceLayout::from_paths(
+            Path::new("/tmp/.mount-x/usr/bin/openless"),
+            Some(Path::new("/tmp/.mount-x/bin/..")),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            appimage.resource_root,
+            PathBuf::from("/tmp/.mount-x/usr/lib/openless/resources")
+        );
+        let resolver =
+            LinuxResourceResolver::new(PathBuf::from("/usr/bin/../lib/openless/resources")).unwrap();
+        assert_eq!(resolver.root(), Path::new("/usr/lib/openless/resources"));
     }
 
     #[test]
