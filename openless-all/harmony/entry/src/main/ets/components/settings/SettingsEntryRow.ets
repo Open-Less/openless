@@ -31,9 +31,14 @@ export struct SettingsEntryRow {
               this.destination === 'settings-privacy' ? $r('app.media.settings_privacy') :
               this.destination === 'settings-license' ? $r('app.media.settings_license') : $r('app.media.settings_advanced'))
               .width(26).height(26).accessibilityLevel('no')
+              // Wireframe duo tile: only the glyph answers hover/press.
+              .scale({ x: this.feedback.iconScale(), y: this.feedback.iconScale() })
+              .animation({ duration: 140, curve: Curve.EaseOut })
           } else {
             SymbolGlyph(symbolOf(this.symbol))
               .fontSize(this.featured ? 28 : 24).fontColor([this.color]).accessibilityLevel('no')
+              .scale({ x: this.feedback.iconScale(), y: this.feedback.iconScale() })
+              .animation({ duration: 140, curve: Curve.EaseOut })
           }
         }
         .width(this.featured ? 52 : 32).height(this.featured ? 52 : 32)

@@ -29,6 +29,14 @@
       "value": "#DB222224"
     },
     {
+      "name": "subpage_glass_hover",
+      "value": "#F02C2C2E"
+    },
+    {
+      "name": "subpage_glass_pressed",
+      "value": "#FF3A3A3C"
+    },
+    {
       "name": "subpage_clear",
       "value": "#3A3A3C"
     },

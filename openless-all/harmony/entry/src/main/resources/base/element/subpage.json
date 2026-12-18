@@ -29,6 +29,14 @@
       "value": "#A8FFFFFF"
     },
     {
+      "name": "subpage_glass_hover",
+      "value": "#D9FFFFFF"
+    },
+    {
+      "name": "subpage_glass_pressed",
+      "value": "#3D787880"
+    },
+    {
       "name": "subpage_clear",
       "value": "#D5D9E2"
     },

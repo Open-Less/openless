@@ -9,7 +9,9 @@ import { curves, LengthMetrics } from '@kit.ArkUI';
 import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import {
   Banner,
+  CardPressModifier,
   IconButton,
+  PressFeedback,
   CheckMark,
   CapsuleTrack,
   EmptyHint,
@@ -101,6 +103,8 @@ export struct VocabPage {
 
   @State private entries: DictionaryEntry[] = [];
   @State private trashPressed: boolean = false;
+  @State private vocabMoreOpen: boolean = false;
+  @State private vocabMorePress: PressFeedback = new PressFeedback();
   @State private presets: VocabPreset[] = [];
   @State private query: string = '';
   /** Optional search is opened from the native More menu. */
@@ -604,28 +608,52 @@ export struct VocabPage {
         }
         .id('vocab-more').width(44).height(44)
         .constraintSize({ minWidth: 44, maxWidth: 44, minHeight: 44, maxHeight: 44 })
-        .flexShrink(0).borderRadius(22).padding(0).backgroundColor($r('app.color.subpage_glass'))
+        .flexShrink(0).borderRadius(22).padding(0).stateEffect(false)
+        .backgroundColor(this.vocabMorePress.glassFill())
+        .scale({ x: this.vocabMorePress.glassScale(), y: this.vocabMorePress.glassScale() })
+        .onTouch((event: TouchEvent) => this.vocabMorePress.touch(this.getUIContext(), event, '', 1.06))
+        .onHover((inside: boolean) => this.vocabMorePress.hover(this.getUIContext(), inside))
+        .animation({ duration: this.reduceMotion ? 0 : 140, curve: Curve.EaseOut })
         .borderWidth(0.75).borderColor(Palette.glassEdge())
-        .accessibilityText('更多').bindMenu(this.vocabularyMenu)
+        .accessibilityText('更多')
+        // Custom popup (same shape as History cornerMenu) so all three rows
+        // share one left inset — native MenuItem insets cannot be matched.
+        .bindPopup(this.vocabMoreOpen, { builder: this.vocabularyMenu, placement: Placement.BottomRight,
+          width: 212, radius: 24, popupColor: $r('app.color.subpage_glass'), backgroundBlurStyle: BlurStyle.COMPONENT_THICK, enableArrow: false, autoCancel: true,
+          onStateChange: (event) => { this.vocabMoreOpen = event.isVisible; } })
       }
     }.width('100%').padding({ top: Space.xs, bottom: Space.xxs }).enabled(!this.busy)
   }
 
   @Builder
   vocabularyMenu() {
-    Menu() {
-      MenuItem({ content: '词库预设' }).onClick(() => this.openSheet(SHEET_PRESETS))
-      MenuItem({ content: '选择词条' }).onClick(() => this.enterSelection())
-      MenuItem() {
-        Column() {
-          Divider().strokeWidth(1).color(Palette.lineStrong())
-          Row() {
-            Text('清空词库').fontSize(16).fontColor(Palette.danger()).layoutWeight(1)
-            this.vocabTrash(17, false)
-          }.width('100%').height(44)
-        }.width('100%')
-      }.enabled(this.entries.length > 0).onClick(() => this.confirmClear())
-    }.width(176)
+    // One Column, one 14vp left inset for every row: the two items above
+    // 「清空词库」 now start at exactly the same x as its four characters.
+    Column() {
+      this.vocabMenuRow('词库预设', false, false, () => { this.vocabMoreOpen = false; this.openSheet(SHEET_PRESETS); })
+      this.vocabMenuRow('选择词条', false, false, () => { this.vocabMoreOpen = false; this.enterSelection(); })
+      Divider().color(Palette.line()).margin({ top: 4, bottom: 4 })
+      this.vocabMenuRow('清空词库', true, true, () => { this.vocabMoreOpen = false; this.confirmClear(); })
+    }.width('100%').padding(8)
+  }
+
+  @Builder
+  vocabMenuRow(label: string, danger: boolean, showTrash: boolean, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 10 }) {
+        Text(label).fontSize(16).fontWeight(500).fontColor(danger ? Palette.danger() : Palette.text1())
+          .layoutWeight(1)
+        if (showTrash) {
+          this.vocabTrash(17, false)
+        }
+      }.width('100%')
+    }.width('100%').height(44).borderRadius(20).padding({ left: 14, right: 14 })
+      .backgroundColor(Color.Transparent)
+      .attributeModifier(new CardPressModifier(1, false, 0.97, 0.97))
+      .hoverEffect(HoverEffect.Highlight)
+      .enabled(!danger || this.entries.length > 0)
+      .accessibilityText(label)
+      .onClick(() => action())
   }
 
   @Builder

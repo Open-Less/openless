@@ -34,6 +34,8 @@ export struct SettingsProfileRow {
           SymbolGlyph(symbolOf(this.symbol))
             .fontSize(Size.icon)
             .fontColor([Palette.accent()])
+            .scale({ x: this.feedback.iconScale(), y: this.feedback.iconScale() })
+            .animation({ duration: 140, curve: Curve.EaseOut })
         }
         .width(Size.touch)
         .height(Size.touch)

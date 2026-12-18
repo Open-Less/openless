@@ -8,6 +8,7 @@ import { Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/T
 import {
   Banner,
   CardPressModifier,
+  PressFeedback,
   CheckMark,
   IconButton,
   EmptyHint,
@@ -79,6 +80,7 @@ export struct TranslationPage {
   @State private dragOffset: number = 0;
   @StorageLink('reduceMotion') private reduceMotion: boolean = false;
   @State private editing: boolean = false;
+  @State private editPress: PressFeedback = new PressFeedback();
 
   aboutToAppear(): void {
     this.viewActive = true;
@@ -315,8 +317,14 @@ export struct TranslationPage {
               .scale({ x: this.editing ? 1 : 0.45, y: this.editing ? 1 : 0.45 })
               .animation({ duration: this.reduceMotion ? 0 : 280, curve: curves.cubicBezierCurve(0.2, 1.45, 0.35, 1) })
           }.accessibilityLevel('no')
-        }.width(44).height(44).backgroundColor($r('app.color.subpage_glass')).borderWidth(0.75).borderColor(Palette.glassEdge()).stateEffect(false)
-          .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
+        }.width(44).height(44).stateEffect(false)
+          // Same glass-nav-btn answer as every toolbar icon: hover lifts, press pops.
+          .backgroundColor(this.editPress.glassFill())
+          .scale({ x: this.editPress.glassScale(), y: this.editPress.glassScale() })
+          .onTouch((event: TouchEvent) => this.editPress.touch(this.getUIContext(), event, '', 1.06))
+          .onHover((inside: boolean) => this.editPress.hover(this.getUIContext(), inside))
+          .animation({ duration: this.reduceMotion ? 0 : 140, curve: Curve.EaseOut })
+          .borderWidth(0.75).borderColor(Palette.glassEdge())
           .id('translation-edit').accessibilityText(this.editing ? '完成编辑' : '编辑目标语言')
           .enabled(!this.busy && this.loaded && this.config.writable)
           .onClick(() => this.toggleEditing())

@@ -15,6 +15,7 @@ import { Layout, Motion, Palette, Radius, Size, Space, Type } from '../common/Th
 import {
   EmptyHint,
   CardPressModifier,
+  PressFeedback,
   PrimaryButton,
   ErrorNote,
   Group,
@@ -92,6 +93,9 @@ export struct HistoryPage {
   @State private historyScrolled: boolean = false;
   private historyScroller: Scroller = new Scroller();
   @State private cornerOpen: boolean = false;
+  @State private cornerPress: PressFeedback = new PressFeedback();
+  @State private batchPress: PressFeedback = new PressFeedback();
+  @State private dateChipPress: PressFeedback = new PressFeedback();
   @State private selecting: boolean = false;
   @State private selectedIds: string[] = [];
   private deleteIds: string[] = [];
@@ -887,7 +891,12 @@ export struct HistoryPage {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.history_more')).width(19).height(19).fillColor($r('app.color.subpage_ink'))
         }.width(44).height(44).historyGlass().stateEffect(false)
-          .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
+          // glass-nav-btn parity with Kit.IconButton: hover lifts, press pops up.
+          .backgroundColor(this.cornerPress.glassFill())
+          .scale({ x: this.cornerPress.glassScale(), y: this.cornerPress.glassScale() })
+          .onTouch((event: TouchEvent) => this.cornerPress.touch(this.getUIContext(), event, '', 1.06))
+          .onHover((inside: boolean) => this.cornerPress.hover(this.getUIContext(), inside))
+          .animation({ duration: this.reduceMotion ? 0 : 140, curve: Curve.EaseOut })
           .accessibilityText('更多操作').onClick(() => {
             this.getUIContext().getFocusController().clearFocus();
             this.cornerOpen = !this.cornerOpen;
@@ -933,6 +942,9 @@ export struct HistoryPage {
         }
       }.width('100%')
     }.width('100%').height(44).borderRadius(20).padding({ left: 14, right: 14 })
+      // Popover rows answer press like the wireframe menu (scale 0.97).
+      .attributeModifier(new CardPressModifier(1, false, 0.97, 0.97))
+      .hoverEffect(HoverEffect.Highlight)
       .backgroundColor(Color.Transparent).enabled(!this.mutationBusy)
       .onClick(() => action())
   }
@@ -1012,8 +1024,14 @@ export struct HistoryPage {
       Image(danger ? $r('app.media.history_delete') : $r('app.media.history_copy'))
         .width(danger ? 19 : 18).height(danger ? 19 : 18).fillColor(danger ? Palette.danger() : Palette.text1())
     }.width(48).height(48).historyGlass()
-      .stateEffect(false).attributeModifier(new CardPressModifier(
-        this.selectedIds.length > 0 && !this.mutationBusy ? 1 : 0.36, false, 0.91, 0.91))
+      // Batch delete/copy: wireframe circle 0.92 press; disabled keeps 0.36 dim.
+      .backgroundColor(this.batchPress.glassFill())
+      .scale({ x: this.batchPress.glassScale(), y: this.batchPress.glassScale() })
+      .onTouch((event: TouchEvent) => this.batchPress.touch(this.getUIContext(), event, '', 0.92))
+      .onHover((inside: boolean) => this.batchPress.hover(this.getUIContext(), inside))
+      .animation({ duration: this.reduceMotion ? 0 : 120, curve: Curve.EaseOut })
+      .opacity(this.selectedIds.length > 0 && !this.mutationBusy ? 1 : 0.36)
+      .stateEffect(false)
       .enabled(this.selectedIds.length > 0 && !this.mutationBusy)
       .accessibilityText(danger ? '删除所选记录' : '复制所选记录')
       .onClick(() => { if (danger) this.requestSelectedDelete(); else this.copySelected(); })
@@ -1036,9 +1054,15 @@ export struct HistoryPage {
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.subpage_close')).width(11).height(11).fillColor(Palette.accent())
         }.width(20).height(20).padding(0).backgroundColor('#240B3CE8')
+          // Wireframe `.date-chip-clear:active` scale(0.90).
+          .scale({ x: this.dateChipPress.scale, y: this.dateChipPress.scale })
+          .onTouch((event: TouchEvent) => this.dateChipPress.touch(this.getUIContext(), event, '', 0.90))
           .responseRegion({ x: -6, y: -6, width: 32, height: 32 })
           .accessibilityText('清除日期筛选：' + this.filterLabel()).onClick(() => { this.dateMode = 0; })
-      }.height(32).borderRadius(16).padding({ left: 12, right: 8 }).backgroundColor($r('app.color.subpage_soft'))
+      }.height(32).borderRadius(16).padding({ left: 12, right: 8 })
+        .backgroundColor(this.dateChipPress.hovered ? $r('app.color.subpage_edge') : $r('app.color.subpage_soft'))
+        .onHover((inside: boolean) => this.dateChipPress.hover(this.getUIContext(), inside))
+        .animation({ duration: this.reduceMotion ? 0 : 120, curve: Curve.EaseOut })
         .borderWidth(0.75).borderColor($r('app.color.subpage_edge'))
     }.width('100%')
   }

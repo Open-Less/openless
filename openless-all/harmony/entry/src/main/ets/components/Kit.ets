@@ -83,6 +83,26 @@ export class PressFeedback {
     return this.scale < 1 ? Palette.cardPressed() : this.hovered ? '#0D787880' : Color.Transparent;
   }
 
+  /** Glass icon buttons (wireframe `.glass-nav-btn`): hover grows gently,
+   * press pops to 1.06 with the pressed edge. Reduced motion stays flat. */
+  glassScale(): number {
+    if (AppStorage.get<boolean>('reduceMotion') === true) return 1;
+    if (this.scale < 1) return this.scale;
+    return this.hovered ? 1.03 : 1;
+  }
+
+  glassFill(): Resource {
+    return this.scale < 1 ? $r('app.color.subpage_glass_pressed') :
+      this.hovered ? $r('app.color.subpage_glass_hover') : $r('app.color.subpage_glass');
+  }
+
+  /** Settings duo icons: hover lifts the glyph, press settles it 0.96. */
+  iconScale(): number {
+    if (AppStorage.get<boolean>('reduceMotion') === true) return 1;
+    if (this.scale < 1) return this.scale;
+    return this.hovered ? 1.08 : 1;
+  }
+
   scale: number = 1;
   key: string = '';
   private downX: number = 0;
@@ -227,6 +247,9 @@ export struct RowItem {
             SymbolGlyph(symbolOf(this.symbol))
               .fontSize(14)
               .fontColor([Palette.accent()])
+              // Same duo-tile answer as SettingsEntryRow: glyph only.
+              .scale({ x: this.feedback.iconScale(), y: this.feedback.iconScale() })
+              .animation({ duration: 140, curve: Curve.EaseOut })
           }
           .width(28)
           .height(28)
@@ -485,9 +508,12 @@ export struct IconButton {
       }
     }
     .width(44).height(44).padding(0)
-    .backgroundColor($r('app.color.subpage_glass')).borderWidth(0.75).borderColor(Palette.glassEdge())
-    .scale({ x: 1 - (1 - this.press.scale) * 0.8, y: this.press.scale })
-    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.90))
+    // Wireframe glass-nav-btn: hover brightens/lifts, press pops to 1.06.
+    .backgroundColor(this.press.glassFill()).borderWidth(0.75).borderColor(Palette.glassEdge())
+    .scale({ x: this.press.glassScale(), y: this.press.glassScale() })
+    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 1.06))
+    .onHover((inside: boolean) => this.press.hover(this.getUIContext(), inside))
+    .animation({ duration: this.reduceMotion ? 0 : 140, curve: Curve.EaseOut })
     .hoverEffect(HoverEffect.Highlight)
     .accessibilityText(this.symbol)
     .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))

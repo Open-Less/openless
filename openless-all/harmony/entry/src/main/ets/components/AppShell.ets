@@ -134,6 +134,7 @@ export struct AppShell {
   @State private pageLight: number = 1;
   @State private previousPage: image.PixelMap | undefined = undefined;
   @State private previousX: number = 0;
+  @State private previousOpacity: number = 1;
   @State private previousLight: number = 1;
   @State private popping: boolean = false;
 
@@ -163,6 +164,10 @@ export struct AppShell {
     const direction: number = to > from ? 1 : -1;
     this.popping = back;
     this.previousX = 0;
+    // Forward push (translation/history sliding in from the right): the
+    // outgoing snapshot fades 1→0 in lockstep with the incoming slide, so
+    // no opaque remnant of the old page lingers at the left edge.
+    this.previousOpacity = 1;
     this.previousLight = 1;
     if (dockSlide && this.dragCommitted) {
       // A live drag already positioned the page under the finger; settle the
@@ -182,6 +187,7 @@ export struct AppShell {
       this.dragX = 0;
       this.pageLight = 1;
       this.previousX = dockSlide ? direction * -100 : (back ? 100 : -22);
+      this.previousOpacity = dockSlide || back ? 1 : 0;
       this.previousLight = dockSlide || back ? 1 : 0.94;
     });
   }
@@ -276,9 +282,9 @@ export struct AppShell {
           Image(this.previousPage).width('100%').height('100%').objectFit(ImageFit.Fill)
             .backgroundColor(Color.Transparent).brightness(this.previousLight)
             .translate({ x: `${this.previousX}%` }).zIndex(this.popping ? 2 : -1)
-            // Without a snapshot there is nothing to slide behind the live
-            // page; with one it already carries half the finger's travel.
-            .opacity(this.dragging && this.dragMoved ? 0.55 : 1)
+            // Forward pushes fade the snapshot out with the slide (see
+            // changePage); a live dock drag halves its opacity instead.
+            .opacity(this.dragging && this.dragMoved ? 0.55 : this.previousOpacity)
             .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
         }
           Column() {
