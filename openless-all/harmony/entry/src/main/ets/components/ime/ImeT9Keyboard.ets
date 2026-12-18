@@ -43,9 +43,11 @@ export struct ImeT9Keyboard {
     this.panel = ''
   }
   private action(row: number): void {
+    // Row 2's cap reads 重输 (HM-Fix-5), so it must clear the preedit like
+    // row 1 — routing it to enter() made the second 重输 key send a newline
+    // while labelled as a retype key.
     if (row === 0) session.backspace()
-    else if (row === 1) session.clearPreedit(this.draft)
-    else session.enter()
+    else session.clearPreedit(this.draft)
   }
   build() {
     Row({ space: ImeMetrics.GAP }) {

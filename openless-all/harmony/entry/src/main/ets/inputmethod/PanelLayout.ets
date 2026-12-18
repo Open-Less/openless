@@ -209,7 +209,9 @@ class PanelLayout {
     });
   }
 
-  /** Screen density (px per vp), for converting display-space touch px to vp. */
+  /** Screen density (px per vp). NOTE: TouchObject.displayX/displayY are
+   * already in vp (SDK docs), so touch handlers must NOT divide by this —
+   * kept only for px-space callers (PanelLayout.drag multiplies vp back). */
   densityVp(): number {
     try { return display.getDefaultDisplaySync().densityPixels; } catch (_) { return 1; }
   }

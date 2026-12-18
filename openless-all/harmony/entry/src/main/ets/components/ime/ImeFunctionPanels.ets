@@ -498,8 +498,10 @@ function fileUriOf(path: string): string {
  * （x/y 偏移随手势持久化，见 InputMethodPanel 的 move 感知区），本组件
  * 只在四边拖拽中顺带保持偏移不变。
  *
- * 坐标：手柄用 TouchObject 的 displayX/displayY（全局坐标，vp），这样窗口
- * 在拖拽中被原生 resize/move 时，本地坐标系随窗口漂移也不会产生反馈。
+ * 坐标：手柄用 TouchObject 的 displayX/displayY（应用屏幕坐标系，已是 vp
+ * 单位 —— SDK common.d.ts TouchObject.displayX "Unit: vp"），这样窗口在拖拽
+ * 中被原生 resize/move 时，本地坐标系随窗口漂移也不会产生反馈。切勿再除以
+ * densityPixels：那会把位移缩小 density 倍，手柄像被拖不动（HM 复核修复）。
  */
 @Component
 export struct ImeKeyboardResizeOverlay {
@@ -569,8 +571,8 @@ export struct ImeKeyboardResizeOverlay {
     if (this.voice()) return
     const touch: TouchObject[] = e.touches
     if (!touch || touch.length === 0) return
-    const tx: number = touch[0].displayX !== undefined ? touch[0].displayX / panelLayout.densityVp() : touch[0].x
-    const ty: number = touch[0].displayY !== undefined ? touch[0].displayY / panelLayout.densityVp() : touch[0].y
+    const tx: number = touch[0].displayX
+    const ty: number = touch[0].displayY
     if (e.type === TouchType.Down) {
       this.dragEdge = edge
       this.activeEdge = edge
@@ -786,8 +788,10 @@ export struct ImeToolbarEditor {
   }
 
   private removeSlot(id: string): void {
+    // 草稿只有一份（Panel 的 @Link 链路）：回调已经删过一遍时本地再删同 id
+    // 是幂等的（filter 不命中即 no-op），保留 selected 同步即可。切勿在这里
+    // 改成「回调负责删、本地只同步」之外的双删语义 —— 重复 filter 无害。
     this.onRemoveSlot(id)
-    this.draftSlots = this.draftSlots.filter((item: string) => item !== id)
     if (this.selected === id) {
       this.selected = this.draftSlots.length > 0 ? this.draftSlots[0] : ''
     }
@@ -865,7 +869,12 @@ export struct ImeFunctionPanels {
   private toolSwiper: SwiperController = new SwiperController()
   private layouts: string[] = ['拼音九键', '拼音二十六键', '手写', '五笔键盘', '双拼键盘', '笔画键盘']
 
-  /** 进入「定制工具栏」时初始化草稿（深拷贝，取消可完全回退）。 */
+  /** 进入「定制工具栏」时初始化草稿（深拷贝，取消可完全回退）。
+   *  草稿所有权在 InputMethodPanel 的 toolbarPreviewBar 链路：Panel 在其
+   *  aboutToAppear 初始化、取消时由 Panel 自行重置（其 cancelToolbarEdit
+   *  会 initToolbarDraft 回滚挂载态），故本组件不再重复 init —— 再次打开
+   *  编辑页时若沿用残草稿，预览条（Panel 链路）与下方网格（本链路）会分叉，
+   *  因此这里在每次进入定制工具栏面板时统一经 @Link 回置 Panel 草稿。 */
   private initToolbarDraft(): void {
     this.draftSlots = (this.storedSlots || []).filter((id: string) => id !== '').slice()
     this.draftTools = session.imeToolOrder()
@@ -876,6 +885,10 @@ export struct ImeFunctionPanels {
   }
 
   private cancelToolbarEdit(): void {
+    // 取消必须回滚到持久化态（与 Panel 预览条的 ✕ 同语义）：只清 panel 而
+    // 不重置草稿，再次打开时会把上次未确认的草稿当成新草稿。此处经同一
+    // @Link 链路回置，Panel 侧预览条随之同步。
+    this.initToolbarDraft()
     this.panel = ''
   }
 

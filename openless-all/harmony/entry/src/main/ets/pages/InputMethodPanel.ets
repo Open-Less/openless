@@ -81,6 +81,11 @@ struct InputMethodPanel {
   }
   private raisedDuration(): number { return imeStorage.get<boolean>('imeReducedMotion') === true ? 0 : 220 }
   private syncRaisedCard(): void {
+    // Entering the toolbar editor must snapshot the persisted slots anew
+    // (cancel rolls back to them via initToolbarDraft): without this, a
+    // cancelled draft survives in @State and the preview bar / catalogue
+    // reopen showing edits the user already discarded.
+    if (this.panel === '定制工具栏') this.initToolbarDraft()
     const targetPanel: string = this.panel
     const target: number = raisedExtensionHeight(targetPanel)
     const anim: number = ++this.raisedAnim
@@ -264,23 +269,25 @@ struct InputMethodPanel {
   }
   private floatMoveTouch(e: TouchEvent): void {
     // HM-Fix-6 悬浮移位：按住顶部工具栏拖动整窗。仅 floating 生效；
-    // displayX/displayY 是全局坐标（vp），原生窗口随 moveTo 移动不会漂移。
-    if (this.mode !== 'floating') return
+    // displayX/displayY 是应用屏幕坐标系（单位 vp —— SDK TouchObject
+    // 文档明确标注），原生窗口随 moveTo 移动不会漂移。切勿再除以 density：
+    // 那会把位移缩小 density 倍（HM 复核修复）。
+    if (this.mode !== 'floating') { if (this.moveActive) { this.moveActive = false; panelLayout.endMove() } return }
     const touch: TouchObject[] = e.touches
     if (e.type === TouchType.Down && touch.length > 0) {
       // 只有在工具栏带内按下才接管；带下方（键盘区）仍走正常输入。
       const yLocal: number = touch[0].y
       if (yLocal > 54 + 18) return
       this.moveActive = true
-      this.moveDownX = touch[0].displayX !== undefined ? touch[0].displayX / panelLayout.densityVp() : touch[0].x
-      this.moveDownY = touch[0].displayY !== undefined ? touch[0].displayY / panelLayout.densityVp() : touch[0].y
+      this.moveDownX = touch[0].displayX
+      this.moveDownY = touch[0].displayY
       panelLayout.beginMove()
       return
     }
     if (!this.moveActive) return
     if (e.type === TouchType.Move && touch.length > 0) {
-      const cx: number = touch[0].displayX !== undefined ? touch[0].displayX / panelLayout.densityVp() : touch[0].x
-      const cy: number = touch[0].displayY !== undefined ? touch[0].displayY / panelLayout.densityVp() : touch[0].y
+      const cx: number = touch[0].displayX
+      const cy: number = touch[0].displayY
       // PanelLayout.drag 吃 vp 位移（内部按 density/room 换算成 0..1 分数并钳制）。
       panelLayout.drag(cx - this.moveDownX, cy - this.moveDownY)
       return

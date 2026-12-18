@@ -186,10 +186,11 @@ export struct ImeSymbolKeyboard {
         }.width('20%').height('100%')
       }.width('100%').height('75%')
       Row({ space: ImeMetrics.GAP }) {
-        // HM-Fix-4: 符号 shifts left so it sits directly under the left
-        // rail's four operator cells (rail 20% + one gutter) — aligned to
-        // the left column, not centred under the digit grid.
-        Row() {}.width(ImeMetrics.GAP)
+        // HM-Fix-4: no leading spacer. The top row is 20% rail + layoutWeight
+        // digits + 20% right column (= 20/60/20), and the bottom row is five
+        // equal layoutWeight caps, so 符号/空格/0/返回/↵ already sit 1:1 under
+        // rail / digit columns / right column. A spacer (GAP or 20%) would
+        // push every cap right and break that alignment.
         this.numericKey('符号', ImeMetrics.RAIL, true, () => { this.panel = '符号' })
         // Numeric-page space: white/main digit surface like the digit caps
         // (was grey), U-trough glyph, long-press for voice; a tap is a space.
@@ -219,9 +220,11 @@ export struct ImeSymbolKeyboard {
   build() {
     Column({ space: ImeMetrics.ROW_GAP }) {
       if (this.panel === '符号') {
-        // HM-Fix-4: five compressed rows (31 symbols incl. the 123/⌫
-        // command caps on the last row) instead of three full-height
-        // rows — roughly two extra rows of symbols per screen.
+        // HM-Fix-4: five compressed rows (26 symbols per page: 4 full rows
+        // of 6 + 2 on the last row beside the 123/⌫ command caps) instead
+        // of three full-height rows — roughly two extra rows per screen.
+        // The 2-symbol tail row stretches its two caps full-width; that is
+        // the intended trade for a fixed 6-column grid.
         this.symbolRow(0)
         this.symbolRow(1)
         this.symbolRow(2)
