@@ -17,8 +17,11 @@ fn insertion(data: &Value) -> Value {
         "atspi": fact(None, text["enabled"].as_bool(), text["targetAvailable"] == true),
         "ibusEngine": fact(ibus["registered"].as_bool(), None, ibus["selected"] == true),
         "remoteDesktopKeyboard": fact(None, data["portal"]["enabled"].as_bool(), text["enabled"] == true && text["keyboardTargetAvailable"] == true),
+        // Synthetic Ctrl+V needs the same portal session plus a clipboard.
+        "syntheticCtrlV": fact(None, data["portal"]["enabled"].as_bool(), data["portal"]["enabled"] == true && crate::clipboard_candidates(std::env::var("WAYLAND_DISPLAY").ok().as_deref(), std::env::var("DISPLAY").ok().as_deref(), plugin["insertionReady"] == true).iter().any(|b| *b == crate::ClipboardBackend::Fcitx5 || crate::clipboard_tool_present(*b))),
     });
-    let recommended = ["fcitx5", "atspi", "ibusEngine", "remoteDesktopKeyboard"]
+    // Confirmed order: fcitx5 -> RemoteDesktop -> AT-SPI -> IBus -> Ctrl+V.
+    let recommended = ["fcitx5", "remoteDesktopKeyboard", "atspi", "ibusEngine", "syntheticCtrlV"]
         .into_iter()
         .find(|key| result[*key]["available"] == true);
     result["recommendedInsertion"] = json!(recommended);
@@ -112,9 +115,9 @@ mod tests {
             "ibus":{"registered":true,"selected":true},"portal":{"enabled":true}});
         for (expected, group, flag) in [
             ("fcitx5", "fcitx", "daemonRunning"),
+            ("remoteDesktopKeyboard", "portal", "enabled"),
             ("atspi", "text", "targetAvailable"),
             ("ibusEngine", "ibus", "selected"),
-            ("remoteDesktopKeyboard", "portal", "enabled"),
         ] {
             assert_eq!(insertion(&data)["recommendedInsertion"], expected);
             data[group][flag] = json!(false);

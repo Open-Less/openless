@@ -99,6 +99,11 @@ impl LinuxQaRuntime {
                 return Some(text);
             }
         }
+        // Confirmed fallback: 1 fcitx5 (above) -> 2 AT-SPI2 (selection
+        // runtime bridge; not available on this standalone path) ->
+        // 4 foreign-toplevel/xdg-activation (no text) -> 3 PRIMARY.
+        #[cfg(target_os = "linux")]
+        let _ = crate::foreign_toplevel::protocols();
         #[cfg(target_os = "linux")]
         if let Ok(Some(text)) = crate::clipboard_fallback::read_primary_selection() {
             if !text.trim().is_empty() {

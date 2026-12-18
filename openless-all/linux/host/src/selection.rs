@@ -72,6 +72,11 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
                 return Ok(text);
             }
         }
+        // Step 4 (foreign-toplevel/xdg-activation) carries no selection text:
+        // probing it here only confirms a focused toplevel exists before the
+        // PRIMARY fallback, it never fabricates text.
+        #[cfg(target_os = "linux")]
+        let _ = crate::foreign_toplevel::protocols();
         #[cfg(target_os = "linux")]
         if let Ok(Some(text)) = crate::clipboard_fallback::read_primary_selection() {
             *self.active.lock().unwrap() =

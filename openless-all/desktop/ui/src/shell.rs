@@ -320,11 +320,18 @@ impl Workspace {
         self.stop_preview();
         self.stop_guide_video();
         self.history.leave(&self.desktop.core);
-        if self.tray_active && !cfg!(target_os = "macos") {
+        // Linux: do not intercept close for the tray. GPUI has no live-window
+        // hide primitive there (the old visible(false) minimized instead),
+        // so a real close must destroy the window; the tray/ShowMain path
+        // recreates it on demand. Windows keeps its SW_HIDE interception.
+        if self.tray_active && !cfg!(target_os = "macos") && !cfg!(target_os = "linux") {
             self.hidden = true;
             crate::main_window::visible(w, false);
             cx.notify();
             return false;
+        }
+        if cfg!(target_os = "linux") {
+            self.hidden = true;
         }
         true
     }

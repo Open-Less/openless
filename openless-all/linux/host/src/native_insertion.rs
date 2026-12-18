@@ -52,11 +52,16 @@ impl TextInserter for LinuxTextInserter {
             inserter: Arc::new(FrozenInserter(Some(target.clone()))),
             host_context: target,
         });
+        // Confirmed insertion priority: fcitx5 -> KDE/RemoteDesktop keyboard
+        // -> AT-SPI -> IBus -> synthetic Ctrl+V (clipboard + portal keysym).
+        // AT-SPI is still captured first (above) purely as the read-back
+        // verifier; its position as a *write* route is third.
         let targets = routes::probe_all(vec![
             Box::new(|| self.fcitx.capture_target_for_session(session)),
+            Box::new(|| crate::remote_desktop::capture(&self.accessibility)),
             Box::new(move || accessible_target),
             Box::new(|| crate::ibus::capture()),
-            Box::new(|| crate::remote_desktop::capture(&self.accessibility)),
+            Box::new(|| crate::remote_desktop::capture_synthetic_paste(&self.accessibility)),
         ]);
         if let Some(target) = routes::bind(targets, verify) {
             return Some(target);

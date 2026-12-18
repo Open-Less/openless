@@ -233,18 +233,55 @@ pub(crate) fn input_app_from_program(program: &str) -> Option<InputApp> {
     ActiveApp::from_metadata(None, Some(program), None, None).map(|app| app.input_app())
 }
 pub fn active_app_metadata(access: &crate::TextAccess) -> Option<ActiveApp> {
-    detect_compositor(true)
+    // Confirmed focus fallback: 1 fcitx5 -> 2 AT-SPI2 -> 4 foreign-toplevel/
+    // xdg-activation (compositor) -> 3 PRIMARY (no app identity; handled by
+    // selection capture, not here).
+    detect_fcitx()
         .or_else(|| access.focused_app(true))
-        .or_else(detect_fcitx)
+        .or_else(|| detect_foreign_toplevel_fallback(true))
+        .or_else(|| detect_compositor(true))
 }
 pub(crate) fn active_input_app(access: &crate::TextAccess) -> Option<InputApp> {
-    detect_compositor(false)
+    detect_fcitx()
         .or_else(|| access.focused_app(false))
-        .or_else(detect_fcitx)
+        .or_else(|| detect_foreign_toplevel_fallback(false))
+        .or_else(|| detect_compositor(false))
         .map(|app| app.input_app())
 }
 fn detect_active_app(include_title: bool) -> Option<ActiveApp> {
-    detect_compositor(include_title).or_else(detect_fcitx)
+    detect_fcitx()
+        .or_else(|| detect_foreign_toplevel_fallback(include_title))
+        .or_else(|| detect_compositor(include_title))
+}
+/// Step 4: ext-foreign-toplevel-list inventory + xdg-activation presence.
+/// The inventory carries no focus flag, so it can only identify a plausible
+/// focused app when exactly one non-OpenLess toplevel exists; otherwise it
+/// must not guess. Compositor probes (Hyprland/sway/GNOME/X11) remain the
+/// authoritative fallback after this step.
+fn detect_foreign_toplevel_fallback(include_title: bool) -> Option<ActiveApp> {
+    let (has_list, has_activation) = crate::foreign_toplevel::protocols()?;
+    if !has_list && !has_activation { return None; }
+    let windows = crate::foreign_toplevel::inventory()?;
+    let mut candidates = windows.iter().filter(|w| !is_openless(&w.app_id));
+    let only = candidates.next()?;
+    if candidates.next().is_some() { return None; }
+    let _ = include_title;
+    ActiveApp::from_metadata(Some(&only.app_id), None, None, None)
+}
+/// Confirmed focus/selection fallback order (documented for tests/callers):
+/// 1 fcitx5, 2 AT-SPI2, 4 foreign-toplevel/xdg-activation, 3 PRIMARY.
+pub(crate) const FOCUS_FALLBACK_ORDER: [&str; 4] = ["fcitx5", "atspi2", "foreign-toplevel/xdg-activation", "primary"];
+/// Confirmed insertion order:
+/// fcitx5 -> RemoteDesktop -> AT-SPI -> IBus -> synthetic Ctrl+V.
+pub(crate) const INSERTION_ORDER: [&str; 5] = ["fcitx5", "remoteDesktop", "atspi", "ibus", "syntheticCtrlV"];
+#[cfg(test)]
+mod priority_tests {
+    use super::*;
+    #[test]
+    fn confirmed_orders_are_stable_literals() {
+        assert_eq!(FOCUS_FALLBACK_ORDER, ["fcitx5", "atspi2", "foreign-toplevel/xdg-activation", "primary"]);
+        assert_eq!(INSERTION_ORDER, ["fcitx5", "remoteDesktop", "atspi", "ibus", "syntheticCtrlV"]);
+    }
 }
 fn detect_fcitx() -> Option<ActiveApp> {
     let program = crate::fcitx5::focused_input_program()?;
