@@ -1084,6 +1084,19 @@ export struct ImeFunctionPanels {
     if (spec.panel) { this.panel = spec.panel; return }
   }
 
+  // HM-Q8: 工具页点「拍照输入」必须像工具栏槽位一样直达拍照面板并立刻拉起
+  // 系统相机，而不是先切到空面板等用户再点一次「拍照」圆钮（此前表现为
+  // 「点击没反应」）。面板 aboutToAppear 的 refreshPhotoResult 已在运行，
+  // 这里再显式 openPhotoCapture()：其 capturing 重入守卫保证不会重复拉起。
+  private selectTool(id: string): void {
+    if (id === 'photo') {
+      this.panel = '拍照输入'
+      session.openPhotoCapture()
+      return
+    }
+    this.select(id)
+  }
+
   private tileLabel(id: string): string {
     // Android ensureTools shortens resize/customize and strips a locale suffix.
     if (id === 'resize' || id === 'customize') return id === 'resize' ? '大小与位置' : '工具栏'
@@ -1099,7 +1112,7 @@ export struct ImeFunctionPanels {
     .width('100%').height('100%').justifyContent(FlexAlign.Center).padding({ left: 2, right: 2 })
     .backgroundColor(ImeTheme.key).borderRadius(14)
     .accessibilityText(imeToolLabel(id))
-    .onClick(() => this.select(id))
+    .onClick(() => this.selectTool(id))
   }
 
   @Builder toolPage(items: string[]) {

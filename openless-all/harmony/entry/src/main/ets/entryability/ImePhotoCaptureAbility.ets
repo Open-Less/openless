@@ -1,8 +1,13 @@
-import { AbilityConstant, common, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, abilityAccessCtrl, common, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { cameraPicker } from '@kit.CameraKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { photoMediaTypes, photoPickerProfile } from '../inputmethod/ImePhotoOcr';
+
+/** BusinessError shape without importing the kit type at the top level. */
+interface BusinessErrorLike {
+  code?: number;
+}
 
 class CaptureState {
   // The page asks the ability to pick once, then reads these back.
@@ -55,15 +60,28 @@ export default class ImePhotoCaptureAbility extends UIAbility {
     this.state.photoPath = '';
     this.state.photoStatus = '正在打开系统相机…';
     this.state.photoDone = false;
+    // cameraPicker writes through saveUri; the file must already exist.
+    const dir: string = savePath.substring(0, savePath.lastIndexOf('/'));
     try {
-      // cameraPicker writes through saveUri; the file must already exist.
-      const dir: string = savePath.substring(0, savePath.lastIndexOf('/'));
       try { fileIo.mkdirSync(dir, true); } catch (_) {}
       try {
         fileIo.closeSync(fileIo.openSync(savePath,
           fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC).fd);
       } catch (_) {}
       const context: common.UIAbilityContext = this.context;
+      // HM-Q8: cameraPicker.pick needs CAMERA granted to this ability. The
+      // permission is declared in module.json5 for ImePhotoCaptureAbility,
+      // but a fresh install has not granted it yet — request it here (the
+      // system dialog appears over this ability's window) instead of
+      // letting pick() fail with a bare BusinessError that reads as
+      // 「点击没反应」. Denial / errors surface on the page, never silently.
+      const granted: boolean = await this.ensureCameraPermission(context);
+      if (!granted) {
+        this.state.photoStatus = '相机权限未授予：请允许相机权限后重试';
+        this.state.photoDone = true;
+        try { fileIo.unlinkSync(dir + '/ime-photo.pending'); } catch (_) {}
+        return '';
+      }
       const result: cameraPicker.PickerResult = await cameraPicker.pick(
         context, photoMediaTypes(), photoPickerProfile(fileUri.getUriFromPath(savePath)));
       if (result.resultCode !== 0) {
@@ -86,9 +104,26 @@ export default class ImePhotoCaptureAbility extends UIAbility {
       return this.state.photoPath;
     } catch (error) {
       const detail: string = error instanceof Error ? error.message : String(error);
-      this.state.photoStatus = '相机不可用：' + detail;
+      const code: number = (error as BusinessErrorLike).code || 0;
+      this.state.photoStatus = '相机不可用' + (code > 0 ? '（错误码 ' + code + '）' : '') + '：' + detail;
       this.state.photoDone = true;
+      try { fileIo.unlinkSync(dir + '/ime-photo.pending'); } catch (_) {}
       return '';
+    }
+  }
+
+  /** Request CAMERA for this ability when not yet granted (HM-Q8). */
+  private async ensureCameraPermission(context: common.UIAbilityContext): Promise<boolean> {
+    try {
+      const manager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
+      const token: number = context.applicationInfo.accessTokenId;
+      if (manager.checkAccessTokenSync(token, 'ohos.permission.CAMERA') ===
+        abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) return true;
+      const response = await manager.requestPermissionsFromUser(context, ['ohos.permission.CAMERA']);
+      return response.authResults.length > 0 &&
+        response.authResults[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+    } catch (_) {
+      return false;
     }
   }
 

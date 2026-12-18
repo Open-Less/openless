@@ -304,7 +304,17 @@ export struct ImeHeaderBar {
     const spec = imeTool(id)
     if (spec.action === 'language') { session.toggleLanguage(); return }
     if (spec.action === 'settings') { session.settings(); return }
-    if (spec.panel) this.panel = this.panel === spec.panel ? '' : spec.panel
+    if (spec.panel) {
+      // HM-Q8: 点顶部拍照槽位与工具网格同语义——开面板的同时直接拉起系统
+      // 相机，不再要求用户在空面板里再点一次「拍照」（已在面板内时点槽位
+      // 不重复拉起，避免把正在进行的拍照关掉）。
+      if (id === 'photo' && this.panel !== spec.panel) {
+        this.panel = spec.panel
+        session.openPhotoCapture()
+        return
+      }
+      this.panel = this.panel === spec.panel ? '' : spec.panel
+    }
   }
   private compositionChanged(): void {
     if (!this.draft && this.panel === '候选') this.panel = ''

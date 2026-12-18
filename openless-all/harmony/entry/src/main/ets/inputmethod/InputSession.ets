@@ -3410,37 +3410,62 @@ class InputSession {
     const context = this.context;
     if (!context) { imeStorage.setOrCreate('photoStatus', '输入法会话未就绪，请重新聚焦输入框'); return; }
     if (!this.requireFullAccess('拍照输入')) return;
+    // HM-Q8: never launch a second camera while one is already pending.
+    if (imeStorage.get<string>('photoPhase') === 'capturing') return;
     const sequence: number = ++this.photoSequence;
     imeStorage.setOrCreate('photoPhase', 'capturing');
     imeStorage.setOrCreate('photoBusy', true);
     imeStorage.setOrCreate('photoStatus', '正在打开系统相机…');
-    const dir: string = await imeGroupDir(context);
-    if (sequence !== this.photoSequence) return;
+    let dir: string = '';
     try {
-      await context.startAbility({ bundleName: 'openless.hm.com', abilityName: 'ImePhotoCaptureAbility' });
-    } catch (_) {
+      dir = await imeGroupDir(context);
+    } catch (error) {
+      const detail: string = photoErrorDetail(error);
       imeStorage.setOrCreate('photoPhase', 'blocked');
       imeStorage.setOrCreate('photoBusy', false);
-      imeStorage.setOrCreate('photoStatus', '系统相机界面不可用，请检查相机权限后重试');
+      imeStorage.setOrCreate('photoStatus', '无法定位拍照共享目录：' + detail);
       return;
     }
-    imeStorage.setOrCreate('photoBusy', false);
-    imeStorage.setOrCreate('photoStatus', '拍照中…拍完返回输入框后将自动识别');
-    // Clear the previous result and drop a capture marker: the ability may
-    // be a reused instance whose page never re-appears, so completion is
-    // detected by the marker disappearing (deleted by the ability after a
-    // successful pick) with a non-empty JPEG behind it — see
-    // refreshPhotoResult. Blocking the stale known-path early-return here
-    // also forces re-recognition when the next shot lands at the same path.
+    if (sequence !== this.photoSequence) return;
+    // Clear the previous result and drop the capture marker BEFORE launching
+    // the ability (HM-Q8): the ability deletes the marker as soon as its
+    // pick resolves, so creating it after startAbility raced that deletion
+    // and could make a completed capture look forever pending. Clearing
+    // photoPath/photoBlocks here also stops refreshPhotoResult from
+    // resurrecting the previous shot if this launch fails or is cancelled.
     imeStorage.setOrCreate('photoPath', '');
     imeStorage.setOrCreate('photoBlocks', [] as string[]);
     imeStorage.setOrCreate('photoSelected', [] as number[]);
     imeStorage.setOrCreate('photoPolished', '');
+    this.photoBlocksData = [];
     try {
       const marker: string = photoMarkerPath(dir);
       fileIo.closeSync(fileIo.openSync(marker,
         fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC).fd);
-    } catch (_) {}
+    } catch (error) {
+      imeStorage.setOrCreate('photoPhase', 'blocked');
+      imeStorage.setOrCreate('photoBusy', false);
+      imeStorage.setOrCreate('photoStatus', '无法写入拍照标记：' + photoErrorDetail(error));
+      return;
+    }
+    try {
+      await context.startAbility({
+        bundleName: 'openless.hm.com', moduleName: 'entry', abilityName: 'ImePhotoCaptureAbility'
+      });
+    } catch (error) {
+      if (sequence !== this.photoSequence) return;
+      // HM-Q8: surface the real error code/reason on the panel instead of a
+      // silent no-op, and drop the marker so no watcher / later panel-appear
+      // can ingest a stale JPEG as if it were this capture.
+      try { fileIo.unlinkSync(photoMarkerPath(dir)); } catch (_) {}
+      imeStorage.setOrCreate('photoPhase', 'blocked');
+      imeStorage.setOrCreate('photoBusy', false);
+      imeStorage.setOrCreate('photoStatus', '系统相机界面打开失败：' + photoErrorDetail(error));
+      return;
+    }
+    if (sequence !== this.photoSequence) return;
+    imeStorage.setOrCreate('photoBusy', false);
+    imeStorage.setOrCreate('photoStatus', '拍照中…拍完返回输入框后将自动识别');
     this.watchPhotoCapture(dir);
   }
 
@@ -3602,6 +3627,16 @@ class InputSession {
 /** Capture-handshake marker next to ime-photo.jpg (see openPhotoCapture). */
 function photoMarkerPath(dir: string): string {
   return (dir.endsWith('/') ? dir : dir + '/') + 'ime-photo.pending';
+}
+
+/** HM-Q8: real BusinessError code/message for the photo panel (no silent catch). */
+function photoErrorDetail(error: Object | null): string {
+  if (error instanceof Error) {
+    const code: number = (error as BusinessError).code || 0;
+    return code > 0 ? ('错误码 ' + code + '：' + error.message) : error.message;
+  }
+  const text: string = error === null || error === undefined ? '未知错误' : String(error);
+  return text.length > 0 ? text : '未知错误';
 }
 
 export const inputSession: InputSession = new InputSession();
