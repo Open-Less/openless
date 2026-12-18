@@ -1,4 +1,4 @@
-import { KEYBOARD_CHROME, DEFAULT_HEIGHT, ROW_GAP, KEY_GAP, DIGIT_EXTENSION, PILL_RAISE_VP } from './KeyboardMetrics';
+import { KEYBOARD_CHROME, DEFAULT_HEIGHT, ROW_GAP, KEY_GAP, DIGIT_EXTENSION, PILL_RAISE_VP, RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT } from './KeyboardMetrics';
 import { openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
@@ -53,6 +53,11 @@ class PanelLayout {
   private nextFloatY: number = 0.7;
   private geometry: string = '';
   private flag: inputMethodEngine.PanelFlag = inputMethodEngine.PanelFlag.FLG_FIXED;
+  // Raised extension card above the candidate strip (translation / polish /
+  // computer input). Android RaisedKeyboardHost parity: the card protrudes
+  // UP and the keyboard below keeps its exact height — the window grows by
+  // this amount instead of the keys shrinking. 0 = no card.
+  private extensionHeight: number = 0;
 
   async attach(panel: inputMethodEngine.Panel, context: InputMethodExtensionContext): Promise<void> {
     this.panel = panel;
@@ -102,7 +107,24 @@ class PanelLayout {
     }
   }
 
-  detach(): void { this.panel = undefined; }
+  detach(): void { this.panel = undefined; this.extensionHeight = 0; }
+
+  /**
+   * Open/close the raised extension card above the keyboard (Android
+   * onExtensionHeightChanged parity). The card occupies *additional* window
+   * height above the unchanged keyboard area; closing releases it and the
+   * plain keyboard returns seamlessly. Idempotent per height value.
+   */
+  setExtensionHeight(heightVp: number): void {
+    const target = Number.isFinite(heightVp) ? Math.max(0, heightVp) : 0;
+    if (Math.abs(target - this.extensionHeight) < 0.5) return;
+    this.extensionHeight = target;
+    this.geometry = '';
+    this.refresh();
+  }
+
+  /** Current raised-extension height in vp (0 = closed). */
+  extensionHeightVp(): number { return this.extensionHeight; }
 
   private resolveDefaultHeight(widthVp: number, heightVp: number): number {
     let deviceType = '';
@@ -235,12 +257,13 @@ class PanelLayout {
       imeStorage.setOrCreate('keyboardPanelDefaultHeight', this.resolveDefaultHeight(screen.width / density, screen.height / density));
       imeStorage.setOrCreate('keyboardPanelHeight', this.panelHeight);
       imeStorage.setOrCreate('keyboardPanelActualHeight', this.height / density);
+      imeStorage.setOrCreate('keyboardExtensionHeight', 0);
       return;
     }
     const layout = resolveTypingLayout(this.mode, screen.width / density, screen.height / density);
     const floating = layout === 'floating';
     const digits = imeStorage.get<boolean>('numberRowEnabled') !== false;
-    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + this.y;
+    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + this.y + ':' + this.extensionHeight;
     // A resize can itself emit display/keyboard notifications. Do not resize
     // again unless the screen or requested layout actually changed.
     if (this.geometry === geometry) return;
@@ -251,14 +274,19 @@ class PanelLayout {
     // The raised pinyin pill floats above the candidate strip, so the window
     // carries PILL_RAISE_VP of extra height for its band; key rows are sized
     // below from the same total, so they never shrink when a draft appears.
-    const requestedHeight = floating ? Math.round(this.floatHeight > 0 ? this.floatHeight : 304 * this.scale) : this.panelHeight + extra + inset + PILL_RAISE_VP;
+    const requestedHeight = floating ? Math.round((this.floatHeight > 0 ? this.floatHeight : 304 * this.scale) + this.extensionHeight) : this.panelHeight + extra + inset + PILL_RAISE_VP + this.extensionHeight;
     // Toolbar and composition occupy the same slot; only the three row gaps are extra.
     // 65% remains a preferred safety cap, not permission to compress the
     // encoding/candidate header. Preserve 12vp rows on very short screens,
     // but never ask the native panel to extend beyond the physical display.
-    const minimumPanelVp = KEYBOARD_CHROME + inset + 3 * ROW_GAP + 4 * 12 + (floating ? 30 : 0);
+    const minimumPanelVp = KEYBOARD_CHROME + inset + 3 * ROW_GAP + 4 * 12 + (floating ? 30 : 0) + this.extensionHeight;
+    // The 65%-of-screen cap applies to the keyboard proper; a raised card
+    // may protrude past it (Android RaisedKeyboardHost grows the window by
+    // the extension height on top of the keyboard) but never past the
+    // physical display. Key rows are sized from the keyboard part only, so
+    // opening a card can never compress them.
     const maxPanelVp = Math.min(screen.height / density, requestedHeight,
-      Math.max(minimumPanelVp, Math.floor(screen.height * 0.65 / density)));
+      Math.max(minimumPanelVp, Math.floor(screen.height * 0.65 / density) + this.extensionHeight));
     const showNumberRow = digits && maxPanelVp - inset - PILL_RAISE_VP - (floating ? 30 : 0) >= 240;
     const rows = 4;
     this.width = floating ? Math.round(Math.min(screen.width - 16 * density, Math.max(240 * density, (this.floatWidth > 0 ? this.floatWidth : Math.min(screen.width / density * 0.9, 400 * this.scale)) * density))) : screen.width;
@@ -272,9 +300,9 @@ class PanelLayout {
     const keyWidth = (keyboardWidth - gaps * gap) / columns;
     // Do not cap fixed rows at 52vp or round each row down: the selected total
     // height must be used in full. Floating keeps its independent key-width cap.
-    const availableKeyHeight = (maxPanelVp - inset - PILL_RAISE_VP - KEYBOARD_CHROME - (floating ? 30 : 0) - (rows - 1) * ROW_GAP) / rows;
+    const availableKeyHeight = (maxPanelVp - inset - PILL_RAISE_VP - KEYBOARD_CHROME - (floating ? 30 : 0) - this.extensionHeight - (rows - 1) * ROW_GAP) / rows;
     const keyHeight = Math.max(12, floating ? Math.min(keyWidth, availableKeyHeight) : availableKeyHeight);
-    const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + PILL_RAISE_VP + KEYBOARD_CHROME + (floating ? 30 : 0);
+    const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + PILL_RAISE_VP + KEYBOARD_CHROME + (floating ? 30 : 0) + this.extensionHeight;
     this.height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
     if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }
@@ -295,6 +323,7 @@ class PanelLayout {
     imeStorage.setOrCreate('keyboardPanelDefaultHeight', this.resolveDefaultHeight(screen.width / density, screen.height / density));
     imeStorage.setOrCreate('keyboardPanelHeight', this.panelHeight);
     imeStorage.setOrCreate('keyboardPanelActualHeight', this.height / density);
+    imeStorage.setOrCreate('keyboardExtensionHeight', this.extensionHeight);
     console.info('[OpenLess IME] layout=' + layout + ' requested=' + this.mode + ' width=' + this.width + ' height=' + this.height);
   }
 
@@ -446,3 +475,14 @@ class PanelLayout {
 }
 
 export const panelLayout: PanelLayout = new PanelLayout();
+
+/**
+ * Raised-card geometry for the three protruding tools (Android parity).
+ * Translation and polish share the assistant card height; computer input
+ * is a slightly shorter status card. Any other panel name closes the card.
+ */
+export function raisedExtensionHeight(panel: string): number {
+  if (panel === '翻译' || panel === '润色') return RAISED_ASSISTANT_HEIGHT;
+  if (panel === '输入到电脑') return RAISED_COMPUTER_HEIGHT;
+  return 0;
+}

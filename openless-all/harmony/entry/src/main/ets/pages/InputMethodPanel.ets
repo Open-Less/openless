@@ -7,12 +7,12 @@ import { ImeT9Keyboard } from '../components/ime/ImeT9Keyboard'
 import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyboard'
 import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
 import { ImeFunctionPanels, ImeVoice } from '../components/ime/ImeFunctionPanels'
-import { panelLayout, BOTTOM_SAFE_INSET_VP } from '../inputmethod/PanelLayout'
+import { panelLayout, BOTTOM_SAFE_INSET_VP, raisedExtensionHeight } from '../inputmethod/PanelLayout'
 
 @Entry({ useSharedStorage: true })
 @Component
 struct InputMethodPanel {
-  @State panel: string = ''
+  @State @Watch('syncRaisedCard') panel: string = ''
   @State keyboard: string = '全键'
   @LocalStorageProp('keyboardPanelActualHeight') heightVp: number = 314
   @LocalStorageProp('keyboardBottomSafeInset') inset: number = BOTTOM_SAFE_INSET_VP
@@ -25,7 +25,15 @@ struct InputMethodPanel {
 
   @LocalStorageProp('actorActive') @Watch('syncKeyboard') live: boolean = false
   @LocalStorageProp('actorPro') @Watch('syncKeyboard') pro: string = '{}'
-  aboutToAppear(): void { this.syncKeyboard() }
+  aboutToAppear(): void { this.syncKeyboard(); this.syncRaisedCard() }
+  /**
+   * Translation / polish / computer-input protrude UP as a raised card
+   * above the candidate strip (Android RaisedKeyboardHost parity): the
+   * native window grows by the card height while the keyboard and toolbar
+   * below stay fully visible and typable. Closing releases the height.
+   */
+  private syncRaisedCard(): void { panelLayout.setExtensionHeight(raisedExtensionHeight(this.panel)) }
+  private raised(): boolean { return raisedExtensionHeight(this.panel) > 0 }
   private syncKeyboard(): void {
     if (this.live && this.pro && (this.keyboard === '全键' || this.keyboard === '九键')) {
       this.keyboard = session.actorProConfig().t9 ? '九键' : '全键'
@@ -87,7 +95,10 @@ struct InputMethodPanel {
   // The extension already converted panel pixels to vp. Reserve the bottom
   // inset once, plus the raised pinyin pill band (PILL_RAISE_VP) and the
   // 54vp header, so keys never move when the pill appears.
-  private body(): number { return Math.max(0, this.heightVp - this.inset - 54 - 8 - 18) }
+  // A raised card's band lives between header and keyboard inside the same
+  // window, so the keyboard proper is measured from the window height
+  // minus that band — key rows keep their exact pre-card height.
+  private body(): number { return Math.max(0, this.heightVp - this.inset - 54 - 8 - 18 - raisedExtensionHeight(this.panel)) }
   private numbers(): boolean { return this.digits && this.fits && this.body() >= 154 }
   // Android splits the letter grid into equal rows, so an enabled number row is a
   // full key row instead of a short strip. The numeric layer also has five rows.
@@ -111,6 +122,15 @@ struct InputMethodPanel {
         } else {
           ImeHeaderBar({ panel: $panel, onStep: (direction: number) => this.stepMode(direction) })
         }
+        // Raised extension card: translation / polish / computer input sit
+        // in their own band ABOVE the keyboard (Android RaisedKeyboardHost).
+        // The keyboard below (and the toolbar above the card) stays fully
+        // visible and typable while the card is open; PanelLayout grew the
+        // window by the card height so no key row is ever compressed.
+        if (this.raised()) {
+          ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+            .height(raisedExtensionHeight(this.panel)).width('100%')
+        }
         Column() {
           if (this.panel === '候选') {
             ImeExpandedCandidates({ panel: $panel })
@@ -120,6 +140,19 @@ struct InputMethodPanel {
             // Android keeps the symbol page open until × closes it; the page never
             // carries a lock toggle, so it is always sticky.
             ImeSymbolKeyboard({ panel: $panel, h: this.keyHeight() })
+          } else if (this.raised()) {
+            // The card above owns translation/polish/computer; the keyboard
+            // below stays live so the user can keep typing (e.g. editing the
+            // text being translated) instead of being locked out.
+            if (this.keyboard === '笔画键盘' && this.zh) {
+              ImeStrokeKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+            } else if (this.keyboard === '九键' && this.zh) {
+              ImeT9Keyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+            } else if (this.keyboard === '手写' && this.zh) {
+              ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+            } else {
+              ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
+            }
           } else if (this.panel || (this.keyboard === '手写' && this.zh)) {
             ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
           } else if (this.keyboard === '笔画键盘' && this.zh) {
@@ -129,7 +162,7 @@ struct InputMethodPanel {
           } else {
             ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
           }
-        }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !['数字', '符号'].includes(this.panel))
+        }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !this.raised() && !['数字', '符号'].includes(this.panel))
       }
     }.width('100%').height('100%').padding({ left: 5, right: 5 })
     .onTouch((e: TouchEvent) => this.rootTouch(e))
