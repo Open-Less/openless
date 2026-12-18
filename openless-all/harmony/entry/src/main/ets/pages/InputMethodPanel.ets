@@ -268,11 +268,13 @@ struct InputMethodPanel {
     .alignItems(VerticalAlign.Center)
   }
   private floatMoveTouch(e: TouchEvent): void {
+    // HM-Q3：大小调整态面板静止（松手才 resize），工具栏移位必须让位，避免
+    // 四边手柄拖动同时触发整窗 moveTo 与原生 resize 的叠加振荡。
     // HM-Fix-6 悬浮移位：按住顶部工具栏拖动整窗。仅 floating 生效；
     // displayX/displayY 是应用屏幕坐标系（单位 vp —— SDK TouchObject
     // 文档明确标注），原生窗口随 moveTo 移动不会漂移。切勿再除以 density：
     // 那会把位移缩小 density 倍（HM 复核修复）。
-    if (this.mode !== 'floating') { if (this.moveActive) { this.moveActive = false; panelLayout.endMove() } return }
+    if (this.mode !== 'floating' || this.panel === '键盘大小') { if (this.moveActive) { this.moveActive = false; panelLayout.endMove() } return }
     const touch: TouchObject[] = e.touches
     if (e.type === TouchType.Down && touch.length > 0) {
       // 只有在工具栏带内按下才接管；带下方（键盘区）仍走正常输入。
@@ -393,6 +395,10 @@ struct InputMethodPanel {
     // candidate strip keep their exact positions with or without a draft.
     // Floating voice window (Android Mochi V2): fully transparent shell,
     // only the centred mic row paints. Typing surfaces keep the panel tint.
+    // HM-Q3 悬浮键盘四周圆角：外层容器统一 16vp 圆角 + 裁剪 + 柔和阴影
+    // （固定/单手全宽窗口阴影被相邻面盖住、无视觉副作用）。
     .backgroundColor(this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard)
+    .borderRadius(this.mode === 'floating' ? 16 : 0).clip(true)
+    .shadow(this.mode === 'floating' ? { radius: 24, color: ImeTheme.shadow, offsetY: 6, offsetX: 0 } : { radius: 0, color: Color.Transparent, offsetY: 0, offsetX: 0 })
   }
 }

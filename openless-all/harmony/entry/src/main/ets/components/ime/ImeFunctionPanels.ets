@@ -492,11 +492,17 @@ function fileUriOf(path: string): string {
  *
  * 不再有迷你缩略预览舞台：组件原地覆盖真实键盘区域，半透明层只在真实键盘
  * 边界上画四边手柄——拖上/下边改高、拖左/右边改宽（固定/单手形态为全宽
- * 窗口，左右边只作手柄反馈、实际只调高），每次移动立即经 PanelLayout
- * 落盘（固定面板 220..420vp，悬浮面板显式宽高/偏移），中央紧凑浮钮只放
- * 「重置 / 完成」。悬浮形态额外支持按住顶部工具栏直接拖动整窗移位
- * （x/y 偏移随手势持久化，见 InputMethodPanel 的 move 感知区），本组件
- * 只在四边拖拽中顺带保持偏移不变。
+ * 窗口，左右边只作手柄反馈、实际只调高），中央紧凑浮钮只放「重置 / 完成」。
+ * 悬浮形态额外支持按住顶部工具栏直接拖动整窗移位（x/y 偏移随手势持久化，
+ * 见 InputMethodPanel 的 move 感知区），本组件只在四边拖拽中顺带保持偏移不变。
+ *
+ * HM-Q3 关键修复（拖动时整个键盘上下乱跳）：拖动期间绝不逐帧 resize 原生
+ * 系统窗口 —— 窗口一变，触点下的手柄/键盘随之漂移，display 坐标虽是屏幕系
+ * 不漂，但原生 resize/move 的异步回布局会让 ArkUI 反复重排、命中区抖动，
+ * 实测反馈振荡导致完全拖不动。现在：Move 只更新覆盖层上的高亮预览边框与
+ * 目标宽高读数（boxW/boxH 即预览值），松手（Up/Cancel）时才一次性经
+ * PanelLayout 更新原生窗口尺寸并持久化（固定面板 220..420vp，悬浮面板
+ * setFloatingBounds 显式宽高/偏移），彻底消除反馈振荡。
  *
  * 坐标：手柄用 TouchObject 的 displayX/displayY（应用屏幕坐标系，已是 vp
  * 单位 —— SDK common.d.ts TouchObject.displayX "Unit: vp"），这样窗口在拖拽
@@ -512,6 +518,9 @@ export struct ImeKeyboardResizeOverlay {
   @State private offX: number = 0.5
   @State private offY: number = 0.7
   @State private activeEdge: string = ''
+  @State private dragging: boolean = false
+  @State private areaW: number = 0
+  @State private areaH: number = 0
   private dragEdge: string = ''
   private startTx: number = 0
   private startTy: number = 0
@@ -541,6 +550,8 @@ export struct ImeKeyboardResizeOverlay {
   private clamp(value: number, min: number, max: number): number {
     return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min
   }
+  /** 一次性应用到原生窗口并落盘：仅在松手（Up/Cancel）与重置时调用，
+   *  绝不在 Move 逐帧调用（逐帧原生 resize 是键盘上下乱跳的根因，HM-Q3）。 */
   private persist(): void {
     if (this.floating()) {
       panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.offY)
@@ -576,6 +587,7 @@ export struct ImeKeyboardResizeOverlay {
     if (e.type === TouchType.Down) {
       this.dragEdge = edge
       this.activeEdge = edge
+      this.dragging = true
       this.startTx = tx
       this.startTy = ty
       this.startW = this.boxW
@@ -588,6 +600,8 @@ export struct ImeKeyboardResizeOverlay {
       if (this.dragEdge === edge) {
         this.dragEdge = ''
         this.activeEdge = ''
+        this.dragging = false
+        // 松手才一次性 resize 原生窗口 + 落盘（HM-Q3）。
         this.persist()
       }
       return
@@ -597,10 +611,10 @@ export struct ImeKeyboardResizeOverlay {
     const dy: number = ty - this.startTy
     if (!this.floating()) {
       // Fixed/split/one-hand: full-width window, only the height moves.
+      // 只改覆盖层预览值（boxH 高亮边框 + label 读数随之更新），不碰原生窗口。
       if (edge === 'top') this.boxH = this.clamp(this.startH - dy, 220, 420)
       else if (edge === 'bottom') this.boxH = this.clamp(this.startH + dy, 220, 420)
       else return
-      this.persist()
       return
     }
     const screen: number[] = panelLayout.screenSizeVp()
@@ -625,7 +639,25 @@ export struct ImeKeyboardResizeOverlay {
     } else {
       return
     }
-    this.persist()
+    // 拖动中只更新覆盖层预览（boxW/boxH/box 边框与读数），松手才 persist()。
+  }
+  /** 预览边框宽高（覆盖层未量到/onAreaChange 未回时退化为整层）：按目标/起点
+   *  之比缩放整层，让边框锚在被拖的那条边上实时长大/缩小。 */
+  private previewW(): number {
+    if (this.areaW <= 10 || this.startW <= 10) return this.areaW
+    return this.areaW * this.clamp(this.boxW / this.startW, 0.2, 3)
+  }
+  private previewH(): number {
+    if (this.areaH <= 10 || this.startH <= 10) return this.areaH
+    return this.areaH * this.clamp(this.boxH / this.startH, 0.2, 3)
+  }
+  private previewX(): number {
+    // 左边被拖：右锚点固定，预览框从右边倒推左边；其余边预览框贴左。
+    return this.dragEdge === 'left' ? Math.max(0, this.areaW - this.previewW()) : 0
+  }
+  private previewY(): number {
+    // 上边被拖：下锚点固定（键盘坐在底部），预览框顶可负（向上长）；其余贴顶。
+    return this.dragEdge === 'top' ? this.areaH - this.previewH() : 0
   }
   @Builder edgeBar(edge: string) {
     // 满边条（覆盖整条真实键盘边界的 1/3 长度）：比旧的 36vp 小手柄更容易
@@ -658,14 +690,26 @@ export struct ImeKeyboardResizeOverlay {
       Column()
         .width('100%').height('100%')
         .backgroundColor(ImeTheme.accent).opacity(0.08)
-        .hitTestBehavior(HitTestMode.Transparent).borderRadius(12)
+        .hitTestBehavior(HitTestMode.Transparent).borderRadius(this.floating() ? 16 : 12)
       // 真实键盘边界描边（四边条带贴在边界上直接拖）。
       Column()
         .width('100%').height('100%')
         .backgroundColor(Color.Transparent)
         .border({ width: this.activeEdge !== '' ? 2.5 : 1.5,
           color: this.activeEdge !== '' ? ImeTheme.accent : ImeTheme.secondary })
-        .borderRadius(12).hitTestBehavior(HitTestMode.Transparent)
+        .borderRadius(this.floating() ? 16 : 12).hitTestBehavior(HitTestMode.Transparent)
+      // HM-Q3 拖动预览框：拖动期间原生窗口不动，只在覆盖层上按目标宽高
+      // 实时缩放这只 accent 边框（锚在被拖边），读数在中央浮钮同步变化；
+      // 松手时才一次性 resize 系统窗口，预览框随即与真实键盘重合。
+      if (this.dragging && this.areaW > 10 && this.areaH > 10) {
+        Column()
+          .width(this.previewW()).height(this.previewH())
+          .backgroundColor(Color.Transparent)
+          .border({ width: 2.5, color: ImeTheme.accent })
+          .borderRadius(this.floating() ? 16 : 12)
+          .hitTestBehavior(HitTestMode.None)
+          .position({ x: this.previewX(), y: this.previewY() })
+      }
       Column() { this.edgeBar('top') }
         .width('100%').height(18).alignItems(HorizontalAlign.Center)
         .position({ x: 0, y: -9 })
@@ -693,6 +737,12 @@ export struct ImeKeyboardResizeOverlay {
       .shadow({ radius: 8, color: ImeTheme.shadow, offsetY: 2 })
       .position({ x: '50%', y: '50%' }).translate({ x: -95, y: -19 })
     }.width('100%').height('100%')
+    .onAreaChange((_old: Area, area: Area) => {
+      const w: number = Number(area.width)
+      const h: number = Number(area.height)
+      if (Number.isFinite(w) && w > 10) this.areaW = w
+      if (Number.isFinite(h) && h > 10) this.areaH = h
+    })
   }
 }
 
