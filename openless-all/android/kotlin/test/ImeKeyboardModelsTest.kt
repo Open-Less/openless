@@ -25,21 +25,22 @@ class ImeKeyboardModelsTest {
     private fun textValue(action: ImeKeyAction): String? = (action as? ImeKeyAction.Text)?.value
 
     @Test
-    fun bottomRowFollowsXiaoyiOrderSymbolsLanguageModeThen123BeforeEnter() {
+    fun bottomRowMergesLanguageAndModeIntoOneKeyThen123BeforeEnter() {
         for (language in ImeTypingLanguage.entries) {
             val bottom = rows(language = language).last()
-            // Left-to-right: 符号 → 中/英 → 键盘模式, punctuation flanks Space,
-            // then 123 immediately left of Enter.
-            assertEquals(listOf("mode_symbols", "language", "mode_form", "bottom_comma", "space", "bottom_period", "mode_numbers", "enter"),
+            // Left-to-right: 符号 → 中/英(长按切模式) → ， → 空格 → 。 → 123 → 回车.
+            // The old standalone mode key is gone; the language key carries both.
+            assertEquals(listOf("mode_symbols", "language", "bottom_comma", "space", "bottom_period", "mode_numbers", "enter"),
                 bottom.map { it.id })
-            assertEquals(listOf("符", if (language == ImeTypingLanguage.PINYIN) "中" else "EN", "⌨",
+            assertEquals(listOf("符", if (language == ImeTypingLanguage.PINYIN) "中" else "EN",
                 if (language == ImeTypingLanguage.PINYIN) "，" else ",",
                 "Space", if (language == ImeTypingLanguage.PINYIN) "。" else ".", "123", "Enter"), bottom.map { it.label })
             assertEquals(ImeKeyAction.ToggleSymbols, bottom[0].action)
             assertEquals(ImeKeyAction.Language, bottom[1].action)
-            assertEquals(ImeKeyAction.ShowKeyboardModes, bottom[2].action)
-            assertEquals(ImeKeyAction.ToggleNumbers, bottom[6].action)
-            assertEquals(ImeKeyAction.Enter, bottom[7].action)
+            assertEquals(ImeKeyAction.ToggleNumbers, bottom[5].action)
+            assertEquals(ImeKeyAction.Enter, bottom[6].action)
+            // Space runs slightly narrower than before, giving neighbours room.
+            assertEquals(3.0f, bottom[3].weight, 0.001f)
             val numericRows = rows(layer = ImeKeyboardLayer.NUMBERS, language = language)
             assertEquals(listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9")),
                 numericRows.take(3).map { row -> row.drop(1).take(3).map { it.label } })

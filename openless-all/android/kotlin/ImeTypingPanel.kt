@@ -423,7 +423,7 @@ internal class ImeTypingPanel(
     /** Compact bottom-anchored popup: keyboard modes above, keyboard forms below. */
     internal fun showKeyboardModePopup() {
         if (listening || processing) return
-        if (modePopup != null) { closePanels(); return }
+        if (modePopup != null) { dismissKeyboardModePopup(); return }
         closePanels()
         val popup = ImeKeyboardModePopup(context, palette, selectedKeyboard(), keyboardForm,
             onMode = { choice ->
@@ -431,18 +431,31 @@ internal class ImeTypingPanel(
             },
             onForm = { form ->
                 if (!listening && !processing) { closePanels(); onFeedback(); saveForm(form) }
-            })
+            },
+            onDismiss = { dismissKeyboardModePopup() })
         modePopup = popup
-        val params = FrameLayout.LayoutParams(dp(264), LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START)
-        body.addView(popup, params)
+        // Compact card (was 264dp); the transparent scrim fills the host so a
+        // tap on blank space outside the card dismisses it. The card, mode
+        // list and form row all measure WRAP_CONTENT height, so both rows
+        // stay fully visible and never clip.
+        val params = FrameLayout.LayoutParams(dp(224), LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START)
+        popup.attachTo(body, params)
         popup.post {
+            val card = popup.parent as? View ?: return@post
             val leftInset = (paddingLeft + dp(4)).coerceAtMost((width - popup.measuredWidth - dp(4)).coerceAtLeast(0))
             popup.translationX = leftInset.toFloat()
-            popup.translationY = popup.measuredHeight.toFloat()
-            popup.animate().translationY(0f).setDuration(120).start()
+            card.translationY = popup.measuredHeight.toFloat()
+            card.animate().translationY(0f).setDuration(120).start()
         }
     }
-    internal fun dismissKeyboardModePopup() { modePopup?.let { body.removeView(it) }; modePopup = null }
+    internal fun dismissKeyboardModePopup() {
+        val popup = modePopup ?: return
+        modePopup = null
+        val wrap = popup.parent as? ViewGroup ?: return
+        (wrap.parent as? ViewGroup)?.removeView(wrap) ?: body.removeView(wrap)
+    }
+    /** True while the mode/form popup is showing. */
+    internal val keyboardModePopupShowing: Boolean get() = modePopup != null
     private fun showChoices(items: List<Pair<String, () -> Unit>>) {
         val list=LinearLayout(context).apply { orientation=VERTICAL; setBackgroundColor(palette.surface) }
         items.forEach { (title,action) -> list.addView(label(title,16f).apply {setOnClickListener{action()}},LayoutParams(LayoutParams.MATCH_PARENT,dp(44))) }
@@ -475,7 +488,7 @@ internal class ImeTypingPanel(
         onDimensionsChanged()
     }
     internal fun bottomBackgroundColor(): Int = if (isFloatingForm || candidateExpanded || toolsPanel.visibility == VISIBLE || localPanel != null ||
-        body.findViewWithTag<View>("ime-kaomoji-panel") != null || studioInkFrame.visibility == VISIBLE ||
+        body.findViewWithTag<View>("ime-kaomoji-panel") != null || modePopup != null || studioInkFrame.visibility == VISIBLE ||
         experimentHistory.visibility == VISIBLE || t9Panel.visibility == VISIBLE || (voiceSheetLazy.isInitialized() && voiceSheet.visibility == VISIBLE)
     ) palette.surface else palette.gradientEnd
     private fun keyboardBackground() = object : android.graphics.drawable.InsetDrawable(
@@ -875,6 +888,15 @@ internal class ImeTypingPanel(
             return true
         }
         physicalPointerCount = event.pointerCount
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && modePopup != null) {
+            // Card coordinates are body-relative; panel events are not.
+            val card = modePopup?.parent as? View
+            val localX = event.x - body.left
+            val localY = event.y - body.top
+            val inside = card != null && localX >= card.left && localX < card.right &&
+                localY >= card.top && localY < card.bottom
+            if (!inside) { dismissKeyboardModePopup(); return true }
+        }
         if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) cancelT9Delete?.invoke()
         if(event.actionMasked==MotionEvent.ACTION_DOWN) {
             sideGesture.cancel()
@@ -929,6 +951,8 @@ internal class ImeTypingPanel(
     private val voiceErrors = ImeVoiceErrors(context)
     private var candidates = emptyList<Candidate>()
     private var candidatePreedit: String? = null
+    /** Raw letters echoed on key DOWN, awaiting the decoder's formatted reply. */
+    private var pendingPinyinEcho: String? = null
     private val uxPrefs = context.getSharedPreferences("openless_ime_ui",Context.MODE_PRIVATE)
     // The shell measures this layer independently of the keyboard body.
     internal val preeditHeadroomPx get() = if (shellManaged) 0 else dp(52)
@@ -1365,11 +1389,18 @@ internal class ImeTypingPanel(
         inputStatus.contentDescription=problem
         inputStatus.visibility=if(problem!=null)VISIBLE else GONE
         candidates = items
-        candidatePreedit = preedit
-        spelling = ImePinyinDisplay.from(preedit.orEmpty(), formatted)
+        // An async reply for an older draft must not erase letters already
+        // echoed on DOWN for newer keystrokes. Once the reply catches up
+        // (its preedit reaches or passes the echo), the echo is consumed.
+        val echo = pendingPinyinEcho
+        val reply = preedit.orEmpty()
+        val echoFresh = echo != null && reply.isNotEmpty() && !echo.startsWith(reply)
+        if (!echoFresh) pendingPinyinEcho = null
+        candidatePreedit = if (echoFresh) echo else preedit
+        spelling = ImePinyinDisplay.from(candidatePreedit.orEmpty(), if (echoFresh) null else formatted)
         hardwareBar.submit(if (preedit.isNullOrEmpty()) "" else spelling.text.ifEmpty { preedit }, items, composition)
         if (allowPinyinShadow() && !preedit.isNullOrEmpty()) grid.publishPinyin(preedit)
-        val hasPreedit = !preedit.isNullOrEmpty()
+        val hasPreedit = !candidatePreedit.isNullOrEmpty()
         if (!hasPreedit) { preeditExpanded = false; updatePreeditEditing() }
         updatePreeditVisibility()
         if (hasPreedit) {
@@ -1982,7 +2013,7 @@ internal class ImeTypingPanel(
             if (english) "Caps lock" else "大写锁定"
         } else if (english) "Shift" else "大小写"
         ImeKeyAction.Space -> if (english) "Space, hold to speak" else "空格，按住说话"
-        ImeKeyAction.Language -> if (english) "Switch language; hold and slide up to choose keyboard" else "切换中英文；长按上滑选择键盘"
+        ImeKeyAction.Language -> if (english) "Switch language; long-press for keyboard mode and form" else "切换中英文；长按选择键盘模式与形态"
         ImeKeyAction.ShowKeyboardModes -> if (english) "Keyboard mode and form" else "键盘模式与形态切换"
         else -> spec.label
     }
@@ -2081,6 +2112,8 @@ internal class ImeTypingPanel(
             val field: ImeDynamicHitField, val x: Float, val y: Float) {
             var voiceRejected = false
             var visualActive = false
+            /** Long-press on the merged language key popped the mode popup. */
+            var popupOpened = false
             val clearLease = if(spec.action == ImeKeyAction.Backspace) acquireClearField() else null
             @Volatile var repeatValid = true
             var path = if (currentLayer == ImeKeyboardLayer.LETTERS && key.letter in 'a'..'z' && preferGlide() &&
@@ -2168,7 +2201,7 @@ internal class ImeTypingPanel(
             val key = capture.key
             val spec = capture.spec
             when (effect.action) {
-                ImeTouchArbiter.Action.PRESS -> { capture.visualActive=true; visualOwner=capture; pressed = key; key.isPressed = true; showPreview(key) }
+                ImeTouchArbiter.Action.PRESS -> { capture.visualActive=true; visualOwner=capture; pressed = key; key.isPressed = true; showPreview(key); echoPressedLetter(spec) }
                 ImeTouchArbiter.Action.FEEDBACK -> onSemanticFeedback(if (spec.action is ImeKeyAction.Text) ImeFeedbackIntent.TAP else ImeFeedbackIntent.FUNCTION)
                 ImeTouchArbiter.Action.TAP -> {
                     ImeFrameTrace.mark("OL.ime.arbitrated")
@@ -2179,11 +2212,26 @@ internal class ImeTypingPanel(
                 ImeTouchArbiter.Action.SECONDARY -> completeKey(spec, true, null, emptyList())
                 ImeTouchArbiter.Action.POPUP -> {
                     visualOwner = capture; pressed = key
-                    choices = ImeLetterTouchPolicy.alternatives((spec.action as? ImeKeyAction.Text)?.value ?: spec.label, spec.secondary)
-                    choiceIndex = 0; showChoicesBubble(); onSemanticFeedback(ImeFeedbackIntent.LOCK)
-                    arbiter.session(effect.pointer)?.choice = choiceIndex
+                    if (spec.action == ImeKeyAction.Language) {
+                        capture.popupOpened = true
+                        // Merged language key: long press pops the compact
+                        // keyboard-mode/form popup anchored to the bottom row.
+                        showKeyboardModePopup()
+                        onSemanticFeedback(ImeFeedbackIntent.LOCK)
+                        arbiter.session(effect.pointer)?.choice = -1
+                    } else {
+                        choices = ImeLetterTouchPolicy.alternatives((spec.action as? ImeKeyAction.Text)?.value ?: spec.label, spec.secondary)
+                        choiceIndex = 0; showChoicesBubble(); onSemanticFeedback(ImeFeedbackIntent.LOCK)
+                        arbiter.session(effect.pointer)?.choice = choiceIndex
+                    }
                 }
                 ImeTouchArbiter.Action.CHOICE -> when {
+                    spec.action == ImeKeyAction.Language -> {
+                        // Release after a long press (or a hold that missed
+                        // its tick): open the popup; it stays up for tap-out
+                        // or back dismissal, and never toggles the language.
+                        if (!capture.popupOpened) { capture.popupOpened = true; showKeyboardModePopup() }
+                    }
                     effect.value >= 1000 -> choices.getOrNull(effect.value-1000)?.let(onDirectKey)
                     arbiter.session(effect.pointer)?.state == ImeTouchArbiter.State.VOICE -> Unit
                     else -> { choiceIndex = effect.value; paintChoices() }
@@ -2411,12 +2459,9 @@ internal class ImeTypingPanel(
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 cancelTouch()
             } else if (keyboardSwipe.tracking) return keyboardSwipe.touch(this, event)
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                val key = hit(event.x, event.y)
-                if (specOf(key)?.action == ImeKeyAction.Language && key != null) {
-                    return keyboardSwipe.touch(key, event)
-                }
-            }
+            // The language key no longer opens the swipe picker: a short tap
+            // toggles 中/英 and a long press (arbiter POPUP below) opens the
+            // compact mode/form popup, so the key stays in the arbiter.
             val mode=if(studioOwner!=null || preferGlide()) ImeLetterGestureMode.read(uxPrefs) else ImeLetterGestureMode.NormalTap
             // Overlay ink never owns a stream from DOWN. A held letter keeps the
             // ordinary long-press/up-swipe path; only a real drag becomes a stroke.
@@ -2598,10 +2643,12 @@ internal class ImeTypingPanel(
                 uxPrefs.getBoolean("ime_letter_cursor", true) &&
                 (spec.action as? ImeKeyAction.Text)?.value?.singleOrNull()?.isLetter() == true
             val spaceCursor = kind == ImeTouchArbiter.Kind.SPACE && !inkPointer
+            val languagePopup = spec.action == ImeKeyAction.Language
             val behavior = ImeTouchArbiter.Behavior(kind, normal && spec.secondary != null && uxPrefs.getBoolean("ime_swipe_symbols",true),
-                normal && spec.secondary != null && uxPrefs.getBoolean("ime_long_press_symbols",true),
+                (normal && spec.secondary != null && uxPrefs.getBoolean("ime_long_press_symbols",true)) || languagePopup,
                 spaceCursor || letterCursor,
-                kind == ImeTouchArbiter.Kind.SPACE, cancelOnKeyExit = spec.id.startsWith("number_"))
+                kind == ImeTouchArbiter.Kind.SPACE, cancelOnKeyExit = spec.id.startsWith("number_"),
+                lenientHold = languagePopup)
             val letter = currentLayer == ImeKeyboardLayer.LETTERS && key.letter in 'a'..'z'
             val swipeDp = uxPrefs.getInt("ime_swipe_distance", if (letter) 31 else 26).coerceIn(if (letter) 26 else 16, 64)
             val policy = ImeTouchArbiter.Policy(touchSlop,maxOf(dpf(swipeDp.toFloat()),touchSlop*1.8f),
@@ -2639,6 +2686,52 @@ internal class ImeTypingPanel(
             }
             if(symbolsVisible&&text!=null&&studioOwner!=null){sendSymbol("page",text.value);return}
             if (text == null || text.literalDecimal || point == null || !onLetterTouch(text.value, point.first, point.second, path)) onAction(action)
+        }
+
+        /**
+         * Zero-perceived-latency pinyin echo: on the UI thread, the instant a
+         * letter key goes DOWN, append the raw typed letter to the composing
+         * preview (no separator yet) so fast typists see their keystroke
+         * immediately. The async decoder's formatted spelling replaces it
+         * wholesale when it returns (see applyCandidates' stale guard).
+         * Glide paths, secondary swipes and tool drafts keep their existing
+         * candidate rendering untouched.
+         */
+        private fun echoPressedLetter(spec: ImeKeySpec) {
+            val text = spec.action as? ImeKeyAction.Text ?: return
+            val letter = text.value.singleOrNull()?.lowercaseChar() ?: return
+            if (letter !in 'a'..'z') return
+            if (currentLanguage != ImeTypingLanguage.PINYIN || currentLayer != ImeKeyboardLayer.LETTERS) return
+            if (studioOwner?.blocked == true || toolEditor != null) return
+            val base = candidatePreedit.orEmpty()
+            if (base.any { it !in 'a'..'z' && it != '\'' }) return
+            val pending = pendingPinyinEcho
+            if (pending != null && !pending.startsWith(base)) {
+                // The decoder already answered past our echo; trust it.
+                pendingPinyinEcho = null
+                return
+            }
+            val next = base + letter
+            pendingPinyinEcho = next
+            candidatePreedit = next
+            spelling = ImePinyinDisplay.from(next, null)
+            candidateStrip.composing = true
+            paintDraft()
+            updatePreeditVisibility()
+            preeditScroll.post { preeditScroll.fullScroll(android.view.View.FOCUS_RIGHT) }
+        }
+
+        /** Backspace trims the echo tail synchronously, mirroring the actor. */
+        internal fun echoBackspace() {
+            val echo = pendingPinyinEcho ?: return
+            val base = candidatePreedit.orEmpty()
+            if (!echo.startsWith(base) || base.isEmpty()) { pendingPinyinEcho = null; return }
+            val trimmed = base.dropLast(1)
+            pendingPinyinEcho = trimmed.ifEmpty { null }
+            candidatePreedit = trimmed.ifEmpty { null }
+            spelling = ImePinyinDisplay.from(trimmed, null)
+            paintDraft()
+            updatePreeditVisibility()
         }
 
         private fun showChoicesBubble() {

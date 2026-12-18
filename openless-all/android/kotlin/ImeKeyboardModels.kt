@@ -173,17 +173,17 @@ internal object ImeKeyboardLayouts {
         enterLabel: String,
     ): List<ImeKeySpec> = buildList {
         if (layer == ImeKeyboardLayer.LETTERS) {
-            // Xiaoyi-style bottom row: left-to-right 符号 → 中/英 → 键盘模式/形态切换,
-            // punctuation flanks the space bar, 123 sits immediately left of Enter.
+            // Xiaoyi-style bottom row with the language key merged with the
+            // keyboard-mode/form switch: short tap toggles 中/英, long press
+            // opens the compact mode popup. Punctuation flanks Space, then
+            // 123 immediately left of Enter. Space runs slightly narrower
+            // (3.4 -> 3.0) so the flanking keys breathe instead of crowding.
             add(ImeKeySpec("mode_symbols", "符", ImeKeyAction.ToggleSymbols, weight = 1f, auxiliary = true))
             add(ImeKeySpec("language", if (language == ImeTypingLanguage.PINYIN) "中" else "EN", ImeKeyAction.Language, weight = 1.1f, auxiliary = true))
-            add(ImeKeySpec("mode_form", "⌨", ImeKeyAction.ShowKeyboardModes, weight = 1f, auxiliary = true))
             val comma = if (language == ImeTypingLanguage.PINYIN) "，" else ","
             val period = if (language == ImeTypingLanguage.PINYIN) "。" else "."
             add(ImeKeySpec("bottom_comma", comma, ImeKeyAction.Text(comma), weight = 1f))
-            // Extra mode key joins the row, so widen Space to keep its share
-            // of the row (≈30%) instead of squeezing the thumb target.
-            add(ImeKeySpec("space", "Space", ImeKeyAction.Space, weight = 3.4f))
+            add(ImeKeySpec("space", "Space", ImeKeyAction.Space, weight = 3.0f))
             add(ImeKeySpec("bottom_period", period, ImeKeyAction.Text(period), weight = 1f))
             add(ImeKeySpec("mode_numbers", "123", ImeKeyAction.ToggleNumbers, weight = 1f, auxiliary = true))
             add(ImeKeySpec("enter", enterLabel, ImeKeyAction.Enter, weight = 1.6f))
@@ -233,19 +233,19 @@ internal data class ImePalette(
     val pressed: Int,
     val error: Int,
 ) {
-    val dark: Boolean get() = surface == 0xFF202020.toInt()
-    val gradientEnd: Int get() = if (dark) surface else 0xFFD7D9DD.toInt()
-    val candidateEnd: Int get() = if (dark) surface else 0xFFE1E3E8.toInt()
+    val dark: Boolean get() = surface == 0xFF1D1D20.toInt()
+    val gradientEnd: Int get() = if (dark) surface else 0xFFC9CCD1.toInt()
+    val candidateEnd: Int get() = if (dark) surface else 0xFFD8DAE0.toInt()
     val secondaryLabel: Int get() = if (dark) 0x4DFFFFFF else 0x4D000000
     fun shadow(auxiliary: Boolean, highlighted: Boolean = false): Int = when {
-        highlighted && dark -> 0x3FFFFFFF
-        dark -> 0x8C000000.toInt()
-        auxiliary || highlighted -> 0x3F000000
-        else -> 0x26000000
+        highlighted && dark -> 0x4DFFFFFF
+        dark -> 0xA6000000.toInt()
+        auxiliary || highlighted -> 0x59000000
+        else -> 0x38000000
     }
     fun border(auxiliary: Boolean): Int = if (dark) {
-        if (auxiliary) 0x0DFFFFFF else 0x1AFFFFFF
-    } else if (auxiliary) 0x0D000000 else 0x1A000000
+        if (auxiliary) 0x14FFFFFF else 0x26FFFFFF
+    } else if (auxiliary) 0x14000000 else 0x26000000
     // Design-space values use independent width/height channels, never fixed dp.
     fun keyRadius(widthPx: Float, heightPx: Float): Float = kotlin.math.round(16f * minOf(widthPx / 1080f, heightPx / 628f))
 
@@ -253,26 +253,26 @@ internal data class ImePalette(
         fun resolve(dark: Boolean): ImePalette = ImeSemanticTokens.resolve(dark).palette
         internal fun base(dark: Boolean): ImePalette = if (dark) {
             ImePalette(
-                surface = 0xFF202020L.toInt(),
-                key = 0xFF5F5F5FL.toInt(),
-                auxiliary = 0xFF414141L.toInt(),
+                surface = 0xFF1D1D20L.toInt(),
+                key = 0xFF626268L.toInt(),
+                auxiliary = 0xFF3A3A3FL.toInt(),
                 accent = 0xFF23C891L.toInt(),
                 text = 0xE6FFFFFFL.toInt(),
-                secondaryText = 0x66FFFFFFL.toInt(),
-                separator = 0x1AFFFFFFL.toInt(),
-                pressed = 0xFF414141L.toInt(),
+                secondaryText = 0x73FFFFFFL.toInt(),
+                separator = 0x26FFFFFFL.toInt(),
+                pressed = 0xFF343438L.toInt(),
                 error = 0xFFFF453AL.toInt(),
             )
         } else {
             ImePalette(
-                surface = 0xFFDADCE0L.toInt(),
-                key = 0xFFFCFDFDL.toInt(),
-                auxiliary = 0xFFBEC1C6L.toInt(),
+                surface = 0xFFD3D5DAL.toInt(),
+                key = 0xFFFFFFFFL.toInt(),
+                auxiliary = 0xFFB2B6BDL.toInt(),
                 accent = 0xFF1CC58EL.toInt(),
                 text = 0xE6000000L.toInt(),
-                secondaryText = 0x66000000L.toInt(),
-                separator = 0x1A000000L.toInt(),
-                pressed = 0xFFB5BAC2L.toInt(),
+                secondaryText = 0x73000000L.toInt(),
+                separator = 0x26000000L.toInt(),
+                pressed = 0xFFA5AAB3L.toInt(),
                 error = 0xFFD70015L.toInt(),
             )
         }

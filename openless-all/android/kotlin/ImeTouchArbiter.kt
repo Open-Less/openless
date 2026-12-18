@@ -7,7 +7,9 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
     enum class State { PRESSED, SWIPE, POPUP, CURSOR, DELETE_PREVIEW, DELETE_CLEAR, REPEAT, VOICE, SUPPRESSED }
     enum class Kind { TEXT, SPACE, DELETE, FUNCTION }
     data class Behavior(val kind: Kind, val secondary: Boolean = false, val popup: Boolean = false,
-        val cursor: Boolean = false, val voice: Boolean = false, val cancelOnKeyExit: Boolean = false)
+        val cursor: Boolean = false, val voice: Boolean = false, val cancelOnKeyExit: Boolean = false,
+        /** Popup keys that tolerate drift before the hold fires (merged language key only). */
+        val lenientHold: Boolean = false)
     data class Policy(val slop: Float, val swipe: Float, val cursorEnter: Float, val deleteEnter: Float,
         val clearEnter: Float, val step: Float, val holdMs: Long, val repeatMs: Long, val swipeDelay: Long = 0)
     enum class Action { PRESS, RELEASE, TAP, SECONDARY, POPUP, CHOICE, CURSOR, DELETE_PREVIEW, DELETE_FINISH,
@@ -55,7 +57,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
         if (s.state == State.SUPPRESSED) return
         if (s.behavior.cancelOnKeyExit && !sameKey) { suppress(s); return }
         val dx = x - s.x; val dy = y - s.y; val p = s.policy
-        if(abs(dx) > p.slop || abs(dy) > p.slop) s.exceededHoldBudget = true
+        if(!s.behavior.lenientHold && (abs(dx) > p.slop || abs(dy) > p.slop)) s.exceededHoldBudget = true
         if (!inside && s.state != State.POPUP && s.state != State.VOICE) { suppress(s); return }
         when (s.state) {
             State.PRESSED -> if (!s.multi) {
@@ -106,7 +108,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
             if (at <= s.deadline) return@forEach
             if (s.state == State.REPEAT) {
                 emitRepeat(s); s.deadline = at + s.policy.repeatMs
-            } else if (s.state == State.PRESSED && !s.exceededHoldBudget) {
+            } else if (s.state == State.PRESSED && (!s.exceededHoldBudget || s.behavior.lenientHold)) {
                 when {
                     s.behavior.kind == Kind.DELETE -> { s.state = State.REPEAT; emitRepeat(s) }
                     s.behavior.voice -> { s.state = State.VOICE; effect(s, Action.VOICE_START) }

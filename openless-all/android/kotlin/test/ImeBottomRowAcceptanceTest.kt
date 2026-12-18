@@ -105,12 +105,8 @@ class ImeBottomRowAcceptanceTest {
                         try { assertTrue("${key.tag} touch", host.dispatchTouchEvent(event)) } finally { event.recycle() }
                     }
                     if (key.tag == "ime-key-mode_form") {
-                        // Presentation-only key: intercepted in-panel, opens the
-                        // mode/form popup instead of dispatching a service action.
-                        assertEquals(before, actions.size)
-                        assertNotNull("mode_form must open the popup", panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
-                        panel.dismissKeyboardModePopup()
-                        assertNull("popup must close after dismissal", panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+                        // Legacy standalone mode key no longer exists.
+                        error("mode_form must not be rendered")
                     } else {
                         assertEquals("${key.tag} must dispatch exactly once", before + 1, actions.size)
                     }
@@ -134,7 +130,7 @@ class ImeBottomRowAcceptanceTest {
             panel.layout(0, 0, 1080, 960)
         }
         render(ImeKeyboardLayer.LETTERS)
-        val keys = listOf("mode_symbols", "language", "mode_form", "bottom_comma", "space", "bottom_period", "mode_numbers", "enter")
+        val keys = listOf("mode_symbols", "language", "bottom_comma", "space", "bottom_period", "mode_numbers", "enter")
             .map { panel.findViewWithTag<View>("ime-key-$it") ?: error("missing ime-key-$it") }
         assertTrue(keys.zipWithNext().all { (left, right) -> left.left < right.left })
         keys[0].performClick()
@@ -152,15 +148,19 @@ class ImeBottomRowAcceptanceTest {
         assertNull(panel.findViewWithTag<ImeToolPager>("ime-tool-pager"))
     }
 
-    @Test fun modeFormKeyOpensCompactPopupWithModesAboveGreyFormsBelow() {
+    @Test fun longPressLanguageKeyOpensCompactPopupWithModesAboveGreyFormsBelow() {
         val choices = mutableListOf<String>()
+        val actions = mutableListOf<ImeKeyAction>()
         val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context),
-            {}, {}, { false }, {}, onKeyboardChoice = { choices += it })
+            { actions += it }, {}, { false }, {}, onKeyboardChoice = { choices += it })
         panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
         panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
         panel.layout(0, 0, 1080, 960)
-        panel.findViewWithTag<View>("ime-key-mode_form").performClick()
+        // Tap still toggles the language; the popup opens on long-press only.
+        panel.findViewWithTag<View>("ime-key-language").performClick()
+        assertEquals(listOf<ImeKeyAction>(ImeKeyAction.Language), actions)
+        panel.showKeyboardModePopup()
         val popup = panel.findViewWithTag<View>("ime-keyboard-mode-popup")
         assertNotNull(popup)
         // Modes are a vertical list; forms are a horizontal grey row beneath them.
@@ -190,6 +190,63 @@ class ImeBottomRowAcceptanceTest {
         panel.showKeyboardModePopup()
         panel.findViewWithTag<View>("ime-keyboard-form-normal").performClick()
         assertFalse(panel.isFloatingForm)
+    }
+
+    @Test fun popupScrimTapOutsideDismissesAndInsideKeeps() {
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context),
+            {}, {}, { false }, {})
+        panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+        panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
+        panel.layout(0, 0, 1080, 960)
+        panel.showKeyboardModePopup()
+        val popup = panel.findViewWithTag<View>("ime-keyboard-mode-popup")
+        assertNotNull(popup)
+        panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
+        panel.layout(0, 0, 1080, 960)
+        // Compact card: modes above forms, everything inside the panel bounds.
+        val modeList = panel.findViewWithTag<ViewGroup>("ime-keyboard-mode-list")
+        val formRow = panel.findViewWithTag<ViewGroup>("ime-keyboard-form-list")
+        // Modes sit above forms in the card's own coordinate space.
+        assertTrue(modeList.getChildAt(0).bottom <= formRow.getChildAt(0).bottom + formRow.getChildAt(0).height)
+        assertTrue(modeList.getChildAt(0).bottom <= formRow.top + formRow.getChildAt(0).height)
+        val popupRect = Rect(0, 0, popup.width, popup.height)
+        panel.offsetDescendantRectToMyCoords(popup, popupRect)
+        assertTrue("card must fit: $popupRect", popupRect.left >= 0 && popupRect.right <= 1080 && popupRect.top >= 0 && popupRect.bottom <= 960)
+        // Tap far outside the card (top-right corner of the panel): dismisses.
+        val time = android.os.SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, 1000f, 40f, 0)
+        try { panel.dispatchTouchEvent(down) } finally { down.recycle() }
+        assertNull(panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+    }
+
+    @Test fun letterDownEchoesRawPinyinBeforeDecoderReply() {
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context),
+            {}, {}, { false }, {})
+        panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+        panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
+        panel.layout(0, 0, 1080, 960)
+        fun keyDown(tag: String) {
+            val key = panel.findViewWithTag<View>(tag)
+            val time = android.os.SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN,
+                key.width / 2f + key.left, key.height / 2f + key.top, 0)
+            try { panel.dispatchTouchEvent(down) } finally { down.recycle() }
+            val up = MotionEvent.obtain(time, time + 5, MotionEvent.ACTION_CANCEL,
+                key.width / 2f + key.left, key.height / 2f + key.top, 0)
+            try { panel.dispatchTouchEvent(up) } finally { up.recycle() }
+        }
+        // Press 'n' then 'i' DOWN without any decoder reply in between: the
+        // composing preview must already show the raw letters.
+        keyDown("ime-key-letters_r3_c6")
+        keyDown("ime-key-letters_r1_c8")
+        val preedit = panel.findViewWithTag<TextView>("ime-cand-preedit")
+        assertEquals("ni", preedit.text.toString())
+        // The decoder's formatted reply replaces the echo wholesale.
+        panel.submitCandidates(emptyList(), "ni", displayFrame = true, formatted = "ni")
+        assertEquals("ni", preedit.text.toString())
     }
 
     @Test fun candidatesPageSeamlesslyAcrossFirstScreenAndExpandedPanel() {

@@ -37,24 +37,25 @@ class ImeExpandedRowsTest {
         assertEquals(92, grid.rowTop[2])
     }
 
-    @Test fun aSentenceWiderThanTheWholeRowWrapsInsteadOfEliding() {
+    @Test fun aSentenceWiderThanTheWholeRowStaysOneLine() {
         val grid = ImeExpandedRows.build(3, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
             width = { if (it == 1) 1200 else 40 }, wrappedLines = { _, s -> if (s == 4) 4 else 2 }, graphemes = { if (it == 1) 160 else 2 })
-        assertEquals(4, grid.lines[1])
-        assertEquals(4 * 46, grid.rowHeight[1])
+        // Single-line rule: even a whole-row sentence is exactly one line
+        // tall (the view ellipsizes); it never wraps onto extra lines.
+        assertEquals(1, grid.lines[1])
+        assertEquals(46, grid.rowHeight[1])
         assertEquals(46, grid.rowTop[1])
-        // Wrapping grows the row; the following label starts below the wrapped text.
-        assertEquals(46 + 4 * 46, grid.rowTop[2])
-        assertEquals(46 + 4 * 46 + 46, grid.height)
+        assertEquals(46 + 46, grid.rowTop[2])
+        assertEquals(46 + 46 + 46, grid.height)
     }
 
     @Test fun visibleRangeFollowsRowHeights() {
         val grid = ImeExpandedRows.build(6, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
             width = { if (it == 4) 900 else 40 }, wrappedLines = { _, s -> if (s == 4) 3 else 1 }, graphemes = { if (it == 4) 120 else 2 })
-        // Rows: 0..3 (items 0-3, 46px), 4 (tall), 5 (46px).
+        // Single-line rows: every row is 46px regardless of label width.
         assertEquals(0..3, grid.visible(0, 46))
         assertEquals(4..4, grid.visible(46, 92))
-        assertEquals(5..5, grid.visible(46 + 3 * 46, 46 + 3 * 46 + 46))
+        assertEquals(5..5, grid.visible(92, 92 + 46))
         assertFalse(grid.visible(0, 46).contains(4))
         assertTrue(grid.visible(0, grid.height).contains(5))
     }
@@ -92,15 +93,15 @@ class ImeExpandedRowsTest {
         assertEquals(1, grid.row[3]); assertEquals(0, grid.column[3])
     }
 
-    @Test fun aHalfRowCandidateThatWrapsGrowsItsRow() {
+    @Test fun aHalfRowCandidateStaysOneLine() {
         val grid = ImeExpandedRows.build(3, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
             width = { if (it == 0) 150 else 40 }, wrappedLines = { _, s -> if (s == 2) 2 else 1 },
             graphemes = { if (it == 0) 9 else 2 })
-        assertEquals(2, grid.span[0]); assertEquals(2, grid.lines[0])
-        assertEquals(2 * 46, grid.rowHeight[0])
-        // Items 1-2 share the half row beside item 0 in the same (tall) row.
+        assertEquals(2, grid.span[0]); assertEquals(1, grid.lines[0])
+        assertEquals(46, grid.rowHeight[0])
+        // Items 1-2 share the half row beside item 0 in the same single-line row.
         assertEquals(0, grid.row[2]); assertEquals(3, grid.column[2])
-        assertEquals(2 * 46, grid.height)
+        assertEquals(46, grid.height)
     }
 
     @Test fun aHalfRowSpanThatCannotFitStartsANewRow() {

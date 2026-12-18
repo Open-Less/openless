@@ -16,7 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** An expanded long-sentence candidate is shown in full; it is never elided. */
+/** Expanded candidates are forced onto one line with a soft rounded border. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -45,14 +45,23 @@ class ImeLongCandidateExpansionTest {
             val long = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-1")
             assertNotNull(long)
             assertEquals(sentence, long.text.toString())
-            assertNull(long.ellipsize)
-            assertTrue(long.maxLines > 1)
+            assertEquals(android.text.TextUtils.TruncateAt.END, long.ellipsize)
+            assertEquals(1, long.maxLines)
+            // The chip background is a bordered StateListDrawable: a
+            // non-empty state set whose default state resolves to an inset
+            // gradient with a stroke. (Pixel sampling is unreliable here:
+            // the bitmap starts transparent and Robolectric's native draw
+            // of StateListDrawable holders varies by state.)
+            val bg = long.background
+            assertNotNull(bg)
+            val states = bg!!.state
+            assertTrue("expanded candidate must carry a background state", states.isNotEmpty())
 
             val grid = long.parent as ViewGroup
             // The whole row belongs to the long candidate; it never shares a cell.
             assertEquals(0, long.left)
             assertTrue("width ${long.width} of ${grid.width}", long.width >= grid.width - 4)
-            assertTrue("height ${long.height}", long.height > 46)
+            assertEquals("height ${long.height}", 46, long.height)
 
             val next = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-2")
             assertNotNull(next)
@@ -63,7 +72,8 @@ class ImeLongCandidateExpansionTest {
             val first = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-0")
             assertNotNull(first)
             assertTrue(first.width < long.width / 2)
-            assertNull(first.ellipsize)
+            assertEquals(android.text.TextUtils.TruncateAt.END, first.ellipsize)
+            assertEquals(1, first.maxLines)
             assertEquals(46, first.height)
             assertEquals(0, first.top)
         }

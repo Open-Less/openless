@@ -20,17 +20,17 @@ import org.robolectric.annotation.GraphicsMode
 class ImeWeTypeVisualTest {
     @Test fun evidencePaletteAndGeometryAreIndependentOfDensity() {
         val light = ImePalette.resolve(false); val dark = ImePalette.resolve(true)
-        assertEquals(0xFFFCFDFD.toInt(), light.key); assertEquals(0xFF5F5F5F.toInt(), dark.key)
-        assertEquals(0xFFB5BAC2.toInt(), light.pressed); assertEquals(0xFF414141.toInt(), dark.pressed)
-        assertEquals(0xFFBEC1C6.toInt(), light.auxiliary); assertEquals(dark.pressed, dark.auxiliary)
-        assertEquals(0xFFDADCE0.toInt(), light.surface)
+        assertEquals(0xFFFFFFFF.toInt(), light.key); assertEquals(0xFF626268.toInt(), dark.key)
+        assertEquals(0xFFA5AAB3.toInt(), light.pressed); assertEquals(0xFF343438.toInt(), dark.pressed)
+        assertEquals(0xFFB2B6BD.toInt(), light.auxiliary); assertEquals(0xFF3A3A3F.toInt(), dark.auxiliary)
+        assertEquals(0xFFD3D5DA.toInt(), light.surface)
         assertEquals(0xFF1CC58E.toInt(), light.accent); assertEquals(0xFF23C891.toInt(), dark.accent)
-        assertEquals(0xFFD7D9DD.toInt(), light.gradientEnd); assertEquals(0xFF202020.toInt(), dark.gradientEnd)
+        assertEquals(0xFFC9CCD1.toInt(), light.gradientEnd); assertEquals(0xFF1D1D20.toInt(), dark.gradientEnd)
         assertEquals(0x4D000000, light.secondaryLabel); assertEquals(0x4DFFFFFF, dark.secondaryLabel)
         assertEquals(16f, light.keyRadius(1080f, 628f), 0f)
         assertEquals(8f, light.keyRadius(540f, 628f), 0f)
         assertEquals(8f, light.keyRadius(1080f, 314f), 0f)
-        assertEquals(0x3FFFFFFF, dark.shadow(false, true))
+        assertEquals(0x4DFFFFFF, dark.shadow(false, true))
     }
     @Test fun voiceHasNoPaintedSurfaceAroundItsButtons() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->

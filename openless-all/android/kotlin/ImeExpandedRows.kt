@@ -3,14 +3,15 @@ package com.openless.app
 import kotlin.math.ceil
 
 /**
- * Expanded candidate rows. Spans are 1, 2 or [columns] cells:
- * short labels (measured width fits one cell, or at most four grapheme
- * clusters) occupy one cell; medium phrases occupy two (half a row);
- * only a label too wide for two cells owns a whole row and wraps inside
- * it instead of being elided. A three-character label therefore never
- * takes the whole row merely because one cell is narrow or the font is
- * large — that misjudgement is what this grapheme guard prevents.
- * Ordinary labels that fit stay in the fixed grid.
+ * Expanded candidate rows. Spans are 1, 2 or [columns] cells, picked from
+ * the measured single-line width: short labels (fits one cell, or at most
+ * four grapheme clusters) occupy one cell; medium phrases occupy two
+ * (half a row); only a label too wide for two cells owns a whole row.
+ * Every cell is exactly one line tall — labels never wrap onto a second
+ * line; an over-wide label ellipsizes inside its span instead. A
+ * three-character label therefore never takes the whole row merely
+ * because one cell is narrow or the font is large — that misjudgement
+ * is what this grapheme guard prevents.
  */
 internal class ImeExpandedRows private constructor(
     val count: Int,
@@ -110,11 +111,9 @@ internal class ImeExpandedRows private constructor(
                     if (col != 0) { closeCurrent(i); col = 0 }
                     first = i
                     row[i] = r; column[i] = 0; span[i] = columns
-                    // Height is the exact wrap across the full row; fall back to
-                    // the width estimate if the row width is unknown.
-                    val exact = wrappedLines(i, columns).coerceAtLeast(1)
-                    val estimate = if (fullWidth > 0) ceil(natural.toDouble() / fullWidth).toInt().coerceAtLeast(1) else 1
-                    lines[i] = maxOf(exact, estimate)
+                    // Single-line rule: a full-row item still occupies exactly
+                    // one line (the view ellipsizes); row height never wraps.
+                    lines[i] = 1
                     close(i + 1, lines[i] * lineHeight)
                     col = 0
                 } else {
@@ -123,7 +122,7 @@ internal class ImeExpandedRows private constructor(
                     if (col + wanted > columns) { closeCurrent(i); col = 0; first = i }
                     if (col == 0) first = i
                     row[i] = r; column[i] = col; span[i] = wanted
-                    lines[i] = if (wanted == 1) 1 else wrappedLines(i, wanted).coerceAtLeast(1)
+                    lines[i] = 1
                     col += wanted
                     if (col == columns) { closeCurrent(i + 1); col = 0 }
                 }

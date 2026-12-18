@@ -3568,6 +3568,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             }
         }
         if ((keyCode == android.view.KeyEvent.KEYCODE_ESCAPE || keyCode == android.view.KeyEvent.KEYCODE_BACK) &&
+            typingPanel?.keyboardModePopupShowing == true && !event.isCtrlPressed && !other) {
+            typingPanel?.dismissKeyboardModePopup()
+            hardwareConsumed += keyCode
+            return true
+        }
+        if ((keyCode == android.view.KeyEvent.KEYCODE_ESCAPE || keyCode == android.view.KeyEvent.KEYCODE_BACK) &&
             typingPanel?.hardwareBar?.hasAccessory == true && !event.isCtrlPressed && !other) {
             closeHardwareAccessory()
             hardwareConsumed += keyCode

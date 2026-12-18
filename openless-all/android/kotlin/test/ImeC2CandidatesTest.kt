@@ -48,7 +48,8 @@ class ImeC2CandidatesTest {
         val first = cell(0)
         assertTrue((0..3).all { cell(it).top == first.top && cell(it).left == it * first.width })
         assertEquals(first.bottom, cell(4).top)
-        assertNull(first.background.current)
+        // Expanded cells now carry a bordered default chip state.
+        assertNotNull(first.background)
         first.isPressed = true; assertNotNull(first.background.current); first.isPressed = false
         rail.getChildAt(2).performClick()
         assertNull(cell(0)); assertEquals("你", cell(1).text.toString())

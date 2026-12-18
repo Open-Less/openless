@@ -7,6 +7,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -22,7 +23,16 @@ internal class ImeKeyboardModePopup(
     selectedForm: ImeKeyboardForm,
     onMode: (String) -> Unit,
     onForm: (ImeKeyboardForm) -> Unit,
+    onDismiss: () -> Unit = {},
 ) : LinearLayout(context) {
+
+    /** Transparent scrim sharing the popup tag: taps outside the card land here. */
+    private val scrim = View(context).apply {
+        tag = "ime-keyboard-mode-popup-scrim"
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        isClickable = true
+        setOnClickListener { onDismiss() }
+    }
 
     init {
         tag = "ime-keyboard-mode-popup"
@@ -31,12 +41,12 @@ internal class ImeKeyboardModePopup(
         fun dp(value: Int) = (value * density).toInt()
         fun dpf(value: Float) = value * density
         background = GradientDrawable().apply {
-            cornerRadius = dpf(14f)
+            cornerRadius = dpf(12f)
             setColor(palette.key)
             setStroke(dp(1), palette.separator)
         }
         elevation = dpf(6f)
-        setPadding(dp(8), dp(6), dp(8), dp(6))
+        setPadding(dp(6), dp(4), dp(6), dp(4))
 
         // Top: vertical list of keyboard modes (normal rows, no grid).
         val modeColumn = LinearLayout(context).apply {
@@ -55,7 +65,7 @@ internal class ImeKeyboardModePopup(
                 ellipsize = TextUtils.TruncateAt.END
                 includeFontPadding = false
                 setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1, TypedValue.COMPLEX_UNIT_SP)
-                setPadding(dp(12), dp(4), dp(12), dp(4))
+                setPadding(dp(10), dp(3), dp(10), dp(3))
                 setTextColor(if (active) palette.accent else palette.text)
                 setTypeface(typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
                 isSelected = active
@@ -68,14 +78,14 @@ internal class ImeKeyboardModePopup(
                 }
                 setOnClickListener { onMode(choice.id) }
             }
-            modeColumn.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
+            modeColumn.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(30)))
         }
         addView(modeColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         // Divider between the mode list and the form row.
         addView(View(context).apply {
             setBackgroundColor(palette.separator)
-        }, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply { setMargins(dp(4), dp(6), dp(4), dp(6)) })
+        }, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
 
         // Bottom: horizontal grey row of keyboard forms.
         val formRow = LinearLayout(context).apply {
@@ -92,7 +102,7 @@ internal class ImeKeyboardModePopup(
                 maxLines = 1
                 includeFontPadding = false
                 setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1, TypedValue.COMPLEX_UNIT_SP)
-                setPadding(dp(2), dp(6), dp(2), dp(6))
+                setPadding(dp(2), dp(4), dp(2), dp(4))
                 setTextColor(if (active) palette.accent else palette.secondaryText)
                 setTypeface(typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
                 isSelected = active
@@ -111,6 +121,21 @@ internal class ImeKeyboardModePopup(
         }
         addView(formRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
+
+    /** Full-bleed transparent scrim wrapping the card; a tap anywhere outside dismisses. */
+    internal fun attachTo(host: android.widget.FrameLayout, cardParams: FrameLayout.LayoutParams) {
+        val wrap = FrameLayout(host.context).apply {
+            tag = "ime-keyboard-mode-popup-wrap"
+            isClickable = true
+            addView(scrim, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            addView(this@ImeKeyboardModePopup, cardParams)
+        }
+        host.addView(wrap, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    /** True while this popup is attached (inside its scrim wrap). */
+    internal val attached: Boolean get() = parent != null
+
 
     /** The four forms offered by the popup; 单手 maps to the current hand side. */
     internal data class FormOption(val id: String, val label: String, val form: ImeKeyboardForm) {

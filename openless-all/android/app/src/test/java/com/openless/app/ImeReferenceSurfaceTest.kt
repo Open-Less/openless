@@ -59,7 +59,7 @@ class ImeReferenceSurfaceTest {
             panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "前往", false)
             measure(panel)
             val rows = ImeKeyboardLayouts.rows(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "前往")
-            assertEquals(listOf("mode_symbols", "language", "mode_form", "bottom_comma", "space", "bottom_period", "mode_numbers", "enter"), rows.last().map {it.id})
+            assertEquals(listOf("mode_symbols", "language", "bottom_comma", "space", "bottom_period", "mode_numbers", "enter"), rows.last().map {it.id})
             val q = panel.findViewWithTag<View>("ime-key-letters_r1_c1")
             val a = panel.findViewWithTag<View>("ime-key-letters_r2_c1")
             val p = panel.findViewWithTag<View>("ime-key-letters_r1_c10")
