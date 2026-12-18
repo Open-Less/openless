@@ -11,6 +11,9 @@ import { switchKeyboardMode } from '../../inputmethod/ImeKeyboardMode'
 import { ImeModeSwitcher } from './ImeModeSwitcher'
 import { IME_TOOLS, IME_TOOLBAR_ACTIONS, ImeToolSpec, imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
 
+/** HM-S4: 长按录音态的醒目绿色（不再用红色 error 色，红色留给取消按钮）。 */
+const VOICE_RECORD_GREEN: string = '#22C55E';
+
 /**
  * Voice input page — Android Mochi V2 parity (OpenLessVoiceControls, the
  * Compose control slot installed in ImeVoicePanel): a TRANSPARENT surface
@@ -42,6 +45,10 @@ export struct ImeVoice {
   // Intent chosen by a mode chip while idle; applied when that take stops.
   // (InputSession.stopVoice carries polish/translate intents; RAW is ''.)
   @State private pendingIntent: string = ''
+  // HM-S4: 录音中上滑三选（取消 / 润色 / 翻译）的手势状态。
+  // upSwipe = 已上滑进入三选；swipeChoice = 当前高亮项（''|cancel|polish|translate）。
+  @State private upSwipe: boolean = false
+  @State private swipeChoice: string = ''
   aboutToDisappear(): void {
     // Panel switches (hold-to-talk page swap) must not cancel a live hold;
     // the space-bar release / panel root touch decides when recording ends.
@@ -83,23 +90,56 @@ export struct ImeVoice {
   private swipeDownX: number = 0
   private swipeDownY: number = 0
   private swipePointer: number = -1
+  private resetSwipe(): void {
+    this.swipeMoved = false; this.swipePointer = -1
+    this.upSwipe = false; this.swipeChoice = ''
+  }
+  private choiceLabel(): string {
+    return this.swipeChoice === 'cancel' ? '取消' : this.swipeChoice === 'translate' ? '翻译' : '润色'
+  }
+  /** HM-S4: 录音中上滑展开三选（左 取消 · 中 润色 · 右 翻译），左右移动
+   *  实时高亮对应项，松手执行；未上滑时保留原方向手势（上 = 原文直出，
+   *  左 = 润色，右 = 翻译，下 = 取消）。 */
+  private applyChoice(choice: string): void {
+    if (choice === 'cancel') session.cancelVoice()
+    else if (choice === 'translate') this.translateFinish()
+    else this.polishFinish()
+  }
   /** Android resolveVoiceGesture: swipe direction on the mic disc. */
   private micSwipe(e: TouchEvent): void {
     if (e.type === TouchType.Cancel || e.touches.length > 1) {
-      this.swipeMoved = false; this.swipePointer = -1; return;
+      this.resetSwipe(); return;
     }
     const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.swipePointer)
     if (!point) return
     if (e.type === TouchType.Down) {
       this.swipeMoved = false; this.swipePointer = point.id
+      this.upSwipe = false; this.swipeChoice = ''
       this.swipeDownX = point.x; this.swipeDownY = point.y; return
     }
     const dx = point.x - this.swipeDownX
     const dy = point.y - this.swipeDownY
-    if (e.type === TouchType.Move && (Math.abs(dx) > 28 || Math.abs(dy) > 28)) this.swipeMoved = true
-    if (e.type === TouchType.Up && this.swipeMoved) {
-      this.swipeMoved = false; this.swipePointer = -1
+    if (e.type === TouchType.Move) {
+      if (Math.abs(dx) > 28 || Math.abs(dy) > 28) this.swipeMoved = true
+      // 上滑超过阈值即进入三选；已进入后持续按横向偏移映射到三项。
+      if (this.recording() && (this.upSwipe || (dy <= -24 && Math.abs(dy) >= Math.abs(dx)))) {
+        this.upSwipe = true
+        this.swipeChoice = dx < -30 ? 'cancel' : dx > 30 ? 'translate' : 'polish'
+      }
+      return
+    }
+    if (e.type === TouchType.Up) {
+      const wasUp: boolean = this.upSwipe
+      const choice: string = this.swipeChoice
+      const moved: boolean = this.swipeMoved
+      this.resetSwipe()
+      if (wasUp && choice) { this.applyChoice(choice); return }
+      if (!moved) return
       const horizontal = Math.abs(dx); const vertical = Math.abs(dy)
+      // 快速上滑直接松手（无中间 Move 事件）：同样按三选落项，而不吞成原文直出。
+      if (this.recording() && vertical >= horizontal && dy < 0) {
+        this.applyChoice(dx < -30 ? 'cancel' : dx > 30 ? 'translate' : 'polish'); return
+      }
       if (vertical >= horizontal && dy < 0) this.rawFinish()
       else if (vertical >= horizontal && dy > 0) { if (this.recording()) session.cancelVoice() }
       else if (dx < 0) this.polishFinish()
@@ -151,7 +191,7 @@ export struct ImeVoice {
           .accessibilityText('正在识别')
       } else if (this.recording()) {
         Progress({ value: this.level01() * 100, total: 100, type: ProgressType.Ring })
-          .width(36).height(36).color(ImeTheme.accent)
+          .width(36).height(36).color(VOICE_RECORD_GREEN)
           .style({ strokeWidth: 3 })
           .accessibilityText('麦克风音量')
       }
@@ -179,19 +219,57 @@ export struct ImeVoice {
       }
     }.width(44).height(44).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
   }
+  /** HM-S4: 录音态绿色录音条 + 清晰的上滑三选（取消 / 润色 / 翻译）。
+   *  未上滑时三项为提示态；上滑后当前项高亮（取消红、润色/翻译绿），
+   *  绿色条同步显示「松手确认：X」。 */
+  @Builder recordingBar() {
+    Column({ space: 4 }) {
+      Row({ space: 6 }) {
+        Text('●').fontSize('10vp').fontColor(Color.White)
+        Text(this.upSwipe ? ('松手确认：' + this.choiceLabel())
+          : (this.phase === 'starting' ? '正在准备麦克风…' : '正在录音 · 上滑选择'))
+          .fontSize('12vp').fontColor(Color.White).fontWeight(FontWeight.Medium).maxLines(1)
+      }.height(24).padding({ left: 12, right: 12 }).borderRadius(12)
+        .backgroundColor(VOICE_RECORD_GREEN)
+        .accessibilityText('正在录音，上滑选择取消、润色或翻译')
+      Row({ space: 6 }) {
+        Text('取消').fontSize('11vp')
+          .fontColor(this.upSwipe && this.swipeChoice === 'cancel' ? Color.White : ImeTheme.secondary)
+          .fontWeight(this.upSwipe && this.swipeChoice === 'cancel' ? FontWeight.Medium : FontWeight.Normal)
+          .height(24).padding({ left: 10, right: 10 }).borderRadius(12)
+          .backgroundColor(this.upSwipe && this.swipeChoice === 'cancel' ? ImeTheme.error : ImeTheme.key)
+          .opacity(this.upSwipe && this.swipeChoice !== 'cancel' ? 0.4 : 1)
+          .accessibilityText('上滑选择取消')
+        Text('润色').fontSize('11vp')
+          .fontColor(this.upSwipe && this.swipeChoice === 'polish' ? Color.White : ImeTheme.secondary)
+          .fontWeight(this.upSwipe && this.swipeChoice === 'polish' ? FontWeight.Medium : FontWeight.Normal)
+          .height(24).padding({ left: 10, right: 10 }).borderRadius(12)
+          .backgroundColor(this.upSwipe && this.swipeChoice === 'polish' ? VOICE_RECORD_GREEN : ImeTheme.key)
+          .opacity(this.upSwipe && this.swipeChoice !== 'polish' ? 0.4 : 1)
+          .accessibilityText('上滑选择润色')
+        Text('翻译').fontSize('11vp')
+          .fontColor(this.upSwipe && this.swipeChoice === 'translate' ? Color.White : ImeTheme.secondary)
+          .fontWeight(this.upSwipe && this.swipeChoice === 'translate' ? FontWeight.Medium : FontWeight.Normal)
+          .height(24).padding({ left: 10, right: 10 }).borderRadius(12)
+          .backgroundColor(this.upSwipe && this.swipeChoice === 'translate' ? VOICE_RECORD_GREEN : ImeTheme.key)
+          .opacity(this.upSwipe && this.swipeChoice !== 'translate' ? 0.4 : 1)
+          .accessibilityText('上滑选择翻译')
+      }
+    }
+  }
   build() {
-    // Transparent surface (Android Mochi V2): no card, no status/hint
-    // strips, no chips, no footer. One centred row: level/processing
-    // slot · ≤72vp mic disc · ✕ slot. Preview/review text stays below.
+    // Transparent surface (Android Mochi V2): one centred row: level/processing
+    // slot · ≤72vp mic disc · ✕ slot. While recording a green recording bar
+    // and the up-swipe three-way chooser (取消 / 润色 / 翻译) sit below it.
     Column() {
       Row({ space: 12 }) {
         this.leftSlot()
         Stack({ alignContent: Alignment.Center }) {
         if (this.recording()) {
           Column().width(this.ring2Size()).height(this.ring2Size()).borderRadius(this.ring2Size() / 2)
-            .backgroundColor(ImeTheme.wave).opacity(0.18)
+            .backgroundColor(VOICE_RECORD_GREEN).opacity(0.18)
           Column().width(this.ringSize()).height(this.ringSize()).borderRadius(this.ringSize() / 2)
-            .backgroundColor(ImeTheme.wave).opacity(0.3)
+            .backgroundColor(VOICE_RECORD_GREEN).opacity(0.3)
         }
         Button({ type: ButtonType.Circle }) {
           Column({ space: 2 }) {
@@ -202,7 +280,7 @@ export struct ImeVoice {
             }
           }.width('100%').height('100%').justifyContent(FlexAlign.Center)
         }.width(this.micSize()).height(this.micSize())
-          .backgroundColor(this.recording() ? ImeTheme.error : '#3D7EFF')
+          .backgroundColor(this.recording() ? VOICE_RECORD_GREEN : '#3D7EFF')
           .opacity(this.processing() ? 0.55 : 1)
           .enabled(this.canCopy() || ['idle', 'recording', 'review'].includes(this.phase))
           .accessibilityText(this.canCopy() ? '复制全文' : this.phase === 'review' ? '确认上屏' :
@@ -212,6 +290,9 @@ export struct ImeVoice {
         }.width(this.micSize()).height(this.micSize())
         this.rightSlot()
       }.alignItems(VerticalAlign.Center).justifyContent(FlexAlign.Center)
+      if (this.recording()) {
+        this.recordingBar()
+      }
       if (this.canCopy()) {
         Scroll() { Text(this.transcript).fontSize('14vp').fontColor(ImeTheme.label) }
           .layoutWeight(1).width('100%').scrollBar(BarState.Off)
@@ -233,7 +314,6 @@ export struct ImeVoice {
 export struct AssistantPanel {
   @Link panel: string
   @Prop polish: boolean = false
-  @State private selectorOpen: boolean = false
   @State private style: string = '标准'
   private styles: string[] = ['原文', '轻度润色', '标准', '清晰结构', '正式表达']
   private langCodes: string[] = ['zh', 'en', 'ja', 'ko']
@@ -271,11 +351,6 @@ export struct AssistantPanel {
     // HM-P1-G: 翻译语言选择器直接显示语言名（英语/日语/韩语/中文），去掉「译为」二字。
     return this.polish ? this.style : this.langLabel(this.studio.target || 'en')
   }
-  /** HM-P1-G: 选择浮层高度 = 选项数×(28 行高+4 间距)+内边距，钳制在卡片内。 */
-  private selectorHeight(): number {
-    const count: number = this.polish ? this.styles.length : this.langCodes.length
-    return Math.min(120, count * 32 + 8)
-  }
   /** HM-R3: 幻影文案过滤——取消语义的残留 status 永不显示（无输入未操作
    * 时绝不莫名出现「已取消，原文保留」）；其余真实状态原样透出。 */
   private displayText(): string {
@@ -286,67 +361,40 @@ export struct AssistantPanel {
   }
   private selectStyle(item: string): void {
     this.style = item
-    this.selectorOpen = false
   }
   private selectLanguage(code: string): void {
     session.setTranslationLanguage(code)
-    this.selectorOpen = false
   }
   @Builder closeButton() {
     Text('✕').fontSize('18vp').fontColor(ImeTheme.label).width(36).height(36)
       .textAlign(TextAlign.Center).accessibilityText('关闭并收起')
       .onClick(() => { this.panel = '' })
   }
-  /** HM-R3 顶部选择器（向左对齐）：点击弹出紧凑选择框列出全部选项供点选，
-   * 不再点击顺序循环切换。翻译 = 目标语言，润色 = 风格。 */
-  @Builder topSelector() {
-    Text(this.selectorLabel() + (this.selectorOpen ? ' ▴' : ' ▾')).fontSize('12vp').fontColor(ImeTheme.label)
-      .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
-      .accessibilityText(this.polish ? '润色风格选择器' : '翻译目标语言选择器')
-      .onClick(() => { this.selectorOpen = !this.selectorOpen })
-  }
-  @Builder selectorOptions() {
-    Column({ space: 4 }) {
+  /** HM-S4: 翻译目标语言 / 润色风格选择改用鸿蒙原生 bindMenu——系统
+   *  浮层自动位于最顶层（绝不被下方工具栏遮挡）、自动与触发按钮对齐、
+   *  原生白底无灰底；选中项由 MenuItem.selected 标记。 */
+  @Builder selectorMenu() {
+    Menu() {
       if (this.polish) {
         ForEach(this.styles, (item: string) => {
-          Text(item).fontSize('12vp').fontColor(item === this.style ? ImeTheme.accent : ImeTheme.label)
-            .width('100%').height(28).padding({ left: 10, right: 10 }).backgroundColor(ImeTheme.key).borderRadius(8)
-            .accessibilityText('润色风格 ' + item)
-            .onClick(() => this.selectStyle(item))
+          MenuItem({ content: item })
+            .selected(item === this.style)
+            .onChange(() => this.selectStyle(item))
         }, (item: string) => 'polish-' + item)
       } else {
         ForEach(this.langCodes, (code: string) => {
-          Text(this.langLabel(code)).fontSize('12vp')
-            .fontColor(code === this.studio.target ? ImeTheme.accent : ImeTheme.label)
-            .width('100%').height(28).padding({ left: 10, right: 10 }).backgroundColor(ImeTheme.key).borderRadius(8)
-            .accessibilityText(this.langLabel(code))
-            .onClick(() => this.selectLanguage(code))
+          MenuItem({ content: this.langLabel(code) })
+            .selected(code === this.studio.target)
+            .onChange(() => this.selectLanguage(code))
         }, (code: string) => 'lang-' + code)
       }
-    }.width(150).padding(4).backgroundColor(ImeTheme.keyboard).borderRadius(10)
-      .border({ width: 1, color: ImeTheme.separator })
-      .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
-      .hitTestBehavior(HitTestMode.Block)
-  }
-  /** HM-P1-G: 选择框浮层——绝对定位叠在卡片之上（高 zIndex、Block 命中、
-   * 不参与 Column 流式布局，不再把正文挤出卡片被下方主面板压住/裁切）。
-   * 锚在顶部选择器正下方（左侧内缩 10vp 与选择器对齐）；透明遮罩点按
-   * 面板任意处关选择框，与 ImeKey 自绘浮层同一范式。浮层高度已按选项数
-   * 钳制在卡片高度内，选项行全部可达可点。 */
-  @Builder selectorOverlay() {
-    if (this.selectorOpen) {
-      Column()
-        .width('100%').height('100%').backgroundColor(Color.Transparent)
-        .hitTestBehavior(HitTestMode.Block).zIndex(99)
-        .accessibilityText('关闭选择框')
-        .onTouch((e: TouchEvent) => { if (e.type === TouchType.Down) this.selectorOpen = false })
-        .onClick(() => { this.selectorOpen = false })
-      Scroll() {
-        this.selectorOptions()
-      }.width(158).height(this.selectorHeight()).scrollBar(BarState.Off)
-        .position({ x: 10, y: 48 }).zIndex(100)
-        .hitTestBehavior(HitTestMode.Block)
     }
+  }
+  @Builder topSelector() {
+    Text(this.selectorLabel() + ' ▾').fontSize('12vp').fontColor(ImeTheme.label)
+      .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
+      .accessibilityText(this.polish ? '润色风格选择器' : '翻译目标语言选择器')
+      .bindMenu(this.selectorMenu())
   }
   /** HM-R3 右侧动作为发送箭头图标（不显示「上屏」两字）：翻译 = 把译文
    * 发送上屏；润色有预览时发送替换/插入，每步沿用既有链路。 */
@@ -383,7 +431,6 @@ export struct AssistantPanel {
     session.actorTranslationCommit()
   }
   build() {
-    Stack({ alignContent: Alignment.TopStart }) {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
         this.topSelector()
@@ -409,15 +456,12 @@ export struct AssistantPanel {
           this.sendArrowButton()
         }.width('100%').alignItems(VerticalAlign.Center)
       }
-    }.width('100%').height('100%').padding({ left: 10, right: 10, top: 6, bottom: 6 })
-    .justifyContent(FlexAlign.Center)
-    this.selectorOverlay()
     }
-    .width('100%').height('100%')
+    .width('100%').height('100%').padding({ left: 10, right: 10, top: 6, bottom: 6 })
+    .justifyContent(FlexAlign.Center)
     // HM-P1-G: 底色与候选栏/键盘默认底色统一（ImeTheme.keyboard），不再突兀异色。
     .backgroundColor(ImeTheme.keyboard)
     .borderRadius(14).clip(false)
-    .zIndex(this.selectorOpen ? 100 : 0)
   }
 }
 
@@ -425,11 +469,10 @@ export struct AssistantPanel {
 export struct RemoteComputerPanel {
   @Link panel: string
   @State private device: string = '选择目标电脑'
-  @State private selectorOpen: boolean = false
   // QA: 不放「暂无已配对电脑」/「开发电脑 · 未连接」假设备占位——前者是状态文案
   // 不是设备，后者虚构了并不存在的已配对电脑。Harmony 尚无真实配对来源，故空
   // 列表表示未配对（下方以「未配对电脑」提示）；将来接入真实配对时填入真设备，
-  // 仅 1 台时 onlyDevice() 可达、selectorOptions 只列真设备。
+  // 仅 1 台时 onlyDevice() 可达、deviceMenu 只列真设备。
   private devices: string[] = []
   /** HM-R3 目标电脑选择器（向左对齐）：点开紧凑选择框列出全部已配对电脑
    * 供点选；仅 1 台时选择器直接显示该设备名，点击即连接（无选择框）。
@@ -445,40 +488,45 @@ export struct RemoteComputerPanel {
   }
   private pickDevice(item: string): void {
     this.device = item
-    this.selectorOpen = false
   }
   @Builder closeButton() {
     Text('✕').fontSize('18vp').fontColor(ImeTheme.label).width(36).height(36)
       .textAlign(TextAlign.Center).accessibilityText('关闭并收起')
       .onClick(() => { this.panel = '' })
   }
-  @Builder topSelector() {
-    // HM-P1-G: 无已配对设备时选择器直接简洁显示「无电脑」。
-    Text((this.devices.length === 0 ? '无电脑' : (this.onlyDevice() || this.device)) + (this.onlyDevice() || this.devices.length === 0 ? '' : (this.selectorOpen ? ' ▴' : ' ▾')))
-      .fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
-      .textOverflow({ overflow: TextOverflow.Ellipsis })
-      .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
-      .accessibilityText(this.onlyDevice() ? '目标电脑，点按连接' : '目标电脑选择器')
-      .onClick(() => {
-        if (this.onlyDevice()) this.connectOnly()
-        else this.selectorOpen = !this.selectorOpen
-      })
-  }
-  @Builder selectorOptions() {
-    Column({ space: 4 }) {
+  /** HM-S4: 多设备列表由系统原生 bindMenu 弹出（顶层原生浮层、自动对齐）。 */
+  @Builder deviceMenu() {
+    Menu() {
       ForEach(this.devices, (item: string) => {
-        Text(item).fontSize('12vp').fontColor(item === this.device ? ImeTheme.accent : ImeTheme.label)
-          .width('100%').height(28).padding({ left: 10, right: 10 }).backgroundColor(ImeTheme.key).borderRadius(8)
-          .accessibilityText('目标电脑 ' + item)
-          .onClick(() => this.pickDevice(item))
+        MenuItem({ content: item })
+          .selected(item === this.device)
+          .onChange(() => { this.pickDevice(item); this.connectOnly() })
       }, (item: string) => 'pc-' + item)
-    }.width(190).padding(4).backgroundColor(ImeTheme.keyboard).borderRadius(10)
-      .border({ width: 1, color: ImeTheme.separator })
-      .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
-      .hitTestBehavior(HitTestMode.Block)
+    }
+  }
+  @Builder topSelector() {
+    // HM-S4: 无设备时简洁显示「无电脑」；仅 1 台时直接点按连接（无选择框）；
+    // 多台时用原生 bindMenu 选择，不再自绘被遮挡的浮层。
+    if (this.devices.length === 0) {
+      Text('无电脑').fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
+        .accessibilityText('目标电脑：无电脑')
+    } else if (this.onlyDevice()) {
+      Text(this.onlyDevice()).fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
+        .accessibilityText('目标电脑，点按连接')
+        .onClick(() => this.connectOnly())
+    } else {
+      Text(this.device + ' ▾').fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
+        .accessibilityText('目标电脑选择器')
+        .bindMenu(this.deviceMenu())
+    }
   }
   build() {
-    Stack({ alignContent: Alignment.TopStart }) {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
         this.topSelector()
@@ -503,26 +551,9 @@ export struct RemoteComputerPanel {
       }.width('100%').alignItems(VerticalAlign.Center)
     }.width('100%').height('100%').padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .justifyContent(FlexAlign.Center)
-    // HM-P1-G: 设备选择浮层与润色/翻译同一范式——绝对定位 + 高 zIndex，
-    // 浮在卡片之上不被下方主面板裁切/遮挡（当前无已配对设备时不渲染）。
-    if (this.selectorOpen && !this.onlyDevice() && this.devices.length > 0) {
-      Column()
-        .width('100%').height('100%').backgroundColor(Color.Transparent)
-        .hitTestBehavior(HitTestMode.Block).zIndex(99)
-        .accessibilityText('关闭选择框')
-        .onTouch((e: TouchEvent) => { if (e.type === TouchType.Down) this.selectorOpen = false })
-        .onClick(() => { this.selectorOpen = false })
-      Column() { this.selectorOptions() }
-        .width(198).height(Math.min(120, this.devices.length * 32 + 8))
-        .position({ x: 10, y: 48 }).zIndex(100)
-        .hitTestBehavior(HitTestMode.Block)
-    }
-    }
-    .width('100%').height('100%')
     // HM-P1-G: 底色与候选栏/键盘默认底色统一（ImeTheme.keyboard），不再突兀异色。
     .backgroundColor(ImeTheme.keyboard)
     .borderRadius(14).clip(false)
-    .zIndex(this.selectorOpen ? 100 : 0)
   }
 }
 
