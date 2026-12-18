@@ -84,7 +84,7 @@ impl Platform for Linux {
         Box::pin(async move {
             tokio::task::spawn_blocking(|| {
                 let start = std::time::Instant::now();
-                let result = openless_linux_host::fcitx5_surrounding_text()?;
+                let result = openless_linux_host::cursor_context_surrounding_text()?;
                 let elapsed = start.elapsed().as_millis();
                 Ok(match result {
                     Some(value) => serde_json::json!({

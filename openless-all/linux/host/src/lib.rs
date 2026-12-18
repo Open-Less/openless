@@ -152,6 +152,15 @@ pub fn register_shared_text_access(access: std::sync::Arc<TextAccess>) {
     crate::text_access::register_shared(access);
 }
 
+/// Cursor-context read for diagnostics entry points: fcitx5 surrounding
+/// text first, falling back to AT-SPI when the IME yields nothing
+/// (`CompositeSurrounding`).
+pub fn cursor_context_surrounding_text() -> Result<Option<SurroundingText>, BackendError> {
+    crate::host_context::SurroundingReader::read(
+        &crate::host_context::CompositeSurrounding,
+    )
+}
+
 pub fn fcitx5_plugin_installed() -> bool {
     fcitx5::plugin_available()
 }

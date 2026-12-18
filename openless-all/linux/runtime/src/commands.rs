@@ -1308,7 +1308,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
         }
         "debug_read_cursor_context" => {
             let started = std::time::Instant::now();
-            match openless_linux_host::fcitx5_surrounding_text() {
+            match openless_linux_host::cursor_context_surrounding_text() {
                 Ok(Some(surrounding)) => Ok(json!({
                     "status": "ok",
                     "reason": null,
@@ -1322,7 +1322,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 })),
                 Ok(None) => Ok(json!({
                     "status": "unsupported",
-                    "reason": "应用没有提供光标上下文（fcitx5 surrounding text 不可用）",
+                    "reason": "应用没有提供光标上下文（fcitx5 与 AT-SPI surrounding text 均不可用）",
                     "window": null,
                     "appName": null,
                     "bundleId": null,

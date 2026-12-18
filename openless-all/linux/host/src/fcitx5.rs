@@ -484,7 +484,20 @@ impl crate::host_context::SurroundingReader for FcitxTargetLease {
         #[cfg(target_os = "linux")]
         {
             let raw = send_string_message("DictationTargetSurrounding", |message| message.append1(self.ticket.clone()))?;
-            Ok(parse_surrounding_text(&raw))
+            if let Some(text) = parse_surrounding_text(&raw) {
+                return Ok(Some(text));
+            }
+            // GTK3/Wayland and similar apps report valid=0 for the fcitx5
+            // surrounding-text round-trip; fall back to the AT-SPI `Text`
+            // interface on the runtime-registered shared target.
+            let Some(access) = crate::text_access::shared() else {
+                return Ok(None);
+            };
+            let text = crate::text_access::surrounding_text_atspi(&access)?;
+            if text.as_ref().is_some_and(|t| crate::host_context::is_sensitive_program(&t.program)) {
+                return Ok(None);
+            }
+            Ok(text)
         }
         #[cfg(not(target_os = "linux"))]
         Ok(None)
