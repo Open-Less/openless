@@ -82,14 +82,6 @@
     ],
     "requestPermissions": [
       {
-        "name": "ohos.permission.READ_CONTACTS",
-        "reason": "$string:ime_contacts_reason",
-        "usedScene": {
-          "abilities": ["EntryAbility", "OpenLessInputMethod"],
-          "when": "inuse"
-        }
-      },
-      {
         "name": "ohos.permission.READ_PASTEBOARD",
         "reason": "$string:clipboard_reason",
         "usedScene": {

@@ -10,6 +10,13 @@ import { normalizeContactNames } from '../imeactor/ImeLocalContacts';
 // uploaded, never synced, and pruned of anything no longer in the address
 // book on each sync. Sync runs only when READ_CONTACTS is already granted;
 // requesting the permission is the caller's explicit, user-facing action.
+// NOTE: module.json5 deliberately does NOT declare READ_CONTACTS.
+// It is system_basic without provisionBypassForSideload, so declaring it
+// makes the whole HAP uninstallable under the local debug profile
+// (9568289) and store profiles that do not list it. Without the
+// declaration checkAccessTokenSync simply reports not-granted and every
+// sync below is a silent no-op; re-add the declaration together with a
+// provisioned profile when the feature is turned on deliberately.
 export const CONTACTS_PACK_ID: string = 'contacts-names-v1';
 const MAX_CONTACT_NAMES: number = 1024;
 
