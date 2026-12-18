@@ -74,6 +74,7 @@ x11rb::atom_manager! {
         _NET_WM_MOVERESIZE,
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_NOTIFICATION,
+        _NET_WM_WINDOW_TYPE_POPUP_MENU,
         _NET_WM_WINDOW_TYPE_DIALOG,
         _NET_WM_SYNC,
         _NET_SUPPORTED,
@@ -571,7 +572,10 @@ impl X11WindowState {
                         x_window,
                         atoms._NET_WM_WINDOW_TYPE,
                         xproto::AtomEnum::ATOM,
-                        &[atoms._NET_WM_WINDOW_TYPE_NOTIFICATION],
+                        &[
+                            atoms._NET_WM_WINDOW_TYPE_NOTIFICATION,
+                            atoms._NET_WM_WINDOW_TYPE_POPUP_MENU,
+                        ],
                     ),
                 )?;
             }

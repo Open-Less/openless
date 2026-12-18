@@ -81,13 +81,26 @@ pub fn spawn(
                     x11_active.store(x11.is_active(), std::sync::atomic::Ordering::Release);
                     println!("[linux] X11 全局快捷键回退已连接（XGrabKey）");
                 }
-                let start_portal = || {
+                // Authorizing the portal pops a system dialog; request it
+                // once per fallback episode instead of re-spawning (and
+                // racing `enable`'s already-in-progress error) every 2s
+                // registration tick while fcitx5 stays unregistered. The
+                // flag lives outside the closure so the loop can reset it
+                // when fcitx5 registration succeeds again.
+                let portal_requested = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let portal_flag = portal_requested.clone();
+                let portal_for_closure = Arc::clone(&global);
+                let backend_for_closure = Arc::clone(&backend);
+                let start_portal = move || {
+                    if portal_flag.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        return;
+                    }
                     if std::env::var("WAYLAND_DISPLAY").ok().is_some_and(|v| !v.trim().is_empty())
                     && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
                 {
 
-                    let portal = Arc::clone(&global);
-                    let initial_prefs = backend.get_preferences();
+                    let portal = Arc::clone(&portal_for_closure);
+                    let initial_prefs = backend_for_closure.get_preferences();
                     std::thread::Builder::new()
                         .name("openless-portal-auto".into())
                         .spawn(move || {
@@ -171,6 +184,7 @@ pub fn spawn(
                         }
                         if ime_active && registered_owner.is_none() { start_portal(); }
                         ime_active = registered_owner.is_some();
+                        if ime_active { portal_requested.store(false, std::sync::atomic::Ordering::Release); }
                         if x11_listener.is_none() {
                             x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(&prefs, ime_active);
                             if let Some(x11) = &x11_listener { x11.set_waker(std::thread::current()); }
@@ -342,6 +356,9 @@ pub fn spawn(
                         registered_owner = None;
                         if ime_active { start_portal(); }
                         ime_active = false;
+                        // New fallback episode: allow one fresh portal request.
+                        portal_requested.store(false, std::sync::atomic::Ordering::Release);
+                        start_portal();
                         if let Some(x11) = &x11_listener { x11.set_standby(false); }
                         next_fcitx_retry = std::time::Instant::now() + std::time::Duration::from_secs(2);
                     }

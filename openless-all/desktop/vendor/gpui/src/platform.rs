@@ -113,19 +113,14 @@ pub(crate) fn current_platform(headless: bool) -> Rc<dyn Platform> {
     match guess_compositor() {
         #[cfg(feature = "wayland")]
         "Wayland" => {
-            // Mutter lacks layer-shell. Keep the session environment intact for portals,
-            // clipboard and host integration. Only GPUI uses XWayland in this case.
-            #[cfg(feature = "x11")]
-            if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
-                && std::env::var("XDG_CURRENT_DESKTOP")
-                    .is_ok_and(|v| v.split(':').any(|part| part.eq_ignore_ascii_case("GNOME")))
-                && WaylandClient::supports_layer_shell() == Some(false)
-            {
-                match X11Client::new() {
-                    Ok(client) => return Rc::new(client),
-                    Err(error) => log::warn!("XWayland unavailable, using xdg-shell: {error:#}"),
-                }
-            }
+            // OpenLess: a Wayland session always uses the native Wayland
+            // client. There is no XWayland fallback any more: Mutter has no
+            // `zwlr_layer_shell_v1`, so floating windows take the
+            // `xdg_toplevel` path inside the Wayland backend (see
+            // `wayland/window.rs`), while layer-shell compositors get a
+            // native layer surface. DISPLAY (XWayland) is left untouched
+            // for portals/clipboard; GPUI just never opens an X11 client
+            // on a Wayland session.
             Rc::new(WaylandClient::new())
         }
 

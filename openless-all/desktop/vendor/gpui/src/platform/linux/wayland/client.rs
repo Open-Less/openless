@@ -468,7 +468,12 @@ fn wl_output_version(version: u32) -> u32 {
 }
 
 impl WaylandClient {
+    // Retained as the registry probe for `zwlr_layer_shell_v1`; the
+    // platform guesser no longer routes around it to XWayland (see
+    // `crate::current_platform`), and the Wayland window backend reads
+    // the already-bound `globals.layer_shell` instead.
     #[cfg(feature = "x11")]
+    #[allow(dead_code)]
     pub(crate) fn supports_layer_shell() -> Option<bool> {
         let conn = Connection::connect_to_env().ok()?;
         let (globals, _) = registry_queue_init::<WaylandClientStatePtr>(&conn).ok()?;

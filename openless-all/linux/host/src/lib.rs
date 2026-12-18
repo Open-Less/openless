@@ -19,6 +19,7 @@ mod capability_matrix;
 pub use capability_matrix::{input_status, matrix as capability_matrix};
 pub mod sandbox_secret;
 mod commit_epoch;
+pub mod floating_window;
 pub mod foreign_toplevel;
 #[cfg(target_os = "linux")]
 pub mod audio_devices;
@@ -69,6 +70,8 @@ pub use portal_picker::{decode_file_uri, pick_via_portal, PortalPickerError, Por
 pub use global_shortcuts::GlobalShortcuts;
 #[cfg(target_os = "linux")]
 pub use x11_hotkeys::{should_enable_x11_fallback, X11HotkeyListener};
+#[cfg(target_os = "linux")]
+pub use floating_window::{floating_backend, floating_backend_for_environment, FloatingBackend};
 #[cfg(target_os = "linux")]
 pub use text_access::{EditableField, EditableSelection, TextAccess};
 #[cfg(target_os = "linux")]
@@ -169,6 +172,41 @@ pub enum EventDrainOutcome {
     Idle { processed: usize },
     Lagged { processed: usize, dropped: u64 },
     Closed { processed: usize },
+}
+
+
+/// Probe the live Wayland registry for `zwlr_layer_shell_v1` without creating
+/// any surface. Returns `None` when no registry could be read (no display,
+/// connect failure); callers treat that like "not advertised" and use the
+/// xdg-toplevel floating fallback instead of ever falling back to XWayland.
+#[cfg(target_os = "linux")]
+pub fn wayland_layer_shell_advertised() -> Option<bool> {
+    use wayland_client::{
+        Connection, Dispatch, QueueHandle,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::wl_registry,
+    };
+    struct Probe;
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Probe {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+    let connection = Connection::connect_to_env().ok()?;
+    let (globals, mut queue) = registry_queue_init::<Probe>(&connection).ok()?;
+    let mut probe = Probe;
+    queue.roundtrip(&mut probe).ok()?;
+    Some(
+        globals
+            .contents()
+            .with_list(|list| list.iter().any(|global| global.interface == "zwlr_layer_shell_v1")),
+    )
 }
 
 pub fn drain_events(

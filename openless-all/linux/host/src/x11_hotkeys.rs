@@ -257,7 +257,17 @@ impl X11HotkeyListener {
     ) -> Option<Self> {
         let wayland = std::env::var("WAYLAND_DISPLAY").ok();
         let x11 = std::env::var("DISPLAY").ok();
-        if !should_enable_x11_fallback(wayland.as_deref(), x11.as_deref(), false) {
+        // Creation is gated on the session only (pure X11, no Wayland
+        // display). fcitx5 readiness must NOT gate creation: the listener
+        // is created in standby (`fcitx5_ready` below) and the runtime
+        // flips standby as the IME comes and goes, so a dropped IME takes
+        // over grabbing on the next loop iteration instead of waiting for
+        // the runtime's periodic listener-recreation check. Gating on a
+        // hard-coded `false` here previously made the readiness parameter
+        // dead code at this call site.
+        let pure_x11 = wayland.as_deref().is_none_or(|value| value.trim().is_empty())
+            && x11.as_deref().is_some_and(|value| !value.trim().is_empty());
+        if !pure_x11 {
             return None;
         }
         let api = X11Api::load()?;
@@ -532,4 +542,17 @@ mod tests {
             && spec.symbol == 0x20
             && spec.states == 12));
     }
+    #[test]
+    fn x11_fallback_stays_off_on_wayland_and_when_fcitx5_ready() {
+        // The pure predicate stays the documented enable rule for
+        // callers that probe ahead of time; listener creation itself is
+        // session-gated and uses fcitx5 readiness only as the initial
+        // standby state. Either way a ready fcitx5 must never grab.
+        assert!(!should_enable_x11_fallback(None, Some(":0"), true));
+        // Wayland sessions never use the X11 grabber, even with an
+        // XWayland DISPLAY present: key capture stays on fcitx5/portal.
+        assert!(!should_enable_x11_fallback(Some("wayland-0"), Some(":0"), false));
+        assert!(!should_enable_x11_fallback(Some("wayland-0"), Some(":0"), true));
+    }
+
 }

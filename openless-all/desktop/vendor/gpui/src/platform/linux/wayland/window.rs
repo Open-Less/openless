@@ -351,9 +351,21 @@ impl WaylandWindow {
             SurfaceRole::Overlay(layer)
         } else {
             if overlay.is_some() {
+                // GNOME/Mutter (and any compositor without
+                // `zwlr_layer_shell_v1`): fall back to a native
+                // `xdg_toplevel`. Client decorations are requested below
+                // and the window is never focused (`focus: false` popups),
+                // so Mutter keeps it borderless and visible instead of
+                // the surface disappearing for lack of layer-shell. This
+                // path must never require layer-shell or XWayland.
                 log::warn!(
-                    "No layer-shell available. The compositor controls focus and stacking for xdg-shell overlays"
+                    "No layer-shell available; using borderless xdg_toplevel for the floating window"
                 );
+                if overlay == Some(Overlay::Notification) {
+                    let empty = globals.compositor.create_region(&globals.qh, ());
+                    surface.set_input_region(Some(&empty));
+                    empty.destroy();
+                }
             }
             let shell = globals
                 .wm_base

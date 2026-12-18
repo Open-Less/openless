@@ -43,7 +43,19 @@ impl LinuxCapabilitySnapshot {
                 platform: "linux".into(),
                 supports_desktop_hotkey: desktop && fcitx5_ready,
                 supports_tray: desktop && tray_available,
-                supports_overlay: session == LinuxDesktopSession::X11,
+                supports_overlay: crate::floating_window::floating_backend(
+                    wayland_display,
+                    x11_display,
+                    // Capability snapshots are pure functions of their
+                    // arguments (no live compositor probe). Session type
+                    // alone decides: any desktop session (Wayland via
+                    // layer-shell or the xdg-toplevel GNOME fallback, or
+                    // native X11) can show the native floating window;
+                    // the exact backend is resolved at window-creation
+                    // time by `floating_backend_for_environment`.
+                    None,
+                )
+                .supports_overlay(),
                 supports_ime_input: desktop && fcitx5_ready,
                 supports_local_asr: crate::local_asr::AVAILABLE,
                 supports_local_qwen3_mlx: false,
@@ -613,7 +625,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn x11_and_wayland_have_explicitly_different_overlay_capabilities() {
+    fn x11_and_wayland_both_support_native_overlay_capabilities() {
         let x11 = LinuxCapabilitySnapshot::from_environment(None, Some(":0"), true, true);
         assert_eq!(x11.session, LinuxDesktopSession::X11);
         assert!(x11.capabilities.supports_overlay);
@@ -624,7 +636,9 @@ mod tests {
         let wayland =
             LinuxCapabilitySnapshot::from_environment(Some("wayland-0"), Some(":0"), false, false);
         assert_eq!(wayland.session, LinuxDesktopSession::Wayland);
-        assert!(!wayland.capabilities.supports_overlay);
+        // Wayland now has a native floating backend on every compositor:
+        // layer-shell where advertised, xdg-toplevel on GNOME/Mutter.
+        assert!(wayland.capabilities.supports_overlay);
         assert!(wayland.capabilities.supports_voice_edit);
         assert!(!wayland.capabilities.supports_desktop_hotkey);
         assert!(!wayland.capabilities.supports_auto_update);

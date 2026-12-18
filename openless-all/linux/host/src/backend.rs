@@ -428,7 +428,7 @@ mod tests {
                     assert_eq!(profile.capabilities.platform, "linux");
                     assert_eq!(
                         profile.capabilities.supports_overlay,
-                        session == crate::LinuxDesktopSession::X11
+                        session != crate::LinuxDesktopSession::Headless
                     );
                     assert_eq!(
                         profile.capabilities.supports_tray,
