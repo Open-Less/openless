@@ -273,6 +273,9 @@ class ImeBottomRowAcceptanceTest {
         assertEquals("nihao", preedit.text.toString())
         panel.submitCandidates(emptyList(), "ni", displayFrame = true, formatted = "ni")
         assertEquals("nihao", preedit.text.toString())
+        panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
+        panel.layout(0, 0, 1080, 960)
         // A fresh backspace trims the echo tail synchronously...
         val back = panel.findViewWithTag<View>("ime-key-backspace")
         assertNotNull(back)
