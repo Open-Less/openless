@@ -296,9 +296,48 @@ pub fn run() {
                         unbalance[0].wrap_boundaries,
                         balanced[0].wrap_boundaries,
                     );
+
                     w.draw(cx).clear();
                 })
                 .expect("draw initial frame");
+
+            // Verify multi-line clamp + ellipsis on styled multi-run text never leaves
+            // a font-run boundary inside the UTF-8 ellipsis during real window layout/paint.
+            struct ClampedStyledTextCheck;
+            impl Render for ClampedStyledTextCheck {
+                fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                    let styled = gpui::StyledText::new("abcd efg klmnopqrst uvwxyz")
+                        .with_highlights([
+                            (0..4, gpui::HighlightStyle::color(gpui::red())),
+                            (4..12, gpui::HighlightStyle::color(gpui::blue())),
+                        ]);
+                    gpui::div()
+                        .w(px(52.))
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .child(styled)
+                }
+            }
+            if let Ok(clamp_win) = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(120.), px(120.)),
+                    ))),
+                    show: false,
+                    focus: false,
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| ClampedStyledTextCheck),
+            ) {
+                let clamp_win: AnyWindowHandle = clamp_win.into();
+                clamp_win
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear();
+                        w.remove_window();
+                    })
+                    .expect("draw clamped styled multi-run text");
+            }
 
             let notif_cb_runs = Arc::new(AtomicUsize::new(0));
             let notif_cb_runs_clone = notif_cb_runs.clone();

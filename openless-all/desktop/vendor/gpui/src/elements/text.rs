@@ -449,33 +449,26 @@ impl TextLayout {
                                     &mut cand_runs,
                                 );
                             }
+                            let suffix_len = if !truncation_suffix.is_empty()
+                                && truncated_tail.ends_with(truncation_suffix.as_ref())
+                            {
+                                truncation_suffix.len()
+                            } else {
+                                0
+                            };
+                            let retained_len =
+                                target_start_byte + (truncated_tail.len() - suffix_len);
                             let clamped_text = SharedString::from(format!(
                                 "{}{}",
                                 &text[..target_start_byte],
                                 truncated_tail
                             ));
-                            let mut clamped_runs = runs.clone();
-                            let target_len = clamped_text.len();
-                            let mut acc = 0usize;
-                            let mut kept = Vec::new();
-                            for mut run in clamped_runs.drain(..) {
-                                if acc >= target_len {
-                                    break;
-                                }
-                                let rem = target_len - acc;
-                                if run.len > rem {
-                                    run.len = rem;
-                                }
-                                acc += run.len;
-                                kept.push(run);
-                            }
-                            if acc < target_len {
-                                if let Some(last) = kept.last_mut() {
-                                    last.len += target_len - acc;
-                                } else {
-                                    kept.push(text_style.to_run(target_len));
-                                }
-                            }
+                            let kept = clamp_runs_with_suffix(
+                                &runs,
+                                retained_len,
+                                suffix_len,
+                                |len| text_style.to_run(len),
+                            );
                             let len = clamped_text.len();
                             let reshaped = window.text_system().shape_text_with_wrap(
                                 clamped_text,
@@ -1027,5 +1020,102 @@ impl IntoElement for InteractiveText {
 
     fn into_element(self) -> Self::Element {
         self
+    }
+}
+
+fn clamp_runs_with_suffix(
+    runs: &[TextRun],
+    retained_len: usize,
+    suffix_len: usize,
+    fallback_run: impl FnOnce(usize) -> TextRun,
+) -> Vec<TextRun> {
+    let target_len = retained_len + suffix_len;
+    let mut kept = Vec::new();
+    let mut remaining = retained_len;
+
+    for run in runs {
+        if run.len == 0 {
+            continue;
+        }
+        if remaining == 0 {
+            if suffix_len > 0 {
+                let mut suffix_run = run.clone();
+                suffix_run.len = suffix_len;
+                kept.push(suffix_run);
+            }
+            break;
+        }
+        if run.len <= remaining {
+            kept.push(run.clone());
+            remaining -= run.len;
+        } else {
+            let mut trimmed = run.clone();
+            trimmed.len = remaining + suffix_len;
+            kept.push(trimmed);
+            break;
+        }
+    }
+
+    let acc: usize = kept.iter().map(|r| r.len).sum();
+    if acc < target_len {
+        if let Some(last) = kept.last_mut() {
+            last.len += target_len - acc;
+        } else {
+            kept.push(fallback_run(target_len));
+        }
+    }
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_runs_with_suffix;
+    use crate::{Font, Hsla, TextRun};
+
+    fn test_run(len: usize, hue: f32) -> TextRun {
+        TextRun {
+            len,
+            font: Font::default(),
+            color: Hsla {
+                h: hue,
+                s: 1.0,
+                l: 0.5,
+                a: 1.0,
+            },
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    }
+
+    #[test]
+    fn clamp_runs_with_suffix_never_splits_utf8_ellipsis() {
+        // Original text "abcd efg" with runs [4, 4], truncated to "abc…" (3 retained + 3 ellipsis bytes).
+        let clamped = "abc…";
+        let kept = clamp_runs_with_suffix(&[test_run(4, 0.1), test_run(4, 0.6)], 3, 3, |len| {
+            test_run(len, 0.0)
+        });
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].len, clamped.len());
+        let mut offset = 0usize;
+        for run in &kept {
+            offset += run.len;
+            assert!(clamped.is_char_boundary(offset));
+        }
+        assert_eq!(offset, clamped.len());
+
+        // Exact boundary before suffix attaches the entire suffix to the following run.
+        let kept_boundary =
+            clamp_runs_with_suffix(&[test_run(3, 0.1), test_run(5, 0.6)], 3, 3, |len| {
+                test_run(len, 0.0)
+            });
+        assert_eq!(kept_boundary.len(), 2);
+        assert_eq!(kept_boundary[0].len, 3);
+        assert_eq!(kept_boundary[1].len, 3);
+
+        // Overflow suffix extends the final run when runs end at retained_len.
+        let kept_extend = clamp_runs_with_suffix(&[test_run(3, 0.1)], 3, 3, |len| test_run(len, 0.0));
+        assert_eq!(kept_extend.len(), 1);
+        assert_eq!(kept_extend[0].len, 6);
     }
 }
