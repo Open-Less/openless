@@ -377,23 +377,38 @@ impl Workspace {
             .lang
             .fmt("desktop.updatePrepared", &[("version", version)]);
         let restart_label = self.t("settings.about.updateDialog.restartNow");
-        let notif_spec = crate::notifications::NotificationSpec::new(
-            ready_title.clone(),
-            ready_body.clone(),
-            crate::notifications::NotifKind::Update,
-        )
-        .key("app-update-ready")
-        .decision()
-        .action(crate::notifications::NotifAction::primary(
-            restart_label.clone(),
-            Rc::new(move |s, _, cx| {
-                if !s.can_restart() {
-                    s.toast_status(s.t("desktop.updateBusy"), crate::toast::ToastTone::Warning, cx);
-                    return;
-                }
-                let Some(finish) = notif_action.borrow_mut().take() else {
-                    return;
-                };
+        // Owned clones so the rebuild closure outlives the moves into `dialog(...)`.
+        let notif_title = ready_title.clone();
+        let notif_body = ready_body.clone();
+        let busy_spec = move || {
+            crate::notifications::NotificationSpec::new(
+                notif_title.clone(),
+                notif_body.clone(),
+                crate::notifications::NotifKind::Update,
+            )
+        };
+        let notif_spec = busy_spec()
+            .key("app-update-ready")
+            .decision()
+            .action(crate::notifications::NotifAction::primary(
+                restart_label.clone(),
+                Rc::new(move |s, _, cx| {
+                    if !s.can_restart() {
+                        s.toast_status(
+                            s.t("desktop.updateBusy"),
+                            crate::toast::ToastTone::Warning,
+                            cx,
+                        );
+                        // invoke_action already dismissed this card before running the
+                        // callback; re-push it (deduped by key) so the reminder survives
+                        // and the user can retry once the blocking operation finishes.
+                        // The finalize closure is untouched, so retry remains possible.
+                        s.notify(busy_spec().key("app-update-ready").decision(), cx);
+                        return;
+                    }
+                    let Some(finish) = notif_action.borrow_mut().take() else {
+                        return;
+                    };
                 match finish() {
                     Ok(()) => {
                         s.resolve_notification("app-update-ready", cx);
