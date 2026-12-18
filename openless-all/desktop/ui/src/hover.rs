@@ -390,6 +390,38 @@ impl HoverLabelState {
         false
     }
 
+    /// Geometric dismissal for the pinned `?` help popover: it must close
+    /// as soon as the pointer is outside BOTH its trigger anchor and the
+    /// floating bubble itself. This covers sliding right onto the bubble
+    /// (kept alive by the bubble's own hitbox / `frame_popup`) and then
+    /// sliding right off it: at that moment neither the trigger nor the
+    /// bubble reports hover, and this closes it even though the group
+    /// sensor / focus fallback could otherwise keep it resident.
+    fn dismiss_if_pointer_outside(
+        &mut self,
+        x: f32,
+        y: f32,
+        popup: Option<Bounds<Pixels>>,
+        now: Instant,
+    ) -> bool {
+        let Some(active) = &self.active else {
+            return false;
+        };
+        if !active.pinned && !active.via_focus {
+            return false;
+        }
+        let point = point(px(x), px(y));
+        if active.spec.anchor.contains(&point) {
+            return false;
+        }
+        if popup.is_some_and(|b| b.contains(&point)) {
+            return false;
+        }
+        let old = self.active.take().unwrap();
+        self.begin_exit(old, now);
+        true
+    }
+
     fn focus_trigger(&mut self, spec: LabelSpec, now: Instant) -> bool {
         self.pending = None;
         self.next_generation();
@@ -400,11 +432,15 @@ impl HoverLabelState {
         if same {
             return false;
         }
+        // A click-pinned `?` popover repainted while its trigger keeps
+        // keyboard focus must stay pinned; downgrading it to a plain
+        // focus label would let it linger after the pointer leaves.
+        let was_pinned = self.active.as_ref().is_some_and(|a| a.pinned && a.spec.id == spec.id);
         self.active = Some(ActiveLabel {
             spec,
             opened_at: now,
-            instant: true,
-            pinned: false,
+            instant: was_pinned,
+            pinned: was_pinned,
             via_focus: true,
         });
         true
@@ -472,6 +508,14 @@ impl HoverLabelState {
             self.begin_exit(old, now);
             return true;
         }
+        // Pointer left the window entirely: even a pinned `?` popover
+        // cannot stay open (it would otherwise survive until the next
+        // click elsewhere).
+        if self.active.is_some() {
+            let old = self.active.take().unwrap();
+            self.begin_exit(old, now);
+            return true;
+        }
         false
     }
 
@@ -492,6 +536,7 @@ struct HoverHost {
     hovered_groups: HashSet<SharedString>,
     frame_trigger: Option<LabelSpec>,
     frame_groups: HashSet<SharedString>,
+    frame_popup: bool,
     popup_bounds: Option<Bounds<Pixels>>,
     focus_handles: HashMap<SharedString, FocusHandle>,
     focused_id: Option<SharedString>,
@@ -561,6 +606,7 @@ pub fn begin_mouse_move(window: &mut Window, position: Point<Pixels>, cx: &mut A
         .record_pointer(f32::from(position.x), f32::from(position.y), Instant::now());
     h.frame_trigger = None;
     h.frame_groups.clear();
+    h.frame_popup = false;
     h.frame_cell = false;
 }
 
@@ -574,6 +620,20 @@ pub fn finish_mouse_move(window: &mut Window, position: Point<Pixels>, cx: &mut 
         }
         let mut changed = false;
         let mut cmd = TimerCommand::None;
+
+        // Pinned `?` popover: close the moment the pointer is on neither
+        // the trigger nor the floating bubble (e.g. slid right off the
+        // bubble). The bubble's own hitbox sets `frame_popup` while the
+        // pointer is over it, keeping it alive.
+        if !h.frame_popup && h.popup_bounds.is_some() {
+            let popup = h.popup_bounds;
+            changed |= h.state.dismiss_if_pointer_outside(
+                f32::from(position.x),
+                f32::from(position.y),
+                popup,
+                now,
+            );
+        }
 
         if h.cell_active {
             h.cell_active = false;
@@ -1519,7 +1579,7 @@ impl IntoElement for AnchoredBubble {
 
 impl Element for AnchoredBubble {
     type RequestLayoutState = ();
-    type PrepaintState = (Point<Pixels>, Size<Pixels>);
+    type PrepaintState = (Point<Pixels>, Size<Pixels>, Hitbox);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -1547,7 +1607,7 @@ impl Element for AnchoredBubble {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> (Point<Pixels>, Size<Pixels>) {
+    ) -> (Point<Pixels>, Size<Pixels>, Hitbox) {
         let bubble_size = self.content.layout_as_root(
             size(AvailableSpace::MaxContent, AvailableSpace::MinContent),
             window,
@@ -1565,7 +1625,8 @@ impl Element for AnchoredBubble {
         );
         self.host.borrow_mut().popup_bounds = Some(Bounds::new(origin, bubble_size));
         window.with_absolute_element_offset(origin, |w| self.content.prepaint(w, cx));
-        (origin, bubble_size)
+        let hitbox = window.insert_hitbox(Bounds::new(origin, bubble_size), HitboxBehavior::Normal);
+        (origin, bubble_size, hitbox)
     }
     fn paint(
         &mut self,
@@ -1573,11 +1634,20 @@ impl Element for AnchoredBubble {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        state: &mut (Point<Pixels>, Size<Pixels>),
+        state: &mut (Point<Pixels>, Size<Pixels>, Hitbox),
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (origin, bubble_size) = *state;
+        let (origin, bubble_size, hitbox) = state.clone();
+        // The bubble itself participates in hover: while the pointer is
+        // over it the pinned popover stays open; a later move off its
+        // right edge reports neither trigger nor bubble and closes it.
+        let move_hitbox = hitbox.clone();
+        window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && move_hitbox.is_hovered(window) {
+                host_for(window, cx).borrow_mut().frame_popup = true;
+            }
+        });
         let bounds = Bounds::new(origin, bubble_size);
         let transform = (self.opacity < 0.999).then(|| {
             PaintTransform::new(bounds.center(), size(1., 1.), Point::default(), self.opacity)
@@ -1769,6 +1839,41 @@ mod tests {
             s.enter_trigger(help, Some((200., 10.)), t0 + Duration::from_millis(32));
         assert!(!changed);
         assert!(matches!(cmd, TimerCommand::Schedule(_, LABEL_OPEN_DELAY)));
+    }
+
+    #[test]
+    fn pinned_help_closes_when_pointer_leaves_bubble_to_the_right() {
+        let t0 = Instant::now();
+        let mut s = HoverLabelState::default();
+        let mut help = spec("hint-x", Some("settings-help"));
+        help.placement = Placement::Right;
+        assert!(s.toggle_pin(help.clone(), t0));
+        let popup = Bounds::new(point(px(140.), px(92.)), size(px(180.), px(48.)));
+        // Still on the `?` trigger.
+        assert!(!s.dismiss_if_pointer_outside(110., 110., Some(popup), t0));
+        assert!(s.active.is_some());
+        // Slid right onto the black bubble: stays open.
+        assert!(!s.dismiss_if_pointer_outside(200., 110., Some(popup), t0));
+        assert!(s.active.is_some());
+        // Slid right off the bubble: closes immediately.
+        assert!(s.dismiss_if_pointer_outside(340., 110., Some(popup), t0 + Duration::from_millis(16)));
+        assert!(s.active.is_none());
+    }
+
+    #[test]
+    fn pinned_help_survives_focus_repaint() {
+        let t0 = Instant::now();
+        let mut s = HoverLabelState::default();
+        let mut help = spec("hint-x", Some("settings-help"));
+        help.placement = Placement::Right;
+        help.wrap = true;
+        assert!(s.toggle_pin(help.clone(), t0));
+        // Focus repaint of the same trigger must not downgrade the pin.
+        assert!(s.focus_trigger(help.clone(), t0 + Duration::from_millis(8)));
+        assert!(s.active.as_ref().is_some_and(|a| a.pinned && a.via_focus));
+        // Leaving the window still closes it.
+        assert!(s.leave_window(t0 + Duration::from_millis(16)));
+        assert!(s.active.is_none());
     }
 
     #[test]

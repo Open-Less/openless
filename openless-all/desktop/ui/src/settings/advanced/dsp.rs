@@ -395,7 +395,41 @@ impl Workspace {
                 body: eq_body,
             });
         let mut order = self.group_card("settings.recording.dsp.order");
-        for (i, stage) in v.processing_order.iter().enumerate() {
+        let stage_count = v.processing_order.len();
+        // Insertion-gap drop targets: one thin strip before every row plus a
+        // trailing strip after the last row. While a row is dragged, the
+        // strip under the pointer highlights as a horizontal insertion
+        // (separator) line at that exact gap; dropping there inserts the
+        // dragged stage at that index.
+        for gap in 0..=stage_count {
+            let gap_p = p;
+            order = order.child(
+                div()
+                    .id(SharedString::from(format!("dsp-order-gap-{gap}")))
+                    .relative()
+                    .h(px(10.))
+                    .w_full()
+                    .flex_shrink_0()
+                    .drag_over::<OrderDrag>(move |style, _drag, _, _| {
+                        style.border_t(px(3.)).border_color(gap_p.blue)
+                    })
+                    .on_drop(cx.listener(move |s, drag: &OrderDrag, _, cx| {
+                        if drag.index == gap || drag.index + 1 == gap {
+                            return;
+                        }
+                        let mut order: Vec<_> =
+                            s.prefs.audio_dsp.processing_order.into_iter().collect();
+                        let item = order.remove(drag.index);
+                        let target = if drag.index < gap { gap - 1 } else { gap };
+                        order.insert(target, item);
+                        s.edit("/audioDsp/processingOrder", json!(order), cx);
+                    })),
+            );
+            if gap == stage_count {
+                break;
+            }
+            let i = gap;
+            let stage = v.processing_order[i];
             let name = match stage {
                 AudioDspStage::AcousticEchoCancellation => "aec",
                 AudioDspStage::NoiseReduction => "noise",
@@ -405,19 +439,20 @@ impl Workspace {
                 AudioDspStage::Agc => "agc",
                 AudioDspStage::Vad => "vad",
             };
-            let dsp_group: SharedString = format!("dsp-order-{i}").into();
             let stage_name = t(name);
             let drag = OrderDrag {
                 index: i,
                 name: stage_name.clone(),
                 p,
             };
+            // Drag handle lives on the RIGHT edge of the row: press and
+            // drag vertically; the gap strips above show where it lands.
             let handle = row()
                 .id(SharedString::from(format!("dsp-order-handle-{i}")))
                 .size(dp(27.))
                 .justify_center()
                 .cursor_grab()
-                .child(icon("chevLR", 15., p.muted))
+                .child(icon("grip", 15., p.muted))
                 .on_drag(drag, |item, _, _, cx| cx.new(|_| item.clone()));
             order = order.child(
                 row()
@@ -425,54 +460,12 @@ impl Workspace {
                     .h(dp(40.))
                     .gap(dp(9.))
                     .rounded(dp(10.))
-                    .drag_over::<OrderDrag>(move |s, _, _, _| s.bg(p.surface))
-                    .on_drop(cx.listener(move |s, drag: &OrderDrag, _, cx| {
-                        if drag.index == i {
-                            return;
-                        }
-                        let mut order: Vec<_> =
-                            s.prefs.audio_dsp.processing_order.into_iter().collect();
-                        let item = order.remove(drag.index);
-                        order.insert(i, item);
-                        s.edit("/audioDsp/processingOrder", json!(order), cx);
-                    }))
-                    .child(handle)
+                    .px(dp(6.))
+                    .items_center()
                     .child(p.badge((i + 1).to_string()))
                     .child(label(stage_name, 14., p.text).flex_1())
-                    .child(
-                        row()
-                            .hover_group(dsp_group.clone())
-                            .gap(dp(6.))
-                            .children([(-1, "up"), (1, "down")].into_iter().map(
-                                |(offset, direction)| {
-                                    let dest = i as isize + offset;
-                                    p.tool_in(
-                                        (direction, i),
-                                        direction,
-                                        t(direction),
-                                        dsp_group.clone(),
-                                        Placement::Top,
-                                    )
-                                    .when_else(
-                                        (0..7).contains(&dest),
-                                        |d| {
-                                            d.on_press(self.click(cx, move |s, _, cx| {
-                                                let mut order =
-                                                    s.prefs.audio_dsp.processing_order;
-                                                order.swap(i, dest as usize);
-                                                s.edit(
-                                                    "/audioDsp/processingOrder",
-                                                    json!(order),
-                                                    cx,
-                                                )
-                                            }))
-                                        },
-                                        |d| d.opacity(0.3).cursor_default(),
-                                    )
-                                },
-                            )),
-                    ),
-            )
+                    .child(handle),
+            );
         }
         let reset = p
             .button("reset-dsp", t("reset"))
