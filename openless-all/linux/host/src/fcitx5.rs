@@ -1239,6 +1239,22 @@ pub fn available() -> bool {
     plugin_diagnostics()["loaded"].as_bool().unwrap_or(false)
 }
 
+/// Streaming raw preview into the focused field: the committed-target
+/// session (`write` per ASR partial) exists on Linux when the fcitx5 addon
+/// is loaded and a dictation target was captured — its
+/// `supports_streaming()` then streams raw partials into the field while
+/// recording. Declared here (instead of a static `true`) so the capability
+/// matrix only claims it when the route can actually be bound.
+#[cfg(target_os = "linux")]
+pub fn streaming_preview_available() -> bool {
+    available()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn streaming_preview_available() -> bool {
+    false
+}
+
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReloadWait {

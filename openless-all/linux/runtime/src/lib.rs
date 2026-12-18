@@ -459,6 +459,9 @@ fn read_json(path: &Path) -> Option<Value> {
 
 fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
     let text_access = std::sync::Arc::new(openless_linux_host::TextAccess::default());
+    // Register for the default host-context / hand-edit-observation
+    // AT-SPI fallback (fcitx5 surrounding text stays the primary leg).
+    openless_linux_host::register_shared_text_access(text_access.clone());
     let mut host = Host {
         headless,
         shutdown: Default::default(),

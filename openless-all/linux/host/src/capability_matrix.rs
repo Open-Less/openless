@@ -56,6 +56,18 @@ pub fn matrix(access: &crate::TextAccess, shortcuts: &crate::GlobalShortcuts) ->
     let interfaces = portal_interfaces();
     let portal = |name: &str| interfaces.as_ref().map(|xml| xml.contains(name));
     let mut result = data["insertion"].take();
+    // Linux advanced-feature declarations. Cursor context and hand-edit
+    // observation ride the same verified editable AT-SPI target (plus the
+    // fcitx5 surrounding-text leg); clipboard materials ride the native
+    // clipboard snapshot collector; streaming raw preview rides the fcitx5
+    // committed-target session. `status()` omits the keys entirely when no
+    // target/clipboard path exists, and `fact(Some(false), ..)` keeps the
+    // claim honest instead of merely optimistic.
+    let text_ready = data["text"]["cursorContextAvailable"].as_bool();
+    result["cursorContext"] = fact(text_ready.or(data["text"]["enabled"].as_bool()), text_ready, text_ready == Some(true));
+    result["editObservation"] = fact(text_ready.or(data["text"]["enabled"].as_bool()), text_ready, text_ready == Some(true));
+    result["clipboardMaterials"] = fact(None, data["text"]["clipboardMaterialAvailable"].as_bool(), data["text"]["clipboardMaterialAvailable"].as_bool() == Some(true));
+    result["streamingRawPreview"] = fact(data["fcitx"]["daemonRunning"].as_bool(), data["text"]["streamingRawPreviewAvailable"].as_bool(), data["text"]["streamingRawPreviewAvailable"].as_bool() == Some(true));
     result["fcitx5Hotkeys"] = fact(
         data["fcitx"]["daemonRunning"].as_bool(),
         None,

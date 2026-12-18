@@ -21,6 +21,42 @@ fn outcome_unknown(message: &'static str) -> BackendError {
     BackendError::new(BackendErrorCode::OutcomeUnknown, message)
 }
 
+/// Process-wide registration of the runtime's `TextAccess`, set once at
+/// startup via `crate::register_shared_text_access`. The default
+/// host-context / edit-observation adapters read it to fall back to AT-SPI
+/// cursor reads when fcitx5 surrounding text is unavailable; when nothing
+/// is registered (headless/unit tests) the fallback simply yields `None`.
+static SHARED_TEXT_ACCESS: std::sync::OnceLock<Arc<TextAccess>> = std::sync::OnceLock::new();
+
+pub(crate) fn register_shared(access: Arc<TextAccess>) {
+    let _ = SHARED_TEXT_ACCESS.set(access);
+}
+
+pub(crate) fn shared() -> Option<Arc<TextAccess>> {
+    SHARED_TEXT_ACCESS.get().cloned()
+}
+
+/// Read the focused editable field's text + caret as fcitx5-style
+/// surrounding text (AT-SPI `Text` interface on the captured target).
+/// Returns `Ok(None)` when no verified editable target is focused or the
+/// program is sensitive — the same policy as `snapshot()`; never writes.
+pub(crate) fn surrounding_text_atspi(access: &TextAccess) -> Result<Option<crate::fcitx5::SurroundingText>, BackendError> {
+    let target = match access.focused_target() {
+        Ok(target) => target,
+        Err(_) => return Ok(None),
+    };
+    if crate::host_context::is_sensitive_program(&target.program) {
+        return Ok(None);
+    }
+    let snapshot = target.snapshot()?;
+    Ok(Some(crate::fcitx5::SurroundingText {
+        program: target.program.clone(),
+        cursor: snapshot.position.caret.max(0) as usize,
+        anchor: snapshot.position.caret.max(0) as usize,
+        text: snapshot.text,
+    }))
+}
+
 #[derive(Default)]
 pub struct TextAccess {
     enabled: Arc<AtomicBool>,
@@ -52,9 +88,18 @@ impl TextAccess {
                 && target.epoch == self.generation.load(Ordering::Acquire)
                 && target.captured.elapsed() < Duration::from_secs(1800)
         });
+        let cursor_context_available = live.is_some_and(|target| target.editable);
         serde_json::json!({ "enabled": enabled,
             "targetAvailable": live.is_some_and(|target| target.editable),
-            "keyboardTargetAvailable": live.is_some_and(|target| target.keyboard) })
+            "keyboardTargetAvailable": live.is_some_and(|target| target.keyboard),
+            // Linux advanced-feature declarations (capability matrix reads
+            // these): AT-SPI cursor-context reads, hand-edit observation of
+            // inserted text, clipboard-material collection, and streaming
+            // raw preview via the fcitx5 committed-target session.
+            "cursorContextAvailable": cursor_context_available,
+            "editObservationAvailable": cursor_context_available,
+            "clipboardMaterialAvailable": crate::dictation_references::supported(),
+            "streamingRawPreviewAvailable": crate::fcitx5::streaming_preview_available() })
     }
     pub fn disable(&self) {
         self.enabled.store(false, Ordering::Release);

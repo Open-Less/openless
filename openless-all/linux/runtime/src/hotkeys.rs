@@ -113,10 +113,20 @@ pub fn spawn(
                         .ok();
                     }
                 };
-                if !ime_active { start_portal(); }
+                // Multi-channel startup probe: arm every applicable channel
+                // concurrently instead of picking one winner. fcitx5 (when
+                // the addon is loaded), the portal (Wayland/D-Bus) and pure
+                // X11 XGrabKey (when applicable) all stay listening;
+                // `hotkey_dedupe` below drops repeat deliveries of one
+                // physical press inside 120ms so concurrent channels can
+                // never double-start / double-cancel dictation.
+                start_portal();
                 global.set_waker(std::thread::current());
                 println!("[linux] 热键监听已启动（听写 / QA）");
                 let mut translation_at: Option<std::time::Instant> = None;
+                // Cross-channel dedupe for this dispatch surface (the
+                // `LinuxHost::dispatch_hotkey_event` path has its own).
+                let mut hotkey_dedupe = openless_linux_host::LinuxHotkeyDeduplicator::default();
                 let quick_note_gate = Arc::new(tokio::sync::Mutex::new(()));
                 let mut registered_owner=None;
                 let mut registration_at=std::time::Instant::now();
@@ -182,7 +192,6 @@ pub fn spawn(
                                 }
                             }
                         }
-                        if ime_active && registered_owner.is_none() { start_portal(); }
                         ime_active = registered_owner.is_some();
                         if ime_active { portal_requested.store(false, std::sync::atomic::Ordering::Release); }
                         if x11_listener.is_none() {
@@ -209,18 +218,34 @@ pub fn spawn(
                     }
                     let mut events = global.drain();
                     if let Some(x11) = &x11_listener {
-                        x11.set_standby(ime_active);
+                        // Concurrent channels: X11 stays armed even when
+                        // fcitx5 is ready (no standby hand-off).
+                        x11.set_standby(false);
                         x11.sync_preferences(&prefs);
                         x11_active.store(x11.is_active(), std::sync::atomic::Ordering::Release);
-                        for event in x11.drain() {
-                            if !global.owns(&event) {
-                                events.push(event);
-                            }
-                        }
+                        events.extend(x11.drain());
                     }
                     if let Some(listener) = &listener {
-                        listener.drain(|event| { if !x11_active.load(std::sync::atomic::Ordering::Acquire) && !global.owns(&event) { events.push(event); } });
+                        listener.drain(|event| events.push(event));
                     }
+                    // Drop repeats of the same event identity delivered by
+                    // a second channel within 120ms (one physical press,
+                    // several listeners). Accepted events keep their
+                    // original identity for downstream press-id handling.
+                    let dedupe_now = std::time::Instant::now();
+                    events.retain(|event| {
+                        let at = match event {
+                            LinuxHotkeyEvent::DictationPressed { at, .. }
+                            | LinuxHotkeyEvent::DictationReleased { at, .. }
+                            | LinuxHotkeyEvent::DictationCombined { at, .. } => *at,
+                            _ => dedupe_now,
+                        };
+                        let accepted = hotkey_dedupe.accept(event, at);
+                        if !accepted {
+                            log::debug!("[hotkey] dropped cross-channel duplicate within {:?}", openless_linux_host::HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW);
+                        }
+                        accepted
+                    });
                     for event in events { match event {
                         LinuxHotkeyEvent::DictationPressed { press_id, at, .. } => {
                             stop_monitor(&mic_monitor);
@@ -354,9 +379,10 @@ pub fn spawn(
                         eprintln!("[linux] fcitx5 热键监听断开，保留桌面快捷键服务");
                         listener = None;
                         registered_owner = None;
-                        if ime_active { start_portal(); }
                         ime_active = false;
-                        // New fallback episode: allow one fresh portal request.
+                        // Multi-channel: portal/X11 were never disabled, so
+                        // there is no fallback episode to (re)start — just
+                        // keep them armed while fcitx5 reconnects.
                         portal_requested.store(false, std::sync::atomic::Ordering::Release);
                         start_portal();
                         if let Some(x11) = &x11_listener { x11.set_standby(false); }

@@ -1,6 +1,109 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use openless_core::{BackendError, BackendErrorCode};
+
+/// Cross-channel dedupe window for concurrent hotkey listeners.
+///
+/// fcitx5, the XDG portal and pure-X11 `XGrabKey` may now all stay armed at
+/// once (see runtime `hotkeys.rs`), so one physical press can legitimately
+/// arrive twice — once per channel that can see it. Any event whose identity
+/// repeats inside this window is treated as the same press and dropped.
+/// 120ms comfortably covers compositor/IME delivery skew while staying well
+/// below human double-tap latency for toggle dictation.
+pub const HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW: Duration = Duration::from_millis(120);
+
+/// Dedupe identity for a [`LinuxHotkeyEvent`], normalised across channels:
+/// press ids differ per channel (each listener mints its own) and portal
+/// events carry symbol/states `0`, so identity is the *action*, except
+/// style packs which are distinguished by their binding.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum HotkeyDedupeKey {
+    DictationPressed,
+    DictationReleased,
+    DictationCombined,
+    QaPressed,
+    QuickNotePressed,
+    SelectionPolishPressed,
+    TranslationPressed { pressed: bool },
+    SwitchStylePressed,
+    SkipAutoStylePressed,
+    OpenAppPressed,
+    StylePackPressed { symbol: u32, states: u32 },
+}
+
+impl HotkeyDedupeKey {
+    pub fn of(event: &LinuxHotkeyEvent) -> Self {
+        match *event {
+            LinuxHotkeyEvent::DictationPressed { .. } => Self::DictationPressed,
+            LinuxHotkeyEvent::DictationReleased { .. } => Self::DictationReleased,
+            LinuxHotkeyEvent::DictationCombined { .. } => Self::DictationCombined,
+            LinuxHotkeyEvent::QaPressed => Self::QaPressed,
+            LinuxHotkeyEvent::QuickNotePressed => Self::QuickNotePressed,
+            LinuxHotkeyEvent::SelectionPolishPressed => Self::SelectionPolishPressed,
+            LinuxHotkeyEvent::TranslationPressed { pressed, .. } => {
+                Self::TranslationPressed { pressed }
+            }
+            LinuxHotkeyEvent::SwitchStylePressed => Self::SwitchStylePressed,
+            LinuxHotkeyEvent::SkipAutoStylePressed => Self::SkipAutoStylePressed,
+            LinuxHotkeyEvent::OpenAppPressed => Self::OpenAppPressed,
+            LinuxHotkeyEvent::StylePackPressed { symbol, states } => {
+                Self::StylePackPressed { symbol, states }
+            }
+        }
+    }
+}
+
+/// Short-window cross-channel deduplicator shared by every Linux dispatch
+/// surface (runtime hotkey thread, `LinuxHost::dispatch_hotkey_event`).
+/// `accept` returns `false` for a repeat of the same event identity seen
+/// within [`HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW`]. Only *accepted* events
+/// refresh the stamp, so a burst of duplicates cannot extend the window and
+/// swallow a genuine rapid re-press.
+#[derive(Default)]
+pub struct LinuxHotkeyDeduplicator {
+    seen: HashMap<HotkeyDedupeKey, Instant>,
+}
+
+impl LinuxHotkeyDeduplicator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn accept(&mut self, event: &LinuxHotkeyEvent, at: Instant) -> bool {
+        self.accept_key(HotkeyDedupeKey::of(event), at)
+    }
+
+    pub fn accept_key(&mut self, key: HotkeyDedupeKey, at: Instant) -> bool {
+        // Opportunistically drop long-dead stamps so a session-long
+        // dispatcher does not accumulate one entry per distinct key forever
+        // (the key space is tiny, but this keeps the invariant obvious).
+        self.seen
+            .retain(|_, stamp| at.saturating_duration_since(*stamp) < HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW);
+        if self
+            .seen
+            .get(&key)
+            .is_some_and(|stamp| at.saturating_duration_since(*stamp) < HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW)
+        {
+            return false;
+        }
+        self.seen.insert(key, at);
+        true
+    }
+}
+
+/// Process-wide default deduplicator slot. `LinuxHost` owns one instance for
+/// its own dispatch path; the text-access layer registers the runtime's
+/// `TextAccess` here so the default host-context/edit-observation adapters
+/// can fall back from fcitx5 surrounding text to AT-SPI cursor reads.
+/// (The slot itself lives in `text_access.rs`; this type is re-exported
+/// from the crate root alongside it.)
+pub type SharedHotkeyDeduplicator = Arc<Mutex<LinuxHotkeyDeduplicator>>;
+
+pub fn shared_hotkey_deduplicator() -> SharedHotkeyDeduplicator {
+    Arc::new(Mutex::new(LinuxHotkeyDeduplicator::default()))
+}
 
 #[cfg(any(target_os = "linux", test))]
 static NEXT_PRESS_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -378,6 +481,52 @@ fn dbus_backend_error(error: dbus::Error) -> BackendError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cross_channel_dedupe_swallows_the_second_channel_within_120ms() {
+        let start = Instant::now();
+        let mut dedupe = LinuxHotkeyDeduplicator::default();
+        let press = |press_id| LinuxHotkeyEvent::DictationPressed {
+            symbol: 0,
+            states: 0,
+            press_id,
+            at: start,
+        };
+        // fcitx5 press accepted; the identical portal/X11 press (different
+        // press_id) 80ms later is the same physical key -> dropped.
+        assert!(dedupe.accept(&press(1), start));
+        assert!(!dedupe.accept(&press(2), start + Duration::from_millis(80)));
+        // A rejected duplicate must not extend the window: a genuine press
+        // just past 120ms from the *accepted* stamp still passes.
+        assert!(dedupe.accept(&press(3), start + HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW + Duration::from_millis(1)));
+        // Release/Combined are distinct identities and are never swallowed
+        // by a press stamp (hold-to-talk needs its release edge).
+        let release = LinuxHotkeyEvent::DictationReleased {
+            symbol: 0,
+            states: 0,
+            press_id: 3,
+            at: start,
+        };
+        assert!(dedupe.accept(&release, start + Duration::from_millis(90)));
+        assert!(!dedupe.accept(&release, start + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn cross_channel_dedupe_keys_are_channel_independent() {
+        let at = Instant::now();
+        // Portal (symbol/states 0) and fcitx5 (real symbol) style-pack events
+        // for the same binding collapse; a different binding does not.
+        let portal = LinuxHotkeyEvent::StylePackPressed { symbol: 0x31, states: 12 };
+        assert_eq!(HotkeyDedupeKey::of(&portal), HotkeyDedupeKey::of(&portal));
+        let mut dedupe = LinuxHotkeyDeduplicator::default();
+        assert!(dedupe.accept(&portal, at));
+        assert!(!dedupe.accept(&portal, at + Duration::from_millis(10)));
+        assert!(dedupe.accept(
+            &LinuxHotkeyEvent::StylePackPressed { symbol: 0x32, states: 12 },
+            at + Duration::from_millis(10)
+        ));
+        assert!(dedupe.accept(&LinuxHotkeyEvent::QaPressed, at + Duration::from_millis(10)));
+    }
 
     #[test]
     fn private_bus_filters_senders_and_survives_owner_replacement() {

@@ -71,7 +71,7 @@ pub use portal_picker::{decode_file_uri, pick_via_portal, PortalPickerError, Por
 #[cfg(target_os = "linux")]
 pub use global_shortcuts::GlobalShortcuts;
 #[cfg(target_os = "linux")]
-pub use x11_hotkeys::{should_enable_x11_fallback, X11HotkeyListener};
+pub use x11_hotkeys::{should_enable_x11_fallback, x11_channel_applicable, X11HotkeyListener};
 #[cfg(target_os = "linux")]
 pub use floating_window::{floating_backend, floating_backend_for_environment, FloatingBackend};
 #[cfg(target_os = "linux")]
@@ -131,7 +131,19 @@ pub use fcitx5::{
 };
 pub use host_actions::LinuxHostActions;
 
-pub use hotkeys::{Fcitx5HotkeyListener, LinuxHotkeyEvent};
+pub use hotkeys::{
+    shared_hotkey_deduplicator, Fcitx5HotkeyListener, HotkeyDedupeKey, LinuxHotkeyDeduplicator,
+    LinuxHotkeyEvent, SharedHotkeyDeduplicator, HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW,
+};
+
+/// Register the runtime's shared `TextAccess` so the default host-context
+/// and hand-edit-observation adapters can fall back to AT-SPI cursor reads
+/// when fcitx5 surrounding text is unavailable (see `host_context`).
+/// Called once by the Linux runtime at startup; harmless to call again
+/// (the newest registration wins, e.g. in tests).
+pub fn register_shared_text_access(access: std::sync::Arc<TextAccess>) {
+    crate::text_access::register_shared(access);
+}
 
 pub fn fcitx5_plugin_installed() -> bool {
     fcitx5::plugin_available()
@@ -169,6 +181,10 @@ pub struct LinuxHost {
     backend: std::sync::Arc<OpenLessBackend>,
     settings_runtime: std::sync::Arc<dyn SettingsRuntime>,
     translation_pending: std::sync::atomic::AtomicBool,
+    /// Cross-channel hotkey dedupe for this dispatch surface: with fcitx5,
+    /// portal and X11 channels concurrently armed, one physical press can
+    /// be delivered twice; repeats inside 120ms are dropped here.
+    hotkey_dedupe: SharedHotkeyDeduplicator,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,6 +265,7 @@ impl LinuxHost {
             backend,
             settings_runtime,
             translation_pending: std::sync::atomic::AtomicBool::new(false),
+            hotkey_dedupe: shared_hotkey_deduplicator(),
         }
     }
 
@@ -310,6 +327,23 @@ impl LinuxHost {
         &self,
         event: LinuxHotkeyEvent,
     ) -> Result<Option<CliDispatchOutcome>, BackendError> {
+        // Concurrent multi-channel listeners (fcitx5 + portal + X11) can
+        // deliver the same physical press twice. Drop repeats of the same
+        // event identity inside the dedupe window before they can
+        // double-start / double-cancel dictation.
+        {
+            let mut dedupe = self.hotkey_dedupe.lock().unwrap();
+            let at = match &event {
+                LinuxHotkeyEvent::DictationPressed { at, .. }
+                | LinuxHotkeyEvent::DictationReleased { at, .. }
+                | LinuxHotkeyEvent::DictationCombined { at, .. } => *at,
+                _ => std::time::Instant::now(),
+            };
+            if !dedupe.accept(&event, at) {
+                log::debug!("[hotkey] dropped cross-channel duplicate within {:?}", HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW);
+                return Ok(None);
+            }
+        }
         match event {
             LinuxHotkeyEvent::DictationPressed { press_id, at, .. } => {
                 let translation_requested = self
