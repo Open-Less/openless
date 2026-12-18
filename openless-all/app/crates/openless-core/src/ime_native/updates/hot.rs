@@ -43,7 +43,7 @@ impl Hotwords {
         let key = hex::encode(Sha256::digest(source.as_str()));
         let path = root.join(format!("hot-{key}.json"));
         let state: Snapshot = if path.try_exists()? {
-            serde_json::from_str(&read(&path, STORE_LIMIT)?)?
+            serde_json::from_str(&read_limited(&path, STORE_LIMIT)?)?
         } else {
             Snapshot::default()
         };
@@ -108,7 +108,11 @@ impl Hotwords {
         self.apply(&text, now(), engine)
     }
     fn apply(&mut self, text: &str, time: u64, engine: &Mutex<NativeImeEngine>) -> Result<bool> {
-        let delta = parse(text, false, None)?;
+        let delta_rows = crate::ime_native::hotwords::parse_hotwords(text)?;
+        let delta: Rows = delta_rows
+            .into_iter()
+            .map(|e| ((e.pinyin, e.word), e.weight))
+            .collect();
         let mut rows: Rows = self
             .state
             .rows

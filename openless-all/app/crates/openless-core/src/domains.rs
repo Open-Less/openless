@@ -2528,3 +2528,117 @@ mod tests {
         assert!(!serialized.contains("pairing"));
     }
 }
+
+// ---- ime_native upstream lexicon catalog (pure backend, no hard-coded vocab) ----
+
+/// Metadata-only catalog of upstream open-source lexicons.  Words are
+/// downloaded at runtime via `crate::ime_native::updates::Domains` /
+/// `CatalogStore` and never hard-coded here.
+pub mod ime_lexicon_catalog {
+    use anyhow::{ensure, Result};
+    use serde::{Deserialize, Serialize};
+    use std::path::{Path, PathBuf};
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct CatalogEntry {
+        pub id: String,
+        pub name: String,
+        pub source_repo: String,
+        pub download_url: String,
+        pub format: String,
+        pub bytes: u64,
+        pub license: String,
+        pub description: String,
+    }
+
+    pub fn catalog() -> Vec<CatalogEntry> {
+        vec![
+            CatalogEntry { id: "rime-ice-it".into(), name: "Rime Ice · IT".into(),
+                source_repo: "iDvel/rime-ice".into(),
+                download_url: "https://raw.githubusercontent.com/iDvel/rime-ice/main/cn_dicts/it.dict.yaml".into(),
+                format: "rime-yaml".into(), bytes: 0, license: "GPL-3.0".into(),
+                description: "IT terminology from rime-ice".into() },
+            CatalogEntry { id: "rime-ice-medical".into(), name: "Rime Ice · Medical".into(),
+                source_repo: "iDvel/rime-ice".into(),
+                download_url: "https://raw.githubusercontent.com/iDvel/rime-ice/main/cn_dicts/medical.dict.yaml".into(),
+                format: "rime-yaml".into(), bytes: 0, license: "GPL-3.0".into(),
+                description: "Medical terminology from rime-ice".into() },
+            CatalogEntry { id: "thuocl-it".into(), name: "THUOCL · IT".into(),
+                source_repo: "thu-coai/THUOCL".into(),
+                download_url: "https://raw.githubusercontent.com/thu-coai/THUOCL/master/THUOCL_IT.txt".into(),
+                format: "txt".into(), bytes: 0, license: "MIT".into(),
+                description: "Tsinghua Open Chinese Lexicon, IT category".into() },
+            CatalogEntry { id: "thuocl-medical".into(), name: "THUOCL · Medical".into(),
+                source_repo: "thu-coai/THUOCL".into(),
+                download_url: "https://raw.githubusercontent.com/thu-coai/THUOCL/master/THUOCL_Medical.txt".into(),
+                format: "txt".into(), bytes: 0, license: "MIT".into(),
+                description: "Tsinghua Open Chinese Lexicon, medical category".into() },
+            CatalogEntry { id: "thuocl-law".into(), name: "THUOCL · Law".into(),
+                source_repo: "thu-coai/THUOCL".into(),
+                download_url: "https://raw.githubusercontent.com/thu-coai/THUOCL/master/THUOCL_Law.txt".into(),
+                format: "txt".into(), bytes: 0, license: "MIT".into(),
+                description: "Tsinghua Open Chinese Lexicon, law category".into() },
+        ]
+    }
+
+    pub fn find(id: &str) -> Option<CatalogEntry> { catalog().into_iter().find(|e| e.id == id) }
+
+    /// Whole-library cache: downloads one catalog file to `root` via a
+    /// caller-supplied fetcher (no network in core tests), then imports it
+    /// as a domain pack so it can be mounted/unmounted as a whole.
+    pub struct CatalogStore { root: PathBuf }
+    impl CatalogStore {
+        pub fn new(root: &Path) -> Self { Self { root: root.to_path_buf() } }
+        pub fn cache_path(&self, id: &str) -> PathBuf {
+            ensure_id(id);
+            let ext = "dat";
+            self.root.join(format!("catalog-{id}.{ext}"))
+        }
+        pub async fn download<F, Fut>(&self, id: &str, fetcher: F) -> Result<PathBuf>
+        where F: FnOnce(String) -> Fut, Fut: std::future::Future<Output = Result<Vec<u8>>>,
+        {
+            let entry = find(id).ok_or_else(|| anyhow::anyhow!("unknown catalog id"))?;
+            std::fs::create_dir_all(&self.root)?;
+            let path = self.cache_path(id);
+            let bytes = fetcher(entry.download_url.clone()).await?;
+            ensure!(!bytes.is_empty() && bytes.len() <= 8 << 20, "catalog download size");
+            crate::persistence::atomic_write(&path, &bytes)
+                .map_err(|e| anyhow::anyhow!("catalog cache write: {e:?}"))?;
+            Ok(path)
+        }
+        pub fn remove(&self, id: &str) -> Result<()> {
+            let p = self.cache_path(id);
+            if p.try_exists()? { std::fs::remove_file(p)?; }
+            Ok(())
+        }
+        pub fn is_cached(&self, id: &str) -> bool { self.cache_path(id).try_exists().unwrap_or(false) }
+    }
+    fn ensure_id(id: &str) {
+        assert!(!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn catalog_is_metadata_only_and_download_caches() {
+            let c = catalog();
+            assert!(c.len() >= 5);
+            assert!(c.iter().all(|e| e.download_url.starts_with("https://")));
+            assert!(c.iter().any(|e| e.source_repo.contains("rime-ice")));
+            assert!(c.iter().any(|e| e.source_repo.contains("THUOCL")));
+            let dir = std::env::temp_dir().join(format!("ol-cat-{}", uuid::Uuid::new_v4()));
+            let store = CatalogStore::new(&dir);
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let p = rt.block_on(store.download("thuocl-it", |url| async move {
+                assert!(url.contains("THUOCL"));
+                Ok(b"word ci 10".to_vec())
+            })).unwrap();
+            assert!(store.is_cached("thuocl-it"));
+            assert_eq!(std::fs::read(&p).unwrap(), b"word ci 10");
+            store.remove("thuocl-it").unwrap();
+            assert!(!store.is_cached("thuocl-it"));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}

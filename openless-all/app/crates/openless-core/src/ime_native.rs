@@ -1,6 +1,7 @@
 //! Local keyboard decoder. Only the opt-in `updates` managers perform I/O;
 //! decoding never touches storage or the network.
 mod engine;
+pub mod hotwords;
 pub mod updates;
 pub use engine::NativeImeEngine;
 mod lattice;

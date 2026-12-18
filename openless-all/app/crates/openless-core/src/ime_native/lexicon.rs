@@ -214,6 +214,7 @@ pub(super) struct Dictionary {
     base: Vec<Pack>,
     domains: BTreeMap<String, Pack>,
     hot: Option<Pack>,
+    user: Option<Pack>,
     version: u64,
     models: rank::Models,
 }
@@ -223,6 +224,7 @@ impl Dictionary {
             base,
             domains: BTreeMap::new(),
             hot: None,
+            user: None,
             version: next_generation(),
             models: Default::default(),
         }
@@ -237,7 +239,8 @@ impl Dictionary {
     pub fn mount(&mut self, slot: &str, pack: Option<Pack>) -> Result<(), Reject> {
         match (slot, pack) {
             ("hot", p) if p.as_ref().is_none_or(|p| p.kind == Kind::Hot) => self.hot = p,
-            ("hot", _) | ("", _) => return Err(Reject::Resource),
+            ("user", p) if p.as_ref().is_none_or(|p| p.kind == Kind::Hot) => self.user = p,
+            ("hot", _) | ("user", _) | ("", _) => return Err(Reject::Resource),
             (_, Some(p)) if p.kind == Kind::Domain => {
                 self.domains.insert(slot.into(), p);
             }
@@ -259,6 +262,7 @@ impl Lexicon for Dictionary {
             .iter()
             .chain(self.domains.values())
             .chain(&self.hot)
+            .chain(&self.user)
     }
     fn generation(&self) -> u64 {
         self.version

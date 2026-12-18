@@ -18,16 +18,16 @@ use uuid::Uuid;
 mod hot;
 pub use hot::Hotwords;
 
-const INPUT_LIMIT: usize = 8 << 20;
-const STORE_LIMIT: usize = 64 << 20;
+pub(crate) const INPUT_LIMIT: usize = 8 << 20;
+pub(crate) const STORE_LIMIT: usize = 64 << 20;
 const ROW_LIMIT: usize = 150_000;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-struct Entry {
-    word: String,
+pub(crate) struct Entry {
+    pub(crate) word: String,
     #[serde(default, alias = "code")]
-    pinyin: String,
+    pub(crate) pinyin: String,
     #[serde(default = "default_weight", alias = "frequency", alias = "freq")]
-    weight: u32,
+    pub(crate) weight: u32,
 }
 fn default_weight() -> u32 {
     100
@@ -40,7 +40,9 @@ fn insert(rows: &mut Rows, entry: Entry, readings: Option<&Readings>) -> Result<
         (1..=256).contains(&word.len()) && !word.chars().any(char::is_control) && entry.weight > 0,
         "invalid word or weight"
     );
-    let code = if entry.pinyin.trim().is_empty() {
+    let code = if entry.pinyin.trim().is_empty() && readings.is_none() && !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic() || b == b' ') {
+        word.to_ascii_lowercase()
+    } else if entry.pinyin.trim().is_empty() {
         let table = readings.context("missing pinyin")?;
         word.chars()
             .map(|c| {
@@ -78,7 +80,7 @@ fn entries(rows: Rows) -> Vec<Entry> {
         .collect()
 }
 
-fn parse(text: &str, txt: bool, readings: Option<&Readings>) -> Result<Rows> {
+pub(crate) fn parse(text: &str, txt: bool, readings: Option<&Readings>) -> Result<Rows> {
     let text = text.trim_start_matches('\u{feff}').trim_start();
     let mut rows = Rows::new();
     if text.starts_with('[') {
@@ -176,7 +178,13 @@ fn compile(rows: &[Entry], kind: Kind) -> Result<Pack> {
     let digest = Sha256::digest(&bytes).into();
     Pack::load(bytes, digest).map_err(|_| anyhow::anyhow!("invalid OLX1 dictionary"))
 }
-fn read(path: &Path, limit: usize) -> Result<String> {
+pub(crate) fn parse_entries(text: &str, txt: bool, readings: Option<&Readings>) -> Result<Vec<Entry>> {
+    Ok(entries(parse(text, txt, readings)?))
+}
+pub(crate) fn compile_pack(rows: &[Entry], kind: Kind) -> Result<Pack> {
+    compile(rows, kind)
+}
+pub(crate) fn read_limited(path: &Path, limit: usize) -> Result<String> {
     let mut text = String::new();
     fs::File::open(path)?
         .take(limit as u64 + 1)
@@ -227,7 +235,7 @@ impl Domains {
             if !path.extension().is_some_and(|s| s == "json") {
                 continue;
             }
-            let domain: Domain = serde_json::from_str(&read(&path, STORE_LIMIT)?)?;
+            let domain: Domain = serde_json::from_str(&read_limited(&path, STORE_LIMIT)?)?;
             let id = domain.info.id;
             ensure!(
                 manager.path(id) == path && domain.info.count == domain.rows.len(),
@@ -269,7 +277,7 @@ impl Domains {
             "unsupported dictionary type"
         );
         let rows = entries(parse(
-            &read(path, INPUT_LIMIT)?,
+            &read_limited(path, INPUT_LIMIT)?,
             ext.ends_with(".txt"),
             readings,
         )?);
@@ -301,7 +309,7 @@ impl Domains {
         if info.enabled == enabled {
             return Ok(());
         }
-        let mut domain: Domain = serde_json::from_str(&read(&path, STORE_LIMIT)?)?;
+        let mut domain: Domain = serde_json::from_str(&read_limited(&path, STORE_LIMIT)?)?;
         ensure!(domain.info.id == id, "domain ID mismatch");
         let pack = enabled
             .then(|| compile(&domain.rows, Kind::Domain))
