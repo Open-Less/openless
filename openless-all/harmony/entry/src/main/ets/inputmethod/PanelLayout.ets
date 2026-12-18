@@ -1,4 +1,4 @@
-import { KEYBOARD_CHROME, DEFAULT_HEIGHT, ROW_GAP, KEY_GAP, DIGIT_EXTENSION } from './KeyboardMetrics';
+import { KEYBOARD_CHROME, DEFAULT_HEIGHT, ROW_GAP, KEY_GAP, DIGIT_EXTENSION, PILL_RAISE_VP } from './KeyboardMetrics';
 import { openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
@@ -174,7 +174,10 @@ class PanelLayout {
     // The safe area belongs to the native window, never to the typing rows.
     const inset = floating ? 0 : BOTTOM_SAFE_INSET_VP;
     const extra = digits && this.panelHeight === DEFAULT_HEIGHT ? DIGIT_EXTENSION : 0;
-    const requestedHeight = floating ? Math.round(304 * this.scale) : this.panelHeight + extra + inset;
+    // The raised pinyin pill floats above the candidate strip, so the window
+    // carries PILL_RAISE_VP of extra height for its band; key rows are sized
+    // below from the same total, so they never shrink when a draft appears.
+    const requestedHeight = floating ? Math.round(304 * this.scale) : this.panelHeight + extra + inset + PILL_RAISE_VP;
     // Toolbar and composition occupy the same slot; only the three row gaps are extra.
     // 65% remains a preferred safety cap, not permission to compress the
     // encoding/candidate header. Preserve 12vp rows on very short screens,
@@ -182,7 +185,7 @@ class PanelLayout {
     const minimumPanelVp = KEYBOARD_CHROME + inset + 3 * ROW_GAP + 4 * 12 + (floating ? 30 : 0);
     const maxPanelVp = Math.min(screen.height / density, requestedHeight,
       Math.max(minimumPanelVp, Math.floor(screen.height * 0.65 / density)));
-    const showNumberRow = digits && maxPanelVp - inset - (floating ? 30 : 0) >= 240;
+    const showNumberRow = digits && maxPanelVp - inset - PILL_RAISE_VP - (floating ? 30 : 0) >= 240;
     const rows = 4;
     this.width = floating ? Math.round(Math.min(screen.width * 0.9, 400 * this.scale * density)) : screen.width;
     const split = layout === 'split';
@@ -195,9 +198,9 @@ class PanelLayout {
     const keyWidth = (keyboardWidth - gaps * gap) / columns;
     // Do not cap fixed rows at 52vp or round each row down: the selected total
     // height must be used in full. Floating keeps its independent key-width cap.
-    const availableKeyHeight = (maxPanelVp - inset - KEYBOARD_CHROME - (floating ? 30 : 0) - (rows - 1) * ROW_GAP) / rows;
+    const availableKeyHeight = (maxPanelVp - inset - PILL_RAISE_VP - KEYBOARD_CHROME - (floating ? 30 : 0) - (rows - 1) * ROW_GAP) / rows;
     const keyHeight = Math.max(12, floating ? Math.min(keyWidth, availableKeyHeight) : availableKeyHeight);
-    const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + KEYBOARD_CHROME + (floating ? 30 : 0);
+    const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + PILL_RAISE_VP + KEYBOARD_CHROME + (floating ? 30 : 0);
     this.height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
     if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }

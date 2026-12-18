@@ -1,14 +1,16 @@
 // Shared by the native panel sizing pass and the ArkUI content tree (vp).
-// The header is an honest in-flow column inside the fixed panel: when a draft
-// exists it stacks 拼音条 (PREEDIT_HEIGHT) above the candidate strip
-// (CANDIDATE_HEIGHT) so the two never overlap or squeeze each other. It must
-// NOT float into a transparent top gutter (the old preedit chip was absolutely
-// positioned over the strip and leaned on the top gradient for headroom) —
-// the panel height is fixed by PanelLayout, so extra layout height is paid
-// from HEADER_HEIGHT itself, never by asking the window for more room.
+// The pinyin bar is a protruding pill that floats UP above the candidate
+// strip (Android-style), never shrinking into the candidate row: the header
+// ALWAYS reserves a PREEDIT_HEIGHT raise band at its top (empty when there
+// is no draft), so the candidate strip keeps its exact height and Y slot
+// with or without a composition. PanelLayout adds PILL_RAISE_VP of real
+// window height for that band; the pill itself is absolutely positioned
+// over the band, so no content ever depends on a transparent gutter.
 export const HEADER_HEIGHT: number = 54;
 export const PREEDIT_HEIGHT: number = 18;
 export const CANDIDATE_HEIGHT: number = HEADER_HEIGHT - PREEDIT_HEIGHT;
+// Extra window height reserved for the raised pinyin pill (the band above).
+export const PILL_RAISE_VP: number = PREEDIT_HEIGHT;
 export const KEYBOARD_CHROME: number = HEADER_HEIGHT + 6 + 4 + 8;
 // Widths of the Android expanded-candidate rails (ImeExpandedCandidates): a
 // 60dp syllable choice rail on the left, a 52dp action rail on the right.

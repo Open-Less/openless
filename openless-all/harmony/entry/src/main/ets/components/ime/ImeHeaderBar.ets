@@ -4,6 +4,8 @@ import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeToolIcon } from './ImeToolIcon'
 import { imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
 import { pinyinBoundaries, pinyinRemainder } from '../../inputmethod/PinyinSyllables'
+import { pinyinDisplayMap, PinyinDisplayMap } from '../../inputmethod/PanelPresentation'
+import { CANDIDATE_HEIGHT, HEADER_HEIGHT, PREEDIT_HEIGHT } from '../../inputmethod/KeyboardMetrics'
 import type { LiveRow } from '../../imeactor/ImeLiveController'
 
 interface CandidateItem {
@@ -280,64 +282,116 @@ export struct ImeHeaderBar {
   }
   private compositionChanged(): void {
     if (!this.draft && this.panel === '候选') this.panel = ''
+    this.followCaret()
   }
   private hasCandidates(): boolean {
     if (this.live) return this.rows.length > 0
     if (!this.chinese && this.english.length > 0) return true
     return this.words.length > 0
   }
+  @State private pillScroll: number = 0
+  private mapCache: PinyinDisplayMap | null = null
+  private mapFor: string = ''
+  // Display text with ' separators (never spaces) plus the caret translation
+  // between the raw preedit and the display string. Cached per draft.
+  private displayMap(): PinyinDisplayMap {
+    if (this.mapFor !== this.draft) {
+      this.mapFor = this.draft
+      this.mapCache = pinyinDisplayMap(this.draft)
+    }
+    return this.mapCache as PinyinDisplayMap
+  }
   private caretAt(): number {
     const count = Array.from(this.draft).length
-    return this.cursor < 0 ? count : Math.min(this.cursor, count)
+    const raw = this.cursor < 0 ? count : Math.min(this.cursor, count)
+    const map = this.displayMap()
+    return raw >= 0 && raw < map.rawToDisplay.length ? map.rawToDisplay[raw] : Array.from(map.display).length
   }
-  // Tapping the pinyin bar enters editing (Android onPreeditCursor): it moves
-  // the draft caret to the tapped letter. It must never commit the raw
-  // spelling — picking a candidate (or the raw row among them) is the only
-  // way text reaches the host.
-  private pinyinTouch(e: TouchEvent): void {
+  // Per-character hit boxes at a fixed 12vp advance: tapping a box puts the
+  // caret before/after that char (left/right half), exactly like tapping a
+  // text field. The old whole-bar estimate divided by a guessed 7.5vp advance
+  // and ignored that the displayed text carried syllable spaces, so taps
+  // landed on the wrong letter and later edits hit the tail.
+  private charTouch(e: TouchEvent, index: number): void {
     if (e.type !== TouchType.Up) return
     const p = e.changedTouches[0]
     if (!p) return
-    const count = Array.from(this.draft).length
-    // 13vp Latin advances ≈7.5vp; the pill carries 9vp of leading padding.
-    const position = Math.max(0, Math.min(count, Math.round((p.x - 9) / 7.5)))
-    session.movePreeditCursor(position)
+    const map = this.displayMap()
+    const displayCaret = p.x < 6 ? index : index + 1
+    const raw = displayCaret >= 0 && displayCaret < map.displayToRaw.length ? map.displayToRaw[displayCaret] : Array.from(this.draft).length
+    session.movePreeditCursor(raw)
+    this.followCaret()
+  }
+  private followCaret(): void {
+    const caret = this.caretAt()
+    const target = Math.max(0, caret * 12 - 48)
+    if (Math.abs(target - this.pillScroll) < 1) return
+    this.pillScroll = target
+    this.pinyinScroller.scrollTo({ xOffset: target, yOffset: 0 })
+  }
+  private pinyinScroller: Scroller = new Scroller()
+  @Builder charCell(ch: string, index: number, caret: boolean, separator: boolean) {
+    Row() {
+      if (caret) {
+        Text('│').fontSize('13vp').fontColor(ImeTheme.accent).width(3).height(PREEDIT_HEIGHT)
+          .textAlign(TextAlign.Center).maxLines(1)
+      }
+      Text(ch === "'" && separator ? "'" : ch).fontSize('13vp')
+        .fontColor(separator ? ImeTheme.secondary : ImeTheme.label)
+        .width(12).height(PREEDIT_HEIGHT).textAlign(TextAlign.Center).maxLines(1)
+        .onTouch((e: TouchEvent) => this.charTouch(e, index))
+        .accessibilityText(`拼音字符 ${index + 1}`)
+    }
   }
   @Builder pinyinBar() {
-    Row() {
-      Text() {
-        Span(Array.from(this.draft).slice(0, this.caretAt()).join('')).fontColor(ImeTheme.label)
-        Span('│').fontColor(ImeTheme.accent)
-        Span(Array.from(this.draft).slice(this.caretAt()).join('')).fontColor(ImeTheme.label)
-      }.fontSize('13vp').layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        .padding({ left: 9, right: 9 }).onTouch((e: TouchEvent) => this.pinyinTouch(e))
-        .accessibilityText(`编辑拼音，光标 ${this.caretAt()}：${this.draft}`)
-      Text('清除').fontSize('11vp').fontColor(ImeTheme.secondary).width(36).height(18)
+    Row({ space: 4 }) {
+      Scroll(this.pinyinScroller) {
+        Row() {
+          if (this.caretAt() === 0) {
+            Text('│').fontSize('13vp').fontColor(ImeTheme.accent).width(3).height(PREEDIT_HEIGHT)
+              .textAlign(TextAlign.Center).maxLines(1)
+          }
+          ForEach(Array.from(this.displayMap().display), (ch: string, index: number) => {
+            this.charCell(ch, index, this.caretAt() === index + 1, ch === "'")
+          }, (ch: string, index: number) => `pc:${index}:${ch}`)
+        }.height(PREEDIT_HEIGHT)
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+        .width(this.pillWidth()).height(PREEDIT_HEIGHT)
+        .hitTestBehavior(HitTestMode.Default)
+      Text('✕').fontSize(11).fontColor(ImeTheme.secondary).width(22).height(PREEDIT_HEIGHT)
         .textAlign(TextAlign.Center).onClick(() => session.clearPreedit(this.draft))
         .accessibilityText('清除编码')
-    }.width('100%').height(18)
+    }.alignItems(VerticalAlign.Center)
+  }
+  private pillWidth(): number {
+    const len = Array.from(this.displayMap().display).length
+    return Math.min(320, Math.max(48, len * 12 + 8))
   }
   build() {
-    // In-flow header (54vp total, shared with PanelLayout): the pinyin bar
-    // stacks above the candidate strip inside the fixed panel height. No
-    // element floats into a transparent top gutter, so nothing asks the
-    // window for extra upward room and the two rows can never overlap.
+    // The pinyin pill floats UP above the candidate strip (Android-style
+    // protruding bar) instead of shrinking into the header: it is absolutely
+    // positioned over a reserved raise band at the top of the panel, so the
+    // candidate row keeps its exact height and Y position whether or not a
+    // draft exists. PanelLayout reserves PILL_RAISE_VP of window height for
+    // that band. See KeyboardMetrics.
     Stack({ alignContent: Alignment.TopStart }) {
       Column() {
         if (this.draft && (!this.panel || this.panel === '候选')) {
-          this.pinyinBar()
+          // Reserved raise band: keeps the candidate row at its fixed slot.
+          Row().width('100%').height(PREEDIT_HEIGHT)
           Row() {
             if (!this.hasCandidates()) this.brandSlot(30)
-            Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(36)
-            Text(this.panel === '候选' ? '⌃' : '⌄').fontSize(22).width(44).height(36).textAlign(TextAlign.Center)
+            Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
+            Text(this.panel === '候选' ? '⌃' : '⌄').fontSize(22).width(44).height(CANDIDATE_HEIGHT).textAlign(TextAlign.Center)
               .onClick(() => { this.panel = this.panel ? '' : '候选' })
-          }.height(36).width('100%')
+          }.height(CANDIDATE_HEIGHT).width('100%')
         } else if (!this.panel && this.hasCandidates()) {
           // Candidates own the row: the brand icon (Android updateControls)
           // is hidden so every horizontal vp goes to the strip.
+          Row().width('100%').height(PREEDIT_HEIGHT)
           Row() {
-            Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(36)
-          }.height(36).width('100%')
+            Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
+          }.height(CANDIDATE_HEIGHT).width('100%')
         } else {
           Row() {
             this.brandSlot(30)
@@ -357,11 +411,21 @@ export struct ImeHeaderBar {
               .accessibilityText('收起键盘').onClick(() => session.hide())
           }.height(38).width('100%').justifyContent(FlexAlign.SpaceBetween).padding({ left: 4, right: 4 })
         }
-      }.height(54).width('100%').justifyContent(FlexAlign.Center)
+      }.height(HEADER_HEIGHT).width('100%').justifyContent(FlexAlign.Center)
+      if (this.draft && (!this.panel || this.panel === '候选')) {
+        Row() {
+          this.pinyinBar()
+        }.position({ x: 4, y: 0 }).width(this.pillWidth() + 38).height(PREEDIT_HEIGHT)
+          .padding({ left: 6, right: 4 })
+          .backgroundColor(ImeTheme.elevated).borderRadius(9)
+          .border({ width: 1, color: ImeTheme.separator })
+          .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
+          .hitTestBehavior(HitTestMode.Block)
+      }
       // Invisible full-height swipe strip above the header row: owns the
       // header PanGesture so candidate taps/scrolls underneath are never
       // intercepted by gesture arbitration.
-      Row().width('100%').height(54).hitTestBehavior(HitTestMode.Transparent)
+      Row().width('100%').height(HEADER_HEIGHT).hitTestBehavior(HitTestMode.Transparent)
         .gesture(PanGesture({ direction: PanDirection.All, distance: 40 })
           .onActionEnd((event: GestureEvent) => {
             const dx = event.offsetX
@@ -369,6 +433,6 @@ export struct ImeHeaderBar {
             if (dy > 100 && dy > Math.abs(dx) * 1.2) session.hide()
             else if (Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 1.4) this.onStep(dx < 0 ? 1 : -1)
           }))
-    }.height(54).width('100%')
+    }.height(HEADER_HEIGHT).width('100%')
   }
 }

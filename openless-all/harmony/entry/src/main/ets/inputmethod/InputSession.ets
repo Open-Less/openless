@@ -562,16 +562,25 @@ class InputSession {
    */
   movePreeditCursor(position: number): void {
     if (this.liveQuarantined) return;
-    const count = Array.from(imeStorage.get<string>('preedit') || '').length;
+    const preedit = imeStorage.get<string>('preedit') || '';
+    const count = Array.from(preedit).length;
     const clamped = Math.max(0, Math.min(count, Math.trunc(position)));
     if (this.live) { this.live.setDraftCursor(clamped); return; }
-    this.rimeCursorFor = (imeStorage.get<string>('preedit') || '') === this.encoding ? clamped : -1;
-    imeStorage.setOrCreate('draftCursor', clamped >= count ? -1 : clamped);
+    // The legacy caret indexes the decoder encoding (no spaces), while the
+    // published preedit keeps Rime's syllable spaces ("wo hen"). Mapping a
+    // preedit index straight onto the encoding (and calling it valid only when
+    // the strings are identical, which they almost never are) left the caret
+    // stuck at the end, so inserts/backspaces always hit the tail. Convert
+    // preedit -> encoding by stripping the spaces before the caret.
+    const before = Array.from(preedit).slice(0, clamped).join('');
+    const encodingCursor = Array.from(before.replace(/[ \t\r\n]/g, '')).length;
+    this.rimeCursorFor = encodingCursor >= this.encoding.length ? -1 : encodingCursor;
+    imeStorage.setOrCreate('draftCursor', encodingCursor >= this.encoding.length ? -1 : encodingCursor);
   }
   /** Current legacy-Rime caret, or -1 for end-of-encoding. */
   preeditCursor(): number {
     if (this.live) return imeStorage.get<number>('draftCursor') ?? -1;
-    return (imeStorage.get<string>('preedit') || '') === this.encoding ? this.rimeCursorFor : -1;
+    return this.rimeCursorFor;
   }
   /**
    * Insert [text] into the legacy Rime encoding at the pinyin caret, then
@@ -1676,12 +1685,13 @@ class InputSession {
     if(this.liveQuarantined)return;
     if(this.live){this.live.input(text);return;}
     this.maybeStartLive();
-    if (imeStorage.get<boolean>('chinese') && /^[a-z]$/i.test(text)) {
+    if (imeStorage.get<boolean>('chinese') && /^[a-z']$/i.test(text) && this.encoding) {
       const cursor = this.preeditCursor();
-      if (cursor >= 0 && cursor < Array.from(this.encoding).length && this.encoding) {
+      if (cursor >= 0 && cursor < Array.from(this.encoding).length) {
         this.insertAtPreeditCursor(text);
         return;
       }
+      if (text === "'") { this.rimeOperation('literal', text); return; }
       this.rimeOperation('key', text.toLowerCase().charCodeAt(0).toString());
       return;
     }
@@ -1845,6 +1855,22 @@ class InputSession {
   }
 
   backspace(repeat: boolean = false, handwriting: boolean = false): void {
+    // Mid-encoding caret (legacy Rime): delete the letter before the caret by
+    // rebuilding the encoding without it. Handles held-key repeats too — the
+    // caret follows each deletion. Must run before the repeat guard, which
+    // exists for the ordinary Rime backspace path below.
+    if (this.liveQuarantined) return;
+    if (!this.live && imeStorage.get<boolean>('chinese')) {
+      const cursor = this.preeditCursor();
+      if (cursor > 0 && cursor < this.encoding.length) {
+        if (repeat && (!this.deleteHeld || this.repeatPending)) return;
+        this.playKeySound('function');
+        const points = Array.from(this.encoding);
+        const target = points.slice(0, cursor - 1).concat(points.slice(cursor)).join('');
+        this.rebuildEncoding(target, cursor - 1);
+        return;
+      }
+    }
     if (!repeat && !imeStorage.get<boolean>('chinese') && !this.live) {
       // English word tracking follows the last letters behind the caret.
       if (this.englishWord.length <= 1) this.clearEnglishWord();
@@ -1861,17 +1887,6 @@ class InputSession {
     const press = this.deletePress;
     const valid = (): boolean => !repeat || (this.deleteHeld && press === this.deletePress);
     if(this.live){this.live.backspace(repeat ? valid : undefined, !handwriting);return;}
-    // Mid-encoding caret: delete the letter before the caret by rebuilding
-    // the encoding without it (Android draft-cursor backspace).
-    if (!repeat && imeStorage.get<boolean>('chinese')) {
-      const cursor = this.preeditCursor();
-      if (cursor > 0 && cursor < this.encoding.length) {
-        const points = Array.from(this.encoding);
-        const target = points.slice(0, cursor - 1).concat(points.slice(cursor)).join('');
-        this.rebuildEncoding(target, cursor - 1);
-        return;
-      }
-    }
     if (repeat) this.repeatPending = true;
     this.rimeOperation('backspace', '', false, undefined, undefined, undefined, valid,
       (): void => { if (repeat) this.repeatPending = false; });
@@ -2384,7 +2399,10 @@ class InputSession {
   clearPreedit(expectedPreedit: string): void {
     if (this.liveQuarantined) return;
     if (this.live) {
-      if (expectedPreedit && expectedPreedit === this.liveRaw) this.live.clearField(false, expectedPreedit);
+      // The pinyin-bar ✕ is an explicit reset to the empty state, so it asks
+      // the controller to drop the draft AND its undo (clear_recall) row;
+      // the host-text clear path (actorClearField) keeps that row.
+      if (expectedPreedit && expectedPreedit === this.liveRaw) this.live.clearField(false, expectedPreedit, false);
       return;
     }
     const revision = this.preeditActionRevision(expectedPreedit);

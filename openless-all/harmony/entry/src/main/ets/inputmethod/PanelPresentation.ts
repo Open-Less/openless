@@ -18,6 +18,60 @@ export function displayPinyin(raw: string): string {
   return raw.split(/['’\s]+/).map((part: string) => segmentPinyin(part)).join("'");
 }
 
+/**
+ * Raw preedit -> display text for the pinyin bar, plus the raw caret each
+ * displayed caret position belongs to. Rime's `preedit` separates syllables
+ * with spaces while the decoder `encoding` carries no spaces at all, so the
+ * caret must be translated through this mapping instead of being reused as
+ * an index into either string. User-typed apostrophes are real encoding
+ * characters and stay 1:1; only inserted separators are synthetic.
+ */
+export interface PinyinDisplayMap {
+  display: string;
+  /** rawToDisplay[rawCaret] = displayCaret, for rawCaret 0..raw.length. */
+  rawToDisplay: number[];
+  /** displayToRaw[displayCaret] = rawCaret, for displayCaret 0..display.length. */
+  displayToRaw: number[];
+}
+
+export function pinyinDisplayMap(raw: string): PinyinDisplayMap {
+  const display = displayPinyin(raw);
+  const rawPoints = Array.from(raw);
+  const displayPoints = Array.from(display);
+  const rawToDisplay: number[] = [];
+  const displayToRaw: number[] = [];
+  // displayToRaw[0]: a caret before the first displayed char is raw 0 unless
+  // the display starts with synthetic separators (never happens: separators
+  // only sit between syllables), so 0 is always right here.
+  displayToRaw.push(0);
+  let d = 0;
+  for (let r = 0; r < rawPoints.length; r++) {
+    const rc = rawPoints[r];
+    if (rc === ' ' || rc === '\t' || rc === '\n' || rc === '\r') {
+      // Whitespace run in the raw preedit: collapse to one synthetic "'".
+      rawToDisplay[r] = d;
+      if (d < displayPoints.length && displayPoints[d] === "'") {
+        d++;
+        displayToRaw[d] = r + 1;
+      }
+      continue;
+    }
+    rawToDisplay[r] = d;
+    if (d < displayPoints.length) {
+      if (displayPoints[d] === "'" && rc !== "'" && rc !== '’') {
+        // Synthetic separator inserted by segmentation inside a run.
+        d++;
+        displayToRaw[d] = r;
+      }
+      d++;
+      if (d <= displayPoints.length) displayToRaw[d] = r + 1;
+    }
+  }
+  rawToDisplay[rawPoints.length] = d;
+  for (let i = displayToRaw.length; i <= displayPoints.length; i++) displayToRaw[i] = rawToDisplay[rawPoints.length];
+  return { display: display, rawToDisplay: rawToDisplay, displayToRaw: displayToRaw };
+}
+
 function segmentPinyin(raw: string): string {
   const code = raw.toLowerCase();
   const next: number[] = [];

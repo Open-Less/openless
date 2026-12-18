@@ -84,8 +84,10 @@ struct InputMethodPanel {
       session.releaseVoiceHold()
     }
   }
-  // The extension already converted panel pixels to vp. Reserve the bottom inset once.
-  private body(): number { return Math.max(0, this.heightVp - this.inset - 54 - 8) }
+  // The extension already converted panel pixels to vp. Reserve the bottom
+  // inset once, plus the raised pinyin pill band (PILL_RAISE_VP) and the
+  // 54vp header, so keys never move when the pill appears.
+  private body(): number { return Math.max(0, this.heightVp - this.inset - 54 - 8 - 18) }
   private numbers(): boolean { return this.digits && this.fits && this.body() >= 154 }
   // Android splits the letter grid into equal rows, so an enabled number row is a
   // full key row instead of a short strip. The numeric layer also has five rows.
@@ -131,9 +133,9 @@ struct InputMethodPanel {
       }
     }.width('100%').height('100%').padding({ left: 5, right: 5 })
     .onTouch((e: TouchEvent) => this.rootTouch(e))
-    // Opaque from the top edge: the header is in-flow content, so the panel
-    // never leans on a transparent gutter for headroom (Android keeps the
-    // pinyin pill inside its own measured headroom row).
+    // The pinyin pill floats up into the reserved raise band at the very top
+    // of the panel (PanelLayout sized the window for it), so keys and the
+    // candidate strip keep their exact positions with or without a draft.
     .linearGradient({ direction: GradientDirection.Bottom, colors: [[ImeTheme.keyboard, 0],
       [ImeTheme.keyboard, this.mode === 'voice' ? 0 : 16 / this.heightVp], [ImeTheme.keyboard, 1]] })
   }

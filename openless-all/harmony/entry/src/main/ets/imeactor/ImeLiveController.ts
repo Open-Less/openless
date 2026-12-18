@@ -83,7 +83,7 @@ export class ImeLiveController {
   private clearFieldRestoring:boolean=false;
   private clearDraftCursor:number=-1;
   private clearDraftLiteral:boolean=false;
-  clearField(restore:boolean=false, expectedDraft?:string):void {
+  clearField(restore:boolean=false, expectedDraft?:string, keepUndo:boolean=true):void {
     if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{
       this.lastSpaceAt=0;
       if(!restore)await this.refresh(await this.capture());
@@ -94,7 +94,7 @@ export class ImeLiveController {
       const result=await this.command({command:restore?'restore_clear_field':'clear_field'},true,false);
       if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,[],'清空/恢复凭据不可用');return;}
       if(restore&&this.raw){this.draftCursor=this.clearDraftCursor;this.literalDraft=this.clearDraftLiteral;await this.query(sequence,false);this.paintStudio();return;}
-      if(hadDraft&&!restore){this.raw='';this.ink=[];this.samples=[];this.literalDraft=false;this.draftCursor=-1;this.rows=[{id:'clear_recall',text:'撤销清空草稿（15秒）',revision:this.revision}];this.render(this.raw,this.rows,'已清除拼音草稿，未修改宿主');this.paintStudio();return;}
+      if(hadDraft&&!restore){this.raw='';this.ink=[];this.samples=[];this.literalDraft=false;this.draftCursor=-1;this.rows=keepUndo?[{id:'clear_recall',text:'撤销清空草稿（15秒）',revision:this.revision}]:[];this.render(this.raw,this.rows,keepUndo?'已清除拼音草稿，未修改宿主':'已清除拼音与候选');this.paintStudio();return;}
       this.clearFieldWriting=true;this.clearFieldRestoring=restore;
       try{await this.drain(this.focus);}finally{this.clearFieldWriting=false;this.clearFieldRestoring=false;}
     });
