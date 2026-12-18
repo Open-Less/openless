@@ -62,6 +62,7 @@ internal fun VocabularyOverlays(
     val panel = state.panel
     val menu = panel == VocabularyPanel.Menu
     val cancel = { send(VocabularyAction.Cancel) }
+    val syncLabel = if (syncAvailable) "Sync to keyboard" else "Sync to keyboard (unavailable)"
     // Keep the actual button mounted through the OpenLess portal. Its measured slot is paint-free.
     if (!state.selecting && anchor != null) {
         val available = state.words.isNotEmpty() && !state.locked
@@ -71,7 +72,7 @@ internal fun VocabularyOverlays(
                 enabled = !state.locked && (menu || panel == VocabularyPanel.None),
                 actions = listOf(
                     MenuAction("Select words", state.visible.isNotEmpty() && !state.locked),
-                    MenuAction("Sync to keyboard", syncAvailable && !state.locked),
+                    MenuAction(syncLabel, syncAvailable && !state.locked),
                     MenuAction("Clear dictionary", available, destructive = true),
                     MenuAction("Cancel", !state.locked),
                 ),

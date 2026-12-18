@@ -135,6 +135,7 @@ internal fun VocabularySecondaryContent(
                     edgeColor = t.colors.canvas,
                     destructiveContentColor = t.colors.error,
                     disabledContentColor = t.colors.disabledContent,
+                    shareAvailable = shareAvailable,
                     shareEnabled = active && shareAvailable,
                     deleteEnabled = active,
                     onShare = { send(VocabularyAction.Share) },
