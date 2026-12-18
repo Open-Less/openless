@@ -7,6 +7,7 @@ import { vibrator } from '@kit.SensorServiceKit';
 import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
 import { ImeVocabulary } from '../data/ImeVocabulary';
 import { preferences } from '@kit.ArkData';
+import { fileIo } from '@kit.CoreFileKit';
 import { RecordingStyle, VoiceClient } from './VoiceClient';
 import { englishPredictions } from './EnglishPredict';
 import { SpeechFrame, SpeechWord } from '../imeactor/ImeSpeechDraft';
@@ -15,6 +16,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
 import { ImeSecurityPolicy, IME_SECURITY_UNKNOWN } from './ImeSecurityPolicy';
 import { IME_TOOL_ORDER, IME_TOOLBAR_DEFAULT, IME_TOOLBAR_SLOTS, imeToolKnown, imeToolbarActionKnown } from './ImeTools';
+import { encodePhotoForOcr, ImeOcrBlock, imeOcrReadiness, recognizePhoto } from './ImePhotoOcr';
 
 import nativeHost from 'libopenless_harmony.so';
 import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
@@ -95,6 +97,13 @@ class InputPanelState {
   englishCandidates: string[] = [];
   voiceText: string = '';
   voiceLevel: number = 0;
+  photoPhase: string = 'idle';
+  photoPath: string = '';
+  photoStatus: string = '';
+  photoBlocks: string[] = [];
+  photoSelected: number[] = [];
+  photoPolished: string = '';
+  photoBusy: boolean = false;
   pendingCommit: boolean = false;
   writeInFlight: boolean = false;
   commitNeedsConfirmation: boolean = false;
@@ -3016,6 +3025,140 @@ class InputSession {
     imeStorage.setOrCreate('speechWordRevision', '');
     imeStorage.setOrCreate('voiceLevel', 0);
     if (phase !== 'idle') imeStorage.setOrCreate('status', '录音已取消');
+  }
+
+  /**
+   * Photo input (Android ImeCameraOcrOverlay parity). The IME extension has
+   * no UIAbility, so the system camera is launched from ImePhotoCaptureAbility
+   * (main-app process); the JPEG lands in the shared data-group sandbox and
+   * this session OCRs it through the native `ime_ocr` command. Result blocks
+   * stay editable here; nothing reaches the host editor until the user taps
+   * 直接上屏 / 润色后上屏.
+   */
+  private photoSequence: number = 0;
+  private photoBlocksData: ImeOcrBlock[] = [];
+
+  async openPhotoCapture(): Promise<void> {
+    const context = this.context;
+    if (!context) { imeStorage.setOrCreate('photoStatus', '输入法会话未就绪，请重新聚焦输入框'); return; }
+    if (!this.requireFullAccess('拍照输入')) return;
+    const sequence: number = ++this.photoSequence;
+    imeStorage.setOrCreate('photoPhase', 'capturing');
+    imeStorage.setOrCreate('photoBusy', true);
+    imeStorage.setOrCreate('photoStatus', '正在打开系统相机…');
+    const dir: string = await imeGroupDir(context);
+    if (sequence !== this.photoSequence) return;
+    try {
+      await context.startAbility({ bundleName: 'openless.hm.com', abilityName: 'ImePhotoCaptureAbility' });
+    } catch (_) {
+      imeStorage.setOrCreate('photoPhase', 'blocked');
+      imeStorage.setOrCreate('photoBusy', false);
+      imeStorage.setOrCreate('photoStatus', '系统相机界面不可用，请检查相机权限后重试');
+      return;
+    }
+    imeStorage.setOrCreate('photoBusy', false);
+    imeStorage.setOrCreate('photoStatus', '拍照中…拍完返回输入框后将自动识别');
+  }
+
+  /** Called when the photo panel (re)appears: ingest a fresh capture. */
+  async refreshPhotoResult(): Promise<void> {
+    const context = this.context;
+    if (!context) return;
+    if (imeStorage.get<boolean>('photoBusy')) return;
+    const dir: string = await imeGroupDir(context);
+    const path: string = (dir.endsWith('/') ? dir : dir + '/') + 'ime-photo.jpg';
+    const sequence: number = ++this.photoSequence;
+    let size: number = 0;
+    try { size = fileIo.statSync(path).size; } catch (_) { size = 0; }
+    const known: string = imeStorage.get<string>('photoPath') || '';
+    if (size <= 0) {
+      if (imeStorage.get<string>('photoPhase') === 'capturing') {
+        imeStorage.setOrCreate('photoPhase', 'idle');
+        imeStorage.setOrCreate('photoStatus', '尚未拍照：点击“拍照”打开系统相机');
+      }
+      return;
+    }
+    if (known === path && (imeStorage.get<string[]>('photoBlocks') || []).length > 0) return;
+    imeStorage.setOrCreate('photoBusy', true);
+    imeStorage.setOrCreate('photoPhase', 'recognizing');
+    imeStorage.setOrCreate('photoStatus', '正在识别照片文字…');
+    imeStorage.setOrCreate('photoPath', path);
+    try {
+      const readiness = await imeOcrReadiness();
+      if (sequence !== this.photoSequence) return;
+      if (!readiness.ready) {
+        imeStorage.setOrCreate('photoPhase', 'blocked');
+        imeStorage.setOrCreate('photoStatus', readiness.message);
+        return;
+      }
+      const frame = await encodePhotoForOcr(path);
+      if (sequence !== this.photoSequence) return;
+      const blocks: ImeOcrBlock[] = await recognizePhoto(frame);
+      if (sequence !== this.photoSequence) return;
+      this.photoBlocksData = blocks;
+      imeStorage.setOrCreate('photoBlocks', blocks.map((block: ImeOcrBlock) => block.text));
+      imeStorage.setOrCreate('photoSelected', blocks.map((_block: ImeOcrBlock, index: number) => index));
+      imeStorage.setOrCreate('photoPolished', '');
+      imeStorage.setOrCreate('photoPhase', blocks.length > 0 ? 'result' : 'blocked');
+      imeStorage.setOrCreate('photoStatus', blocks.length > 0 ?
+        `识别到 ${blocks.length} 行文字，勾选要上屏的行` : '照片里没有识别到文字，可重拍或更换角度');
+    } catch (error) {
+      if (sequence !== this.photoSequence) return;
+      const detail: string = error instanceof Error ? error.message : String(error);
+      imeStorage.setOrCreate('photoPhase', 'blocked');
+      imeStorage.setOrCreate('photoStatus', '识别失败：' + detail);
+    } finally {
+      if (sequence === this.photoSequence) imeStorage.setOrCreate('photoBusy', false);
+    }
+  }
+
+  photoToggleBlock(index: number): void {
+    const selected: number[] = (imeStorage.get<number[]>('photoSelected') || []).slice();
+    const at: number = selected.indexOf(index);
+    if (at >= 0) selected.splice(at, 1);
+    else selected.push(index);
+    selected.sort((a: number, b: number) => a - b);
+    imeStorage.setOrCreate('photoSelected', selected);
+    imeStorage.setOrCreate('photoPolished', '');
+  }
+
+  photoSelectAll(): void {
+    const count: number = this.photoBlocksData.length;
+    const all: number[] = [];
+    for (let i: number = 0; i < count; i++) all.push(i);
+    const current: number[] = imeStorage.get<number[]>('photoSelected') || [];
+    imeStorage.setOrCreate('photoSelected', current.length === count ? [] : all);
+  }
+
+  photoSelectedText(): string {
+    const selected: Set<number> = new Set<number>(imeStorage.get<number[]>('photoSelected') || []);
+    const parts: string[] = [];
+    this.photoBlocksData.forEach((block: ImeOcrBlock, index: number) => {
+      if (selected.has(index)) parts.push(block.text.trim());
+    });
+    return parts.join('\n').trim();
+  }
+
+  /** Polish the selected OCR text locally (same lane as the AI panel). */
+  photoPolish(): void {
+    const source: string = this.photoSelectedText();
+    if (!source) { imeStorage.setOrCreate('photoStatus', '请先勾选要润色的行'); return; }
+    const polished: string = this.localPolishText(source);
+    imeStorage.setOrCreate('photoPolished', polished || source);
+    imeStorage.setOrCreate('photoStatus', polished ? '已润色（本地），点“润色后上屏”写入' : '原文已规整，点“润色后上屏”写入');
+  }
+
+  photoCommit(polished: boolean): void {
+    const text: string = polished ?
+      (imeStorage.get<string>('photoPolished') || this.photoSelectedText()) : this.photoSelectedText();
+    if (!text) { imeStorage.setOrCreate('photoStatus', '没有可上屏的文字，请先勾选行'); return; }
+    if (!this.voiceAllowed() || !this.fullAccess()) {
+      imeStorage.setOrCreate('photoStatus', '当前输入框不可写入：请确认普通文本框并开启完全访问');
+      return;
+    }
+    this.applyAssistantText(text, false);
+    imeStorage.setOrCreate('photoStatus', '已上屏');
+    imeStorage.setOrCreate('photoPhase', 'idle');
   }
 
   hide(): void {

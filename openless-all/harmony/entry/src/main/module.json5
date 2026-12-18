@@ -24,6 +24,14 @@
         "startWindowBackground": "$color:start_window_background"
       },
       {
+        "name": "ImePhotoCaptureAbility",
+        "srcEntry": "./ets/entryability/ImePhotoCaptureAbility.ets",
+        "exported": false,
+        "label": "$string:app_name",
+        "startWindowIcon": "$media:openless_icon",
+        "startWindowBackground": "$color:start_window_background"
+      },
+      {
         "name": "ImeSystemDataAbility",
         "srcEntry": "./ets/entryability/ImeSystemDataAbility.ets",
         "exported": false,
@@ -86,6 +94,14 @@
       },
       {
         "name": "ohos.permission.VIBRATE"
+      },
+      {
+        "name": "ohos.permission.CAMERA",
+        "reason": "$string:camera_reason",
+        "usedScene": {
+          "abilities": ["ImePhotoCaptureAbility"],
+          "when": "inuse"
+        }
       },
       {
         "name": "ohos.permission.MICROPHONE",

@@ -11,13 +11,32 @@ import { switchKeyboardMode } from '../../inputmethod/ImeKeyboardMode'
 import { ImeModeSwitcher } from './ImeModeSwitcher'
 import { IME_TOOLS, ImeToolSpec, imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
 
+/**
+ * Voice input page, Android ImeVoicePanel parity:
+ * status line → mode-hint line → mode-chip row (RAW / 速记 / 云笔记 / 取消) →
+ * ONE large centred mic disc that owns the rest of the panel height →
+ * @ / 换行 / ⌫ footer. No header bar of its own: the keyboard header above
+ * (candidate strip excluded) already carries the tool slots, and Android's
+ * panel only re-hosts that same 40dp header — here the compact voice window
+ * must stay clean, so the page starts straight at the status line.
+ *
+ * The disc is the recording button: tap idle starts, tap recording finishes
+ * (ordinary dictation auto-inserts in InputSession; polish/translate intents
+ * land in review, where a tap confirms = 上屏). While recording the disc
+ * keeps the error-recording colour and two rings breathe with the published
+ * voiceLevel (0..1); 复制 only appears in preview_only / outcome_unknown.
+ */
 @Component
 export struct ImeVoice {
   @Link panel: string
   @Prop compact: boolean = false
   @LocalStorageProp('voicePhase') phase: string = 'idle'
   @LocalStorageProp('voiceText') transcript: string = ''
+  @LocalStorageProp('voiceLevel') level: number = 0
   @LocalStorageProp('status') status: string = ''
+  // Intent chosen by a mode chip while idle; applied when that take stops.
+  // (InputSession.stopVoice carries polish/translate intents; RAW is ''.)
+  @State private pendingIntent: string = ''
   aboutToDisappear(): void {
     // Panel switches (hold-to-talk page swap) must not cancel a live hold;
     // the space-bar release / panel root touch decides when recording ends.
@@ -26,37 +45,131 @@ export struct ImeVoice {
   private canCopy(): boolean {
     return this.phase === 'preview_only' || this.phase === 'outcome_unknown'
   }
-  private record(): void {
-    if (this.phase === 'idle') session.startVoice()
-    else if (this.phase === 'recording') session.stopVoice()
-    else if (this.phase === 'review') session.confirmVoice()
+  private recording(): boolean {
+    return this.phase === 'recording' || this.phase === 'starting'
+  }
+  private processing(): boolean {
+    return this.phase === 'processing' || this.phase === 'inserting'
+  }
+  private level01(): number {
+    const value: number = this.level;
+    return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+  }
+  private micSize(): number {
+    // Android resizeVoiceButton: the disc takes the body height left after
+    // status/chips/footer, clamped to 190dp, and 150dp on small heights.
+    return this.compact ? (this.recording() ? 104 : 92) : 150;
+  }
+  private ringSize(): number {
+    return this.micSize() + 14 + 22 * this.level01();
+  }
+  private ring2Size(): number {
+    return this.micSize() + 30 + 38 * this.level01();
+  }
+  private statusText(): string {
+    if (this.canCopy()) return this.status;
+    if (this.transcript) return this.transcript;
+    if (this.phase === 'recording') return '正在聆听…';
+    if (this.phase === 'starting') return '正在准备麦克风…';
+    if (this.phase === 'processing') return '正在识别…';
+    if (this.phase === 'review') return '识别完成，点麦克风确认上屏';
+    return this.status;
+  }
+  private micTap(): void {
+    if (this.canCopy()) { session.copyVoice(); return; }
+    if (this.phase === 'idle') session.startVoice();
+    else if (this.phase === 'recording') { session.stopVoice(this.pendingIntent); this.pendingIntent = ''; }
+    else if (this.phase === 'review') session.confirmVoice();
+  }
+  /** RAW chip: plain dictation — starts a take when idle, finishes as-is. */
+  private rawFinish(): void {
+    if (this.phase === 'idle') { this.pendingIntent = ''; session.startVoice(); }
+    else if (this.recording()) { session.stopVoice(); this.pendingIntent = ''; }
+  }
+  /** 速记 chip: quietly polished note (InputSession 'polish' intent). */
+  private polishFinish(): void {
+    if (this.phase === 'idle') { this.pendingIntent = 'polish'; session.startVoice(); }
+    else if (this.recording()) { session.stopVoice('polish'); this.pendingIntent = ''; }
+  }
+  /** 云笔记 chip: cloud/translate intent. */
+  private translateFinish(): void {
+    if (this.phase === 'idle') { this.pendingIntent = 'translate'; session.startVoice(); }
+    else if (this.recording()) { session.stopVoice('translate'); this.pendingIntent = ''; }
+  }
+  private leaveToKeyboard(): void {
+    if (this.compact) panelLayout.select('standard');
+    else this.panel = '';
+  }
+  @Builder modeChip(label: string, enabled: boolean, active: boolean, tap: () => void) {
+    Text(label).fontSize('12vp').fontColor(active ? Color.White : ImeTheme.label)
+      .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+      .backgroundColor(active ? ImeTheme.accent : ImeTheme.key).borderRadius(15)
+      .opacity(enabled ? 1 : 0.4).accessibilityText(label)
+      .onClick(() => { if (enabled) tap(); })
+  }
+  @Builder footerKey(label: string, weight: number, enabled: boolean, tap: () => void) {
+    Text(label).fontSize('16vp').fontColor(ImeTheme.label).textAlign(TextAlign.Center)
+      .layoutWeight(weight).height(38).backgroundColor(ImeTheme.key).borderRadius(6)
+      .opacity(enabled ? 1 : 0.4).accessibilityText(label)
+      .onClick(() => { if (enabled) tap(); })
   }
   build() {
-    Column({ space: 8 }) {
-      Text(this.canCopy() ? this.status : this.transcript || (this.phase === 'recording' ? '正在聆听…' : this.status))
-        .maxLines(this.compact ? 1 : 2).fontSize('14vp')
-      if (this.canCopy() && !this.compact) {
-        Scroll() { Text(this.transcript).fontSize('14vp') }.layoutWeight(1).scrollBar(BarState.Off)
+    Column({ space: 4 }) {
+      Text(this.statusText()).fontSize('13vp').fontColor(ImeTheme.secondary)
+        .textAlign(TextAlign.Center).maxLines(1).width('100%').height(22)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (!this.compact) {
+        Text('上滑 RAW · 左滑速记 · 右滑云笔记 · 点按开始/结束')
+          .fontSize('11vp').fontColor(ImeTheme.secondary).textAlign(TextAlign.Center)
+          .maxLines(1).width('100%').height(18)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
-      Row() {
-        Text(this.phase === 'idle' ? '键盘' : this.phase === 'inserting' ? '' : '取消').enabled(this.phase !== 'inserting').layoutWeight(1).height(46).textAlign(TextAlign.Center)
-          .onClick(() => {
-            if (this.phase !== 'idle') session.cancelVoice()
-            else if (this.compact) panelLayout.select('standard')
-            else this.panel = ''
-          })
-        Button(this.phase === 'idle' ? '录音' : this.phase === 'recording' ? '停止' : this.phase === 'review' ? '上屏' :
-          this.canCopy() ? '复制' : '…',
-          { type: ButtonType.Circle }).width(this.compact ? 52 : 72).aspectRatio(1)
-          .backgroundColor(this.phase === 'recording' ? ImeTheme.error : ImeTheme.accent).enabled(this.canCopy() || ['idle', 'recording', 'review'].includes(this.phase))
-          .onClick(() => {
-            if (this.canCopy()) session.copyVoice()
-            else this.record()
-          })
-        Text(this.phase === 'idle' ? '⌫' : '').layoutWeight(1).height(46).enabled(this.phase === 'idle')
-          .textAlign(TextAlign.Center).onClick(() => session.backspace())
-      }.width('100%')
-    }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+      Row({ space: 8 }) {
+        Blank().layoutWeight(1)
+        this.modeChip('RAW', !this.processing(), this.phase === 'idle' && this.pendingIntent === '', () => this.rawFinish())
+        this.modeChip('速记', !this.processing(), this.pendingIntent === 'polish', () => this.polishFinish())
+        this.modeChip('云笔记', !this.processing(), this.pendingIntent === 'translate', () => this.translateFinish())
+        this.modeChip(this.phase === 'idle' ? '键盘' : '取消', this.phase !== 'inserting', false, () => {
+          if (this.phase !== 'idle') session.cancelVoice();
+          else this.leaveToKeyboard();
+        })
+        Blank().layoutWeight(1)
+      }.width('100%').height(30).alignItems(VerticalAlign.Center)
+      // Body: the one centred mic disc. Preview-only results keep their
+      // scrollable transcript under the disc instead of hiding the text.
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.recording()) {
+          Column().width(this.ring2Size()).height(this.ring2Size()).borderRadius(this.ring2Size() / 2)
+            .backgroundColor(ImeTheme.wave).opacity(0.18)
+          Column().width(this.ringSize()).height(this.ringSize()).borderRadius(this.ringSize() / 2)
+            .backgroundColor(ImeTheme.wave).opacity(0.3)
+        }
+        Button({ type: ButtonType.Circle }) {
+          Column({ space: 2 }) {
+            ImeToolIcon({ glyph: 'voice', iconSize: this.micSize() * 0.42, foreground: '#FFFFFF' })
+            if (this.phase === 'review') {
+              Text('上屏').fontSize('12vp').fontColor(Color.White).fontWeight(FontWeight.Medium)
+            }
+          }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+        }.width(this.micSize()).height(this.micSize())
+          .backgroundColor(this.recording() ? ImeTheme.error : ImeTheme.accent)
+          .opacity(this.processing() ? 0.55 : 1)
+          .enabled(this.canCopy() || ['idle', 'recording', 'review'].includes(this.phase))
+          .accessibilityText(this.canCopy() ? '复制全文' : this.phase === 'review' ? '确认上屏' :
+            this.recording() ? '结束听写' : '开始听写')
+          .onClick(() => this.micTap())
+      }.width('100%').layoutWeight(1)
+      if (this.canCopy() && !this.compact) {
+        Scroll() { Text(this.transcript).fontSize('14vp').fontColor(ImeTheme.label) }
+          .layoutWeight(1).width('100%').scrollBar(BarState.Off)
+        Text(this.status).fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(2).width('100%')
+      }
+      Row({ space: 6 }) {
+        this.footerKey('@', 1, !this.recording() && !this.processing(), () => session.insertSymbol('@'))
+        this.footerKey('换行', 1.6, !this.recording() && !this.processing(), () => session.enter())
+        this.footerKey('⌫', 1.6, !this.recording() && !this.processing(), () => session.backspace())
+      }.width('100%').height(38)
+    }.width('100%').height('100%').padding({ left: 6, right: 6, top: 2, bottom: 4 })
   }
 }
 
@@ -197,32 +310,122 @@ struct RemoteComputerPanel {
 }
 
 /**
- * 拍照输入 entry. The camera/OCR pipeline lives in the main app (the IME
- * extension has no UIAbility and no recognition model), so the panel states the
- * real status instead of faking a capture or inserting placeholder text.
+ * Photo input (Android ImeCameraOcrOverlay parity). Flow:
+ *  header(拍照输入 + ✕) → status line → preview-or-placeholder frame with a
+ *  big shutter when idle → capture starts the REAL system camera through
+ *  ImePhotoCaptureAbility (InputSession.openPhotoCapture) → the captured
+ *  JPEG returns via the shared group dir, InputSession.refreshPhotoResult
+ *  runs the native ime_ocr pass, and each recognised line renders as a
+ *  toggle row (✓ = selected) with 全选, then:
+ *    直接上屏   — selected lines verbatim
+ *    润色后上屏 — local polish of the selection first (photoPolish)
+ *  Re-entering the panel re-checks for a fresh capture automatically.
  */
 @Component
 struct PhotoInputPanel {
   @Link panel: string
-  @LocalStorageProp('status') status: string = ''
-  build() {
-    Column({ space: 10 }) {
-      Row({ space: 8 }) {
-        ImeToolIcon({ glyph: 'photo', iconSize: 22, accent: true })
-        Text('拍照输入').fontSize('16vp').fontWeight(FontWeight.Medium)
-      }.width('100%')
-      Text('键盘目前没有相机与文字识别通道：识图在主应用完成后再回传文本。')
-        .fontSize('13vp').fontColor(ImeTheme.label).width('100%')
-      Text(this.status ? `当前状态：${this.status}` : '可用入口：主应用 → 设置 → 输入法，开启识别后重新聚焦文本框。')
-        .fontSize('12vp').fontColor(ImeTheme.secondary).width('100%')
-      Blank()
-      Row({ space: 10 }) {
-        Button('打开设置').layoutWeight(1).onClick(() => session.settings())
-        Button('返回').layoutWeight(1).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
-          .onClick(() => { this.panel = '工具' })
-      }.width('100%')
-    }.width('100%').height('100%').padding(12)
+  @LocalStorageProp('photoPhase') phase: string = 'idle'
+  @LocalStorageProp('photoPath') photoPath: string = ''
+  @LocalStorageProp('photoStatus') photoStatus: string = ''
+  @LocalStorageProp('photoBlocks') blocks: string[] = []
+  @LocalStorageProp('photoSelected') selected: number[] = []
+  @LocalStorageProp('photoPolished') polished: string = ''
+  @LocalStorageProp('photoBusy') busy: boolean = false
+  aboutToAppear(): void {
+    session.refreshPhotoResult()
   }
+  private selectedCount(): number { return this.selected.length }
+  private hasResult(): boolean { return this.blocks.length > 0 && (this.phase === 'result' || this.polished !== '') }
+  private previewUri(): string {
+    return this.photoPath ? fileUriOf(this.photoPath) : '';
+  }
+  build() {
+    Column({ space: 6 }) {
+      Row() {
+        ImeToolIcon({ glyph: 'photo', iconSize: 20, accent: true })
+        Text('拍照输入').fontSize('15vp').fontWeight(FontWeight.Medium).layoutWeight(1).margin({ left: 8 })
+        Text('✕').fontSize('16vp').fontColor(ImeTheme.secondary).width(36).height(36)
+          .textAlign(TextAlign.Center).accessibilityText('关闭')
+          .onClick(() => { this.panel = '工具' })
+      }.width('100%').height(36).alignItems(VerticalAlign.Center)
+      Text(this.photoStatus || '点“拍照”打开系统相机，把文字放进画面后拍摄')
+        .fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(2).width('100%')
+      // Preview frame: the captured photo when present, an honest
+      // placeholder otherwise (never a fake viewfinder).
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.photoPath) {
+          Image(this.previewUri()).width('100%').height('100%')
+            .objectFit(ImageFit.Cover).borderRadius(12)
+        } else {
+          Column({ space: 6 }) {
+            ImeToolIcon({ glyph: 'photo', iconSize: 34, accent: true })
+            Text(this.phase === 'capturing' ? '正在拍照…' : '把要识别的文字放进画面')
+              .fontSize('13vp').fontColor(ImeTheme.secondary)
+          }.justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+        }
+        if (!this.hasResult()) {
+          Button(this.phase === 'capturing' ? '…' : '拍照', { type: ButtonType.Circle })
+            .width(60).height(60).fontSize('15vp')
+            .backgroundColor(this.busy ? ImeTheme.secondary : ImeTheme.accent)
+            .enabled(!this.busy)
+            .position({ x: '50%', y: '100%' }).translate({ x: -30, y: -72 })
+            .accessibilityText('拍照')
+            .onClick(() => session.openPhotoCapture())
+        }
+      }.width('100%').height(this.hasResult() ? 96 : 150)
+        .backgroundColor(ImeTheme.key).borderRadius(12)
+      if (this.hasResult()) {
+        Row() {
+          Text(`已识别 ${this.blocks.length} 行 · 已选 ${this.selectedCount()}`)
+            .fontSize('12vp').fontColor(ImeTheme.secondary).layoutWeight(1)
+          Text('全选').fontSize('13vp').fontColor(ImeTheme.accent).width(52).height(30)
+            .textAlign(TextAlign.Center).accessibilityText('全选或全不选')
+            .onClick(() => session.photoSelectAll())
+        }.width('100%').alignItems(VerticalAlign.Center)
+        Scroll() {
+          Column({ space: 4 }) {
+            ForEach(this.blocks, (line: string, index: number) => {
+              Row({ space: 8 }) {
+                Text(this.selected.includes(index) ? '✓' : '○').fontSize('14vp')
+                  .fontColor(this.selected.includes(index) ? ImeTheme.accent : ImeTheme.secondary)
+                  .width(22).height(30).textAlign(TextAlign.Center)
+                Text(line).fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(2)
+              }.width('100%').padding({ left: 8, right: 8 }).backgroundColor(ImeTheme.key)
+                .borderRadius(8).accessibilityText(line + (this.selected.includes(index) ? '，已选' : '，未选'))
+                .onClick(() => session.photoToggleBlock(index))
+            }, (_line: string, index: number) => `ocr-${index}`)
+            if (this.polished) {
+              Text('润色预览：' + this.polished).fontSize('13vp').fontColor(ImeTheme.accent)
+                .width('100%').padding(8).backgroundColor(ImeTheme.selected).borderRadius(8)
+            }
+          }.width('100%')
+        }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
+        Row({ space: 8 }) {
+          Button('重拍').layoutWeight(0.8).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
+            .enabled(!this.busy).onClick(() => session.openPhotoCapture())
+          Button('直接上屏').layoutWeight(1.2).enabled(this.selectedCount() > 0)
+            .onClick(() => session.photoCommit(false))
+          Button(this.polished ? '润色后上屏' : '润色').layoutWeight(1.2)
+            .enabled(this.selectedCount() > 0)
+            .onClick(() => {
+              if (this.polished) session.photoCommit(true);
+              else session.photoPolish();
+            })
+        }.width('100%')
+      } else if (this.phase === 'blocked') {
+        Row({ space: 8 }) {
+          Button('重试检测').layoutWeight(1).onClick(() => session.refreshPhotoResult())
+          Button('打开设置').layoutWeight(1).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
+            .onClick(() => session.settings())
+        }.width('100%')
+      }
+    }.width('100%').height('100%').padding({ left: 10, right: 10, top: 4, bottom: 6 })
+  }
+}
+
+/** photoPath is a sandbox filesystem path; Image() needs its file:// URI. */
+function fileUriOf(path: string): string {
+  return path.startsWith('file://') ? path : 'file://' + path;
 }
 
 /**

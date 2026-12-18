@@ -11,6 +11,9 @@ export struct ImeToolIcon {
   @Prop glyph: string = ''
   @Prop iconSize: number = 22
   @Prop accent: boolean = false
+  // Explicit foreground wins over the accent/label pair (e.g. white glyph on
+  // the voice panel's accent disc). Empty string keeps the previous behaviour.
+  @Prop foreground: string = ''
 
   build() {
     Shape() {
@@ -18,7 +21,7 @@ export struct ImeToolIcon {
         .width(24)
         .height(24)
         .commands(imeToolGlyph(this.glyph))
-        .stroke(this.accent ? ImeTheme.accent : ImeTheme.label)
+        .stroke(this.foreground ? this.foreground : (this.accent ? ImeTheme.accent : ImeTheme.label))
         .strokeWidth(1.6)
         .strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round)

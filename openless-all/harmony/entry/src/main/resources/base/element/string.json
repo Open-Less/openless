@@ -19,6 +19,10 @@
     {
       "name": "microphone_reason",
       "value": "用于语音输入和麦克风音量测试"
+    },
+    {
+      "name": "camera_reason",
+      "value": "用于拍照输入：拍摄图片后由本地 OCR 识别文字并上屏，不上传照片"
     }
   ]
 }
