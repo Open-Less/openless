@@ -15,6 +15,7 @@ export function currentKeyboardModeId(keyboard: string): string {
   if (keyboard === '九键') return '拼音九键';
   if (keyboard === '手写') return '手写';
   if (keyboard === '笔画键盘') return '笔画键盘';
+  if (keyboard === '五笔键盘') return '五笔键盘';
   return '拼音二十六键';
 }
 
@@ -73,7 +74,8 @@ export function switchKeyboardMode(name: string, live: boolean, actorEnabled: bo
     if (!accepted) return { keyboard: '', notice: imeStorage.get<string>('status') || '请先确认草稿，再切换键盘' };
   }
   if (!zh) session.toggleLanguage();
-  const keyboard = nine ? '九键' : name === '手写' || name === '笔画键盘' ? name : '全键';
+  const keyboard = nine ? '九键' : name === '五笔键盘' ? '五笔键盘' :
+    name === '手写' || name === '笔画键盘' ? name : '全键';
   return { keyboard: keyboard, notice: '' };
 }
 

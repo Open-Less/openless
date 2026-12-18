@@ -206,7 +206,8 @@ export struct ImeInk {
           })
         }.width(56).height('100%')
       }.width('100%').layoutWeight(1).backgroundColor($r('app.color.ime_panel_background'))
-      ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h })
+      ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h,
+        onResizeKeyboard: () => { this.panel = '键盘大小' } })
     }.width('100%').height('100%')
   }
 }

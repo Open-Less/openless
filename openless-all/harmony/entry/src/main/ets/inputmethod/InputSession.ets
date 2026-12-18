@@ -1694,7 +1694,14 @@ class InputSession {
         const predicted = englishPredictions(this.englishWord);
         this.englishCandidates = predicted;
         imeStorage.setOrCreate('englishCandidates', predicted);
-      } else if (!/^[a-zA-Z']$/.test(text)) {
+      } else if (text === "'") {
+        // An apostrophe joins the word (don't → dont's tail): keep it tracked
+        // so candidates stay in sync instead of pointing at a stale prefix.
+        this.englishWord += text;
+        const predicted = englishPredictions(this.englishWord);
+        this.englishCandidates = predicted;
+        imeStorage.setOrCreate('englishCandidates', predicted);
+      } else {
         this.clearEnglishWord();
       }
       this.perform('insert', (client: inputMethodEngine.InputClient) => this.writeText(client, text));
@@ -1734,8 +1741,14 @@ class InputSession {
   private englishWordSyncing: boolean = false;
 
   englishCandidate(index: number, expectedText: string = ''): void {
-    const text = expectedText || this.englishCandidates[index];
-    if (!text || !/^[a-z]+$/.test(text)) return;
+    const raw = expectedText || this.englishCandidates[index];
+    if (!raw || !/^[a-z]+$/.test(raw)) return;
+    // Predictions are lowercase; preserve the typed word's casing (at least
+    // its first letter, e.g. a Shift capital) when replacing the prefix.
+    const src = this.englishWord.replace(/[^a-zA-Z]/g, '');
+    const typed = src.length < raw.length ? src : raw;
+    const text = typed.length > 0 && typed.charAt(0) >= 'A' && typed.charAt(0) <= 'Z' ?
+      raw.charAt(0).toUpperCase() + raw.slice(1) : raw;
     const client = this.client;
     const generation = this.generation;
     const epoch = this.queueEpoch;

@@ -135,7 +135,8 @@ export struct ImeQwertyKeyboard {
             delay: imeStorage.get<number>('holdDelay') || 350 })
         }
       }.width('100%').height(this.h * 3 + 12)
-      ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h })
+      ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h,
+        onResizeKeyboard: () => { this.panel = '键盘大小' } })
     }.width('100%')
   }
   @Builder letterGrid() {

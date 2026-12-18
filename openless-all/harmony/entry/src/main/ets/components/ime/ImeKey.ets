@@ -26,6 +26,7 @@ export struct ImeKey {
   @Prop modeTap: boolean = false
   @Prop currentKeyboard: string = '全键'
   chooseMode: (id: string) => void = () => {}
+  onResizeKeyboard: () => void = () => {}
   @State modeOpen: boolean = false
   private openMode(): void {
     this.consumed = true
@@ -145,7 +146,8 @@ export struct ImeKey {
     ImeModeSwitcher({
       currentKeyboard: this.currentKeyboard,
       onChooseMode: (id: string) => { this.modeOpen = false; this.chooseMode(id) },
-      onClose: () => { this.modeOpen = false }
+      onClose: () => { this.modeOpen = false },
+      onResize: () => { this.modeOpen = false; this.onResizeKeyboard() }
     })
   }
 
@@ -191,6 +193,19 @@ export struct ImeKey {
   }
 
   aboutToDisappear(): void {
+    // A hold-to-talk space bar unmounts when the panel swaps to the voice page
+    // and the finger is still down: detach the hold and stop only the local
+    // timers. releaseVoiceHold() from the panel root touch finishes it; never
+    // cancelVoiceHold() from here, or recording dies the moment it starts.
+    if (this.hold === 'voice' && this.consumed) {
+      session.detachVoiceHold()
+      clearTimeout(this.timer)
+      this.timer = -1
+      this.pressed = false
+      this.pointer = -1
+      if (this.arbiter) this.arbiter.unregister(this.code)
+      return
+    }
     if (this.hold === 'voice') session.detachVoiceHold()
     if (this.arbiter) this.arbiter.unregister(this.code)
     else if (!this.pressed) { clearTimeout(this.timer); this.timer = -1 }
@@ -363,6 +378,7 @@ export struct ImeKey {
 export struct ImeBottomRow {
   @Link panel: string
   @Link keyboard: string
+  onResizeKeyboard: () => void = () => {}
   @LocalStorageProp('chinese') zh: boolean = true
   @LocalStorageProp('enterLabel') enter: string = '换行'
   @LocalStorageProp('voiceHolding') holding: boolean = false
@@ -391,10 +407,12 @@ export struct ImeBottomRow {
       // The target language is named in Chinese (Android ImeKeyLabels): 中/英.
       ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, modeChoice: true,
         currentKeyboard: this.keyboard,
-        chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
+        chooseMode: (id: string) => this.applyMode(id), onResizeKeyboard: () => this.onResizeKeyboard(),
+        tap: () => session.toggleLanguage() })
       ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, modeTap: true,
         currentKeyboard: this.keyboard,
-        chooseMode: (id: string) => this.applyMode(id), tap: () => { this.panel = '' } })
+        chooseMode: (id: string) => this.applyMode(id), onResizeKeyboard: () => this.onResizeKeyboard(),
+        tap: () => { this.panel = '' } })
       ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
         tap: () => session.insertSymbol(this.zh ? '，' : ',') })
       ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8, hold: 'voice',

@@ -71,6 +71,11 @@ struct Candidates {
     return out
   }
   private choose(i: number, text: string): void {
+    // Debounce at the single entry point: every chip binds both onTouch(Up)
+    // and onClick to choose(), and the touch path alone cannot guard clicks.
+    const now = Date.now()
+    if (now - this.chosenAt < 350) return
+    this.chosenAt = now
     if (this.live) {
       const row = imeStorage.get<LiveRow[]>('actorRows')?.[i]
       if (row && session.actorCandidateLabel(row) === text) session.selectActorCandidate(row)
@@ -93,9 +98,6 @@ struct Candidates {
       const moved = Math.abs(p.x - this.downX) + Math.abs(p.y - this.downY)
       this.downId = -1
       if (moved > 24) return
-      const now = Date.now()
-      if (now - this.chosenAt < 350) return
-      this.chosenAt = now
       this.choose(i, text)
     } else if (e.type === TouchType.Cancel) {
       this.downId = -1

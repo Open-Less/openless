@@ -78,7 +78,13 @@ struct AssistantPanel {
     return this.polish ? pro.ai_panel !== false : pro.translation !== false
   }
   private engineReady(): boolean {
-    return this.live && this.access && this.featureEnabled()
+    return this.access && this.featureEnabled()
+  }
+  /** Non-live fallback (local polish / native ime_ai / local translate) is
+   * fully wired in InputSession; the panel must stay usable while the live
+   * engine is still starting instead of hiding behind 启用并重试. */
+  private fallbackNote(): string {
+    return this.live ? '' : '本地模式：无需启动输入引擎，润色 / 翻译同样可用（本地润色或系统 AI）'
   }
   /** One-tap enable: turns the live engine and this feature on, then retries. */
   private enableFeature(): void {
@@ -88,13 +94,16 @@ struct AssistantPanel {
     Column({ space: 8 }) {
       if (!this.engineReady()) {
         Text(!this.access ? '请先开启完全访问（设置 → 输入法 → 允许完全访问）' :
-          !this.live ? '输入引擎未启动：点下方启用后即可润色 / 翻译' : '该功能未开启：点下方启用')
+          '该功能未开启：点下方启用（本地润色 / 翻译无需先启动输入引擎）')
         Row({ space: 10 }) {
-          Button('启用并重试').layoutWeight(1).onClick(() => this.enableFeature())
+          Button(this.live ? '启用' : '启用增强模式').layoutWeight(1).onClick(() => this.enableFeature())
           Button('设置').layoutWeight(1).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
             .onClick(() => session.settings())
         }.width('100%')
       } else {
+        if (this.fallbackNote()) {
+          Text(this.fallbackNote()).fontSize('11vp').fontColor(ImeTheme.secondary).maxLines(2)
+        }
         Row({ space: 10 }) {
           if (!this.polish) {
             Text(this.studio.source).padding(8).backgroundColor(ImeTheme.key).borderRadius(8).onClick(() => session.actorTranslationLanguage(true))

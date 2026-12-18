@@ -274,7 +274,7 @@ export struct AppShell {
       Stack({ alignContent: Alignment.Bottom }) {
         if (this.previousPage) {
           Image(this.previousPage).width('100%').height('100%').objectFit(ImageFit.Fill)
-            .backgroundColor(Palette.bg()).brightness(this.previousLight)
+            .backgroundColor(Color.Transparent).brightness(this.previousLight)
             .translate({ x: `${this.previousX}%` }).zIndex(this.popping ? 2 : -1)
             // Without a snapshot there is nothing to slide behind the live
             // page; with one it already carries half the finger's travel.
@@ -370,15 +370,15 @@ export struct AppShell {
       .layoutWeight(1)
       .height('100%')
     }
+    // Appearance crossfade covers the content Row only; the root sky sibling
+    // is never dimmed by a theme handoff.
+    .opacity(this.appearanceOpacity)
     }
     .width('100%')
     .height('100%')
     .backgroundColor(Color.Transparent)
     .focusable(true)
     .defaultFocus(true)
-    // Appearance crossfade covers the content layer only; the root sky below
-    // (and the dock rail) are never dimmed by a theme handoff.
-    .opacity(this.appearanceOpacity)
     .onKeyEvent((event: KeyEvent) => this.handleKey(event))
   }
 

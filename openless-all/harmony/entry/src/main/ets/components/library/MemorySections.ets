@@ -29,8 +29,17 @@ export struct MemorySections {
   private save(change: (data: LocalVocabulary) => boolean): boolean {
     try {
       if (!this.dir) throw new Error('context');
-      this.data = ImeVocabulary.update(this.dir, change);
+      let applied = false;
+      this.data = ImeVocabulary.update(this.dir, (data: LocalVocabulary): boolean => {
+        const ok = change(data);
+        if (ok) applied = true;
+        return ok;
+      });
       this.data.learning = true;
+      // update() returns the unchanged data when the change is rejected;
+      // only clear the edit state when the change really landed, so a
+      // duplicate-word draft is kept for correction instead of vanishing.
+      if (!applied) return false;
       this.editing = '';
       this.confirming = false;
       return true;
