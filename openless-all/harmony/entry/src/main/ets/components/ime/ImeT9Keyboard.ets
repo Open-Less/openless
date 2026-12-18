@@ -30,11 +30,20 @@ export struct ImeT9Keyboard {
   //    rounded box (function-grey ground, no dividers between marks), with
   //    the 符号 key directly beneath the box, same width, left-aligned to it;
   //  - middle: the 3x3 digit grid plus the bottom row (中/英 · 键盘 · 空格 ·
-  //    123, then a blank spacer where the tall enter key sits);
+  //    123); the bottom row fills the middle column edge-to-edge, so 123
+  //    sits flush (one GAP) left of the tall enter cap — no trailing Blank
+  //    reserving an empty cell under it any more;
   //  - right: ⌫ / 重输 / ↵ — exactly ONE 重输, and the enter key is a single
   //    tall cap spanning the third grid row + the bottom row (it occupies
-  //    the cell the second 重输 used to waste). Weights 3 : 1.6 keep the
-  //    digit/enter widths identical to the old per-row proportions.
+  //    the cell the second 重输 used to waste).
+  // Widths (recomputed): the old middle: right = layoutWeight 3 : 1.6
+  // handed the right rail ~35% of the flexible width — at a 360vp panel
+  // ≈106vp, far wider than one digit cap (≈64vp) — and squeezed both the
+  // left rail and the digit grid. Now the rails are fixed: left 46vp,
+  // right 60vp (a 删除/重输/↵ glyph needs ~31vp; 60 leaves breathing room
+  // without stealing digit width), and the middle carries layoutWeight(1),
+  // eating everything left: W - 46 - 60 - 2×GAP = W - 114 (≈246vp at
+  // W=360, digit caps ≈79vp — +15vp per digit vs the old split).
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   private applyMode(id: string): void {
     const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
@@ -110,8 +119,10 @@ export struct ImeT9Keyboard {
           }.layoutWeight(1).height('100%')
         }.width('100%').layoutWeight(3)
         // Same cap scale as the 26-key bottom row: one function size, one space
-        // weight. The trailing Blank (enter weight 1.6) reserves the tall
-        // enter key's column, which lives in the right rail below.
+        // weight. No trailing Blank: the four caps (1.1 : 1.1 : 2.8 : 1.25)
+        // fill the middle column edge-to-edge, so 123's right edge lands one
+        // GAP left of the right rail — flush against the tall enter cap's
+        // lower half, with no empty transparent cell beside it.
         Row({ space: ImeMetrics.GAP }) {
           ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, tap: () => session.toggleLanguage() })
           ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, modeTap: true, currentKeyboard: this.keyboard,
@@ -119,9 +130,8 @@ export struct ImeT9Keyboard {
           ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8,
             micSpace: false, hold: 'voice', tap: () => session.space() })
           ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, tap: () => { this.panel = '数字' } })
-          Blank().layoutWeight(1.6)
         }.width('100%').layoutWeight(1)
-      }.layoutWeight(3).height('100%')
+      }.layoutWeight(1).height('100%')
       .onTouch((e: TouchEvent) => this.arbiter.touch(e, this.draft, this.swipe ? this.distance : 0, this.delay))
       // Right rail: ⌫ / 重输 / tall ↵ (row 3 + bottom row). One 重输 only.
       Column({ space: ImeMetrics.ROW_GAP }) {
@@ -131,7 +141,7 @@ export struct ImeT9Keyboard {
           tap: () => session.clearPreedit(this.draft) })
         ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 2, enterGlyph: true,
           tap: () => session.enter() })
-      }.layoutWeight(1.6).height('100%')
+      }.width(60).height('100%')
     }.height('100%').width('100%')
   }
 }
