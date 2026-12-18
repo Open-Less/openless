@@ -25,7 +25,7 @@ export struct ImeKey {
   chooseMode: (id: string) => void = () => {}
   @State modeOpen: boolean = false
   // Android numeric layers use a 1 dp shadow strip and a flatter cap; letters use 3 dp.
-  @Prop depth: number = 3
+  @Prop depth: number = ImeMetrics.DEPTH
   // Android insets numeric caps by 2 x 1.5 dp inside the untouched hit box.
   @Prop numeric: boolean = false
   // Only the letter layers paint a microphone on the space bar; T9, numeric and
@@ -33,7 +33,7 @@ export struct ImeKey {
   @Prop micSpace: boolean = true
   // Stroke panel keys are flat, wider-radius caps (ImeActionButton), not keycaps.
   @Prop flat: boolean = false
-  @Prop radius: number = 5.5
+  @Prop radius: number = ImeMetrics.RADIUS
   // The numeric layer's return-to-letters key uses its own grey, never the accent.
   @Prop numericEnter: boolean = false
   @LocalStorageProp('swipeSymbols') swipe: boolean = true
@@ -274,9 +274,11 @@ export struct ImeKey {
       // ',' and '.' (ImeKeyGeometry.drawPunctuation only special-cases ，and 。).
       // CJK marks keep their ink centred inside a full-width advance, which the
       // font paints in the lower-left corner, so they alone get an optical nudge.
-      Text(this.label).fontSize(`${this.labelSize}vp`).fontColor(this.ink()).maxLines(1)
-        .textAlign(TextAlign.Center).width('100%').height('100%')
-        .translate({ x: this.punctuationInkX(), y: this.punctuationInkY() })
+      Row() {
+        Text(this.label).fontSize(`${this.labelSize}vp`).fontColor(this.ink()).maxLines(1)
+          .textAlign(TextAlign.Center)
+          .translate({ x: this.punctuationInkX(), y: this.punctuationInkY() })
+      }.width('100%').height('100%').justifyContent(FlexAlign.Center)
     } else {
       Stack({ alignContent: Alignment.TopEnd }) {
         Row() {
@@ -285,7 +287,8 @@ export struct ImeKey {
             .translate({ y: this.showSecondary() ? 2.2 : 0 })
         }.width('100%').height('100%')
         if (this.showSecondary()) {
-          Text(this.hintText()).fontSize('10vp').maxLines(1).minFontSize('8vp').maxFontSize('10vp')
+          Text(this.hintText()).fontSize(`${ImeMetrics.HINT}vp`).maxLines(1)
+            .minFontSize('8vp').maxFontSize(`${ImeMetrics.HINT}vp`)
             .fontColor(this.secondaryInk()).margin({ top: 2.5, right: 4.5 })
             .constraintSize({ maxWidth: '62%' })
         }

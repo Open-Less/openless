@@ -68,7 +68,10 @@ export const IME_TOOLBAR_ACTIONS: ImeToolSpec[] = [
 
 export const IME_TOOLBAR_SLOTS: number = 4;
 
-export const IME_TOOLBAR_DEFAULT: string[] = ['customize', 'polish', 'translation', 'photo'];
+// The four visible header entries beside the OpenLess icon: translation, polish,
+// connect-to-computer and photo input, matching Android's toolbar intent. The
+// expanded tool page still offers every other tool, and 定制工具栏 edits both.
+export const IME_TOOLBAR_DEFAULT: string[] = ['polish', 'translation', 'computer', 'photo'];
 
 export function imeTool(id: string): ImeToolSpec {
   for (const tool of IME_TOOLS) {

@@ -136,10 +136,13 @@ export struct ImeHeaderBar {
             .accessibilityText('OpenLess 工具').onClick(() => { this.panel = this.panel === '工具' ? '' : '工具' })
           ForEach([0, 1, 2, 3], (index: number) => {
             Stack() {
-              ImeToolIcon({ glyph: this.slotAt(index), iconSize: 19, accent: this.panel === imeTool(this.slotAt(index)).panel })
+              if (this.slotAt(index)) {
+                ImeToolIcon({ glyph: this.slotAt(index), iconSize: 19,
+                  accent: this.panel === imeTool(this.slotAt(index)).panel })
+              }
             }.width(30).height(30).borderRadius(15).backgroundColor(ImeTheme.key)
-              .accessibilityText(imeToolLabel(this.slotAt(index)))
-              .onClick(() => this.runSlot(this.slotAt(index)))
+              .accessibilityText(this.slotAt(index) ? imeToolLabel(this.slotAt(index)) : '空工具栏位')
+              .onClick(() => { if (this.slotAt(index)) this.runSlot(this.slotAt(index)) })
           }, (index: number) => `pinned${index}`)
           Stack() {
             Text('⌄').fontSize(20).fontColor(ImeTheme.label)

@@ -65,14 +65,18 @@ export struct ImeT9Keyboard {
         ForEach([0, 1, 2], (row: number) => {
           Row({ space: ImeMetrics.GAP }) {
             ForEach([1, 2, 3], (n: number) => {
-              ImeKey({ label: this.groups[row * 3 + n - 1], hint: `${row * 3 + n}`, hold: `${row * 3 + n}`,
+              // T9 groups are multi-character labels (ABC/分词): the same function
+              // size Android's KeyCapView gives any non-single-character cap.
+              ImeKey({ label: this.groups[row * 3 + n - 1], labelSize: ImeMetrics.FUNCTION,
+                hint: `${row * 3 + n}`, hold: `${row * 3 + n}`,
                 arbiter: this.arbiter, code: this.groups[row * 3 + n - 1].toLowerCase(),
                 tap: () => {
                   if (row === 0 && n === 1) session.insert("'")
                   else session.t9Key(`${row * 3 + n}`)
                 } })
             })
-            ImeKey({ label: this.actions[row], color: '#BEC1C6', tap: () => this.action(row) })
+            ImeKey({ label: this.actions[row], labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6',
+              tap: () => this.action(row) })
           }.width('100%').layoutWeight(1)
         })
         // Same cap scale as the 26-key bottom row: one function size, one space

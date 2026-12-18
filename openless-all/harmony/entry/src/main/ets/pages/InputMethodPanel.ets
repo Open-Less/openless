@@ -92,9 +92,9 @@ struct InputMethodPanel {
           if (this.panel === '候选') {
             ImeExpandedCandidates({ panel: $panel })
           } else if (['数字', '符号', '表情'].includes(this.panel)) {
-            // Android keeps the symbol page open until × closes it; there is no
-            // lock toggle in the bar, so the page is always sticky.
-            ImeSymbolKeyboard({ panel: $panel, locked: true, h: this.keyHeight() })
+            // Android keeps the symbol page open until × closes it; the page never
+            // carries a lock toggle, so it is always sticky.
+            ImeSymbolKeyboard({ panel: $panel, h: this.keyHeight() })
           } else if (this.panel || (this.keyboard === '手写' && this.zh)) {
             ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
           } else if (this.keyboard === '笔画键盘' && this.zh) {

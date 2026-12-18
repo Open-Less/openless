@@ -924,7 +924,7 @@ class InputSession {
       if (generation !== this.generation || this.client !== client || this.context !== context) return;
       const enabled = await settings.get('enabled', false);
       const publicUpdates = await settings.get('public_updates', true);
-      const toolbar = await settings.get('toolbar_actions', 'layout,emoji,clipboard,settings');
+      const toolbar = await settings.get('toolbar_actions', IME_TOOLBAR_DEFAULT.join(','));
       const toolOrder = await settings.get('ime_toolbar_tools', '');
       const font = Number(await settings.get('key_font_size', 22));
       const swipe = await settings.get('swipe_symbols', true);
@@ -967,12 +967,18 @@ class InputSession {
         imeStorage.setOrCreate('keySound', sound === true);
         this.prewarmKeySound();
         if (typeof toolbar === 'string') {
-          const actions = toolbar.split(',').map((item: string) => item === 'emoji' ? 'kaomoji' :
+          // Migrate Android's legacy default selection (layout/emoji/clipboard/settings)
+          // to the four header entries this build ships with, while keeping real
+          // user edits and any unknown id intact.
+          const legacy = toolbar.split(',').map((item: string) => item === 'emoji' ? 'kaomoji' :
             item === 'voice' || item === 'hidden' ? 'clipboard' : item);
+          const actions = legacy.length === IME_TOOLBAR_SLOTS && legacy[0] === 'layout' &&
+            legacy[1] === 'kaomoji' && legacy[2] === 'clipboard' && legacy[3] === 'settings'
+            ? IME_TOOLBAR_DEFAULT.slice() : legacy;
           if (actions.length === IME_TOOLBAR_SLOTS && actions.every((action: string) => this.toolbarActionAllowed(action))) {
             imeStorage.setOrCreate('toolbarActions', actions);
           } else {
-            imeStorage.setOrCreate('toolbarActions', IME_TOOLBAR_DEFAULT);
+            imeStorage.setOrCreate('toolbarActions', IME_TOOLBAR_DEFAULT.slice());
           }
         }
         if (typeof toolOrder === 'string' && toolOrder.length > 0) {
@@ -1554,7 +1560,10 @@ class InputSession {
   imeToolOrder(): string[] {
     const stored = imeStorage.get<string[]>('imeTools');
     const list = stored && stored.length > 0 ? stored.filter((id: string) => imeToolKnown(id)) : [];
-    return list.length > 0 ? list : IME_TOOL_ORDER.slice();
+    const order = list.length > 0 ? list : IME_TOOL_ORDER.slice();
+    // 定制工具栏 is the only editor entry: never let a persisted order hide it.
+    if (!order.includes('customize')) order.push('customize');
+    return order;
   }
 
   saveImeTools(tools: string[]): void {
@@ -1595,7 +1604,7 @@ class InputSession {
   moveToolbarAction(slot: number, delta: number): void {
     const to = slot + delta;
     if (!Number.isInteger(slot) || slot < 0 || slot >= 4 || to < 0 || to >= 4) return;
-    const actions = (imeStorage.get<string[]>('toolbarActions') || ['layout', 'emoji', 'clipboard', 'settings']).slice();
+    const actions = (imeStorage.get<string[]>('toolbarActions') || IME_TOOLBAR_DEFAULT.slice()).slice();
     const value = actions[slot];
     actions[slot] = actions[to];
     actions[to] = value;
@@ -1603,7 +1612,7 @@ class InputSession {
   }
   setToolbarAction(slot: number, action: string): void {
     if (slot < 0 || slot > 3 || !Number.isInteger(slot) || !this.toolbarActionAllowed(action)) return;
-    const actions = (imeStorage.get<string[]>('toolbarActions') || ['layout', 'emoji', 'clipboard', 'settings']).slice();
+    const actions = (imeStorage.get<string[]>('toolbarActions') || IME_TOOLBAR_DEFAULT.slice()).slice();
     actions[slot] = action;
     this.saveToolbarActions(actions);
   }

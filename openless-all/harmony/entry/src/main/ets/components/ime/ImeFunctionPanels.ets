@@ -190,6 +190,27 @@ struct ImeToolbarEditor {
     return this.slots.includes(action)
   }
 
+  /** Visible tool ids; an empty persisted list means the full default catalogue. */
+  private activeIds(): string[] {
+    if (this.tools && this.tools.length > 0) return this.tools
+    return IME_TOOLS.map((spec: ImeToolSpec) => spec.id)
+  }
+
+  /** Current order first (so ↑↓ are visible), then every tool that was hidden. */
+  private orderedTools(): ImeToolSpec[] {
+    const out: ImeToolSpec[] = []
+    const active = this.activeIds()
+    for (const id of active) {
+      for (const spec of IME_TOOLS) {
+        if (spec.id === id && !out.includes(spec)) out.push(spec)
+      }
+    }
+    for (const spec of IME_TOOLS) {
+      if (!out.includes(spec)) out.push(spec)
+    }
+    return out
+  }
+
   @Builder tabButton(index: number, title: string) {
     Text(title).fontSize('13vp').height(30).layoutWeight(1).textAlign(TextAlign.Center)
       .fontColor(this.tab === index ? Color.White : ImeTheme.label)
@@ -202,12 +223,17 @@ struct ImeToolbarEditor {
       Row({ space: 8 }) {
         ForEach([0, 1, 2, 3], (index: number) => {
           Stack() {
-            ImeToolIcon({ glyph: this.slotAt(index), iconSize: 20, accent: this.selected === index })
+            if (this.slotAt(index)) {
+              ImeToolIcon({ glyph: this.slotAt(index), iconSize: 20, accent: this.selected === index })
+            } else {
+              Text('＋').fontSize('18vp').fontColor(ImeTheme.secondary)
+            }
           }.layoutWeight(1).height(44)
           .backgroundColor(this.selected === index ? ImeTheme.selected : ImeTheme.key)
           .borderRadius(12)
           .border({ width: 1, color: this.selected === index ? ImeTheme.accent : Color.Transparent })
-          .accessibilityText(`${imeToolLabel(this.slotAt(index))}，第 ${index + 1} 个槽位`)
+          .accessibilityText(this.slotAt(index) ? `${imeToolLabel(this.slotAt(index))}，第 ${index + 1} 个槽位` :
+            `空槽位，第 ${index + 1} 个槽位`)
           .onClick(() => { this.selected = index })
         }, (index: number) => `slot${index}`)
       }.width('100%')
@@ -243,10 +269,10 @@ struct ImeToolbarEditor {
 
   @Builder toolsLane() {
     Column({ space: 4 }) {
-      Text(`已保留 ${this.tools.length} 项 · 点按切换显示，再点 ↑↓ 调整顺序`)
+      Text(`已保留 ${this.activeIds().length} 项 · 点按切换显示，再点 ↑↓ 调整顺序`)
         .fontSize('11vp').fontColor(ImeTheme.secondary).width('100%')
       List({ space: 4 }) {
-        ForEach(IME_TOOLS, (spec: ImeToolSpec) => {
+        ForEach(this.orderedTools(), (spec: ImeToolSpec) => {
           ListItem() {
             Row({ space: 4 }) {
               ImeToolIcon({ glyph: spec.id, iconSize: 16 })
@@ -255,15 +281,16 @@ struct ImeToolbarEditor {
                 .accessibilityText('上移' + spec.label).onClick(() => session.moveImeTool(spec.id, -1))
               Text('↓').fontSize('14vp').fontColor(ImeTheme.secondary).width(24).height(26).textAlign(TextAlign.Center)
                 .accessibilityText('下移' + spec.label).onClick(() => session.moveImeTool(spec.id, 1))
-              Text(this.tools.includes(spec.id) ? '✓' : '+').fontSize('14vp')
-                .fontColor(this.tools.includes(spec.id) ? ImeTheme.accent : ImeTheme.secondary)
+              Text(this.activeIds().includes(spec.id) ? '✓' : '+')
+                .fontSize('14vp')
+                .fontColor(this.activeIds().includes(spec.id) ? ImeTheme.accent : ImeTheme.secondary)
                 .width(26).height(26).textAlign(TextAlign.Center)
             }.width('100%').height(30).padding({ left: 6, right: 4 })
-            .backgroundColor(this.tools.includes(spec.id) ? ImeTheme.selected : ImeTheme.key)
+            .backgroundColor(this.activeIds().includes(spec.id) ? ImeTheme.selected : ImeTheme.key)
             .borderRadius(8)
             .onClick(() => session.toggleImeTool(spec.id))
           }
-        }, (spec: ImeToolSpec) => spec.id)
+        }, (spec: ImeToolSpec, index: number) => `${index}:${spec.id}`)
       }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
     }.width('100%').height('100%')
   }
@@ -303,7 +330,9 @@ export struct ImeFunctionPanels {
   private layouts: string[] = ['拼音九键', '拼音二十六键', '手写', '五笔键盘', '双拼键盘', '笔画键盘']
 
   private tools(): string[] {
-    return this.toolOrder && this.toolOrder.length ? this.toolOrder : IME_TOOLS.map((tool: ImeToolSpec) => tool.id)
+    // InputSession keeps 定制工具栏 present and filters unknown ids, so the
+    // expanded page can never lose its only route to the toolbar editor.
+    return session.imeToolOrder()
   }
 
   /** ImeToolbarConfig: one ordered catalogue, eight tiles per page, never reordered in place. */

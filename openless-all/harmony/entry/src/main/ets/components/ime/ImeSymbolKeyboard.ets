@@ -51,7 +51,6 @@ export struct ImeSymbolBar {
 @Component
 export struct ImeSymbolKeyboard {
   @Link panel: string
-  @Prop locked: boolean = true
   @Prop h: number = 44
   @State category: number = 0
 
@@ -64,10 +63,8 @@ export struct ImeSymbolKeyboard {
       ForEach(PAGES[this.category].split(' ').slice(row * 10, row * 10 + 10), (value: string, i: number) => {
         ImeKey({ label: value, labelSize: ImeMetrics.SYMBOL, preview: true,
           edge: row === 2 ? 0 : i === 0 ? 1 : i === 9 ? -1 : 0,
-          tap: () => {
-            session.insertSymbol(value)
-            if (!this.locked) this.panel = ''
-          } })
+          // Sticky page like Android: picking a symbol keeps the page open until ×.
+          tap: () => session.insertSymbol(value) })
       }, (value: string, i: number) => `${i}:${value}`)
       if (row === 2) {
         ImeKey({ label: '⌫', color: '#BEC1C6', weight: 1.5, tap: () => session.backspace() })
