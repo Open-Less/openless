@@ -262,7 +262,14 @@ export struct ImeHeaderBar {
   // a downward drag dismisses the keyboard.
   onStep: (direction: number) => void = (direction: number) => {}
   @Builder brand() {
-    if (this.panel === '工具') {
+    if (this.panel === '剪贴板') {
+      // HM-R4 剪贴板极简顶栏：左侧只留一个简洁返回按钮（左向 chevron，
+      // 与展开态向下 chevron 同为 30x30vp 描边 Path、同粗细）。点按回键盘。
+      Path().width(30).height(30)
+        .commands('M19.7 5.8 L10.5 15 L19.7 24.2')
+        .stroke(ImeTheme.label).strokeWidth(3).strokeLineCap(LineCapStyle.Round)
+        .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
+    } else if (this.panel === '工具') {
       // Expanded (Android setPanelExpanded on the ⌘ button): the same slot
       // draws a downward chevron, and tapping it collapses the tool page.
       // A drawn Path, not a font glyph: the font's small ⌄ ink sits low in its
@@ -273,8 +280,10 @@ export struct ImeHeaderBar {
       // so the expanded chevron reads at the same weight as the brand mark.
       // Commands are re-centred for the 30-unit box (5.8/19.7 -> 24.2/19.7
       // ink spans 5.8..24.2 horizontally around centre 15).
+      // Ink spans y 8.9..21.1 (endpoint caps + round join, r=1.5) around
+      // centre 15.0 in the 30-unit box — strictly centred in the 38vp slot.
       Path().width(30).height(30)
-        .commands('M5.8 10.9 L15 20.1 L24.2 10.9')
+        .commands('M5.8 10.4 L15 19.6 L24.2 10.4')
         .stroke(ImeTheme.accent).strokeWidth(3).strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
     } else {
@@ -290,8 +299,13 @@ export struct ImeHeaderBar {
     // so the 38vp mark / 30vp chevron sit exactly centred.
     Stack({ alignContent: Alignment.Center }) { this.brand() }
       .width(size).height(size).borderRadius(8).backgroundColor(ImeTheme.key)
-      .accessibilityText(this.panel === '工具' ? '收起面板' : 'OpenLess 工具')
-      .onClick(() => { this.panel = this.panel === '工具' ? '' : '工具' })
+      .accessibilityText(this.panel === '剪贴板' ? '返回键盘' : (this.panel === '工具' ? '收起面板' : 'OpenLess 工具'))
+      // HM-R4: on the clipboard page the left slot is a plain back button
+      // (back to the keyboard), not the tool-page toggle.
+      .onClick(() => {
+        if (this.panel === '剪贴板') { this.panel = ''; return }
+        this.panel = this.panel === '工具' ? '' : '工具'
+      })
   }
   // The four pinned slots come from InputSession (Android ImeToolbarConfig):
   // the user edits them in 定制工具栏 instead of them being hardcoded here.
@@ -542,7 +556,8 @@ export struct ImeHeaderBar {
             Row() {
               ForEach([0, 1, 2, 3], (index: number) => {
                 Stack({ alignContent: Alignment.Center }) {
-                  if (this.panel !== '工具') {
+                  // HM-R4: clipboard page hides the four pinned slots.
+                  if (this.panel !== '工具' && this.panel !== '剪贴板') {
                     Stack({ alignContent: Alignment.Center }) {
                       if (this.slotAt(index)) {
                         ImeToolIcon({ glyph: this.slotAt(index), iconSize: ImeMetrics.TOOLBAR_ICON,
@@ -558,12 +573,14 @@ export struct ImeHeaderBar {
             // HM-Fix-3: while the tool panel is expanded its brand slot already
             // shows the collapse chevron, so the rightmost hide-keyboard
             // arrow is hidden rather than showing two down arrows at once.
-            if (this.panel !== '工具') {
+            // HM-R4: clipboard page also hides the hide-keyboard button —
+            // only the left back button remains in the top bar.
+            if (this.panel !== '工具' && this.panel !== '剪贴板') {
               Stack({ alignContent: Alignment.Center }) {
                 // HM-Q4: drawn 30vp chevron (was 26vp), centred in the 38vp
-                // slot like brand().
+                // slot like brand(). Ink centred on 15.0 as in brand().
                 Path().width(30).height(30)
-                  .commands('M5.8 10.9 L15 20.1 L24.2 10.9')
+                  .commands('M5.8 10.4 L15 19.6 L24.2 10.4')
                   .stroke(ImeTheme.label).strokeWidth(3).strokeLineCap(LineCapStyle.Round)
                   .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
               }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)

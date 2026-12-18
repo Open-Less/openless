@@ -309,24 +309,32 @@ struct InputMethodPanel {
     Row() {
       Stack({ alignContent: Alignment.Center }) {
         Text('✕').fontSize('16vp').fontColor(ImeTheme.label)
-      }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
+      }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
         .accessibilityText('取消工具栏编辑').onClick(() => this.cancelToolbarEdit())
-      Row({ space: 14 }) {
-        ForEach(this.toolbarDraftSlots, (id: string) => {
-          this.toolbarPreviewSlot(id)
-        }, (id: string) => `draft-${id}`)
+      // HM-R4: the four slot cells use the SAME geometry as the normal
+      // header (ImeHeaderBar: padding 12 + brand 38 + margin-left 14 +
+      // 4 layoutWeight(1) cells + hide key 38), so edit-state icons land
+      // on the exact horizontal positions they will occupy after
+      // confirming. The ✕/✓ 38vp end buttons therefore stand in for the
+      // brand/hide-key 38vp slots (was 36vp, which shifted every centre
+      // ~1vp right).
+      Row() {
         ForEach([0, 1, 2, 3], (index: number) => {
-          if (index >= this.toolbarDraftSlots.length) {
-            Stack({ alignContent: Alignment.Center }) {
-              Text('＋').fontSize('16vp').fontColor(ImeTheme.secondary)
-            }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
-              .accessibilityText('空槽，从下方添加工具')
-          }
-        }, (index: number) => `draft-empty-${index}`)
-      }.margin({ left: 22 }).layoutWeight(1)
+          Stack({ alignContent: Alignment.Center }) {
+            if (index < this.toolbarDraftSlots.length) {
+              this.toolbarPreviewSlot(this.toolbarDraftSlots[index])
+            } else {
+              Stack({ alignContent: Alignment.Center }) {
+                Text('＋').fontSize('16vp').fontColor(ImeTheme.secondary)
+              }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
+                .accessibilityText('空槽，从下方添加工具')
+            }
+          }.layoutWeight(1).height(38)
+        }, (index: number) => `draft-cell-${index}-${index < this.toolbarDraftSlots.length ? this.toolbarDraftSlots[index] : 'empty'}`)
+      }.margin({ left: 14 }).layoutWeight(1)
       Stack({ alignContent: Alignment.Center }) {
         Text('✓').fontSize('16vp').fontColor(Color.White)
-      }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.accent)
+      }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.accent)
         .accessibilityText('确认工具栏编辑').onClick(() => this.confirmToolbarEdit())
     }.height(54).width('100%').padding({ left: 12, right: 12 })
     .alignItems(VerticalAlign.Center)

@@ -1018,6 +1018,7 @@ export struct ImeToolbarEditor {
     const out: ImeToolSpec[] = []
     const seen: string[] = []
     const push = (spec: ImeToolSpec): void => {
+      if (this.catalogueExcluded(spec.id)) return
       if (!seen.includes(spec.id)) { seen.push(spec.id); out.push(spec) }
     }
     for (const id of this.draftTools) {
@@ -1046,6 +1047,13 @@ export struct ImeToolbarEditor {
     }
   }
 
+  // HM-R4: 「键盘选择」(modes) 与「切换输入法」(system) 从展开工具页目录
+  // 删除——底部模式浮框 (ImeModeSwitcher) 已覆盖这两项的切换能力。过滤在
+  // catalogue() 入口收口，工具栏编辑可选区与展开工具页都不再出现。
+  private catalogueExcluded(id: string): boolean {
+    return id === 'modes' || id === 'system'
+  }
+
   private toggleCatalogue(id: string): void {
     // HM-Q5：下方网格只剩「未添加」项（已添加的已隐藏），点按一律走加入
     // 路径（满 4 时只提示）。已添加项的移除改由顶部预览条「−」角标承担，
@@ -1062,18 +1070,18 @@ export struct ImeToolbarEditor {
 
 
   @Builder catalogueTile(spec: ImeToolSpec) {
-    // HM-Q5：4 列网格单项——圆角边框卡片 + 居中图标（ImeMetrics.TOOLBAR_ICON
-    // 25vp，与顶部预览条同比例）+ 下方小标签；整卡可点加入顶部工具栏。
-    // 卡片带边框与底色，和键盘底拉开层次；已满 4 项时整区置灰提示。
-    Column({ space: 4 }) {
-      ImeToolIcon({ glyph: spec.id, iconSize: ImeMetrics.TOOLBAR_ICON })
+    // HM-R4：可选工具改为圆形预览（38vp 圆钮 + 25vp 图标，与顶部真实
+    // 圆形工具栏 ImeHeaderBar / 预览条完全一致），去掉原来的方角边框
+    // 卡片；图标含义文字写在圆圈外下方，不进圆内。整项仍可点加入顶部。
+    Column({ space: 6 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        ImeToolIcon({ glyph: spec.id, iconSize: ImeMetrics.TOOLBAR_ICON })
+      }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
       Text(spec.label).fontSize('11vp').fontColor(ImeTheme.secondary).maxLines(1)
         .minFontSize('8vp').maxFontSize('11vp').textAlign(TextAlign.Center)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }.width('100%').height(76).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
     .padding({ left: 4, right: 4 })
-    .backgroundColor(ImeTheme.key).borderRadius(14)
-    .border({ width: 1, color: ImeTheme.separator })
     .opacity(this.draftSlots.length < 4 ? 1 : 0.45)
     .accessibilityText(spec.label + '，点按添加到工具栏')
     .onClick(() => this.toggleCatalogue(spec.id))
@@ -1174,7 +1182,9 @@ export struct ImeFunctionPanels {
   private tools(): string[] {
     // InputSession keeps 定制工具栏 present and filters unknown ids, so the
     // expanded page can never lose its only route to the toolbar editor.
-    return session.imeToolOrder()
+    // HM-R4: 「键盘选择」/「切换输入法」已从展开工具页目录删除（底部模式
+    // 浮框覆盖），这里把持久化旧顺序里可能残留的这两项一并过滤掉。
+    return session.imeToolOrder().filter((id: string) => id !== 'modes' && id !== 'system')
   }
 
   /** ImeToolbarConfig: one ordered catalogue, eight tiles per page, never reordered in place. */

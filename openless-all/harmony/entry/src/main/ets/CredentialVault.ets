@@ -5,7 +5,7 @@ import nativeHost from 'libopenless_harmony.so';
 
 interface CredentialRecord { account: string; provider?: string | null; value?: string | null; }
 interface VaultReply { ok: boolean; value: CredentialRecord[]; }
-interface ReadyReply { ok: boolean; }
+interface ReadyReply { ok: boolean; error?: string; }
 
 /** Flush native key writes before reporting startup complete. Never log secrets. */
 async function flushStartupKeys(): Promise<void> {
@@ -28,7 +28,10 @@ async function flushStartupKeys(): Promise<void> {
   }
   if (changes.value.length > 0) {
     const result = JSON.parse(await nativeHost.invokeAsync('__ack_credential_writes', JSON.stringify({ records: changes.value }))) as ReadyReply;
-    if (!result.ok) throw new Error('加密密钥持久化确认失败');
+    if (!result.ok) {
+      console.error(`[OpenLess Vault] credential write ack failed: ${result.error || '加密密钥持久化确认失败'}`);
+      throw new Error(result.error || '加密密钥持久化确认失败');
+    }
   }
 }
 
@@ -48,15 +51,24 @@ export async function restoreHarmonyCredentials(): Promise<number> {
       args.value = util.TextDecoder.create('utf-8').decodeWithStream(secrets[0].get(asset.Tag.SECRET) as Uint8Array);
       const wire = await nativeHost.invokeAsync('__hydrate_credential', JSON.stringify(args));
       const result: ReadyReply = JSON.parse(wire) as ReadyReply;
-      if (!result.ok) throw new Error('凭据恢复失败');
+      if (!result.ok) {
+        console.error(`[OpenLess Vault] credential hydrate failed: ${result.error || '凭据恢复失败'}`);
+        throw new Error(result.error || '凭据恢复失败');
+      }
       restored++;
     }
   } catch (error) {
+    // Preserve a real Rust/native error already wrapped above instead of
+    // flattening it into the generic credential-restore message.
+    if (error instanceof Error) throw error;
     if ((error as BusinessError).code !== 24000002) throw new Error('安全凭据恢复失败');
   }
   // E2EE local wrapping keys MUST be hydrated before Core reads its journals.
   const ready = JSON.parse(await nativeHost.invokeAsync('__credentials_ready', '{}')) as ReadyReply;
-  if (!ready.ok) throw new Error('加密同步后端恢复失败');
+  if (!ready.ok) {
+    console.error(`[OpenLess Vault] credentials_ready failed: ${ready.error || '加密同步后端恢复失败'}`);
+    throw new Error(ready.error || '加密同步后端恢复失败');
+  }
   await flushStartupKeys();
   console.info('[OpenLess Vault] secure credentials restored');
   return restored;
