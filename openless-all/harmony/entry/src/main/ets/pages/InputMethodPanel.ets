@@ -54,6 +54,9 @@ struct InputMethodPanel {
   @LocalStorageProp('keyboardSurface') @Watch('syncDefaultSurface') defaultSurface: string = 'pinyin26'
   @LocalStorageProp('onehandLeftInset') leftInset: number = 0
   @LocalStorageProp('onehandRightInset') rightInset: number = 0
+  // HM-Q4: current single-hand edge, mirrored by InputSession from
+  // `actorLeftHand`; the rail's switch button flips it via the session.
+  @LocalStorageProp('actorLeftHand') leftHand: boolean = false
   private surfaceApplied: boolean = false
   aboutToAppear(): void {
     this.initToolbarDraft(); this.syncKeyboard(); this.raisedPanel = this.panel; this.raisedHeight = raisedExtensionHeight(this.panel); this.raisedOpacity = this.raisedHeight > 0 ? 1 : 0; this.syncRaisedCard() }
@@ -267,6 +270,36 @@ struct InputMethodPanel {
     }.height(54).width('100%').padding({ left: 12, right: 12 })
     .alignItems(VerticalAlign.Center)
   }
+  // HM-Q4: the blank band PanelLayout padded on the non-keyboard edge.
+  // 靠右单手（leftInset>0）留白在左，靠左单手留白在右；非单手为 0。
+  private oneHandBlank(): number {
+    return this.mode === 'onehand' ? Math.max(this.leftInset, this.rightInset) : 0
+  }
+  private showOneHandRail(): boolean { return this.oneHandBlank() > 56 }
+  @Builder oneHandRailButton(icon: ResourceStr, label: string, action: () => void) {
+    Column({ space: 3 }) {
+      Image(icon).width(22).height(22).objectFit(ImageFit.Contain)
+      Text(label).fontSize(11).fontColor(ImeTheme.label).textAlign(TextAlign.Center).maxLines(1)
+    }.width(46).constraintSize({ minHeight: 58 }).padding({ top: 9, bottom: 9 })
+      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      .backgroundColor(ImeTheme.key).borderRadius(23)
+      .accessibilityText(label)
+      .onClick(() => action())
+  }
+  @Builder oneHandRail() {
+    // HM-Q4: vertical rail centred in the blank band (the root Stack aligns
+    // it to the blank edge). 切换另一侧手经 InputSession 落盘 actorLeftHand
+    // 并实时互换左右内边距；退出单手切回 standard 标准形态并落盘——此前
+    // 留白侧没有任何出口，进了单手只能去设置页改形态。
+    Column({ space: 12 }) {
+      this.oneHandRailButton($r('app.media.ime_switch'), this.leftHand ? '切到右手' : '切到左手',
+        () => session.setActorLeftHand(!this.leftHand))
+      this.oneHandRailButton($r('app.media.ime_standard'), '退出单手',
+        () => session.exitOneHand())
+    }.width(this.oneHandBlank()).height('100%')
+      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
+  }
   private floatMoveTouch(e: TouchEvent): void {
     // HM-Q3：大小调整态面板静止（松手才 resize），工具栏移位必须让位，避免
     // 四边手柄拖动同时触发整窗 moveTo 与原生 resize 的叠加振荡。
@@ -300,6 +333,12 @@ struct InputMethodPanel {
     }
   }
   build() {
+    // HM-Q4: the root Column keeps every existing modifier; the one-hand
+    // rail is a Stack sibling OUTSIDE that Column so it paints/hits in
+    // the padding band (the Column's own padding would clip it away).
+    // alignContent follows the blank edge: 靠右单手留白在左 -> TopStart,
+    // 靠左单手留白在右 -> TopEnd.
+    Stack({ alignContent: this.rightInset > 0 ? Alignment.TopEnd : Alignment.TopStart }) {
     Column() {
       if (this.mode === 'voice') {
         ImeVoice({ panel: $panel, compact: true })
@@ -400,5 +439,7 @@ struct InputMethodPanel {
     .backgroundColor(this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard)
     .borderRadius(this.mode === 'floating' ? 16 : 0).clip(true)
     .shadow(this.mode === 'floating' ? { radius: 24, color: ImeTheme.shadow, offsetY: 6, offsetX: 0 } : { radius: 0, color: Color.Transparent, offsetY: 0, offsetX: 0 })
+    if (this.showOneHandRail()) this.oneHandRail()
+    }.width('100%').height('100%')
   }
 }

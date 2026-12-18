@@ -18,6 +18,7 @@ import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
 import { ImeSecurityPolicy, IME_SECURITY_UNKNOWN } from './ImeSecurityPolicy';
 import { IME_TOOL_ORDER, IME_TOOLBAR_DEFAULT, IME_TOOLBAR_SLOTS, imeToolKnown, imeToolbarActionKnown } from './ImeTools';
 import { encodePhotoForOcr, ImeOcrBlock, imeOcrReadiness, recognizePhoto } from './ImePhotoOcr';
+import { panelLayout } from './PanelLayout';
 import { maybeSyncContactsVocabulary } from './ContactsVocabSync';
 
 import nativeHost from 'libopenless_harmony.so';
@@ -758,6 +759,24 @@ class InputSession {
     this.writeSetting('keyboard_surface', surface, () => {
       imeStorage.setOrCreate('keyboardSurface', surface);
     });
+  }
+  /**
+   * HM-Q4: flip/persist the single-hand edge (`actorLeftHand`,
+   * ime_cloud_candidates — the key attach() and the settings switch read).
+   * Published on flush success; PanelLayout re-applies the insets live so
+   * the keyboard swaps edge without leaving one-hand mode.
+   */
+  setActorLeftHand(leftHand: boolean): void {
+    const next: boolean = leftHand === true;
+    this.writeSetting('actorLeftHand', next, () => {
+      imeStorage.setOrCreate('actorLeftHand', next);
+      panelLayout.setLeftHand(next);
+    });
+  }
+  /** HM-Q4: leave single-hand mode for the standard form, persisted by
+   * PanelLayout.save() inside select() (ime_panel_layout `mode`). */
+  exitOneHand(): void {
+    panelLayout.select('standard');
   }
   setMainInputMode(mode: string): void {
     if (!['text', 'voice'].includes(mode)) return;

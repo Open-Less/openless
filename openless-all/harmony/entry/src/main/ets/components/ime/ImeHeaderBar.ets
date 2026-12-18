@@ -269,21 +269,27 @@ export struct ImeHeaderBar {
       // line box, which is exactly why it read as vertically off-centre. The
       // chevron is centred in its 24-unit box and uses the toolbar accent,
       // matching the pinned tool slots.
-      // HM-Q2: 26x26vp box really rendered inside the 36vp slot (was 18vp).
-      Path().width(26).height(26)
-        .commands('M5 9.5 L13 17.5 L21 9.5')
-        .stroke(ImeTheme.accent).strokeWidth(2.6).strokeLineCap(LineCapStyle.Round)
+      // HM-Q4: enlarged to 30x30vp inside the 38vp slot (was 26vp in 36vp)
+      // so the expanded chevron reads at the same weight as the brand mark.
+      // Commands are re-centred for the 30-unit box (5.8/19.7 -> 24.2/19.7
+      // ink spans 5.8..24.2 horizontally around centre 15).
+      Path().width(30).height(30)
+        .commands('M5.8 10.9 L15 20.1 L24.2 10.9')
+        .stroke(ImeTheme.accent).strokeWidth(3).strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
     } else {
-      Image($r('app.media.openless_icon')).width(36).height(36).borderRadius(7).objectFit(ImageFit.Contain)
+      // HM-Q4: enlarged to fill the 38vp slot (was 36vp in 36vp with only
+      // 7vp corner radius) so the mark itself is larger and crisper.
+      Image($r('app.media.openless_icon')).width(38).height(38).borderRadius(8).objectFit(ImageFit.Contain)
     }
   }
   @Builder brandSlot(size: number) {
-    // HM-Fix-3: the OpenLess mark shifts right inside its own slot only; the
-    // row padding and the pinned tool slots keep their normal positions.
+    // HM-Q4: strictly centred in both axes — the old HM-Fix-3 left pad (5)
+    // shifted the mark right of centre, and this Stack's own padding also
+    // inflated the slot. The slot is now 38vp (was 36) with no inner pad,
+    // so the 38vp mark / 30vp chevron sit exactly centred.
     Stack({ alignContent: Alignment.Center }) { this.brand() }
-      .width(size).height(size).borderRadius(7).backgroundColor(ImeTheme.key)
-      .padding({ left: 5, right: 0 })
+      .width(size).height(size).borderRadius(8).backgroundColor(ImeTheme.key)
       .accessibilityText(this.panel === '工具' ? '收起面板' : 'OpenLess 工具')
       .onClick(() => { this.panel = this.panel === '工具' ? '' : '工具' })
   }
@@ -418,7 +424,7 @@ export struct ImeHeaderBar {
           // Reserved raise band: keeps the candidate row at its fixed slot.
           Row().width('100%').height(PREEDIT_HEIGHT)
           Row() {
-            if (!this.hasCandidates()) this.brandSlot(36)
+            if (!this.hasCandidates()) this.brandSlot(38)
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
             Text(this.panel === '候选' ? '⌃' : '⌄').fontSize(22).width(44).height(CANDIDATE_HEIGHT).textAlign(TextAlign.Center)
               .onClick(() => { this.panel = this.panel ? '' : '候选' })
@@ -436,37 +442,45 @@ export struct ImeHeaderBar {
           // the hide key; expanded only the brand slot (now a chevron) and
           // the hide key stay, the four slots do not show at the same time.
           Row() {
-            this.brandSlot(36)
-            Row({ space: 18 }) {
-              if (this.panel !== '工具') {
-                ForEach([0, 1, 2, 3], (index: number) => {
-                  Stack() {
-                    if (this.slotAt(index)) {
-                      ImeToolIcon({ glyph: this.slotAt(index), iconSize: ImeMetrics.TOOLBAR_ICON,
-                        accent: this.panel === imeTool(this.slotAt(index)).panel })
-                    }
-                  }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
-                    .accessibilityText(this.slotAt(index) ? imeToolLabel(this.slotAt(index)) : '空工具栏位')
-                    .onClick(() => { if (this.slotAt(index)) this.runSlot(this.slotAt(index)) })
-                }, (index: number) => `pinned${index}`)
-              }
-            }.margin({ left: 22 }).layoutWeight(1)
-            if (this.panel === '工具') Blank()
+            this.brandSlot(38)
+            // HM-Q4: the four pinned slots are evenly spread across the
+            // free band between the brand slot and the hide key instead of
+            // clustering at the left (the old fixed space:18 Row left a
+            // dead gap before the hide key). Each cell takes layoutWeight(1)
+            // and centres its 38vp round slot, so the four centres sit at
+            // 1/8, 3/8, 5/8, 7/8 of the band. Expanded (工具) the cells stay
+            // empty and the hide key stays hidden, as before.
+            Row() {
+              ForEach([0, 1, 2, 3], (index: number) => {
+                Stack({ alignContent: Alignment.Center }) {
+                  if (this.panel !== '工具') {
+                    Stack({ alignContent: Alignment.Center }) {
+                      if (this.slotAt(index)) {
+                        ImeToolIcon({ glyph: this.slotAt(index), iconSize: ImeMetrics.TOOLBAR_ICON,
+                          accent: this.panel === imeTool(this.slotAt(index)).panel })
+                      }
+                    }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
+                      .accessibilityText(this.slotAt(index) ? imeToolLabel(this.slotAt(index)) : '空工具栏位')
+                      .onClick(() => { if (this.slotAt(index)) this.runSlot(this.slotAt(index)) })
+                  }
+                }.layoutWeight(1).height(38)
+              }, (index: number) => `pinned${index}`)
+            }.margin({ left: 14 }).layoutWeight(1)
             // HM-Fix-3: while the tool panel is expanded its brand slot already
             // shows the collapse chevron, so the rightmost hide-keyboard
             // arrow is hidden rather than showing two down arrows at once.
             if (this.panel !== '工具') {
-              Stack() {
-                // HM-Q2: drawn 26vp chevron (was a 20vp font-glyph small in
-                // its line box), centred in the 36vp slot like brand().
-                Path().width(26).height(26)
-                  .commands('M5 9.5 L13 17.5 L21 9.5')
-                  .stroke(ImeTheme.label).strokeWidth(2.6).strokeLineCap(LineCapStyle.Round)
+              Stack({ alignContent: Alignment.Center }) {
+                // HM-Q4: drawn 30vp chevron (was 26vp), centred in the 38vp
+                // slot like brand().
+                Path().width(30).height(30)
+                  .commands('M5.8 10.9 L15 20.1 L24.2 10.9')
+                  .stroke(ImeTheme.label).strokeWidth(3).strokeLineCap(LineCapStyle.Round)
                   .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
-              }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
+              }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
                 .accessibilityText('收起键盘').onClick(() => session.hide())
             }
-          }.height(38).width('100%').padding({ left: 12, right: 12 })
+          }.height(40).width('100%').padding({ left: 12, right: 12 })
         }
       }.height(HEADER_HEIGHT).width('100%').justifyContent(FlexAlign.Center)
       if (this.draft && (!this.panel || this.panel === '候选')) {

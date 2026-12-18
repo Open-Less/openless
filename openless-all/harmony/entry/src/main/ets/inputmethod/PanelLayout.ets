@@ -304,7 +304,10 @@ class PanelLayout {
     const layout = resolveTypingLayout(this.mode, screen.width / density, screen.height / density);
     const floating = layout === 'floating';
     const digits = imeStorage.get<boolean>('numberRowEnabled') !== false;
-    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + this.y + ':' + this.extensionHeight;
+    // HM-Q4: leftHand is part of the geometry key — flipping the single-hand
+    // edge swaps the published insets, which the cached-geometry early
+    // return above would otherwise swallow until an unrelated resize.
+    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + this.y + ':' + this.extensionHeight + ':' + String(this.leftHand);
     // A resize can itself emit display/keyboard notifications. Do not resize
     // again unless the screen or requested layout actually changed.
     if (this.geometry === geometry) return;
@@ -424,6 +427,29 @@ class PanelLayout {
    * `actorLeftHand` selects (false = right edge, the historical default).
    */
   onehandInsetsVp(): number[] { return [this.onehandLeftInset, this.onehandRightInset]; }
+
+  /** Current single-hand edge (true = left). */
+  leftHandNow(): boolean { return this.leftHand; }
+
+  /**
+   * HM-Q4: flip the single-hand edge live and persist it. The caller
+   * (InputSession.setActorLeftHand) has already flushed `actorLeftHand`
+   * to ime_cloud_candidates — the store attach() reads — this only
+   * re-applies so the insets swap in the same editor session. Queued
+   * like select() so it cannot race a resize in flight.
+   */
+  setLeftHand(leftHand: boolean): void {
+    const panel = this.panel;
+    const next: boolean = leftHand === true;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      if (this.panel !== panel || this.leftHand === next) return;
+      this.leftHand = next;
+      this.geometry = '';
+      await this.apply();
+    }).catch(() => {
+      if (this.panel === panel) imeStorage.setOrCreate('status', '单手左右手切换失败，请重试');
+    });
+  }
 
   // Keep Android's 220..420vp customization range.
   // Floating keeps resize(delta)'s independent scale and voice its small window.
