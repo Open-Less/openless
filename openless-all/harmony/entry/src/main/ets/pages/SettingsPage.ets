@@ -26,7 +26,7 @@ import { AppearanceSegment } from '../components/settings/AppearanceSegment';
 import { Labels } from '../common/Labels';
 import { I18n } from '../common/I18n';
 import { PcShortcuts, ShortcutPreferences } from '../common/PcShortcuts';
-import { Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
+import { Layout, Leading, Palette, Radius, Size, Space, Type, cardShadow } from '../common/Theme';
 import {
   ErrorNote,
   Group,
@@ -221,6 +221,8 @@ export struct SettingsPage {
   @StorageLink('settingsRefreshRequest') @Watch('onAccountRefreshRequest') settingsRefreshRequest: number = 0;
   @StorageLink('settingsAccountBusy') settingsAccountBusy: boolean = false;
   @State private detailQuery: string = '';
+  /** Fades the floating search capsule's edge in only once the list slides under it. */
+  @State private rootScrolled: boolean = false;
   private rootScroller: Scroller = new Scroller();
   private detailScroller: Scroller = new Scroller();
   @State overlayFlag: boolean = false;
@@ -1365,10 +1367,8 @@ export struct SettingsPage {
       scrollable: false,
       gap: Space.sm
     }) {
+      Stack({ alignContent: Alignment.TopStart }) {
       Column({ space: Space.sm }) {
-        if (this.isRoot()) {
-          this.rootToolbar()
-        }
         if (this.error.length > 0) {
           ErrorNote({
             message: this.error,
@@ -1415,6 +1415,15 @@ export struct SettingsPage {
       .width('100%')
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
+      // Truly floating: no surrounding plate, rect, backdrop or hit-area. The
+      // capsule and its trailing button float over the scrolling list on the
+      // root canvas, so list content passes continuously underneath.
+      if (this.isRoot()) {
+        this.rootToolbar()
+      }
+      }
+      .width('100%')
+      .layoutWeight(1)
     }
   }
 
@@ -1446,6 +1455,8 @@ export struct SettingsPage {
       }.width(44).height(44)
     }.width('100%').height(44).flexShrink(0).alignItems(VerticalAlign.Center)
       .id('settings-root-toolbar')
+      .zIndex(10)
+      .hitTestBehavior(HitTestMode.Transparent)
   }
 
   /** L1 search filters stable entry points without starting services or writing preferences. */
@@ -1473,8 +1484,9 @@ export struct SettingsPage {
       .backgroundColor(Color.Transparent)
       .backgroundEffect({ radius: 22, saturation: 1.6, brightness: 1, color: $r('app.color.subpage_glass') })
       .linearGradient({ angle: 180, colors: [['#18FFFFFF', 0], ['#00FFFFFF', 0.48]] })
-      .borderWidth(0.75).borderColor($r('app.color.subpage_edge'))
-      .outline({ width: 2, radius: 24, color: $r('app.color.subpage_soft') })
+      .borderWidth(0.75)
+      .borderColor(this.rootScrolled ? $r('app.color.subpage_edge') : Color.Transparent)
+      .shadow(cardShadow())
       .onClick(() => this.getUIContext().getFocusController().requestFocus('settings-search-input'))
   }
 
@@ -1517,12 +1529,15 @@ export struct SettingsPage {
         }
       }
       .width('100%')
-      .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
+      // 44 toolbar + Space.sm(12) = 56: keeps the title's resting position
+      // unchanged, now as scrollable headroom under the floating toolbar.
+      .padding({ top: 56, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
       .alignItems(HorizontalAlign.Start)
     }
     .id('settings-root-list')
     .width('100%').layoutWeight(1).align(Alignment.Top)
     .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
+    .onDidScroll(() => { this.rootScrolled = this.rootScroller.currentOffset().yOffset > 0; })
   }
 
   @Builder

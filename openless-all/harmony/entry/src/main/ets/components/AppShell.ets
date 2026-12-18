@@ -34,14 +34,102 @@ export struct AppShell {
   @StorageLink('route') @Watch('changePage') route: string = 'overview';
   private previousRoute: string = Nav.OVERVIEW;
   private generation: number = 0;
+  // Sky canvas: owned here, never by a page, so route changes, the snapshot
+  // transition and dock slides can never unmount or cover it.
+  @StorageLink('accentIndex') accentIndex: number = 0;
+  @State private canvasWidth: number = 360;
+  @State private canvasHeight: number = 800;
   @State private pageX: string | number = 0;
-  private swipeDock(event: GestureEvent): void {
+  // Real-time dock swipe: while the finger is down the live page follows it;
+  // the route only commits on release (threshold / flick) or snaps back.
+  @State private dragX: number = 0;
+  @State private dragging: boolean = false;
+  private dragStartX: number = 0;
+  private dragStartY: number = 0;
+  private dragStartTime: number = 0;
+  private dragMoved: boolean = false;
+  private dragCommitted: boolean = false;
+  private dockSwipeEnabled(): boolean {
+    return Nav.DOCK_MAIN.indexOf(this.route) >= 0 && !this.dockHidden() && !this.overlayOpen &&
+      !this.dockMoreOpen && !this.usesRail();
+  }
+  private dragWidth(): number { return Math.max(1, this.canvasWidth); }
+  private dragOffset(event: GestureEvent): number {
     const index = Nav.DOCK_MAIN.indexOf(this.route);
-    if (index < 0 || this.dockHidden() || this.overlayOpen || this.dockMoreOpen) return;
+    if (index < 0) return 0;
+    const width = this.dragWidth();
+    let dx = event.offsetX;
+    // Past either edge the page resists (rubber-band) instead of following 1:1.
+    const towardNext = dx < 0 && index >= Nav.DOCK_MAIN.length - 1;
+    const towardPrev = dx > 0 && index <= 0;
+    if (towardNext || towardPrev) dx *= 0.32;
+    if (dx > width) dx = width;
+    if (dx < -width) dx = -width;
+    return dx;
+  }
+  private onPanStart(event: GestureEvent): void {
+    this.dragStartX = event.offsetX;
+    this.dragStartY = event.offsetY;
+    this.dragStartTime = Date.now();
+    this.dragMoved = false;
+    this.dragCommitted = false;
+    this.dragging = true;
+    this.dragX = 0;
+  }
+  private onPanUpdate(event: GestureEvent): void {
+    if (!this.dockSwipeEnabled() || this.dragCommitted) return;
     const dx = event.offsetX;
-    if (Math.abs(dx) < Math.max(36, Math.abs(event.offsetY) * 1.3)) return;
-    const next = index + (dx < 0 ? 1 : -1);
-    if (next >= 0 && next < Nav.DOCK_MAIN.length) Nav.openPrimary(Nav.DOCK_MAIN[next]);
+    const dy = event.offsetY;
+    if (!this.dragMoved) {
+      // Lock onto the horizontal axis once the finger has clearly chosen it;
+      // a vertical-dominant drag stays a scroll and never moves the page.
+      if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.35) return;
+      this.dragMoved = true;
+      this.getUIContext().getFocusController().clearFocus();
+    }
+    this.dragX = Math.round(this.dragOffset(event));
+  }
+  private onPanEnd(event: GestureEvent): void {
+    const wasDragging = this.dragging;
+    this.dragging = false;
+    if (!wasDragging || !this.dragMoved || this.dragCommitted) { this.dragX = 0; return; }
+    this.dragMoved = false;
+    const index = Nav.DOCK_MAIN.indexOf(this.route);
+    const dx = event.offsetX;
+    const dy = event.offsetY;
+    const width = this.dragWidth();
+    const committed = index >= 0 && Math.abs(dx) >= Math.abs(dy) * 1.3 &&
+      (Math.abs(dx) > width * 0.24 || (this.isFlick(event) && Math.abs(dx) > 48));
+    const next = committed ? index + (dx < 0 ? 1 : -1) : -1;
+    if (next >= 0 && next < Nav.DOCK_MAIN.length) {
+      // Hand the live offset to changePage so the committed page continues
+      // from the finger position instead of replaying a full-width slide.
+      this.dragCommitted = true;
+      this.pageX = this.dragX;
+      Nav.openPrimary(Nav.DOCK_MAIN[next]);
+    } else {
+      this.snapBack();
+    }
+  }
+  private onPanCancel(): void {
+    const wasDragging = this.dragging;
+    this.dragging = false;
+    this.dragMoved = false;
+    if (wasDragging && !this.dragCommitted) this.snapBack();
+    this.dragX = 0;
+  }
+  private isFlick(event: GestureEvent): boolean {
+    // GestureEvent carries no velocity in this API level; derive it from the
+    // cumulative offset over the gesture's own elapsed time. offsetX here is
+    // already cumulative from the gesture start, so dragStartX is ~0.
+    const elapsed = Math.max(1, Date.now() - this.dragStartTime);
+    const velocity = Math.abs(event.offsetX) * 1000 / elapsed;
+    return velocity > 500;
+  }
+  private snapBack(): void {
+    // Animate only the return leg; the forward leg already tracked the finger.
+    this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 220, curve: curves.cubicBezierCurve(0.22, 1, 0.36, 1) },
+      () => { this.dragX = 0; });
   }
   @State private pageLight: number = 1;
   @State private previousPage: image.PixelMap | undefined = undefined;
@@ -59,9 +147,10 @@ export struct AppShell {
     const token = ++this.generation;
     const ui = this.getUIContext();
     this.previousPage = undefined;
-    this.pageX = 0;
+    // Keep a committed drag's live offset (see onDragEnd); otherwise rest at 0.
+    if (!this.dragCommitted) this.pageX = 0;
     this.pageLight = 1;
-    if (this.reduceMotion || this.usesRail()) return;
+    if (this.reduceMotion || this.usesRail()) { this.dragCommitted = false; this.dragX = 0; return; }
     const dockSlide = from >= 0 && to >= 0;
     // Capture the outgoing viewport before ArkUI reconciles the new route. Never
     // mount a second settings page or run its subscriptions during a transition.
@@ -75,13 +164,22 @@ export struct AppShell {
     this.popping = back;
     this.previousX = 0;
     this.previousLight = 1;
-    this.pageX = dockSlide ? `${direction * 100}%` : (back ? '-22%' : '100%');
+    if (dockSlide && this.dragCommitted) {
+      // A live drag already positioned the page under the finger; settle the
+      // remaining distance instead of restarting from the screen edge.
+      const live = Number(this.pageX);
+      this.pageX = Number.isFinite(live) ? live : 0;
+    } else {
+      this.pageX = dockSlide ? `${direction * 100}%` : (back ? '-22%' : '100%');
+    }
     this.pageLight = back ? 0.94 : 1;
     ui.animateTo({ duration: dockSlide ? 300 : (back ? 320 : 380),
       curve: back ? curves.cubicBezierCurve(0.28, 0.08, 0.22, 1) : curves.cubicBezierCurve(0.22, 1, 0.36, 1),
       onFinish: () => { if (this.generation === token) this.previousPage = undefined; }
     }, () => {
       this.pageX = '0%';
+      this.dragCommitted = false;
+      this.dragX = 0;
       this.pageLight = 1;
       this.previousX = dockSlide ? direction * -100 : (back ? 100 : -22);
       this.previousLight = dockSlide || back ? 1 : 0.94;
@@ -144,6 +242,29 @@ export struct AppShell {
   }
 
   build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      // ── Root sky canvas (was Index): painted for every route and every
+      // transition frame. Nothing above may mount or unmount it, and the
+      // incoming viewport stays transparent so it can never cover it.
+      Stack() {
+        // CSS ellipse 132% 44% at 50% -3%. Stretch only the paint layer.
+        Stack() {}
+          .width('100%').height('100%')
+          .radialGradient({ center: ['50%', '-3%'], radius: this.canvasHeight * 0.44,
+            colors: [[Palette.canvasAccent(this.accentIndex), 0], [$r('app.color.c_canvas_mid'), 0.42],
+              [Palette.bg(), 0.74]] })
+          .scale({ x: Math.max(1, 3 * this.canvasWidth / this.canvasHeight), y: 1 })
+      }
+        .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+          this.canvasWidth = Number(size.width) || 360;
+          this.canvasHeight = Math.max(1, Number(size.height) || 800);
+        })
+        .clip(true)
+        .width('100%').height('100%')
+        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+        .backgroundColor(Palette.bg())
+        .hitTestBehavior(HitTestMode.None)
+        .zIndex(-2)
     Row() {
       if (this.usesRail()) {
         ProductRail({ route: this.route }).enabled(!this.overlayOpen)
@@ -155,6 +276,9 @@ export struct AppShell {
           Image(this.previousPage).width('100%').height('100%').objectFit(ImageFit.Fill)
             .backgroundColor(Palette.bg()).brightness(this.previousLight)
             .translate({ x: `${this.previousX}%` }).zIndex(this.popping ? 2 : -1)
+            // Without a snapshot there is nothing to slide behind the live
+            // page; with one it already carries half the finger's travel.
+            .opacity(this.dragging && this.dragMoved ? 0.55 : 1)
             .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
         }
           Column() {
@@ -207,11 +331,16 @@ export struct AppShell {
           .height('100%')
           .padding({ bottom: this.dockHidden() ? this.bottomInset : 0 })
           .id('shell-content-viewport')
-          .backgroundColor(this.previousPage && !this.popping ? Palette.bg() : Color.Transparent)
-          .translate({ x: this.pageX }).brightness(this.pageLight)
-          .gesture(PanGesture({ direction: Nav.DOCK_MAIN.includes(this.route) && !this.dockHidden() && !this.overlayOpen ?
-            PanDirection.Horizontal : PanDirection.None, distance: 16 })
-            .onActionEnd((event: GestureEvent) => this.swipeDock(event)))
+          // Transparent even mid-transition: the outgoing snapshot and the root
+          // sky behind it stay visible; no opaque rect may cover the sky.
+          .backgroundColor(Color.Transparent)
+          .translate({ x: this.dragging ? this.dragX : this.pageX }).brightness(this.pageLight)
+          .gesture(PanGesture({ direction: this.dockSwipeEnabled() ?
+            PanDirection.Horizontal : PanDirection.None, distance: 10 })
+            .onActionStart((event: GestureEvent) => this.onPanStart(event))
+            .onActionUpdate((event: GestureEvent) => this.onPanUpdate(event))
+            .onActionCancel(() => this.onPanCancel())
+            .onActionEnd((event: GestureEvent) => this.onPanEnd(event)))
         if (this.dockMoreOpen && !this.dockHidden()) {
           Stack() {}
             .width('100%').height('100%')
@@ -241,12 +370,15 @@ export struct AppShell {
       .layoutWeight(1)
       .height('100%')
     }
+    }
     .width('100%')
     .height('100%')
     .backgroundColor(Color.Transparent)
-    .opacity(this.appearanceOpacity)
     .focusable(true)
     .defaultFocus(true)
+    // Appearance crossfade covers the content layer only; the root sky below
+    // (and the dock rail) are never dimmed by a theme handoff.
+    .opacity(this.appearanceOpacity)
     .onKeyEvent((event: KeyEvent) => this.handleKey(event))
   }
 

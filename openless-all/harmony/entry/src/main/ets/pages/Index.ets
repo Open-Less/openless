@@ -38,9 +38,9 @@ struct Index {
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('immersiveLayout') immersiveLayout: boolean = false;
   @StorageLink('keyboardVisible') keyboardVisible: boolean = false;
-  @StorageLink('accentIndex') accentIndex: number = 0;
-  @State private canvasWidth: number = 360;
-  @State private canvasHeight: number = 800;
+  // The sky gradient is owned by AppShell's root layer (see AppShell.ets): it
+  // must survive the loading gate below and every route transition, so Index
+  // no longer paints (and unmounts) its own canvas here.
   @State private dockMoreOpen: boolean = false;
   @State private ready: boolean = false;
   @State private startupError: string = '';
@@ -219,26 +219,9 @@ struct Index {
 
   build() {
     Stack() {
-      // The canvas lays out into the system edges; expandSafeArea on the root
-      // alone only expands drawing, not the bounds of the canvas.
-      Stack() {
-        // CSS ellipse 132% 44% at 50% -3%. Stretch only the paint layer.
-        Stack() {}
-          .width('100%').height('100%')
-          .radialGradient({ center: ['50%', '-3%'], radius: this.canvasHeight * 0.44,
-            colors: [[Palette.canvasAccent(this.accentIndex), 0], [$r('app.color.c_canvas_mid'), 0.42],
-              [Palette.bg(), 0.74]] })
-          .scale({ x: Math.max(1, 3 * this.canvasWidth / this.canvasHeight), y: 1 })
-      }
-        .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
-          this.canvasWidth = Number(size.width);
-          this.canvasHeight = Math.max(1, Number(size.height));
-        })
-        .clip(true)
-        .width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
-        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-        .backgroundColor(Palette.bg())
-        .hitTestBehavior(HitTestMode.None)
+      // Solid base only: the sky gradient lives in AppShell, under every page.
+      // Loading/failure stay on this flat base until the shell mounts, then
+      // the gradient appears exactly once — never per route.
       Column() {
         if (this.startupError.length > 0) {
           this.failure()
