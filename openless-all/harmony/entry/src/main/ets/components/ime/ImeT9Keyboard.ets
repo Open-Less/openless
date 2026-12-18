@@ -82,11 +82,14 @@ export struct ImeT9Keyboard {
         // Same cap scale as the 26-key bottom row: one function size, one space
         // weight, one enter weight, so the two layers cannot drift apart.
         Row({ space: ImeMetrics.GAP }) {
-          ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', tap: () => { this.panel = '符号' } })
+          ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, tap: () => { this.panel = '符号' } })
+          ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, modeChoice: true, currentKeyboard: this.keyboard,
+            chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
+          ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, modeTap: true, currentKeyboard: this.keyboard,
+            chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
           ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8,
             micSpace: false, hold: 'voice', tap: () => session.space() })
-          ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, modeChoice: true,
-            chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
+          ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, tap: () => { this.panel = '数字' } })
           ImeKey({ label: this.enter, labelSize: ImeMetrics.ENTER, weight: 1.6,
             color: ['换行', '回车', 'return', 'enter', '↵'].includes(this.enter.toLowerCase()) ? '#BEC1C6' : '#1CC58E',
             tap: () => session.enter() })

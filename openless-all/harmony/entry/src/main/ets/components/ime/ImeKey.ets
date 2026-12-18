@@ -2,7 +2,8 @@ import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { inputSession as session } from '../../inputmethod/InputSession'
 import { ImeMetrics } from './ImeMetrics'
-import { IME_MODES, IME_MODE_LABELS, switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
+import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
+import { ImeModeSwitcher } from './ImeModeSwitcher'
 
 @Component
 export struct ImeKey {
@@ -19,11 +20,21 @@ export struct ImeKey {
   @Prop weight: number = 1
   @Prop color: string = '#FCFDFD'
   @Prop hold: string = ''
-  // The 中 / 英 cap opens the keyboard-mode menu on a long press (Android
-  // "hold and slide up to choose keyboard").
+  // The 中 / 英 cap opens the self-drawn mode float on a long press, and the
+  // dedicated 键盘MODE cap opens it on a tap; both reuse ImeModeSwitcher.
   @Prop modeChoice: boolean = false
+  @Prop modeTap: boolean = false
+  @Prop currentKeyboard: string = '全键'
   chooseMode: (id: string) => void = () => {}
   @State modeOpen: boolean = false
+  private openMode(): void {
+    this.consumed = true
+    this.modeOpen = true
+  }
+  private tapKey(): void {
+    if (this.modeTap) { this.openMode(); return }
+    this.tap()
+  }
   // Android numeric layers use a 1 dp shadow strip and a flatter cap; letters use 3 dp.
   @Prop depth: number = ImeMetrics.DEPTH
   // Android insets numeric caps by 2 x 1.5 dp inside the untouched hit box.
@@ -125,15 +136,12 @@ export struct ImeKey {
     return this.label === '，' || this.label === '。' || this.label === '、' ? this.labelSize * 0.14 : 0
   }
 
-  @Builder modeMenu() {
-    Menu() {
-      ForEach(IME_MODES, (id: string, i: number) => {
-        MenuItem({ content: IME_MODE_LABELS[i] }).onClick(() => {
-          this.modeOpen = false
-          this.chooseMode(id)
-        })
-      }, (id: string) => id)
-    }
+  @Builder modeFloat() {
+    ImeModeSwitcher({
+      currentKeyboard: this.currentKeyboard,
+      onChooseMode: (id: string) => { this.modeOpen = false; this.chooseMode(id) },
+      onClose: () => { this.modeOpen = false }
+    })
   }
 
   private ink(): ResourceColor {
@@ -174,7 +182,7 @@ export struct ImeKey {
     if (this.consumed && this.hold === 'voice') {
       if (cancel) session.cancelVoiceHold()
       else session.releaseVoiceHold()
-    } else if (!cancel && !this.consumed) this.tap()
+    } else if (!cancel && !this.consumed) this.tapKey()
   }
 
   aboutToDisappear(): void {
@@ -206,8 +214,7 @@ export struct ImeKey {
       } else if (this.modeChoice && this.language) {
         this.timer = setTimeout(() => {
           if (!this.pressed || this.owner !== session.bindingVersion()) return
-          this.consumed = true
-          this.modeOpen = true
+          this.openMode()
         }, this.delay)
       } else if (this.hold === 'voice') {
         this.timer = setTimeout(() => {
@@ -332,12 +339,18 @@ export struct ImeKey {
       }
     }
     .height('100%').layoutWeight(this.weight).borderRadius(this.radius).clip(false)
-    .bindMenu(this.modeOpen, this.modeMenu(), {
+    .bindPopup(this.modeOpen, {
+      builder: this.modeFloat(),
       placement: Placement.Top,
       enableArrow: false,
-      onDisappear: () => { this.modeOpen = false }
+      autoCancel: true,
+      width: 212,
+      radius: 14,
+      popupColor: ImeTheme.elevated,
+      shadow: { radius: 14, offsetY: 4, color: '#33000000' },
+      onStateChange: (event: PopupStateChangeParam) => { this.modeOpen = event.isVisible }
     })
-    .accessibilityText(this.language ?
+    .accessibilityText(this.modeTap ? '键盘模式，长按或点击切换键盘模式' : this.language ?
       (this.modeChoice ? `${this.label}，切换语言，长按切换键盘` : `${this.label}，切换语言`) : this.label)
     .onAreaChange((previous: Area, current: Area) => this.measure(current))
     .onTouch((e: TouchEvent) => this.touch(e))
@@ -367,18 +380,27 @@ export struct ImeBottomRow {
   }
 
   build() {
+    // 小艺 bottom line: 符号 → 中/英 → 键盘MODE on the left of the space bar,
+    // then 123 sits immediately left of 回车 on the right. Symbols stay full
+    // words (never abbreviated 符) so left and right keep the same cap scale.
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: '符', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', tap: () => { this.panel = '符号' } })
-      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', tap: () => { this.panel = '数字' } })
+      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25,
+        tap: () => { this.panel = '符号' } })
+      // The target language is named in Chinese (Android ImeKeyLabels): 中/英.
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, modeChoice: true,
+        currentKeyboard: this.keyboard,
+        chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
+      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, modeTap: true,
+        currentKeyboard: this.keyboard,
+        chooseMode: (id: string) => this.applyMode(id), tap: () => { this.panel = '' } })
       ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
         tap: () => session.insertSymbol(this.zh ? '，' : ',') })
       ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8, hold: 'voice',
         tap: () => session.space() })
       ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
         tap: () => session.insertSymbol(this.zh ? '。' : '.') })
-      // The target language is named in Chinese (Android ImeKeyLabels): 中/英.
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, modeChoice: true,
-        chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
+      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25,
+        tap: () => { this.panel = '数字' } })
       ImeKey({ label: this.enter, labelSize: ImeMetrics.ENTER, weight: 1.6,
         color: ['换行', '回车', 'return', 'enter', '↵'].includes(this.enter.toLowerCase()) ? '#BEC1C6' : '#1CC58E',
         tap: () => session.enter() })

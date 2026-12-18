@@ -1,8 +1,53 @@
 import { imeStorage, inputSession as session } from './InputSession'
+import { inputMethod } from '@kit.IMEKit'
 
-/** Keyboard modes offered by the long-press menu on the 中 / 英 cap. */
+/** Keyboard modes in the self-drawn mode float (tap on the 键盘 key, long press on 中/英). */
 export const IME_MODES: string[] = ['拼音二十六键', '拼音九键', '手写', '五笔键盘', '笔画键盘'];
 export const IME_MODE_LABELS: string[] = ['26 键', '9 键', '手写', '五笔', '笔画'];
+export const IME_MODE_FULL_LABELS: string[] = ['中文 26 键', '中文九键', '中文手写', '中文五笔/笔画', '笔画键盘'];
+
+/** Panel forms in the float's dim bottom strip, mapped to PanelLayout modes. */
+export const IME_FORM_IDS: string[] = ['standard', 'split', 'onehand', 'floating'];
+export const IME_FORM_LABELS: string[] = ['普通', '拇指', '单手', '悬浮窗'];
+
+/** Map the live keyboard surface back to its mode id for the ✓ marker. */
+export function currentKeyboardModeId(keyboard: string): string {
+  if (keyboard === '九键') return '拼音九键';
+  if (keyboard === '手写') return '手写';
+  if (keyboard === '笔画键盘') return '笔画键盘';
+  return '拼音二十六键';
+}
+
+export interface SystemImeEntry {
+  id: string;
+  label: string;
+  current: boolean;
+  property: inputMethod.InputMethodProperty;
+}
+
+/** Enabled system input methods for the float's middle section (self-listed, no picker sheet). */
+export async function loadSystemImes(): Promise<SystemImeEntry[]> {
+  try {
+    const setting = inputMethod.getSetting();
+    const list = await setting.getInputMethods(true);
+    let currentId = '';
+    try { currentId = inputMethod.getCurrentInputMethod().id; } catch (_) {}
+    const entries: SystemImeEntry[] = [];
+    for (const property of list) {
+      const label = property.label && property.label.length > 0 ? property.label : property.name;
+      if (label.length === 0) continue;
+      entries.push({ id: property.id, label: label, current: property.id === currentId, property: property });
+    }
+    return entries;
+  } catch (_) {
+    return [];
+  }
+}
+
+/** Switch to another enabled system IME; the caller must be the current IME (API contract). */
+export function switchToSystemIme(entry: SystemImeEntry): Promise<boolean> {
+  return inputMethod.switchInputMethod(entry.property);
+}
 
 export interface KeyboardModeOutcome {
   keyboard: string;

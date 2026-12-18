@@ -7,6 +7,7 @@ import { ImeInk } from './ImeInk'
 import { ImeToolIcon } from './ImeToolIcon'
 import { ImeMetrics } from './ImeMetrics'
 import { switchKeyboardMode } from '../../inputmethod/ImeKeyboardMode'
+import { ImeModeSwitcher } from './ImeModeSwitcher'
 import { IME_TOOLS, IME_TOOLBAR_ACTIONS, ImeToolSpec, imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
 
 @Component
@@ -428,7 +429,14 @@ export struct ImeFunctionPanels {
           if (this.notice) {
             Text(this.notice).fontSize('12vp').maxLines(2).fontColor(ImeTheme.secondary).width('100%')
           }
-          this.layoutGrid(this.layouts, 3)
+          // Same self-drawn float as the bottom-row 键盘 key and the 中/英 long
+          // press: own layouts, other system IMEs, dim form strip. The panel
+          // shell keeps its notice line; choosing a layout closes to typing.
+          ImeModeSwitcher({
+            currentKeyboard: this.keyboard,
+            onChooseMode: (id: string) => this.runLayout(id),
+            onClose: () => { this.panel = '' }
+          })
         }.padding(10).backgroundColor(ImeTheme.panel).borderRadius(14).width('100%').layoutWeight(1)
       }
       else if (this.panel === '语音') { ImeVoice({ panel: $panel }) }
