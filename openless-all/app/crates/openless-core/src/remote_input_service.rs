@@ -1109,10 +1109,13 @@ fn register_paired_device(
 
 
 /// Builds the pairing payload encoded by the desktop QR code. Pure and
-/// unit-tested: every LAN address (IPv4 + IPv6, with the bound port) goes
-/// into `ips=`, plus the mDNS service type and the TLS fingerprint; the
-/// one-time PIN rides as `?pin=` so the phone page can prefill the pairing
-/// field (the PIN is still verified server-side on `hello`).
+/// unit-tested. This is a plain TCP direct-connect payload, *not* a web
+/// URL: the `openless-remote://` scheme carries every LAN address (IPv4 +
+/// IPv6, with the bound port) in `ips=`, plus the mDNS service type and
+/// the TLS fingerprint needed to verify the desktop certificate; the
+/// one-time PIN rides as `pin=` so the phone can prefill the pairing
+/// field (the PIN is still verified server-side on `hello`). No
+/// `https://` web-page link is forced into the QR.
 pub fn remote_pairing_qr_payload(
     status: &RemoteInputStatus,
     pin: &str,
@@ -1140,13 +1143,15 @@ pub fn remote_pairing_qr_payload(
         }
     }
     let primary = addrs.first().cloned().unwrap_or_default();
+    // Pure TCP direct-connect payload (no https:// web link): the primary
+    // address is the authority host and every other LAN address rides in
+    // `ips=` so the phone can fall back / prefer mDNS discovery.
     let host_for_url = if primary.contains(':') {
         format!("[{primary}]")
     } else {
         primary
     };
-    let mut payload = format!("https://{host_for_url}:{}//?pin={pin}", status.port)
-        .replace("//?", "/?");
+    let mut payload = format!("openless-remote://{host_for_url}:{}?pin={pin}", status.port);
     let mut pairs: Vec<String> = Vec::new();
     if !addrs.is_empty() {
         pairs.push(format!("ips={}", addrs.join(",")));
@@ -1351,7 +1356,8 @@ mod pairing_payload_tests {
             "042069",
             &["10.0.0.5".into(), "fd00::1".into(), "192.168.1.2".into()],
         );
-        assert!(payload.starts_with("https://192.168.1.2:8443/?pin=042069"), "{payload}");
+        assert!(payload.starts_with("openless-remote://192.168.1.2:8443?pin=042069"), "{payload}");
+        assert!(!payload.starts_with("https://"), "{payload}");
         assert!(payload.contains("fd00::1"), "{payload}");
         assert!(payload.contains("10.0.0.5"), "{payload}");
         assert!(payload.contains("mdns=_openless-remote._tcp.local."), "{payload}");
@@ -1367,7 +1373,7 @@ mod pairing_payload_tests {
         s.local_ips = vec!["fd00::9".into()];
         s.urls = vec![];
         let payload = remote_pairing_qr_payload(&s, "123456", &[]);
-        assert!(payload.starts_with("https://[fd00::9]:8443/?pin=123456"), "{payload}");
+        assert!(payload.starts_with("openless-remote://[fd00::9]:8443?pin=123456"), "{payload}");
     }
 
     #[test]

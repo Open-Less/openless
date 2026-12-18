@@ -57,13 +57,23 @@ impl Workspace {
         let lock = if matches!(action, Operation::Cancel) {
             format!("cancel-{key}")
         } else {
-            key
+            key.clone()
         };
         self.model_op(
             lock,
             async move {
                 match action {
-                    Operation::Fetch => api.start_download(target, mirror).await?,
+                    Operation::Fetch => {
+                        api.start_download(target.clone(), mirror).await?;
+                        // Select the model the user actually downloaded
+                        // (this exact target id), inside the same async
+                        // operation so it completes *before* model_op's
+                        // fetch_models/refresh. Previously nothing set
+                        // the active model on download completion, so
+                        // the preference stayed at the default (first
+                        // catalog entry) and only that row showed active.
+                        api.set_active_model(target).await?;
+                    }
                     Operation::Cancel => api.cancel_download(target).await?,
                     Operation::Prepare => {
                         api.prepare(target).await?;
@@ -460,8 +470,15 @@ impl Workspace {
         let key = target.model_id();
         let active = engine.settings.active_model == key;
         let downloading = m.download.get(key);
+        let detail_total = m
+            .detail
+            .as_ref()
+            .filter(|d| d.target == *target)
+            .and_then(|d| d.info.as_ref().map(|info| info.total_bytes))
+            .filter(|total| *total > 0);
         let unit = model
             .size_bytes
+            .or(detail_total)
             .map(bytes)
             .unwrap_or_else(|| self.t("localAsr.sizeUnknown").to_string());
         let info = format!(

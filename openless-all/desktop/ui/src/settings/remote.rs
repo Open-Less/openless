@@ -360,18 +360,7 @@ impl Workspace {
                 v.remote_input_enabled,
                 cx,
             ))
-            .child(self.setting("settings.remoteInput.portLabel", "", port))
-            .child(self.option_row(
-                "/remoteInputDefaultMode",
-                "settings.remoteInput.defaultModeLabel",
-                "",
-                &v.remote_input_default_mode,
-                &[
-                    ("toggle", "settings.remoteInput.modeToggle"),
-                    ("hold", "settings.remoteInput.modeHold"),
-                ],
-                cx,
-            ));
+            .child(self.setting("settings.remoteInput.portLabel", "", port));
         if !v.remote_input_enabled {
             return card.child(paragraph(
                 self.t("settings.remoteInput.securityHint"),
@@ -411,101 +400,17 @@ impl Workspace {
                 p.muted,
             ));
         }
-        let fingerprint = status
-            .ca_fingerprint_sha256
-            .clone()
-            .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
-        if let Some(hash) = fingerprint {
-            let formatted = hash
-                .as_bytes()
-                .chunks_exact(2)
-                .map(|b| String::from_utf8_lossy(b).to_uppercase())
-                .collect::<Vec<_>>()
-                .join(" ");
-            card = card
-                .child(
-                    self.setting(
-                        "settings.remoteInput.certFingerprintLabel",
-                        "settings.remoteInput.certHint",
-                        p.tool(
-                            "copy-sha",
-                            "copy",
-                            self.t("settings.remoteInput.certFingerprintCopy"),
-                        )
-                        .on_press(self.click(cx, move |s, _, cx| s.copy(hash.to_uppercase(), cx))),
-                    ),
-                )
-                .child(
-                    paragraph(formatted, 13., p.text)
-                        .p(dp(10.))
-                        .rounded(dp(10.))
-                        .bg(p.bg),
-                )
-                .child(
-                    paragraph(self.t("settings.remoteInput.certVerifyHint"), 12., p.muted)
-                        .pt(dp(7.)),
-                )
-                .child(paragraph(
-                    self.t("settings.remoteInput.certProfileHint"),
-                    12.,
-                    p.muted,
-                ));
-        } else {
-            card = card.child(paragraph(
-                self.t("settings.remoteInput.certFingerprintUnavailable"),
-                13.,
-                p.red,
-            ));
-        }
-        if status.urls_stale {
-            card = card.child(paragraph(
-                self.t("settings.remoteInput.urlsStale"),
-                13.,
-                p.red,
-            ))
-        }
-        for (i, url) in status.urls.clone().into_iter().enumerate() {
-            let link = format!("{}/cert.mobileconfig", url.trim_end_matches('/'));
-            card = card.child(
-                self.setting(
-                    "settings.remoteInput.urlLabel",
-                    "",
-                    row()
-                        .gap(dp(7.))
-                        .child(p.button(("url", i), url.clone()).on_press(self.click(
-                            cx,
-                            move |s, _, cx| {
-                                if let Some(pin) = &s.settings.remote.pin {
-                                    s.copy(
-                                        format!(
-                                            "{url}\n{}: {}",
-                                            s.t("settings.remoteInput.pinLabel"),
-                                            pin.expose_secret()
-                                        ),
-                                        cx,
-                                    );
-                                } else {
-                                    s.copy(url.clone(), cx)
-                                }
-                            },
-                        )))
-                        .child(
-                            p.tool(
-                                ("cert", i),
-                                "link",
-                                self.t("settings.remoteInput.certSetupLink"),
-                            )
-                            .on_press(self.click(cx, move |s, _, cx| s.copy(link.clone(), cx))),
-                        ),
-                ),
-            );
-        }
         let pin = state
             .pin
             .as_ref()
             .map(|pin| pin.expose_secret().to_owned())
             .unwrap_or_else(|| "…".into());
         // --- 监听 / mDNS / 多网卡状态 + 配对二维码 ---
+        // Status values use the same left-aligned stacked layout as the LAN
+        // address row. They must not go through `setting()`, whose
+        // right-hand control column (max 67% width, justified to the far
+        // right) squeezes long values into a narrow column and wraps them
+        // character-by-character at narrow window widths.
         let mut lan_ips: Vec<String> = Vec::new();
         let mut seen_ip = std::collections::BTreeSet::new();
         for ip in status.local_ips.iter().chain(state.ips.iter()) {
@@ -542,64 +447,46 @@ impl Workspace {
         } else {
             lan_ips.join("  ·  ")
         };
+        let status_row = |label_key: &str, value: Div| {
+            col()
+                .gap(dp(4.))
+                .py(dp(6.))
+                .child(label(self.t(label_key), 14., p.text))
+                .child(value)
+        };
         card = card
-            .child(self.setting(
+            .child(status_row(
                 "settings.remoteInput.listenStateLabel",
-                "",
                 row()
                     .gap(dp(8.))
+                    .items_center()
                     .child(div().size(px(9.)).rounded_full().bg(p.green).flex_shrink_0())
-                    .child(paragraph(listen_text, 13., p.text)),
+                    .child(paragraph(listen_text, 13., p.text).flex_1().min_w_0()),
             ))
-            .child(self.setting(
+            .child(status_row(
                 "settings.remoteInput.mdnsLabel",
-                "",
-                row()
-                    .gap(dp(8.))
-                    .child(paragraph(mdns_text, 13., if status.mdns_advertised { p.text } else { p.muted })),
-            ))
-            .child(
-                self.setting(
-                    "settings.remoteInput.lanIpsLabel",
-                    "",
-                    paragraph(ips_text, 13., p.text),
+                paragraph(
+                    mdns_text,
+                    13.,
+                    if status.mdns_advertised { p.text } else { p.muted },
                 ),
-            )
+            ))
+            .child(status_row(
+                "settings.remoteInput.lanIpsLabel",
+                paragraph(ips_text, 13., p.text),
+            ))
             .child(self.setting("settings.remoteInput.qrTitle", "settings.remoteInput.qrHint", {
                 let mut controls = row().gap(dp(14.)).items_center();
                 if let Some(qr) = qr {
                     controls = controls.child(qr);
                 }
-                controls
-                    .child(
-                        col()
-                            .gap(dp(10.))
-                            .child(paragraph(payload.clone(), 12., p.muted))
-                            .child(
-                                p.button("refresh-qr", self.t("settings.remoteInput.refreshQr"))
-                                    .on_press(self.click(cx, |s, _, cx| {
-                                        s.load_pairing_code(true, cx)
-                                    })),
-                            )
-                            .child(
-                                p.button("copy-qr", self.t("common.copy"))
-                                    .on_press(self.click(cx, move |s, _, cx| s.copy(payload.clone(), cx))),
-                            ),
-                    )
+                controls.child(
+                    p.button("refresh-qr", self.t("settings.remoteInput.refreshQr"))
+                        .on_press(self.click(cx, |s, _, cx| {
+                            s.load_pairing_code(true, cx)
+                        })),
+                )
             }));
-        card = card.child(
-            self.setting(
-                "settings.remoteInput.pinLabel",
-                "",
-                row()
-                    .gap(dp(12.))
-                    .child(label(pin, 18., p.ink).font_weight(FontWeight::SEMIBOLD))
-                    .child(
-                        p.button("renew", self.t("settings.remoteInput.regeneratePin"))
-                            .on_press(self.click(cx, |s, _, cx| s.load_pairing_code(true, cx))),
-                    ),
-            ),
-        );
         // --- 已配对设备（一对一）---
         card = card.child(paragraph(
             self.t("settings.remoteInput.devicesTitle"),
@@ -678,11 +565,6 @@ impl Workspace {
         }
         card.child(paragraph(
             self.t("settings.remoteInput.securityHint"),
-            13.,
-            p.muted,
-        ))
-        .child(paragraph(
-            self.t("settings.remoteInput.certTrustWarning"),
             13.,
             p.muted,
         ))
