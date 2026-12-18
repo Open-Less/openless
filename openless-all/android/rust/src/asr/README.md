@@ -34,7 +34,7 @@ ModelRuntimeAdapter supports inspection/status, prepare/progress/cancellation, p
 
 The extracted Rust remains under the repository's existing root GNU AGPL v3 license, with source attribution at each module header; this port grants no different license. Model weights and Sherpa/ONNX runtime dependencies retain their separate upstream license requirements and existing Core catalog notices.
 
-The test WAV is a byte-identical copy of `app/src-tauri/assets/local-asr-test.wav` (120632 bytes, SHA-256 `9d10e65c03be8cb3c4236f3f33fd6a76d9d341093aaec9e4423c132b44e09a38`). Its most recent source-file commit is `f3127421774e87c1cb7aab142ccaac339751d48e`. No separate asset license notice was found alongside that existing fixture; this port preserves its repository provenance without asserting newly obtained third-party recording rights.
+The test WAV is a byte-identical copy of `app/shared/local-asr/local-asr-test.wav` (120632 bytes, SHA-256 `9d10e65c03be8cb3c4236f3f33fd6a76d9d341093aaec9e4423c132b44e09a38`). Its most recent source-file commit is `f3127421774e87c1cb7aab142ccaac339751d48e`. No separate asset license notice was found alongside that existing fixture; this port preserves its repository provenance without asserting newly obtained third-party recording rights.
 
 ## Validation boundary
 

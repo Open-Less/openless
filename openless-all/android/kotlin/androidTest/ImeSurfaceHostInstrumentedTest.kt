@@ -16,7 +16,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Stable root, bounded draft geometry, and real Service presentation without onCreate/JNI. */
 @RunWith(AndroidJUnit4::class)
 class ImeSurfaceHostInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -135,6 +134,33 @@ class ImeSurfaceHostInstrumentedTest {
         OpenLessImeService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value)
     }
 
+    @Test fun strokeFloatingToolbarDragLiftsActualShellAndRestoresPosition() {
+        onMain {
+            val service=newService()
+            val prefs=service.getSharedPreferences("openless_ime_ui",0)
+            prefs.edit().putString("ime_keyboard_form","Floating").commit()
+            val panel=ImeStrokePanel(service,ImePalette.resolve(true),service.buildKeyboardHeader(),false,{},{},{})
+            val wrap=OpenLessImeService::class.java.getDeclaredMethod("applyKeyboardRaise",View::class.java).apply { isAccessible=true }
+            val shell=wrap.invoke(service,panel) as ImeFlexShell
+            val w=context.resources.displayMetrics.widthPixels;val h=dp(700)
+            fun layout(v:View) { v.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));v.layout(0,0,w,h) }
+            layout(shell)
+            val before=shell.touchBounds()
+            val logo=shell.findViewWithTag<View>("ime-toolbar-more")
+            val rect=android.graphics.Rect(0,0,logo.width,logo.height);shell.offsetDescendantRectToMyCoords(logo,rect)
+            fun send(action:Int,dx:Float,dy:Float) {
+                val e=android.view.MotionEvent.obtain(10,20,action,rect.exactCenterX()+dx,rect.exactCenterY()+dy,0)
+                shell.dispatchTouchEvent(e);e.recycle()
+            }
+            send(0,0f,0f);send(2,dp(20).toFloat(),-dp(100).toFloat());send(2,dp(30).toFloat(),-dp(140).toFloat());layout(shell);send(1,dp(30).toFloat(),-dp(140).toFloat())
+            assertTrue(shell.touchBounds().bottom<before.bottom)
+            assertTrue(prefs.getInt("ime_floating_y",0)>0)
+            val restored=wrap.invoke(service,PreferredView(service,dp(300))) as ImeFlexShell;layout(restored)
+            assertEquals(shell.touchBounds().bottom,restored.touchBounds().bottom)
+            assertFalse(shell.touchBounds().contains(0,0))
+        }
+    }
+
     @Test fun serviceThemeRefreshDoesNotReplaceTheFrameworkRoot() {
         var same = false
         var changed = false
@@ -146,8 +172,10 @@ class ImeSurfaceHostInstrumentedTest {
             service.refreshInputView()
             val second = field(service, "keyboardSurface") as ViewGroup
             same = field(service, "surfaceHost") === root && second.parent === root
-            changed = first !== second &&
-                (second.getChildAt(0).background as? ColorDrawable)?.color == ImePalette.resolve(false).surface
+            // The shared shell now wraps RaisedKeyboardHost on every input page.
+            val raised = second.getChildAt(0) as ViewGroup
+            changed = first !== second && second is ImeFlexShell &&
+                (raised.getChildAt(0).background as? ColorDrawable)?.color == ImePalette.resolve(false).surface
         }
         assertTrue(same)
         assertTrue(changed)
@@ -170,7 +198,6 @@ class ImeSurfaceHostInstrumentedTest {
             start = editor.selectionStart
             end = editor.selectionEnd
             same = field(service, "surfaceHost") === root
-            // Use only the presentation path; never submit text to any host or backend.
             setField(service, "draftEdit", null)
             setField(service, "draftToken", 2L)
             service.refreshInputView()

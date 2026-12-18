@@ -4,29 +4,12 @@ import android.content.Context
 import kotlin.math.exp
 import kotlin.math.ln
 
-/**
- * Local-only English word usage store — same shape and scoring formula as
- * StrokeUserFrequency (log-scaled hit count + exponential recency decay),
- * just without that class's per-context keying, since a typed word's
- * ranking here doesn't depend on what preceded it.
- *
- * Also holds the small, separate set of explicitly user-known words that
- * aren't in the bundled base dictionary at all (recordCommit() adds a word
- * here the first time it's committed if EnglishCandidateProvider doesn't
- * already index it — see that class) — this is the data layer for
- * "user custom words" (add/delete/exists/frequency/last-used). Delete is
- * wired up as a long-press on an English candidate — see
- * EnglishCandidateProvider.forgetCustomWord()/isCustomWord() and
- * OpenLessImeService.forgetEnglishCandidate().
- */
+/** Local English word usage and custom-word frequency store. */
 internal class EnglishUserFrequency(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(STORE, Context.MODE_PRIVATE)
     private val customWordsPrefs = context.applicationContext.getSharedPreferences(CUSTOM_STORE, Context.MODE_PRIVATE)
     private val cache = FrequencyStampCache.of(context, STORE)
 
-    // Tracks entry count without paying preferences.all's full-map-copy cost
-    // on every record() — see trimIfNeeded(). -1 means "not yet known",
-    // resolved (once) the first time it's actually needed.
     @Volatile
     private var approxSize = -1
 
@@ -44,10 +27,6 @@ internal class EnglishUserFrequency(context: Context) {
         val now = System.currentTimeMillis()
         preferences.edit().putString(entryKey, "$count,$now").apply()
         cache.put(entryKey, FrequencyStampCache.Stamp(count, now))
-        // Re-recording an existing word (by far the common case) never
-        // touches preferences.all at all now — only a genuinely new word
-        // can push the count past MAX_ENTRIES, so that's the only case
-        // worth checking.
         if (isNewEntry) {
             val size = resolvedSize() + 1
             approxSize = size
@@ -72,11 +51,6 @@ internal class EnglishUserFrequency(context: Context) {
         approxSize = size
         return size
     }
-
-    // --- User custom words (section 十二: Add/Delete/Exists/Frequency/LastUsed) ---
-    // Frequency/LastUsed for a custom word are the same record()/score() above,
-    // keyed by the same normalized word — a custom word is simply a word this
-    // set says should be indexed even though the base dictionary doesn't have it.
 
     fun addCustomWord(rawWord: String): Boolean {
         val word = normalize(rawWord)

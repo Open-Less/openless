@@ -1,19 +1,10 @@
 package com.openless.app
 
-/**
- * Checks a Rime user dictionary snapshot (`pinyin_simp.userdb.txt`, the text
- * format librime's backup writes) before it is merged. Rime merges a
- * snapshot into whichever dictionary its header names, so anything that is
- * not this keyboard's pinyin dictionary is refused here.
- */
+/** Validates and filters Rime pinyin user dictionary snapshots before import. */
 internal object RimeUserDictionaryFile {
     const val MAX_BYTES = 32 * 1024 * 1024
 
-    /**
-     * Entries in [text] that still count as learned (commit count above zero;
-     * Rime keeps deleted words as negative counts). Throws
-     * IllegalArgumentException when [text] is not a pinyin user dictionary.
-     */
+    /** Counts active (positive-commit) entries in [text]; throws if not a pinyin user dictionary. */
     fun entryCount(text: String): Int {
         var entries = 0
         parse(text) { _, commits -> if (commits != null && commits > 0) entries++ }
@@ -28,13 +19,10 @@ internal object RimeUserDictionaryFile {
     }
 
     private fun parse(text: String, accept: (String, Int?) -> Unit) {
-        // Match Rime's getline + trim_right: split only on LF, and trim ASCII whitespace.
         val lines = text.splitToSequence('\n').map { it.trimEnd(' ', '\t', '\r', '\u000b', '\u000c') }
         var dbName: String? = null
         var dbType: String? = null
         for (line in lines) {
-            // Rime stops recognizing metadata after this directive; ignoring it here
-            // would let a later, harmless-looking header hide a different target DB.
             require(line != "# no comment") { "User dictionary comment directives are not supported" }
             var commits: Int? = null
             when {

@@ -1,5 +1,7 @@
 package com.openless.app.mainui.compose.routes.vocab
 
+import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -45,9 +47,9 @@ import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.designsystem.OpenLessTokens
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessListRow
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSegmentedControl
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSwitch
+import com.openless.app.mainui.compose.designsystem.OpenLessListRow
+import com.openless.app.mainui.compose.designsystem.OpenLessSegmentedControl
+import com.openless.app.mainui.compose.designsystem.OpenLessSwitch
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.screens.NativeVocabulary
 import kotlinx.coroutines.flow.first

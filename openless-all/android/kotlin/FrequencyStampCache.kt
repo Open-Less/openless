@@ -4,17 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Parsed, in-memory copy of one "count,lastUsedMs" usage store, shared by
- * every reader of that store in the process.
- *
- * Ranking looks a score up for every candidate it considers — reading and
- * splitting the stored string each time made that the slow part of a
- * stroke query. Every StrokeUserFrequency/EnglishUserFrequency instance
- * for a store gets this one cache, kept
- * current by a preference listener, so a write from any instance (the
- * keyboard, the settings page clearing it, an import) is seen by all.
- */
+/** Shared in-memory cache of "count,lastUsedMs" usage stamps kept synced via preference listener. */
 internal class FrequencyStampCache private constructor(
     private val preferences: SharedPreferences,
     private val groupOf: ((String) -> String?)?,
@@ -22,13 +12,10 @@ internal class FrequencyStampCache private constructor(
     data class Stamp(val count: Int, val lastUsedMs: Long)
 
     private val stamps = ConcurrentHashMap<String, Stamp>()
-    // groupOf(key) -> keys; lets the stroke store list every character
-    // picked for one code without scanning the whole store.
     private val groups = ConcurrentHashMap<String, MutableSet<String>>()
     @Volatile
     private var loaded = false
 
-    // Held as a field: SharedPreferences only keeps a weak reference to it.
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null) invalidate() else refresh(key)
     }
@@ -47,14 +34,12 @@ internal class FrequencyStampCache private constructor(
         return groups[group]?.toList().orEmpty()
     }
 
-    /** Call alongside the preference write, so a query right after sees it before the listener runs. */
     @Synchronized
     fun put(key: String, stamp: Stamp) {
         ensureLoaded()
         store(key, stamp)
     }
 
-    /** After a wholesale change (clear, import) — clear() alone doesn't notify listeners before API 30. */
     fun invalidate() {
         synchronized(this) {
             loaded = false

@@ -61,9 +61,9 @@ import com.openless.app.mainui.compose.designsystem.mochi.MochiProgress
 import com.openless.app.mainui.compose.designsystem.mochi.MochiRoot
 import com.openless.app.mainui.compose.designsystem.mochi.MochiSearchDecoration
 import com.openless.app.mainui.compose.designsystem.mochi.MochiTextAction
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessListRow
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSegmentedControl
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSwitch
+import com.openless.app.mainui.compose.designsystem.mochi.OpenLessListRow as AdapterListRow
+import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSegmentedControl as AdapterSegmentedControl
+import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSwitch as AdapterSwitch
 import com.openless.app.mainui.compose.designsystem.mochi.hasBackdropSource
 import com.openless.app.mainui.compose.designsystem.mochi.mochiAction
 
@@ -296,6 +296,7 @@ data class OpenLessSpacing(
     val tabBar: Dp = 62.dp,
     val fab: Dp = 56.dp,
     val searchBar: Dp = 48.dp,
+    val control: Dp = 12.dp,
     val icon: Dp = 22.dp,
     val progress: Dp = 20.dp,
 )
@@ -735,3 +736,19 @@ private fun OpenLessDockEntry(
         )
     }
 }
+
+@Composable
+internal fun OpenLessSegmentedControl(
+    selectedIndex: Int, labels: List<String>, modifier: Modifier, semanticsModifier: Modifier, onSelect: (Int) -> Unit,
+) = AdapterSegmentedControl(selectedIndex, labels, modifier, semanticsModifier = semanticsModifier, onSelect = onSelect)
+
+@Composable
+internal fun OpenLessListRow(
+    title: String, modifier: Modifier, subtitle: String?, enabled: Boolean,
+    trailing: @Composable () -> Unit, semanticsModifier: Modifier,
+) = AdapterListRow(title, modifier, subtitle, enabled, trailing, semanticsModifier)
+
+@Composable
+internal fun OpenLessSwitch(
+    checked: Boolean, enabled: Boolean, modifier: Modifier, onCheckedChange: (Boolean) -> Unit,
+) = AdapterSwitch(checked, enabled, modifier, onCheckedChange)

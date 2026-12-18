@@ -1,5 +1,3 @@
-//! Canonical session archives. No desktop persistence globals or Tauri runtime.
-//! Every read/write/move/discard shares one lock, including live WAV headers.
 use futures_util::future::BoxFuture;
 use openless_core::{BackendError, BackendErrorCode, RecordingArchive};
 use std::{
@@ -11,6 +9,42 @@ use std::{
 
 fn persistence(message: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Persistence, message.to_string())
+}
+/// Debug recordings only: quick-note archives are permanent user documents.
+/// Ignore symlinks and unowned names; never follow a recordings-directory symlink.
+pub(super) fn prune_debug(root: &std::path::Path, days: u32, max: Option<u32>) -> Result<(), BackendError> {
+    let directory = root.join("recordings");
+    prune_debug_at(&directory, days, max, std::time::SystemTime::now())
+}
+fn prune_debug_at(directory: &std::path::Path, days: u32, max: Option<u32>, now: std::time::SystemTime) -> Result<(), BackendError> {
+    match std::fs::symlink_metadata(directory) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {},
+        _ => return Err(persistence("unsafe debug recording directory")),
+    }
+    let mut sessions = std::collections::BTreeMap::<String, (std::time::SystemTime, Vec<PathBuf>)>::new();
+    for entry in std::fs::read_dir(directory).map_err(persistence)? {
+        let entry = entry.map_err(persistence)?;
+        let meta = std::fs::symlink_metadata(entry.path()).map_err(persistence)?;
+        if !meta.is_file() || meta.file_type().is_symlink() { continue; }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        let Some(stem) = name.strip_suffix(".raw.wav").or_else(|| name.strip_suffix(".wav")) else { continue; };
+        if serde_json::from_value::<openless_core::SessionId>(serde_json::Value::String(stem.into())).is_err() { continue; }
+        let modified = meta.modified().map_err(persistence)?;
+        let group = sessions.entry(stem.into()).or_insert((modified, vec![]));
+        group.0 = group.0.max(modified); group.1.push(entry.path());
+    }
+    let mut sessions: Vec<_> = sessions.into_values().collect();
+    sessions.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    let cap = max.unwrap_or(200).clamp(1, 200) as usize;
+    for (index, (modified, paths)) in sessions.into_iter().enumerate() {
+        let expired = days > 0 && now.duration_since(modified).is_ok_and(|age| age.as_secs() > u64::from(days) * 86_400);
+        if index >= cap || expired {
+            for path in paths { std::fs::remove_file(path).map_err(persistence)?; }
+        }
+    }
+    Ok(())
 }
 fn header(bytes: u32) -> [u8; 44] {
     let mut out = [0; 44];
@@ -94,7 +128,6 @@ impl SessionArchive {
         processed: bool,
         raw: bool,
     ) -> Result<Self, BackendError> {
-        // SessionId normally is a UUID. Never turn a supplied id into a path.
         if session.is_empty() || !session.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
             return Err(persistence("invalid archive session identity"));
         }
@@ -229,8 +262,6 @@ impl SessionArchive {
             self.root.join("recordings")
         };
         std::fs::create_dir_all(&directory).map_err(persistence)?;
-        // Use hard-link + unlink rather than rename-overwrite: never clobber an
-        // existing session archive. Both directories are inside the same data root.
         let State { main, raw, .. } = &mut *state;
         for wav in [main, raw].into_iter().flatten() {
             let name = wav
@@ -353,6 +384,41 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+    #[test]
+    fn debug_age_prunes_owned_pairs_but_not_quick_notes_or_unknown_files() {
+        let root = root(); let debug = root.join("recordings");
+        let id = openless_core::SessionId::new().to_string();
+        std::fs::create_dir_all(&debug).unwrap();
+        std::fs::create_dir_all(root.join("quick-notes/recordings")).unwrap();
+        for suffix in [".wav", ".raw.wav"] { std::fs::write(debug.join(format!("{id}{suffix}")), b"audio").unwrap(); }
+        let quick = root.join("quick-notes/recordings").join(format!("{id}.wav"));
+        std::fs::write(&quick, b"permanent").unwrap();
+        std::fs::write(debug.join("notes.wav"), b"not ours").unwrap();
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3 * 86_400);
+        prune_debug_at(&debug, 0, None, future).unwrap();
+        assert!(debug.join(format!("{id}.wav")).exists());
+        prune_debug_at(&debug, 2, None, future).unwrap();
+        assert!(!debug.join(format!("{id}.wav")).exists());
+        assert!(!debug.join(format!("{id}.raw.wav")).exists());
+        assert!(quick.exists()); assert!(debug.join("notes.wav").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn debug_count_caps_sessions_not_raw_pairs_and_rejects_symlink_directory() {
+        let root = root(); let debug = root.join("recordings"); std::fs::create_dir_all(&debug).unwrap();
+        for _ in 0..3 {
+            let id = openless_core::SessionId::new();
+            for suffix in [".wav", ".raw.wav"] { std::fs::write(debug.join(format!("{id}{suffix}")), b"audio").unwrap(); }
+        }
+        prune_debug(&root, 0, Some(1)).unwrap();
+        assert_eq!(std::fs::read_dir(&debug).unwrap().count(), 2);
+        #[cfg(unix)] {
+            std::fs::rename(&debug, root.join("saved")).unwrap();
+            std::os::unix::fs::symlink(root.join("saved"), &debug).unwrap();
+            assert!(prune_debug(&root, 1, Some(1)).is_err());
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn canonical_live_header_range_and_discard() {

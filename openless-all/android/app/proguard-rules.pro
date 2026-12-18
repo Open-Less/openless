@@ -1,3 +1,4 @@
+-keep class ai.onnxruntime.** { *; }
 # JNI exports and Rust->Kotlin lookups use stable fully-qualified class/method names.
 -keep,includedescriptorclasses class com.openless.app.OpenLessNative { *; }
 -keep,includedescriptorclasses class com.openless.app.mainui.core.NativeCoreEvents { *; }
@@ -8,6 +9,9 @@
 -keep,includedescriptorclasses class com.openless.app.OpenLessOverlayBridge { *; }
 -keep,includedescriptorclasses class com.openless.app.OpenLessPermissionBridge { *; }
 -keep,includedescriptorclasses class com.openless.app.OpenLessCredentialVault { *; }
+-keep class com.openless.app.BundledAsrModel {
+    public static void install(android.content.Context, java.lang.String);
+}
 -keep,includedescriptorclasses class com.openless.app.OpenLessContentReader { *; }
 -keep,includedescriptorclasses class com.openless.app.OpenLessContentWriter { *; }
 -keep,includedescriptorclasses class com.openless.app.OpenLessUpdateInstaller { *; }

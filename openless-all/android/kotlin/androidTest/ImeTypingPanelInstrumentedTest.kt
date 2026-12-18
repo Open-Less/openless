@@ -7,7 +7,6 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -18,24 +17,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * 真实 View 事件级别的仪器测试：不启动 Activity，不触达 native/Service/JNI。
- *
- * - 构造纯 `ImeTypingPanel`，伪造回调；固定 1080x900 测量/布局。
- * - 键盘按键通过 tag `ime-key-{id}` 定位，`offsetDescendantRectToMyCoords` 换算到面板坐标，
- *   再对 `panel.dispatchTouchEvent` 发送完整 DOWN/MOVE/UP/CANCEL 序列。
- * - 候选/展开是普通可点击 View，用 `performClick()`/`performLongClick()` 走 Android 自身的
- *   点击分发，不依赖源码字符串匹配。
- * - 不等待长按计时器（KeyGrid 的 hold/repeat 依赖 `isAttachedToWindow` 且测试不附着窗口），
- *   全程不使用 Thread.sleep。
- *
- * 断言覆盖：轻点单次提交、取消无输入、字母拖拽重定向、功能键拖拽取消、多指取消、
- * 候选点击/长按遗忘不误选、展开不改变面板高度、层切换替换按键、所有模型按键均渲染。
- */
+/** View-level MotionEvent tests for [ImeTypingPanel]. */
 @RunWith(AndroidJUnit4::class)
 class ImeTypingPanelInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val context get() = instrumentation.targetContext
+    private class IsolatedContext(base: android.content.Context) : android.content.ContextWrapper(base) {
+        override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+            super.getSharedPreferences("typing_panel_acceptance__$name", mode)
+    }
+    private val context get() = IsolatedContext(instrumentation.targetContext)
     private val palette = ImePalette.resolve(false)
 
     private lateinit var panel: ImeTypingPanel
@@ -53,6 +43,7 @@ class ImeTypingPanelInstrumentedTest {
     private fun onMain(block: () -> Unit) = instrumentation.runOnMainSync(block)
 
     private fun buildPanel() {
+        context.getSharedPreferences("openless_ime_ui", 0).edit().clear().commit()
         actions.clear()
         selections.clear()
         voiceEnds.clear()
@@ -69,7 +60,6 @@ class ImeTypingPanelInstrumentedTest {
             View(context),
             onAction = { actions += it },
             onFeedback = { feedbackCount++ },
-            // 语音启动一律拒绝：本测试只验证键盘输入路径。
             onVoiceStart = { voiceStarts++; false },
             onVoiceEnd = { voiceEnds += it },
             onClearPreedit = { clearPreeditCount++ },
@@ -97,8 +87,6 @@ class ImeTypingPanelInstrumentedTest {
         )
         panel.layout(0, 0, width, height)
     }
-
-    // --- 视图查找与坐标 ---
 
     private fun findView(root: View, predicate: (View) -> Boolean): View? {
         if (predicate(root)) return root
@@ -130,8 +118,6 @@ class ImeTypingPanelInstrumentedTest {
         walk(panel)
         return count
     }
-
-    // --- 事件发送 ---
 
     private fun dispatch(action: Int, point: PointF) {
         val now = SystemClock.uptimeMillis()
@@ -204,8 +190,6 @@ class ImeTypingPanelInstrumentedTest {
         }
     }
 
-    // --- 键盘基本提交 ---
-
     @Test
     fun letterTapCommitsExactlyOnce() {
         onMain { buildPanel(); tapKey("letters_r1_c1") }
@@ -254,8 +238,6 @@ class ImeTypingPanelInstrumentedTest {
         assertEquals(listOf<ImeKeyAction>(ImeKeyAction.Shift), actions)
     }
 
-    // --- 取消与拖拽 ---
-
     @Test
     fun cancelActionProducesNoInput() {
         onMain {
@@ -268,9 +250,10 @@ class ImeTypingPanelInstrumentedTest {
     }
 
     @Test
-    fun letterDragRetargetsToFinalKeyOnly() {
+    fun letterHorizontalDragMovesCursorWithoutCommittingAnotherLetter() {
         onMain { buildPanel(); pressKey("letters_r1_c1", thenMoveTo = "letters_r1_c2") }
-        assertEquals(listOf<ImeKeyAction>(ImeKeyAction.Text("w")), actions)
+        assertTrue(actions.isEmpty())
+        assertTrue(cursorMoves.isNotEmpty())
     }
 
     @Test
@@ -351,7 +334,9 @@ class ImeTypingPanelInstrumentedTest {
         onMain {
             buildPanel()
             val start = keyCenter("backspace")
-            val left = PointF(start.x - 160f, start.y)
+            // The progressive gesture starts after 38dp; (44 - 24) / 20 is
+            // exactly one word step. Fixed pixels meant six steps on mdpi CI.
+            val left = PointF(start.x - 44f * context.resources.displayMetrics.density, start.y)
             dispatch(MotionEvent.ACTION_DOWN, start)
             dispatch(MotionEvent.ACTION_MOVE, left)
             dispatch(MotionEvent.ACTION_UP, left)
@@ -361,12 +346,29 @@ class ImeTypingPanelInstrumentedTest {
     }
 
     @Test
-    fun preeditBarTapCommitsRawAndClearButtonClearsEncoding() {
+    fun backspaceLongSwipeDeletesThreeWordsWithoutPlainBackspace() {
+        onMain {
+            buildPanel()
+            val start = keyCenter("backspace")
+            val left = PointF(start.x - 84f * context.resources.displayMetrics.density, start.y)
+            dispatch(MotionEvent.ACTION_DOWN, start)
+            dispatch(MotionEvent.ACTION_MOVE, left)
+            dispatch(MotionEvent.ACTION_UP, left)
+        }
+        assertTrue("左滑删词不应额外提交普通退格", actions.isEmpty())
+        assertEquals(3, deleteWordCount)
+    }
+
+    @Test
+    fun preeditBarTapEditsLongPressCommitsRawAndClearButtonClearsEncoding() {
         onMain {
             buildPanel()
             panel.submitCandidates(listOf(ImeTypingPanel.Candidate("你好", select = {})), preedit = "ni hao")
             layoutPanel()
-            findView(panel) { it.tag == "ime-cand-preedit" }?.performClick()
+            val label = findView(panel) { it.tag == "ime-cand-preedit" }!!
+            label.performClick()
+            assertEquals("点击应扩大编辑，不应直接提交编码", 0, commitRawCount)
+            label.performLongClick()
             findView(panel) { it.tag == "ime-preedit-clear" }?.performClick()
         }
         assertEquals(1, commitRawCount)
@@ -398,8 +400,6 @@ class ImeTypingPanelInstrumentedTest {
         }
         assertEquals(listOf<ImeKeyAction>(ImeKeyAction.Text("Q")), actions)
     }
-
-    // --- 候选 ---
 
     @Test
     fun candidateTapSelectsOnlyTheClickedCandidate() {
@@ -481,18 +481,20 @@ class ImeTypingPanelInstrumentedTest {
     }
 
     @Test
-    fun removedCandidateViewCannotSelectAReplacement() {
+    fun reusedCandidateViewKeepsDownIdentityAcrossReplacement() {
         onMain {
             buildPanel()
             panel.submitCandidates(listOf(ImeTypingPanel.Candidate("旧", select = { selections += "old" })), null)
-            val stale = findView(panel) { it.contentDescription == "旧" }
+            layoutPanel()
+            val slot = requireNotNull(findView(panel) { it.contentDescription == "旧" })
+            val down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+            slot.dispatchTouchEvent(down); down.recycle()
             panel.submitCandidates(listOf(ImeTypingPanel.Candidate("新", select = { selections += "new" })), null)
-            stale?.performClick()
+            assertTrue(slot === findView(panel) { it.contentDescription == "新" })
+            slot.performClick()
         }
-        assertTrue(selections.isEmpty())
+        assertEquals(listOf("old"), selections)
     }
-
-    // --- 展开候选 ---
 
     @Test
     fun expandingCandidatesKeepsPanelHeight() {
@@ -513,16 +515,23 @@ class ImeTypingPanelInstrumentedTest {
             layoutPanel()
             heightBefore = panel.measuredHeight
 
-            val expand = findView(panel) {
-                it.isClickable && it.contentDescription?.contains("候选") == true
-            }
+            val candidateStrip = findView(panel) { it is ImeCandidateStrip } as? ImeCandidateStrip
+            assertNotNull("候选栏应存在", candidateStrip)
+            val expanded = candidateStrip!!.expandedView
+            assertEquals("候选层初始应折叠", View.GONE, expanded.visibility)
+            val expand = findView(panel) { it.tag == "ime-cand-expand" }
             expandFound = expand != null
+            assertTrue("展开按钮应可用", expand?.isEnabled == true)
             expand?.performClick()
             layoutPanel()
             heightAfter = panel.measuredHeight
 
-            expandedVisible = findView(panel) { it is ScrollView }?.visibility == View.VISIBLE
+            // Other features now have their own hidden ScrollViews. Verify the
+            // candidate strip's actual expansion surface, not the first scroll.
+            expandedVisible = expanded.visibility == View.VISIBLE
             gridStillVisible = taggedKey("letters_r1_c1") != null
+            expand?.performClick()
+            assertEquals("再次点击应折叠候选层", View.GONE, expanded.visibility)
         }
         assertTrue("展开按钮应存在", expandFound)
         assertTrue("展开后键盘仍应可见", gridStillVisible)
@@ -532,8 +541,6 @@ class ImeTypingPanelInstrumentedTest {
         assertTrue("展开不应提交任何按键动作", actions.isEmpty())
     }
 
-    // --- 层切换与渲染完整性 ---
-
     @Test
     fun switchingToNumbersReplacesLetterKeys() {
         var numbersKeyPresent = false
@@ -541,7 +548,7 @@ class ImeTypingPanelInstrumentedTest {
         onMain {
             buildPanel()
             renderKeyboard(layer = ImeKeyboardLayer.NUMBERS)
-            numbersKeyPresent = taggedKey("numbers_r1_c1") != null
+            numbersKeyPresent = taggedKey("number_1") != null
             lettersKeyGone = taggedKey("letters_r1_c1") == null
         }
         assertTrue(numbersKeyPresent)
@@ -571,10 +578,13 @@ class ImeTypingPanelInstrumentedTest {
             buildPanel()
             panel.submitCandidates(listOf(ImeTypingPanel.Candidate("候", select = {})), preedit = null)
             layoutPanel()
-            findView(panel) { it.isClickable && it.contentDescription?.contains("候选") == true }?.performClick()
+            val candidateStrip = findView(panel) { it is ImeCandidateStrip } as? ImeCandidateStrip
+            assertNotNull("候选栏应存在", candidateStrip)
+            findView(panel) { it.tag == "ime-cand-expand" }?.performClick()
+            assertEquals("关闭前候选层应已展开", View.VISIBLE, candidateStrip!!.expandedView.visibility)
             panel.closeTransientUi()
             layoutPanel()
-            expandedVisible = findView(panel) { it is ScrollView }?.visibility == View.VISIBLE
+            expandedVisible = candidateStrip.expandedView.visibility == View.VISIBLE
         }
         assertFalse("closeTransientUi 应收起候选展开层", expandedVisible)
         assertTrue(actions.isEmpty())

@@ -16,6 +16,12 @@ class NativeOverlayPolicyTest {
         }
         assertEquals(NativeOverlayPolicy.Action.NONE, decide(mode = "always", hostReady = false))
     }
+    @Test fun localAcceptanceStillRequiresNativeCapabilityAndPermission() {
+        assertTrue(NativeOverlayPolicy.hostAllowsOverlay(false, true, localAcceptance = true))
+        assertFalse(NativeOverlayPolicy.hostAllowsOverlay(false, false, localAcceptance = true))
+        assertEquals(NativeOverlayPolicy.Action.HIDE, decide(mode = "always", permission = false, present = true))
+        assertEquals(NativeOverlayPolicy.Action.HIDE, decide(mode = "always", hostReady = false, present = true))
+    }
     @Test fun backgroundRestoresWindowOnlyOutsideVisibleMain() {
         assertEquals(NativeOverlayPolicy.Action.SHOW, decide())
         assertEquals(NativeOverlayPolicy.Action.HIDE, decide(visible = true, present = true))

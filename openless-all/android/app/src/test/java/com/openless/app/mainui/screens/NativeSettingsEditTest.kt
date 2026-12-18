@@ -4,13 +4,27 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Pure DTO/patch tests: no Application, JNI, preference file, permissions or editor. */
 class NativeSettingsEditTest {
+    @Test fun historyUsesCountWithoutChangingAudioAgeOrEnabledFlag() {
+        val snapshot = NativeSettingsSnapshot(NativeSettings("system", 7, true, historyMaxEntries = 20), 8)
+        val edits = NativeScreenData.historyCountPatch(snapshot, 50).getJSONObject("edits")
+        assertEquals(50, edits.getInt("/historyMaxEntries"))
+        assertFalse(edits.has("/historyRetentionDays")); assertFalse(edits.has("/recordAudioForDebug"))
+        assertEquals(0, NativeScreenData.historyCountPatch(snapshot, 20).getJSONObject("edits").length())
+        for (bad in listOf(-1, 0, 4, 201)) assertTrue(runCatching { NativeScreenData.historyCountPatch(snapshot, bad) }.isFailure)
+    }
     private fun snapshot(revision:Any=7)=JSONObject().put("revision",revision)
         .put("preferences",JSONObject().put("themeMode","system").put("historyRetentionDays",30).put("recordAudioForDebug",false))
     @Test fun snapshotCarriesTheSamePreferencesAndExactRevision(){
         val s=NativeScreenData.settingsSnapshot(snapshot())
         assertEquals(7L,s.revision);assertEquals(30,s.preferences.retentionDays);assertFalse(s.preferences.debugAudio)
+    }
+    @Test fun themePatchUsesOnlyThemeAndExactRevision(){
+        val s=NativeScreenData.settingsSnapshot(snapshot())
+        val args=NativeScreenData.themePatch(s,"dark")
+        assertEquals(7L,args.getLong("expectedRevision"));assertEquals("dark",args.getJSONObject("edits").getString("/themeMode"));assertEquals(1,args.getJSONObject("edits").length())
+        assertEquals(0,NativeScreenData.themePatch(s,"system").getJSONObject("edits").length())
+        assertTrue(runCatching{NativeScreenData.themePatch(s,"sepia")}.isFailure)
     }
     @Test fun fieldPatchNeverReplacesThemeOrUnrelatedPreferences(){
         val s=NativeScreenData.settingsSnapshot(snapshot())

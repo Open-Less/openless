@@ -13,35 +13,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * 真实 `OpenLessImeService` 的会话帧接线测试（不是 model/门禁单测的复读）。
- *
- * 边界与安全：
- * - 使用 isolated [ContextWrapper] 把 `getSharedPreferences` 重定向到测试命名空间，
- *   并预置 `key_haptic_enabled=false`，不写用户偏好、不振动；
- * - `new OpenLessImeService()` 后只做 `attachBaseContext`（沿用
- *   `ImeAutoTextIntegrationTest` 的模式），**绝不调用 onCreate/onDestroy**；
- * - 只调用已在源码中审读过的纯状态路径：
- *   `onCapsuleStateChangedWithSession` / `onImeSessionEvent(started|completed 拒绝路径)` /
- *   `ImeScopedFrameGate`，不调用 `toggleDictation`/`cancelImeSession`/`sendImeCommand`
- *   等会发 Native 命令的方法；不发送 start/stop/cancel；
- * - 所有断言在 `runOnMainSync` 之外执行（主线程内只做调用与状态采集）。
- *
- * 覆盖的真实路径：`imeFrameGate.accept` 归属判定 → `applyOwnedCapsuleFrame`
- * （经 `ImeVoiceFramePolicy`）→ `voiceUiState()` 投影 → `recording`/`processing`/
- * `latestVoiceLevel`/`externalRecording` 等真实字段。
- */
+/** Instrumentation tests for [OpenLessImeService] session frame gating via isolated preferences. */
 @RunWith(AndroidJUnit4::class)
 class ImeSessionScopeInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
-    /** 隔离偏好：所有写入落到 `ime_scope_test__*` 命名空间，绝不碰真实用户偏好。 */
     private class IsolatedPrefsContext(base: Context) : ContextWrapper(base) {
         override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
             super.getSharedPreferences("ime_scope_test__${name ?: "null"}", mode)
     }
 
-    /** 主线程内采集的真实 Service 状态快照（断言在主线程外做）。 */
     private data class ScopeState(
         val recording: Boolean,
         val processing: Boolean,
@@ -59,8 +40,6 @@ class ImeSessionScopeInstrumentedTest {
         val lastDictationText: String?,
         val snapshot: ImeVoiceUiSnapshot,
     )
-
-    // --- 构造与反射 ---
 
     private fun newService(): OpenLessImeService {
         val isolated = IsolatedPrefsContext(instrumentation.targetContext)
@@ -112,7 +91,6 @@ class ImeSessionScopeInstrumentedTest {
             .invoke(service) as ImeVoiceUiSnapshot,
     )
 
-    /** 绑定 owner（可选同时把 gate 绑定到真实 sessionId）。 */
     private fun arm(
         service: OpenLessImeService,
         epoch: Long,
@@ -134,8 +112,6 @@ class ImeSessionScopeInstrumentedTest {
 
     private fun startedJson(requestId: Long, sessionId: String): String =
         """{"kind":"started","requestId":$requestId,"sessionId":"$sessionId"}"""
-
-    // --- 测试 ---
 
     @Test
     fun ownedRecordingFrameUsesRealServiceSourceNoFakeBody() {
@@ -250,10 +226,9 @@ class ImeSessionScopeInstrumentedTest {
         var boundAfter = false
         instrumentation.runOnMainSync {
             val service = newService()
-            arm(service, epoch = 7L, requestId = 70L) // owner 就绪但尚未 + 不知道真实 sessionId
+            arm(service, epoch = 7L, requestId = 70L)
             before = snapshot(service)
 
-            // started 之前的真实帧：A 匹配、B 不匹配；全部只能进缓冲。
             service.onCapsuleStateChangedWithSession("recording", "pre-A", 0.4f, "sess-A")
             service.onCapsuleStateChangedWithSession("recording", "pre-B", 0.9f, "sess-B")
             buffered = snapshot(service)
@@ -289,7 +264,6 @@ class ImeSessionScopeInstrumentedTest {
         var observed: ScopeState? = null
         instrumentation.runOnMainSync {
             val service = newService()
-            // 没有 active owner（例如新请求尚未建立或旧请求已释放）。
             setField(service, "sessionEpoch", 7L)
             setField(service, "imeRequestId", 70L)
             setField(service, "imeSessionId", "sess-X")

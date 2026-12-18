@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -273,6 +275,7 @@ private fun ComposeMochiShellContent(
                             )
                         }
                     }
+                    }
                     return@Box
                 }
                 when {
@@ -310,9 +313,7 @@ private fun PrimaryContent(
         val registeredRoute = state.primaryNavigation.route.id
         if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = tokens.spacing.dockClearance),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 StyleRoute(
                     reserveDockClearance = false,
@@ -324,9 +325,7 @@ private fun PrimaryContent(
             }
         } else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = tokens.spacing.dockClearance),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 SettingsRoute(
                     reserveDockClearance = false,
@@ -345,7 +344,7 @@ private fun PrimaryContent(
                         start = tokens.spacing.page,
                         top = tokens.spacing.section,
                         end = tokens.spacing.page,
-                        bottom = tokens.spacing.dockClearance,
+                        bottom = if (registeredRoute == PrimaryRouteId.HISTORY) tokens.spacing.dockClearance else 0.dp,
                     ),
                 verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
             ) {
@@ -452,7 +451,6 @@ private fun PrimaryContent(
 
 @Composable
 private fun FloatingChrome(state: ComposeHostState, onIntent: (ComposeHostIntent) -> Unit) {
-    val tokens = OpenLessTheme.tokens
     val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
     val labels = ComposeHostGlobalNavigationContract.labels
     val descriptions = ComposeHostGlobalNavigationContract.accessibilityLabels
@@ -474,13 +472,14 @@ private fun FloatingChrome(state: ComposeHostState, onIntent: (ComposeHostIntent
                 accessibilityLabels = if (chinese) descriptions.copy(
                     dock = "主导航", openFab = "打开更多菜单", closeFab = "关闭更多菜单",
                 ) else descriptions,
+                onIntent = { onIntent(ComposeHostIntent.PrimaryNavigation(it)) },
                 fabFocusRequester = fabFocusRequester,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
-                        start = tokens.spacing.page,
-                        end = tokens.spacing.page,
-                        bottom = tokens.spacing.page,
+                        start = PrimaryDockLayout.side,
+                        end = PrimaryDockLayout.side,
+                        bottom = PrimaryDockLayout.bottom,
                     ),
             )
         }
@@ -518,7 +517,11 @@ private fun ComposeHostChrome(
             .padding(horizontal = tokens.spacing.page),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
-        HostRecovery(state, onIntent)
+        if (state.hostError != null || state.migrationNotice != null || state.bridge.error != null) {
+            HostRecovery(state, onIntent)
+        } else if (state.connectionNotice != null || state.recoveryClosed) {
+            HostRecovery(state, onIntent)
+        } else return@Column
         OpenLessSemanticButton(
             label = "Return to Views",
             state = OpenLessComponentState(),

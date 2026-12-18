@@ -61,7 +61,7 @@ internal fun OpenLessOverlayControl(
                     OverlayGlyph(symbol, ink, side * .46f, Modifier.graphicsLayer { alpha = 1f - progress })
                     if (progress > 0f) {
                         OverlayGlyph("x", ink, side * .28f, Modifier.graphicsLayer { alpha = progress })
-                        val anchors = listOf(Alignment.TopCenter, Alignment.CenterLeft, Alignment.CenterRight, Alignment.BottomCenter)
+                        val anchors = listOf(Alignment.TopCenter, androidx.compose.ui.AbsoluteAlignment.CenterLeft, androidx.compose.ui.AbsoluteAlignment.CenterRight, Alignment.BottomCenter)
                         legend.forEachIndexed { index, icon ->
                             OverlayGlyph(icon, ink, side * .24f, Modifier.align(anchors[index])
                                 .padding(side * .055f).graphicsLayer { alpha = progress })

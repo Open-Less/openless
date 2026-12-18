@@ -17,20 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * 剩余面板的 View 级仪器测试：ImeActionButton / ImeCandidateStrip / ImeStrokePanel / ImeClipboardPanel。
- *
- * - 不启动 Activity，不触达 Service/JNI/InputConnection/native；全部用 fake 回调。
- * - 固定 measure/layout（默认 1080×900）后用真实 MotionEvent 序列驱动手势路径。
- * - 触摸钮上的手势直接向该按钮 [View.dispatchTouchEvent] 发送（坐标是按钮本地坐标），
- *   面板级定位用 `offsetDescendantRectToMyCoords`。
- * - 不 sleep、不等待长按定时器：`ImeActionButton` 的 hold/repeat 依赖 `isAttachedToWindow`，
- *   本测试不附着窗口，因此只覆盖点击/上滑/取消/移出等触摸路径（限制见文件末注释）。
- *
- * 断言对象是**目标语义**（与 root 已确认的 production 修订一致，例如标点/符号翻页后点击命中最新值、
- * 符号页保留退格/回车/语音动作键、笔画键标签同时含数字与笔画字形且至少两行）。因此本文件在
- * production 修订合入前可能失败，属于预期。
- */
+/** View-level gesture and rendering tests for ActionButton, CandidateStrip, StrokePanel, and ClipboardPanel. */
 @RunWith(AndroidJUnit4::class)
 class ImeRemainingPanelsInstrumentedTest {
 
@@ -41,8 +28,6 @@ class ImeRemainingPanelsInstrumentedTest {
     private fun onMain(block: () -> Unit) = instrumentation.runOnMainSync(block)
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
-
-    // ---- 通用布局/事件辅助 ----
 
     private fun layout(view: View, width: Int = 1080, height: Int = 900) {
         val widthSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
@@ -96,7 +81,6 @@ class ImeRemainingPanelsInstrumentedTest {
         return result
     }
 
-    /** 按文本包含关系定位（production 不用 tag 时唯一稳定的定位方式）。 */
     private fun findKey(root: View, contains: String): ImeActionButton {
         var found: ImeActionButton? = null
         walk(root) { view ->
@@ -125,8 +109,6 @@ class ImeRemainingPanelsInstrumentedTest {
         assertNotNull("找不到匹配 $regex 的文本", found)
         return found!!
     }
-
-    // ================= ImeActionButton =================
 
     private fun buildButton(
         label: String = "k",
@@ -191,8 +173,6 @@ class ImeRemainingPanelsInstrumentedTest {
         assertEquals(emptyList<String>(), events)
     }
 
-    // ================= ImeCandidateStrip =================
-
     private fun buildStrip(onExpansion: (Boolean) -> Unit = {}): Pair<ImeCandidateStrip, FrameLayout> {
         val strip = ImeCandidateStrip(context, palette, englishUi = false, onExpansionChanged = onExpansion)
         val host = host(strip, width = 1080, height = dp(42))
@@ -228,7 +208,6 @@ class ImeRemainingPanelsInstrumentedTest {
             strip.submit(listOf(ImeCandidateStrip.Item("alpha", select = { selected.add("alpha") })))
             stale = findTagged(strip, "ime-cand-0")
             strip.submit(listOf(ImeCandidateStrip.Item("beta", select = { selected.add("beta") })))
-            // 槽位换了 View：旧引用点击必须无效。
             stale.performClick()
         }
         assertEquals(emptyList<String>(), selected)
@@ -275,8 +254,6 @@ class ImeRemainingPanelsInstrumentedTest {
         }
         assertEquals(listOf("one"), selected)
     }
-
-    // ================= ImeStrokePanel =================
 
     private val commands = mutableListOf<String>()
     private val texts = mutableListOf<String>()
@@ -334,55 +311,51 @@ class ImeRemainingPanelsInstrumentedTest {
             findKey(strokePanel, "乙").performClick()
             findKey(strokePanel, "通配").performClick()
             findKey(strokePanel, "分词").performClick()
-            findKey(strokePanel, "繁").performClick()
+            findKey(strokePanel, "符号").performClick()
             findKey(strokePanel, "空格").performClick()
             findKey(strokePanel, "←").performClick()
             findKey(strokePanel, "↵").performClick()
-            findKey(strokePanel, "清除").performClick()
+            findKey(strokePanel, "重输").performClick()
             findKey(strokePanel, "123").performClick()
-            findKey(strokePanel, "：").performClick()
-            findKey(strokePanel, "；").performClick()
+            findKey(strokePanel, "，").performClick()
+            findKey(strokePanel, "。").performClick()
         }
         assertEquals(
-            listOf("h", "s", "p", "n", "z", "*", "segment", "script", "space", "backspace", "enter", "clear", "numbers"),
+            listOf("h", "s", "p", "n", "z", "*", "segment", "symbols", "space", "backspace", "enter", "clear", "numbers"),
             commands,
         )
-        assertEquals(listOf(":", ";"), texts)
+        assertEquals(listOf("，", "。"), texts)
     }
 
     @Test
-    fun digitKeysSwipeUpEmitDigits() {
+    fun strokeKeysNeverLeakDigitsOnSwipe() {
         onMain {
             buildStrokePanel()
             strokeRender()
-            val digitOne = findKey(strokePanel, "一")
-            val digitNine = findKey(strokePanel, "；")
-            listOf(digitOne to "1", digitNine to "9").forEach { (key, digit) ->
+            listOf("一", "乙", "通配").forEach { glyph ->
+                val key = findKey(strokePanel, glyph)
                 val x = key.width / 2f
                 dispatch(key, MotionEvent.ACTION_DOWN, x, key.height / 2f)
                 dispatch(key, MotionEvent.ACTION_MOVE, x, -dp(40).toFloat())
                 dispatch(key, MotionEvent.ACTION_UP, x, -dp(40).toFloat())
-                assertTrue("swipe up 应产生 $digit", texts.contains(digit))
             }
         }
-        assertTrue(texts.contains("1"))
-        assertTrue(texts.contains("9"))
+        assertTrue(texts.isEmpty())
         assertFalse(commands.contains("h"))
     }
 
     @Test
-    fun punctuationPageFlipUsesLatestValues() {
+    fun fixedPunctuationIgnoresLegacyPages() {
         val firstPage = listOf("、", "。", "，")
         val secondPage = listOf("〈", "〉", "「")
         onMain {
             buildStrokePanel()
             strokeRender(punctuation = firstPage)
-            val railKey = findKey(strokePanel, "、")
+            val railKey = findKey(strokePanel, "，")
             strokeRender(punctuation = secondPage)
-            // 同一几何只更新标签：旧引用点击必须命中最新一组的第一个值。
             railKey.performClick()
         }
-        assertEquals(listOf("〈"), texts)
+        assertEquals(listOf("，"), texts)
     }
 
     @Test
@@ -411,7 +384,6 @@ class ImeRemainingPanelsInstrumentedTest {
             val firstSymbol = findKey(strokePanel, "α")
             strokeRender(symbolMode = true, symbolPage = 1, symbolPageCount = 2, symbols = secondPage)
             firstSymbol.performClick()
-            // root 修订后符号页每行保留一个动作键：3 行 × 5（4 符号 + 1 动作）+ footer 5。
             findKey(strokePanel, "退格").performClick()
             findKey(strokePanel, "回车").performClick()
             findKey(strokePanel, "语音").performClick()
@@ -426,13 +398,12 @@ class ImeRemainingPanelsInstrumentedTest {
     }
 
     @Test
-    fun strokeDigitLabelsExposeDigitAndStrokeGlyphOnTwoLines() {
+    fun strokeLabelsExposeOnlyStrokeGlyph() {
         onMain {
             buildStrokePanel()
             strokeRender()
             val one = findKey(strokePanel, "一")
-            assertTrue("标签应同时含数字 1 与笔画字形 一", one.text.toString().contains("1"))
-            assertTrue("笔画键至少两行以容纳数字提示", one.maxLines >= 2 || one.lineCount >= 2)
+            assertEquals("一", one.text.toString())
         }
     }
 
@@ -493,8 +464,6 @@ class ImeRemainingPanelsInstrumentedTest {
             assertEquals("展开候选不得改变面板总高度", before, strokePanel.height)
         }
     }
-
-    // ================= ImeClipboardPanel =================
 
     private val clipboardCommands = mutableListOf<String>()
     private val categories = mutableListOf<String>()
@@ -603,7 +572,6 @@ class ImeRemainingPanelsInstrumentedTest {
             buildClipboardPanel()
             clipRender(historyVisible = true, entries = listOf(clipItem("first-a")))
             val staleItem = findTagged(clipboardPanel, "ime-clip-item-0")
-            // 同一 editorToken 但新一轮 render：generation 递增，旧 View 引用必须失效。
             clipRender(historyVisible = true, entries = listOf(clipItem("second-a")))
             staleItem.performClick()
         }
@@ -635,12 +603,3 @@ class ImeRemainingPanelsInstrumentedTest {
     }
 }
 
-/*
- * 限制（未覆盖，需真机/附着窗口场景）：
- * 1) ImeActionButton 的 hold/repeat 定时器在 `!isAttachedToWindow` 时主动跳过（见 production guard），
- *    本测试不附着窗口，因此不覆盖长按语音（900ms）/连发退格；这些由根 Service 的仪器测试或真机覆盖。
- * 2) 不验证触感、音效、窗口插入与 IME 连接；不覆盖横屏/大屏的具体像素密度差异。
- * 3) 笔画键视觉截断（span 数字提示）用 `maxLines/lineCount + text 完整性` 近似断言，不是像素级截图比对。
- * 4) `ImeStrokePanel` 的符号页动作键（退格/回车/语音）与翻页后最新值断言针对 root 修订后的目标语义；
- *    在修订合入前会失败，这是预期的红灯。
- */

@@ -1,5 +1,3 @@
-//! Process-owned capture control. Fast controls perform bounded identity bookkeeping
-//! only; Core operations run on the injected executor, never the Android UI thread.
 use crate::capture_lease::*;
 use futures_util::future::BoxFuture;
 use openless_core::{
@@ -182,7 +180,6 @@ impl CaptureHost {
     }
     fn publish(&self, event: Option<Value>) {
         if let Some(event) = event {
-            // Never call Java/observers while holding registry/control locks.
             let emit = self.emit.clone();
             self.spawner.spawn(Box::pin(async move { emit(event) }));
         }
@@ -213,9 +210,6 @@ impl CaptureHost {
         }));
         Ok(())
     }
-    /// Separate JNI entry point: no vault, network, file IO, Core startup or blocking
-    /// executor wait may be added here. Inputs are trusted native lifecycle handlers,
-    /// not proof that arbitrary Intent extras represent user authorization.
     pub fn control(&self, args: &Value) -> Result<Value, BackendError> {
         if !args.is_object() {
             return Err(invalid("capture control must be an object"));
@@ -523,10 +517,18 @@ impl CaptureHost {
             quick_note: flag("quickNote")?,
             translation_requested: flag("translation")?,
         };
-        let result = self
-            .backend()?
-            .stop_dictation_session_with_options(Some(sid), options, None)
-            .await?;
+        let backend = self.backend()?;
+        let result = match args["imeTranslationTarget"].as_str() {
+            Some(language)
+                if options.translation_requested == Some(true)
+                    && origin(args)? == CaptureOrigin::Ime =>
+            {
+                backend.stop_ime_translation(sid, options, language).await?
+            }
+            _ => backend
+                .stop_dictation_session_with_options(Some(sid), options, None)
+                .await?,
+        };
         serde_json::to_value(result).map_err(|_| invalid("cannot encode capture result"))
     }
     pub fn previous_style(&self, args: &Value) -> Result<Value, BackendError> {
@@ -559,13 +561,8 @@ impl CaptureHost {
             if !entry.promoted || entry.claimed.is_none() || entry.terminal {
                 return Err(denied("native microphone notification is not promoted"));
             }
-            // The service notification is already visible before its promotion
-            // receipt. Binding updates that same actual notification via events.
             Ok(())
         } else {
-            // A hide request is deferred to typed recorder cleanup; never remove
-            // the only mic foreground service merely because Core went terminal.
-            // Release events already retire the notification, or will do so.
             Ok(())
         }
     }
@@ -716,8 +713,6 @@ impl CaptureHost {
                         let _ = self.abandon(id);
                     }
                 }
-                // Entered recorder must supply its own exact unopened or release
-                // receipt. A generic provider/Core error is never release proof.
                 Err(error)
             }
         }
@@ -760,8 +755,6 @@ impl AudioRecorder for ObservedRecorder {
                 .err()
                 .is_some_and(crate::audio::NativeRecorder::rejected_before_attempt)
             {
-                // This is the direct concrete adapter's pre-attempt result,
-                // never a generic provider/Core failure or a timeout.
                 host.resource_result(sid, Ok(()), true);
             }
             result

@@ -91,9 +91,7 @@ fn permission_backend_or_current_ime_alone_cannot_capture() {
         let r = registry(origin);
         let now = Instant::now();
         let id = begin(&r, origin, 1, now);
-        // No promoted receipt: even active IME or attached overlay is not permission.
         assert!(r.bind(id, SessionId::new(), now).is_err());
-        // Merely saying that a service generation exists in live state does not admit.
         assert!(r
             .authorize(SessionId::new(), now, live(origin, Some(1)))
             .is_err());

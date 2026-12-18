@@ -141,10 +141,7 @@ internal fun FabPortal(
                         FabRoute.TRANSLATION -> labels.translation
                         FabRoute.HISTORY -> labels.history
                     }
-                    FabAction(
-                        label = label,
-                        targets = targets,
-                        index = index,
+                    FabAction(label, targets, index,
                         modifier = Modifier.testTag(GlobalFabSemantics.route(route)),
                         enabled = enabled,
                     ) {

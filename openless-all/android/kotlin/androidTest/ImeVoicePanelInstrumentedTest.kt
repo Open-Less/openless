@@ -10,7 +10,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Event-level coverage of the voice surface without microphone/network/JNI. */
 @RunWith(AndroidJUnit4::class)
 class ImeVoicePanelInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()

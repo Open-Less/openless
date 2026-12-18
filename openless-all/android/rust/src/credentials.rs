@@ -1,6 +1,8 @@
 //! Existing Android v2 vault + Core-owned channel policy. Never a new plaintext
-//! store. Legacy migration/SIWC/E2EE restore stay unsupported, not silently reset.
+//! store. Legacy migration/SIWC remain fail-closed; Core owns E2EE restore.
+use openless_core::omni::realtime_options::{RealtimeAuthMode, RealtimeOptions};
 mod disk;
+mod sync;
 #[cfg(test)]
 mod tests;
 use disk::{Crypto, Disk, JavaCrypto};
@@ -86,8 +88,6 @@ impl Storage {
         &self,
         change: impl FnOnce(&mut Value) -> Result<(T, bool), BackendError>,
     ) -> Result<T, BackendError> {
-        // Core gate BEFORE vault mutex, exactly the legacy native lock order.
-        // Binding is mandatory: an unbound early worker cannot bypass recovery.
         let gate = self
             .gate
             .lock()
@@ -104,8 +104,6 @@ impl Storage {
         let mut durable_changed = false;
         let prepared = (|| {
             let mut root = self.root()?;
-            // Validate the main image too before promoting a pending candidate:
-            // an unknown newer main image must never be overwritten by recovery.
             self.disk.validate_main_root(validate_root)?;
             self.disk.recover(&mut durable_changed)?;
             let (result, changed) = change(&mut root.0)?;
@@ -131,8 +129,6 @@ impl Storage {
                     permit.abort_unmodified().map_err(gate_error)?;
                     return Err(error);
                 }
-                // Dropping an uncertain intent intentionally leaves Core fenced.
-                // No key reset, deletion of verified recovery, or fake rollback.
                 drop(permit);
                 Err(BackendError::new(
                     BackendErrorCode::OutcomeUnknown,
@@ -174,9 +170,6 @@ struct LocalModels {
 pub struct AndroidCredentials {
     storage: Arc<Storage>,
     directory: CredentialDirectory,
-    // Extends Directory's metadata-only serialization across secret writes too.
-    // The owned lease moves into the worker so cancelling an async caller never
-    // permits delete-if-blank to race a still-running secret persistence step.
     mutations: Arc<tokio::sync::Mutex<()>>,
     models: Arc<Mutex<Option<LocalModels>>>,
 }
@@ -228,8 +221,6 @@ impl AndroidCredentials {
 }
 impl CredentialMetadataStore for Storage {
     fn load_metadata(&self) -> BoxFuture<'static, Result<CredentialMetadata, BackendError>> {
-        // Metadata storage is only constructed inside an Arc; cheap cloned views
-        // share the same operation mutex, sync gate and on-disk image.
         let result = self.inspect(metadata);
         Box::pin(async move { result })
     }
@@ -277,8 +268,6 @@ impl CredentialMetadataStore for Storage {
                     }
                     updated.insert(channel.id, Value::Object(entry));
                 }
-                // Removed channels may contain secrets; clear their temporary
-                // values instead of leaving a cloned plaintext payload behind.
                 drop(Root(Value::Object(previous)));
                 object(root, "providers")?.insert(name.into(), Value::Object(updated));
             }
@@ -319,12 +308,30 @@ impl CredentialMetadataStore for Storage {
         Box::pin(async move { result })
     }
 }
-// CredentialDirectory's storage trait has &self without Arc ownership. Wrap the
-// whole directory future on our explicit runtime blocking worker below, so its
-// synchronous metadata/Vault substeps never block a Tokio/UI thread.
 impl CredentialStore for AndroidCredentials {
+    fn supports_device_flow_persistence(&self) -> bool { true }
     fn bind_sync_gate(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
         self.storage.bind(gate)
+    }
+    fn export_sync_credentials_readonly(&self) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        sync::export_readonly(self.storage.clone())
+    }
+    fn export_sync_credentials(&self, permit: &ExclusivePermit) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        sync::export_exclusive(self.storage.clone(), permit.clone())
+    }
+    fn replace_sync_credentials(&self, snapshot: SyncCredentials, permit: &ExclusivePermit) -> BoxFuture<'static, Result<(), BackendError>> {
+        sync::replace_exclusive(self.storage.clone(), snapshot, permit.clone())
+    }
+    fn read_sync_secret(&self, account: SyncSecretAccount) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        sync::secret(self.storage.clone(), account, None)
+    }
+    fn write_sync_secret(&self, account: SyncSecretAccount, value: SecretValue) -> BoxFuture<'static, Result<(), BackendError>> {
+        let future = sync::secret(self.storage.clone(), account, Some(Some(value)));
+        Box::pin(async move { future.await.map(|_| ()) })
+    }
+    fn remove_sync_secret(&self, account: SyncSecretAccount) -> BoxFuture<'static, Result<(), BackendError>> {
+        let future = sync::secret(self.storage.clone(), account, Some(None));
+        Box::pin(async move { future.await.map(|_| ()) })
     }
     fn status(
         &self,
@@ -345,6 +352,8 @@ impl CredentialStore for AndroidCredentials {
         &self,
         key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        if is_pending_login_key(&key) { return sync::pending_oauth(self.storage.clone(), None); }
+        if is_github_key(&key) { return sync::oauth(self.storage.clone(), None); }
         let storage = self.storage.clone();
         run(move || storage.inspect(|root| read_key(root, &key)))
     }
@@ -353,12 +362,28 @@ impl CredentialStore for AndroidCredentials {
         key: CredentialKey,
         value: SecretValue,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
+        if is_pending_login_key(&key) {
+            let future = sync::pending_oauth(self.storage.clone(), Some(Some(value)));
+            return Box::pin(async move { future.await.map(|_| ()) });
+        }
+        if is_github_key(&key) {
+            let future = sync::oauth(self.storage.clone(), Some(Some(value)));
+            return Box::pin(async move { future.await.map(|_| ()) });
+        }
         let storage = self.storage.clone();
         self.mutation(move || {
             storage.mutate(|root| write_key(root, &key, Some(value.expose_secret())))
         })
     }
     fn remove(&self, key: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
+        if is_pending_login_key(&key) {
+            let future = sync::pending_oauth(self.storage.clone(), Some(None));
+            return Box::pin(async move { future.await.map(|_| ()) });
+        }
+        if is_github_key(&key) {
+            let future = sync::oauth(self.storage.clone(), Some(None));
+            return Box::pin(async move { future.await.map(|_| ()) });
+        }
         let storage = self.storage.clone();
         self.mutation(move || storage.mutate(|root| write_key(root, &key, None)))
     }
@@ -380,12 +405,10 @@ impl CredentialStore for AndroidCredentials {
         &self,
         mutation: ChannelMutation,
     ) -> BoxFuture<'static, Result<ChannelMutationResult, BackendError>> {
-        // No local runtime registration/activation or SIWC binding is fabricated.
-        if matches!(
-            mutation,
-            ChannelMutation::ActivateLocalAsr { .. }
-                | ChannelMutation::RegisterExperimentalAsr { .. }
-        ) || matches!(&mutation,ChannelMutation::Create{provider_type,..}|ChannelMutation::SetProviderType{provider_type,..} if provider_type==openless_core::siwc::PROVIDER_ID)
+        // Core has already verified the installed model before requesting Sherpa activation.
+        if matches!(mutation, ChannelMutation::RegisterExperimentalAsr { .. })
+            || matches!(&mutation, ChannelMutation::ActivateLocalAsr { provider_type, .. }
+                if !matches!(provider_type.as_str(), "sherpa-onnx-local" | "sherpa-onnx")) || matches!(&mutation,ChannelMutation::Create{provider_type,..}|ChannelMutation::SetProviderType{provider_type,..} if provider_type==openless_core::siwc::PROVIDER_ID)
         {
             return Box::pin(async { unsupported() });
         }
@@ -399,16 +422,24 @@ impl CredentialStore for AndroidCredentials {
     }
     fn set_active_provider(
         &self,
-        _slot: ProviderSlot,
-        _id: String,
+        slot: ProviderSlot,
+        id: String,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async {
-            Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                "standalone provider activation/runtime ownership is not ported",
-            ))
-        })
+        if slot != ProviderSlot::Omni {
+            return Box::pin(async { unsupported() });
+        }
+        if !supported_omni(&id) { return Box::pin(async { Err(invalid()) }); }
+        let storage = self.storage.clone();
+        self.mutation(move || storage.mutate(|root| {
+            let omni = object(root, "omni")?;
+            let changed = omni.get("active").and_then(Value::as_str) != Some(id.as_str());
+            if changed { omni.insert("active".into(), json!(id)); }
+            Ok(((), changed))
+        }))
     }
+}
+pub(crate) fn supported_omni(id: &str) -> bool {
+    openless_core::provider_rules::provider_descriptor(openless_core::ProviderKind::Omni, id).is_some()
 }
 fn ensure_mutation_supported(root: &Value, mutation: &ChannelMutation) -> Result<(), BackendError> {
     let target = match mutation {
@@ -580,6 +611,9 @@ fn validate_metadata(e: &Value) -> Result<(), BackendError> {
     if !e["temperature"].is_null() && e["temperature"].as_f64().is_none_or(|v| !v.is_finite()) {
         return Err(failure());
     }
+    if !e["realtimeOptions"].is_null() {
+        RealtimeOptions::parse(&e["realtimeOptions"].to_string()).map_err(|_| failure())?;
+    }
     if !e["extraHeaders"].is_null() {
         let _: std::collections::BTreeMap<String, String> =
             serde_json::from_value(e["extraHeaders"].clone()).map_err(|_| failure())?;
@@ -627,6 +661,7 @@ fn field(key: &CredentialKey) -> Result<&'static str, BackendError> {
         (Asr, "tencent_cloud.secret_id") => "tencentCloudSecretId",
         (Asr, "tencent_cloud.secret_key") => "tencentCloudSecretKey",
         (Llm, "ark.extra_headers") | (Omni, "omni.extra_headers") => "extraHeaders",
+        (Omni, openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT) => "realtimeOptions",
         (Llm, "ark.temperature") | (Omni, "omni.temperature") => "temperature",
         (Llm, "ark.request_format") => "requestFormat",
         (Llm, "ark.messages_thinking") => "messagesThinking",
@@ -659,7 +694,24 @@ fn entry<'a>(root: &'a Value, slot: ProviderSlot, id: &str) -> &'a Value {
         ProviderSlot::Omni => &root["omni"]["providers"][id],
     }
 }
+fn is_pending_login_key(key: &CredentialKey) -> bool {
+    key.namespace == CredentialNamespace::Application && key.provider_id.is_none() && key.account == "github.device_flow"
+}
+fn is_github_key(key: &CredentialKey) -> bool {
+    key.namespace == CredentialNamespace::Marketplace && key.provider_id.is_none() && key.account == "github.oauth_token"
+}
+fn is_custom_sync_key(key: &CredentialKey) -> bool {
+    key.namespace == CredentialNamespace::Application && key.provider_id.is_none()
+        && key.account == openless_core::credentials::CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT
+}
 fn read_key(root: &Value, key: &CredentialKey) -> Result<Option<SecretValue>, BackendError> {
+    if is_custom_sync_key(key) {
+        return match &root["cloud_sync"]["customToken"] {
+            Value::Null => Ok(None),
+            Value::String(s) => Ok(Some(SecretValue::new(s.clone()))),
+            _ => Err(failure()),
+        };
+    }
     if key.namespace == CredentialNamespace::Application {
         let name = match key.account.as_str() {
             "deepseek_suite.config" => "deepseek_suite",
@@ -677,11 +729,11 @@ fn read_key(root: &Value, key: &CredentialKey) -> Result<Option<SecretValue>, Ba
     let value = &entry(root, slot, &id)[field];
     Ok(match value {
         Value::Null => None,
-        Value::String(s) if field != "temperature" && field != "extraHeaders" => {
+        Value::String(s) if !matches!(field, "temperature" | "extraHeaders" | "realtimeOptions") => {
             Some(SecretValue::new(s.clone()))
         }
         Value::Number(_) if field == "temperature" => Some(SecretValue::new(value.to_string())),
-        Value::Object(_) if field == "extraHeaders" => Some(SecretValue::new(value.to_string())),
+        Value::Object(_) if matches!(field, "extraHeaders" | "realtimeOptions") => Some(SecretValue::new(value.to_string())),
         _ => return Err(failure()),
     })
 }
@@ -690,8 +742,18 @@ fn write_key(
     key: &CredentialKey,
     value: Option<&str>,
 ) -> Result<((), bool), BackendError> {
+    if is_custom_sync_key(key) {
+        let next = value.filter(|v| !v.is_empty()).map_or(Value::Null, |v| json!(v));
+        let old = &root["cloud_sync"]["customToken"];
+        if *old == next { return Ok(((), false)); }
+        if !root["cloud_sync"].is_null() && !root["cloud_sync"].is_object() { return Err(failure()); }
+        if let Value::String(old) = &mut root["cloud_sync"]["customToken"] { old.zeroize(); }
+        root["cloud_sync"]["customToken"] = next;
+        return Ok(((), true));
+    }
     let field = field(key)?;
     let (slot, id) = target(root, key)?;
+    if slot == ProviderSlot::Omni && !supported_omni(&id) { return Err(invalid()); }
     if slot != ProviderSlot::Omni && entry(root, slot, &id).is_null() {
         return Err(invalid());
     }
@@ -700,6 +762,12 @@ fn write_key(
     }
     let next = match value.filter(|s| !s.is_empty()) {
         None => None,
+        Some(value) if field == "realtimeOptions" => {
+            Some(json!(RealtimeOptions::parse(value).map_err(|_| invalid())?))
+        }
+        Some(value) if field == "extraHeaders" && slot == ProviderSlot::Omni && openless_core::provider_rules::is_realtime_omni_provider(&id) => {
+            Some(json!(openless_core::omni::realtime_options::parse_headers(value).map_err(|_| invalid())?))
+        }
         Some(value) if field == "extraHeaders" => {
             let headers: std::collections::BTreeMap<String, String> =
                 serde_json::from_str(value).map_err(|_| invalid())?;
@@ -816,14 +884,13 @@ fn status_with_models(
             l["baseURL"].as_str(),
         ),
         llm_model: present(l, "model"),
-        omni_api_key: present(o, "apiKey"),
+        omni_api_key: present(o, "apiKey") || (is_realtime_omni_provider(&omni)
+            && !o["realtimeOptions"].is_null() && RealtimeOptions::parse(&o["realtimeOptions"].to_string())
+                .is_ok_and(|options| options.auth_mode == RealtimeAuthMode::Headers)),
         omni_endpoint: present(o, "baseURL"),
         omni_model: present(o, "model"),
         ..Default::default()
     };
-    // Credentials and inference use one store/runtime, not a separate guessed
-    // path or the mere presence of a local channel. Loading is not required to
-    // call a model configured, but a real available engine and installed target are.
     let local = if provider_descriptor(openless_core::ProviderKind::Asr, asr_type)
         .is_some_and(|d| d.auth_requirement == AuthRequirement::None)
     {

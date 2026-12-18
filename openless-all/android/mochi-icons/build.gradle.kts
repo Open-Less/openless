@@ -18,7 +18,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    sourceSets.getByName("main").setRoot(module.resolve("src/main").absolutePath)
+    (this as com.android.build.gradle.BaseExtension).sourceSets.getByName("main").setRoot(module.resolve("src/main").absolutePath)
 }
 
 kotlin {

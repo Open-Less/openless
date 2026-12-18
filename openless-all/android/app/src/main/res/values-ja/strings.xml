@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">OpenLess</string>
+    <string name="openless_accessibility_description">OpenLess はユーザー補助を使ってキーボードを検出し、現在のキーボードを切り替えずに音声入力の結果を貼り付けます。</string>
+    <string name="openless_ime_label">OpenLess 音声入力</string>
     <string name="openless_shizuku_permission_rationale">OEM 設定で手動切り替えが難しい場合にアクセシビリティを復旧するため、OpenLess には Shizuku 権限が必要です。</string>
     <string name="openless_shizuku_permission_blocked">Shizuku 権限が拒否されました。Shizuku を開いて OpenLess を手動で許可してください。</string>
     <string name="openless_shizuku_open_manager">Shizuku を開く</string>

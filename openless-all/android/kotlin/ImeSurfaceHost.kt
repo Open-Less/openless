@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ScrollView
 
+
 // Also copied by the non-Compose Android build. Only the standalone candidate
 // installs a factory; never retain an Activity, window, editor or service here.
 internal fun interface ImeControlFactory {
@@ -65,10 +66,11 @@ internal class ImeSurfaceHost(context: Context) : ViewGroup(context) {
 
     fun render(keyboard: View, draft: View?, draftKey: Any? = draft) {
         if (this.keyboard !== keyboard) {
-            this.keyboard?.let(::removeView)
+            val previous = this.keyboard
             (keyboard.parent as? ViewGroup)?.removeView(keyboard)
             this.keyboard = keyboard
             addView(keyboard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            previous?.let(::removeView)
         }
         if (this.draft !== draft) {
             draftScroll.removeAllViews()
@@ -85,17 +87,16 @@ internal class ImeSurfaceHost(context: Context) : ViewGroup(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // The standard InputMethodService window owns navigation-bar insets.
+        // Only RaisedKeyboardHost reserves the user's explicit keyboard raise.
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val requestedLimit = MeasureSpec.getSize(heightMeasureSpec)
         val screenLimit = resources.displayMetrics.heightPixels.coerceAtLeast(1)
         val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED || requestedLimit == 0) {
             screenLimit
         } else requestedLimit
-        // Reserve editor space against the screen, not this measured window.
-        // Subtracting it from every EXACT pass would shrink a wrap-content IME
-        // repeatedly as WindowManager acknowledges the previous measured size.
         val editorMargin = minOf(dp(48), screenLimit / 5)
-        val available = minOf(limit, (screenLimit - editorMargin).coerceAtLeast(0))
+        val available = (minOf(limit, (screenLimit - editorMargin).coerceAtLeast(0)) - paddingBottom).coerceAtLeast(0)
         val widthSpec = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
         val keys = keyboard
         if (keys == null) {
@@ -114,7 +115,7 @@ internal class ImeSurfaceHost(context: Context) : ViewGroup(context) {
         if (draft != null && draftScroll.measuredHeight != size.draft) {
             draftScroll.measure(widthSpec, MeasureSpec.makeMeasureSpec(size.draft, MeasureSpec.EXACTLY))
         }
-        setMeasuredDimension(width, keys.measuredHeight + if (draft != null) draftScroll.measuredHeight else 0)
+        setMeasuredDimension(width, keys.measuredHeight + (if (draft != null) draftScroll.measuredHeight else 0) + paddingBottom)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {

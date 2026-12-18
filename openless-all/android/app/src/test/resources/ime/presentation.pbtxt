@@ -1,0 +1,13 @@
+# Android 12+: adb exec-out perfetto --txt -c - -o - < presentation.pbtxt > ime.pftrace
+# Use a synthetic editor, ordinary isolated taps and a non-sensitive draft.
+buffers { size_kb: 16384 fill_policy: RING_BUFFER }
+duration_ms: 15000
+data_sources { config { name: "android.surfaceflinger.frametimeline" } }
+data_sources { config {
+  name: "linux.ftrace"
+  ftrace_config {
+    atrace_apps: "com.openless.app"
+    atrace_categories: "view"
+    atrace_categories: "gfx"
+  }
+} }

@@ -241,13 +241,13 @@ class GatewayHistoryPortTest {
 
         repeat(HISTORY_MAX_RETAINED_PAGES) {
             val generation = cache.beginPage(offset)
-            cache.admit(generation, offset, page(total, record("page-$offset")))
+            cache.admit(generation, offset, page(total, record("page-$offset", "final-page-$offset")))
             offset++
         }
 
         val generation = cache.beginPage(offset)
         assertThrows(IllegalArgumentException::class.java) {
-            cache.admit(generation, offset, page(total, record("page-$offset")))
+            cache.admit(generation, offset, page(total, record("page-$offset", "final-page-$offset")))
         }
 
         assertNull(cache.get("page-$offset"))

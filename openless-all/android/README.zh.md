@@ -1,37 +1,46 @@
-# OpenLess Android 平台代码
+# OpenLess 原生 Android
 
 [English](README.md) | [简体中文](README.zh.md)
 
-Android 应用通过 Tauri WebView 提供设置，键盘、悬浮球和无障碍集成由原生 Kotlin 服务提供。运行行为见 [移动端输入法调用链](../../docs/architecture.md#移动端输入法)。
+Android 唯一构建目标是仓库内的 [`app/`](app/) Gradle 工程：原生 Kotlin 主界面/设置 → JNI → [`rust/`](rust/) 独立宿主 → Core。已退役 Android Tauri 生成工程、WebView 设置宿主和脚手架合成链，不构建或打包 React/Vite 资源。macOS/Windows 的合法 Tauri、共享桌面依赖以及 Linux 独立原生宿主不受影响。
 
-## 源码定位
+## 源码
 
-| 路径 | 职责 |
-| --- | --- |
-| [`kotlin/`](kotlin/) | 键盘、常驻运行时、预热 Activity、悬浮球、无障碍、Shizuku 和原生测试 |
-| [`aidl/`](aidl/) 与 [`manifests/`](manifests/) | Binder 接口、Android 权限与服务、XML 资源 |
-| [`frontend/`](frontend/) | 权限、麦克风和悬浮球控件，通过 Vite `@android` 别名导入 |
-| [`../app/src-tauri/src/android`](../app/src-tauri/src/android/) | Rust JNI、插入回退、权限和更新器。共用偏好类型在 Core 的 [`android_types.rs`](../app/crates/openless-core/src/android_types.rs) |
-| [`../app/mobile-ime`](../app/mobile-ime/README.zh.md) | 共享 librime 引擎、词库、候选确认、学习与隐私规则 |
+- `app/src/main/`：原生入口、设置、Application、JNI 声明、清单和资源。
+- `kotlin/`、`aidl/`、`assets/`：IME、常驻服务、悬浮窗、无障碍、Shizuku、Binder 与离线资源；Gradle 直接收集源码。
+- `kotlin/test/`、`app/src/test/`：全量 JVM/Robolectric 测试。
+- `rust/`：独立 JNI/Core 宿主和 Rust 测试，不依赖 Tauri/Wry。
+- `../app/mobile-ime/`：共享 librime JNI 引擎、数据准备。
+- `frontend/`：共享桌面/预览 React 仍导入的兼容控件，**不是 Android 宿主或 APK 输入**。
 
-## 构建与 CI
+## 统一构建、CI、签名与发布
 
-准备 Node.js 22、Rustup 和目标 Android target、JDK、Android SDK 与 NDK、Python 3、CMake。CI 固定版本见 [APK 工作流](../../.github/workflows/android-apk.yml)。在 `openless-all/app` 执行，先配置 `ANDROID_HOME` 和 `ANDROID_NDK_HOME`。若 `/data-win/openless-cache` 不可用，将 `OPENLESS_CACHE_ROOT` 指向可写目录。
+需要 Node.js 22+、Rust 及目标 Android target、JDK 21、SDK 37、NDK 26.1.10909125、Python 3、CMake 和 `rime_deployer`。设置 `ANDROID_HOME`、`ANDROID_NDK_HOME`，可用 `OPENLESS_CACHE_ROOT` 指定可写缓存。保留调用者的 `CARGO_TARGET_DIR`，不覆盖它。
+
+仓库根目录运行：
 
 ```bash
-npm ci
-npm run tauri -- android init --ci
-npm run copy:android-scaffolding
-node ../android/scripts/merge-android-v1-manifest.mjs
-node ../android/scripts/merge-android-overlay-manifest.mjs
-node ../android/scripts/merge-android-shizuku-manifest.mjs
-node ../android/scripts/patch-android-shizuku-deps.mjs
-node ../android/scripts/merge-android-updater-manifest.mjs
-npm run tauri:android:build:debug
+node scripts/cicd/cli.mjs check android
+node scripts/cicd/cli.mjs android --abi aarch64 --mode debug
+node scripts/cicd/cli.mjs android --abis all --mode release --sign release
 ```
 
-复制脚本把 Kotlin、AIDL 和资源放入生成的 `src-tauri/gen/android/` 工程。需要持久化的改动写在仓库的 Android 源码和合成脚本中。debug 和 release 包装命令为目标 ABI 准备原生库和 Rime 离线词库。可单独运行 `python3 scripts/build-mobile-rime.py android --ndk "$ANDROID_NDK_HOME"` 检查 Rime。直接运行 Gradle 且缺少原生输入时，先带 `--stage` 准备资源。已有同版本 Rust 库时，仅修改 Kotlin 的 arm64 调试可在 `src-tauri/gen/android` 中执行 `./gradlew app:assembleArm64Debug -x app:rustBuildArm64Debug`。
+构建顺序：`android/rust/Cargo.toml` → 固定哈希 Sherpa 原生库和 Rime JNI/离线资源/预编译词库 → 独立临时 stage → `android/gradlew :app:assembleDebug/Release`。通过 `openlessNativeStage`、`openlessAbis`、ABI split 配置原生包。Gradle 检查 ELF/ABI、宿主元数据和禁止 Web 资源的策略；收集 APK 时检查 ZIP、ABI 完整性及重复/缺失。默认输出 `android/build/android-apks/<mode>/`。
 
-使用 `npm run tauri:android:build:release` 构建 release 配置。[APK 工作流](../../.github/workflows/android-apk.yml)按 ABI 收集成品并处理发布签名。本机安装测试时用 `adb shell getprop ro.product.cpu.abi` 选择匹配的 APK。签名兼容时可用 `adb install -r <apk>` 升级，调试包和正式包的签名可能不同。
+APK 使用 Gradle 原生签名：提供 `ANDROID_KEYSTORE_BASE64` 或 `ANDROID_KEYSTORE_PATH`，以及 `ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。Base64 密钥库以 0600 权限落入独立临时目录，结束后 `finally` 删除；不会改写 Gradle 源码。`--sign signed-debug` 可让 debug 使用同一密钥库。沿用共享发布 minisign 签名器和 `TAURI_SIGNING_PRIVATE_KEY` 仅为兼容现有分发清单的 `.sig` 协议，不执行 Android Tauri 初始化或构建。
 
-应用目录中的 `npm test` 覆盖 IPC、清单、权限和插入契约。在匹配架构的真机上验证键盘手势、冷启动、悬浮球权限、无障碍和 Shizuku。正式出包遵循[发布规范](../../RELEASING.zh.md)。
+`check android` 执行全量原生 Rust 单测/集成测试、ARM64 与 x86_64 JNI cargo check、全量原生 JVM 测试和设备测试 Kotlin 编译。`host-metadata` Rust 示例无需启动后端即可报告编译后的宿主元数据。CI 在 readiness 为 false 时明确提示 connected tests 暂不可执行，不绕过打包校验；宿主就绪后，`--emulator` 才准备 x86_64 stage 并执行 connected tests（未就绪时显式请求会清楚报错）。Android CI/build 不再下载前端包。
+
+## 保留发布安全门
+
+原生宿主目前仍声明 `phase=repository-bootstrap`、`readyForDistribution=false`。生产 APK/AAB 和 connected-test 打包会按设计拒绝；本次工具链替换不伪造后端完成度、不解除该门禁。
+
+仅限本地原生 UI 验收时，显式运行：
+
+```bash
+openless-all/android/scripts/build-native-debug-acceptance.sh --accept-incomplete-native-debug
+```
+
+生成真实 ARM64 debug APK，检查签名、ZIP 对齐、原生数据和保持为 false 的宿主元数据。禁止 CI 和正式签名凭据；默认输出在本次 scratch 工作目录，不向 `/data/` 复制，也不安装、卸载或清理现有应用。
+
+共享前端与合约独立运行 `node scripts/cicd/cli.mjs check frontend`。发布前仍须真机验证冷启动、键盘手势、悬浮窗、无障碍和 Shizuku；不要为绕过签名不匹配而卸载现有应用。

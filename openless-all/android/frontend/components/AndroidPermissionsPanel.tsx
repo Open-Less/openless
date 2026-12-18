@@ -206,8 +206,6 @@ export function AndroidPermissionsPanel({ mode = 'all' }: AndroidPermissionsPane
     }
     setActionError(false);
     try {
-      // Compute the edit from the latest optimistic preferences in the shared
-      // gate; fields saved by the onboarding or settings shell stay intact.
       await updatePrefs((current) => {
         const next = typeof value === 'function' ? value(current) : value;
         return {

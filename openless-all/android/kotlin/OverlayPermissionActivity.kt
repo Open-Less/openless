@@ -7,10 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 
-/**
- * Walks the user through granting SYSTEM_ALERT_WINDOW. The Rust command
- * request_android_overlay_permission launches this Activity via an Intent.
- */
+/** Guides the user through granting SYSTEM_ALERT_WINDOW permission. */
 class OverlayPermissionActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
