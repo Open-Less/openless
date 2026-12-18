@@ -786,7 +786,7 @@ impl RemoteInputApi for RemoteInputService {
         Box::pin(async move { service.authenticate_inner(connection_id, peer, pin).await })
     }
 
-    fn authenticate_named(
+    fn authenticate_named_impl(
         &self,
         connection_id: SessionId,
         peer: String,

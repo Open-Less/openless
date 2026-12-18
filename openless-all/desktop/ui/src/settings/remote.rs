@@ -4,9 +4,7 @@ use crate::{
     widgets::*,
 };
 use gpui::{prelude::*, *};
-use openless_core::{
-    RemoteInputConfig, RemoteInputStatus, RemotePairedDevice, credentials::SecretValue,
-};
+use openless_core::{RemoteInputConfig, RemotePairedDevice, credentials::SecretValue};
 
 #[derive(Default)]
 pub(super) struct Remote {
@@ -584,7 +582,7 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                p.button("copy-qr", self.t("settings.remoteInput.certFingerprintCopy"))
+                                p.button("copy-qr", self.t("common.copy"))
                                     .on_press(self.click(cx, move |s, _, cx| s.copy(payload.clone(), cx))),
                             ),
                     )
@@ -616,14 +614,11 @@ impl Workspace {
             ));
         }
         for device in &state.devices {
-            let device_id = device.id.clone();
-            let device_name = device.name.clone();
             let status_text = if device.connected {
                 self.t("settings.remoteInput.deviceConnected")
             } else {
                 self.t("settings.remoteInput.deviceOffline")
             };
-            let revoking = state.revoking.as_deref() == Some(device.id.as_str());
             card = card.child(
                 col()
                     .gap(dp(6.))
@@ -658,12 +653,13 @@ impl Workspace {
                         ),
                     )),
             );
-            let _ = (device_id, device_name, revoking);
             let did = device.id.clone();
             let dname = device.name.clone();
+            let revoke_busy = state.revoking.as_deref() == Some(device.id.as_str());
             card = card.child(
                 row().gap(dp(10.)).child(
                     p.button(SharedString::from(format!("revoke:{}", device.id)), self.t("settings.remoteInput.revokeDevice"))
+                        .when(revoke_busy, |button| button.opacity(0.5))
                         .on_press(self.click(cx, move |s, w, cx| {
                             let did = did.clone();
                             let dname = dname.clone();

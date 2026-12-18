@@ -1553,20 +1553,32 @@ pub trait RemoteInputApi: Send + Sync {
         peer: String,
         pin: crate::credentials::SecretValue,
     ) -> BoxFuture<'static, Result<RemoteAuthResult, BackendError>> {
-        self.authenticate_named(connection_id, peer, pin, None)
+        self.authenticate_named_impl(connection_id, peer, pin, None)
     }
     /// Authenticate a pairing attempt while optionally naming the device
-    /// (from the phone's `hello` message). Hosts that only implement
-    /// [`Self::authenticate`] keep working: the default delegates there and
-    /// the service derives a placeholder name from the peer address.
+    /// (from the phone's `hello` message). Implementations should override
+    /// this method (the shipped hosts do, in `RemoteInputService`); the
+    /// default impl delegates to [`Self::authenticate`]'s primitive
+    /// `authenticate_named_impl`, which is `Unsupported` unless overridden,
+    /// so hosts that only implement `authenticate` keep working without
+    /// any default-method mutual recursion. The service derives a
+    /// placeholder name from the peer address when no name is supplied.
     fn authenticate_named(
         &self,
         connection_id: SessionId,
         peer: String,
         pin: crate::credentials::SecretValue,
+        device_name: Option<String>,
+    ) -> BoxFuture<'static, Result<RemoteAuthResult, BackendError>> {
+        self.authenticate_named_impl(connection_id, peer, pin, device_name)
+    }
+    fn authenticate_named_impl(
+        &self,
+        _connection_id: SessionId,
+        _peer: String,
+        _pin: crate::credentials::SecretValue,
         _device_name: Option<String>,
     ) -> BoxFuture<'static, Result<RemoteAuthResult, BackendError>> {
-        let _ = (connection_id, peer, pin);
         unsupported("remote input")
     }
     /// Paired devices for the settings UI. The default (hosts/core stubs

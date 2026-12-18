@@ -182,7 +182,9 @@ fn start_mdns_responder(port: u16, ips: Vec<IpAddr>) -> Option<tokio::sync::watc
     let Ok(socket) = socket else { return None };
     let _ = socket.set_nonblocking(true);
     let service = openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE;
-    let instance = format!("OpenLess Remote@{port}.{service}");
+    // DNS label: the '@' separator is legal in mDNS instance names and
+    // must NOT be a space (spaces are invalid in DNS labels).
+    let instance = format!("OpenLess-Remote@{port}.{service}");
     let host = format!("openless-remote-{port}.local.");
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
