@@ -268,7 +268,13 @@ export struct AssistantPanel {
     return code === 'en' ? '英语' : code === 'ja' ? '日语' : code === 'ko' ? '韩语' : '中文'
   }
   private selectorLabel(): string {
-    return this.polish ? this.style : '译为' + this.langLabel(this.studio.target || 'en')
+    // HM-P1-G: 翻译语言选择器直接显示语言名（英语/日语/韩语/中文），去掉「译为」二字。
+    return this.polish ? this.style : this.langLabel(this.studio.target || 'en')
+  }
+  /** HM-P1-G: 选择浮层高度 = 选项数×(28 行高+4 间距)+内边距，钳制在卡片内。 */
+  private selectorHeight(): number {
+    const count: number = this.polish ? this.styles.length : this.langCodes.length
+    return Math.min(120, count * 32 + 8)
   }
   /** HM-R3: 幻影文案过滤——取消语义的残留 status 永不显示（无输入未操作
    * 时绝不莫名出现「已取消，原文保留」）；其余真实状态原样透出。 */
@@ -310,16 +316,37 @@ export struct AssistantPanel {
         }, (item: string) => 'polish-' + item)
       } else {
         ForEach(this.langCodes, (code: string) => {
-          Text('译为' + this.langLabel(code)).fontSize('12vp')
+          Text(this.langLabel(code)).fontSize('12vp')
             .fontColor(code === this.studio.target ? ImeTheme.accent : ImeTheme.label)
             .width('100%').height(28).padding({ left: 10, right: 10 }).backgroundColor(ImeTheme.key).borderRadius(8)
-            .accessibilityText('译为' + this.langLabel(code))
+            .accessibilityText(this.langLabel(code))
             .onClick(() => this.selectLanguage(code))
         }, (code: string) => 'lang-' + code)
       }
-    }.width(150).padding(4).backgroundColor(ImeTheme.panel).borderRadius(10)
+    }.width(150).padding(4).backgroundColor(ImeTheme.keyboard).borderRadius(10)
       .border({ width: 1, color: ImeTheme.separator })
       .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
+      .hitTestBehavior(HitTestMode.Block)
+  }
+  /** HM-P1-G: 选择框浮层——绝对定位叠在卡片之上（高 zIndex、Block 命中、
+   * 不参与 Column 流式布局，不再把正文挤出卡片被下方主面板压住/裁切）。
+   * 锚在顶部选择器正下方（左侧内缩 10vp 与选择器对齐）；透明遮罩点按
+   * 面板任意处关选择框，与 ImeKey 自绘浮层同一范式。浮层高度已按选项数
+   * 钳制在卡片高度内，选项行全部可达可点。 */
+  @Builder selectorOverlay() {
+    if (this.selectorOpen) {
+      Column()
+        .width('100%').height('100%').backgroundColor(Color.Transparent)
+        .hitTestBehavior(HitTestMode.Block).zIndex(99)
+        .accessibilityText('关闭选择框')
+        .onTouch((e: TouchEvent) => { if (e.type === TouchType.Down) this.selectorOpen = false })
+        .onClick(() => { this.selectorOpen = false })
+      Scroll() {
+        this.selectorOptions()
+      }.width(158).height(this.selectorHeight()).scrollBar(BarState.Off)
+        .position({ x: 10, y: 48 }).zIndex(100)
+        .hitTestBehavior(HitTestMode.Block)
+    }
   }
   /** HM-R3 右侧动作为发送箭头图标（不显示「上屏」两字）：翻译 = 把译文
    * 发送上屏；润色有预览时发送替换/插入，每步沿用既有链路。 */
@@ -356,15 +383,13 @@ export struct AssistantPanel {
     session.actorTranslationCommit()
   }
   build() {
+    Stack({ alignContent: Alignment.TopStart }) {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
         this.topSelector()
         Blank()
         this.closeButton()
       }.width('100%').alignItems(VerticalAlign.Center)
-      if (this.selectorOpen) {
-        Row() { this.selectorOptions() }.width('100%')
-      }
       if (!this.engineReady()) {
         Row({ space: 8 }) {
           Text(!this.access ? '未开启完全访问' : '功能未开启').fontSize('12vp').fontColor(ImeTheme.secondary)
@@ -386,10 +411,13 @@ export struct AssistantPanel {
       }
     }.width('100%').height('100%').padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .justifyContent(FlexAlign.Center)
-    // HM-R3: 卡片底色统一键盘整体风格（panel 而非孤立 elevated），与键盘面一致。
-    .backgroundColor(ImeTheme.panel)
-    .borderRadius(14).border({ width: 1, color: ImeTheme.separator })
-    .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
+    this.selectorOverlay()
+    }
+    .width('100%').height('100%')
+    // HM-P1-G: 底色与候选栏/键盘默认底色统一（ImeTheme.keyboard），不再突兀异色。
+    .backgroundColor(ImeTheme.keyboard)
+    .borderRadius(14).clip(false)
+    .zIndex(this.selectorOpen ? 100 : 0)
   }
 }
 
@@ -425,7 +453,8 @@ export struct RemoteComputerPanel {
       .onClick(() => { this.panel = '' })
   }
   @Builder topSelector() {
-    Text((this.onlyDevice() || this.device) + (this.onlyDevice() ? '' : (this.selectorOpen ? ' ▴' : ' ▾')))
+    // HM-P1-G: 无已配对设备时选择器直接简洁显示「无电脑」。
+    Text((this.devices.length === 0 ? '无电脑' : (this.onlyDevice() || this.device)) + (this.onlyDevice() || this.devices.length === 0 ? '' : (this.selectorOpen ? ' ▴' : ' ▾')))
       .fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
       .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
@@ -443,22 +472,23 @@ export struct RemoteComputerPanel {
           .accessibilityText('目标电脑 ' + item)
           .onClick(() => this.pickDevice(item))
       }, (item: string) => 'pc-' + item)
-    }.width(190).padding(4).backgroundColor(ImeTheme.panel).borderRadius(10)
+    }.width(190).padding(4).backgroundColor(ImeTheme.keyboard).borderRadius(10)
       .border({ width: 1, color: ImeTheme.separator })
       .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
+      .hitTestBehavior(HitTestMode.Block)
   }
   build() {
+    Stack({ alignContent: Alignment.TopStart }) {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
         this.topSelector()
         Blank()
         this.closeButton()
       }.width('100%').alignItems(VerticalAlign.Center)
-      if (this.selectorOpen && !this.onlyDevice() && this.devices.length > 0) {
-        Row() { this.selectorOptions() }.width('100%')
-      }
       Row({ space: 8 }) {
-        Text(this.device === '选择目标电脑' ? '未配对电脑' : '未连接')
+        // HM-P1-G: 无已配对设备时简洁显示「无电脑」（选择器文案同步，
+        // 不再展未配对/未连接长文案）。
+        Text(this.devices.length === 0 ? '无电脑' : (this.device === '选择目标电脑' ? '无电脑' : '未连接'))
           .fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(2)
           .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 10, bottom: 10 })
           .accessibilityText('连接状态')
@@ -473,9 +503,26 @@ export struct RemoteComputerPanel {
       }.width('100%').alignItems(VerticalAlign.Center)
     }.width('100%').height('100%').padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .justifyContent(FlexAlign.Center)
-    .backgroundColor(ImeTheme.panel)
-    .borderRadius(14).border({ width: 1, color: ImeTheme.separator })
-    .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
+    // HM-P1-G: 设备选择浮层与润色/翻译同一范式——绝对定位 + 高 zIndex，
+    // 浮在卡片之上不被下方主面板裁切/遮挡（当前无已配对设备时不渲染）。
+    if (this.selectorOpen && !this.onlyDevice() && this.devices.length > 0) {
+      Column()
+        .width('100%').height('100%').backgroundColor(Color.Transparent)
+        .hitTestBehavior(HitTestMode.Block).zIndex(99)
+        .accessibilityText('关闭选择框')
+        .onTouch((e: TouchEvent) => { if (e.type === TouchType.Down) this.selectorOpen = false })
+        .onClick(() => { this.selectorOpen = false })
+      Column() { this.selectorOptions() }
+        .width(198).height(Math.min(120, this.devices.length * 32 + 8))
+        .position({ x: 10, y: 48 }).zIndex(100)
+        .hitTestBehavior(HitTestMode.Block)
+    }
+    }
+    .width('100%').height('100%')
+    // HM-P1-G: 底色与候选栏/键盘默认底色统一（ImeTheme.keyboard），不再突兀异色。
+    .backgroundColor(ImeTheme.keyboard)
+    .borderRadius(14).clip(false)
+    .zIndex(this.selectorOpen ? 100 : 0)
   }
 }
 
@@ -639,6 +686,22 @@ export struct ImeKeyboardResizeOverlay {
   @State private dragDy: number = 0
   @State private areaW: number = 0
   @State private areaH: number = 0
+  // HM-P1-G: 固定形态左右内缩（vp/侧）。此前左右手柄在固定形态只作视觉
+  // 反馈、松手不落盘，往内拖完全无效；现在左右拖真实改内缩量，松手经
+  // persist() 落盘，并同步写 imeStorage 供 InputMethodPanel 根 padding
+  // 读取（单文件锁下以存储键为接缝，面板侧后续批接线即全链生效）。
+  @State private sideInset: number = 0
+  private startInset: number = 0
+  /** 左右内缩上限（vp/侧）：屏幕宽的 1/4 与硬上限 120 取小，保证居中
+   *  内容始终留有可操作宽度，也与 PanelLayout 单手 pad 口径同源。 */
+  private maxSideInset(): number {
+    const screen: number[] = panelLayout.screenSizeVp()
+    return Math.max(0, Math.min(120, Math.floor(screen[0] / 4)))
+  }
+  private persistSideInset(): void {
+    this.sideInset = this.clamp(this.sideInset, 0, this.maxSideInset())
+    imeStorage.setOrCreate('keyboardSideInset', this.sideInset)
+  }
   private dragEdge: string = ''
   private startTx: number = 0
   private startTy: number = 0
@@ -651,6 +714,7 @@ export struct ImeKeyboardResizeOverlay {
   private floating(): boolean { return this.layout === 'floating' }
   private voice(): boolean { return this.layout === 'voice' }
   private initFromLayout(): void {
+    this.sideInset = this.clamp(Number(imeStorage.get<number>('keyboardSideInset') || 0), 0, this.maxSideInset())
     this.boxBottom = panelLayout.panelBottomOffsetVp()
     if (this.floating()) {
       this.boxW = panelLayout.floatingWidthVp()
@@ -680,6 +744,8 @@ export struct ImeKeyboardResizeOverlay {
   }
   /** 一次性应用到原生窗口并落盘：仅在松手（Up/Cancel）与重置时调用。 */
   private persist(): void {
+    // HM-P1-G: 左右内缩与宽高/距底同一落盘时机（松手一次性写入）。
+    this.persistSideInset()
     if (this.floating()) {
       panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom)
     } else if (!this.voice()) {
@@ -702,13 +768,16 @@ export struct ImeKeyboardResizeOverlay {
     panelLayout.setPanelBottomOffset(0)
     this.boxH = DEFAULT_HEIGHT
     this.boxBottom = 0
+    // HM-P1-G: 重置同时清零左右内缩并落盘。
+    this.sideInset = 0
+    this.persistSideInset()
   }
   private label(): string {
     if (this.voice()) return '语音悬浮窗大小固定'
     if (this.floating()) {
       return `宽 ${Math.round(this.boxW)}vp · 高 ${Math.round(this.boxH)}vp · 距底 ${Math.round(this.boxBottom)}vp`
     }
-    return `高度 ${Math.round(this.boxH)}vp · 距底 ${Math.round(this.boxBottom)}vp`
+    return `高度 ${Math.round(this.boxH)}vp · 距底 ${Math.round(this.boxBottom)}vp · 左右内缩 ${Math.round(this.sideInset)}vp`
   }
   private edgeTouch(edge: string, e: TouchEvent): void {
     if (this.voice()) return
@@ -731,6 +800,7 @@ export struct ImeKeyboardResizeOverlay {
       this.startH = this.boxH
       this.startBottom = this.boxBottom
       this.startOffX = this.offX
+      this.startInset = this.sideInset
       return
     }
     if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
@@ -749,9 +819,9 @@ export struct ImeKeyboardResizeOverlay {
     const dx: number = tx - this.startTx
     const dy: number = ty - this.startTy
     if (!this.floating()) {
-      // Fixed/split/one-hand: full-width window. 上边调高（顶边钳制）、
-      // 下边调距底；左右条只作视觉反馈（全宽窗口调不了宽）但仍跟手高亮。
-      this.dragDx = 0
+      // Fixed/split/one-hand: 全宽窗口。上边调高（顶边钳制）、下边调距底；
+      // HM-P1-G: 左右条往内拖真实减小可用宽度——左条右拖 / 右条左拖增大
+      // 每侧内缩（钳制 0..maxSideInset），预览框同步内缩，松手落盘。
       if (edge === 'top') {
         this.boxH = this.clamp(this.startH - dy, 220, this.maxFixedHeight())
         // 上边实际位移 = 高度增量的负值（长高 → bar 上移为负）。
@@ -760,7 +830,16 @@ export struct ImeKeyboardResizeOverlay {
         this.boxBottom = this.clamp(this.startBottom - dy, 0, this.maxBottomOffset(this.boxH))
         // 下边实际位移：距底减小 = 键盘下移为正。
         this.dragDy = this.startBottom - this.boxBottom
+      } else if (edge === 'left') {
+        this.sideInset = this.clamp(this.startInset + dx, 0, this.maxSideInset())
+        this.dragDx = this.sideInset - this.startInset
+        this.dragDy = 0
+      } else if (edge === 'right') {
+        this.sideInset = this.clamp(this.startInset - dx, 0, this.maxSideInset())
+        this.dragDx = this.startInset - this.sideInset
+        this.dragDy = 0
       } else {
+        this.dragDx = 0
         this.dragDy = 0
       }
       return
@@ -801,12 +880,20 @@ export struct ImeKeyboardResizeOverlay {
   /** 预览框几何：由被拖边的实际位移（dragDx/dragDy，均已钳制）直接推出，
    *  锚在对边不动，与跟手手柄条严丝合缝。 */
   private previewRectX(): number {
+    // HM-P1-G: 固定形态左右内缩时预览框左右同步内缩（按当前内缩总量定位）。
+    if (!this.floating() && (this.dragEdge === 'left' || this.dragEdge === 'right')) {
+      return this.sideInset
+    }
     return this.dragEdge === 'left' ? this.dragDx : 0
   }
   private previewRectY(): number {
     return this.dragEdge === 'top' ? this.dragDy : 0
   }
   private previewRectW(): number {
+    // HM-P1-G: 固定形态任一侧手柄拖动 → 预览框两侧同步内缩 2×当前内缩总量。
+    if (!this.floating() && (this.dragEdge === 'left' || this.dragEdge === 'right')) {
+      return Math.max(1, this.areaW - 2 * this.sideInset)
+    }
     if (this.dragEdge === 'left') return Math.max(1, this.areaW - this.dragDx)
     if (this.dragEdge === 'right') return Math.max(1, this.areaW + this.dragDx)
     return this.areaW
@@ -826,13 +913,18 @@ export struct ImeKeyboardResizeOverlay {
     return this.areaH - 9 + delta
   }
   private leftBarX(): number {
+    // HM-P1-G: 固定形态静止时左条贴当前内缩边（已存内缩即真实生效位置），
+    // 拖动中 delta=增量与之叠加跟手；悬浮形态保持原贴边口径。
+    const base: number = this.floating() ? 0 : this.startInset
     const delta: number = this.dragging && this.dragEdge === 'left' ? this.dragDx : 0
     // 内偏 14vp：条体落在 x≈5..23，避开屏幕边缘侧滑返回热区（约前 8vp）。
-    return delta - 9 + 14
+    return base + delta - 9 + 14
   }
   private rightBarX(): number {
+    // HM-P1-G: 固定形态右条对称——静止贴内缩边，拖动按增量跟手（向内为负）。
+    const base: number = this.floating() ? 0 : this.startInset
     const delta: number = this.dragging && this.dragEdge === 'right' ? this.dragDx : 0
-    return this.areaW - 9 - 14 + delta
+    return this.areaW - 9 - 14 - base + delta
   }
   @Builder edgeBar(edge: string) {
     Row()
