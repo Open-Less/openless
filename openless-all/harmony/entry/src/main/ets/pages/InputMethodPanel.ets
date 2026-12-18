@@ -5,6 +5,7 @@ import { inputSession as session } from '../inputmethod/InputSession'
 import { ImeTheme } from '../inputmethod/ImeTheme'
 import { ImeT9Keyboard } from '../components/ime/ImeT9Keyboard'
 import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyboard'
+import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
 import { ImeFunctionPanels, ImeVoice } from '../components/ime/ImeFunctionPanels'
 import { panelLayout, BOTTOM_SAFE_INSET_VP } from '../inputmethod/PanelLayout'
 
@@ -111,7 +112,9 @@ struct InputMethodPanel {
         Column() {
           if (this.panel === '候选') {
             ImeExpandedCandidates({ panel: $panel })
-          } else if (['数字', '符号', '表情'].includes(this.panel)) {
+          } else if (this.panel === '表情') {
+            ImeEmojiPanel({ panel: $panel })
+          } else if (['数字', '符号'].includes(this.panel)) {
             // Android keeps the symbol page open until × closes it; the page never
             // carries a lock toggle, so it is always sticky.
             ImeSymbolKeyboard({ panel: $panel, h: this.keyHeight() })
@@ -124,12 +127,14 @@ struct InputMethodPanel {
           } else {
             ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
           }
-        }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !['数字', '符号', '表情'].includes(this.panel))
+        }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !['数字', '符号'].includes(this.panel))
       }
     }.width('100%').height('100%').padding({ left: 5, right: 5 })
     .onTouch((e: TouchEvent) => this.rootTouch(e))
-    .linearGradient({ direction: GradientDirection.Bottom, colors: [[Color.Transparent, 0],
-      [Color.Transparent, this.mode === 'voice' ? 0 : 16 / this.heightVp],
+    // Opaque from the top edge: the header is in-flow content, so the panel
+    // never leans on a transparent gutter for headroom (Android keeps the
+    // pinyin pill inside its own measured headroom row).
+    .linearGradient({ direction: GradientDirection.Bottom, colors: [[ImeTheme.keyboard, 0],
       [ImeTheme.keyboard, this.mode === 'voice' ? 0 : 16 / this.heightVp], [ImeTheme.keyboard, 1]] })
   }
 }

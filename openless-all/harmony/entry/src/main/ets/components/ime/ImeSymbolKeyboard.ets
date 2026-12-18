@@ -137,29 +137,15 @@ export struct ImeSymbolKeyboard {
     }.width('100%').height('100%')
   }
 
-  private otherRows(): string[] {
-    return ['😀 😄 😂 😊 😍 😘 😎 😭', '👍 👏 🤝 🙏 💪 🎉 ✨ 🔥', '❤️ 💚 🌹 ☀️ ☕ 🎂 🥳 ⌫']
-  }
+  // The emoji surface lives in ImeEmojiPanel (Android ImeKaomojiPanel
+  // parity: category tabs, 8/3-column density, bounded 最近). This symbol
+  // keyboard only serves 符号 / 数字 now; the fallback below is kept
+  // unreachable-but-safe for any legacy panel value.
   @Builder emoji() {
-    ForEach(this.otherRows(), (row: string) => {
-      Row({ space: ImeMetrics.GAP }) {
-        ForEach(row.split(' '), (key: string, i: number) => {
-          ImeKey({ label: key, preview: key !== '⌫', labelSize: ImeMetrics.SYMBOL,
-            edge: i === 0 ? 1 : i === row.split(' ').length - 1 ? -1 : 0,
-            color: key === '⌫' ? '#BEC1C6' : '#FCFDFD',
-            tap: () => {
-              if (key === '⌫') session.backspace()
-              else session.actorLiteral(key)
-            } })
-        })
-      }.width('100%').layoutWeight(1)
-    })
-    Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', tap: () => { this.panel = '数字' } })
-      ImeKey({ label: '空格', labelSize: ImeMetrics.SPACE, weight: 2, micSpace: false, tap: () => session.space() })
-      ImeKey({ label: '返回', labelSize: ImeMetrics.FUNCTION, color: '#1CC58E', tap: () => { this.panel = '' } })
-      ImeKey({ label: '回车', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', tap: () => session.enter() })
-    }.width('100%').layoutWeight(1)
+    this.symbolRow(0)
+    this.symbolRow(1)
+    this.symbolRow(2)
+    this.categories()
   }
   build() {
     Column({ space: ImeMetrics.ROW_GAP }) {

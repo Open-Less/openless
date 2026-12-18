@@ -70,6 +70,9 @@ class InputPanelState {
   preeditCandidates: boolean = false;
   candidateSize: number = 1;
   draftCursor: number = -1;
+  expandedSingleOnly: boolean = false;
+  expandedFilterPrefix: string = '';
+  expandedFilterCandidates: string[] = [];
   kaomojiRecent: string[] = [];
   clipboardItems: ClipboardEntry[] = [];
   clipboardStatus: string = '';
@@ -550,9 +553,105 @@ class InputSession {
   }
   actorCandidateAction(row:LiveRow,action:string):void{if(this.liveRows.includes(row))this.live?.candidateAction(row,action);}
   actorDraftCursor(position:number):void{if(!this.liveQuarantined)this.live?.setDraftCursor(position);}
+  /**
+   * Move the pinyin caret without committing anything (Android
+   * onPreeditCursor). Live drafts go through the actor's serial queue; the
+   * legacy Rime path stores the caret in draftCursor and replays the new
+   * encoding on the next edit, so a tap on the pinyin bar only repositions
+   * the caret — it never writes the raw spelling to the host.
+   */
+  movePreeditCursor(position: number): void {
+    if (this.liveQuarantined) return;
+    const count = Array.from(imeStorage.get<string>('preedit') || '').length;
+    const clamped = Math.max(0, Math.min(count, Math.trunc(position)));
+    if (this.live) { this.live.setDraftCursor(clamped); return; }
+    this.rimeCursorFor = (imeStorage.get<string>('preedit') || '') === this.encoding ? clamped : -1;
+    imeStorage.setOrCreate('draftCursor', clamped >= count ? -1 : clamped);
+  }
+  /** Current legacy-Rime caret, or -1 for end-of-encoding. */
+  preeditCursor(): number {
+    if (this.live) return imeStorage.get<number>('draftCursor') ?? -1;
+    return (imeStorage.get<string>('preedit') || '') === this.encoding ? this.rimeCursorFor : -1;
+  }
+  /**
+   * Insert [text] into the legacy Rime encoding at the pinyin caret, then
+   * rebuild the composition by replaying the new encoding on a cleared
+   * session. End-of-encoding inserts take the ordinary append path. Text is
+   * only committed via a candidate pick, exactly like typed letters.
+   */
+  insertAtPreeditCursor(text: string): void {
+    if (this.liveQuarantined || this.live || !text || !/^[a-z']$/i.test(text)) return;
+    const cursor = this.preeditCursor();
+    const source = this.encoding;
+    if (cursor < 0 || cursor >= source.length || !source) {
+      this.rimeOperation('key', text.toLowerCase().charCodeAt(0).toString());
+      return;
+    }
+    const target = source.slice(0, cursor) + text.toLowerCase() + source.slice(cursor);
+    this.rebuildEncoding(target, cursor + 1);
+  }
+  private rebuildEncoding(target: string, cursor: number): void {
+    if (!this.client || !this.rimeSession || !this.reserveEdit()) return;
+    const generation = this.generation;
+    const epoch = this.queueEpoch;
+    const expected = imeStorage.get<string>('preedit') || '';
+    this.queue = this.queue.then(async (): Promise<void> => {
+      if (generation !== this.generation || epoch !== this.queueEpoch || (imeStorage.get<string>('preedit') || '') !== expected) return;
+      let state = await rimeRequest('clear', this.rimeSession as string);
+      for (let i = 0; i < target.length; i++) {
+        if (state.commit) break;
+        state = await rimeRequest('key', this.rimeSession as string, String(target.charCodeAt(i)));
+      }
+      if (generation !== this.generation || epoch !== this.queueEpoch) return;
+      if (state.commit) {
+        imeStorage.setOrCreate('status', '编码已变化，请重新选择候选词');
+        return;
+      }
+      this.rimeCursorFor = cursor >= target.length ? -1 : cursor;
+      imeStorage.setOrCreate('draftCursor', cursor >= target.length ? -1 : cursor);
+      this.publish(state);
+    }).catch(() => {
+      if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '拼音编辑失败，请重试');
+    }).finally(() => { this.pendingEdits--; });
+  }
+  /**
+   * Expanded-candidate left rail (Android ImeExpandedCandidates.filter):
+   * lock a leading syllable boundary. Live drafts filter through the actor
+   * decoder's exact-spelling probe; the legacy path inserts the delimiter
+   * so Rime itself locks the segment, then re-filters by Han text length.
+   */
+  expandedFilter(source: string, prefix: string | null): void {
+    if (prefix === null) {
+      imeStorage.setOrCreate('expandedFilterPrefix', '');
+      imeStorage.setOrCreate('expandedFilterCandidates', [] as string[]);
+      imeStorage.setOrCreate('expandedSingleOnly', false);
+      return;
+    }
+    imeStorage.setOrCreate('expandedFilterPrefix', prefix);
+    if (this.live && !this.liveQuarantined) {
+      const decoder = this.liveDecoder;
+      if (!decoder || source !== this.liveRaw) return;
+      decoder.decode(prefix).then((rows: string[]) => {
+        if (this.liveQuarantined || source !== this.liveRaw || imeStorage.get<string>('expandedFilterPrefix') !== prefix) return;
+        imeStorage.setOrCreate('expandedFilterCandidates', rows);
+      }).catch(() => {});
+      return;
+    }
+    if (!this.encoding || source !== this.encoding || prefix.indexOf("'") >= 0) return;
+    const boundary = prefix.endsWith("'") ? prefix : prefix + "'";
+    if (!source.startsWith(boundary) && boundary !== source) return;
+    const cursor = this.preeditCursor();
+    const target = source.startsWith(boundary) ? source : boundary + source;
+    if (target !== source) this.rebuildEncoding(target, cursor < 0 ? target.length : cursor + boundary.length);
+    imeStorage.setOrCreate('expandedFilterPrefix', target);
+  }
+  expandedToggleMode(): void {
+    imeStorage.setOrCreate('expandedSingleOnly', !(imeStorage.get<boolean>('expandedSingleOnly') === true));
+  }
   insertKaomoji(value:string):void {
-    if(!this.live||this.liveQuarantined||this.live.hasDraft()){imeStorage.setOrCreate('status','请先启用事务输入并确认草稿');return;}
-    this.live.insertLiteral(value);
+    if(this.liveQuarantined){imeStorage.setOrCreate('status','请先启用事务输入并确认草稿');return;}
+    if(this.live){if(this.live.hasDraft()){imeStorage.setOrCreate('status','请先启用事务输入并确认草稿');return;}this.live.insertLiteral(value);}
+    else this.insert(value);
     const recent=[value].concat(imeStorage.get<string[]>('kaomojiRecent')||[]).filter((s:string,index:number,rows:string[])=>rows.indexOf(s)===index).slice(0,24);
     this.writeSetting('kaomojiRecent', recent.join('\n'), () => imeStorage.setOrCreate('kaomojiRecent', recent));
   }
@@ -763,6 +862,10 @@ class InputSession {
     if (!this.live && this.t9Digits) this.rimeOperation('t9Query', query);
   }
   private encoding: string = '';
+  // Legacy-Rime pinyin caret (code points); -1 means end-of-encoding. The
+  // native Rime session has no cursor operation, so mid-encoding edits are
+  // applied by rebuilding the encoding (see rebuildEncoding).
+  private rimeCursorFor: number = -1;
   private candidateRevision: number = 0;
   private presentation: PresentationBatch = new PresentationBatch();
   private actorPresentation: PresentationBatch = new PresentationBatch();
@@ -1574,6 +1677,11 @@ class InputSession {
     if(this.live){this.live.input(text);return;}
     this.maybeStartLive();
     if (imeStorage.get<boolean>('chinese') && /^[a-z]$/i.test(text)) {
+      const cursor = this.preeditCursor();
+      if (cursor >= 0 && cursor < Array.from(this.encoding).length && this.encoding) {
+        this.insertAtPreeditCursor(text);
+        return;
+      }
       this.rimeOperation('key', text.toLowerCase().charCodeAt(0).toString());
       return;
     }
@@ -1740,6 +1848,17 @@ class InputSession {
     const press = this.deletePress;
     const valid = (): boolean => !repeat || (this.deleteHeld && press === this.deletePress);
     if(this.live){this.live.backspace(repeat ? valid : undefined, !handwriting);return;}
+    // Mid-encoding caret: delete the letter before the caret by rebuilding
+    // the encoding without it (Android draft-cursor backspace).
+    if (!repeat && imeStorage.get<boolean>('chinese')) {
+      const cursor = this.preeditCursor();
+      if (cursor > 0 && cursor < this.encoding.length) {
+        const points = Array.from(this.encoding);
+        const target = points.slice(0, cursor - 1).concat(points.slice(cursor)).join('');
+        this.rebuildEncoding(target, cursor - 1);
+        return;
+      }
+    }
     if (repeat) this.repeatPending = true;
     this.rimeOperation('backspace', '', false, undefined, undefined, undefined, valid,
       (): void => { if (repeat) this.repeatPending = false; });
@@ -1759,6 +1878,8 @@ class InputSession {
     this.candidatesAppended = false;
     imeStorage.setOrCreate('candidatesLoading', false);
     this.encoding = '';
+    this.rimeCursorFor = -1;
+    imeStorage.setOrCreate('draftCursor', -1);
     this.resetT9();
     imeStorage.setOrCreate('preedit', '');
     imeStorage.setOrCreate('candidates', [] as string[]);
@@ -1783,6 +1904,7 @@ class InputSession {
       this.exposedCandidates = [];
     }
     this.candidateRevision = state.revision;
+    if (this.encoding !== state.input && !state.input) this.rimeCursorFor = -1;
     this.encoding = state.input;
     if (!state.input && this.t9Digits) this.resetT9();
     imeStorage.setOrCreate('preedit', state.preedit || state.input);
