@@ -3,10 +3,14 @@ package com.openless.app
 import kotlin.math.ceil
 
 /**
- * Expanded candidate rows. A label wider than one cell owns a whole row instead
- * of being elided; if the full row still cannot hold it the row wraps onto as
- * many lines as the text needs. Labels that fit stay in the fixed grid, so the
- * ordinary four-column layout is unchanged.
+ * Expanded candidate rows. Spans are 1, 2 or [columns] cells:
+ * short labels (measured width fits one cell, or at most four grapheme
+ * clusters) occupy one cell; medium phrases occupy two (half a row);
+ * only a label too wide for two cells owns a whole row and wraps inside
+ * it instead of being elided. A three-character label therefore never
+ * takes the whole row merely because one cell is narrow or the font is
+ * large — that misjudgement is what this grapheme guard prevents.
+ * Ordinary labels that fit stay in the fixed grid.
  */
 internal class ImeExpandedRows private constructor(
     val count: Int,
@@ -14,7 +18,7 @@ internal class ImeExpandedRows private constructor(
     val column: IntArray,
     /** Row index of every item. */
     val row: IntArray,
-    /** Cells the item occupies; 1 or [columns]. */
+    /** Cells the item occupies; 1, 2, or [columns]. */
     val span: IntArray,
     /** Lines the item needs inside its span. */
     val lines: IntArray,
@@ -47,8 +51,10 @@ internal class ImeExpandedRows private constructor(
     companion object {
         /**
          * @param width natural single-line width of the label, including its padding.
-         * @param wrappedLines exact line count when the label is laid out across a
-         *   whole row; consulted only for labels too wide for one cell.
+         * @param graphemes grapheme-cluster count of the label; labels with at
+         *   most [ONE_CELL_MAX_GRAPHEMES] clusters always fit one cell.
+         * @param wrappedLines exact line count when the label is laid out across
+         *   [span] cells; consulted only for labels wider than one cell.
          */
         fun build(
             count: Int,
@@ -57,8 +63,11 @@ internal class ImeExpandedRows private constructor(
             fullWidth: Int,
             lineHeight: Int,
             width: (Int) -> Int,
-            wrappedLines: (Int) -> Int,
+            wrappedLines: (Int, Int) -> Int = { position, _ -> fullRowLines(position, width(position), fullWidth) },
+            graphemes: (Int) -> Int = { position -> if (width(position) <= columnWidth) 1 else Int.MAX_VALUE },
         ): ImeExpandedRows {
+            // For an even column count a two-cell span is exactly half a row.
+            val halfSpan = if (columns >= 2) 2 else 1
             require(columns > 0)
             require(lineHeight > 0)
             val column = IntArray(count)
@@ -78,28 +87,58 @@ internal class ImeExpandedRows private constructor(
                 rowFirst.add(first); rowLast.add(end)
                 y += height; r++
             }
+            fun closeCurrent(end: Int) {
+                var h = lineHeight
+                for (j in first until end) h = maxOf(h, lines[j] * lineHeight)
+                close(end, h)
+            }
             for (i in 0 until count) {
                 val natural = width(i)
-                val wide = columnWidth > 0 && natural > columnWidth
-                if (wide) {
-                    if (col != 0) { close(i, lineHeight); col = 0 }
+                val clusters = graphemes(i)
+                // Span by measured width, guarded by the cluster count: up to
+                // four clusters always sit in one cell even if the cell is
+                // narrower than the rendered text (the text then centres and
+                // may slightly overhang, which still beats owning a whole row).
+                val wanted = when {
+                    columnWidth <= 0 -> 1
+                    clusters <= ONE_CELL_MAX_GRAPHEMES -> 1
+                    natural <= columnWidth -> 1
+                    natural <= columnWidth * halfSpan -> halfSpan
+                    else -> columns
+                }
+                if (wanted == columns) {
+                    if (col != 0) { closeCurrent(i); col = 0 }
                     first = i
                     row[i] = r; column[i] = 0; span[i] = columns
-                    val lineCount = if (fullWidth > 0) ceil(natural.toDouble() / fullWidth).toInt().coerceAtLeast(1)
-                    else 1
-                    lines[i] = maxOf(lineCount, wrappedLines(i).coerceAtLeast(1))
+                    // Height is the exact wrap across the full row; fall back to
+                    // the width estimate if the row width is unknown.
+                    val exact = wrappedLines(i, columns).coerceAtLeast(1)
+                    val estimate = if (fullWidth > 0) ceil(natural.toDouble() / fullWidth).toInt().coerceAtLeast(1) else 1
+                    lines[i] = maxOf(exact, estimate)
                     close(i + 1, lines[i] * lineHeight)
                     col = 0
                 } else {
+                    // A span that does not fit the remaining cells starts a new
+                    // row instead of straddling the boundary (no odd gaps).
+                    if (col + wanted > columns) { closeCurrent(i); col = 0; first = i }
                     if (col == 0) first = i
-                    row[i] = r; column[i] = col; span[i] = 1; lines[i] = 1
-                    col++
-                    if (col == columns) { close(i + 1, lineHeight); col = 0 }
+                    row[i] = r; column[i] = col; span[i] = wanted
+                    lines[i] = if (wanted == 1) 1 else wrappedLines(i, wanted).coerceAtLeast(1)
+                    col += wanted
+                    if (col == columns) { closeCurrent(i + 1); col = 0 }
                 }
             }
-            if (col != 0) close(count, lineHeight)
+            // A trailing partial row closes at the tallest span inside it, so
+            // a half-row candidate that wrapped to two lines keeps its height.
+            if (col != 0) { closeCurrent(count); col = 0 }
             return ImeExpandedRows(count, column, row, span, lines,
                 rowTop.toIntArray(), rowHeight.toIntArray(), rowFirst.toIntArray(), rowLast.toIntArray())
         }
+
+        /** Up to this many perceived characters always fit a single cell. */
+        const val ONE_CELL_MAX_GRAPHEMES = 4
+
+        private fun fullRowLines(position: Int, natural: Int, fullWidth: Int): Int =
+            if (fullWidth > 0) ceil(natural.toDouble() / fullWidth).toInt().coerceAtLeast(1) else 1
     }
 }

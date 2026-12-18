@@ -192,7 +192,14 @@ internal class ImeCameraOcrOverlay(
         camera = preview
         if (cameraStarted) return
         cameraStarted = true
-        preview.start(previewView) { error -> if (step != Step.RESULT) block(error) }
+        preview.start(previewView) { error ->
+            // A failed start must not wedge the retry button: the camera is
+            // released so begin() can create a fresh preview on retry.
+            cameraStarted = false
+            runCatching { preview.release() }
+            if (camera === preview) camera = null
+            if (step != Step.RESULT) block(error)
+        }
     }
 
     /** Captures one frame, then asks the OCR engine for text blocks. */

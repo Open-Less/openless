@@ -100,7 +100,13 @@ internal class ImeCamera2Preview(private val context: Context) : ImeCameraPrevie
                     if (!released) open(cameras, cameraId)
                 }
                 override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
-                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture) = true
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                    // TextureView recycled this surface: drop the stale session so
+                    // a later capture cannot target a dead Surface.
+                    runCatching { session?.close() }; session = null
+                    runCatching { reader?.close() }; reader = null
+                    return true
+                }
                 override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
             }
             return
@@ -182,7 +188,7 @@ internal class ImeCamera2Preview(private val context: Context) : ImeCameraPrevie
         val ready = session
         val camera = device
         if (ready == null || camera == null) {
-            onError("相机尚未就绪，请稍后重试")
+            onError("相机尚未就绪，请稍后重试或点重试检测")
             return
         }
         pending = onPicture
@@ -203,6 +209,7 @@ internal class ImeCamera2Preview(private val context: Context) : ImeCameraPrevie
         if (released) return
         released = true
         pending = null
+        failure = null
         runCatching { session?.close() }
         runCatching { device?.close() }
         runCatching { reader?.close() }

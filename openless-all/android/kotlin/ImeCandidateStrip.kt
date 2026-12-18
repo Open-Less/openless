@@ -799,22 +799,29 @@ internal class ImeCandidateStrip(
         rowMeasurePaint.textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
             semanticTokens.typography.candidateSp(gear), resources.displayMetrics)
         rowMeasurePaint.textLocales = resources.configuration.locales
-        val inset = dp(4)
+        // The expanded cell holds dp(2) text padding per side (see
+        // updateCandidateView), so the usable width of one cell is the cell
+        // minus that padding — not minus a second, wider inset. Passing a
+        // shrunken columnWidth here made ordinary 3-character labels look
+        // wider than one cell and own the whole row.
+        val cellPadding = dp(2) * 2
         val columnWidth = available / columns
-        val fullWidth = (columnWidth * columns - inset).coerceAtLeast(1)
-        val rows = ImeExpandedRows.build(all.size, columns, columnWidth - inset, fullWidth, dp(46),
+        val fullWidth = (columnWidth * columns - cellPadding).coerceAtLeast(1)
+        val rows = ImeExpandedRows.build(all.size, columns, columnWidth - cellPadding, fullWidth, dp(46),
             width = { position ->
                 val label = items[all[position]].label
-                kotlin.math.ceil(android.text.Layout.getDesiredWidth(label, rowMeasurePaint).toDouble()).toInt() + inset
+                kotlin.math.ceil(android.text.Layout.getDesiredWidth(label, rowMeasurePaint).toDouble()).toInt() + cellPadding
             },
-            wrappedLines = { position ->
+            wrappedLines = { position, spanCells ->
                 val label = items[all[position]].label
+                val spanWidth = (columnWidth * spanCells - cellPadding).coerceAtLeast(1)
                 val layout = android.text.StaticLayout.Builder
-                    .obtain(label, 0, label.length, rowMeasurePaint, fullWidth)
+                    .obtain(label, 0, label.length, rowMeasurePaint, spanWidth)
                     .setIncludePad(false)
                     .build()
                 layout.lineCount
-            })
+            },
+            graphemes = { position -> ImeGraphemeText.graphemeCount(items[all[position]].label) })
         expandedRowsKey = key
         return rows
     }
@@ -1099,14 +1106,50 @@ internal class ImeCandidateStrip(
     }
 
     /** Four-column virtual rows: fixed cell geometry bounds shaping to the viewport.
-     *  A label too wide for one cell owns its whole row and wraps to a taller row. */
+     *  A label too wide for two cells owns its whole row and wraps to a taller
+     *  row; a medium label takes two cells (half a row). Soft hairlines between
+     *  cells/rows are drawn from the bound row geometry in [onDraw]. */
     private inner class CandidateGrid(context: Context) : ViewGroup(context) {
         private val columns = 4
         var totalItems = 0
         var recycling = false
         /** Row geometry bound with the current window; null until the first reconcile. */
         var rows: ImeExpandedRows? = null
+        // palette.separator already adapts (10% white on dark, 10% black on
+        // light); a 1dp stroke at that alpha reads as a soft rule, not a box.
+        private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = palette.separator
+        }
         override fun requestLayout() { if (!recycling) super.requestLayout() }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val layout = rows ?: return
+            if (layout.count == 0 || width <= 0) return
+            val colW = (width / columns).coerceAtLeast(1)
+            val stroke = maxOf(1f, resources.displayMetrics.density)
+            dividerPaint.strokeWidth = stroke
+            val half = stroke / 2f
+            // Vertical rules: one per occupied column boundary of every row.
+            val lastRow = (layout.rowCount - 1).coerceAtLeast(0)
+            for (r in 0..lastRow) {
+                val top = layout.rowTop[r].toFloat()
+                val bottom = top + layout.rowHeight[r]
+                if (bottom <= 0 || top >= height) continue
+                var c = 1
+                while (c < columns) {
+                    val x = c * colW.toFloat()
+                    if (x >= width) break
+                    canvas.drawLine(x, top, x, bottom.toFloat(), dividerPaint)
+                    c++
+                }
+                // Horizontal rule under the row (the last row keeps its bottom
+                // rule so the grid reads as a closed sheet).
+                val y = bottom.toFloat() - half
+                canvas.drawLine(0f, y, width.toFloat(), y, dividerPaint)
+            }
+        }
 
         private fun rowHeightPx(): Int = dp(46)
 
