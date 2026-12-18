@@ -76,7 +76,7 @@ export struct ImeT9Keyboard {
                 } })
             })
             ImeKey({ label: this.actions[row], labelSize: ImeMetrics.FUNCTION, enterGlyph: row === 2,
-              color: row === 2 ? '#1CC58E' : '#BEC1C6',
+              color: '#BEC1C6',
               tap: () => this.action(row) })
           }.width('100%').layoutWeight(1)
         })
@@ -92,7 +92,7 @@ export struct ImeT9Keyboard {
             micSpace: false, hold: 'voice', tap: () => session.space() })
           ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, tap: () => { this.panel = '数字' } })
           ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, enterGlyph: true,
-            color: '#1CC58E', tap: () => session.enter() })
+            tap: () => session.enter() })
         }.width('100%').layoutWeight(1)
       }.layoutWeight(1)
       .onTouch((e: TouchEvent) => this.arbiter.touch(e, this.draft, this.swipe ? this.distance : 0, this.delay))

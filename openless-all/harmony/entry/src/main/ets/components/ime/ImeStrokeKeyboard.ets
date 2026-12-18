@@ -127,7 +127,7 @@ export struct ImeStrokeKeyboard {
         Column({ space: 2 }) {
           ImeKey({ label: '⌫', labelSize: ImeMetrics.STROKE_COMMAND, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', tap: () => this.press('删除') })
           ImeKey({ label: '重输', labelSize: ImeMetrics.FUNCTION, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', tap: () => this.press('重输') })
-          ImeKey({ label: '↵', labelSize: ImeMetrics.STROKE_COMMAND, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', tap: () => session.enter() })
+          ImeKey({ label: '↵', labelSize: ImeMetrics.STROKE_COMMAND, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', enterGlyph: true, tap: () => session.enter() })
         }.width('17.5%').height('100%')
       }.width('100%').layoutWeight(3)
       // The stroke layer keeps its flat ImeActionButton caps but reads the shared
@@ -143,7 +143,7 @@ export struct ImeStrokeKeyboard {
           hold: 'voice', tap: () => { if (this.code) this.choose(this.words[0]); else session.space() } })
         ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, weight: 1.25, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6',
           tap: () => { this.panel = '数字' } })
-        ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, flat: true, radius: ImeMetrics.FLAT_RADIUS, enterGlyph: true, color: '#1CC58E',
+        ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, flat: true, radius: ImeMetrics.FLAT_RADIUS, enterGlyph: true,
           tap: () => session.enter() })
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%')

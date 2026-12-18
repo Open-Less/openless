@@ -148,13 +148,15 @@ export struct ImeSymbolKeyboard {
       }.width('100%').height('75%')
       Row({ space: ImeMetrics.GAP }) {
         this.numericKey('符号', ImeMetrics.RAIL, true, () => { this.panel = '符号' })
+        // Numeric-page space shares the U-trough glyph and, like every other
+        // space cap, long-presses for voice (hold:'voice'); a tap is a space.
         ImeKey({ label: '空格', labelSize: ImeMetrics.RAIL, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
-          micSpace: false, color: '#BEC1C6', tap: () => session.space() })
+          micSpace: false, color: '#BEC1C6', hold: 'voice', tap: () => session.space() })
         this.numericKey('0', ImeMetrics.DIGIT, false, () => session.actorLiteral('0'))
         ImeKey({ label: '返回', labelSize: ImeMetrics.RAIL, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
           numericEnter: true, tap: () => { this.panel = '' } })
         ImeKey({ label: '↵', labelSize: ImeMetrics.RAIL, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
-          enterGlyph: true, color: '#1CC58E', tap: () => session.enter() })
+          enterGlyph: true, tap: () => session.enter() })
       }.width('100%').height('25%')
     }.width('100%').height('100%').padding({ left: 2, right: 2 })
   }

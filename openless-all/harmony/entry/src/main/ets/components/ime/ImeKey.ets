@@ -42,15 +42,18 @@ export struct ImeKey {
   // Android insets numeric caps by 2 x 1.5 dp inside the untouched hit box.
   @Prop numeric: boolean = false
   // Only the letter layers paint a microphone on the space bar; T9, numeric and
-  // stroke layers paint a plain space glyph (a long ruled bar) instead of the
-  // "空格" word, so every layer shows an icon, never the word.
+  // stroke layers paint a plain space glyph (flat-bottomed shallow U trough)
+  // instead of the "空格" word, so every layer shows an icon, never the word.
+  // Every space cap, numeric page included, still long-presses for voice.
   @Prop micSpace: boolean = true
-  // 回车/确认键: green cap with the enter arrow glyph, never the word "返回".
+  // 回车/确认键: plain (non-green) cap with the enter arrow glyph, never the
+  // word "返回". The green cap belongs to the return-to-main-keyboard key.
   @Prop enterGlyph: boolean = false
   // Stroke panel keys are flat, wider-radius caps (ImeActionButton), not keycaps.
   @Prop flat: boolean = false
   @Prop radius: number = ImeMetrics.RADIUS
-  // The numeric layer's return-to-letters key uses its own grey, never the accent.
+  // The numeric layer's return-to-main-keyboard key carries the green accent
+  // cap (HM-Fix-3); the enter key beside it stays a plain cap.
   @Prop numericEnter: boolean = false
   @LocalStorageProp('swipeSymbols') swipe: boolean = true
   @LocalStorageProp('keyPopup') popup: boolean = true
@@ -89,7 +92,7 @@ export struct ImeKey {
     if (this.pressed) return this.function() || this.color === '#1CC58E' || this.numericEnter ? ImeTheme.key : ImeTheme.action
     // An armed shift key reads as a normal key cap, not as a function key.
     if (this.shiftState > 0) return ImeTheme.key
-    if (this.numericEnter) return $r('app.color.ime_numeric_enter')
+    if (this.numericEnter) return ImeTheme.accent
     if (this.function()) return ImeTheme.functionKey
     return this.color === '#FCFDFD' ? ImeTheme.key : this.color === '#1CC58E' ? ImeTheme.accent : this.color
   }
@@ -99,7 +102,7 @@ export struct ImeKey {
   // the colour resource itself, so the same $r resolves per base/dark.
   private capShadowOptions(): ShadowOptions {
     if (this.pressed || this.flat) return { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 }
-    const tint: ResourceColor = this.color === '#1CC58E' ? $r('app.color.ime_enter_shadow') :
+    const tint: ResourceColor = this.color === '#1CC58E' || this.numericEnter ? $r('app.color.ime_enter_shadow') :
       this.color === '#FCFDFD' ? ImeTheme.shadow : $r('app.color.ime_function_shadow')
     return { radius: this.numeric ? 1.5 : 3, type: ShadowType.COLOR, color: tint, offsetX: 0, offsetY: this.numeric ? 0.5 : 1 }
   }
@@ -161,7 +164,7 @@ export struct ImeKey {
   }
 
   private ink(): ResourceColor {
-    return this.color === '#1CC58E' ? $r('app.color.ime_accent_foreground') : ImeTheme.label
+    return this.color === '#1CC58E' || this.numericEnter ? $r('app.color.ime_accent_foreground') : ImeTheme.label
   }
 
   private secondaryInk(): ResourceColor {
@@ -306,16 +309,19 @@ export struct ImeKey {
         SymbolGlyph($r('sys.symbol.mic')).fontSize('20vp').fontColor([this.secondaryInk()])
       }
     } else if (this.label === '空格') {
-      // Icon-drawn space bar: a long horizontal rule with end ticks, centred
-      // in the cap. Never the word "空格".
+      // Icon-drawn space bar: a long horizontal trough with a flat bottom and
+      // short vertical ends (shallow U), centred in the cap. Never the word
+      // "空格". The flat bottom is the bar's resting line (y=10 of 12).
       Path().width(64).height(12)
-        .commands('M1 1.5 V10.5 M63 1.5 V10.5 M2 6 H62')
+        .commands('M4 2 V7 A3 3 0 0 0 7 10 H57 A3 3 0 0 0 60 7 V2')
         .stroke(this.ink()).strokeWidth(1.8).strokeLineCap(LineCapStyle.Round)
+        .strokeLineJoin(LineJoinStyle.Round)
         .fill(Color.Transparent)
     } else if (this.enterGlyph) {
-      // Android enter cap: a left-pointing return arrow (↵), drawn, not text.
+      // Standard enter arrow (↵), drawn, not text: down the right side, then
+      // a leftward turn with an arrowhead pointing left at the foot.
       Path().width(26).height(20)
-        .commands('M24 4 H9 A4 4 0 0 0 5 8 V16 M2 13 L8 19 L14 13')
+        .commands('M23 1 V10.5 A4.5 4.5 0 0 1 18.5 15 H3 M8.5 9.5 L3 15 L8.5 20.5')
         .stroke(this.ink()).strokeWidth(2).strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round)
         .fill(Color.Transparent)
@@ -456,11 +462,11 @@ export struct ImeBottomRow {
         tap: () => session.insertSymbol(this.zh ? '。' : '.') })
       ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25,
         tap: () => { this.panel = '数字' } })
-      // Green confirm/enter cap (Android parity): the arrow glyph, never a
-      // word — in particular never "返回". The host enterLabel only drives
-      // the accessibility text now.
+      // Plain (non-green) enter cap carrying the drawn arrow glyph, never a
+      // word — in particular never "返回"; green belongs to return keys
+      // (HM-Fix-3). The host enterLabel only drives accessibility text now.
       ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, enterGlyph: true,
-        color: '#1CC58E', tap: () => session.enter() })
+        tap: () => session.enter() })
     }.width('100%').height(this.h)
   }
 }

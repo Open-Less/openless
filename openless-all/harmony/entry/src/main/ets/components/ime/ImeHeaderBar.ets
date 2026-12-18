@@ -265,13 +265,24 @@ export struct ImeHeaderBar {
     if (this.panel === '工具') {
       // Expanded (Android setPanelExpanded on the ⌘ button): the same slot
       // draws a downward chevron, and tapping it collapses the tool page.
-      Text('⌄').fontSize(22).fontColor(ImeTheme.label).textAlign(TextAlign.Center)
+      // A drawn Path, not a font glyph: the font's small ⌄ ink sits low in its
+      // line box, which is exactly why it read as vertically off-centre. The
+      // chevron is centred in its 24-unit box and uses the toolbar accent,
+      // matching the pinned tool slots.
+      Path().width(18).height(18)
+        .commands('M4 6.5 L9 12 L14 6.5')
+        .stroke(ImeTheme.accent).strokeWidth(1.9).strokeLineCap(LineCapStyle.Round)
+        .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
     } else {
       Image($r('app.media.openless_icon')).width(36).height(36).borderRadius(7).objectFit(ImageFit.Contain)
     }
   }
   @Builder brandSlot(size: number) {
-    Stack() { this.brand() }.width(size).height(size).borderRadius(7).backgroundColor(ImeTheme.key)
+    // HM-Fix-3: the OpenLess mark shifts right inside its own slot only; the
+    // row padding and the pinned tool slots keep their normal positions.
+    Stack({ alignContent: Alignment.Center }) { this.brand() }
+      .width(size).height(size).borderRadius(7).backgroundColor(ImeTheme.key)
+      .padding({ left: 5, right: 0 })
       .accessibilityText(this.panel === '工具' ? '收起面板' : 'OpenLess 工具')
       .onClick(() => { this.panel = this.panel === '工具' ? '' : '工具' })
   }
@@ -440,10 +451,15 @@ export struct ImeHeaderBar {
               }
             }.margin({ left: 22 }).layoutWeight(1)
             if (this.panel === '工具') Blank()
-            Stack() {
-              Text('⌄').fontSize(20).fontColor(ImeTheme.label)
-            }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
-              .accessibilityText('收起键盘').onClick(() => session.hide())
+            // HM-Fix-3: while the tool panel is expanded its brand slot already
+            // shows the collapse chevron, so the rightmost hide-keyboard
+            // arrow is hidden rather than showing two down arrows at once.
+            if (this.panel !== '工具') {
+              Stack() {
+                Text('⌄').fontSize(20).fontColor(ImeTheme.label)
+              }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
+                .accessibilityText('收起键盘').onClick(() => session.hide())
+            }
           }.height(38).width('100%').padding({ left: 12, right: 12 })
         }
       }.height(HEADER_HEIGHT).width('100%').justifyContent(FlexAlign.Center)
