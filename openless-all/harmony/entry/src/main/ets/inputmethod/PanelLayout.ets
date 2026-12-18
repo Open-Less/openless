@@ -209,6 +209,11 @@ class PanelLayout {
     });
   }
 
+  /** Screen density (px per vp), for converting display-space touch px to vp. */
+  densityVp(): number {
+    try { return display.getDefaultDisplaySync().densityPixels; } catch (_) { return 1; }
+  }
+
   /** Screen size in vp, for the resize preview's real-to-preview mapping. */
   screenSizeVp(): number[] {
     const screen = display.getDefaultDisplaySync();

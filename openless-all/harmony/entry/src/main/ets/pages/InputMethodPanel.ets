@@ -3,10 +3,12 @@ import { ImeQwertyKeyboard } from '../components/ime/ImeQwertyKeyboard'
 import { ImeStrokeKeyboard } from '../components/ime/ImeStrokeKeyboard'
 import { inputSession as session } from '../inputmethod/InputSession'
 import { ImeTheme } from '../inputmethod/ImeTheme'
+import { ImeToolIcon } from '../components/ime/ImeToolIcon'
+import { imeToolLabel } from '../inputmethod/ImeTools'
 import { ImeT9Keyboard } from '../components/ime/ImeT9Keyboard'
 import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyboard'
 import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
-import { ImeFunctionPanels, ImeVoice } from '../components/ime/ImeFunctionPanels'
+import { ImeFunctionPanels, ImeKeyboardResizeOverlay, ImeVoice } from '../components/ime/ImeFunctionPanels'
 import { panelLayout, BOTTOM_SAFE_INSET_VP, raisedExtensionHeight } from '../inputmethod/PanelLayout'
 import { imeStorage } from '../inputmethod/InputSession'
 
@@ -31,6 +33,16 @@ struct InputMethodPanel {
   @State raisedHeight: number = 0
   @State raisedOpacity: number = 0
   @State raisedPanel: string = ''
+  // HM-Fix-6 工具栏编辑草稿：顶部真实工具栏就是预览条，草稿归这里持有，
+  // 与下方 ImeToolbarEditor 网格共享同一份 @Link 链路。
+  @State toolbarDraftSlots: string[] = []
+  @State toolbarDraftTools: string[] = []
+  // HM-Fix-6 悬浮窗拖动移位：按住顶部工具栏拖动整窗（PanelLayout.beginMove/drag/endMove 持久化 x/y）。
+  private moveActive: boolean = false
+  private moveDownX: number = 0
+  private moveDownY: number = 0
+  // 悬浮窗经 onAreaChange 回报的 fitted 高度（vp），喂给 body()/keyHeight()。
+  @State fittedHeightVp: number = 0
   private raisedAnim: number = 0
 
   @LocalStorageProp('actorActive') @Watch('syncKeyboard') live: boolean = false
@@ -43,13 +55,30 @@ struct InputMethodPanel {
   @LocalStorageProp('onehandLeftInset') leftInset: number = 0
   @LocalStorageProp('onehandRightInset') rightInset: number = 0
   private surfaceApplied: boolean = false
-  aboutToAppear(): void { this.syncKeyboard(); this.raisedPanel = this.panel; this.raisedHeight = raisedExtensionHeight(this.panel); this.raisedOpacity = this.raisedHeight > 0 ? 1 : 0; this.syncRaisedCard() }
+  aboutToAppear(): void {
+    this.initToolbarDraft(); this.syncKeyboard(); this.raisedPanel = this.panel; this.raisedHeight = raisedExtensionHeight(this.panel); this.raisedOpacity = this.raisedHeight > 0 ? 1 : 0; this.syncRaisedCard() }
   /**
    * Translation / polish / computer-input protrude UP as a raised card
    * above the candidate strip (Android RaisedKeyboardHost parity): the
    * native window grows by the card height while the keyboard and toolbar
    * below stay fully visible and typable. Closing releases the height.
    */
+  private initToolbarDraft(): void {
+    const stored: string[] = imeStorage.get<string[]>('toolbarActions') || []
+    this.toolbarDraftSlots = stored.filter((id: string) => id !== '').slice()
+    this.toolbarDraftTools = session.imeToolOrder()
+  }
+  private removeToolbarSlot(id: string): void {
+    this.toolbarDraftSlots = this.toolbarDraftSlots.filter((item: string) => item !== id)
+  }
+  private cancelToolbarEdit(): void {
+    this.initToolbarDraft()
+    this.panel = ''
+  }
+  private confirmToolbarEdit(): void {
+    session.confirmToolbarEditor(this.toolbarDraftSlots.slice(), this.toolbarDraftTools.slice())
+    this.panel = '工具'
+  }
   private raisedDuration(): number { return imeStorage.get<boolean>('imeReducedMotion') === true ? 0 : 220 }
   private syncRaisedCard(): void {
     const targetPanel: string = this.panel
@@ -173,7 +202,15 @@ struct InputMethodPanel {
   // Slot height stays reserved for the whole live period (opening, open,
   // closing) so keyHeight()/body() are invariant while the card animates.
   private raisedSlot(): number { const t: number = raisedExtensionHeight(this.panel); return t > 0 ? t : raisedExtensionHeight(this.raisedPanel) }
-  private body(): number { return Math.max(0, this.heightVp - this.inset - 54 - 8 - 18 - this.raisedSlot()) }
+  private body(): number {
+    // HM-Fix-6: overlay 直接叠在真实键盘上，body 必须用真实拟合高度而非
+    // 固定面板的 heightVp 估算，否则四边手柄与真实键盘错位。悬浮形态用
+    // onAreaChange 回报的 fitted 高度；其余形态走既有公式。
+    if (this.mode === 'floating' && this.fittedHeightVp > 10) {
+      return Math.max(0, this.fittedHeightVp - 54 - 8 - this.raisedSlot())
+    }
+    return Math.max(0, this.heightVp - this.inset - 54 - 8 - 18 - this.raisedSlot())
+  }
   private numbers(): boolean { return this.digits && this.fits && this.body() >= 154 }
   // Android splits the letter grid into equal rows, so an enabled number row is a
   // full key row instead of a short strip. The numeric layer also has five rows.
@@ -186,6 +223,68 @@ struct InputMethodPanel {
     const gaps = qwerty && this.numbers() ? 24 : this.panel === '数字' ? 24 : 18
     // Android lets the grid fill the body; only clamp absurd values on tablets.
     return Math.max(12, Math.min(64, (this.body() - gaps) / this.rows(qwerty)))
+  }
+  @Builder toolbarPreviewBar() {
+    // HM-Fix-6 工具栏编辑极简化：顶部真实工具栏本身就是实时预览条——
+    // 最左 ✕ 取消、最右 ✓ 确认，中间实时显示当前草稿已固定项；点击任意
+    // 工具图标直接删除（只改草稿，确认才落盘）。高度与正常工具栏一致
+    // （54vp 带），下方区域只剩可选网格，编辑态不触发任何槽位功能。
+    Row() {
+      Stack({ alignContent: Alignment.Center }) {
+        Text('✕').fontSize('16vp').fontColor(ImeTheme.label)
+      }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
+        .accessibilityText('取消工具栏编辑').onClick(() => this.cancelToolbarEdit())
+      Row({ space: 18 }) {
+        ForEach(this.toolbarDraftSlots, (id: string) => {
+          Stack({ alignContent: Alignment.Center }) {
+            ImeToolIcon({ glyph: id, iconSize: 20 })
+          }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
+            .accessibilityText(imeToolLabel(id) + '，点按删除')
+            .onClick(() => this.removeToolbarSlot(id))
+        }, (id: string) => `draft-${id}`)
+        ForEach([0, 1, 2, 3], (index: number) => {
+          if (index >= this.toolbarDraftSlots.length) {
+            Stack({ alignContent: Alignment.Center }) {
+              Text('＋').fontSize('16vp').fontColor(ImeTheme.secondary)
+            }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
+              .accessibilityText('空槽，从下方添加工具')
+          }
+        }, (index: number) => `draft-empty-${index}`)
+      }.margin({ left: 22 }).layoutWeight(1)
+      Stack({ alignContent: Alignment.Center }) {
+        Text('✓').fontSize('16vp').fontColor(Color.White)
+      }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.accent)
+        .accessibilityText('确认工具栏编辑').onClick(() => this.confirmToolbarEdit())
+    }.height(54).width('100%').padding({ left: 12, right: 12 })
+    .alignItems(VerticalAlign.Center)
+  }
+  private floatMoveTouch(e: TouchEvent): void {
+    // HM-Fix-6 悬浮移位：按住顶部工具栏拖动整窗。仅 floating 生效；
+    // displayX/displayY 是全局坐标（vp），原生窗口随 moveTo 移动不会漂移。
+    if (this.mode !== 'floating') return
+    const touch: TouchObject[] = e.touches
+    if (e.type === TouchType.Down && touch.length > 0) {
+      // 只有在工具栏带内按下才接管；带下方（键盘区）仍走正常输入。
+      const yLocal: number = touch[0].y
+      if (yLocal > 54 + 18) return
+      this.moveActive = true
+      this.moveDownX = touch[0].displayX !== undefined ? touch[0].displayX / panelLayout.densityVp() : touch[0].x
+      this.moveDownY = touch[0].displayY !== undefined ? touch[0].displayY / panelLayout.densityVp() : touch[0].y
+      panelLayout.beginMove()
+      return
+    }
+    if (!this.moveActive) return
+    if (e.type === TouchType.Move && touch.length > 0) {
+      const cx: number = touch[0].displayX !== undefined ? touch[0].displayX / panelLayout.densityVp() : touch[0].x
+      const cy: number = touch[0].displayY !== undefined ? touch[0].displayY / panelLayout.densityVp() : touch[0].y
+      // PanelLayout.drag 吃 vp 位移（内部按 density/room 换算成 0..1 分数并钳制）。
+      panelLayout.drag(cx - this.moveDownX, cy - this.moveDownY)
+      return
+    }
+    if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+      this.moveActive = false
+      panelLayout.endMove()
+    }
   }
   build() {
     Column() {
@@ -200,16 +299,20 @@ struct InputMethodPanel {
         // grew the native window by the same target height.
         if (this.raisedPanel) {
           Column() {
-            ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+            ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
               .height(this.raisedHeight).width('100%').opacity(this.raisedOpacity).clip(true)
           }.height(raisedExtensionHeight(this.raisedPanel)).width('100%').clip(true)
         }
-        if (this.panel === '符号') {
+        if (this.panel === '定制工具栏') {
+          // HM-Fix-6：编辑态顶部条 = 实时预览（✕ / 已固定图标点按删除 / ✓）
+          this.toolbarPreviewBar()
+        } else if (this.panel === '符号') {
           ImeSymbolBar({ panel: $panel })
         } else {
           ImeHeaderBar({ panel: $panel, onStep: (direction: number) => this.stepMode(direction) })
         }
-        Column() {
+        Stack({ alignContent: Alignment.TopStart }) {
+          Column() {
           if (this.panel === '候选') {
             ImeExpandedCandidates({ panel: $panel })
           } else if (this.panel === '表情') {
@@ -227,12 +330,22 @@ struct InputMethodPanel {
             } else if (this.keyboard === '九键' && this.zh) {
               ImeT9Keyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
             } else if (this.keyboard === '手写' && this.zh) {
-              ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+              ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
+            } else {
+              ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
+            }
+          } else if (this.panel === '键盘大小') {
+            // HM-Fix-6：覆盖层叠在真实键盘上，键盘本体必须照常渲染在其下并
+            // 实时缩放（不能走 ImeFunctionPanels 整页替换分支）。
+            if (this.keyboard === '笔画键盘' && this.zh) {
+              ImeStrokeKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+            } else if (this.keyboard === '九键' && this.zh) {
+              ImeT9Keyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
             } else {
               ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
             }
           } else if (this.panel || (this.keyboard === '手写' && this.zh)) {
-            ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+            ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
           } else if (this.keyboard === '笔画键盘' && this.zh) {
             ImeStrokeKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
           } else if (this.keyboard === '九键' && this.zh) {
@@ -240,14 +353,26 @@ struct InputMethodPanel {
           } else {
             ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
           }
-        }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !this.raisedLive() && !['数字', '符号'].includes(this.panel))
+          }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !this.raisedLive() && !['数字', '符号'].includes(this.panel))
+          // HM-Fix-6 大小调整覆盖层：直接叠在真实键盘上（半透明 + 四边拖拽），
+          // 不再占用整页替换键盘；真实键盘在其下随 PanelLayout 实时缩放。
+          if (this.panel === '键盘大小') {
+            ImeKeyboardResizeOverlay({ panel: $panel })
+          }
+        }.height(this.body()).width('100%')
       }
     }.width('100%').height('100%')
     // Single-hand edge (spec G1 #1.6): PanelLayout publishes the pad that
     // keeps the narrowed keyboard at the chosen edge; the base 5vp is the
     // ordinary content margin in every other form.
     .padding({ left: 5 + this.leftInset, right: 5 + this.rightInset })
-    .onTouch((e: TouchEvent) => this.rootTouch(e))
+    .onAreaChange((_old: Area, area: Area) => {
+      const h: number = Number(area.height)
+      if (Number.isFinite(h) && h > 10 && Math.abs(h - this.fittedHeightVp) > 0.5) {
+        this.fittedHeightVp = h
+      }
+    })
+    .onTouch((e: TouchEvent) => { this.floatMoveTouch(e); this.rootTouch(e) })
     // The pinyin pill floats up into the reserved raise band at the very top
     // of the panel (PanelLayout sized the window for it), so keys and the
     // candidate strip keep their exact positions with or without a draft.

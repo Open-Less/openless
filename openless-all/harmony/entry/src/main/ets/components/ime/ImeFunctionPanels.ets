@@ -485,19 +485,21 @@ function fileUriOf(path: string): string {
 }
 
 /**
- * 键盘大小与位置编辑器 (Android ImeFlexShell 的鸿蒙对应面).
+ * 键盘大小与位置编辑器 (HM-Fix-6：直接覆盖真实键盘四边拖拽).
  *
- * No slider: a scaled preview of the real keyboard sits in a stage and each
- * of its four edges carries a handle. Dragging the top/bottom edge changes
- * the height, the left/right edge the width, and dragging a side of the
- * floating keyboard also moves its offset; every move persists immediately
- * through PanelLayout (fixed panels keep their 220..420vp height range, the
- * floating panel persists explicit width/height/offset bounds). The bottom
- * edge of a fixed panel is pinned by the system window, so there the
- * top/bottom handles adjust the height while left/right stay fixed-width.
+ * 不再有迷你缩略预览舞台：组件原地覆盖真实键盘区域，半透明层只在真实键盘
+ * 边界上画四边手柄——拖上/下边改高、拖左/右边改宽（固定/单手形态为全宽
+ * 窗口，左右边只作手柄反馈、实际只调高），每次移动立即经 PanelLayout
+ * 落盘（固定面板 220..420vp，悬浮面板显式宽高/偏移），中央紧凑浮钮只放
+ * 「重置 / 完成」。悬浮形态额外支持按住顶部工具栏直接拖动整窗移位
+ * （x/y 偏移随手势持久化，见 InputMethodPanel 的 move 感知区），本组件
+ * 只在四边拖拽中顺带保持偏移不变。
+ *
+ * 坐标：手柄用 TouchObject 的 displayX/displayY（全局坐标，vp），这样窗口
+ * 在拖拽中被原生 resize/move 时，本地坐标系随窗口漂移也不会产生反馈。
  */
 @Component
-struct ImeKeyboardResizePanel {
+export struct ImeKeyboardResizeOverlay {
   @Link panel: string
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
   @State private boxW: number = 0
@@ -505,8 +507,6 @@ struct ImeKeyboardResizePanel {
   @State private offX: number = 0.5
   @State private offY: number = 0.7
   @State private activeEdge: string = ''
-  @State private stageW: number = 0
-  @State private stageH: number = 0
   private dragEdge: string = ''
   private startTx: number = 0
   private startTy: number = 0
@@ -555,32 +555,19 @@ struct ImeKeyboardResizePanel {
     panelLayout.resetPanelHeight()
     this.boxH = DEFAULT_HEIGHT
   }
-  // Preview geometry: the real keyboard (boxW x boxH vp on a boxW-wide
-  // screen, at fraction offset offX/offY) scaled into the stage.
-  private stageWidth(): number { return this.stageW > 10 ? this.stageW : 320 }
-  private stageHeight(): number { return this.stageH > 10 ? this.stageH : 120 }
-  private scaleK(): number {
-    const screen: number[] = panelLayout.screenSizeVp()
-    const k: number = Math.min(this.stageWidth() / Math.max(1, screen[0]),
-      this.stageHeight() / Math.max(1, screen[1]))
-    return Number.isFinite(k) && k > 0 ? k : 0.1
-  }
-  private pvW(): number { return this.boxW * this.scaleK() }
-  private pvH(): number { return this.boxH * this.scaleK() }
-  private pvX(): number {
-    const span: number = this.stageWidth() - this.pvW()
-    return this.floating() ? this.offX * Math.max(0, span) : Math.max(0, span) / 2
-  }
-  private pvY(): number {
-    const span: number = this.stageHeight() - this.pvH()
-    return this.floating() ? this.offY * Math.max(0, span) : 0
+  private label(): string {
+    if (this.voice()) return '语音悬浮窗大小固定'
+    if (this.floating()) {
+      return `宽 ${Math.round(this.boxW)}vp · 高 ${Math.round(this.boxH)}vp`
+    }
+    return `高度 ${Math.round(this.boxH)}vp`
   }
   private edgeTouch(edge: string, e: TouchEvent): void {
     if (this.voice()) return
     const touch: TouchObject[] = e.touches
     if (!touch || touch.length === 0) return
-    const tx: number = touch[0].displayX !== undefined ? touch[0].displayX : touch[0].x
-    const ty: number = touch[0].displayY !== undefined ? touch[0].displayY : touch[0].y
+    const tx: number = touch[0].displayX !== undefined ? touch[0].displayX / panelLayout.densityVp() : touch[0].x
+    const ty: number = touch[0].displayY !== undefined ? touch[0].displayY / panelLayout.densityVp() : touch[0].y
     if (e.type === TouchType.Down) {
       this.dragEdge = edge
       this.activeEdge = edge
@@ -601,9 +588,8 @@ struct ImeKeyboardResizePanel {
       return
     }
     if (e.type !== TouchType.Move || this.dragEdge !== edge) return
-    const k: number = this.scaleK()
-    const dx: number = (tx - this.startTx) / k
-    const dy: number = (ty - this.startTy) / k
+    const dx: number = tx - this.startTx
+    const dy: number = ty - this.startTy
     if (!this.floating()) {
       // Fixed/split/one-hand: full-width window, only the height moves.
       if (edge === 'top') this.boxH = this.clamp(this.startH - dy, 220, 420)
@@ -636,76 +622,72 @@ struct ImeKeyboardResizePanel {
     }
     this.persist()
   }
-  private handleX(edge: string): number {
-    if (edge === 'left') return this.pvX() - 9
-    if (edge === 'right') return this.pvX() + this.pvW() - 9
-    return this.pvX() + this.pvW() / 2 - 18
-  }
-  private handleY(edge: string): number {
-    if (edge === 'top') return Math.max(0, this.pvY() - 9)
-    if (edge === 'bottom') return this.pvY() + this.pvH() - 9
-    return this.pvY() + this.pvH() / 2 - 11
-  }
-  private label(): string {
-    if (this.voice()) return '语音悬浮窗大小固定，切换到普通键盘形态后可调节。'
-    if (this.floating()) {
-      return `宽 ${Math.round(this.boxW)}vp · 高 ${Math.round(this.boxH)}vp · 拖动四边调整，松开自动保存`
+  @Builder edgeBar(edge: string) {
+    // 满边条（覆盖整条真实键盘边界的 1/3 长度）：比旧的 36vp 小手柄更容易
+    // 命中，拖动方向与边平行无歧义；非悬浮形态左右条只作视觉反馈（全宽
+    // 窗口调不了宽），按住后高亮但不改宽。
+    Row()
+      .width(edge === 'top' || edge === 'bottom' ? '55%' : 18)
+      .height(edge === 'top' || edge === 'bottom' ? 18 : '55%')
+      .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+      .backgroundColor(this.activeEdge === edge ? ImeTheme.accent : ImeTheme.key)
+      .opacity(this.voice() ? 0.4 : 1)
+      .borderRadius(9)
+      .border({ width: 1, color: this.activeEdge === edge ? ImeTheme.accent : ImeTheme.secondary })
+      .accessibilityText(`拖动调整键盘${edge === 'top' ? '上边' : edge === 'bottom' ? '下边' : edge === 'left' ? '左边' : '右边'}`)
+      .onTouch((e: TouchEvent) => this.edgeTouch(edge, e))
+    if (edge === 'top' || edge === 'bottom') {
+      Row().width(18).height(4).borderRadius(2)
+        .backgroundColor(this.activeEdge === edge ? Color.White : ImeTheme.secondary)
+        .hitTestBehavior(HitTestMode.None)
+    } else {
+      Row().width(4).height(12).borderRadius(2)
+        .backgroundColor(this.activeEdge === edge ? Color.White : ImeTheme.secondary)
+        .hitTestBehavior(HitTestMode.None)
     }
-    return `高度 ${Math.round(this.boxH)}vp · 拖动上/下边调整（左右为全宽固定）`
-  }
-  @Builder edgeHandle(edge: string) {
-    Stack() {
-      if (edge === 'top' || edge === 'bottom') {
-        Row().width(18).height(4).borderRadius(2)
-          .backgroundColor(this.activeEdge === edge ? Color.White : ImeTheme.secondary)
-      } else {
-        Row().width(4).height(12).borderRadius(2)
-          .backgroundColor(this.activeEdge === edge ? Color.White : ImeTheme.secondary)
-      }
-    }.width(edge === 'top' || edge === 'bottom' ? 36 : 18)
-    .height(edge === 'top' || edge === 'bottom' ? 18 : 22)
-    .alignContent(Alignment.Center)
-    .backgroundColor(this.activeEdge === edge ? ImeTheme.accent : ImeTheme.key)
-    .borderRadius(9)
-    .border({ width: 1, color: this.activeEdge === edge ? ImeTheme.accent : ImeTheme.secondary })
-    .opacity(this.voice() ? 0.4 : 1)
-    .position({ x: this.handleX(edge), y: this.handleY(edge) })
-    .accessibilityText(`拖动调整键盘${edge === 'top' ? '上边' : edge === 'bottom' ? '下边' : edge === 'left' ? '左边' : '右边'}`)
-    .onTouch((e: TouchEvent) => this.edgeTouch(edge, e))
   }
   build() {
-    Column({ space: 8 }) {
-      Text('键盘大小与位置').fontSize('16vp').fontWeight(FontWeight.Medium).width('100%')
-      Stack() {
-        Column().width('100%').height('100%').backgroundColor(ImeTheme.panel).borderRadius(12)
-        Column({ space: 2 }) {
-          if (this.pvW() > 70 && this.pvH() > 36) {
-            Text('键盘预览').fontSize('11vp').fontColor(ImeTheme.secondary)
-            Text(this.floating() ? `${Math.round(this.boxW)} × ${Math.round(this.boxH)}vp`
-              : `${Math.round(this.boxH)}vp 高`).fontSize('11vp').fontColor(ImeTheme.label)
-          }
-        }.width(Math.max(0, this.pvW())).height(Math.max(0, this.pvH()))
-        .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
-        .backgroundColor(ImeTheme.key)
+    Stack() {
+      // 半透明罩：只提示「正在调整」，触摸穿透到四边条带；真实键盘在其下
+      // 随 PanelLayout 实时缩放/移位，不再画任何缩略预览。
+      Column()
+        .width('100%').height('100%')
+        .backgroundColor(ImeTheme.accent).opacity(0.08)
+        .hitTestBehavior(HitTestMode.Transparent).borderRadius(12)
+      // 真实键盘边界描边（四边条带贴在边界上直接拖）。
+      Column()
+        .width('100%').height('100%')
+        .backgroundColor(Color.Transparent)
         .border({ width: this.activeEdge !== '' ? 2.5 : 1.5,
           color: this.activeEdge !== '' ? ImeTheme.accent : ImeTheme.secondary })
-        .borderRadius(8).position({ x: this.pvX(), y: this.pvY() })
-        this.edgeHandle('top')
-        this.edgeHandle('bottom')
-        this.edgeHandle('left')
-        this.edgeHandle('right')
-      }.width('100%').layoutWeight(1)
-      .onAreaChange((_old: Area, area: Area) => {
-        this.stageW = Number(area.width)
-        this.stageH = Number(area.height)
-      })
-      Text(this.label()).fontSize('12vp').fontColor(ImeTheme.secondary).width('100%')
-      Row({ space: 10 }) {
-        Button('恢复默认').layoutWeight(1).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
-          .onClick(() => this.reset())
-        Button('完成').layoutWeight(1).onClick(() => { this.panel = '' })
-      }.width('100%')
-    }.width('100%').height('100%').padding(12)
+        .borderRadius(12).hitTestBehavior(HitTestMode.Transparent)
+      Column() { this.edgeBar('top') }
+        .width('100%').height(18).alignItems(HorizontalAlign.Center)
+        .position({ x: 0, y: -9 })
+      Column() { this.edgeBar('bottom') }
+        .width('100%').height(18).alignItems(HorizontalAlign.Center)
+        .position({ x: 0, y: '100%' }).translate({ y: -9 })
+      Row() { this.edgeBar('left') }
+        .width(18).height('100%').justifyContent(FlexAlign.Center)
+        .position({ x: -9, y: 0 })
+      Row() { this.edgeBar('right') }
+        .width(18).height('100%').justifyContent(FlexAlign.Center)
+        .position({ x: '100%', y: 0 }).translate({ x: -9 })
+      // 中央紧凑浮钮：只放尺寸读数 + 重置/完成，去掉旧的底部整行按钮与说明。
+      Row({ space: 8 }) {
+        Text(this.label()).fontSize('11vp').fontColor(ImeTheme.label).maxLines(1)
+        Text('重置').fontSize('12vp').fontColor(ImeTheme.label).width(44).height(28)
+          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.key).borderRadius(14)
+          .accessibilityText('恢复默认大小与位置').onClick(() => this.reset())
+        Text('完成').fontSize('12vp').fontColor(Color.White).width(44).height(28)
+          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.accent).borderRadius(14)
+          .accessibilityText('完成').onClick(() => { this.panel = '' })
+      }.padding({ left: 10, right: 10, top: 5, bottom: 5 })
+      .backgroundColor(ImeTheme.panel).borderRadius(16)
+      .border({ width: 1, color: ImeTheme.separator })
+      .shadow({ radius: 8, color: ImeTheme.shadow, offsetY: 2 })
+      .position({ x: '50%', y: '50%' }).translate({ x: -95, y: -19 })
+    }.width('100%').height('100%')
   }
 }
 
@@ -729,46 +711,42 @@ struct ImeKeyboardResizePanel {
  * 「双标签 + 每点即存 + 复位」与安卓不一致的根源。
  */
 @Component
-struct ImeToolbarEditor {
+export struct ImeToolbarEditor {
   @Link panel: string
-  @State draftSlots: string[] = []
-  @State draftTools: string[] = []
+  // HM-Fix-6：顶部真实工具栏（ImeHeaderBar）就是编辑态预览条，草稿状态归
+  // InputMethodPanel 持有并经这两条链路共享；本组件只负责下方可选网格与
+  // 取消/确认的草稿语义（草稿全在 Panel，取消即丢弃、确认才落盘）。
+  @Link draftSlots: string[]
+  @Link draftTools: string[]
+  // 顶部预览条的图标点击回调（删槽）：由 Panel 实现，同时刷新草稿与选中态。
+  onRemoveSlot: (id: string) => void = (id: string) => {}
+  onCancel: () => void = () => {}
+  onConfirm: () => void = () => {}
   @State selected: string = ''
   @LocalStorageProp('toolbarActions') slots: string[] = []
-  @LocalStorageProp('imeTools') tools: string[] = []
 
   aboutToAppear(): void {
+    // 草稿由 Panel 在进入编辑态时已初始化（initToolbarDraft），这里只补
+    // 选中态：组件晚于 HeaderBar 挂载，必须在这里再同步一次草稿，避免
+    // 顶部预览条挂载时草稿还是空的。
     // 草稿深拷贝：取消必须能完全回退（Android updateDraft 只改本地 visible，
     // confirm() 才写 prefs 的 ime_toolbar_order/hidden）。
     // 含空串占位的 <4 槽位是合法编辑态（删槽后为空槽），原样带入草稿，
     // slotCell 对空 id 只渲染「＋」、不渲染「−」角标，与 HeaderBar 一致。
-    this.draftSlots = (this.slots || []).filter((id: string) => id !== '').slice()
-    this.draftTools = session.imeToolOrder()
+    if ((this.draftSlots || []).length === 0 && (this.draftTools || []).length === 0) {
+      this.draftSlots = (this.slots || []).filter((id: string) => id !== '').slice()
+      this.draftTools = session.imeToolOrder()
+    }
     this.selected = this.draftSlots.length > 0 ? this.draftSlots[0] : ''
   }
 
-  /** 取消：丢弃草稿直接关闭，不触碰任何持久化（等价 Android onClose）。 */
-  private cancel(): void { this.panel = '' }
+  /** 取消：丢弃草稿直接关闭，不触碰任何持久化（等价 Android onClose）。
+   *  草稿状态归 Panel，这里只经回调收尾（清草稿 + 关面板）。 */
+  private cancel(): void { this.onCancel() }
 
   /** 确认：一次落盘（槽位 + 工具页顺序/可见性），然后回工具页。 */
-  private confirm(): void {
-    session.confirmToolbarEditor(this.draftSlots.slice(), this.draftTools.slice())
-    this.panel = '工具'
-  }
+  private confirm(): void { this.onConfirm() }
 
-  /** 恢复默认（安卓无此按钮，鸿蒙此前「复位」即时清库与之冲突，故并入草稿语义）：
-   *  只改草稿为默认四槽 + 默认工具顺序，仍需点「确认」才落盘。 */
-  private resetDraft(): void {
-    // 只改草稿（含默认四槽的 Harmony 默认值，与 IME_TOOLBAR_DEFAULT 一致）；
-    // 不在此处调 session.resetImeTools——那会立刻落盘，与取消语义冲突。
-    this.draftSlots = ['polish', 'translation', 'computer', 'settings']
-    this.draftTools = IME_TOOLS.map((spec: ImeToolSpec) => spec.id)
-    this.selected = this.draftSlots[0]
-  }
-
-  private toolVisible(id: string): boolean {
-    return this.draftTools.includes(id)
-  }
 
   private slotVisible(id: string): boolean {
     return this.draftSlots.includes(id)
@@ -805,6 +783,7 @@ struct ImeToolbarEditor {
   }
 
   private removeSlot(id: string): void {
+    this.onRemoveSlot(id)
     this.draftSlots = this.draftSlots.filter((item: string) => item !== id)
     if (this.selected === id) {
       this.selected = this.draftSlots.length > 0 ? this.draftSlots[0] : ''
@@ -827,120 +806,37 @@ struct ImeToolbarEditor {
     this.draftSlots = this.draftSlots.concat([id])
   }
 
-  private toggleToolPage(id: string): void {
-    // Slot-only actions (symbols/numbers/language/settings/handwriting) are
-    // not tool-page tiles: never let their page-switch write draftTools.
-    if (this.slotOnly(id)) return
-    const index: number = this.draftTools.indexOf(id)
-    if (index >= 0) {
-      // 定制工具栏自身永远不能被藏（与 session.toggleImeTool 同一护栏）。
-      if (id === 'customize' || this.draftTools.length <= 1) return
-      this.draftTools = this.draftTools.filter((item: string) => item !== id)
-    } else {
-      this.draftTools = this.draftTools.concat([id])
-    }
-  }
 
-  private moveToolPage(id: string, delta: number): void {
-    if (this.slotOnly(id)) return
-    const tools: string[] = this.draftTools.slice()
-    const from: number = tools.indexOf(id)
-    const to: number = from + delta
-    if (from < 0 || to < 0 || to >= tools.length) return
-    const value: string = tools[from]
-    tools[from] = tools[to]
-    tools[to] = value
-    this.draftTools = tools
-  }
-
-  @Builder slotCell(id: string) {
-    Stack({ alignContent: Alignment.TopEnd }) {
-      ImeToolIcon({ glyph: id, iconSize: 20, accent: this.selected === id })
-      if (id) {
-        Text('−').fontSize('11vp').fontColor(Color.White).width(16).height(16)
-          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.secondary).borderRadius(8)
-          .accessibilityText('移除' + imeToolLabel(id))
-          .onClick(() => this.removeSlot(id))
-      }
-    }.layoutWeight(1).height(44)
-    .backgroundColor(this.selected === id ? ImeTheme.selected : ImeTheme.key)
-    .borderRadius(12)
-    .accessibilityText(id ? `${imeToolLabel(id)}，点按选择排序` : '空槽，添加工具')
-    .onClick(() => { this.selected = id })
-  }
 
   build() {
-    Column({ space: 6 }) {
-      // Android top bar: 取消 left / 确认 right(accent)，54dp 带内垂直居中。
-      Row() {
-        Text('取消').fontSize('14vp').fontColor(ImeTheme.label).width(56).height(36)
-          .textAlign(TextAlign.Center).accessibilityText('取消')
-          .onClick(() => this.cancel())
-        Blank()
-        Text('恢复默认').fontSize('12vp').fontColor(ImeTheme.secondary).width(64).height(36)
-          .textAlign(TextAlign.Center).accessibilityText('恢复默认（需再点确认）')
-          .onClick(() => this.resetDraft())
-        Blank()
-        Text('确认').fontSize('14vp').fontColor(ImeTheme.accent).width(56).height(36)
-          .textAlign(TextAlign.Center).accessibilityText('确认')
-          .onClick(() => this.confirm())
-      }.width('100%').height(40)
-
-      // 已固定槽位预览（MAX_VISIBLE=4）：已钉 pill +「−」角标，空槽补「＋」凑满 4。
-      Row({ space: 8 }) {
-        ForEach(this.draftSlots, (id: string) => {
-          this.slotCell(id)
-        }, (id: string) => `slot-${id}`)
-        ForEach([0, 1, 2, 3], (index: number) => {
-          if (index >= this.draftSlots.length) {
-            Text('＋').fontSize('18vp').fontColor(ImeTheme.secondary).layoutWeight(1).height(44)
-              .textAlign(TextAlign.Center).backgroundColor(ImeTheme.key).borderRadius(12)
-              .accessibilityText('空槽，添加工具')
-          }
-        }, (index: number) => `empty-${index}`)
-      }.width('100%')
-
-      Text(`已添加 ${this.draftSlots.length}/4 · 按添加顺序排列，点 − 移除`)
-        .fontSize('11vp').fontColor(ImeTheme.secondary).width('100%')
-
-      // 备选工具目录：4 列网格。同一行里 ✓ 表示已钉在工具栏槽位，点按加/移；
-      // 行尾 ↑↓ + 工具页开关管理工具页的顺序与可见性（都在草稿里，确认才落盘）。
-      List({ space: 4 }) {
-        ForEach(this.catalogue(), (spec: ImeToolSpec) => {
-          ListItem() {
-            Row({ space: 4 }) {
-              Stack() {
-                ImeToolIcon({ glyph: spec.id, iconSize: 18 })
-                if (this.slotVisible(spec.id)) {
-                  Text('✓').fontSize('11vp').fontColor(ImeTheme.accent)
-                }
-              }.width(36).height(36).backgroundColor(this.slotVisible(spec.id) ? ImeTheme.selected : ImeTheme.key)
-              .borderRadius(18)
-              Text(spec.label).fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
-              if (!this.slotOnly(spec.id)) {
-                Text('↑').fontSize('13vp').fontColor(ImeTheme.secondary).width(22).height(28).textAlign(TextAlign.Center)
-                  .accessibilityText('上移' + spec.label).onClick(() => this.moveToolPage(spec.id, -1))
-                Text('↓').fontSize('13vp').fontColor(ImeTheme.secondary).width(22).height(28).textAlign(TextAlign.Center)
-                  .accessibilityText('下移' + spec.label).onClick(() => this.moveToolPage(spec.id, 1))
-                Text(this.toolVisible(spec.id) ? '✓' : '+').fontSize('13vp')
-                  .fontColor(this.toolVisible(spec.id) ? ImeTheme.accent : ImeTheme.secondary)
-                  .width(24).height(28).textAlign(TextAlign.Center)
-                  .accessibilityText(this.toolVisible(spec.id) ? spec.label + '，在工具页，点按隐藏' : spec.label + '，点按加入工具页')
-                  .onClick(() => this.toggleToolPage(spec.id))
-              } else {
-                // Slot-only action: no tool-page position to manage.
-                Text('槽位').fontSize('10vp').fontColor(ImeTheme.secondary).width(68).height(28).textAlign(TextAlign.Center)
+    // HM-Fix-6 极简编辑面：顶部真实工具栏（ImeHeaderBar）本身就是预览条
+    // （✕ 取消 / 中间已固定图标点按删除 / ✓ 确认），这里只剩下方可选网格。
+    // 点网格项切换加/移（最多 4 项，满时只提示不改状态），不渲染工具页
+    // ↑↓/✓ 等多余管理控件——那些与工具栏槽位编辑无关，后续单独立项。
+    List({ space: 4 }) {
+      ForEach(this.catalogue(), (spec: ImeToolSpec) => {
+        ListItem() {
+          Row({ space: 4 }) {
+            Stack() {
+              ImeToolIcon({ glyph: spec.id, iconSize: 18 })
+              if (this.slotVisible(spec.id)) {
+                Text('✓').fontSize('11vp').fontColor(ImeTheme.accent)
               }
-            }.width('100%').height(38).padding({ left: 4, right: 4 })
-            .backgroundColor(this.slotVisible(spec.id) ? ImeTheme.selected : ImeTheme.key)
-            .borderRadius(10)
-            .opacity(this.slotVisible(spec.id) || this.draftSlots.length < 4 ? 1 : 0.45)
-            .accessibilityText(spec.label + (this.slotVisible(spec.id) ? '，已添加，点按移除' : '，点按添加'))
-            .onClick(() => this.toggleCatalogue(spec.id))
-          }
-        }, (spec: ImeToolSpec) => spec.id)
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
-    }.width('100%').height('100%').padding({ left: 4, right: 4, top: 2, bottom: 2 })
+            }.width(36).height(36).backgroundColor(this.slotVisible(spec.id) ? ImeTheme.selected : ImeTheme.key)
+            .borderRadius(18)
+            Text(spec.label).fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
+            if (this.slotVisible(spec.id)) {
+              Text('移除').fontSize('11vp').fontColor(ImeTheme.secondary)
+            }
+          }.width('100%').height(38).padding({ left: 4, right: 4 })
+          .backgroundColor(this.slotVisible(spec.id) ? ImeTheme.selected : ImeTheme.key)
+          .borderRadius(10)
+          .opacity(this.slotVisible(spec.id) || this.draftSlots.length < 4 ? 1 : 0.45)
+          .accessibilityText(spec.label + (this.slotVisible(spec.id) ? '，已添加，点按移除' : '，点按添加到工具栏'))
+          .onClick(() => this.toggleCatalogue(spec.id))
+        }
+      }, (spec: ImeToolSpec) => spec.id)
+    }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
   }
 }
 
@@ -948,6 +844,11 @@ struct ImeToolbarEditor {
 export struct ImeFunctionPanels {
   @Link panel: string
   @Link keyboard: string
+  // 工具栏编辑草稿归本组件持有（与 InputMethodPanel 的顶部预览条共享同一链路）：
+  // HeaderBar 的预览条经 InputMethodPanel 的 toolbarDraft* 链路读写同一份草稿。
+  @Link draftSlots: string[]
+  @Link draftTools: string[]
+  @LocalStorageProp('toolbarActions') storedSlots: string[] = []
   @Prop h: number = 44
   @LocalStorageProp('numberRowEnabled') digits: boolean = true
   @LocalStorageProp('chinese') zh: boolean = true
@@ -960,6 +861,25 @@ export struct ImeFunctionPanels {
   @State private toolPageIndex: number = 0
   private toolSwiper: SwiperController = new SwiperController()
   private layouts: string[] = ['拼音九键', '拼音二十六键', '手写', '五笔键盘', '双拼键盘', '笔画键盘']
+
+  /** 进入「定制工具栏」时初始化草稿（深拷贝，取消可完全回退）。 */
+  private initToolbarDraft(): void {
+    this.draftSlots = (this.storedSlots || []).filter((id: string) => id !== '').slice()
+    this.draftTools = session.imeToolOrder()
+  }
+
+  private removeDraftSlot(id: string): void {
+    this.draftSlots = this.draftSlots.filter((item: string) => item !== id)
+  }
+
+  private cancelToolbarEdit(): void {
+    this.panel = ''
+  }
+
+  private confirmToolbarEdit(): void {
+    session.confirmToolbarEditor(this.draftSlots.slice(), this.draftTools.slice())
+    this.panel = '工具'
+  }
 
   private tools(): string[] {
     // InputSession keeps 定制工具栏 present and filters unknown ids, so the
@@ -1101,10 +1021,19 @@ export struct ImeFunctionPanels {
       else if (this.panel === '剪贴板') { ImeClipboard() }
       else if (this.panel === '润色') { AssistantPanel({ panel: $panel, polish: true }) }
       else if (this.panel === '翻译') { AssistantPanel({ panel: $panel, polish: false }) }
-      else if (this.panel === '键盘大小') { ImeKeyboardResizePanel({ panel: $panel }) }
+      // 「键盘大小」不再替换整页：InputMethodPanel 直接在真实键盘上叠覆盖层
+      // (ImeKeyboardResizeOverlay)，这里只兜底渲染为独立页避免空窗。
+      else if (this.panel === '键盘大小') { ImeKeyboardResizeOverlay({ panel: $panel }) }
       else if (this.panel === '输入到电脑') { RemoteComputerPanel({ panel: $panel }) }
       else if (this.panel === '拍照输入') { PhotoInputPanel({ panel: $panel }) }
-      else if (this.panel === '定制工具栏') { ImeToolbarEditor({ panel: $panel }) }
+      else if (this.panel === '定制工具栏') {
+        ImeToolbarEditor({
+          panel: $panel, draftSlots: $draftSlots, draftTools: $draftTools,
+          onRemoveSlot: (id: string) => this.removeDraftSlot(id),
+          onCancel: () => this.cancelToolbarEdit(),
+          onConfirm: () => this.confirmToolbarEdit()
+        })
+      }
       else { ImeInk({ panel: $panel, keyboard: $keyboard, h: this.h }) }
     }.width('100%').height('100%')
   }
