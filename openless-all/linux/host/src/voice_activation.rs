@@ -136,6 +136,11 @@ fn run_worker(
                 break;
             }
             wake_recognizer.reset();
+            // Also reset the sherpa stream so pre-pause audio cannot
+            // complete a wake phrase after resume.
+            if let (Some(rec), Some(stream)) = (recognizer.as_ref(), wake_stream.as_ref()) {
+                rec.reset(stream);
+            }
             continue;
         }
 
@@ -160,7 +165,7 @@ fn run_worker(
                             _ => openless_core::VoiceActivationPhase::Failed,
                         },
                     });
-                    let _ = shared.control.lock().expect("va control poisoned").stop;
+                    shared.request_stop();
                     break;
                 }
             }
@@ -189,8 +194,14 @@ fn run_worker(
                         activation_generation: generation,
                     });
                     wake_recognizer.reset();
+                    if let Some(stream) = wake_stream.as_ref() {
+                        recognizer_ref.reset(stream);
+                    }
+                    failures = 0;
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    failures = 0;
+                }
                 Err(_) => {
                     failures += 1;
                     if failures >= MAX_CONSECUTIVE_FAILURES {
@@ -203,10 +214,10 @@ fn run_worker(
                 }
             }
         }
-        failures = 0;
-
-        // Finish-phase feeding (after handoff switched the tap).
-        if shared.tap.is_finish_mode() {
+        // Finish-phase feeding (after handoff switched the tap). Only
+        // when the user enabled finish-phrase detection; otherwise the
+        // tap stays unused and dictation ends via timeout/hotkey.
+        if shared.config.finish_enabled && shared.tap.is_finish_mode() {
             if finish_recognizer.is_none() {
                 if let Ok(config) = VoiceCommandRecognizer::new(&shared.config) {
                     finish_recognizer = Some(config);
@@ -378,7 +389,7 @@ impl VoiceActivationRuntime for LinuxVoiceActivationRuntime {
                 },
             };
 
-            let recognizer = if config.wake_enabled {
+            let recognizer = if config.wake_enabled || config.finish_enabled {
                 Some(
                     LinuxOnlineRecognizer::create(data_dir, model_dir)
                         .await
@@ -474,28 +485,27 @@ impl VoiceActivationHandle for LinuxVoiceActivationHandle {
     ) -> BoxFuture<'static, Result<(), VoiceActivationError>> {
         self.shared.request_stop();
         self.shared.tap.set_finish_mode(false);
-        if let Ok(mut worker) = self.shared.worker.lock() {
-            if let Some(handle) = worker.take() {
-                let _ = handle.join();
-            }
-        }
-        if let Ok(mut capture) = self.shared.capture.lock() {
-            if let Some(handle) = capture.take() {
-                // Best-effort synchronous teardown on this thread.
-                let _ = tokio::task::spawn_blocking(move || {
-                    let rt = tokio::runtime::Handle::try_current();
-                    match rt {
-                        Ok(h) => {
-                            let _ = h.block_on(handle.stop());
-                        }
-                        Err(_) => {
-                            // No runtime here; drop signals stop via Drop.
-                            drop(handle);
-                        }
+        let shared = Arc::clone(&self.shared);
+        // Joining the worker (and discarding the standby capture) blocks;
+        // do it off the async runtime so backend stop/teardown cannot
+        // deadlock when `stop` is awaited from a runtime thread. The
+        // worker thread itself never touches tokio.
+        Box::pin(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(mut worker) = shared.worker.lock() {
+                    if let Some(handle) = worker.take() {
+                        let _ = handle.join();
                     }
-                });
-            }
-        }
-        Box::pin(async { Ok(()) })
+                }
+                if let Ok(mut capture) = shared.capture.lock() {
+                    if let Some(handle) = capture.take() {
+                        // Drop signals the capture threads to stop.
+                        drop(handle);
+                    }
+                }
+            })
+            .await;
+            Ok(())
+        })
     }
 }

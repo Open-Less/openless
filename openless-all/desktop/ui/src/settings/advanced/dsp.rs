@@ -103,6 +103,9 @@ fn vertical_eq_band(
                     MouseButton::Left,
                     cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
                         let b = down_bounds.get();
+                        if f32::from(b.size.height) <= 0.0 {
+                            return;
+                        }
                         let ratio = ((f32::from(ev.position.y) - f32::from(b.top()))
                             / f32::from(b.size.height).max(1.0))
                         .clamp(0.0, 1.0);

@@ -487,6 +487,19 @@ impl Workspace {
                         })),
                 )
             }));
+        // Pairing PIN for manual entry (the QR payload is the primary
+        // path; the PIN lets users pair without scanning a code).
+        card = card.child(status_row(
+            "settings.remoteInput.pinLabel",
+            row()
+                .gap(dp(12.))
+                .items_center()
+                .child(label(pin.clone(), 18., p.ink).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    p.button("renew", self.t("settings.remoteInput.regeneratePin"))
+                        .on_press(self.click(cx, |s, _, cx| s.load_pairing_code(true, cx))),
+                ),
+        ));
         // --- 已配对设备（一对一）---
         card = card.child(paragraph(
             self.t("settings.remoteInput.devicesTitle"),

@@ -119,8 +119,13 @@ pub fn spawn(
                 // X11 XGrabKey (when applicable) all stay listening;
                 // `hotkey_dedupe` below drops repeat deliveries of one
                 // physical press inside 120ms so concurrent channels can
-                // never double-start / double-cancel dictation.
-                start_portal();
+                // never double-start / double-cancel dictation. Exception:
+                // portal *authorization* pops a system dialog, so do not
+                // request it until fcitx5 registration is actually missing
+                // (the in-loop fallback below covers that case).
+                if !ime_active {
+                    start_portal();
+                }
                 global.set_waker(std::thread::current());
                 println!("[linux] 热键监听已启动（听写 / QA）");
                 let mut translation_at: Option<std::time::Instant> = None;

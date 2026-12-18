@@ -1060,7 +1060,16 @@ impl ModelStore {
                         // an otherwise-usable model still downloads.
                         // URLs are rebuilt against the requested mirror
                         // base when it is an HF mirror.
-                        if entry.known_files.is_empty() {
+                        // GitHub-release mirrors have no HF repository
+                        // layout; never silently reroute those (or
+                        // ModelScope) downloads to huggingface.co.
+                        if entry.known_files.is_empty()
+                            || matches!(
+                                mirror,
+                                crate::local_asr_catalog::LocalAsrMirror::GithubRelease
+                                    | crate::local_asr_catalog::LocalAsrMirror::Modelscope
+                            )
+                        {
                             Err(error)
                         } else {
                             let base = model_mirror_base(mirror)
