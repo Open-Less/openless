@@ -53,7 +53,10 @@ internal class ImeQuickPhrases(context: Context) {
     }
 
     private fun keys(text: String): List<String> {
-        val start = text.trimStart().take(96)
+        // Grapheme-safe: a raw take(96) can end mid surrogate/ZWJ sequence, so
+        // the transliteration input (and startsWith keys derived from it) must
+        // cut on whole clusters, exactly like the clipboard preview.
+        val start = ImeGraphemeText.safePrefix(text.trimStart(), 96)
         val latin = if (Build.VERSION.SDK_INT >= 29) transliterator?.transliterate(start) ?: start else start
         val plain = Normalizer.normalize(latin.lowercase(), Normalizer.Form.NFD)
             .replace("u\u0308", "v").filterNot { it.category == CharCategory.NON_SPACING_MARK }

@@ -2501,7 +2501,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun offerUndoDeleteChip(deleted: String) {
         if (deleted.isEmpty() || isSensitiveField(currentInputEditorInfo)) return
         quickChipPayload = deleted
-        val preview = deleted.replace('\n', ' ').take(10)
+        // Grapheme-safe preview: take(10) could split a surrogate/ZWJ emoji in
+        // the deleted text into replacement boxes on the undo chip.
+        val preview = ImeGraphemeText.preview(deleted, 10)
         quickChipLabel = ui("撤销删除「$preview」", "Undo \"$preview\"")
         quickChipExpiresAtMs = android.os.SystemClock.elapsedRealtime() + 15_000L
         quickChipIsUndoDelete = true

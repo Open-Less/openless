@@ -229,6 +229,18 @@ class ImeCameraOcrTest {
         directory.deleteRecursively()
     }
 
+    @Test fun cameraToolIsListedInTheToolbarToolsAndLabels() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val prefs = activity.getSharedPreferences("ocr-toolbar", android.content.Context.MODE_PRIVATE)
+        assertEquals("拍照输入", ImeToolbarConfig.tools["camera"])
+        assertEquals("拍照输入", ImeToolbarConfig.labels["camera"])
+        assertTrue("camera" in ImeToolbarConfig.order(prefs))
+        // Default visible slots keep their existing four; camera is pinned
+        // from the toolbar editor (定制工具栏) instead of displacing them.
+        assertEquals(4, ImeToolbarConfig.visible(prefs).size)
+        assertFalse("camera" in ImeToolbarConfig.visible(prefs))
+    }
+
     @Test fun nativeEngineReportsMissingModelWithoutTouchingTheBridge() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         ImeOcrModel.directory(activity).deleteRecursively()

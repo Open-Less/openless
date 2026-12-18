@@ -56,6 +56,21 @@ class ImeGraphemeTextTest {
         assertEquals("", ImeGraphemeText.safePrefix("", 8))
     }
 
+    @Test fun emojiAtTheExactPreviewBoundaryStaysWhole() {
+        // Clipboard panel cuts at 96 graphemes: put an emoji exactly on the
+        // old UTF-16 cut (95 ASCII + one family ZWJ sequence started by '👨')
+        // where take(96) would have kept only the high surrogate.
+        val text = "a".repeat(95) + family + thumbs + "tail"
+        val preview = ImeGraphemeText.preview(text, 96)
+        assertTrue(noLoneSurrogate(preview))
+        assertFalse(preview.dropLast(1).endsWith("\u200D"))
+        assertEquals(95, preview.dropLast(1).takeWhile { it == 'a' }.length)
+        // Skin-tone cluster right after the boundary is never detached.
+        val second = ImeGraphemeText.preview("x".repeat(9) + thumbs + family, 10)
+        assertTrue(noLoneSurrogate(second))
+        assertTrue(second.dropLast(1).endsWith(thumbs))
+    }
+
     @Test fun loneSurrogatesAreDroppedInsteadOfRenderingAsBoxes() {
         val broken = "a" + "\uD83D" + "b" + "\uDE00" + "c"
         assertEquals("abc", ImeGraphemeText.dropLoneSurrogates(broken))

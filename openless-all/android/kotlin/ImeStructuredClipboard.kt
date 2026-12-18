@@ -30,7 +30,7 @@ internal object ImeStructuredClipboard {
             val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return emptyList()
             if (uri.host.isNullOrBlank() || uri.rawUserInfo != null || value.any(Char::isWhitespace)) return emptyList()
             // The chip hides query/fragment, but literal insertion preserves every encoded byte.
-            return listOf(Suggestion(Kind.URL, value, "链接 ${uri.host.take(48)}", null))
+            return listOf(Suggestion(Kind.URL, value, "链接 ${ImeGraphemeText.preview(uri.host, 48, collapseWhitespace = false)}", null))
         }
         if (email.matches(value) && value.length <= 254) {
             val mask = value.take(1) + "•••@" + value.substringAfter('@')
