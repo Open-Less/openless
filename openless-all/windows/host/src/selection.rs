@@ -22,7 +22,20 @@ struct WindowsSelectionTarget {
     focused_thread_id: u32,
 }
 
+// InputApp stores the stem, while the window owner lookup returns the filename.
+pub(crate) fn is_qq_editor(name: &str) -> bool {
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+        .map_or(name, |(stem, _)| stem);
+    stem.eq_ignore_ascii_case("QQ") || stem.eq_ignore_ascii_case("QQEX")
+}
+
 impl SelectionInsertionTarget {
+    fn is_qq(&self) -> bool {
+        self.windows_app.as_ref().is_some_and(|app| is_qq_editor(&app.name))
+    }
+
     pub(crate) fn ime_submit_target(&self) -> Option<crate::windows_ime_ipc::ImeSubmitTarget> {
         use crate::windows_ime_ipc::ImeSubmitTarget;
 
@@ -220,6 +233,17 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
     if selection_insertion_target_is_cancelled(target) {
         return false;
     }
+    // The fallback paste path also calls this guard after reactivation fails.
+    if target.is_qq() {
+        let Some(captured) = target.windows else {
+            return false;
+        };
+        if capture_windows_selection_target() != Some(captured)
+            || !window_replies(captured.focused_window)
+        {
+            return false;
+        }
+    }
     if target.dictation_control.is_some() {
         native_input_target_is_current(target)
     } else {
@@ -232,6 +256,16 @@ pub(crate) fn capture_is_current(target: &SelectionInsertionTarget) -> bool {
         && target
             .dictation_position
             .is_none_or(|position| crate::host_document::focused_input_position() == Some(position))
+}
+
+// QQ may lack an absolute offset. For read-only context, still require the
+// captured window and UIA runtime ID. Writes keep their exact-range checks.
+pub(crate) fn cursor_context_is_current(target: &SelectionInsertionTarget) -> bool {
+    if target.is_qq() {
+        capture_is_current(target)
+    } else {
+        selection_insertion_target_is_current(target)
+    }
 }
 
 pub(crate) fn verified_caret(target: &SelectionInsertionTarget) -> bool {
@@ -329,7 +363,31 @@ pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionT
 }
 
 pub(crate) fn reactivate_dictation_insertion_target(target: &SelectionInsertionTarget) -> bool {
+    if target.is_qq() {
+        // Bringing a busy QQ window to the top can block on its UI thread.
+        return dictation_destination_is_current(target);
+    }
     reactivate_insertion_target(target, false)
+}
+
+fn window_replies(window: usize) -> bool {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_ERRORONEXIT, WM_NULL,
+    };
+
+    unsafe {
+        SendMessageTimeoutW(
+            HWND(window as *mut _),
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
+            120,
+            None,
+        )
+        .0 != 0
+    }
 }
 
 fn windows_target_matches_for_reactivation(
@@ -531,6 +589,30 @@ pub(crate) fn current_front_app() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qq_guard_matches_only_known_executable_stems() {
+        for name in ["QQ", "qq", "QQEx", "QQ.exe", "qqEX.EXE"] {
+            assert!(is_qq_editor(name));
+        }
+        for name in ["", "QQMusic", "WeChat", "NotQQ", "QQBrowser", "QQ.dll"] {
+            assert!(!is_qq_editor(name));
+        }
+    }
+
+    #[test]
+    fn qq_dictation_without_a_window_cannot_reactivate_or_paste() {
+        let target = SelectionInsertionTarget {
+            windows_app: Some(openless_core::app_style_routing::InputApp {
+                id: "windows:test".into(),
+                name: "QQ".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(!reactivate_dictation_insertion_target(&target));
+        assert!(!dictation_destination_is_current(&target));
+        assert!(!cursor_context_is_current(&target));
+    }
 
     #[test]
     fn final_selection_check_requires_the_original_text() {
