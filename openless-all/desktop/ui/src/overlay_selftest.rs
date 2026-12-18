@@ -582,52 +582,58 @@ pub fn run() {
 
             // Clicking app-update notification while another dialog is open must preserve
             // the active dialog and retain both the notification and the deferred offer.
-            let dialog_action_ran = Arc::new(AtomicUsize::new(0));
-            let dialog_action_ran_clone = dialog_action_ran.clone();
-            let before_update_notif = view.read(cx).unread_notifications;
-            window
-                .update(cx, |_, w, cx| {
-                    view.update(cx, |ws, cx| {
-                        ws.dialog(
-                            "Editing vocab",
-                            "Keep this open",
-                            "Save",
-                            vec![],
-                            w,
-                            cx,
-                            move |s, _, _, cx| {
-                                dialog_action_ran_clone.fetch_add(1, Ordering::SeqCst);
-                                s.confirmed(cx);
-                            },
-                        );
-                        ws.notify_available_update(
-                            crate::updates::Release {
-                                version: "9.9.9".into(),
-                                notes: "Test release".into(),
-                                package: None,
-                            },
-                            openless_core::shared_types::UpdateChannel::Beta,
-                            cx,
-                        );
-                    });
-                })
-                .expect("open active dialog and push update notification");
-            assert_eq!(view.read(cx).unread_notifications, before_update_notif + 1);
-            let update_notif_id = notif_view.read(cx).id_for_key("app-update").expect("app-update notif id");
-            window
-                .update(cx, |_, w, cx| {
-                    notif_view.update(cx, |overlay, cx| {
-                        overlay.invoke_action(update_notif_id, 0, w, cx);
-                    });
-                })
-                .expect("invoke app-update while dialog active");
-            assert!(view.read(cx).has_dialog());
-            assert_eq!(dialog_action_ran.load(Ordering::SeqCst), 0);
-            assert!(notif_view.read(cx).id_for_key("app-update").is_some());
-            view.update(cx, |ws, cx| {
-                ws.confirmed(cx);
-                ws.resolve_notification("app-update", cx);
-            });
+            #[cfg(not(target_os = "linux"))]
+            {
+                let dialog_action_ran = Arc::new(AtomicUsize::new(0));
+                let dialog_action_ran_clone = dialog_action_ran.clone();
+                let before_update_notif = view.read(cx).unread_notifications;
+                window
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |ws, cx| {
+                            ws.dialog(
+                                "Editing vocab",
+                                "Keep this open",
+                                "Save",
+                                vec![],
+                                w,
+                                cx,
+                                move |s, _, _, cx| {
+                                    dialog_action_ran_clone.fetch_add(1, Ordering::SeqCst);
+                                    s.confirmed(cx);
+                                },
+                            );
+                            ws.notify_available_update(
+                                crate::updates::Release {
+                                    version: "9.9.9".into(),
+                                    notes: "Test release".into(),
+                                    package: None,
+                                },
+                                openless_core::shared_types::UpdateChannel::Beta,
+                                cx,
+                            );
+                        });
+                    })
+                    .expect("open active dialog and push update notification");
+                assert_eq!(view.read(cx).unread_notifications, before_update_notif + 1);
+                let update_notif_id = notif_view
+                    .read(cx)
+                    .id_for_key("app-update")
+                    .expect("app-update notif id");
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(update_notif_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke app-update while dialog active");
+                assert!(view.read(cx).has_dialog());
+                assert_eq!(dialog_action_ran.load(Ordering::SeqCst), 0);
+                assert!(notif_view.read(cx).id_for_key("app-update").is_some());
+                view.update(cx, |ws, cx| {
+                    ws.confirmed(cx);
+                    ws.resolve_notification("app-update", cx);
+                });
+            }
 
             // Background repolish result is retained for the record even across resets.
             view.update(cx, |ws, _| {

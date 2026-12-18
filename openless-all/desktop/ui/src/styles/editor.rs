@@ -733,6 +733,18 @@ impl Workspace {
         );
     }
 
+    pub(crate) fn style_editor_dirty(&self) -> bool {
+        self.packs.editor.as_ref().is_some_and(|e| e.dirty())
+    }
+
+    pub(crate) fn has_unsaved_style_draft(&self) -> bool {
+        self.packs
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.dirty() || e.saving)
+            || self.packs.creating
+    }
+
     pub(crate) fn guard_style_quit(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(e) = &mut self.packs.editor {
             if e.dirty() || e.saving || self.ui.dialog_visible() {

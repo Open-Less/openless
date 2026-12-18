@@ -457,13 +457,17 @@ fn update_ready_notification_spec(
     .decision()
     .action(crate::notifications::NotifAction::primary(
         restart_label,
-        Rc::new(move |s, _, cx| {
-            if !s.can_restart() {
-                s.toast_status(
-                    s.t("desktop.updateBusy"),
-                    crate::toast::ToastTone::Warning,
-                    cx,
-                );
+        Rc::new(move |s, w, cx| {
+            if !s.can_restart() || s.has_dialog() || s.has_unsaved_style_draft() {
+                if s.style_editor_dirty() && !s.has_dialog() {
+                    s.close_style_editor(false, w, cx);
+                } else {
+                    s.toast_status(
+                        s.t("desktop.updateBusy"),
+                        crate::toast::ToastTone::Warning,
+                        cx,
+                    );
+                }
                 // invoke_action already dismissed this card before running the
                 // callback; re-push the full actionable spec (deduped by key)
                 // so both the reminder and its restart button survive while busy.

@@ -815,13 +815,24 @@ impl Workspace {
                         |d| d.opacity(0.35).cursor_default(),
                         |d| {
                             d.on_press(self.click(cx, |s, _, cx| {
+                                let record_id = s.selected.clone();
                                 if let Some(state) = &mut s.history.polish {
                                     let saved = std::mem::take(&mut state.results);
+                                    let cached = record_id
+                                        .as_deref()
+                                        .and_then(|id| s.history.saved_polishes.remove(id));
                                     let generation = s.history.generation;
                                     if !saved.is_empty() {
                                         s.toast_undo(
                                             s.t("desktop.repolishCleared"),
                                             std::rc::Rc::new(move |s, _, cx| {
+                                                if let (Some(id), Some(cached_entries)) =
+                                                    (&record_id, &cached)
+                                                {
+                                                    s.history
+                                                        .saved_polishes
+                                                        .insert(id.clone(), cached_entries.clone());
+                                                }
                                                 if s.history.generation == generation
                                                     && let Some(st) = &mut s.history.polish
                                                 {
