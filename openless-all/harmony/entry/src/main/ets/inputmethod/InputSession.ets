@@ -29,8 +29,10 @@ import { HarmonyImeLiveDecoder } from '../imeactor/HarmonyImeLiveDecoder';
 import { HarmonyContactNames } from '../imeactor/HarmonyContactNames';
 import { HarmonyImeLocalInference } from '../imeactor/HarmonyImeLocalInference';
 import { systemCodeStatus } from '../imeactor/HarmonySystemCode';
+import { templateInkCandidates } from './ImeInkTemplates';
 interface ClipboardLoadResult { wire: string; epoch: number; }
 interface InkRequest { strokes: LivePoint[][]; }
+
 interface InkAnchor { generation: number; end: number; text: string; choices: string[]; }
 interface LiveCapability { ok: boolean; protocol?: number; }
 interface AssistantReply { ok: boolean; text?: string; value?: string; }
@@ -298,7 +300,7 @@ class InputSession {
             if ((imeStorage.get<string[]>('candidates') || []).length > 0) imeStorage.setOrCreate('candidates',[] as string[]);
             if (imeStorage.get<string>('status') !== hint) imeStorage.setOrCreate('status',hint);
           });
-        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>{const local=this.localLane();return local?local.predict(before,(prefix:string)=>decoder.predict(prefix)):decoder.predict(before);},(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));},()=>{this.writerOwner.quarantine();imeStorage.setOrCreate('actorBlocked',true);},(strokes:LivePoint[][]):Promise<string[]>=>{const local=this.localLane();return local?local.handwriting(strokes):Promise.resolve<string[]>([]);});
+        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>{const local=this.localLane();return local?local.predict(before,(prefix:string)=>decoder.predict(prefix)):decoder.predict(before);},(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));},()=>{this.writerOwner.quarantine();imeStorage.setOrCreate('actorBlocked',true);},(strokes:LivePoint[][]):Promise<string[]>=>this.inkReader(strokes));
       this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
       controller.doubleSpaceEnabled=imeStorage.get<boolean>('doubleSpace')===true;
       controller.autoSpaceLetters=imeStorage.get<boolean>('autoSpaceLetters')===true;
@@ -464,6 +466,24 @@ class InputSession {
     try { client.insertTextSync(text); } catch (_) {}
   }
   private inkAnchor?: InkAnchor;
+  /** Live-actor handwriting reader (HM-Fix-1): MindSpore graph first,
+   * native `ink_candidates` second, built-in template matcher last —
+   * whitespace-only rows are dropped so the actor can never publish a
+   * space as the handwriting result. */
+  private async inkReader(strokes: LivePoint[][]): Promise<string[]> {
+    const request: InkRequest = { strokes: strokes };
+    const local = this.localLane();
+    let rows: string[] = [];
+    if (local) { try { rows = await local.handwriting(strokes); } catch (_) { rows = []; } }
+    if (rows.length === 0) {
+      try {
+        const native: string[] = JSON.parse(await nativeHost.imeActorLiveCall('ink_candidates', '', JSON.stringify(request))) as string[];
+        if (Array.isArray(native)) rows = native;
+      } catch (_) { rows = []; }
+    }
+    if (!rows || rows.length === 0) rows = templateInkCandidates(strokes);
+    return (rows || []).filter((text: string): boolean => !!text && text.trim().length > 0);
+  }
   private canWriteInk(): boolean {
     return !!this.client && !this.liveQuarantined && !this.encoding && !this.actorSuspended &&
       imeStorage.get<boolean>('editorVerified') === true && !imeStorage.get<boolean>('password') &&
@@ -488,11 +508,22 @@ class InputSession {
       try { rows = await local.handwriting(request.strokes); } catch (_) { rows = []; }
     }
     if (rows.length === 0) {
-      rows = JSON.parse(await nativeHost.imeActorLiveCall('ink_candidates', '', JSON.stringify(request))) as string[];
+      // HM-Fix-1: the native call can reject (host lib older than the
+      // `ink_candidates` op) or answer with an error frame instead of a
+      // JSON array — both used to escape as an exception (or empty rows)
+      // and handwriting silently produced nothing / a stray space.
+      // Catch, fall through to the built-in template recogniser, and
+      // never surface whitespace-only rows as candidates.
+      try {
+        const native: string[] = JSON.parse(await nativeHost.imeActorLiveCall('ink_candidates', '', JSON.stringify(request))) as string[];
+        if (Array.isArray(native)) rows = native.filter((text: string): boolean => !!text && text.trim().length > 0);
+      } catch (_) { rows = []; }
+      if (rows.length === 0) rows = templateInkCandidates(request.strokes);
       if (rows.length === 0 || generation !== this.generation) return rows;
     } else if (generation !== this.generation) {
       return [];
     }
+    rows = rows.filter((text: string): boolean => !!text && text.trim().length > 0);
     if (!local || rows.length < 2) return rows;
     const before = Array.from(this.observedText || '').slice(-8).join('');
     if (before.length === 0) return rows;
@@ -1868,7 +1899,15 @@ class InputSession {
     if(this.liveQuarantined)return;
     if(this.live){this.live.input(text);return;}
     this.maybeStartLive();
-    if (imeStorage.get<boolean>('chinese') && /^[a-z']$/i.test(text) && this.encoding) {
+    // HM-Fix-1: a lowercase letter must always enter the Rime `key` path in
+    // Chinese mode — including the very first letter, when `this.encoding`
+    // is still empty. The previous `&& this.encoding` guard sent that first
+    // letter down to `rimeOperation('literal', …)` below, whose `confirm`
+    // op on an empty composition commits the raw letter: Chinese mode
+    // printed English verbatim and never showed candidates. Only the
+    // apostrophe keeps the encoding gate: a leading ' has nothing to
+    // separate yet and must not open a composition.
+    if (imeStorage.get<boolean>('chinese') && /^[a-z']$/i.test(text) && (this.encoding || /^[a-z]$/i.test(text))) {
       const cursor = this.preeditCursor();
       if (cursor >= 0 && cursor < Array.from(this.encoding).length) {
         this.insertAtPreeditCursor(text);

@@ -345,7 +345,17 @@ export class ImeLiveController {
       const response = await this.recognize(strokes, active);
       const state = response.events.find(e=>e.event==='state' && e.snapshot)?.snapshot;
       if(!state || response.events.some(e=>e.event==='rejected')) return;
-      const choices = state.candidates.map(c=>c.text);
+      // HM-Fix-1: never commit an empty/whitespace candidate. With no
+      // recognisable Han candidate the native side publishes an empty
+      // composition whose row 0 is the raw draft (' '), so committing it
+      // writes a stray space — the reported "handwriting becomes a
+      // space". Filter whitespace-only rows and bail (clearing the
+      // pending ink) when nothing real remains.
+      const choices = state.candidates.map(c=>c.text).filter((text:string)=>!!text&&text.trim().length>0);
+      if(choices.length!==state.candidates.length){
+        await this.command({command:'clear_handwriting'},true);
+        return;
+      }
       if(!choices.length || !active()) {
         await this.command({command:'clear_handwriting'},true);
         return;
