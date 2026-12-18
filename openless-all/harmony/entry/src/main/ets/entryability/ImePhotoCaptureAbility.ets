@@ -1,4 +1,4 @@
-import { common, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, common, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { cameraPicker } from '@kit.CameraKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
@@ -12,19 +12,40 @@ class CaptureState {
 }
 
 /**
- * System-camera bridge for the IME photo panel. The input-method extension
- * has no UIAbility and `cameraPicker.pick` requires one ("must call these
- * APIs within a UIAbility"), so the extension starts this ability, the
- * system camera captures into the shared data-group sandbox, and the IME
- * session picks the file up from the same group directory when the user
- * returns to the text field. Nothing is uploaded anywhere.
+ * System-camera bridge for the IME photo panel (HM-Fix-7). The input-method
+ * extension has no UIAbility and `cameraPicker.pick` requires one ("must
+ * call these APIs within a UIAbility"), so the extension starts this
+ * ability, the system camera captures into the shared data-group sandbox,
+ * and the IME session picks the file up from the same group directory when
+ * the user returns to the text field. Nothing is uploaded anywhere.
+ *
+ * Flow: this ability's window loads straight into the system camera
+ * (ImePhotoCapturePage runs captureInto on appear and auto-terminates the
+ * ability when the pick finishes) — there is no instruction page between
+ * the tap and the viewfinder. `onNewWant` re-arms a reused instance
+ * (standard launchMode singleton) so a second tap / 重拍 actually
+ * re-launches the picker instead of replaying the first capture.
  */
 export default class ImePhotoCaptureAbility extends UIAbility {
   private state: CaptureState = new CaptureState();
   private picked: boolean = false;
+  private generation: number = 0;
 
   onWindowStageCreate(stage: window.WindowStage): void {
     stage.loadContent('pages/ImePhotoCapturePage', new LocalStorage(this.state));
+  }
+
+  onNewWant(_want: Want, _launchParams: AbilityConstant.LaunchParam): void {
+    // Reused instance (a previous capture kept the ability alive): bump the
+    // generation so the page launches a fresh pick instead of treating the
+    // already-done state as its own result.
+    this.picked = false;
+    this.generation++;
+  }
+
+  /** Current capture generation; the page watches it to re-arm. */
+  captureGeneration(): number {
+    return this.generation;
   }
 
   /** Run the system camera once into [savePath]; returns the local path. */
@@ -40,7 +61,7 @@ export default class ImePhotoCaptureAbility extends UIAbility {
       try { fileIo.mkdirSync(dir, true); } catch (_) {}
       try {
         fileIo.closeSync(fileIo.openSync(savePath,
-          fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE).fd);
+          fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC).fd);
       } catch (_) {}
       const context: common.UIAbilityContext = this.context;
       const result: cameraPicker.PickerResult = await cameraPicker.pick(
@@ -48,6 +69,7 @@ export default class ImePhotoCaptureAbility extends UIAbility {
       if (result.resultCode !== 0) {
         this.state.photoStatus = '拍照已取消或失败（code ' + result.resultCode + '）';
         this.state.photoDone = true;
+        try { fileIo.unlinkSync(dir + '/ime-photo.pending'); } catch (_) {}
         return '';
       }
       const uri: string = result.resultUri || '';
@@ -57,6 +79,10 @@ export default class ImePhotoCaptureAbility extends UIAbility {
       this.state.photoPath = uri.startsWith('file://') ? uri.substring('file://'.length) : savePath;
       this.state.photoStatus = '已拍照，返回输入法查看识别结果';
       this.state.photoDone = true;
+      // Clear the IME session's capture marker: its watcher (and the
+      // panel re-appearing on focus) keys off this deletion to ingest
+      // the new JPEG, even if this ability instance is reused next time.
+      try { fileIo.unlinkSync(dir + '/ime-photo.pending'); } catch (_) {}
       return this.state.photoPath;
     } catch (error) {
       const detail: string = error instanceof Error ? error.message : String(error);

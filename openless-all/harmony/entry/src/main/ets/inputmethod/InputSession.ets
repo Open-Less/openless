@@ -3405,13 +3405,22 @@ class InputSession {
     }
     imeStorage.setOrCreate('photoBusy', false);
     imeStorage.setOrCreate('photoStatus', '拍照中…拍完返回输入框后将自动识别');
-    // Clear the previous result's path so refreshPhotoResult() re-recognizes
-    // the next capture even when it lands at the same savePath with the same
-    // size (the known-path/size guard would otherwise skip it as stale).
+    // Clear the previous result and drop a capture marker: the ability may
+    // be a reused instance whose page never re-appears, so completion is
+    // detected by the marker disappearing (deleted by the ability after a
+    // successful pick) with a non-empty JPEG behind it — see
+    // refreshPhotoResult. Blocking the stale known-path early-return here
+    // also forces re-recognition when the next shot lands at the same path.
     imeStorage.setOrCreate('photoPath', '');
     imeStorage.setOrCreate('photoBlocks', [] as string[]);
     imeStorage.setOrCreate('photoSelected', [] as number[]);
     imeStorage.setOrCreate('photoPolished', '');
+    try {
+      const marker: string = photoMarkerPath(dir);
+      fileIo.closeSync(fileIo.openSync(marker,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC).fd);
+    } catch (_) {}
+    this.watchPhotoCapture(dir);
   }
 
   /** Called when the photo panel (re)appears: ingest a fresh capture. */
@@ -3431,6 +3440,15 @@ class InputSession {
         imeStorage.setOrCreate('photoStatus', '尚未拍照：点击“拍照”打开系统相机');
       }
       return;
+    }
+    // A capture is still pending (marker present, nothing recognised yet):
+    // the file on disk is the truncated placeholder the ability just
+    // created, or a half-written shot — never OCR it. The watcher below
+    // re-enters once the ability deletes the marker after a real pick.
+    if ((imeStorage.get<string[]>('photoBlocks') || []).length === 0) {
+      try { fileIo.statSync(photoMarkerPath(dir));
+        if (imeStorage.get<string>('photoPhase') === 'capturing') return;
+      } catch (_) {}
     }
     if (known === path && (imeStorage.get<string[]>('photoBlocks') || []).length > 0) return;
     imeStorage.setOrCreate('photoBusy', true);
@@ -3464,6 +3482,27 @@ class InputSession {
     } finally {
       if (sequence === this.photoSequence) imeStorage.setOrCreate('photoBusy', false);
     }
+  }
+
+  /** Poll (bounded, ~3min) for the capture marker to clear, then ingest.
+   *  The ability window auto-terminates on pick completion, which normally
+   *  re-focuses the editor and re-appears the panel (→ refreshPhotoResult);
+   *  this watcher covers the reused-instance case where that never fires.
+   *  Marker still present after the bound = user is still in the camera
+   *  app / cancelled there; stop quietly and let the next panel appear or
+   *  拍照 tap re-check. */
+  private watchPhotoCapture(dir: string): void {
+    const marker: string = photoMarkerPath(dir);
+    let ticks: number = 0;
+    const step = (): void => {
+      ticks++;
+      let pending: boolean = false;
+      try { fileIo.statSync(marker); pending = true; } catch (_) { pending = false; }
+      if (!pending) { this.refreshPhotoResult(); return; }
+      if (ticks >= 180) return;
+      setTimeout(step, 1000);
+    };
+    setTimeout(step, 1000);
   }
 
   photoToggleBlock(index: number): void {
@@ -3513,6 +3552,16 @@ class InputSession {
     this.applyAssistantText(text, false);
     imeStorage.setOrCreate('photoStatus', '已上屏');
     imeStorage.setOrCreate('photoPhase', 'idle');
+    // Hand the editor back to the keyboard now the text is in.
+    imeStorage.setOrCreate('panel', '');
+  }
+
+  /** One-tap 润色后上屏: polish the current selection (if not polished yet)
+   *  and commit in the same tap, so the button never needs a second tap
+   *  just to reveal the polished text first. */
+  photoPolishCommit(): void {
+    if (!(imeStorage.get<string>('photoPolished') || '')) this.photoPolish();
+    this.photoCommit(true);
   }
 
   hide(): void {
@@ -3527,6 +3576,11 @@ class InputSession {
     this.context?.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility' })
       .catch(() => { imeStorage.setOrCreate('status', '无法打开设置'); });
   }
+}
+
+/** Capture-handshake marker next to ime-photo.jpg (see openPhotoCapture). */
+function photoMarkerPath(dir: string): string {
+  return (dir.endsWith('/') ? dir : dir + '/') + 'ime-photo.pending';
 }
 
 export const inputSession: InputSession = new InputSession();

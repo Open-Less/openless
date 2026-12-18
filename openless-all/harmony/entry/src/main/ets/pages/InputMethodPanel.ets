@@ -212,6 +212,10 @@ struct InputMethodPanel {
     return Math.max(0, this.heightVp - this.inset - 54 - 8 - 18 - this.raisedSlot())
   }
   private numbers(): boolean { return this.digits && this.fits && this.body() >= 154 }
+  // HM-Fix-7: the emoji page grows by the reserved bottom band so its
+  // surface reaches the window's bottom edge (the host Column is clipped
+  // off for 表情, so the extra height is not cut). 0 in floating form.
+  private emojiExtend(): number { return this.mode === 'floating' ? 0 : Math.max(0, this.inset) }
   // Android splits the letter grid into equal rows, so an enabled number row is a
   // full key row instead of a short strip. The numeric layer also has five rows.
   private rows(qwerty: boolean): number {
@@ -316,7 +320,11 @@ struct InputMethodPanel {
           if (this.panel === '候选') {
             ImeExpandedCandidates({ panel: $panel })
           } else if (this.panel === '表情') {
-            ImeEmojiPanel({ panel: $panel })
+            // HM-Fix-7: hand the actually-applied outer insets down so the
+            // emoji page can span edge to edge, and grow it by the reserved
+            // bottom band so it paints to the window's bottom edge
+            // (see ImeEmojiPanel / emojiExtend below).
+            ImeEmojiPanel({ panel: $panel, outerLeft: 5 + this.leftInset, outerRight: 5 + this.rightInset })
           } else if (['数字', '符号'].includes(this.panel)) {
             // Android keeps the symbol page open until × closes it; the page never
             // carries a lock toggle, so it is always sticky.
@@ -353,7 +361,7 @@ struct InputMethodPanel {
           } else {
             ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
           }
-          }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !this.raisedLive() && !['数字', '符号'].includes(this.panel))
+          }.height(this.panel === '表情' ? this.body() + this.emojiExtend() : this.body()).width('100%').justifyContent(this.panel === '表情' ? FlexAlign.Start : FlexAlign.Center).clip(this.panel !== '' && !this.raisedLive() && !['数字', '符号', '表情'].includes(this.panel))
           // HM-Fix-6 大小调整覆盖层：直接叠在真实键盘上（半透明 + 四边拖拽），
           // 不再占用整页替换键盘；真实键盘在其下随 PanelLayout 实时缩放。
           if (this.panel === '键盘大小') {

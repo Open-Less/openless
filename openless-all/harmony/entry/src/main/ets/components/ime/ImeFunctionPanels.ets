@@ -392,6 +392,7 @@ struct PhotoInputPanel {
   }
   private selectedCount(): number { return this.selected.length }
   private hasResult(): boolean { return this.blocks.length > 0 && (this.phase === 'result' || this.polished !== '') }
+  private allSelected(): boolean { return this.blocks.length > 0 && this.selected.length === this.blocks.length }
   private previewUri(): string {
     return this.photoPath ? fileUriOf(this.photoPath) : '';
   }
@@ -406,12 +407,13 @@ struct PhotoInputPanel {
       }.width('100%').height(36).alignItems(VerticalAlign.Center)
       Text(this.photoStatus || '点“拍照”打开系统相机，把文字放进画面后拍摄')
         .fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(2).width('100%')
-      // Preview frame: the captured photo when present, an honest
-      // placeholder otherwise (never a fake viewfinder).
+      // Preview frame (HM-Fix-7): the captured photo, clearly rounded and
+      // larger once a result exists; an honest placeholder otherwise
+      // (never a fake viewfinder). The shutter only shows pre-result.
       Stack({ alignContent: Alignment.Center }) {
         if (this.photoPath) {
           Image(this.previewUri()).width('100%').height('100%')
-            .objectFit(ImageFit.Cover).borderRadius(12)
+            .objectFit(ImageFit.Contain).borderRadius(14).clip(true)
         } else {
           Column({ space: 6 }) {
             ImeToolIcon({ glyph: 'photo', iconSize: 34, accent: true })
@@ -428,25 +430,29 @@ struct PhotoInputPanel {
             .accessibilityText('拍照')
             .onClick(() => session.openPhotoCapture())
         }
-      }.width('100%').height(this.hasResult() ? 96 : 150)
-        .backgroundColor(ImeTheme.key).borderRadius(12)
+      }.width('100%').height(this.hasResult() ? 120 : 150)
+        .backgroundColor(ImeTheme.key).borderRadius(14).clip(true)
       if (this.hasResult()) {
         Row() {
           Text(`已识别 ${this.blocks.length} 行 · 已选 ${this.selectedCount()}`)
             .fontSize('12vp').fontColor(ImeTheme.secondary).layoutWeight(1)
-          Text('全选').fontSize('13vp').fontColor(ImeTheme.accent).width(52).height(30)
+          Text(this.allSelected() ? '全不选' : '全选').fontSize('13vp').fontColor(ImeTheme.accent).width(52).height(30)
             .textAlign(TextAlign.Center).accessibilityText('全选或全不选')
             .onClick(() => session.photoSelectAll())
         }.width('100%').alignItems(VerticalAlign.Center)
         Scroll() {
           Column({ space: 4 }) {
             ForEach(this.blocks, (line: string, index: number) => {
+              // Tappable text line: ✓ in a tinted chip when selected (row
+              // tint follows), ○ when not — tap anywhere on the row toggles.
               Row({ space: 8 }) {
                 Text(this.selected.includes(index) ? '✓' : '○').fontSize('14vp')
-                  .fontColor(this.selected.includes(index) ? ImeTheme.accent : ImeTheme.secondary)
-                  .width(22).height(30).textAlign(TextAlign.Center)
+                  .fontColor(this.selected.includes(index) ? Color.White : ImeTheme.secondary)
+                  .width(22).height(22).borderRadius(11).textAlign(TextAlign.Center)
+                  .backgroundColor(this.selected.includes(index) ? ImeTheme.accent : ImeTheme.panel)
                 Text(line).fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(2)
-              }.width('100%').padding({ left: 8, right: 8 }).backgroundColor(ImeTheme.key)
+              }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .backgroundColor(this.selected.includes(index) ? ImeTheme.selected : ImeTheme.key)
                 .borderRadius(8).accessibilityText(line + (this.selected.includes(index) ? '，已选' : '，未选'))
                 .onClick(() => session.photoToggleBlock(index))
             }, (_line: string, index: number) => `ocr-${index}`)
@@ -461,12 +467,9 @@ struct PhotoInputPanel {
             .enabled(!this.busy).onClick(() => session.openPhotoCapture())
           Button('直接上屏').layoutWeight(1.2).enabled(this.selectedCount() > 0)
             .onClick(() => session.photoCommit(false))
-          Button(this.polished ? '润色后上屏' : '润色').layoutWeight(1.2)
+          Button('润色后上屏').layoutWeight(1.2)
             .enabled(this.selectedCount() > 0)
-            .onClick(() => {
-              if (this.polished) session.photoCommit(true);
-              else session.photoPolish();
-            })
+            .onClick(() => session.photoPolishCommit())
         }.width('100%')
       } else if (this.phase === 'blocked') {
         Row({ space: 8 }) {
