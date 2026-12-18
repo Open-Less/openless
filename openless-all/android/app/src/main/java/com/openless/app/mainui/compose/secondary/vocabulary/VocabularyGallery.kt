@@ -39,9 +39,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.round
 import com.openless.app.mainui.compose.designsystem.OpenLessOverlayPage
 import com.openless.app.mainui.compose.designsystem.deletionTrack
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSelectionCheckbox
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSelectionToolbar
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSwitch
+import com.openless.app.mainui.compose.designsystem.OpenLessSelectionCheckbox
+import com.openless.app.mainui.compose.designsystem.OpenLessSelectionToolbar
+import com.openless.app.mainui.compose.designsystem.OpenLessSwitch
 
 @Composable
 private fun VocabularyBack(enabled: Boolean, cancel: () -> Unit) {
