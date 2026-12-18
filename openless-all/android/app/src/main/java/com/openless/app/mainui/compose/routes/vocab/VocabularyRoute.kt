@@ -389,7 +389,11 @@ private fun VocabularyCard(
                 modifier = Modifier
                     .testTag(VocabularyRouteSemantics.toggle(row.id))
                     .semantics {
-                        contentDescription = "Enable ${row.phrase}"
+                        contentDescription = if (row.enabled) {
+                            "Disable ${row.phrase}"
+                        } else {
+                            "Enable ${row.phrase}"
+                        }
                         stateDescription = if (row.enabled) "Enabled" else "Disabled"
                     },
                 onCheckedChange = { next -> if (next != row.enabled) onToggle() },
