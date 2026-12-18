@@ -1,5 +1,6 @@
 import { inputSession as session } from '../../inputmethod/InputSession'
 import { panelLayout } from '../../inputmethod/PanelLayout'
+import { DEFAULT_HEIGHT } from '../../inputmethod/KeyboardMetrics'
 import type { LiveStudio } from '../../imeactor/ImeLiveController'
 import { ImeClipboard } from './ImeClipboard'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
@@ -193,85 +194,227 @@ struct PhotoInputPanel {
 }
 
 /**
- * 键盘大小调节 overlay. Fixed/split/one-hand panels adjust their absolute
- * height (220..420vp) through PanelLayout.setPanelHeight, which persists;
- * the floating panel keeps its own scale instead. The current height is read
- * back from PanelLayout so the slider never shows a stale local copy.
+ * 键盘大小与位置编辑器 (Android ImeFlexShell 的鸿蒙对应面).
+ *
+ * No slider: a scaled preview of the real keyboard sits in a stage and each
+ * of its four edges carries a handle. Dragging the top/bottom edge changes
+ * the height, the left/right edge the width, and dragging a side of the
+ * floating keyboard also moves its offset; every move persists immediately
+ * through PanelLayout (fixed panels keep their 220..420vp height range, the
+ * floating panel persists explicit width/height/offset bounds). The bottom
+ * edge of a fixed panel is pinned by the system window, so there the
+ * top/bottom handles adjust the height while left/right stay fixed-width.
  */
 @Component
 struct ImeKeyboardResizePanel {
   @Link panel: string
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
-  @LocalStorageProp('keyboardPanelHeight') savedHeight: number = 0
-  @State private heightVp: number = 0
-  @State private floatingScalePct: number = 100
-  aboutToAppear(): void {
-    this.heightVp = Math.round(panelLayout.panelHeightVp())
-    this.floatingScalePct = Math.round(panelLayout.floatingScale() * 100)
-  }
+  @State private boxW: number = 0
+  @State private boxH: number = 0
+  @State private offX: number = 0.5
+  @State private offY: number = 0.7
+  @State private activeEdge: string = ''
+  @State private stageW: number = 0
+  @State private stageH: number = 0
+  private dragEdge: string = ''
+  private startTx: number = 0
+  private startTy: number = 0
+  private startW: number = 0
+  private startH: number = 0
+  private startOffX: number = 0.5
+  private startOffY: number = 0.7
+
+  aboutToAppear(): void { this.initFromLayout() }
   private floating(): boolean { return this.layout === 'floating' }
-  private step(delta: number): void {
+  private voice(): boolean { return this.layout === 'voice' }
+  private initFromLayout(): void {
     if (this.floating()) {
-      this.floatingScalePct = Math.max(80, Math.min(120, this.floatingScalePct + delta * 100))
-      panelLayout.resize(delta)
+      this.boxW = panelLayout.floatingWidthVp()
+      this.boxH = panelLayout.floatingHeightVp()
+      const offset: number[] = panelLayout.floatingOffset()
+      this.offX = offset[0]
+      this.offY = offset[1]
       return
     }
-    const next = Math.max(220, Math.min(420, this.heightVp + delta))
-    if (next === this.heightVp) return
-    this.heightVp = next
-    panelLayout.setPanelHeight(next)
+    const screen: number[] = panelLayout.screenSizeVp()
+    this.boxW = screen[0]
+    this.boxH = this.voice() ? 180 : Math.round(panelLayout.panelHeightVp())
+    this.offX = 0
+    this.offY = 0
+  }
+  private clamp(value: number, min: number, max: number): number {
+    return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min
+  }
+  private persist(): void {
+    if (this.floating()) {
+      panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.offY)
+    } else if (!this.voice()) {
+      panelLayout.setPanelHeight(Math.round(this.boxH))
+    }
   }
   private reset(): void {
     if (this.floating()) {
       panelLayout.resetFloatingScale()
-      this.floatingScalePct = 100
+      const screen: number[] = panelLayout.screenSizeVp()
+      this.boxW = Math.min(screen[0] * 0.9, 400)
+      this.boxH = 304
       return
     }
+    if (this.voice()) return
     panelLayout.resetPanelHeight()
-    this.heightVp = Math.round(panelLayout.panelHeightVp())
+    this.boxH = DEFAULT_HEIGHT
   }
-  @Builder stepButton(title: string, delta: number) {
-    Text(title).fontSize('16vp').fontColor(ImeTheme.label).width(52).height(40).textAlign(TextAlign.Center)
-      .backgroundColor(ImeTheme.key).borderRadius(10)
-      .accessibilityText(title + '键盘高度')
-      .onClick(() => this.step(delta))
+  // Preview geometry: the real keyboard (boxW x boxH vp on a boxW-wide
+  // screen, at fraction offset offX/offY) scaled into the stage.
+  private stageWidth(): number { return this.stageW > 10 ? this.stageW : 320 }
+  private stageHeight(): number { return this.stageH > 10 ? this.stageH : 120 }
+  private scaleK(): number {
+    const screen: number[] = panelLayout.screenSizeVp()
+    const k: number = Math.min(this.stageWidth() / Math.max(1, screen[0]),
+      this.stageHeight() / Math.max(1, screen[1]))
+    return Number.isFinite(k) && k > 0 ? k : 0.1
+  }
+  private pvW(): number { return this.boxW * this.scaleK() }
+  private pvH(): number { return this.boxH * this.scaleK() }
+  private pvX(): number {
+    const span: number = this.stageWidth() - this.pvW()
+    return this.floating() ? this.offX * Math.max(0, span) : Math.max(0, span) / 2
+  }
+  private pvY(): number {
+    const span: number = this.stageHeight() - this.pvH()
+    return this.floating() ? this.offY * Math.max(0, span) : 0
+  }
+  private edgeTouch(edge: string, e: TouchEvent): void {
+    if (this.voice()) return
+    const touch: TouchObject[] = e.touches
+    if (!touch || touch.length === 0) return
+    const tx: number = touch[0].displayX !== undefined ? touch[0].displayX : touch[0].x
+    const ty: number = touch[0].displayY !== undefined ? touch[0].displayY : touch[0].y
+    if (e.type === TouchType.Down) {
+      this.dragEdge = edge
+      this.activeEdge = edge
+      this.startTx = tx
+      this.startTy = ty
+      this.startW = this.boxW
+      this.startH = this.boxH
+      this.startOffX = this.offX
+      this.startOffY = this.offY
+      return
+    }
+    if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+      if (this.dragEdge === edge) {
+        this.dragEdge = ''
+        this.activeEdge = ''
+        this.persist()
+      }
+      return
+    }
+    if (e.type !== TouchType.Move || this.dragEdge !== edge) return
+    const k: number = this.scaleK()
+    const dx: number = (tx - this.startTx) / k
+    const dy: number = (ty - this.startTy) / k
+    if (!this.floating()) {
+      // Fixed/split/one-hand: full-width window, only the height moves.
+      if (edge === 'top') this.boxH = this.clamp(this.startH - dy, 220, 420)
+      else if (edge === 'bottom') this.boxH = this.clamp(this.startH + dy, 220, 420)
+      else return
+      this.persist()
+      return
+    }
+    const screen: number[] = panelLayout.screenSizeVp()
+    const left0: number = this.startOffX * Math.max(0, screen[0] - this.startW)
+    const top0: number = this.startOffY * Math.max(0, screen[1] - this.startH)
+    if (edge === 'left') {
+      this.boxW = this.clamp(this.startW - dx, 240, 720)
+      const room: number = screen[0] - this.boxW
+      this.offX = room > 0 ? this.clamp((left0 + dx) / room, 0, 1) : 0
+    } else if (edge === 'right') {
+      this.boxW = this.clamp(this.startW + dx, 240, 720)
+      const room: number = screen[0] - this.boxW
+      this.offX = room > 0 ? this.clamp(left0 / room, 0, 1) : 0
+    } else if (edge === 'top') {
+      this.boxH = this.clamp(this.startH - dy, 220, 720)
+      const room: number = screen[1] - this.boxH
+      this.offY = room > 0 ? this.clamp((top0 + dy) / room, 0, 1) : 0
+    } else if (edge === 'bottom') {
+      this.boxH = this.clamp(this.startH + dy, 220, 720)
+      const room: number = screen[1] - this.boxH
+      this.offY = room > 0 ? this.clamp(top0 / room, 0, 1) : 0
+    } else {
+      return
+    }
+    this.persist()
+  }
+  private handleX(edge: string): number {
+    if (edge === 'left') return this.pvX() - 9
+    if (edge === 'right') return this.pvX() + this.pvW() - 9
+    return this.pvX() + this.pvW() / 2 - 18
+  }
+  private handleY(edge: string): number {
+    if (edge === 'top') return Math.max(0, this.pvY() - 9)
+    if (edge === 'bottom') return this.pvY() + this.pvH() - 9
+    return this.pvY() + this.pvH() / 2 - 11
+  }
+  private label(): string {
+    if (this.voice()) return '语音悬浮窗大小固定，切换到普通键盘形态后可调节。'
+    if (this.floating()) {
+      return `宽 ${Math.round(this.boxW)}vp · 高 ${Math.round(this.boxH)}vp · 拖动四边调整，松开自动保存`
+    }
+    return `高度 ${Math.round(this.boxH)}vp · 拖动上/下边调整（左右为全宽固定）`
+  }
+  @Builder edgeHandle(edge: string) {
+    Stack() {
+      if (edge === 'top' || edge === 'bottom') {
+        Row().width(18).height(4).borderRadius(2)
+          .backgroundColor(this.activeEdge === edge ? Color.White : ImeTheme.secondary)
+      } else {
+        Row().width(4).height(12).borderRadius(2)
+          .backgroundColor(this.activeEdge === edge ? Color.White : ImeTheme.secondary)
+      }
+    }.width(edge === 'top' || edge === 'bottom' ? 36 : 18)
+    .height(edge === 'top' || edge === 'bottom' ? 18 : 22)
+    .alignContent(Alignment.Center)
+    .backgroundColor(this.activeEdge === edge ? ImeTheme.accent : ImeTheme.key)
+    .borderRadius(9)
+    .border({ width: 1, color: this.activeEdge === edge ? ImeTheme.accent : ImeTheme.secondary })
+    .opacity(this.voice() ? 0.4 : 1)
+    .position({ x: this.handleX(edge), y: this.handleY(edge) })
+    .accessibilityText(`拖动调整键盘${edge === 'top' ? '上边' : edge === 'bottom' ? '下边' : edge === 'left' ? '左边' : '右边'}`)
+    .onTouch((e: TouchEvent) => this.edgeTouch(edge, e))
   }
   build() {
-    Column({ space: 10 }) {
-      Text('键盘大小').fontSize('16vp').fontWeight(FontWeight.Medium).width('100%')
-      if (this.floating()) {
-        Text(`悬浮键盘缩放 ${this.floatingScalePct}%`).fontSize('13vp').fontColor(ImeTheme.secondary).width('100%')
-        Text('悬浮键盘按比例缩放窗口与按键；恢复默认后回到 100%。')
-          .fontSize('12vp').fontColor(ImeTheme.secondary).width('100%')
-      } else if (this.layout === 'voice') {
-        Text('语音悬浮窗大小固定，切换到普通键盘形态后可调节高度。')
-          .fontSize('13vp').fontColor(ImeTheme.secondary).width('100%')
-      } else {
-        Text(`键盘高度 ${this.heightVp}vp`).fontSize('13vp').fontColor(ImeTheme.secondary).width('100%')
-        Slider({
-          value: this.heightVp, min: 220, max: 420, step: 1,
-          style: SliderStyle.OutSet
-        }).width('100%').selectedColor(ImeTheme.accent)
-          .accessibilityText('键盘高度调节')
-          .onChange((value: number, mode: SliderChangeMode) => {
-            if (mode === SliderChangeMode.Click || mode === SliderChangeMode.Moving || mode === SliderChangeMode.End) {
-              this.heightVp = Math.round(value)
-              panelLayout.setPanelHeight(this.heightVp)
-            }
-          })
-        Text('220vp（紧凑）— 420vp（高）· 立即生效并保存，下次聚焦仍保持。')
-          .fontSize('12vp').fontColor(ImeTheme.secondary).width('100%')
-      }
+    Column({ space: 8 }) {
+      Text('键盘大小与位置').fontSize('16vp').fontWeight(FontWeight.Medium).width('100%')
+      Stack() {
+        Column().width('100%').height('100%').backgroundColor(ImeTheme.panel).borderRadius(12)
+        Column({ space: 2 }) {
+          if (this.pvW() > 70 && this.pvH() > 36) {
+            Text('键盘预览').fontSize('11vp').fontColor(ImeTheme.secondary)
+            Text(this.floating() ? `${Math.round(this.boxW)} × ${Math.round(this.boxH)}vp`
+              : `${Math.round(this.boxH)}vp 高`).fontSize('11vp').fontColor(ImeTheme.label)
+          }
+        }.width(Math.max(0, this.pvW())).height(Math.max(0, this.pvH()))
+        .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+        .backgroundColor(ImeTheme.key)
+        .border({ width: this.activeEdge !== '' ? 2.5 : 1.5,
+          color: this.activeEdge !== '' ? ImeTheme.accent : ImeTheme.secondary })
+        .borderRadius(8).position({ x: this.pvX(), y: this.pvY() })
+        this.edgeHandle('top')
+        this.edgeHandle('bottom')
+        this.edgeHandle('left')
+        this.edgeHandle('right')
+      }.width('100%').layoutWeight(1)
+      .onAreaChange((_old: Area, area: Area) => {
+        this.stageW = Number(area.width)
+        this.stageH = Number(area.height)
+      })
+      Text(this.label()).fontSize('12vp').fontColor(ImeTheme.secondary).width('100%')
       Row({ space: 10 }) {
-        if (!this.floating() && this.layout !== 'voice') {
-          this.stepButton('−', -20)
-          this.stepButton('+', 20)
-        }
         Button('恢复默认').layoutWeight(1).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
           .onClick(() => this.reset())
         Button('完成').layoutWeight(1).onClick(() => { this.panel = '' })
       }.width('100%')
-    }.width('100%').height('100%').padding(12).justifyContent(FlexAlign.Center)
+    }.width('100%').height('100%').padding(12)
   }
 }
 

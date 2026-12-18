@@ -1,6 +1,7 @@
 import { inputSession as session } from '../../inputmethod/InputSession'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeMetrics } from './ImeMetrics'
+import { BOTTOM_SAFE_INSET_VP } from '../../inputmethod/PanelLayout'
 
 /**
  * Emoji / kaomoji panel, aligned with Android `ImeKaomojiPanel`:
@@ -26,6 +27,10 @@ export struct ImeEmojiPanel {
   @Link panel: string
   @LocalStorageProp('kaomojiRecent') recent: string[] = []
   @LocalStorageProp('chinese') chinese: boolean = true
+  // The outer panel reserves this band below the keyboard body (PanelLayout
+  // sizes the native window for it). The emoji surface extends into it so
+  // no unpainted gap remains at the bottom; 0 for the floating window.
+  @LocalStorageProp('keyboardBottomSafeInset') safeInset: number = BOTTOM_SAFE_INSET_VP
   @State category: string = '常用'
   private scroller: Scroller = new Scroller()
 
@@ -97,7 +102,11 @@ export struct ImeEmojiPanel {
             .onClick(() => session.backspace())
         }.height(32)
       }.width('100%').height(38).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-    }.width('100%').height('100%').padding({ left: 16, right: 16, bottom: 4 })
-    .backgroundColor(ImeTheme.panel)
+    }.width('100%').height('100%')
+    // Fill the reserved safe-inset band (bottom padding) and use the exact
+    // keyboard background (ImeTheme.keyboard, the outer panel gradient) so
+    // the emoji page has no colour seam against the keys beside it.
+    .padding({ left: 16, right: 16, bottom: Math.max(4, this.safeInset) })
+    .backgroundColor(ImeTheme.keyboard)
   }
 }

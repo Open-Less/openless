@@ -43,6 +43,14 @@ class PanelLayout {
   private nextX: number = 0;
   private nextY: number = 0;
   private moving: boolean = false;
+  // Custom floating bounds (vp); 0 = unset, legacy scale-derived size applies.
+  private floatWidth: number = 0;
+  private floatHeight: number = 0;
+  private boundsMoving: boolean = false;
+  private nextFloatWidth: number = 0;
+  private nextFloatHeight: number = 0;
+  private nextFloatX: number = 0.5;
+  private nextFloatY: number = 0.7;
   private geometry: string = '';
   private flag: inputMethodEngine.PanelFlag = inputMethodEngine.PanelFlag.FLG_FIXED;
 
@@ -68,6 +76,8 @@ class PanelLayout {
       const panelHeight = this.clamp(migratedHeight, 220, 420);
       const x = this.clamp(Number(await settings.get('x', 0.5)), 0, 1);
       const y = this.clamp(Number(await settings.get('y', 0.7)), 0, 1);
+      const floatWidth = this.clamp(Number(await settings.get('float_width', 0)), 0, 720);
+      const floatHeight = this.clamp(Number(await settings.get('float_height', 0)), 0, 720);
       if (this.panel !== panel) return;
       this.settings = settings;
       this.mode = saved === 'split' || saved === 'floating' || saved === 'onehand' || saved === 'voice'
@@ -77,6 +87,8 @@ class PanelLayout {
       this.panelHeight = panelHeight;
       this.x = x;
       this.y = y;
+      this.floatWidth = floatWidth >= 240 ? floatWidth : 0;
+      this.floatHeight = floatHeight >= 220 ? floatHeight : 0;
     } catch (_) {
       if (this.panel !== panel) return;
       this.heightCustomized = false;
@@ -126,8 +138,70 @@ class PanelLayout {
 
   /** Restore the floating panel to scale 1.0 and persist it. */
   resetFloatingScale(): void {
-    if (Math.abs(this.scale - 1) < 0.001) return;
-    this.resize(1 - this.scale);
+    const panel = this.panel;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      if (!panel || this.panel !== panel || this.mode !== 'floating') return;
+      this.scale = 1;
+      this.floatWidth = 0;
+      this.floatHeight = 0;
+      this.geometry = '';
+      await this.apply();
+      if (this.panel !== panel) return;
+      await this.save();
+    }).catch(() => {
+      if (this.panel === panel) imeStorage.setOrCreate('status', '悬浮键盘重置失败');
+    });
+  }
+
+  /** Screen size in vp, for the resize preview's real-to-preview mapping. */
+  screenSizeVp(): number[] {
+    const screen = display.getDefaultDisplaySync();
+    return [screen.width / screen.densityPixels, screen.height / screen.densityPixels];
+  }
+
+  /** Current floating width in vp (custom bounds, else legacy scale-derived). */
+  floatingWidthVp(): number {
+    return this.floatWidth > 0 ? this.floatWidth : Math.round(400 * this.scale);
+  }
+
+  /** Current floating height in vp (custom bounds, else legacy scale-derived). */
+  floatingHeightVp(): number {
+    return this.floatHeight > 0 ? this.floatHeight : Math.round(304 * this.scale);
+  }
+
+  /** Floating position fractions [x, y] in 0..1. */
+  floatingOffset(): number[] { return [this.x, this.y]; }
+
+  /**
+   * Persist floating bounds from the four-edge editor, coalescing a drag
+   * stream into one queued apply/save chain (Android ImeFlexShell parity).
+   */
+  setFloatingBounds(widthVp: number, heightVp: number, x: number, y: number): void {
+    if (!Number.isFinite(widthVp) || !Number.isFinite(heightVp)) return;
+    this.nextFloatWidth = this.clamp(widthVp, 240, 720);
+    this.nextFloatHeight = this.clamp(heightVp, 220, 720);
+    this.nextFloatX = this.clamp(x, 0, 1);
+    this.nextFloatY = this.clamp(y, 0, 1);
+    if (this.boundsMoving) return;
+    this.boundsMoving = true;
+    const panel = this.panel;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      try {
+        while (this.mode === 'floating' && this.panel === panel) {
+          this.floatWidth = this.nextFloatWidth;
+          this.floatHeight = this.nextFloatHeight;
+          this.x = this.nextFloatX;
+          this.y = this.nextFloatY;
+          this.geometry = '';
+          await this.apply();
+          if (this.panel !== panel) break;
+          await this.save();
+          if (this.panel !== panel || (this.floatWidth === this.nextFloatWidth &&
+            this.floatHeight === this.nextFloatHeight && this.x === this.nextFloatX &&
+            this.y === this.nextFloatY)) break;
+        }
+      } finally { this.boundsMoving = false; }
+    }).catch(() => { this.boundsMoving = false; });
   }
 
   private async apply(): Promise<void> {
@@ -166,7 +240,7 @@ class PanelLayout {
     const layout = resolveTypingLayout(this.mode, screen.width / density, screen.height / density);
     const floating = layout === 'floating';
     const digits = imeStorage.get<boolean>('numberRowEnabled') !== false;
-    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale + ':' + this.panelHeight + ':' + digits;
+    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + this.y;
     // A resize can itself emit display/keyboard notifications. Do not resize
     // again unless the screen or requested layout actually changed.
     if (this.geometry === geometry) return;
@@ -177,7 +251,7 @@ class PanelLayout {
     // The raised pinyin pill floats above the candidate strip, so the window
     // carries PILL_RAISE_VP of extra height for its band; key rows are sized
     // below from the same total, so they never shrink when a draft appears.
-    const requestedHeight = floating ? Math.round(304 * this.scale) : this.panelHeight + extra + inset + PILL_RAISE_VP;
+    const requestedHeight = floating ? Math.round(this.floatHeight > 0 ? this.floatHeight : 304 * this.scale) : this.panelHeight + extra + inset + PILL_RAISE_VP;
     // Toolbar and composition occupy the same slot; only the three row gaps are extra.
     // 65% remains a preferred safety cap, not permission to compress the
     // encoding/candidate header. Preserve 12vp rows on very short screens,
@@ -187,7 +261,7 @@ class PanelLayout {
       Math.max(minimumPanelVp, Math.floor(screen.height * 0.65 / density)));
     const showNumberRow = digits && maxPanelVp - inset - PILL_RAISE_VP - (floating ? 30 : 0) >= 240;
     const rows = 4;
-    this.width = floating ? Math.round(Math.min(screen.width * 0.9, 400 * this.scale * density)) : screen.width;
+    this.width = floating ? Math.round(Math.min(screen.width - 16 * density, Math.max(240 * density, (this.floatWidth > 0 ? this.floatWidth : Math.min(screen.width / density * 0.9, 400 * this.scale)) * density))) : screen.width;
     const split = layout === 'split';
     const gap = KEY_GAP;
     const columns = split ? 12 : 10;
@@ -296,6 +370,9 @@ class PanelLayout {
     this.queue = this.queue.then(async (): Promise<void> => {
       if (!panel || this.panel !== panel || this.mode !== 'floating') return;
       this.scale = this.clamp(this.scale + delta, 0.8, 1.2);
+      this.floatWidth = 0;
+      this.floatHeight = 0;
+      this.geometry = '';
       await this.apply();
       if (this.panel !== panel) return;
       await this.save();
@@ -345,6 +422,8 @@ class PanelLayout {
       const heightCustomized = this.heightCustomized;
       const x = this.x;
       const y = this.y;
+      const floatWidth = this.floatWidth;
+      const floatHeight = this.floatHeight;
       await settings.put('mode', mode);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('scale', scale);
@@ -356,6 +435,10 @@ class PanelLayout {
       await settings.put('x', x);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('y', y);
+      if (this.panel !== panel || this.settings !== settings) return;
+      await settings.put('float_width', floatWidth);
+      if (this.panel !== panel || this.settings !== settings) return;
+      await settings.put('float_height', floatHeight);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.flush();
     } catch (_) { console.warn('[OpenLess IME] layout preferences not saved'); }
