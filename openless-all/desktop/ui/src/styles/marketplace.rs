@@ -604,16 +604,8 @@ impl Workspace {
                 let download_id = scoped("download");
                 let install_morph_id = scoped("install");
                 let install_btn_id = scoped("install-btn");
-                let install_label = self.t(if installed {
-                    "marketplace.installingBtn"
-                } else {
-                    "marketplace.installBtn"
-                });
-                let install_name = self.t(if installed {
-                    "marketplace.installingBtn"
-                } else {
-                    "marketplace.installBtn"
-                });
+                let install_label = self.t("marketplace.installBtn");
+                let install_name = install_label.clone();
                 d.child(
                     p.control(like_id)
                         .named(like_name)
@@ -642,12 +634,18 @@ impl Workspace {
                         .on_press(self.click(cx, move |s, _, cx| s.download(zip.clone(), cx))),
                 )
                 .child({
+                    // The shell handed to `MorphButton` must NOT carry a text
+                    // child or its own h/px: `MorphButton` renders the label
+                    // itself inside a shell it sizes (`w`/`h`/`px_0`) and
+                    // centers (`justify_center`). Giving the shell a label
+                    // child as well painted the text twice — once from the
+                    // shell's left-aligned child, once from MorphButton's
+                    // centered face — so the glyphs overlapped/misaligned.
+                    // Height and horizontal padding likewise live only on
+                    // MorphButton (`height`/`pad_x`), exactly as upstream.
                     let shell = p
                         .solid(install_btn_id, p.ink)
                         .named(install_name)
-                        .h(dp(33.))
-                        .px(dp(14.))
-                        .child(install_label.clone())
                         .when_else(
                             installed,
                             |d| d.opacity(0.6).cursor_default(),
@@ -658,7 +656,16 @@ impl Workspace {
                             },
                         );
                     if instant {
-                        shell.flex_shrink_0().into_any_element()
+                        // Detail overlay must paint on the first frame, so
+                        // skip MorphButton's animated width measurement:
+                        // use the same clean construction as `Palette::primary`
+                        // (one h, one px, one label child, no morph wrapper).
+                        shell
+                            .h(dp(33.))
+                            .px(dp(14.))
+                            .child(install_label)
+                            .flex_shrink_0()
+                            .into_any_element()
                     } else {
                         p.morph(install_morph_id, shell, install_label, p.bg)
                             .pad_x(14.)

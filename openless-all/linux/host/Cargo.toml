@@ -41,6 +41,9 @@ x11-clipboard = ["dep:x11rb"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
+# mDNS 5353 coexistence (SO_REUSEADDR + SO_REUSEPORT via socket2) alongside
+# Avahi D-Bus registration; see remote_input::start_mdns_responder.
+socket2 = "0.6"
 keyring = "4.2.0"
 cpal = { version = "0.18.2", path = "../../app/vendor/cpal-linux", default-features = false, features = ["pipewire", "pulseaudio"] }
 

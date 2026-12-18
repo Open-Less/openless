@@ -221,12 +221,36 @@ const AUDIO_IDLE_TIMEOUT_SECS: u64 = 15;
 #[cfg(target_os = "linux")]
 struct LinuxRemoteServerHandle {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
-    mdns_shutdown: Option<tokio::sync::watch::Sender<bool>>,
+    mdns_shutdown: Option<MdnsShutdown>,
     connections_shutdown: tokio::sync::watch::Sender<bool>,
     join: tokio::task::JoinHandle<()>,
     bound_port: u16,
     ca_fingerprint_sha256: String,
     mdns_advertised: bool,
+}
+
+/// How the `_openless-remote._tcp` service is being announced, and how to
+/// stop it: either our own UDP 5353 responder (watch channel) or a child
+/// `avahi-publish-service` process (killed on shutdown).
+#[cfg(target_os = "linux")]
+enum MdnsShutdown {
+    Watch(tokio::sync::watch::Sender<bool>),
+    AvahiChild(tokio::process::Child),
+}
+
+#[cfg(target_os = "linux")]
+impl MdnsShutdown {
+    async fn shutdown(mut self) {
+        match &mut self {
+            MdnsShutdown::Watch(tx) => {
+                let _ = tx.send(true);
+            }
+            MdnsShutdown::AvahiChild(child) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -236,7 +260,7 @@ impl LinuxRemoteServerHandle {
             let _ = shutdown.send(());
         }
         if let Some(mdns) = self.mdns_shutdown.take() {
-            let _ = mdns.send(true);
+            mdns.shutdown().await;
         }
         let _ = self.connections_shutdown.send(true);
         let _ = self.join.await;
@@ -312,14 +336,152 @@ fn local_lan_ips() -> Vec<String> {
     Vec::new()
 }
 
-/// Best-effort `_openless-remote._tcp.local.` responder (see desktop host).
-/// Returns the shutdown sender when 5353 could be bound, else `None`.
+/// Publish `_openless-remote._tcp` borrowing the system mDNS daemon when
+/// one is already running, where its API is reachable. The preferred path
+/// is the Avahi D-Bus EntryGroup API (needs no helper binary); the fallback
+/// is spawning `avahi-publish-service`. Returns the shutdown handle for the
+/// chosen mechanism, or `None` when neither is available — the caller then
+/// falls back to the self-hosted UDP responder, and if 5353 cannot be bound
+/// either, reports "not advertised" honestly (QR/IP pairing still works).
 #[cfg(target_os = "linux")]
-fn start_mdns_responder(port: u16, ips: Vec<String>) -> Option<tokio::sync::watch::Sender<bool>> {
-    use std::net::UdpSocket as StdUdpSocket;
-    let socket = StdUdpSocket::bind(("0.0.0.0", 5353))
-        .or_else(|_| StdUdpSocket::bind(("127.0.0.1", 5353)))
+fn start_avahi_publisher(port: u16) -> Option<MdnsShutdown> {
+    if let Some(shutdown) = publish_via_avahi_dbus(port) {
+        return Some(shutdown);
+    }
+    let mut child = tokio::process::Command::new("avahi-publish-service")
+        .arg(format!("OpenLess-Remote@{port}"))
+        .arg(openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.trim_end_matches('.'))
+        .arg(port.to_string())
+        .arg("openless=remote1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
         .ok()?;
+    match child.try_wait() {
+        Ok(None) => {
+            log::info!(
+                "[remote-input] mDNS: publishing _openless-remote._tcp via avahi-publish-service on {port}"
+            );
+            Some(MdnsShutdown::AvahiChild(child))
+        }
+        _ => None,
+    }
+}
+
+/// Register the service with a running avahi-daemon over the system D-Bus
+/// (`org.freedesktop.Avahi` EntryGroup). The EntryGroup object must stay
+/// alive for as long as the service is published, so a detached thread owns
+/// the connection, blocks waiting for shutdown, then frees the group — this
+/// also unregisters cleanly when avahi-daemon restarts.
+#[cfg(target_os = "linux")]
+fn publish_via_avahi_dbus(port: u16) -> Option<MdnsShutdown> {
+    use dbus::blocking::BlockingSender;
+    use std::time::Duration;
+
+    const AVAHI_DEST: &str = "org.freedesktop.Avahi";
+    const AVAHI_SERVER: &str = "/";
+    const AVAHI_IFACE: &str = "org.freedesktop.Avahi.Server";
+    const AVAHI_GROUP_IFACE: &str = "org.freedesktop.Avahi.EntryGroup";
+
+    let connection = dbus::blocking::Connection::new_system().ok()?;
+    let group_path: dbus::strings::Path = connection
+        .send_with_reply_and_block(
+            dbus::Message::new_method_call(AVAHI_DEST, AVAHI_SERVER, AVAHI_IFACE, "EntryGroupNew")
+                .expect("static Avahi method call"),
+            Duration::from_secs(5),
+        )
+        .ok()?
+        .read1()
+        .ok()?;
+    let service = openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.trim_end_matches('.');
+    let txt: Vec<Vec<u8>> = vec![b"openless=remote1".to_vec()];
+    connection
+        .send_with_reply_and_block(
+            dbus::Message::new_method_call(
+                AVAHI_DEST,
+                &group_path,
+                AVAHI_GROUP_IFACE,
+                "AddService",
+            )
+            .expect("static Avahi method call")
+            // interface=-1 (all), protocol=-1 (unspecified), flags=0,
+            // name, type, domain="" (default .local), host="" (default),
+            // port, TXT records.
+            .append1((-1i32, -1i32, 0u32, format!("OpenLess-Remote@{port}")))
+            .append1((service.to_string(), String::new(), String::new()))
+            .append1((port, txt)),
+            Duration::from_secs(5),
+        )
+        .ok()?;
+    connection
+        .send_with_reply_and_block(
+            dbus::Message::new_method_call(AVAHI_DEST, &group_path, AVAHI_GROUP_IFACE, "Commit")
+                .expect("static Avahi method call"),
+            Duration::from_secs(5),
+        )
+        .ok()?;
+    log::info!(
+        "[remote-input] mDNS: publishing _openless-remote._tcp via Avahi D-Bus on {port}"
+    );
+    let (tx, mut rx) = tokio::sync::watch::channel(false);
+    std::thread::spawn(move || {
+        let _ = rx.wait_for(|done| *done);
+        let free = dbus::Message::new_method_call(
+            AVAHI_DEST,
+            &group_path,
+            AVAHI_GROUP_IFACE,
+            "Free",
+        );
+        if let Ok(msg) = free {
+            let _ = connection.send_with_reply_and_block(msg, Duration::from_secs(2));
+        }
+    });
+    Some(MdnsShutdown::Watch(tx))
+}
+
+/// Bind UDP 5353 with `SO_REUSEADDR` + `SO_REUSEPORT` (Linux) set before
+/// `bind` via socket2, so the responder coexists with avahi-daemon /
+/// systemd-resolved which already own 5353, instead of failing AddrInUse.
+/// Also joins 224.0.0.251 on every LAN IPv4 interface.
+#[cfg(target_os = "linux")]
+fn bind_mdns_udp5353(ips: &[String]) -> std::io::Result<std::net::UdpSocket> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    socket.set_reuse_address(true)?;
+    socket.set_reuse_port(true)?;
+    socket.bind(&std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 5353)).into())?;
+    let _ = socket.set_broadcast(true);
+    for raw in ips {
+        if let Ok(std::net::IpAddr::V4(v4)) = raw.parse() {
+            let _ = socket.join_multicast_v4(&std::net::Ipv4Addr::new(224, 0, 0, 251), &v4);
+        }
+    }
+    Ok(socket.into())
+}
+
+/// Best-effort `_openless-remote._tcp.local.` announcer.
+///
+/// Order: (1) borrow the system mDNS daemon (Avahi D-Bus, then
+/// `avahi-publish-service`); (2) self-hosted responder on a
+/// SO_REUSEADDR+SO_REUSEPORT 5353 socket coexisting with avahi/systemd-
+/// resolved. Returns the shutdown handle, or `None` when neither works.
+#[cfg(target_os = "linux")]
+fn start_mdns_responder(port: u16, ips: Vec<String>) -> Option<MdnsShutdown> {
+    if let Some(shutdown) = start_avahi_publisher(port) {
+        return Some(shutdown);
+    }
+    let socket = match bind_mdns_udp5353(&ips) {
+        Ok(s) => s,
+        Err(error) => {
+            log::warn!("[remote-input] mDNS 5353 无法绑定（{error}），仅二维码/IP 配对可用");
+            return None;
+        }
+    };
     let _ = socket.set_nonblocking(true);
     let socket = tokio::net::UdpSocket::from_std(socket).ok()?;
     let service = openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE;
@@ -341,7 +503,7 @@ fn start_mdns_responder(port: u16, ips: Vec<String>) -> Option<tokio::sync::watc
             }
         }
     });
-    Some(tx)
+    Some(MdnsShutdown::Watch(tx))
 }
 
 #[cfg(target_os = "linux")]
@@ -1176,5 +1338,17 @@ mod tests {
             .await
             .unwrap();
         let _ = std::fs::remove_dir_all(data_dir);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod mdns_bind_tests {
+    #[test]
+    fn mdns_5353_bind_coexists_with_a_plain_5353_holder() {
+        use std::net::UdpSocket as StdUdpSocket;
+        let _holder = StdUdpSocket::bind(("0.0.0.0", 5353)).ok();
+        let lan = vec!["127.0.0.1".to_string()];
+        let bound = super::bind_mdns_udp5353(&lan);
+        assert!(bound.is_ok(), "5353 共存绑定应成功: {bound:?}");
     }
 }
