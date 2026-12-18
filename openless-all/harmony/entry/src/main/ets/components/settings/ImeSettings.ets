@@ -155,8 +155,10 @@ export struct ImeSettings {
       if (key === 'pinyin_fuzzy_groups') this.status = '已保存 · 键盘重新加载时生效。';
       if (key === 'actorPro' && typeof value === 'string') this.config = JSON.parse(value) as LiveProConfig;
       this.failed = false;
+      // inkWidth/inkColor are rendered by ImeInk and inkFade is consumed by
+      // its handwriting canvas, so none of them are save-only any more.
       const reserved = ['actorPro', 'actorLearning', 'actorCalibration', 'letterGestureMode', 'autoSpaceDigits',
-        'autoSpaceLetters', 'doubleSpace', 'inkColor', 'inkWidth', 'inkFade'].includes(key);
+        'autoSpaceLetters', 'doubleSpace'].includes(key);
       // A fuzzy-group save lands actorPro second (mask sync); the main
       // Rime patch is already persisted via pinyin_fuzzy_groups, so the
       // honest status is the reload-effective one, not the experiment one.
@@ -203,6 +205,7 @@ export struct ImeSettings {
     if (this.choice === 'candidateSize') return this.num('candidateSize', 1);
     if (this.choice === 'inkColor') return this.num('inkColor', 0);
     if (this.choice === 'mainInputMode') return this.values.get('mainInputMode') === 'voice' ? 1 : 0;
+    if (this.choice === 'key_haptic_level') return ['light', 'medium', 'strong'].indexOf(String(this.values.get('key_haptic_level') || 'medium'));
     return -1;
   }
   private choose(index: number): void {
@@ -220,6 +223,7 @@ export struct ImeSettings {
     else if (this.choice === 'inkWidth') this.save(this.choice, [1, 3, 5, 8][index]);
     else if (this.choice === 'candidateSize' || this.choice === 'inkColor') this.save(this.choice, index);
     else if (this.choice === 'mainInputMode') this.save(this.choice, index === 0 ? 'text' : 'voice');
+    else if (this.choice === 'key_haptic_level') this.save(this.choice, ['light', 'medium', 'strong'][index]);
   }
   private edit(row?: LiveSnippet): void {
     this.previous = row?.trigger || ''; this.phraseTrigger = row?.trigger || '';
@@ -403,6 +407,8 @@ export struct ImeSettings {
           ImeSettingSwitch({ label: '按键气泡', checked: this.flag('keyPopup', true), onToggle: (value: boolean) => this.save('keyPopup', value) })
           ImeSettingSwitch({ label: '按键提示音', checked: this.flag('key_sound'), onToggle: (value: boolean) => this.save('key_sound', value) })
           ImeSettingSwitch({ label: '副符号预览', checked: this.flag('secondaryPreview', true), onToggle: (value: boolean) => this.save('secondaryPreview', value) })
+          ImeSettingSwitch({ label: '按键震动', hint: '轻量短震；安全模式非 FULL 时不触发', checked: this.flag('key_haptic_enabled', true), onToggle: (value: boolean) => this.save('key_haptic_enabled', value) })
+          RowItem({ title: '震动强度', value: ['轻', '中', '强'][Math.max(0, ['light', 'medium', 'strong'].indexOf(String(this.values.get('key_haptic_level') || 'medium')))], showChevron: true, onTap: () => this.open('key_haptic_level', '震动强度', ['轻', '中', '强']) })
         }
       }
       if (this.group === 'layout') {

@@ -89,6 +89,8 @@ class InputPanelState {
   imeHighContrast: boolean = false;
   imeHaptic: boolean = false;
   feedbackProfile: number = 1;
+  keyHapticEnabled: boolean = true;
+  keyHapticLevel: string = 'medium';
   clipboardAutoRead: boolean = false;
   rimeReady: boolean = false;
   page: number = 0;
@@ -1363,6 +1365,16 @@ class InputSession {
       const font = Number(await settings.get('key_font_size', 22));
       const swipe = await settings.get('swipe_symbols', true);
       const sound = await settings.get('key_sound', false);
+      // G7: persistent haptic keys. Absent key_haptic_enabled defaults to on
+      // (spec 7.7 / Android key_haptic_enabled default true); a legacy
+      // key_haptic_amplitude without a level derives light/medium/strong.
+      const hapticEnabled = await settings.get('key_haptic_enabled', true);
+      const hapticLevelRaw = await settings.get('key_haptic_level', 'medium');
+      const hapticAmplitude = Number(await settings.get('key_haptic_amplitude', 55));
+      const hapticLevel = hapticLevelRaw === 'light' || hapticLevelRaw === 'strong' || hapticLevelRaw === 'medium'
+        ? String(hapticLevelRaw)
+        : (Number.isFinite(hapticAmplitude) && hapticAmplitude <= 40 ? 'light'
+          : Number.isFinite(hapticAmplitude) && hapticAmplitude >= 90 ? 'strong' : 'medium');
       const leftHand = await settings.get('actorLeftHand', false);
       const keyboardSurfaceRaw = await settings.get('keyboard_surface', 'pinyin26');
       const mainInputMode = await settings.get('mainInputMode', 'text');
@@ -1402,6 +1414,9 @@ class InputSession {
         imeStorage.setOrCreate('keyFontSize', [20, 22, 24, 26].includes(font) ? font : 22);
         imeStorage.setOrCreate('swipeSymbols', swipe !== false);
         imeStorage.setOrCreate('keySound', sound === true);
+        imeStorage.setOrCreate('keyHapticEnabled', hapticEnabled === true);
+        imeStorage.setOrCreate('keyHapticLevel', hapticLevel);
+        imeStorage.setOrCreate('imeHaptic', hapticEnabled === true);
         this.prewarmKeySound();
         if (typeof toolbar === 'string') {
           // Migrate Android's legacy default selection (layout/emoji/clipboard/settings)
@@ -2320,10 +2335,21 @@ class InputSession {
     const now = Date.now();
     const profile = imeStorage.get<number>('feedbackProfile') ?? 1;
     const duration = tunedFeedbackDuration(intent, imeStorage.get<boolean>('imeReducedMotion') === true, profile);
-    if (imeStorage.get<boolean>('imeHaptic') && duration > 0 && now - this.lastFeedbackAt >= 45) {
+    // G7 real consumption: persisted key_haptic_enabled gates the vibration;
+    // before first load the legacy session imeHaptic is the fallback, and an
+    // absent key defaults to on. Level scales the short burst (light/medium/
+    // strong), reduced-motion still zeroes it via tunedFeedbackDuration.
+    const persistedHaptic = imeStorage.get<boolean>('keyHapticEnabled');
+    const hapticOn = persistedHaptic !== undefined ? persistedHaptic : imeStorage.get<boolean>('imeHaptic') === true;
+    const hapticLevel = imeStorage.get<string>('keyHapticLevel') || 'medium';
+    const hapticDuration = duration > 0
+      ? Math.max(1, Math.round(duration * (hapticLevel === 'light' ? 0.6 : hapticLevel === 'strong' ? 1.5 : 1)))
+      : 0;
+    if (hapticOn && hapticDuration > 0 && now - this.lastFeedbackAt >= 45) {
       this.lastFeedbackAt = now;
-      // API 9 time-mode vibration. Unsupported hardware/permission is visual-only.
-      try { vibrator.startVibration({ type: 'time', duration }, { usage: 'touch' }).catch(() => {}); } catch (_) {}
+      // Lightweight short vibration via @ohos.vibrator; missing permission
+      // (ohos.permission.VIBRATE) or unsupported hardware stays visual-only.
+      try { vibrator.startVibration({ type: 'time', duration: hapticDuration }, { usage: 'touch' }).catch(() => {}); } catch (_) {}
     }
     if (!imeStorage.get<boolean>('keySound') || !this.context) return;
     if (!this.sound) this.sound = new KeySound();
@@ -2441,7 +2467,18 @@ class InputSession {
     if (!['imeReducedMotion', 'imeHighContrast', 'imeHaptic'].includes(option)) return;
     if (option === 'imeHaptic' && !this.requireFullAccess('触觉反馈')) return;
     const enabled = imeStorage.get<boolean>(option) !== true;
-    // These are session recipes, not an unconfirmed persistent preference.
+    if (option === 'imeHaptic') {
+      // G7: persist through the same key the settings page writes, so the
+      // in-keyboard toggle and the settings switch can never diverge.
+      const persisted = imeStorage.get<boolean>('keyHapticEnabled');
+      const next = !(persisted !== undefined ? persisted : imeStorage.get<boolean>('imeHaptic') === true);
+      this.writeSetting('key_haptic_enabled', next, () => {
+        imeStorage.setOrCreate('keyHapticEnabled', next);
+        imeStorage.setOrCreate('imeHaptic', next);
+      });
+      return;
+    }
+    // Other accessibility recipes stay session-scoped, not persistent.
     imeStorage.setOrCreate(option, enabled);
   }
 

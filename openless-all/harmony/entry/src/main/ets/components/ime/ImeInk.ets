@@ -25,6 +25,8 @@ export struct ImeInk {
   private timer: number = -1
   @LocalStorageProp('inkWidth') thickness: number = 3
   @LocalStorageProp('inkColor') color: number = 0
+  @LocalStorageProp('inkFade') inkFade: boolean = true
+  private fadeTimer: number = -1
   private pointer: number = -1
   private revision: number = 0
   // 0 idle, 1 gate still undecided, 2 stroke owns the stream, 3 the key path owns it.
@@ -37,6 +39,8 @@ export struct ImeInk {
     this.pointer = -1
     this.revision++
     clearTimeout(this.timer)
+    clearTimeout(this.fadeTimer)
+    this.fadeTimer = -1
     this.ctx.clearRect(0, 0, this.ctx.width, this.ctx.height)
     this.strokes = []
     this.choices = []
@@ -53,9 +57,49 @@ export struct ImeInk {
   private inkColor(): string {
     return ['#347CDC', '#777777', '#D44940'][this.color] || '#347CDC'
   }
+  private redraw(alpha: number): void {
+    this.ctx.clearRect(0, 0, this.ctx.width, this.ctx.height)
+    this.ctx.globalAlpha = alpha
+    this.ctx.lineWidth = this.thickness
+    this.ctx.strokeStyle = this.inkColor()
+    this.ctx.lineCap = 'round'
+    for (const stroke of this.strokes) {
+      if (!stroke.length) continue
+      this.ctx.beginPath()
+      stroke.forEach((point: LivePoint, index: number) => {
+        const x = point.x * this.ctx.width
+        const y = point.y * this.ctx.height
+        if (index === 0) this.ctx.moveTo(x, y)
+        else this.ctx.lineTo(x, y)
+      })
+      this.ctx.stroke()
+    }
+    this.ctx.globalAlpha = 1
+  }
+  /** inkFade on: after the finger lifts, replay the finished strokes while
+   * lowering alpha to zero (the existing 520 ms commit timer still owns the
+   * recognised strokes). inkFade off: strokes stay fully opaque until the
+   * commit timer clears them, i.e. no fade at all. */
+  private startFade(): void {
+    clearTimeout(this.fadeTimer)
+    this.fadeTimer = -1
+    if (!this.inkFade) return
+    const token = this.revision
+    let alpha = 1
+    const step = (): void => {
+      if (token !== this.revision) return
+      alpha -= 0.08
+      if (alpha <= 0) { this.redraw(0); return }
+      this.redraw(alpha)
+      this.fadeTimer = setTimeout(step, 40)
+    }
+    this.fadeTimer = setTimeout(step, 40)
+  }
   private beginStroke(x: number, y: number): void {
     this.revision++
     clearTimeout(this.timer)
+    clearTimeout(this.fadeTimer)
+    this.fadeTimer = -1
     this.choices = []
     this.strokes.push([{ x: Math.max(0, Math.min(1, x / this.ctx.width)),
       y: Math.max(0, Math.min(1, y / this.ctx.height)) }])
@@ -77,6 +121,7 @@ export struct ImeInk {
     const token = this.revision
     const owner = session.bindingVersion()
     this.releaseStroke()
+    this.startFade()
     this.timer = setTimeout(() => {
       const ink = this.strokes
       this.clear()
