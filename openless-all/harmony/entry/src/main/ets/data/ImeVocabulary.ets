@@ -15,7 +15,8 @@ export interface LocalPack {
 }
 
 export class LocalVocabulary {
-  learning: boolean = false;
+  // Automatic learning is always on; the flag is kept only so old files parse.
+  learning: boolean = true;
   learned: LocalWord[] = [];
   packs: LocalPack[] = [];
 }
@@ -27,7 +28,12 @@ export class ImeVocabulary {
   static read(dir: string): LocalVocabulary {
     const path = ImeVocabulary.path(dir);
     if (!fs.accessSync(path)) return new LocalVocabulary();
-    return JSON.parse(fs.readTextSync(path)) as LocalVocabulary;
+    const data = JSON.parse(fs.readTextSync(path)) as LocalVocabulary;
+    // Migrate old files: learning is on regardless of any stored switch.
+    data.learning = true;
+    if (!Array.isArray(data.learned)) data.learned = [];
+    if (!Array.isArray(data.packs)) data.packs = [];
+    return data;
   }
 
   // The extension and the page can be in separate processes. Read under the
@@ -38,7 +44,9 @@ export class ImeVocabulary {
     try {
       lock.tryLock(true);
       const data = ImeVocabulary.read(dir);
+      data.learning = true;
       if (!change(data)) return data;
+      data.learning = true;
       const tmp = path + '.tmp';
       const file = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
@@ -91,13 +99,12 @@ export class ImeVocabulary {
   remember(dir: string, text: string, input: string): void {
     if (!/^[\u3400-\u9fff]{2,16}$/.test(text) || !/^[a-z']{2,64}$/.test(input)) return;
     try {
-      if (!this.refresh(dir).learning) return;
       ImeVocabulary.update(dir, (data: LocalVocabulary): boolean => {
-        if (!data.learning || data.learned.some((w: LocalWord) => w.text === text)) return false;
+        if (data.learned.some((w: LocalWord) => w.text === text)) return false;
         if (data.learned.length >= 500) return false;
         data.learned.unshift({ text, code: input.replace(/'/g, ''), enabled: true });
         return true;
       });
-    } catch (_) { /* Optional learning must never interrupt commit acknowledgement. */ }
+    } catch (_) { /* Learning must never interrupt commit acknowledgement. */ }
   }
 }

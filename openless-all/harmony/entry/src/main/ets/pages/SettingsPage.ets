@@ -2012,10 +2012,8 @@ export struct SettingsPage {
         value: this.prefs.translationTargetLanguage || '关闭翻译', showChevron: true, showDivider: false,
         onTap: () => Nav.go(Nav.TRANSLATION) })
     }
-    SettingsSection({ title: '词库与纠错', footer: this.busy ? '正在保存…' : '语音词库学习由 Core 确认；上方输入法方案、常用语与本机学习配置和键盘共用。' }) {
-      SettingSwitch({ label: '自动学习词库', hint: '从已确认的语音结果中学习词语',
-        checked: this.prefs.vocabularyLearning?.enabled === true,
-        onToggle: (value: boolean) => { this.writeBool('/vocabularyLearning/enabled', value); } }).enabled(!this.busy)
+    SettingsSection({ title: '词库与纠错', footer: this.busy ? '正在保存…' : '输入法在本机持续自动学习选词；语音词库学习由 Core 确认。' }) {
+      RowItem({ title: '自动学习词库', subtitle: '始终开启 · 在「自动记忆」中逐条编辑、停用或删除', showDivider: true, onTap: () => Nav.go(Nav.VOCAB) })
       RowItem({ title: '纠错规则', subtitle: '管理转写结果的自定义替换规则',
         showChevron: true, showDivider: false, onTap: () => Nav.go(Nav.CORRECTIONS) })
     }

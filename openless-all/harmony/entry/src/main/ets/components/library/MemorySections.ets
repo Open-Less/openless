@@ -13,6 +13,7 @@ export struct MemorySections {
   @State private editing: string = '';
   @State private draft: string = '';
   @State private confirming: boolean = false;
+  @State private confirmingPack: string = '';
   @State private limit: number = 40;
   private dir: string = '';
 
@@ -21,15 +22,19 @@ export struct MemorySections {
       this.dir = this.getUIContext().getHostContext()?.filesDir ?? '';
       if (!this.dir) throw new Error('context');
       this.data = ImeVocabulary.read(this.dir);
+      this.data.learning = true;
     } catch (_) { notify('本机词库读取失败'); }
   }
 
-  private save(change: (data: LocalVocabulary) => boolean): void {
+  private save(change: (data: LocalVocabulary) => boolean): boolean {
     try {
       if (!this.dir) throw new Error('context');
       this.data = ImeVocabulary.update(this.dir, change);
+      this.data.learning = true;
       this.editing = '';
-    } catch (_) { notify('词库未能保存，请重试'); }
+      this.confirming = false;
+      return true;
+    } catch (_) { notify('词库未能保存，请重试'); return false; }
   }
 
   private toggle(id: string): void {
@@ -54,18 +59,30 @@ export struct MemorySections {
     }
     if (!words.length) { notify('这个词库没有有效词条'); return; }
     const pack: LocalPack = { id: preset.id, name: preset.name || '未命名词库', enabled: true, words };
-    this.save((data: LocalVocabulary): boolean => {
+    if (!this.save((data: LocalVocabulary): boolean => {
       if (data.packs.some((item: LocalPack) => item.id === pack.id)) return false;
       data.packs.push(pack);
       return true;
-    });
+    })) { notify('词库添加失败'); return; }
     this.expanded = this.expanded.filter((id: string) => id !== 'add').concat('pack/' + pack.id);
+  }
+
+  private removePack(packId: string): void {
+    this.confirmingPack = '';
+    if (!this.save((data: LocalVocabulary): boolean => {
+      const index = data.packs.findIndex((pack: LocalPack) => pack.id === packId);
+      if (index < 0) return false;
+      data.packs.splice(index, 1);
+      return true;
+    })) { notify('整库删除失败'); return; }
+    this.expanded = this.expanded.filter((id: string) => id !== 'pack/' + packId);
   }
 
   private changeWord(id: string, word: LocalWord, action: string): void {
     const text = this.draft.trim();
+    const editingKey = this.editing;
     if (action === 'edit' && !text) { notify('请输入词条'); return; }
-    this.save((data: LocalVocabulary): boolean => {
+    const ok = this.save((data: LocalVocabulary): boolean => {
       const words = id ? data.packs.find((pack: LocalPack) => pack.id === id)?.words : data.learned;
       if (!words) return false;
       const index = words.findIndex((item: LocalWord) => item.text === word.text);
@@ -80,6 +97,7 @@ export struct MemorySections {
       }
       return true;
     });
+    if (ok && action === 'toggle' && editingKey) this.editing = editingKey;
   }
 
   private filtered(words: LocalWord[]): LocalWord[] {
@@ -103,45 +121,59 @@ export struct MemorySections {
   }
 
   @Builder
+  wordRow(id: string, word: LocalWord) {
+    Divider().color(Palette.line()).strokeWidth(0.5)
+    if (this.editing === JSON.stringify([id, word.text])) {
+      Column() {
+        TextInput({ text: this.draft }).onChange((value: string) => { this.draft = value; })
+        Row() {
+          Button(this.confirming ? '确认删除' : '删除').type(ButtonType.Normal).backgroundColor(Color.Transparent)
+            .fontColor(Palette.danger()).onClick(() => {
+              if (this.confirming) this.changeWord(id, word, 'delete');
+              else this.confirming = true;
+            })
+          Blank()
+          Button(word.enabled ? '停用' : '启用').type(ButtonType.Normal).backgroundColor(Color.Transparent)
+            .fontColor(Palette.text2()).onClick(() => this.changeWord(id, word, 'toggle'))
+          Button('取消').backgroundColor(Color.Transparent).fontColor(Palette.text2()).onClick(() => { this.editing = ''; this.confirming = false; })
+          Button('保存').backgroundColor(Palette.accent()).onClick(() => this.changeWord(id, word, 'edit'))
+        }.width('100%')
+      }.padding(10)
+    } else {
+      Row({ space: Space.xs }) {
+        Text(word.text).fontSize(Type.body).fontColor(word.enabled ? Palette.text1() : Palette.text3())
+          .layoutWeight(1).maxLines(1)
+        Button('编辑').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.text2())
+          .accessibilityText('编辑 ' + word.text)
+          .onClick(() => {
+            this.draft = word.text;
+            this.confirming = false;
+            this.editing = JSON.stringify([id, word.text]);
+          })
+        Button(word.enabled ? '停用' : '启用').type(ButtonType.Normal).backgroundColor(Color.Transparent)
+          .fontColor(word.enabled ? Palette.text2() : Palette.accent())
+          .accessibilityText((word.enabled ? '停用 ' : '启用 ') + word.text)
+          .onClick(() => this.changeWord(id, word, 'toggle'))
+        Button('删除').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.danger())
+          .accessibilityText('删除 ' + word.text)
+          .onClick(() => {
+            this.draft = word.text;
+            this.confirming = true;
+            this.editing = JSON.stringify([id, word.text]);
+          })
+      }.width('100%').padding({ left: 14, right: 6, top: 8, bottom: 8 })
+    }
+  }
+
+  @Builder
   rows(id: string, words: LocalWord[]) {
     Column() {
       if (!words.length) {
-        Text(this.query.trim() ? '没有匹配的词条' : id ? '暂无词条' : '开启学习后，在普通拼音键盘选词上屏即可记录。')
+        Text(this.query.trim() ? '没有匹配的词条' : '暂无词条')
           .fontSize(13).fontColor(Palette.text3()).padding(14)
       }
       ForEach(words.slice(0, this.limit), (word: LocalWord) => {
-        Divider().color(Palette.line()).strokeWidth(0.5)
-        if (this.editing === JSON.stringify([id, word.text])) {
-          Column() {
-            TextInput({ text: this.draft }).onChange((value: string) => { this.draft = value; })
-            Row() {
-              Button(this.confirming ? '确认删除' : '删除').type(ButtonType.Normal).backgroundColor(Color.Transparent)
-                .fontColor(Palette.danger()).onClick(() => {
-                  if (this.confirming) this.changeWord(id, word, 'delete');
-                  else this.confirming = true;
-                })
-              Blank()
-              Button('取消').backgroundColor(Color.Transparent).fontColor(Palette.text2()).onClick(() => { this.editing = ''; })
-              Button('保存').backgroundColor(Palette.accent()).onClick(() => this.changeWord(id, word, 'edit'))
-            }.width('100%')
-          }.padding(10)
-        } else {
-          Row() {
-            Button({ type: ButtonType.Normal }) {
-              Text(word.text).fontSize(Type.body).fontColor(word.enabled ? Palette.text1() : Palette.text3())
-                .width('100%').padding(14)
-            }.layoutWeight(1).height('auto').backgroundColor(Color.Transparent).accessibilityText('编辑 ' + word.text)
-            .onClick(() => {
-              this.draft = word.text;
-              this.confirming = false;
-              this.editing = JSON.stringify([id, word.text]);
-            })
-            Toggle({ type: ToggleType.Switch, isOn: word.enabled }).selectedColor(Palette.accent())
-              .accessibilityText('启用 ' + word.text).onChange((value: boolean) => {
-                if (value !== word.enabled) this.changeWord(id, word, 'toggle');
-              })
-          }.width('100%').padding({ right: 14 })
-        }
+        this.wordRow(id, word)
       }, (word: LocalWord) => JSON.stringify([id, word.text, word.enabled]))
       if (words.length > this.limit) {
         Button('显示更多').backgroundColor(Color.Transparent).fontColor(Palette.accent()).onClick(() => { this.limit += 40; })
@@ -149,45 +181,54 @@ export struct MemorySections {
     }.width('100%').transition(TransitionEffect.OPACITY)
   }
 
+  @Builder
+  packFooter(pack: LocalPack) {
+    Divider().color(Palette.line()).strokeWidth(0.5)
+    if (this.confirmingPack === pack.id) {
+      Row({ space: Space.xs }) {
+        Text('删除整库「' + pack.name + '」？').fontSize(13).fontColor(Palette.danger()).layoutWeight(1)
+        Button('取消').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.text2())
+          .onClick(() => { this.confirmingPack = ''; })
+        Button('确认整库删除').type(ButtonType.Normal).backgroundColor(Palette.danger()).fontColor(Color.White)
+          .onClick(() => this.removePack(pack.id))
+      }.width('100%').padding({ left: 14, right: 10, top: 10, bottom: 12 })
+    } else {
+      Row() {
+        Blank()
+        Button('删除整库').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.danger())
+          .accessibilityText('删除整库 ' + pack.name)
+          .onClick(() => { this.confirmingPack = pack.id; })
+      }.width('100%').padding({ right: 10, top: 4, bottom: 8 })
+    }
+  }
+
   build() {
     Column({ space: Space.sm }) {
       Group() {
         Row() {
-          this.heading('learn', '输入法自动学习词库', this.data.learned.length + ' / 500 词 · ' + (this.data.learning ? '正在学习' : '学习已关闭'))
-          Toggle({ type: ToggleType.Switch, isOn: this.data.learning }).selectedColor(Palette.accent())
-            .accessibilityText('记录本机拼音选词').onChange((value: boolean) => {
-              this.save((data: LocalVocabulary): boolean => { data.learning = value; return true; });
-            })
-        }.width('100%').padding({ right: 14 })
+          this.heading('learn', '输入法自动学习词库', this.data.learned.length + ' / 500 词 · 自动学习中')
+        }.width('100%')
         if (this.expanded.includes('learn') || this.query.trim().length > 0) {
           this.rows('', this.filtered(this.data.learned))
         }
       }
-      Text('仅在本机记录普通拼音键盘的中文选词。关闭学习后，已有词条仍可单独停用或删除。')
-        .fontSize(12).fontColor(Palette.text3()).padding({ left: 6, right: 6 })
-      Text('专业领域词库').fontSize(14).fontWeight(FontWeight.Medium).fontColor(Palette.text2()).padding({ left: 6, top: 8 })
+      Text('整库添加 / 整库删除 · 展开后可逐条编辑').fontSize(14).fontWeight(FontWeight.Medium).fontColor(Palette.text2()).padding({ left: 6, top: 8 })
       ForEach(this.data.packs, (pack: LocalPack) => {
         Group() {
           Row() {
             this.heading('pack/' + pack.id, pack.name, pack.words.length + ' 词 · ' + (pack.enabled ? '已启用' : '已停用'))
-            Toggle({ type: ToggleType.Switch, isOn: pack.enabled }).selectedColor(Palette.accent())
-              .accessibilityText('启用 ' + pack.name).onChange((value: boolean) => {
-                this.save((data: LocalVocabulary): boolean => {
-                  const target = data.packs.find((item: LocalPack) => item.id === pack.id);
-                  if (!target) return false;
-                  target.enabled = value;
-                  return true;
-                });
-              })
-          }.width('100%').padding({ right: 14 })
+          }.width('100%')
           if (this.expanded.includes('pack/' + pack.id) || this.query.trim().length > 0) {
             this.rows(pack.id, this.filtered(pack.words))
+            this.packFooter(pack)
+          } else {
+            this.packFooter(pack)
           }
         }
       }, (pack: LocalPack) => JSON.stringify(pack))
       Group() {
         Row() {
-          this.heading('add', '添加已有专业词库', '添加本机副本，编辑不影响原预设')
+          this.heading('add', '添加专业词库（整库）', '整库添加为本机副本，可整库删除，编辑不影响预置库')
         }.width('100%')
         if (this.expanded.includes('add')) {
           if (!this.available().length) {
@@ -195,8 +236,13 @@ export struct MemorySections {
           }
           ForEach(this.available(), (preset: VocabPreset) => {
             Divider().color(Palette.line()).strokeWidth(0.5)
-            Button('＋ ' + preset.name + ' · ' + preset.phrases?.length + ' 词').type(ButtonType.Normal)
-              .width('100%').backgroundColor(Color.Transparent).fontColor(Palette.accent()).onClick(() => this.add(preset))
+            Row({ space: Space.xs }) {
+              Text(preset.name + ' · ' + preset.phrases?.length + ' 词').fontSize(Type.body)
+                .fontColor(Palette.text1()).layoutWeight(1)
+              Button('整库添加').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.accent())
+                .accessibilityText('整库添加 ' + preset.name)
+                .onClick(() => this.add(preset))
+            }.width('100%').padding({ left: 14, right: 10, top: 8, bottom: 8 })
           }, (preset: VocabPreset) => preset.id)
         }
       }
