@@ -208,7 +208,7 @@ export struct ImeKey {
   }
 
   /** Width of the self-drawn mode float (kept from the old bindPopup width). */
-  private modeFloatWidth(): number { return 212 }
+  private modeFloatWidth(): number { return 244 }
 
   /**
    * HM-Q1: float height that fits above this bottom-row cap. The IME window
@@ -217,10 +217,12 @@ export struct ImeKey {
    * scrollable list stays usable on a short panel.
    */
   private modeFloatHeight(): number {
-    const room: number = this.anchorTop > 12 ? Math.floor(this.anchorTop - 12) : 320
-    return Math.max(120, Math.min(320, room))
+    const room: number = this.anchorTop > 12 ? Math.floor(this.anchorTop - 12) : 380
+    return Math.max(160, Math.min(380, room))
   }
 
+  // HM-R2: roomier float, wider and taller than the old 212x320 card so
+  // every row is an easy tap target.
   /** Window size in vp (for the float backdrop, which spans the window). */
   private windowSize(): number[] {
     try {
@@ -266,28 +268,18 @@ export struct ImeKey {
         .zIndex(-1)
         .onClick(() => { this.modeOpen = false })
       // The float card: bottom edge pinned 8vp above the anchor cap.
-      Column() {
-        Row() {
-          Text('键盘模式').fontSize('12vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
-          Text('✕').fontSize('13vp').fontColor(ImeTheme.secondary).width(28).height(28).textAlign(TextAlign.Center)
-            .accessibilityText('关闭键盘模式')
-            .onClick(() => { this.modeOpen = false })
-        }.width('100%').height(32).padding({ left: 12, right: 4 })
-        Scroll() {
-          ImeModeSwitcher({
-            currentKeyboard: this.currentKeyboard,
-            onChooseMode: (id: string) => { this.modeOpen = false; this.chooseMode(id) },
-            onClose: () => { this.modeOpen = false },
-            onResize: () => { this.modeOpen = false; this.onResizeKeyboard() }
-          })
-        }.scrollable(ScrollDirection.Vertical).scrollBar(BarState.Off)
-          .layoutWeight(1).width('100%')
-      }
+      // HM-R2: no title row, no close cross, no shadow -- the card starts
+      // straight with the layout list; tapping the dim backdrop closes.
+      ImeModeSwitcher({
+        currentKeyboard: this.currentKeyboard,
+        onChooseMode: (id: string) => { this.modeOpen = false; this.chooseMode(id) },
+        onClose: () => { this.modeOpen = false },
+        onResize: () => { this.modeOpen = false; this.onResizeKeyboard() }
+      })
       .width(this.modeFloatWidth()).height(this.modeFloatHeight())
       .backgroundColor(ImeTheme.elevated)
       .borderRadius(14)
       .border({ width: 0.5, color: ImeTheme.separator })
-      .shadow({ radius: 14, offsetY: 4, color: '#33000000' })
       .position({ x: this.modeFloatX(), y: -this.modeFloatHeight() - 8 })
     }
     .width('100%').height('100%')

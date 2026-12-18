@@ -659,18 +659,23 @@ export struct EmptyHint {
   @Prop symbol: string = 'sparkles';
   @Prop title: string;
   @Prop hint: string = '';
+  // HM-R2: enlarged, strictly centred emblem for the history empty
+  // states (0 = legacy 24vp glyph in a 56vp tile for every other caller).
+  @Prop iconSize: number = 0;
+  @Prop iconTile: number = 0;
 
   build() {
     Column({ space: Space.sm }) {
-      Stack() {
+      Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph(symbolOf(this.symbol))
-          .fontSize(24)
+          .fontSize(this.iconSize > 0 ? this.iconSize : 24)
           .fontColor([Palette.accent()])
       }
-      .width(56)
-      .height(56)
+      .width(this.iconTile > 0 ? this.iconTile : 56)
+      .height(this.iconTile > 0 ? this.iconTile : 56)
       .backgroundColor(Palette.accentSoft())
-      .borderRadius(14)
+      .borderRadius(this.iconTile > 0 ? 20 : 14)
+      .alignSelf(ItemAlign.Center)
       Text(this.title)
         .fontSize(Type.cardTitle)
         .lineHeight(Leading.cardTitle)

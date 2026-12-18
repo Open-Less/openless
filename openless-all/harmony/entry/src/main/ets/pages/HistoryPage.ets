@@ -1092,6 +1092,9 @@ export struct HistoryPage {
         Column() {
           EmptyHint({
             symbol: 'history',
+            // HM-R2: enlarged history emblem, strictly centred.
+            iconSize: 40,
+            iconTile: 88,
             title: '暂无历史记录',
             hint: '切换至 OpenLess 键盘说话，转写结果会自动保存在这里。'
           })
@@ -1178,6 +1181,9 @@ export struct HistoryPage {
       Column() {
         EmptyHint({
           symbol: 'history',
+          // HM-R2: enlarged history emblem, strictly centred.
+          iconSize: 40,
+          iconTile: 88,
           title: '选一条记录',
           hint: '左侧列表里点开任意一条'
         })

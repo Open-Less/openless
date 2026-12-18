@@ -102,24 +102,40 @@ export struct ImeModeSwitcher {
     .onClick(() => this.chooseSystem(entry))
   }
 
+  private formIcon(id: string): ResourceStr {
+    if (id === 'split') return $r('app.media.ime_split')
+    if (id === 'onehand') return $r('app.media.ime_onehand')
+    if (id === 'floating') return $r('app.media.ime_floating')
+    return $r('app.media.ime_standard')
+  }
+
   @Builder formCell(id: string, i: number) {
-    Column({ space: 2 }) {
+    // HM-R2: iconled form button in the fixed bottom strip -- icon above
+    // label, selected form on the accent fill with the accent foreground.
+    Column({ space: 3 }) {
+      Image(this.formIcon(id)).width(20).height(20).objectFit(ImageFit.Contain)
+        .fillColor(this.layout === id ? '#FFFFFF' : ImeTheme.secondary)
       Text(IME_FORM_LABELS[i]).fontSize('11vp').maxLines(1)
         .minFontSize('9vp').maxFontSize('11vp')
-        .fontColor(this.layout === id ? ImeTheme.accent : ImeTheme.secondary)
+        .fontColor(this.layout === id ? '#FFFFFF' : ImeTheme.secondary)
         .fontWeight(this.layout === id ? FontWeight.Medium : FontWeight.Normal)
-      Row().width(12).height(2).borderRadius(1)
-        .backgroundColor(this.layout === id ? ImeTheme.accent : Color.Transparent)
     }
-    .layoutWeight(1).height(36).justifyContent(FlexAlign.Center)
-    .borderRadius(8)
-    .backgroundColor(this.layout === id ? ImeTheme.selected : Color.Transparent)
+    .layoutWeight(1).height(52).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+    .borderRadius(10)
+    .backgroundColor(this.layout === id ? ImeTheme.accent : Color.Transparent)
     .accessibilityText(IME_FORM_LABELS[i] + '键盘形态')
     .onClick(() => this.chooseForm(id))
   }
 
   build() {
+    // HM-R2: two stacked bands -- the upper band scrolls (own layouts +
+    // other system IMEs + resize entry), the lower band is the fixed
+    // four-button form strip pinned to the float's bottom edge, outside
+    // any scroll so it never scrolls away. The caller sizes this
+    // component to the full float.
     Column({ space: 2 }) {
+      Scroll() {
+        Column({ space: 2 }) {
       ForEach(IME_MODES, (id: string, i: number) => { this.modeRow(id, i) }, (id: string) => id)
       Row().width('100%').height(1).backgroundColor(ImeTheme.separator).margin({ top: 4, bottom: 4 })
       Text('其他输入法').fontSize('10vp').fontColor(ImeTheme.secondary).padding({ left: 6 })
@@ -143,19 +159,22 @@ export struct ImeModeSwitcher {
       if (this.notice) {
         Text(this.notice).fontSize('11vp').fontColor(ImeTheme.secondary).maxLines(2).padding({ left: 10, right: 10 })
       }
-      Row().width('100%').height(1).backgroundColor(ImeTheme.separator).margin({ top: 4, bottom: 4 })
+        }
+        .width('100%').padding({ left: 8, right: 8, top: 8, bottom: 4 })
+      }.scrollable(ScrollDirection.Vertical).scrollBar(BarState.Off).layoutWeight(1).width('100%')
+      Row().width('100%').height(1).backgroundColor(ImeTheme.separator).margin({ left: 8, right: 8, top: 2, bottom: 2 })
       Row({ space: 2 }) {
         ForEach(IME_FORM_IDS, (id: string, i: number) => { this.formCell(id, i) }, (id: string) => id)
-      }.width('100%')
+      }.width('100%').padding({ left: 8, right: 8 }).margin({ bottom: 4 })
       Row() {
         Text('键盘大小调节').fontSize('12vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
         Text('›').fontSize('15vp').fontColor(ImeTheme.secondary)
-      }.width('100%').height(32).padding({ left: 10, right: 10 })
+      }.width('100%').height(44).padding({ left: 18, right: 18 })
         .borderRadius(8).backgroundColor(ImeTheme.key)
         .accessibilityText('打开键盘大小调节')
         .onClick(() => this.onResize())
     }
-    .width('100%').padding({ left: 8, right: 8, top: 8, bottom: 8 })
+    .width('100%').height('100%').padding({ left: 0, right: 0, top: 0, bottom: 8 })
     .accessibilityText('键盘模式')
   }
 }

@@ -78,6 +78,12 @@ export struct ImeSymbolKeyboard {
   // few-column row, and never the old 6x5 tall-cap layout). Row height
   // tracks the keyboard height at 0.64x, clamped 28..36vp; the glyph
   // stays proportional to the row with a 13vp floor.
+  // HM-R2: the four grid rows SHARE the container height equally
+  // (layoutWeight(1) in the page Column below), so the symbol page total
+  // is exactly the host height -- identical to the main keyboard --
+  // instead of a fixed 28..36vp row stacking taller than it. This helper
+  // now only sizes the glyphs: proportional to the nominal row height
+  // with the 13vp floor.
   private symbolRowH(): number {
     return Math.max(28, Math.min(36, Math.round(this.h * 0.64 * 10) / 10))
   }
@@ -104,7 +110,7 @@ export struct ImeSymbolKeyboard {
           // Sticky page like Android: picking a symbol keeps the page open; only × clears candidates.
           tap: () => session.insertSymbol(value) })
       }, (value: string, i: number) => `${row}:${i}:${value}`)
-    }.width('100%').height(this.symbolRowH()).alignItems(VerticalAlign.Center)
+    }.width('100%').layoutWeight(1).height(0).alignItems(VerticalAlign.Center)
   }
 
   // HM-Q2 command row: the 2-symbol tail of the 26-symbol page (row 3 of
@@ -120,7 +126,7 @@ export struct ImeSymbolKeyboard {
           tap: () => session.insertSymbol(value) })
       }, (value: string, i: number) => `tail:${i}:${value}`)
       ImeKey({ label: '⌫', color: '#BEC1C6', weight: 1.5, glyphScale: this.keyScale(), tap: () => session.backspace() })
-    }.width('100%').height(this.symbolRowH()).alignItems(VerticalAlign.Center)
+    }.width('100%').layoutWeight(1).height(0).alignItems(VerticalAlign.Center)
   }
 
   @Builder categories() {
@@ -130,8 +136,13 @@ export struct ImeSymbolKeyboard {
     // ← back glyph and the category glyphs are plain centred Text cells
     // in one row, so the bar reads as a slim navigation strip.
     Row({ space: ImeMetrics.GAP }) {
-      Text('←').fontSize(`${ImeMetrics.SYMBOL_BAR_ICON}vp`).fontColor('#1CC58E').maxLines(1).lineHeight(20)
-        .textAlign(TextAlign.Center).layoutWeight(1.35).height('100%')
+      // HM-R2: green rounded return button -- a left-fixed accent-filled
+      // round-cornered cap (weight 1.35 like the old plain cell) with a
+      // white centred arrow, instead of the bare green glyph.
+      Stack({ alignContent: Alignment.Center }) {
+        Text('←').fontSize('18vp').fontColor('#FFFFFF').fontWeight(FontWeight.Medium).maxLines(1)
+          .lineHeight(22).textAlign(TextAlign.Center)
+      }.layoutWeight(1.35).height('78%').borderRadius(8).backgroundColor(ImeTheme.accent)
         .accessibilityText('返回键盘').onClick(() => { this.panel = '' })
       ForEach(ICONS, (icon: string, i: number) => {
         Stack({ alignContent: Alignment.Center }) {
@@ -264,6 +275,6 @@ export struct ImeSymbolKeyboard {
       } else {
         this.emoji()
       }
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').justifyContent(FlexAlign.Start)
   }
 }
