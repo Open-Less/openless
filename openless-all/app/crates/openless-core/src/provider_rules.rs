@@ -154,6 +154,8 @@ const DASHSCOPE_MODELS: &[&str] = &[
 const GEMINI_MODELS: &[&str] = &[
     crate::asr::gemini::DEFAULT_MODEL,
     crate::asr::gemini_live::MODEL,
+    crate::asr::gemini::TRANSCRIBE_1_MODEL,
+    crate::asr::gemini_live::TRANSCRIBE_LIVE_1_MODEL,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -843,6 +845,11 @@ pub fn active_asr_provider_kind(id: &str) -> ActiveAsrProviderKind {
         value if is_whisper_compatible_provider(value) => ActiveAsrProviderKind::WhisperCompatible,
         _ => ActiveAsrProviderKind::Volcengine,
     }
+}
+
+/// Dedicated Gemini transcription models (batch and Live), as opposed to general Gemini LLMs.
+pub fn is_gemini_transcribe_model(model: &str) -> bool {
+    GEMINI_MODELS.contains(&model.trim())
 }
 
 pub fn validate_gemini_asr_model(model: &str) -> Result<(), String> {
@@ -1756,6 +1763,8 @@ mod tests {
             vec![
                 crate::asr::gemini::DEFAULT_MODEL.to_string(),
                 crate::asr::gemini_live::MODEL.to_string(),
+                crate::asr::gemini::TRANSCRIBE_1_MODEL.to_string(),
+                crate::asr::gemini_live::TRANSCRIBE_LIVE_1_MODEL.to_string(),
             ]
         );
         assert_eq!(descriptor.auth_requirement, AuthRequirement::ApiKey);
@@ -1774,6 +1783,11 @@ mod tests {
             );
         }
         assert!(resolve_effective_asr_provider("gemini", "unknown").is_err());
+        for model in ["gemini-transcribe-1", " gemini-transcribe-live-1 "] {
+            assert!(validate_gemini_asr_model(model).is_ok());
+            assert!(is_gemini_transcribe_model(model));
+        }
+        assert!(!is_gemini_transcribe_model("gemini-3.5-flash"));
     }
 
     #[test]
