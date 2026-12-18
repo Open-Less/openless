@@ -35,6 +35,13 @@ export struct ImeKey {
   chooseMode: (id: string) => void = () => {}
   onResizeKeyboard: () => void = () => {}
   @State modeOpen: boolean = false
+  // Outside-tap close guard: the backdrop closes the float on Down, but the
+  // same gesture still bubbles to this key's root onTouch and its Up would
+  // reopen it via tapKey(). While Date.now() < modeGuardUntil, tapKey()
+  // ignores the mode tap. capPressed marks presses that started on the cap
+  // face itself (vs. bubbling up from inside the float card).
+  private modeGuardUntil: number = 0
+  private capPressed: boolean = false
   // HM-Q1 self-drawn mode float: window Y of this cap's top edge and its
   // centre X, captured on layout. The float is positioned absolutely from
   // them, so it always opens upward and never relies on bindPopup
@@ -48,7 +55,19 @@ export struct ImeKey {
     this.modeOpen = true
   }
   private tapKey(): void {
-    if (this.modeTap) { this.openMode(); return }
+    if (this.modeTap) {
+      // Just closed by an outside tap on the backdrop (its Down already
+      // fired): swallow this bubbled Up instead of reopening the float.
+      if (Date.now() < this.modeGuardUntil) return
+      if (this.modeOpen) {
+        // A press that started on the cap face toggles the float shut;
+        // a press bubbling up from inside the card is the card's own
+        // click (choose/close) and must not toggle anything here.
+        if (this.capPressed) this.modeOpen = false
+        return
+      }
+      this.openMode(); return
+    }
     this.tap()
   }
   // Kept for source compatibility with the numeric/stroke call sites; the cap
@@ -215,13 +234,16 @@ export struct ImeKey {
 
   /**
    * HM-Q1: float height that fits above this bottom-row cap. The IME window
-   * top is near y=0, so the room above the anchor is (anchorTop - gap);
-   * cap at 320vp (the old popup height) and never below 120vp so the
-   * scrollable list stays usable on a short panel.
+   * top is near y=0, so the room above the anchor is anchorTop minus the
+   * 8vp top margin and the 8vp gap above the cap. Raised from the old
+   * 380vp cap / 160vp floor (user test: the float was too short and the
+   * input-method list at the top was unreadable): now up to 560vp, and
+   * the floor only binds on genuinely short panels where the window
+   * itself leaves less room.
    */
   private modeFloatHeight(): number {
-    const room: number = this.anchorTop > 12 ? Math.floor(this.anchorTop - 12) : 380
-    return Math.max(160, Math.min(380, room))
+    const room: number = this.anchorTop > 12 ? Math.floor(this.anchorTop - 16) : 480
+    return Math.max(240, Math.min(560, room))
   }
 
   // HM-R2: roomier float, wider and taller than the old 212x320 card so
@@ -266,9 +288,20 @@ export struct ImeKey {
       // covers the whole IME window even though it lives inside the key.
       Column()
         .width(this.windowSize()[0]).height(this.windowSize()[1])
-        .backgroundColor('#33000000')
+        // No dim, no shadow: the old '#33000000' full-window wash read as a
+        // big dark shadow covering the lower-right keyboard. The backdrop
+        // is fully transparent now and exists purely as the outside-tap
+        // catcher (Block hit-test + close on Down, so an outside press
+        // dismisses the float immediately, before any key behind reacts).
+        .backgroundColor(Color.Transparent)
+        .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+        .hitTestBehavior(HitTestMode.Block)
         .position({ x: -this.anchorLeft, y: -this.anchorTop })
         .zIndex(-1)
+        .onTouch((e: TouchEvent) => {
+          if (e.type === TouchType.Down) { this.modeOpen = false; this.modeGuardUntil = Date.now() + 400 }
+          else if (e.type === TouchType.Up) { this.modeOpen = false }
+        })
         .onClick(() => { this.modeOpen = false })
       // The float card: bottom edge pinned 8vp above the anchor cap.
       // HM-R2: no title row, no close cross, no shadow -- the card starts
@@ -283,6 +316,9 @@ export struct ImeKey {
       .backgroundColor(ImeTheme.elevated)
       .borderRadius(14)
       .border({ width: 0.5, color: ImeTheme.separator })
+      // Flat card: explicitly no shadow anywhere on the float.
+      .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+      .hitTestBehavior(HitTestMode.Block)
       .position({ x: this.modeFloatX(), y: -this.modeFloatHeight() - 8 })
     }
     .width('100%').height('100%')
@@ -333,7 +369,8 @@ export struct ImeKey {
     if (this.consumed && this.hold === 'voice') {
       if (cancel) session.cancelVoiceHold()
       else session.releaseVoiceHold()
-    } else if (!cancel && !this.consumed) this.tapKey()
+    } else if (!cancel && !this.consumed) { this.tapKey() }
+    this.capPressed = false
   }
 
   aboutToDisappear(): void {
@@ -546,6 +583,7 @@ export struct ImeKey {
       .border({ width: this.flat ? 0 : 0.5, color: this.capStroke() })
       .shadow(this.capShadowOptions())
       .translate({ y: this.pressed && !this.flat ? 1 : 0 })
+      .onTouch((e: TouchEvent) => { if (e.type === TouchType.Down) this.capPressed = true })
       .padding(this.numeric ? { left: 2, right: 2, top: 1.5, bottom: 1.5 } : { left: 0, right: 0, top: 0, bottom: 0 })
       if (this.preview && this.popup && this.pressed) {
         Text(this.alternate || this.label).fontSize(this.popupSize())

@@ -13,16 +13,23 @@ import { inputMethod } from '@kit.IMEKit'
  *  - a vertical list of this keyboard's own layouts (26键/九键/手写/中文五笔/笔画键盘, each independent);
  *  - the other enabled system input methods, loaded and switched through the
  *    HarmonyOS inputMethod APIs (no system picker sheet);
- *  - a dim horizontal strip of panel forms (普通/拇指/单手/悬浮), applied via
+ *  - a horizontal strip of panel forms (普通/拇指/单手/悬浮), applied via
  *    PanelLayout so the native panel flag/geometry stays the one authority.
+ * There's no keyboard-size entry in the float any more (height adjustment
+ * lives on its own overlay); the freed 44vp goes to the list above.
  * The current mode/form/IME is marked instead of re-styling the popup shell.
+ * No shadow is painted anywhere in this float, on any surface.
  */
 @Component
 export struct ImeModeSwitcher {
   @Prop currentKeyboard: string = '全键'
   onChooseMode: (id: string) => void = () => {}
   onClose: () => void = () => {}
-  /** Opens the height/scale overlay instead of closing to typing. */
+  /**
+   * Kept only for source compatibility with locked callers that still pass
+   * it (ImeFunctionPanels / ImeKey.ets): the float no longer renders any
+   * size entry, so this is never invoked from here.
+   */
   onResize: () => void = () => {}
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
   @State systemImes: SystemImeEntry[] = []
@@ -129,7 +136,7 @@ export struct ImeModeSwitcher {
 
   build() {
     // HM-R2: two stacked bands -- the upper band scrolls (own layouts +
-    // other system IMEs + resize entry), the lower band is the fixed
+    // other system IMEs), the lower band is the fixed
     // four-button form strip pinned to the float's bottom edge, outside
     // any scroll so it never scrolls away. The caller sizes this
     // component to the full float.
@@ -166,15 +173,13 @@ export struct ImeModeSwitcher {
       Row({ space: 2 }) {
         ForEach(IME_FORM_IDS, (id: string, i: number) => { this.formCell(id, i) }, (id: string) => id)
       }.width('100%').padding({ left: 8, right: 8 }).margin({ bottom: 4 })
-      Row() {
-        Text('键盘大小调节').fontSize('12vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
-        Text('›').fontSize('15vp').fontColor(ImeTheme.secondary)
-      }.width('100%').height(44).padding({ left: 18, right: 18 })
-        .borderRadius(8).backgroundColor(ImeTheme.key)
-        .accessibilityText('打开键盘大小调节')
-        .onClick(() => this.onResize())
+      // Removed: the 键盘大小调节 entry row (44vp) that sat under the form
+      // strip -- its space now belongs to the scrollable list above, so
+      // the own-layout / other-IME rows get the full float height.
     }
     .width('100%').height('100%').padding({ left: 0, right: 0, top: 0, bottom: 8 })
+    .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+    .hitTestBehavior(HitTestMode.Block)
     .accessibilityText('键盘模式')
   }
 }
