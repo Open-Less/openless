@@ -6,33 +6,23 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.ImageFormat
-import android.graphics.SurfaceTexture
-import android.hardware.camera2.CameraCaptureSession
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraDevice
-import android.hardware.camera2.CameraManager
-import android.hardware.camera2.CaptureRequest
-import android.media.ImageReader
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
+import android.provider.MediaStore
 import android.util.Log
-import android.util.Size
-import android.view.Surface
 import android.view.TextureView
+import androidx.core.content.FileProvider
+import java.io.File
 
 /**
- * Camera surface used by the OCR overlay. Kept behind an interface so the
- * overlay itself can be exercised without hardware (unit tests inject a fake).
+ * Camera surface used by unit tests. The production capture path no longer
+ * runs a preview inside the IME window: [ImeCameraCaptureActivity] owns the
+ * foreground camera lifecycle and this seam only remains for fakes.
  */
 internal interface ImeCameraPreview {
-    /** Starts a preview into [view]; [onError] receives a user-readable message. */
     fun start(view: TextureView, onError: (String) -> Unit)
-
-    /** Captures one still frame. Callbacks arrive on the main thread. */
     fun capture(onPicture: (Bitmap) -> Unit, onError: (String) -> Unit)
-
     fun release()
 }
 
@@ -45,186 +35,175 @@ internal object ImeCameraPermission {
     /** Returns true when already granted; otherwise opens the translucent activity. */
     fun ensure(context: Context): Boolean {
         if (granted(context)) return true
-        runCatching {
+        val launched = runCatching {
             context.startActivity(Intent(context, CameraPermissionActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             })
-        }.onFailure { Log.w("ImeCameraPermission", "failed to launch camera permission activity", it) }
-        return false
+            true
+        }.getOrElse {
+            Log.w("ImeCameraPermission", "failed to launch camera permission activity", it)
+            false
+        }
+        return launched && granted(context)
     }
 }
 
 /**
- * Minimal Camera2 still-capture pipeline for the in-IME OCR overlay.
- * Every failure path reports a readable message; nothing here throws into the
- * input view, and [release] is idempotent.
+ * One-way result channel from the foreground capture activity back to the IME
+ * overlay. The IME window loses focus while the activity is on top, so an
+ * activity-result callback cannot be used; the activity publishes here and
+ * the overlay consumes. If no listener is registered (IME was restarted or
+ * the panel was dismissed meanwhile) [deliver] returns false and the caller
+ * falls back to putting the recognised text on the clipboard.
  */
-internal class ImeCamera2Preview(private val context: Context) : ImeCameraPreview {
-    private val handler = Handler(Looper.getMainLooper())
-    private var manager: CameraManager? = null
-    private var device: CameraDevice? = null
-    private var session: CameraCaptureSession? = null
-    private var reader: ImageReader? = null
-    private var texture: TextureView? = null
-    private var pending: ((Bitmap) -> Unit)? = null
-    private var failure: ((String) -> Unit)? = null
-    private var released = false
-
-    override fun start(view: TextureView, onError: (String) -> Unit) {
-        texture = view
-        failure = onError
-        if (!ImeCameraPermission.granted(context)) {
-            onError("需要相机权限才能拍照输入")
-            return
-        }
-        val cameras = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-        manager = cameras
-        if (cameras == null) {
-            onError(noCamera())
-            return
-        }
-        val cameraId = runCatching {
-            cameras.cameraIdList.firstOrNull { id ->
-                cameras.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
-                    CameraCharacteristics.LENS_FACING_BACK
-            } ?: cameras.cameraIdList.firstOrNull()
-        }.getOrNull()
-        if (cameraId == null) {
-            onError(noCamera())
-            return
-        }
-        if (!view.isAvailable) {
-            // TextureView reports availability asynchronously; retry once it is ready.
-            view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                    if (!released) open(cameras, cameraId)
-                }
-                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
-                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                    // TextureView recycled this surface: drop the stale session so
-                    // a later capture cannot target a dead Surface.
-                    runCatching { session?.close() }; session = null
-                    runCatching { reader?.close() }; reader = null
-                    return true
-                }
-                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
-            }
-            return
-        }
-        open(cameras, cameraId)
+internal object ImePhotoCaptureBus {
+    sealed interface Outcome {
+        /** A photo was captured and OCR already ran; [bitmap] is downscaled for the preview. */
+        data class Recognized(val bitmap: Bitmap, val blocks: List<ImeOcrBlock>) : Outcome
+        /** The user backed out of the camera without taking a photo. */
+        data object Cancelled : Outcome
+        /** Capturing or recognising failed with a user-readable reason. */
+        data class Failed(val message: String) : Outcome
     }
 
-    private fun open(manager: CameraManager, cameraId: String) {
-        runCatching {
-            manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
-                override fun onOpened(camera: CameraDevice) {
-                    if (released) { camera.close(); return }
-                    device = camera
-                    startSession(camera)
-                }
+    @Volatile private var listener: ((Outcome) -> Unit)? = null
 
-                override fun onDisconnected(camera: CameraDevice) {
-                    camera.close()
-                    device = null
-                    fail("相机已被其他应用占用")
-                }
-
-                override fun onError(camera: CameraDevice, error: Int) {
-                    camera.close()
-                    device = null
-                    fail("相机启动失败（$error）")
-                }
-            }, handler)
-        }.onFailure { fail("无法打开相机：${it.message ?: it.javaClass.simpleName}") }
+    fun setListener(value: ((Outcome) -> Unit)?) {
+        listener = value
     }
 
-    private fun startSession(camera: CameraDevice) {
-        val view = texture ?: return
-        val surfaceTexture = view.surfaceTexture ?: return
-        val jpegSize = runCatching {
-            val map = (context.getSystemService(Context.CAMERA_SERVICE) as CameraManager)
-                .getCameraCharacteristics(camera.id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            map?.getOutputSizes(ImageFormat.JPEG)?.filter { it.width >= 640 }
-                ?.minByOrNull { it.width.toLong() * it.height } ?: Size(1280, 720)
-        }.getOrNull() ?: Size(1280, 720)
-        val imageReader = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 2)
-        reader = imageReader
-        imageReader.setOnImageAvailableListener({ source ->
-            val image = runCatching { source.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
-            val bitmap = runCatching {
-                val buffer = image.planes.first().buffer
-                val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            }.getOrNull()
-            image.close()
-            val callback = pending
-            pending = null
-            if (bitmap == null) fail("照片解析失败，请重拍") else callback?.invoke(bitmap)
-        }, handler)
-        surfaceTexture.setDefaultBufferSize(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1))
-        val previewSurface = Surface(surfaceTexture)
-        runCatching {
-            camera.createCaptureSession(listOf(previewSurface, imageReader.surface),
-                object : CameraCaptureSession.StateCallback() {
-                    override fun onConfigured(ready: CameraCaptureSession) {
-                        if (released) return
-                        session = ready
-                        runCatching {
-                            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-                            builder.addTarget(previewSurface)
-                            builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                            ready.setRepeatingRequest(builder.build(), null, handler)
-                        }.onFailure { fail("无法开始预览：${it.message ?: "未知错误"}") }
-                    }
+    fun hasListener(): Boolean = listener != null
 
-                    override fun onConfigureFailed(configured: CameraCaptureSession) {
-                        fail("相机预览配置失败")
-                    }
-                }, handler)
-        }.onFailure { fail("无法配置相机：${it.message ?: it.javaClass.simpleName}") }
+    /** Returns false when nobody is listening (the IME panel is gone). */
+    fun deliver(outcome: Outcome): Boolean {
+        val target = listener ?: return false
+        target(outcome)
+        return true
     }
 
-    override fun capture(onPicture: (Bitmap) -> Unit, onError: (String) -> Unit) {
-        val ready = session
-        val camera = device
-        if (ready == null || camera == null) {
-            onError("相机尚未就绪，请稍后重试或点重试检测")
-            return
+    /** Test seam: drop any registered listener. */
+    internal fun resetForTest() {
+        listener = null
+    }
+}
+
+/** Bitmap helpers for captured photos: EXIF orientation and size bounds for OCR. */
+internal object ImePhotoImages {
+    const val MAX_OCR_DIMENSION = 1600
+    const val MAX_THUMBNAIL_DIMENSION = 480
+
+    fun rotateByExif(bitmap: Bitmap, orientation: Int): Bitmap {
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> return bitmap
         }
-        pending = onPicture
-        failure = onError
-        runCatching {
-            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-            builder.addTarget(requireNotNull(reader).surface)
-            builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            builder.set(CaptureRequest.JPEG_QUALITY, 92.toByte())
-            ready.capture(builder.build(), null, handler)
-        }.onFailure {
-            pending = null
-            onError("拍照失败：${it.message ?: it.javaClass.simpleName}")
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height,
+            Matrix().apply { postRotate(degrees) }, true)
+        if (rotated !== bitmap) bitmap.recycle()
+        return rotated
+    }
+
+    fun rotateByExif(bitmap: Bitmap, file: File): Bitmap =
+        rotateByExif(bitmap, runCatching { ExifInterface(file.path).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+            .getOrDefault(ExifInterface.ORIENTATION_NORMAL))
+
+    /** Scales so the longest side fits [maxDimension]; never upscales. */
+    fun bound(bitmap: Bitmap, maxDimension: Int = MAX_OCR_DIMENSION): Bitmap {
+        val longest = maxOf(bitmap.width, bitmap.height)
+        if (longest <= maxDimension || longest == 0) return bitmap
+        val scale = maxDimension.toFloat() / longest
+        val scaled = Bitmap.createScaledBitmap(bitmap,
+            (bitmap.width * scale).toInt().coerceAtLeast(1),
+            (bitmap.height * scale).toInt().coerceAtLeast(1), true)
+        if (scaled !== bitmap) bitmap.recycle()
+        return scaled
+    }
+
+    fun thumbnail(bitmap: Bitmap): Bitmap = bound(bitmap, MAX_THUMBNAIL_DIMENSION)
+
+    fun loadBound(path: String, maxDimension: Int = MAX_OCR_DIMENSION): Bitmap? {
+        val decoded = runCatching { BitmapFactory.decodeFile(path) }.getOrNull() ?: return null
+        return bound(rotateByExif(decoded, File(path)), maxDimension)
+    }
+}
+
+/**
+ * Launches photo capture for the OCR overlay.
+ *
+ * The IME service cannot request the camera permission or own a camera
+ * lifecycle, so the primary path is the dedicated foreground
+ * [ImeCameraCaptureActivity] (permission + CameraX preview/capture in one
+ * activity, started with NEW_TASK). If that activity cannot be started, the
+ * system camera app is the fallback; if that fails too, the overlay shows a
+ * readable blocked message instead of silently doing nothing.
+ */
+internal object ImePhotoCapture {
+    fun launch(context: Context): Boolean {
+        if (ImeCameraPermission.granted(context)) {
+            if (launchActivity(context)) return true
+            Log.w(TAG, "capture activity unavailable, falling back to system camera")
+            return launchSystemCamera(context)
+        }
+        // No permission yet: the dedicated activity requests it itself and
+        // continues straight into the preview once granted.
+        if (launchActivity(context)) return true
+        Log.w(TAG, "capture activity unavailable without permission, opening system camera")
+        return launchSystemCamera(context)
+    }
+
+    internal fun launchActivity(context: Context): Boolean = runCatching {
+        context.startActivity(Intent(context, ImeCameraCaptureActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        })
+        true
+    }.getOrElse {
+        Log.w(TAG, "failed to start capture activity", it)
+        false
+    }
+
+    /**
+     * Opens the device camera app writing into a FileProvider file.
+     * Returns the created file (the caller that owns the activity result
+     * watches it), or null when no camera app answered.
+     */
+    internal fun systemCameraIntent(context: Context, output: File): Intent? {
+        val uri = runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", output) }
+            .getOrNull() ?: return null
+        return Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
-    override fun release() {
-        if (released) return
-        released = true
-        pending = null
-        failure = null
-        runCatching { session?.close() }
-        runCatching { device?.close() }
-        runCatching { reader?.close() }
-        session = null
-        device = null
-        reader = null
-        texture?.surfaceTextureListener = null
-        texture = null
+    internal fun launchSystemCamera(context: Context): Boolean {
+        val output = captureFile(context)
+        val intent = systemCameraIntent(context, output) ?: return false
+        return runCatching {
+            context.startActivity(intent)
+            storePendingOutput(output)
+            true
+        }.getOrElse {
+            Log.w(TAG, "failed to start system camera", it)
+            false
+        }
     }
 
-    private fun fail(message: String) {
-        val callback = failure
-        failure = null
-        callback?.invoke(message)
+    internal fun captureFile(context: Context): File {
+        val directory = File(context.cacheDir, "ocr-captures").apply { mkdirs() }
+        return File(directory, "ocr-${System.currentTimeMillis()}.jpg")
     }
 
-    private fun noCamera() = "未检测到可用相机"
+    @Volatile private var pendingOutput: File? = null
+
+    internal fun storePendingOutput(file: File?) {
+        pendingOutput = file
+    }
+
+    internal fun pendingOutput(): File? = pendingOutput
+
+    private const val TAG = "OpenLessPhotoCapture"
 }

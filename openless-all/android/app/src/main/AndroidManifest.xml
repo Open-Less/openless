@@ -60,6 +60,12 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".CameraPermissionActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- Foreground photo capture for 拍照输入: owns the CAMERA permission
+             request + CameraX preview lifecycle the IME window cannot hold. -->
+        <activity android:name=".ImeCameraCaptureActivity" android:exported="false"
+            android:excludeFromRecents="true" android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".OverlayPermissionActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".ShizukuPermissionActivity" android:exported="false"

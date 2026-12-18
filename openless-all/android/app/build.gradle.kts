@@ -196,6 +196,14 @@ dependencies {
     implementation("androidx.compose.foundation:foundation:1.8.3")
     implementation("com.google.android.gms:play-services-auth-api-phone:18.2.0")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // Foreground photo capture (拍照输入): CameraX owns the preview/capture
+    // lifecycle in its activity; ML Kit bundled models run fully offline.
+    implementation("androidx.camera:camera-core:1.5.3")
+    implementation("androidx.camera:camera-camera2:1.5.3")
+    implementation("androidx.camera:camera-lifecycle:1.5.3")
+    implementation("androidx.camera:camera-view:1.5.3")
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")

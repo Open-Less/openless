@@ -53,18 +53,21 @@ class ImeCameraOcrTest {
         insertResult: Boolean = true,
         permission: Boolean = true,
         polish: ((String, (String?) -> Unit) -> Unit)? = null,
+        useFakeCamera: Boolean = true,
+        onTakePhoto: () -> Unit = {},
     ): Harness {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val inserted = mutableListOf<String>()
         val notices = mutableListOf<String>()
         lateinit var result: Harness
         val overlay = ImeCameraOcrOverlay(
-            activity, ImePalette.resolve(false), engine, { FakeCamera() }, false,
+            activity, ImePalette.resolve(false), engine, { if (useFakeCamera) FakeCamera() else null }, false,
             insert = { text -> if (insertResult) { inserted.add(text); true } else false },
             polish = polish ?: { _, done -> done(null) },
             notice = { notices.add(it) },
             requestPermission = { permission },
             requestClose = { result.closed++ },
+            onTakePhoto = onTakePhoto,
         )
         result = Harness(inserted, notices, overlay, activity)
         activity.setContentView(FrameLayout(activity).apply {
@@ -83,22 +86,174 @@ class ImeCameraOcrTest {
         ShadowLooper.idleMainLooper()
     }
 
-    @Test fun missingModelShowsReadinessPromptWithoutCrashing() {
+    @Test fun missingModelDoesNotBlockCaptureEntry() {
+        // Regression: readiness used to gate begin(), so a missing bundled
+        // model blocked the camera before it ever opened. The capture entry
+        // must stay available; readiness is enforced after the photo exists.
         val readiness = ImeOcrReadiness.NeedsModel("拍照输入需要本地 OCR 模型（openless-ocr-zh-v1）。", ImeOcrModel.NAME)
         val p = harness(FakeEngine(readiness))
-        val message = p.overlay.findViewWithTag<TextView>("ime-ocr-message")
-        assertEquals(View.VISIBLE, message.visibility)
-        assertTrue(message.text.toString().contains("OCR"))
-        assertEquals(View.VISIBLE, p.overlay.findViewWithTag<View>("ime-ocr-retry").visibility)
-        assertEquals(View.GONE, p.overlay.findViewWithTag<View>("ime-ocr-shutter").visibility)
+        assertEquals(View.VISIBLE, p.overlay.findViewWithTag<View>("ime-ocr-shutter").visibility)
         assertEquals(0, p.inserted.size)
     }
 
-    @Test fun deniedCameraPermissionExplainsAndOffersRetry() {
+    @Test fun deniedCameraPermissionExplainsAndStaysResumable() {
         val p = harness(FakeEngine(), permission = false)
         val message = p.overlay.findViewWithTag<TextView>("ime-ocr-message")
         assertEquals(View.VISIBLE, message.visibility)
         assertTrue(message.text.toString().contains("相机权限"))
+        // Granting in the translucent activity resumes via the bridge hook.
+        p.overlay.resumeAfterPermission(true)
+        layout(p.overlay)
+        assertEquals(View.VISIBLE, p.overlay.findViewWithTag<View>("ime-ocr-shutter").visibility)
+        assertEquals(View.GONE, p.overlay.findViewWithTag<View>("ime-ocr-retry").visibility)
+    }
+
+    @Test fun cameraPermissionBridgeResumesOverlayOnce() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val results = mutableListOf<Boolean>()
+        OpenLessPermissionBridge.setCameraPermissionListener { results.add(it) }
+        OpenLessPermissionBridge.resolveCameraPermission(true)
+        OpenLessPermissionBridge.resolveCameraPermission(false)
+        // One-shot: the second resolve has no listener left.
+        assertEquals(listOf(true), results)
+        assertTrue(activity != null)
+        OpenLessPermissionBridge.setCameraPermissionListener(null)
+    }
+
+    @Test fun shutterWithoutFakeCameraHandsOffToCaptureActivity() {
+        var launched = 0
+        val p = harness(FakeEngine(), useFakeCamera = false, onTakePhoto = { launched++ })
+        p.overlay.findViewWithTag<View>("ime-ocr-shutter").performClick()
+        assertEquals(1, launched)
+        assertTrue(p.inserted.isEmpty())
+    }
+
+    @Test fun activityOutcomeShowsThumbnailAndSelectableBlocks() {
+        val p = harness(FakeEngine(), useFakeCamera = false)
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        val blocks = listOf(
+            ImeOcrBlock("活动识别", 0f, 0f, 10f, 10f),
+            ImeOcrBlock("第二行", 0f, 20f, 10f, 30f),
+        )
+        p.overlay.onCaptureOutcome(ImePhotoCaptureBus.Outcome.Recognized(bitmap, blocks))
+        layout(p.overlay)
+        assertTrue(p.overlay.findViewWithTag<View>("ime-ocr-block-0") != null)
+        p.overlay.findViewWithTag<View>("ime-ocr-block-1").performClick()
+        layout(p.overlay)
+        p.overlay.findViewWithTag<View>("ime-ocr-insert").performClick()
+        assertEquals(listOf("活动识别"), p.inserted)
+        assertEquals(1, p.closed)
+    }
+
+    @Test fun activityCancelAndFailureReturnToPreview() {
+        val p = harness(FakeEngine(), useFakeCamera = false)
+        p.overlay.onCaptureOutcome(ImePhotoCaptureBus.Outcome.Cancelled)
+        layout(p.overlay)
+        assertEquals(View.VISIBLE, p.overlay.findViewWithTag<View>("ime-ocr-shutter").visibility)
+        p.overlay.onCaptureOutcome(ImePhotoCaptureBus.Outcome.Failed("没有识别到文字"))
+        layout(p.overlay)
+        val message = p.overlay.findViewWithTag<TextView>("ime-ocr-message")
+        assertEquals(View.VISIBLE, message.visibility)
+        assertTrue(message.text.toString().contains("没有识别到文字"))
+    }
+
+    @Test fun captureBusDeliversOnlyToRegisteredListener() {
+        ImePhotoCaptureBus.resetForTest()
+        assertFalse(ImePhotoCaptureBus.deliver(ImePhotoCaptureBus.Outcome.Cancelled))
+        val seen = mutableListOf<ImePhotoCaptureBus.Outcome>()
+        ImePhotoCaptureBus.setListener { seen.add(it) }
+        assertTrue(ImePhotoCaptureBus.hasListener())
+        assertTrue(ImePhotoCaptureBus.deliver(ImePhotoCaptureBus.Outcome.Cancelled))
+        assertEquals(1, seen.size)
+        ImePhotoCaptureBus.resetForTest()
+        assertFalse(ImePhotoCaptureBus.hasListener())
+    }
+
+    @Test fun photoImagesBoundAndRotateCrops() {
+        val wide = Bitmap.createBitmap(1600, 100, Bitmap.Config.ARGB_8888)
+        val bounded = ImePhotoImages.bound(wide, 400)
+        assertEquals(400, bounded.width)
+        assertEquals(25, bounded.height)
+        val rotated = ImePhotoImages.rotateByExif(
+            Bitmap.createBitmap(10, 4, Bitmap.Config.ARGB_8888),
+            android.media.ExifInterface.ORIENTATION_ROTATE_90)
+        assertEquals(4, rotated.width)
+        assertEquals(10, rotated.height)
+    }
+
+    @Test fun ppOcrCtcDecodeCollapsesRepeatsAndDropsBlank() {
+        // classes: 0=blank, 1=甲, 2=乙 ; steps pick 甲 甲 blank 乙 甲
+        val logits = floatArrayOf(
+            0f, 5f, 1f,
+            1f, 4f, 2f,
+            9f, 0f, 0f,
+            0f, 1f, 8f,
+            0f, 7f, 3f,
+        )
+        assertEquals("甲乙甲", ImePpOcrOnnxEngine.decodeCtc(logits, 5, 3, listOf("", "甲", "乙")))
+        assertEquals("", ImePpOcrOnnxEngine.decodeCtc(logits, 0, 3, listOf("", "甲", "乙")))
+    }
+
+    @Test fun ppOcrBoxesFromProbabilityFindsTextRegions() {
+        // 10x6 map: top-left 4x3 is hot, bottom-right 3x3 is hot, one stray pixel.
+        val probability = FloatArray(10 * 6)
+        fun hot(x: Int, y: Int) { probability[y * 10 + x] = 0.9f }
+        for (x in 0..3) for (y in 0..2) hot(x, y)
+        for (x in 6..8) for (y in 3..5) hot(x, y)
+        hot(5, 0)
+        val boxes = ImePpOcrOnnxEngine.boxesFromProbability(probability, 10, 6, 100, 60)
+        // stray single pixel is below the minimum pixel area -> filtered.
+        assertEquals(2, boxes.size)
+        assertEquals("", boxes[0].text)
+        assertEquals(0f, boxes[0].left, 0.1f)
+        assertEquals(0f, boxes[0].top, 0.1f)
+        assertEquals(60f, boxes[1].left, 0.1f)
+        assertEquals(30f, boxes[1].top, 0.1f)
+        assertEquals(90f, boxes[1].right, 0.1f)
+    }
+
+    @Test fun ppOcrEngineReportsMissingModelWithoutRuntime() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        ImeOcrModel.directory(activity).deleteRecursively()
+        val readiness = ImePpOcrOnnxEngine(activity).readiness()
+        assertTrue(readiness is ImeOcrReadiness.NeedsModel)
+    }
+
+
+    @Test fun compositeEngineSkipsBlockedEngines() {
+        val ready = object : ImeOcrEngine {
+            override fun readiness() = ImeOcrReadiness.Ready
+            override fun recognize(bitmap: Bitmap, callback: (Result<List<ImeOcrBlock>>) -> Unit) =
+                callback(Result.success(listOf(ImeOcrBlock("命中"))))
+        }
+        val blocked = object : ImeOcrEngine {
+            override fun readiness() = ImeOcrReadiness.NeedsModel("缺模型", "m")
+            override fun recognize(bitmap: Bitmap, callback: (Result<List<ImeOcrBlock>>) -> Unit) =
+                callback(Result.failure(IllegalStateException("blocked")))
+        }
+        val composite = ImeCompositeOcrEngine(listOf(blocked, ready))
+        assertTrue(composite.readiness().ready)
+        var got: List<ImeOcrBlock>? = null
+        composite.recognize(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)) { got = it.getOrThrow() }
+        assertEquals(listOf("命中"), got?.map { it.text })
+
+        val allBlocked = ImeCompositeOcrEngine(listOf(blocked, blocked))
+        assertTrue(allBlocked.readiness() is ImeOcrReadiness.NeedsModel)
+        var failure: Throwable? = null
+        allBlocked.recognize(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)) { failure = it.exceptionOrNull() }
+        assertTrue(failure?.message?.contains("缺模型") == true)
+    }
+
+    @Test fun ocrEngineFactoryFallsBackToMlKitReadyEngine() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        ImeOcrModel.directory(activity).deleteRecursively()
+        val engine = ImeOcrEngineFactory.create(activity)
+        // No bundled weights: factory must not return the PP engine, and the
+        // returned engine must at least report a structured readiness.
+        assertFalse(engine is ImePpOcrOnnxEngine)
+        val readiness = engine.readiness()
+        assertTrue(readiness.ready || readiness is ImeOcrReadiness.NeedsModel ||
+            readiness is ImeOcrReadiness.Unavailable)
     }
 
     @Test fun recognisedBlocksCanBeDeselectedBeforeInsert() {

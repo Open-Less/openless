@@ -2911,15 +2911,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val anchor: android.view.View = typingPanel ?: surfaceHost ?: return
         if (!anchor.isShown) return
         val overlay = ImeCameraOcrOverlay(
-            this, keyboardPalette(), ImeNativeOcrEngine(this), { ImeCamera2Preview(this) }, englishUi,
+            this, keyboardPalette(), ImeOcrEngineFactory.create(this), { null }, englishUi,
             insert = ::insertOcrText,
             polish = ::polishOcrText,
             notice = { OpenLessNativeNotice.makeText(this, it, Toast.LENGTH_SHORT).show() },
             requestPermission = { ImeCameraPermission.granted(this) || ImeCameraPermission.ensure(this) },
             requestClose = ::dismissCameraOcr,
+            onTakePhoto = { launchPhotoCapture() },
         )
+        ImePhotoCaptureBus.setListener { outcome -> handler.post { overlay.onCaptureOutcome(outcome) } }
+        OpenLessPermissionBridge.setCameraPermissionListener { granted ->
+            handler.post { overlay.resumeAfterPermission(granted) }
+        }
         val popup = ImeCameraOcrHost.show(anchor, overlay)
         if (popup == null) {
+            ImePhotoCaptureBus.setListener(null)
+            OpenLessPermissionBridge.setCameraPermissionListener(null)
             OpenLessNativeNotice.makeText(this, ui("无法打开拍照输入", "Cannot open photo input"), Toast.LENGTH_SHORT).show()
             return
         }
@@ -2928,7 +2935,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         overlay.begin()
     }
 
+    /** Shutter tap: dedicated foreground capture activity (falls back to the system camera). */
+    private fun launchPhotoCapture() {
+        if (!ImePhotoCapture.launch(this)) {
+            OpenLessNativeNotice.makeText(this, ui("无法打开相机，请检查相机权限或设备", "Cannot open the camera; check permission or hardware"), Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun dismissCameraOcr() {
+        ImePhotoCaptureBus.setListener(null)
+        OpenLessPermissionBridge.setCameraPermissionListener(null)
         val popup = cameraOcrPopup ?: return
         cameraOcrPopup = null
         cameraOcrOverlay = null

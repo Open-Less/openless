@@ -11,6 +11,7 @@ import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.TextureView
+import android.widget.ImageView
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -36,6 +37,7 @@ internal class ImeCameraOcrOverlay(
     private val notice: (String) -> Unit = {},
     private val requestPermission: () -> Boolean = { true },
     private val requestClose: () -> Unit = {},
+    private val onTakePhoto: () -> Unit = {},
 ) : FrameLayout(context) {
 
     private enum class Step { PREVIEW, BUSY, RESULT, BLOCKED }
@@ -76,6 +78,12 @@ internal class ImeCameraOcrOverlay(
 
     private var step = Step.PREVIEW
     private var selection: ImeOcrSelection? = null
+    private var capturedBitmap: Bitmap? = null
+    private val thumbnailView = ImageView(context).apply {
+        tag = "ime-ocr-captured"
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        visibility = GONE
+    }
     private var camera: ImeCameraPreview? = null
     private var cameraStarted = false
     private var busy = false
@@ -123,6 +131,7 @@ internal class ImeCameraOcrOverlay(
         }
         captureFrame.clipToOutline = true
         captureFrame.addView(previewView, LayoutParams(-1, -1))
+        captureFrame.addView(thumbnailView, LayoutParams(-1, -1))
         captureFrame.addView(CornerFrame(context, palette), LayoutParams(-1, -1))
         captureHint.apply {
             textSize = 13f
@@ -168,53 +177,113 @@ internal class ImeCameraOcrOverlay(
     fun begin() {
         if (busy) return
         showMessage(null)
-        val readiness = runCatching { engine.readiness() }.getOrElse {
-            ImeOcrReadiness.Unavailable("识别引擎不可用：${it.message ?: it.javaClass.simpleName}")
-        }
-        if (!readiness.ready) {
-            block(messageOf(readiness))
-            return
-        }
+        // OCR readiness used to gate the whole feature here: with no bundled
+        // weights the overlay blocked on "缺少 manifest.json" before the camera
+        // ever opened, which read as "拍照输入完全无法使用". Readiness is now
+        // checked inside the capture activity after the photo exists; the
+        // overlay only needs the camera permission to launch capture.
         if (!requestPermission()) {
-            block(ui("需要相机权限：请允许后返回，或点“重试检测”", "Camera permission is required. Allow it, then retry."))
+            // Permission was just requested via the translucent activity;
+            // stay resumable instead of wedging on a blocked step.
+            block(ui("正在请求相机权限，允许后会自动重新打开拍照", "Requesting camera permission. Photo input reopens automatically once allowed."))
             return
         }
         busy = false
         setStep(Step.PREVIEW)
-        captureHint.text = ui("把要识别的文字放进取景框", "Frame the text you want to read")
+        captureHint.text = ui("点拍照，打开相机拍下要识别的文字", "Tap shutter to open the camera and photograph the text")
         captureHint.visibility = VISIBLE
-        previewView.visibility = VISIBLE
-        val preview = camera ?: runCatching { captureFactory() ?: ImeCamera2Preview(context) }.getOrNull()
-        if (preview == null) {
-            block(ui("相机不可用，请检查相机权限或设备", "Camera unavailable; check permission or hardware"))
+        previewView.visibility = GONE
+        thumbnailView.visibility = GONE
+        shutter.visibility = VISIBLE
+        shutter.text = ui("拍照", "Photo")
+    }
+
+    /** Resumes after the translucent permission activity granted CAMERA. */
+    internal fun onCameraPermissionGranted() {
+        if (busy) return
+        showMessage(null)
+        retry.visibility = GONE
+        setStep(Step.PREVIEW)
+        captureHint.text = ui("点拍照，打开相机拍下要识别的文字", "Tap shutter to open the camera and photograph the text")
+        captureHint.visibility = VISIBLE
+        shutter.visibility = VISIBLE
+        shutter.text = ui("拍照", "Photo")
+    }
+
+    /** Entry point used by the host's permission-resume callback. */
+    internal fun resumeAfterPermission(granted: Boolean) {
+        if (granted) onCameraPermissionGranted() else begin()
+    }
+
+    /**
+     * Capture entry point. In production the shutter hands off to the
+     * dedicated foreground capture activity (permission + live preview +
+     * OCR) which publishes back through [ImePhotoCaptureBus]; tests inject
+     * a fake [ImeCameraPreview] via [captureFactory] instead.
+     */
+    internal fun capture() {
+        if (busy || step == Step.RESULT) return
+        val preview = camera ?: captureFactoryOrNull()
+        if (preview != null) {
+            camera = preview
+            cameraStarted = true
+            busy = true
+            setStep(Step.BUSY)
+            captureHint.text = ui("识别中…", "Recognising…")
+            captureHint.visibility = VISIBLE
+            preview.capture({ bitmap -> recognize(bitmap) }, { error ->
+                busy = false
+                setStep(Step.PREVIEW)
+                block(error)
+            })
             return
         }
-        camera = preview
-        if (cameraStarted) return
-        cameraStarted = true
-        preview.start(previewView) { error ->
-            // A failed start must not wedge the retry button: the camera is
-            // released so begin() can create a fresh preview on retry.
-            cameraStarted = false
-            runCatching { preview.release() }
-            if (camera === preview) camera = null
-            if (step != Step.RESULT) block(error)
+        busy = true
+        setStep(Step.BUSY)
+        captureHint.text = ui("正在打开相机…", "Opening camera…")
+        captureHint.visibility = VISIBLE
+        runCatching { onTakePhoto() }.onFailure {
+            busy = false
+            setStep(Step.PREVIEW)
+            block(ui("无法打开相机，请检查相机权限或设备", "Cannot open the camera; check permission or hardware"))
         }
     }
 
-    /** Captures one frame, then asks the OCR engine for text blocks. */
-    internal fun capture() {
-        if (busy || step == Step.RESULT) return
-        val preview = camera ?: return
-        busy = true
-        setStep(Step.BUSY)
-        captureHint.text = ui("识别中…", "Recognising…")
-        captureHint.visibility = VISIBLE
-        preview.capture({ bitmap -> recognize(bitmap) }, { error ->
-            busy = false
-            setStep(Step.PREVIEW)
-            block(error)
-        })
+    private fun captureFactoryOrNull(): ImeCameraPreview? =
+        runCatching { captureFactory() }.getOrNull()
+
+    /** Result delivered by the capture activity via [ImePhotoCaptureBus]. */
+    internal fun onCaptureOutcome(outcome: ImePhotoCaptureBus.Outcome) {
+        when (outcome) {
+            is ImePhotoCaptureBus.Outcome.Recognized -> {
+                busy = false
+                capturedBitmap?.recycle()
+                capturedBitmap = outcome.bitmap
+                thumbnailView.setImageBitmap(outcome.bitmap)
+                thumbnailView.visibility = VISIBLE
+                previewView.visibility = GONE
+                if (outcome.blocks.isEmpty()) {
+                    setStep(Step.PREVIEW)
+                    shutter.visibility = VISIBLE
+                    shutter.text = ui("重拍", "Retake")
+                    showMessage(ui("未识别到文字，请调整角度后重拍", "No text found. Adjust the angle and retake."))
+                } else {
+                    showBlocks(outcome.blocks)
+                }
+            }
+            ImePhotoCaptureBus.Outcome.Cancelled -> {
+                busy = false
+                setStep(Step.PREVIEW)
+                thumbnailView.visibility = GONE
+                shutter.visibility = VISIBLE
+                shutter.text = ui("拍照", "Photo")
+            }
+            is ImePhotoCaptureBus.Outcome.Failed -> {
+                busy = false
+                setStep(Step.PREVIEW)
+                showMessage(outcome.message)
+            }
+        }
     }
 
     private fun recognize(bitmap: Bitmap) {
@@ -407,6 +476,9 @@ internal class ImeCameraOcrOverlay(
         camera?.release()
         camera = null
         cameraStarted = false
+        capturedBitmap?.recycle()
+        capturedBitmap = null
+        thumbnailView.setImageBitmap(null)
     }
 
     override fun onDetachedFromWindow() {
