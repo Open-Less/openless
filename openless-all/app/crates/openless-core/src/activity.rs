@@ -81,12 +81,25 @@ pub(crate) fn totals(sources: &BTreeMap<String, DayStats>) -> DayStats {
 /// unavailable, e.g. non-Linux platforms and unit tests with no
 /// applications installed; it only fires when the generic index has
 /// no entry for the name.)
+fn legacy_localized_activity_display(key: &str) -> Option<&'static str> {
+    match key {
+        "googlechrome" | "comgooglechrome" => Some("谷歌浏览器"),
+        _ => None,
+    }
+}
+
 pub fn canonical_activity_app_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return None;
     }
     if let Some(app) = crate::desktop_apps::DesktopAppIndex::load_default().resolve(trimmed) {
+        if let Some(display) = crate::desktop_apps::normalize_app_key(&app.app_id)
+            .as_deref()
+            .and_then(legacy_localized_activity_display)
+        {
+            return Some(display.to_string());
+        }
         return Some(app.display_name.clone());
     }
     normalized_activity_key(trimmed).map(|key| match key.as_str() {
@@ -120,6 +133,9 @@ fn activity_group_key(name: &str) -> Option<String> {
 }
 
 fn canonical_activity_display(key: &str, fallback: &str) -> String {
+    if let Some(display) = legacy_localized_activity_display(key) {
+        return display.to_string();
+    }
     if let Some(app) = crate::desktop_apps::DesktopAppIndex::load_default()
         .apps()
         .iter()
@@ -129,10 +145,7 @@ fn canonical_activity_display(key: &str, fallback: &str) -> String {
     {
         return app.display_name.clone();
     }
-    match key {
-        "googlechrome" | "comgooglechrome" => "谷歌浏览器".to_string(),
-        _ => fallback.trim().to_string(),
-    }
+    fallback.trim().to_string()
 }
 
 fn activity_display_score(name: &str) -> i32 {

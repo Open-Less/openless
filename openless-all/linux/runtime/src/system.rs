@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use openless_core::desktop_apps::DesktopAppIndex;
+
 use serde_json::{json, Value};
 
 use crate::{find_recording, required_str, Host};
@@ -132,108 +134,73 @@ fn pick_via_cli_dialog(picker: Picker<'_>) -> Result<Option<PathBuf>, String> {
 }
 
 pub fn app_icons(names: impl IntoIterator<Item = String>) -> BTreeMap<String, String> {
-    let requested: Vec<_> = names.into_iter().take(64).collect();
+    let requested: Vec<String> = names.into_iter().take(64).collect();
     if requested.is_empty() {
         return BTreeMap::new();
     }
-    let mut dirs = Vec::new();
-    if let Some(home) = std::env::var_os("XDG_DATA_HOME") {
-        dirs.push(PathBuf::from(home));
-    } else if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(PathBuf::from(home).join(".local/share"));
-    }
-    dirs.extend(
-        std::env::var_os("XDG_DATA_DIRS")
-            .map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
-            .unwrap_or_else(|| vec!["/usr/local/share".into(), "/usr/share".into()]),
-    );
+    app_icons_for_dirs(&requested, &DesktopAppIndex::default_dirs())
+}
+
+/// Resolve every requested name/id through the generic `.desktop` index first,
+/// so localized display names (`谷歌浏览器`, `Visual Studio Code`), process
+/// names (`google-chrome`), `linux:`-prefixed ids and desktop stems all reach
+/// the same canonical entry and its `Icon=` value.
+fn app_icons_for_dirs(requested: &[String], dirs: &[PathBuf]) -> BTreeMap<String, String> {
+    let index = DesktopAppIndex::from_dirs(dirs);
     let mut result = BTreeMap::new();
-    for directory in &dirs {
-        let Ok(entries) = std::fs::read_dir(directory.join("applications")) else {
+    for key in requested {
+        let Some(app) = index.resolve(key) else {
             continue;
         };
-        for entry in entries.flatten().take(4096) {
-            let path = entry.path();
-            if path.extension().and_then(|x| x.to_str()) != Some("desktop") {
-                continue;
-            }
-            if std::fs::metadata(&path).is_ok_and(|m| m.len() > 128 * 1024) {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let mut section = false;
-            let (mut name, mut icon, mut class) = ("", "", "");
-            for line in text.lines() {
-                if line.starts_with('[') {
-                    section = line == "[Desktop Entry]";
-                }
-                if !section {
-                    continue;
-                }
-                if let Some(value) = line.strip_prefix("Name=") {
-                    name = value;
-                }
-                if let Some(value) = line.strip_prefix("Icon=") {
-                    icon = value;
-                }
-                if let Some(value) = line.strip_prefix("StartupWMClass=") {
-                    class = value;
-                }
-            }
-            let stem = path
-                .file_stem()
-                .and_then(|x| x.to_str())
-                .unwrap_or_default();
-            let matching: Vec<_> = requested
-                .iter()
-                .filter(|key| {
-                    let id = key
-                        .strip_prefix("linux:")
-                        .unwrap_or(key)
-                        .trim_end_matches(".desktop");
-                    [name, class, stem].iter().any(|candidate| {
-                        !candidate.is_empty() && candidate.eq_ignore_ascii_case(id)
-                    })
-                })
-                .collect();
-            if matching.is_empty() || icon.is_empty() {
-                continue;
-            }
-            let mut paths = Vec::new();
-            if Path::new(icon).is_absolute() {
-                paths.push(PathBuf::from(icon));
-            } else if !icon.contains(['/', '\\']) && !icon.starts_with('.') {
-                for dir in &dirs {
-                    for size in ["64x64", "48x48", "128x128", "32x32"] {
-                        paths.push(dir.join(format!(
-                            "icons/hicolor/{size}/apps/{}.png",
-                            icon.trim_end_matches(".png")
-                        )));
-                    }
-                    paths.push(dir.join(format!("pixmaps/{}.png", icon.trim_end_matches(".png"))));
-                }
-            }
-            for file in paths {
-                if !std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024) {
-                    continue;
-                }
-                let Ok(bytes) = std::fs::read(file) else {
-                    continue;
-                };
-                if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                    continue;
-                }
-                let data = format!("data:image/png;base64,{}", crate::base64_encode(&bytes));
-                for key in &matching {
-                    result.entry((*key).clone()).or_insert_with(|| data.clone());
-                }
-                break;
-            }
-        }
+        let Some(icon) = app
+            .icon
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let Some(data) = icon_data_uri(icon, dirs) else {
+            continue;
+        };
+        result.entry(key.clone()).or_insert(data);
     }
     result
+}
+
+fn icon_data_uri(icon: &str, dirs: &[PathBuf]) -> Option<String> {
+    let mut paths = Vec::new();
+    if Path::new(icon).is_absolute() {
+        paths.push(PathBuf::from(icon));
+    } else if !icon.contains(['/', '\\']) && !icon.starts_with('.') {
+        let name = icon.trim_end_matches(".png");
+        for dir in dirs {
+            for size in ["64x64", "48x48", "128x128", "32x32"] {
+                paths.push(dir.join(format!("icons/hicolor/{size}/apps/{name}.png")));
+            }
+            paths.push(dir.join(format!("pixmaps/{name}.png")));
+        }
+    }
+    for file in paths {
+        let metadata = match std::fs::metadata(&file) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if !metadata.is_file() || metadata.len() > 1024 * 1024 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            continue;
+        }
+        return Some(format!(
+            "data:image/png;base64,{}",
+            crate::base64_encode(&bytes)
+        ));
+    }
+    None
 }
 
 pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Result<Value, String>> {
@@ -404,6 +371,10 @@ mod tests {
             selection_preview_pending: Default::default(),
             voice_edit: Arc::new(crate::voice_edit::VoiceEdit::default()),
             text_access: Default::default(),
+            insertion_priority: Default::default(),
+            overlay_priority: Default::default(),
+            active_app_priority: Default::default(),
+            selection_priority: Default::default(),
             global_shortcuts: Default::default(),
             x11_hotkeys_active: Default::default(),
             mic_monitor: Arc::new(Mutex::new(None)),
@@ -480,5 +451,54 @@ mod tests {
             selection(0, b"/tmp/selected file.zip\n").unwrap().unwrap(),
             Path::new("/tmp/selected file.zip")
         );
+    }
+
+    #[test]
+    fn localized_and_alias_names_resolve_to_the_same_desktop_icon() {
+        let base = std::env::temp_dir().join(format!(
+            "openless-app-icons-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let share = base.join("share");
+        let apps = share.join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(
+            apps.join("google-chrome.desktop"),
+            "[Desktop Entry]\nName=Google Chrome\nName[zh_CN]=谷歌浏览器\nIcon=google-chrome\nExec=/usr/bin/google-chrome-stable %U\nStartupWMClass=google-chrome\n",
+        )
+        .unwrap();
+        std::fs::write(
+            apps.join("com.google.Chrome.desktop"),
+            "[Desktop Entry]\nName=Google Chrome\nName[zh_CN]=谷歌浏览器\nIcon=google-chrome\nExec=/usr/bin/google-chrome-stable %U\nStartupWMClass=google-chrome\nNoDisplay=true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            apps.join("org.gnome.TextEditor.desktop"),
+            "[Desktop Entry]\nName=Text Editor\nName[zh_CN]=文本编辑器\nIcon=org.gnome.TextEditor\nExec=gnome-text-editor %U\nStartupWMClass=org.gnome.TextEditor\n",
+        )
+        .unwrap();
+        let icon = share.join("icons/hicolor/64x64/apps");
+        std::fs::create_dir_all(&icon).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nfixture-icon";
+        std::fs::write(icon.join("google-chrome.png"), png).unwrap();
+        std::fs::write(icon.join("org.gnome.TextEditor.png"), png).unwrap();
+        let requested = vec![
+            "谷歌浏览器".to_string(),
+            "Google Chrome".to_string(),
+            "linux:google-chrome".to_string(),
+            "com.google.Chrome".to_string(),
+            "文本编辑器".to_string(),
+            "linux:org.gnome.TextEditor".to_string(),
+            "no-such-app".to_string(),
+        ];
+        let icons = app_icons_for_dirs(&requested, &[share]);
+        assert!(!icons.contains_key("no-such-app"));
+        for key in &requested[..6] {
+            let data = icons
+                .get(key)
+                .unwrap_or_else(|| panic!("localized/alias key {key} must resolve to icon"));
+            assert!(data.starts_with("data:image/png;base64,"), "{key}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -23,6 +23,55 @@
 //!   -> `Unavailable`: callers must not spin up an XWayland client as a
 //!   fallback. The overlay is simply not shown.
 
+use openless_core::{
+    default_linux_overlay_backend_priority, normalize_linux_overlay_backend_priority,
+    LinuxOverlayBackend,
+};
+use std::sync::{Arc, LazyLock, RwLock};
+
+/// Live, user-reorderable floating-window backend priority. The Linux runtime
+/// updates it whenever preferences change, and `floating_backend_for_environment`
+/// reads it on every resolution so reordering takes effect without a restart.
+#[derive(Clone)]
+pub struct OverlayBackendPriorityHandle {
+    inner: Arc<RwLock<Vec<LinuxOverlayBackend>>>,
+}
+impl Default for OverlayBackendPriorityHandle {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(default_linux_overlay_backend_priority())),
+        }
+    }
+}
+impl OverlayBackendPriorityHandle {
+    pub fn new(initial: Vec<LinuxOverlayBackend>) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(normalize_linux_overlay_backend_priority(
+                &initial,
+            ))),
+        }
+    }
+    pub fn set(&self, priority: &[LinuxOverlayBackend]) {
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = normalize_linux_overlay_backend_priority(priority);
+        }
+    }
+    pub fn get(&self) -> Vec<LinuxOverlayBackend> {
+        self.inner
+            .read()
+            .map(|guard| normalize_linux_overlay_backend_priority(&guard))
+            .unwrap_or_else(|_| default_linux_overlay_backend_priority())
+    }
+}
+static OVERLAY_BACKEND_PRIORITY: LazyLock<OverlayBackendPriorityHandle> =
+    LazyLock::new(OverlayBackendPriorityHandle::default);
+
+/// Process-wide live overlay priority handle updated by the runtime when
+/// preferences change.
+pub fn overlay_backend_priority() -> OverlayBackendPriorityHandle {
+    OVERLAY_BACKEND_PRIORITY.clone()
+}
+
 /// Which native backend a floating window must use on this desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloatingBackend {
@@ -51,17 +100,46 @@ pub fn floating_backend(
     x11_display: Option<&str>,
     layer_shell_advertised: Option<bool>,
 ) -> FloatingBackend {
-    if non_empty(wayland_display) {
-        if layer_shell_advertised == Some(true) {
-            FloatingBackend::WaylandLayerShell
-        } else {
-            FloatingBackend::WaylandXdgToplevel
-        }
-    } else if non_empty(x11_display) {
-        FloatingBackend::X11Popup
-    } else {
-        FloatingBackend::Unavailable
+    floating_backend_with_priority(
+        wayland_display,
+        x11_display,
+        layer_shell_advertised,
+        &default_linux_overlay_backend_priority(),
+    )
+}
+
+/// Decide the floating-window backend from session facts and the user's
+/// drag-reordered `linuxOverlayBackendPriority`. Unavailable backends for the
+/// current session are skipped (a Wayland session never picks XWayland); if
+/// nothing in the list is available the overlay is unavailable.
+pub fn floating_backend_with_priority(
+    wayland_display: Option<&str>,
+    x11_display: Option<&str>,
+    layer_shell_advertised: Option<bool>,
+    priority: &[LinuxOverlayBackend],
+) -> FloatingBackend {
+    let wayland = non_empty(wayland_display);
+    let x11 = non_empty(x11_display);
+    if !wayland && !x11 {
+        return FloatingBackend::Unavailable;
     }
+    for backend in normalize_linux_overlay_backend_priority(priority) {
+        let available = match backend {
+            LinuxOverlayBackend::WaylandLayerShell => {
+                wayland && layer_shell_advertised == Some(true)
+            }
+            LinuxOverlayBackend::WaylandXdgToplevel => wayland,
+            LinuxOverlayBackend::X11Popup => !wayland && x11,
+        };
+        if available {
+            return match backend {
+                LinuxOverlayBackend::WaylandLayerShell => FloatingBackend::WaylandLayerShell,
+                LinuxOverlayBackend::WaylandXdgToplevel => FloatingBackend::WaylandXdgToplevel,
+                LinuxOverlayBackend::X11Popup => FloatingBackend::X11Popup,
+            };
+        }
+    }
+    FloatingBackend::Unavailable
 }
 
 impl FloatingBackend {
@@ -104,7 +182,12 @@ pub fn floating_backend_for_environment() -> FloatingBackend {
     } else {
         None
     };
-    floating_backend(wayland.as_deref(), x11.as_deref(), advertised)
+    floating_backend_with_priority(
+        wayland.as_deref(),
+        x11.as_deref(),
+        advertised,
+        &overlay_backend_priority().get(),
+    )
 }
 
 #[cfg(test)]
@@ -156,6 +239,81 @@ mod tests {
             assert_eq!(backend, FloatingBackend::Unavailable);
             assert!(!backend.supports_overlay());
         }
+    }
+
+    #[test]
+    fn priority_reorders_available_backends_and_skips_unavailable_ones() {
+        use LinuxOverlayBackend::*;
+        // User drags xdg-toplevel above layer-shell on a layer-shell Wayland session.
+        assert_eq!(
+            floating_backend_with_priority(
+                Some("wayland-1"),
+                Some(":0"),
+                Some(true),
+                &[WaylandXdgToplevel, WaylandLayerShell, X11Popup],
+            ),
+            FloatingBackend::WaylandXdgToplevel
+        );
+        // Reordering does not make an unavailable backend usable.
+        assert_eq!(
+            floating_backend_with_priority(
+                Some("wayland-1"),
+                Some(":0"),
+                Some(false),
+                &[WaylandLayerShell, WaylandXdgToplevel, X11Popup],
+            ),
+            FloatingBackend::WaylandXdgToplevel
+        );
+        // XWayland is never chosen on Wayland, even when X11Popup is first.
+        assert_eq!(
+            floating_backend_with_priority(
+                Some("wayland-1"),
+                Some(":0"),
+                Some(true),
+                &[X11Popup, WaylandLayerShell, WaylandXdgToplevel],
+            ),
+            FloatingBackend::WaylandLayerShell
+        );
+        // X11 sessions always resolve to the native popup backend.
+        assert_eq!(
+            floating_backend_with_priority(
+                None,
+                Some(":0"),
+                None,
+                &[WaylandLayerShell, WaylandXdgToplevel, X11Popup],
+            ),
+            FloatingBackend::X11Popup
+        );
+        // Headless stays unavailable regardless of order.
+        assert_eq!(
+            floating_backend_with_priority(
+                None,
+                None,
+                Some(true),
+                &[WaylandXdgToplevel, WaylandLayerShell, X11Popup],
+            ),
+            FloatingBackend::Unavailable
+        );
+    }
+
+    #[test]
+    fn priority_handle_normalizes_and_updates_live() {
+        let handle = OverlayBackendPriorityHandle::new(vec![
+            LinuxOverlayBackend::X11Popup,
+            LinuxOverlayBackend::X11Popup,
+        ]);
+        assert_eq!(
+            handle.get(),
+            vec![
+                LinuxOverlayBackend::X11Popup,
+                LinuxOverlayBackend::WaylandLayerShell,
+                LinuxOverlayBackend::WaylandXdgToplevel,
+            ]
+        );
+        assert_eq!(
+            OverlayBackendPriorityHandle::default().get(),
+            default_linux_overlay_backend_priority()
+        );
     }
 
     #[test]

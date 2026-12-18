@@ -131,6 +131,7 @@ fn frozen_v1_registry_keeps_composition_classification_and_exact_device_profile_
         "hotkey", "dictationHotkey", "microphoneDeviceName", "useSystemProxy", "insertAtCurrentCursor",
         "restoreClipboardAfterPaste", "pasteShortcut", "allowNonTsfInsertionFallback",
         "windowsInsertionMode", "linuxInsertionBackendPriority", "windowsSendInputNewlineMode", "macosNewlineMode",
+        "linuxOverlayBackendPriority", "linuxActiveAppBackendPriority", "linuxSelectionBackendPriority",
         "windowsSendInputInsertionOnly", "windowsShowOpenlessInKeyboardList",
         concat!("qa", "Hotkey"), "qaCompanionKey", "dictationReferencesEnabled",
         "qaShortcutBehavior", "quickNoteHotkey", "selectionPolishHotkey", "customComboHotkey",

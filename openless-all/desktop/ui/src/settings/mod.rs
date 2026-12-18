@@ -53,6 +53,7 @@ pub struct Settings {
     keys: shortcuts::Shortcuts,
     remote: remote::Remote,
     mic: microphone::Microphone,
+    general: general::General,
     pub(crate) privacy: privacy::Privacy,
     preview: Option<Entity<crate::capsule::Preview>>,
     pub result_index: usize,

@@ -61,7 +61,11 @@ mod global_shortcuts;
 #[cfg(target_os = "linux")]
 mod x11_hotkeys;
 #[cfg(target_os = "linux")]
-pub use active_window::{active_app_metadata, detect_active_input_app, detect_active_program, window_inventory, ActiveApp};
+pub use active_window::{
+    active_app_backend_priority, active_app_metadata, active_app_metadata_with_priority,
+    detect_active_input_app, detect_active_program, window_inventory, ActiveApp,
+    ActiveAppBackendPriorityHandle,
+};
 #[cfg(target_os = "linux")]
 pub use clipboard_fallback::{
     clipboard_candidates, clipboard_tool_present, copy_to_system_clipboard, read_primary_selection, ClipboardBackend,
@@ -73,7 +77,10 @@ pub use global_shortcuts::GlobalShortcuts;
 #[cfg(target_os = "linux")]
 pub use x11_hotkeys::{should_enable_x11_fallback, x11_channel_applicable, X11HotkeyListener};
 #[cfg(target_os = "linux")]
-pub use floating_window::{floating_backend, floating_backend_for_environment, FloatingBackend};
+pub use floating_window::{
+    floating_backend, floating_backend_for_environment, floating_backend_with_priority,
+    overlay_backend_priority, FloatingBackend, OverlayBackendPriorityHandle,
+};
 #[cfg(target_os = "linux")]
 pub use text_access::{EditableField, EditableSelection, TextAccess};
 #[cfg(target_os = "linux")]
@@ -168,7 +175,7 @@ pub use resources::{
     FCITX_PLUGIN_LIBRARY,
 };
 pub use runtime::{LinuxNativeRuntime, LinuxRuntimePumpResult};
-pub use selection::LinuxSelectionRuntime;
+pub use selection::{selection_backend_priority, LinuxSelectionRuntime, SelectionBackendPriorityHandle};
 pub use settings::{
     is_bare_modifier_binding, shortcut_display_label, shortcut_to_raw, LinuxSettingsEffects, LinuxSettingsRuntime,
 };

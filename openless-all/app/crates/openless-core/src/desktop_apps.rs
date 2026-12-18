@@ -55,6 +55,10 @@ impl DesktopEntry {
 pub struct CanonicalDesktopApp {
     /// Canonical desktop stem (icon-lookup identifier).
     pub app_id: String,
+    /// Shortest program-like identifier in the cluster (a stem,
+    /// `StartupWMClass`, or `Exec` basename, lowercased), stable across
+    /// source spellings for activity/input-app identity.
+    pub program_id: String,
     /// Display name (`Name[zh_CN]` preferred, else `Name`, else stem).
     pub display_name: String,
     pub icon: Option<String>,
@@ -288,6 +292,47 @@ impl DesktopAppIndex {
                 .display_name()
                 .map(str::to_string)
                 .unwrap_or_else(|| canon.stem.clone());
+            // Pick a stable program-like identifier from the cluster. The
+            // shortest normalized identifier (stems, StartupWMClass, Exec
+            // basename) maps every source spelling to the same identity while
+            // preferring the program name over reverse-DNS desktop stems and
+            // long executable variants (e.g. `google-chrome` over
+            // `com.google.Chrome` / `google-chrome-stable`, `code` over
+            // `com.microsoft.VSCode`).
+            let mut identifiers: Vec<(String, String)> = Vec::new();
+            for &i in &members {
+                let e = &entries[i].0;
+                for raw in [
+                    Some(e.stem.as_str()),
+                    e.startup_wm_class.as_deref(),
+                    e.exec_basename.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let raw = raw
+                        .trim()
+                        .trim_end_matches(".desktop")
+                        .trim();
+                    if raw.is_empty() {
+                        continue;
+                    }
+                    let Some(key) = normalize_app_key(raw) else {
+                        continue;
+                    };
+                    identifiers.push((key, raw.to_ascii_lowercase()));
+                }
+            }
+            let program_id = identifiers
+                .iter()
+                .min_by(|(ka, va), (kb, vb)| {
+                    ka.len()
+                        .cmp(&kb.len())
+                        .then_with(|| ka.cmp(kb))
+                        .then_with(|| va.cmp(vb))
+                })
+                .map(|(_, value)| value.clone())
+                .unwrap_or_else(|| canon.stem.to_ascii_lowercase());
             let icon = members
                 .iter()
                 .filter_map(|&i| entries[i].0.icon.clone())
@@ -297,6 +342,7 @@ impl DesktopAppIndex {
             let icon = canon.icon.clone().or(icon);
             apps.push(CanonicalDesktopApp {
                 app_id: canon.stem.clone(),
+                program_id,
                 display_name: display,
                 icon,
                 alias_keys,
@@ -313,6 +359,18 @@ impl DesktopAppIndex {
             }
             if let Some(k) = normalize_app_key(&app.icon.clone().unwrap_or_default()) {
                 by_key.entry(k).or_insert(idx);
+            }
+            // Historical localized label for Chrome rows persisted before
+            // the generic index existed. Even when the installed desktop
+            // entry lacks `Name[zh_CN]`, the legacy Chinese display name must
+            // still resolve to the same cluster for icon lookup/grouping.
+            if matches!(
+                normalize_app_key(&app.app_id).as_deref(),
+                Some("googlechrome" | "comgooglechrome")
+            ) {
+                if let Some(k) = normalize_app_key("谷歌浏览器") {
+                    by_key.entry(k).or_insert(idx);
+                }
             }
         }
         Self { apps, by_key }
