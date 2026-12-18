@@ -20,6 +20,14 @@ use crate::config::TaskSpawner;
 use crate::ports::TextStreamSink;
 
 pub const MODEL: &str = "gemini-3.5-transcribe-live";
+/// Drop-in successor of [`MODEL`]; same Live API setup shape.
+pub const TRANSCRIBE_LIVE_1_MODEL: &str = "gemini-transcribe-live-1";
+pub const MODELS: &[&str] = &[MODEL, TRANSCRIBE_LIVE_1_MODEL];
+
+/// Whether `model` must use the Live WebSocket instead of batch Interactions.
+pub fn is_live_model(model: &str) -> bool {
+    MODELS.contains(&model.trim())
+}
 const CHUNK_BYTES: usize = 3_200;
 const MAX_AUDIO_BYTES: usize = 32_000 * 600;
 const QUEUE_FRAMES: usize = MAX_AUDIO_BYTES / CHUNK_BYTES + 2;
@@ -32,6 +40,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct GeminiLiveConfig {
     pub api_key: String,
     pub base_url: String,
+    /// One of [`MODELS`]; blank falls back to [`MODEL`].
+    pub model: String,
     pub languages: Vec<String>,
     pub hotwords: Vec<String>,
     pub mode: TranscriptionMode,
