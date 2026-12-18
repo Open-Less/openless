@@ -279,6 +279,7 @@ class ImeBottomRowAcceptanceTest {
         val time = android.os.SystemClock.uptimeMillis()
         val down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, back.width/2f+back.left, back.height/2f+back.top, 0)
         try { panel.dispatchTouchEvent(down) } finally { down.recycle() }
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
         assertEquals("niha", preedit.text.toString())
         // ...and the matching decoder reply ("niha") is adopted, not the trimmed
         // echo resurrected beyond it.
