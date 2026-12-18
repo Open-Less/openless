@@ -58,6 +58,12 @@ object OpenLessPermissionBridge {
         requestInFlight.set(false)
     }
 
+    @Keep
+    @JvmStatic
+    fun resolveCameraPermission(granted: Boolean) {
+        Log.i(TAG, "CAMERA permission completed granted=$granted")
+    }
+
     /** Thread-safe overlay permission check for Rust JNI and native UI threads. */
     @Keep
     @JvmStatic

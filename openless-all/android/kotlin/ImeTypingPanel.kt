@@ -60,6 +60,7 @@ internal class ImeTypingPanel(
     private val onDirectKey: (String) -> Unit = { onAction(ImeKeyAction.Text(it)) },
     private val onPreeditCursor: (Int) -> Boolean = { false },
     private val onClipboard: () -> Unit = {},
+    private val onCameraOcr: () -> Unit = {},
     private val onKeyboardChoice: (String) -> Unit = {},
     private val onRequestFeature: (String) -> ImeLiveSession? = { null },
     private val onExitFeature: () -> Unit = {},
@@ -369,6 +370,7 @@ internal class ImeTypingPanel(
             "language" -> onAction(ImeKeyAction.Language)
             "kaomoji" -> openEmojiPanel()
             "clipboard" -> onClipboard()
+            "camera" -> onCameraOcr()
             "computer" -> showComputerInputPanel()
             "customize" -> showToolbarEditor()
             "modes" -> showLocal(ImeKeyboardPicker(context, palette, selectedKeyboard()) { choice ->

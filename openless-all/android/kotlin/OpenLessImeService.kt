@@ -1691,6 +1691,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 typingPanel?.openTool("symbols")
             }
             "clipboard" -> selectInputMode(InputMode.CLIPBOARD)
+            "camera" -> { showCameraOcrOverlay(); return }
             "settings" -> openKeyboardSettings()
             "system" -> (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker()
             "modes" -> {
@@ -1912,6 +1913,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 true
             },
             onClipboard = { if(!dictationEditingLocked()) selectInputMode(InputMode.CLIPBOARD) },
+            onCameraOcr = ::showCameraOcrOverlay,
             onKeyboardChoice = ::selectKeyboardChoice,
             selectedKeyboard = { pickerSelection ?: selectedKeyboardChoice() },
             onRequestFeature = ::requestTypingFeature,
@@ -2888,6 +2890,90 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (chooseStyle) ImeStylePicker.choose(panel, ::valid, ::generate) else generate(null)
     }
 
+    private var cameraOcrPopup: android.widget.PopupWindow? = null
+    private var cameraOcrOverlay: ImeCameraOcrOverlay? = null
+
+    /** Toolbar "拍照输入": centred OCR overlay over the current keyboard. */
+    internal fun showCameraOcrOverlay() {
+        if (dictationEditingLocked() || liveQuarantined || isSensitiveField(currentInputEditorInfo)) {
+            OpenLessNativeNotice.makeText(this, ui("当前输入框不允许拍照输入", "Photo input is unavailable in this field"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (cameraOcrPopup != null) {
+            dismissCameraOcr()
+            return
+        }
+        val anchor: android.view.View = typingPanel ?: surfaceHost ?: return
+        if (!anchor.isShown) return
+        val overlay = ImeCameraOcrOverlay(
+            this, keyboardPalette(), ImeNativeOcrEngine(this), { ImeCamera2Preview(this) }, englishUi,
+            insert = ::insertOcrText,
+            polish = ::polishOcrText,
+            notice = { OpenLessNativeNotice.makeText(this, it, Toast.LENGTH_SHORT).show() },
+            requestPermission = { ImeCameraPermission.granted(this) || ImeCameraPermission.ensure(this) },
+            requestClose = ::dismissCameraOcr,
+        )
+        val popup = ImeCameraOcrHost.show(anchor, overlay)
+        if (popup == null) {
+            OpenLessNativeNotice.makeText(this, ui("无法打开拍照输入", "Cannot open photo input"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        cameraOcrOverlay = overlay
+        cameraOcrPopup = popup
+        overlay.begin()
+    }
+
+    private fun dismissCameraOcr() {
+        val popup = cameraOcrPopup ?: return
+        cameraOcrPopup = null
+        cameraOcrOverlay = null
+        runCatching { popup.dismiss() }
+    }
+
+    /** Only inserts what the user ticked; failures keep the overlay open. */
+    private fun insertOcrText(text: String): Boolean {
+        if (!liveHandoff()) return false
+        val connection = currentInputConnection ?: return false
+        return runCatching { connection.commitText(text, 1) == true }.getOrDefault(false)
+    }
+
+    /** "润色后上屏" reuses the local polish pipeline; no new network surface. */
+    private fun polishOcrText(text: String, done: (String?) -> Unit) {
+        if (text.toByteArray(Charsets.UTF_8).size > 4096) { done(null); return }
+        if (!isBackendReady()) {
+            ensureBackendReady()
+            done(null)
+            return
+        }
+        val epoch = sessionEpoch
+        java.util.concurrent.CompletableFuture.supplyAsync<String?> {
+            val id = java.util.UUID.randomUUID().toString()
+            fun control(action: String, args: org.json.JSONObject = org.json.JSONObject()): String? {
+                args.put("id", id).put("action", action)
+                val response = org.json.JSONObject(OpenLessNative.nativeInvoke("ime_clipboard_polish_control", args.toString()))
+                check(response.optBoolean("ok")) { "OCR polish $action failed" }
+                return if (response.isNull("value")) null else response.getString("value")
+            }
+            try {
+                control("start", org.json.JSONObject().put("text", text))
+                var polished: String? = null
+                while (polished == null) {
+                    val polled = control("poll")
+                    if (polled.isNullOrBlank()) Thread.sleep(100L) else polished = polled
+                }
+                polished
+            } catch (error: Exception) {
+                android.util.Log.w("OpenLessIme", "OCR polish failed", error)
+                null
+            } finally {
+                runCatching { control("cancel") }
+            }
+        }.whenComplete { result, error -> handler.post {
+            if (epoch != sessionEpoch) return@post
+            done(if (error == null) result else null)
+        } }
+    }
+
     private fun keyRepeatIntervalMs(): Long {
         return getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
             .getLong("key_haptic_repeat_interval_ms", 60L)
@@ -3372,6 +3458,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        if (!changingPresentationConfiguration) dismissCameraOcr()
         handler.removeCallbacks(mathProbe)
         codePaste.cancel()
         closeHardwareAccessory()
@@ -4810,6 +4897,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * subclass can't call directly through an instance reference.
      */
     private fun hideKeyboardPanel() {
+        dismissCameraOcr()
         keyboardHeader?.cancelInteractions();typingPanel?.cancelInteractions()
         if(recording || processing)cancelDictation()
         requestHideSelf(0)

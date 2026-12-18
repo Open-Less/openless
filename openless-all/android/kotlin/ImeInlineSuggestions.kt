@@ -5,12 +5,12 @@ import java.math.MathContext
 import java.math.RoundingMode
 
 internal data class ImeClipOffer(val timestamp: Long, val text: String) {
-    val preview: String = text.trim().replace(whitespace, " ").let {
-        it.substring(0, it.offsetByCodePoints(0, minOf(160, it.codePointCount(0, it.length))))
-    }
+    // Code-point safe was not enough: a 160th cut could still split a ZWJ
+    // emoji (family/skin-tone sequences) and paint garbage in the chip.
+    val preview: String = ImeGraphemeText.preview(text, PREVIEW_GRAPHEMES)
     companion object {
-        private val whitespace = Regex("\\s+")
         const val TTL = 120_000L
+        private const val PREVIEW_GRAPHEMES = 160
         fun remaining(timestamp: Long, now: Long, consumed: Long): Long =
             if (timestamp > 0 && timestamp != consumed && now - timestamp in 0L until TTL)
                 TTL - (now - timestamp) else 0L

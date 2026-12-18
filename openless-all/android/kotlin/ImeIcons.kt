@@ -75,6 +75,10 @@ internal object ImeIcons {
             "language" -> { canvas.drawCircle(12f,12f,9f,paint);line(7f,15f,10f,7f);line(10f,7f,13f,15f);line(8f,12f,12f,12f);line(16f,8f,16f,16f) }
             "customize" -> { for(y in listOf(6f,12f,18f))line(3f,y,21f,y); canvas.drawCircle(8f,6f,2f,paint);canvas.drawCircle(16f,12f,2f,paint);canvas.drawCircle(9f,18f,2f,paint) }
             "handwriting" -> { line(4f,20f,7f,14f);line(7f,14f,18f,3f);line(18f,3f,21f,6f);line(21f,6f,10f,17f);line(10f,17f,4f,20f);line(4f,22f,21f,22f) }
+            "camera" -> {
+                box(2f,7f,22f,20f); line(8f,7f,10f,4f); line(10f,4f,14f,4f); line(14f,4f,16f,7f)
+                canvas.drawCircle(12f,13.5f,4f,paint); line(5f,10.5f,5f,10.6f)
+            }
             "onehand" -> { box(5f,2f,19f,22f);line(10f,18f,14f,18f);line(12f,7f,8f,11f);line(8f,11f,12f,15f);line(8f,11f,16f,11f) }
             "floating" -> { box(2f,7f,22f,21f);line(8f,3f,16f,3f);line(12f,1f,12f,5f);line(6f,12f,18f,12f);line(7f,16f,17f,16f) }
             "translation" -> { line(3f,5f,14f,5f);line(8f,2f,8f,5f);canvas.drawPath(Path().apply{moveTo(12f,5f);quadTo(11f,12f,3f,16f);moveTo(5f,8f);quadTo(8f,13f,13f,15f)},paint);line(14f,21f,18f,10f);line(18f,10f,22f,21f);line(16f,17f,20f,17f) }

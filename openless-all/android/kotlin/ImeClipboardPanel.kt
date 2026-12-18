@@ -130,7 +130,11 @@ internal class ImeClipboardPanel(
         texts.forEachIndexed { index, text ->
             val entry = saved.getOrNull(index)
             val id = if (entry == null) "ime-clip" else "ime-phrase"
-            val card = button(if (entry?.pinned == true) "↑  $text" else text, "$id-item-$index") {
+            // Preview text is cut on grapheme boundaries: splitting a surrogate
+            // pair / ZWJ emoji here rendered as garbage while the inserted text
+            // (always [text]) stayed correct.
+            val shown = previewText(text)
+            val card = button(if (entry?.pinned == true) "↑  $shown" else shown, "$id-item-$index") {
                 if (rowCurrent(rendered)) {
                     ++actionGeneration
                     if (entry == null) onPaste(text) else pastePhrase(text)
@@ -229,6 +233,9 @@ internal class ImeClipboardPanel(
         updateRows()
         history.post { if (rendered == generation) history.scrollTo(0, oldScroll) }
     }
+
+    /** Display-only shortening; never used for the value handed to the editor. */
+    private fun previewText(text: String) = ImeGraphemeText.preview(text, PREVIEW_GRAPHEMES)
 
     private fun rowCurrent(rendered: Long) = rendered == generation && isShown && !blocked && overlay == null
 
@@ -444,4 +451,9 @@ internal class ImeClipboardPanel(
 
     private fun ui(zh: String, en: String) = if (englishUi) en else zh
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
+
+    private companion object {
+        /** Two lines of list text; every cluster stays whole at the cut. */
+        const val PREVIEW_GRAPHEMES = 96
+    }
 }
