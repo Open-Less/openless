@@ -1,4 +1,5 @@
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
+import { ImeMetrics } from './ImeMetrics'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeToolIcon } from './ImeToolIcon'
 import { imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
@@ -187,7 +188,7 @@ export struct ImeHeaderBar {
           ForEach([0, 1, 2, 3], (index: number) => {
             Stack() {
               if (this.slotAt(index)) {
-                ImeToolIcon({ glyph: this.slotAt(index), iconSize: 19,
+                ImeToolIcon({ glyph: this.slotAt(index), iconSize: ImeMetrics.TOOLBAR_ICON,
                   accent: this.panel === imeTool(this.slotAt(index)).panel })
               }
             }.width(30).height(30).borderRadius(15).backgroundColor(ImeTheme.key)

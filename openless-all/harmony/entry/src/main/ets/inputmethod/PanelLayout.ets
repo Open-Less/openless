@@ -103,6 +103,33 @@ class PanelLayout {
     return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min;
   }
 
+  /** Current fixed-panel height in vp; used by the in-keyboard size overlay. */
+  panelHeightVp(): number { return this.panelHeight; }
+
+  /**
+   * Set the fixed-panel height directly (220..420vp, Android's range). Unlike
+   * resizePanel(delta) this is idempotent, so the overlay slider can report an
+   * absolute value on every tick without accumulating drift. Floating keeps
+   * resize(delta)'s scale and voice its small window: both refuse here.
+   */
+  setPanelHeight(heightVp: number): void {
+    if (!Number.isFinite(heightVp)) return;
+    const target = this.clamp(heightVp, 220, 420);
+    if (Math.abs(target - this.panelHeight) < 0.5) return;
+    this.resizePanel(target - this.panelHeight);
+  }
+
+  resetPanelHeight(): void { this.setPanelHeight(DEFAULT_HEIGHT); }
+
+  /** Current floating-panel scale (0.8..1.2); used by the size overlay. */
+  floatingScale(): number { return this.scale; }
+
+  /** Restore the floating panel to scale 1.0 and persist it. */
+  resetFloatingScale(): void {
+    if (Math.abs(this.scale - 1) < 0.001) return;
+    this.resize(1 - this.scale);
+  }
+
   private async apply(): Promise<void> {
     const panel = this.panel;
     if (!panel) return;

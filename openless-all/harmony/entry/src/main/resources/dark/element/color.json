@@ -75,11 +75,11 @@
     },
     {
       "name": "ime_key_shadow",
-      "value": "#8C000000"
+      "value": "#59000000"
     },
     {
       "name": "ime_function_shadow",
-      "value": "#8C000000"
+      "value": "#59000000"
     },
     {
       "name": "ime_key_stroke",
@@ -143,7 +143,7 @@
     },
     {
       "name": "ime_enter_shadow",
-      "value": "#3FFFFFFF"
+      "value": "#59FFFFFF"
     },
     {
       "name": "ime_accent_foreground",

@@ -35,7 +35,8 @@ export struct ImeKey {
     if (this.modeTap) { this.openMode(); return }
     this.tap()
   }
-  // Android numeric layers use a 1 dp shadow strip and a flatter cap; letters use 3 dp.
+  // Kept for source compatibility with the numeric/stroke call sites; the cap
+  // itself no longer paints this as a hard strip (see capShadowOptions).
   @Prop depth: number = ImeMetrics.DEPTH
   // Android insets numeric caps by 2 x 1.5 dp inside the untouched hit box.
   @Prop numeric: boolean = false
@@ -89,10 +90,14 @@ export struct ImeKey {
     return this.color === '#FCFDFD' ? ImeTheme.key : this.color === '#1CC58E' ? ImeTheme.accent : this.color
   }
 
-  private capShadow(): ResourceColor {
-    if (this.pressed || this.flat) return Color.Transparent
-    if (this.color === '#1CC58E') return $r('app.color.ime_enter_shadow')
-    return this.color === '#FCFDFD' ? ImeTheme.shadow : $r('app.color.ime_function_shadow')
+  // Soft bottom elevation instead of a painted strip: a blurred shadow that
+  // falls only below the cap. ArkUI has no shadow-colour-by-theme hook beyond
+  // the colour resource itself, so the same $r resolves per base/dark.
+  private capShadowOptions(): ShadowOptions {
+    if (this.pressed || this.flat) return { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 }
+    const tint: ResourceColor = this.color === '#1CC58E' ? $r('app.color.ime_enter_shadow') :
+      this.color === '#FCFDFD' ? ImeTheme.shadow : $r('app.color.ime_function_shadow')
+    return { radius: this.numeric ? 1.5 : 3, type: ShadowType.COLOR, color: tint, offsetX: 0, offsetY: this.numeric ? 0.5 : 1 }
   }
 
   private capStroke(): ResourceColor {
@@ -310,18 +315,15 @@ export struct ImeKey {
 
   build() {
     Stack() {
-      // Cap plus a hard bottom strip (Android shadowHeight): the key reads as a
-      // physical cap instead of a flat rectangle with a blurred drop shadow.
-      Column() {
-        Stack() {
-          this.face()
-        }.width('100%').layoutWeight(1).borderRadius(this.capRadius()).backgroundColor(this.cap())
-        .border({ width: this.flat ? 0 : 0.5, color: this.capStroke() })
-        .translate({ y: this.pressed && !this.flat ? 1 : 0 })
-        if (!this.flat) {
-          Row().width('100%').height(this.depth).borderRadius(this.capRadius()).backgroundColor(this.capShadow())
-        }
-      }.width('100%').height('100%')
+      // Soft micro-3D cap: one rounded cap with a blurred bottom shadow only.
+      // Pressing sinks the cap 1vp and drops the shadow, so it reads as travel
+      // rather than as a separate bar glued under the glyph.
+      Stack() {
+        this.face()
+      }.width('100%').height('100%').borderRadius(this.capRadius()).backgroundColor(this.cap())
+      .border({ width: this.flat ? 0 : 0.5, color: this.capStroke() })
+      .shadow(this.capShadowOptions())
+      .translate({ y: this.pressed && !this.flat ? 1 : 0 })
       .padding(this.numeric ? { left: 2, right: 2, top: 1.5, bottom: 1.5 } : { left: 0, right: 0, top: 0, bottom: 0 })
       if (this.preview && this.popup && this.pressed) {
         Text(this.alternate || this.label).fontSize(this.popupSize())

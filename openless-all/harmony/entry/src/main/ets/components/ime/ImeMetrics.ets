@@ -3,7 +3,7 @@
  *
  * Android keeps a single design geometry per layer (ImeKeyGeometry / ImeKeySpec
  * weights) so a 26-key cap, a T9 cap, a symbol cap and the numeric pad agree on
- * gap, radius, shadow depth and glyph size. The three Harmony keyboards used to
+ * gap, radius, shadow and glyph size. The three Harmony keyboards used to
  * carry their own ad-hoc numbers (14/17/18/19/20 vp glyphs, 3 and 6 vp gaps,
  * radius 5.5 and 9), which made the same class of key look different depending
  * on the layer. They now read this table instead.
@@ -15,10 +15,18 @@ export class ImeMetrics {
   static readonly ROW_GAP: number = 6;
   /** Cap corner radius for letter, function, symbol and numeric caps. */
   static readonly RADIUS: number = 5.5;
-  /** Bottom strip that makes a letter/function cap read as a physical key. */
+  /**
+   * Legacy cap-depth values, kept only so existing call sites still compile.
+   * ImeKey no longer paints a bottom strip; the cap carries a soft blurred
+   * shadow instead (see ImeKey.capShadowOptions).
+   */
   static readonly DEPTH: number = 3;
-  /** The numeric pad keeps Android's flat 1 dp strip. */
   static readonly NUMERIC_DEPTH: number = 1;
+  /** Toolbar / tool-page glyph sizes: one scale for header slots and tiles. */
+  static readonly TOOLBAR_ICON: number = 20;
+  static readonly TILE_ICON: number = 24;
+  /** Clearance between the tool-page tiles and the Swiper page dots below them. */
+  static readonly PAGE_DOT_CLEARANCE: number = 28;
   /** Primary glyph of a letter cap. */
   static readonly LETTER: number = 20;
   /** Number row above the 26 letters. */

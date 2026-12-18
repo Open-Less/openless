@@ -28,6 +28,9 @@ import { systemCodeStatus } from '../imeactor/HarmonySystemCode';
 interface InkRequest { strokes: LivePoint[][]; }
 interface InkAnchor { generation: number; end: number; text: string; choices: string[]; }
 interface LiveCapability { ok: boolean; protocol?: number; }
+interface AssistantReply { ok: boolean; text?: string; value?: string; }
+class AssistantFrameCommand { command: string = ''; ticket: string = ''; }
+class AssistantFrame { version: number = 1; request: string = ''; command: AssistantFrameCommand = new AssistantFrameCommand(); }
 
 class InputPanelState {
   actorEnabled: boolean = false;
@@ -157,9 +160,61 @@ class InputSession {
   privacyRestricted():boolean{try{return inputMethodEngine.getInputMethodAbility().getSecurityMode()!==inputMethodEngine.SecurityMode.FULL;}catch(_){return true;}}
   privacyChanged():void{imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());if(this.privacyRestricted()){this.stopLive();this.cancelVoice();}else this.maybeStartLive();}
   private voiceAllowed():boolean{return !this.privacyRestricted()&&imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.liveQuarantined;}
-  actorAiGenerate(operation:string):void{if(this.liveQuarantined||this.privacyRestricted())return;this.live?.generateAi(operation);}
-  actorAiApply(replace:boolean):void{if(!this.liveQuarantined&&!this.privacyRestricted())this.live?.applyAi(replace);}
-  actorAiCancel():void{this.live?.cancelAi();}
+  actorAiGenerate(operation: string): void {
+    if (this.liveQuarantined || this.privacyRestricted()) return;
+    if (this.live) { this.live.generateAi(operation); return; }
+    if (operation !== 'polish' && operation !== 'ask' && operation !== 'expand' && operation !== 'outline') return;
+    if (this.assistantBusy) return;
+    const source = this.assistantSourceText();
+    if (!source) { this.publishStudio('', '请选择文字或先输入草稿（最多1024字）', false, (imeStorage.get<LiveStudio>('actorStudio')?.preview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.status || ''), '', ''); return; }
+    this.assistantSource = source;
+    this.assistantBusy = true;
+    this.publishStudio('', '生成中；不会自动写入', true, (imeStorage.get<LiveStudio>('actorStudio')?.preview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.status || ''), '', '');
+    const polished = this.localPolishText(source);
+    if (polished) {
+      this.assistantBusy = false;
+      this.publishStudio(polished, '仅预览；插入保留选区原文，替换覆盖选区（本地润色）', false, (imeStorage.get<LiveStudio>('actorStudio')?.preview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.status || ''), '', '');
+      return;
+    }
+    const context = this.context;
+    if (!context) { this.assistantBusy = false; this.publishStudio('', '生成失败或已过期；原文保留', false, (imeStorage.get<LiveStudio>('actorStudio')?.preview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.status || ''), '', ''); return; }
+    const cmd = new AssistantFrameCommand(); cmd.command = 'claim_ai'; cmd.ticket = operation; const fr = new AssistantFrame(); fr.request = String(Date.now()); fr.command = cmd; const frame = JSON.stringify(fr);
+    nativeHost.invokeAsync('ime_ai', JSON.stringify({ handle: '', frame, dataDir: context.filesDir + '/openless', cacheDir: context.cacheDir + '/openless' })).then((wire: string) => {
+      let text = '';
+      try { const reply = JSON.parse(wire) as AssistantReply; text = reply.ok ? (reply.value || reply.text || '') : ''; } catch (_) {}
+      this.assistantBusy = false;
+      this.publishStudio(text, text ? '仅预览；插入保留选区原文，替换覆盖选区' : '生成失败或已过期；原文保留', false, (imeStorage.get<LiveStudio>('actorStudio')?.preview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.status || ''), '', '');
+    }).catch(() => {
+      this.assistantBusy = false;
+      this.publishStudio('', '生成失败或已过期；原文保留', false, (imeStorage.get<LiveStudio>('actorStudio')?.preview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.status || ''), '', '');
+    });
+  }
+  actorAiApply(replace: boolean): void {
+    if (this.liveQuarantined || this.privacyRestricted()) return;
+    if (this.live) { this.live.applyAi(replace); return; }
+    const preview = imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || '';
+    if (!preview) return;
+    if (replace && !this.assistantSelection) return;
+    this.applyAssistantText(preview, replace && this.assistantSelection);
+    this.publishStudio('', '已请求一次事务写入', false, (imeStorage.get<LiveStudio>('actorStudio')?.preview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.status || ''), '', '');
+  }
+  actorAiCancel(): void {
+    if (this.live) { this.live.cancelAi(); return; }
+    this.assistantBusy = false;
+    this.publishStudio('', '', false, (imeStorage.get<LiveStudio>('actorStudio')?.preview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.status || ''), '', '');
+  }
+  /** Deterministic local polish used when no LLM channel is configured. */
+  private localPolishText(source: string): string {
+    const trimmed = source.trim();
+    if (!trimmed) return '';
+    let out = trimmed.replace(/\s+/g, ' ');
+    out = out.replace(/([。！？.!?])\s*/g, '$1 ');
+    out = out.replace(/\s+([，。！？、;:：；,.!?])/g, '$1');
+    out = out.replace(/，{2,}/g, '，').replace(/。{2,}/g, '。');
+    out = out.replace(/^([a-z])/, (m: string) => m.toUpperCase());
+    if (!/[。！？.!?]$/.test(out)) out += /[一-鿿]/.test(out) ? '。' : '.';
+    return out === trimmed ? '' : out;
+  }
   private maybeStartLive(): void {
     imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());
     if(!this.cloudSettings||this.actorSettingsPending||this.actorSuspended||this.privacyRestricted()||this.live||this.liveQuarantined||!this.client||!this.context||this.encoding||!imeStorage.get<boolean>('actorEnabled')||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||this.compatibilityEditor||imeStorage.get<string>('voicePhase')!=='idle'||(imeStorage.get<boolean>('pendingCommit')||imeStorage.get<boolean>('writeInFlight')))return;
@@ -232,10 +287,160 @@ class InputSession {
   selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live||!this.liveRows.includes(row)||
     row.consumeStart!==-1||row.consumeEnd!==-1||!row.source||
     row.contentKey!==candidateContentKey(row.source,row.id,row.text,-1,-1))return;this.playKeySound('selection');if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.exposedLiveRows=[];this.liveRows=[];this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
-  actorTranslationLanguage(source:boolean):void{this.live?.cycleTranslationLanguage(source);}
-  actorTranslationSource():void{this.live?.adoptTranslationSource();}
-  actorTranslationCancel():void{this.live?.cancelTranslation();}
-  actorTranslationCommit():void{this.live?.commitTranslation();}
+  // ---- Assistant (polish / translation) fallback ----
+  // The live controller only exists when the experimental actor engine started,
+  // which needs actorEnabled + a semantic-evidence provider API 23 cannot give.
+  // On ordinary fields it stays undefined and every tap used to die silently.
+  // These helpers run the same native work (ime_ai / ime_translate, or the
+  // local phrase table) over the editor selection / current draft directly,
+  // and write only on an explicit Apply/Insert tap.
+  private assistantBusy: boolean = false;
+  private assistantSource: string = '';
+  private assistantSelection: boolean = false;
+  private assistantHadSelection: boolean = false;
+  private assistantDraft: string = '';
+  private assistantLanguageIdx: number = 0;
+  private static readonly ASSISTANT_LANGS: string[] = ['zh', 'en', 'ja', 'ko'];
+  private static readonly ASSISTANT_LOCAL: string[][] = [
+    ['你好', 'hello', 'こんにちは', '안녕하세요'],
+    ['谢谢', 'thank you', 'ありがとう', '감사합니다'],
+    ['再见', 'goodbye', 'さようなら', '안녕히 가세요'],
+    ['早上好', 'good morning', 'おはようございます', '좋은 아침입니다'],
+    ['晚安', 'good night', 'おやすみなさい', '안녕히 주무세요'],
+    ['对不起', 'sorry', 'ごめんなさい', '미안합니다'],
+    ['是', 'yes', 'はい', '네'],
+    ['不是', 'no', 'いいえ', '아니요'],
+    ['我爱你', 'i love you', '愛しています', '사랑해요'],
+    ['请稍等', 'please wait', '少々お待ちください', '잠시 기다려 주세요'],
+    ['多少钱', 'how much', 'いくらですか', '얼마예요'],
+    ['我不明白', "i don't understand", 'わかりません', '이해하지 못했습니다']
+  ];
+  private publishStudio(aiPreview: string, aiStatus: string, aiBusy: boolean, preview: string, status: string, source: string, target: string): void {
+    const cur: LiveStudio = imeStorage.get<LiveStudio>('actorStudio') ??
+      { raw: '', source: 'zh', target: 'en', preview: '', status: '', ink: [] } as LiveStudio;
+    const next: LiveStudio = { aiSource: cur.aiSource, aiPreview: aiPreview, aiStatus: aiStatus, aiSelection: cur.aiSelection, aiBusy: aiBusy, raw: cur.raw, source: source !== '' ? source : cur.source, target: target !== '' ? target : cur.target, preview: preview, status: status, ink: cur.ink };
+    imeStorage.setOrCreate('actorStudio', next);
+    imeStorage.setOrCreate('status', next.aiStatus || next.status || '');
+  }
+  private assistantSourceText(): string {
+    const client = this.client;
+    if (!client) return '';
+    try {
+      const begin = this.selectionBegin; const end = this.selectionEnd;
+      if (begin >= 0 && end > begin && this.observedText !== undefined) {
+        const picked = this.observedText.slice(begin, end);
+        if (picked) { this.assistantSelection = true; this.assistantHadSelection = true; this.assistantDraft = ''; return picked; }
+      }
+      this.assistantSelection = false;
+      const cursor = client.getTextIndexAtCursorSync();
+      if (cursor > 0) {
+        const before = client.getForwardSync(Math.min(cursor, 4096));
+        this.assistantDraft = before || '';
+        return this.assistantDraft;
+      }
+    } catch (_) {}
+    return '';
+  }
+  private localTranslateText(source: string, fromIdx: number, toIdx: number): string {
+    const clean = source.trim().replace(/[。！!．?？]+$/, '').toLowerCase();
+    for (const row of InputSession.ASSISTANT_LOCAL) {
+      if (row[fromIdx].toLowerCase() === clean) return row[toIdx];
+    }
+    return '';
+  }
+  /**
+   * One-tap enable used by the panel's 启用并重试 button: persist
+   * actorEnabled + the feature flag, publish them, and kick the live engine.
+   * Goes through writeSetting (not writeActorSetting) so it works even while
+   * the actor is suspended/quarantined, and re-checks privacy like every write.
+   */
+  enableAssistantFeature(flag: string): void {
+    if (this.privacyRestricted()) {
+      imeStorage.setOrCreate('status', '请先开启完全访问后启用');
+      return;
+    }
+    const apply = (): void => {
+      const config = this.actorProConfig();
+      if (flag === 'ai_panel') config.ai_panel = true; else if (flag === 'translation') config.translation = true;
+      imeStorage.setOrCreate('actorPro', JSON.stringify(config));
+      imeStorage.setOrCreate('actorEnabled', true);
+      this.actorSuspended = false;
+      imeStorage.setOrCreate('status', '已启用，正在启动输入引擎…');
+      this.maybeStartLive();
+    };
+    const config = this.actorProConfig();
+    if (flag === 'ai_panel') config.ai_panel = true; else if (flag === 'translation') config.translation = true;
+    const value = JSON.stringify(config);
+    const first = this.writeSetting('actorPro', value, () => imeStorage.setOrCreate('actorPro', value));
+    if (!first) { apply(); return; }
+    this.writeSetting('actorEnabled', true, apply);
+  }
+  actorTranslationLanguage(source: boolean): void {
+    if (this.live) { this.live.cycleTranslationLanguage(source); return; }
+    const langs = InputSession.ASSISTANT_LANGS;
+    this.assistantLanguageIdx = (this.assistantLanguageIdx + 1) % langs.length;
+    const from = langs[this.assistantLanguageIdx];
+    const to = langs[(this.assistantLanguageIdx + 1) % langs.length];
+    this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiBusy || false), (imeStorage.get<LiveStudio>('actorStudio')?.preview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.status || ''), from, to);
+  }
+  actorTranslationSource(): void {
+    if (this.live) { this.live.adoptTranslationSource(); return; }
+    const source = this.assistantSourceText();
+    const studio = imeStorage.get<LiveStudio>('actorStudio');
+    const from = studio?.source || 'zh';
+    const to = studio?.target || 'en';
+    if (!source) { this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiBusy || false), '', '请先选中文字，或输入内容后把光标放在词后', '', ''); return; }
+    this.assistantSource = source;
+    this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), true, '', '翻译中…', '', '');
+    const langs = InputSession.ASSISTANT_LANGS;
+    const fromIdx = Math.max(0, langs.indexOf(from));
+    const toIdx = Math.max(fromIdx, langs.indexOf(to));
+    const targetIdx = toIdx === fromIdx ? (fromIdx + 1) % langs.length : toIdx;
+    const local = this.localTranslateText(source, fromIdx, targetIdx);
+    if (local) { this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), false, local, '译文仅预览，点击上屏（本地词表）', '', ''); return; }
+    const cloud = this.actorProConfig().translation_cloud === true;
+    if (!cloud || !this.context) {
+      this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), false, '', '本地词表无此词；开启「翻译使用已配置 LLM」后重试', '', '');
+      return;
+    }
+    const context = this.context;
+    const cmd = new AssistantFrameCommand(); cmd.command = 'claim_translation'; cmd.ticket = ''; const fr = new AssistantFrame(); fr.request = String(Date.now()); fr.command = cmd; const frame = JSON.stringify(fr);
+    void frame;
+    nativeHost.invokeAsync('ime_translate', JSON.stringify({ handle: '', frame, dataDir: context.filesDir + '/openless', cacheDir: context.cacheDir + '/openless' })).then((wire: string) => {
+      let text = '';
+      try { const reply = JSON.parse(wire) as AssistantReply; text = reply.ok ? (reply.value || reply.text || '') : ''; } catch (_) {}
+      this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), false, text, text ? '译文仅预览，点击上屏' : '翻译不可用，原文保留', '', '');
+    }).catch(() => this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), false, '', '翻译失败，原文保留', '', ''));
+  }
+  actorTranslationCancel(): void {
+    if (this.live) { this.live.cancelTranslation(); return; }
+    this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), false, '', '已取消，原文保留', '', '');
+  }
+  actorTranslationCommit(): void {
+    if (this.live) { this.live.commitTranslation(); return; }
+    const preview = imeStorage.get<LiveStudio>('actorStudio')?.preview || '';
+    if (!preview) return;
+    this.applyAssistantText(preview, this.assistantSelection);
+    this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiBusy || false), '', '已上屏', '', '');
+  }
+  private applyAssistantText(text: string, replaceSelection: boolean): void {
+    const client = this.client;
+    if (!client || !text) return;
+    if (replaceSelection && this.selectionBegin >= 0 && this.selectionEnd > this.selectionBegin) {
+      try { client.insertTextSync(text); } catch (_) {}
+      return;
+    }
+    if (this.assistantDraft) {
+      try {
+        const cursor = client.getTextIndexAtCursorSync();
+        const before = cursor > 0 ? client.getForwardSync(Math.min(cursor, 4096)) : '';
+        if (before === this.assistantDraft) {
+          for (let i = 0; i < Array.from(before).length; i++) client.deleteForwardSync(1);
+        }
+      } catch (_) {}
+    }
+    try { client.insertTextSync(text); } catch (_) {}
+  }
   private inkAnchor?: InkAnchor;
   private canWriteInk(): boolean {
     return !!this.client && !this.liveQuarantined && !this.encoding && !this.actorSuspended &&

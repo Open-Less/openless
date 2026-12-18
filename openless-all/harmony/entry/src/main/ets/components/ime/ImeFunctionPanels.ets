@@ -75,13 +75,25 @@ struct AssistantPanel {
   }
   private featureEnabled(): boolean {
     const pro = session.actorProConfig()
-    return !!this.config && (this.polish ? !!pro.ai_panel : !!pro.translation)
+    return this.polish ? pro.ai_panel !== false : pro.translation !== false
+  }
+  private engineReady(): boolean {
+    return this.live && this.access && this.featureEnabled()
+  }
+  /** One-tap enable: turns the live engine and this feature on, then retries. */
+  private enableFeature(): void {
+    session.enableAssistantFeature(this.polish ? 'ai_panel' : 'translation')
   }
   build() {
     Column({ space: 8 }) {
-      if (!this.live || !this.access || !this.featureEnabled()) {
-        Text(!this.access ? '请先开启完全访问' : '请在设置中启用输入引擎和对应功能')
-        Button('设置').onClick(() => session.settings())
+      if (!this.engineReady()) {
+        Text(!this.access ? '请先开启完全访问（设置 → 输入法 → 允许完全访问）' :
+          !this.live ? '输入引擎未启动：点下方启用后即可润色 / 翻译' : '该功能未开启：点下方启用')
+        Row({ space: 10 }) {
+          Button('启用并重试').layoutWeight(1).onClick(() => this.enableFeature())
+          Button('设置').layoutWeight(1).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
+            .onClick(() => session.settings())
+        }.width('100%')
       } else {
         Row({ space: 10 }) {
           if (!this.polish) {
@@ -168,6 +180,89 @@ struct PhotoInputPanel {
           .onClick(() => { this.panel = '工具' })
       }.width('100%')
     }.width('100%').height('100%').padding(12)
+  }
+}
+
+/**
+ * 键盘大小调节 overlay. Fixed/split/one-hand panels adjust their absolute
+ * height (220..420vp) through PanelLayout.setPanelHeight, which persists;
+ * the floating panel keeps its own scale instead. The current height is read
+ * back from PanelLayout so the slider never shows a stale local copy.
+ */
+@Component
+struct ImeKeyboardResizePanel {
+  @Link panel: string
+  @LocalStorageProp('keyboardLayout') layout: string = 'standard'
+  @LocalStorageProp('keyboardPanelHeight') savedHeight: number = 0
+  @State private heightVp: number = 0
+  @State private floatingScalePct: number = 100
+  aboutToAppear(): void {
+    this.heightVp = Math.round(panelLayout.panelHeightVp())
+    this.floatingScalePct = Math.round(panelLayout.floatingScale() * 100)
+  }
+  private floating(): boolean { return this.layout === 'floating' }
+  private step(delta: number): void {
+    if (this.floating()) {
+      this.floatingScalePct = Math.max(80, Math.min(120, this.floatingScalePct + delta * 100))
+      panelLayout.resize(delta)
+      return
+    }
+    const next = Math.max(220, Math.min(420, this.heightVp + delta))
+    if (next === this.heightVp) return
+    this.heightVp = next
+    panelLayout.setPanelHeight(next)
+  }
+  private reset(): void {
+    if (this.floating()) {
+      panelLayout.resetFloatingScale()
+      this.floatingScalePct = 100
+      return
+    }
+    panelLayout.resetPanelHeight()
+    this.heightVp = Math.round(panelLayout.panelHeightVp())
+  }
+  @Builder stepButton(title: string, delta: number) {
+    Text(title).fontSize('16vp').fontColor(ImeTheme.label).width(52).height(40).textAlign(TextAlign.Center)
+      .backgroundColor(ImeTheme.key).borderRadius(10)
+      .accessibilityText(title + '键盘高度')
+      .onClick(() => this.step(delta))
+  }
+  build() {
+    Column({ space: 10 }) {
+      Text('键盘大小').fontSize('16vp').fontWeight(FontWeight.Medium).width('100%')
+      if (this.floating()) {
+        Text(`悬浮键盘缩放 ${this.floatingScalePct}%`).fontSize('13vp').fontColor(ImeTheme.secondary).width('100%')
+        Text('悬浮键盘按比例缩放窗口与按键；恢复默认后回到 100%。')
+          .fontSize('12vp').fontColor(ImeTheme.secondary).width('100%')
+      } else if (this.layout === 'voice') {
+        Text('语音悬浮窗大小固定，切换到普通键盘形态后可调节高度。')
+          .fontSize('13vp').fontColor(ImeTheme.secondary).width('100%')
+      } else {
+        Text(`键盘高度 ${this.heightVp}vp`).fontSize('13vp').fontColor(ImeTheme.secondary).width('100%')
+        Slider({
+          value: this.heightVp, min: 220, max: 420, step: 1,
+          style: SliderStyle.OutSet
+        }).width('100%').selectedColor(ImeTheme.accent)
+          .accessibilityText('键盘高度调节')
+          .onChange((value: number, mode: SliderChangeMode) => {
+            if (mode === SliderChangeMode.Click || mode === SliderChangeMode.Moving || mode === SliderChangeMode.End) {
+              this.heightVp = Math.round(value)
+              panelLayout.setPanelHeight(this.heightVp)
+            }
+          })
+        Text('220vp（紧凑）— 420vp（高）· 立即生效并保存，下次聚焦仍保持。')
+          .fontSize('12vp').fontColor(ImeTheme.secondary).width('100%')
+      }
+      Row({ space: 10 }) {
+        if (!this.floating() && this.layout !== 'voice') {
+          this.stepButton('−', -20)
+          this.stepButton('+', 20)
+        }
+        Button('恢复默认').layoutWeight(1).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
+          .onClick(() => this.reset())
+        Button('完成').layoutWeight(1).onClick(() => { this.panel = '' })
+      }.width('100%')
+    }.width('100%').height('100%').padding(12).justifyContent(FlexAlign.Center)
   }
 }
 
@@ -381,7 +476,7 @@ export struct ImeFunctionPanels {
 
   @Builder tile(id: string) {
     Column({ space: 3 }) {
-      ImeToolIcon({ glyph: id, iconSize: 22 })
+      ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TILE_ICON })
       Text(imeToolLabel(id)).fontSize('11vp').fontColor(ImeTheme.secondary).maxLines(1)
         .minFontSize('8vp').maxFontSize('11vp').textOverflow({ overflow: TextOverflow.Ellipsis })
     }
@@ -421,9 +516,12 @@ export struct ImeFunctionPanels {
           ForEach(this.pages(), (items: string[]) => {
             Column() {
               this.toolPage(items)
-            }.padding({ left: 4, right: 4, top: 4, bottom: 20 }).height('100%').width('100%')
+            }.padding({ left: 4, right: 4, top: 4, bottom: ImeMetrics.PAGE_DOT_CLEARANCE }).height('100%').width('100%')
           }, (items: string[]) => items.join(','))
-        }.loop(false).indicator(true).height('100%').width('100%')
+        }.loop(false)
+          .indicator(Indicator.dot().itemWidth(6).itemHeight(6).selectedItemWidth(9).selectedItemHeight(6)
+            .color(ImeTheme.secondary).selectedColor(ImeTheme.accent).bottom(8))
+          .height('100%').width('100%')
       } else if (this.panel === '键盘') {
         Column({ space: 4 }) {
           if (this.notice) {
@@ -435,6 +533,7 @@ export struct ImeFunctionPanels {
           ImeModeSwitcher({
             currentKeyboard: this.keyboard,
             onChooseMode: (id: string) => this.runLayout(id),
+            onResize: () => { this.panel = '键盘大小' },
             onClose: () => { this.panel = '' }
           })
         }.padding(10).backgroundColor(ImeTheme.panel).borderRadius(14).width('100%').layoutWeight(1)
@@ -443,6 +542,7 @@ export struct ImeFunctionPanels {
       else if (this.panel === '剪贴板') { ImeClipboard() }
       else if (this.panel === '润色') { AssistantPanel({ polish: true }) }
       else if (this.panel === '翻译') { AssistantPanel({ polish: false }) }
+      else if (this.panel === '键盘大小') { ImeKeyboardResizePanel({ panel: $panel }) }
       else if (this.panel === '输入到电脑') { RemoteComputerPanel() }
       else if (this.panel === '拍照输入') { PhotoInputPanel({ panel: $panel }) }
       else if (this.panel === '定制工具栏') { ImeToolbarEditor({ panel: $panel }) }

@@ -39,6 +39,7 @@ export const IME_TOOLS: ImeToolSpec[] = [
   new ImeToolSpec('paste', '粘贴', '', 'paste'),
   new ImeToolSpec('sound', '按键音', '', 'sound'),
   new ImeToolSpec('settings', '键盘设置', '', 'settings'),
+  new ImeToolSpec('resize', '键盘大小', '键盘大小', ''),
   new ImeToolSpec('customize', '定制工具栏', '定制工具栏', ''),
 ];
 
@@ -63,6 +64,7 @@ export const IME_TOOLBAR_ACTIONS: ImeToolSpec[] = [
   new ImeToolSpec('layout', '键盘选择', '键盘', ''),
   new ImeToolSpec('inputMethods', '切换输入法', '键盘', ''),
   new ImeToolSpec('language', '中 / 英', '', 'language'),
+  new ImeToolSpec('resize', '键盘大小', '键盘大小', ''),
   new ImeToolSpec('settings', '键盘设置', '', 'settings'),
 ];
 

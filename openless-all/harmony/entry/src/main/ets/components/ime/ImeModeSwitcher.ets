@@ -22,6 +22,8 @@ export struct ImeModeSwitcher {
   @Prop currentKeyboard: string = '全键'
   onChooseMode: (id: string) => void = () => {}
   onClose: () => void = () => {}
+  /** Opens the height/scale overlay instead of closing to typing. */
+  onResize: () => void = () => {}
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
   @State systemImes: SystemImeEntry[] = []
   @State loading: boolean = true
@@ -145,6 +147,13 @@ export struct ImeModeSwitcher {
       Row({ space: 2 }) {
         ForEach(IME_FORM_IDS, (id: string, i: number) => { this.formCell(id, i) }, (id: string) => id)
       }.width('100%')
+      Row() {
+        Text('键盘大小调节').fontSize('12vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
+        Text('›').fontSize('15vp').fontColor(ImeTheme.secondary)
+      }.width('100%').height(32).padding({ left: 10, right: 10 })
+        .borderRadius(8).backgroundColor(ImeTheme.key)
+        .accessibilityText('打开键盘大小调节')
+        .onClick(() => this.onResize())
     }
     .width('100%').padding({ left: 8, right: 8, top: 8, bottom: 8 })
     .accessibilityText('键盘模式')
