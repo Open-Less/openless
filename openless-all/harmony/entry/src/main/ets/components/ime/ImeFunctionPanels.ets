@@ -251,75 +251,90 @@ struct AssistantPanel {
   private engineReady(): boolean {
     return this.access && this.featureEnabled()
   }
-  /** Non-live fallback (local polish / native ime_ai / local translate) is
-   * fully wired in InputSession; the panel must stay usable while the live
-   * engine is still starting instead of hiding behind 启用并重试. */
-  private fallbackNote(): string {
-    return this.live ? '' : '本地模式：无需启动输入引擎，润色 / 翻译同样可用（本地润色或系统 AI）'
-  }
   /** One-tap enable: turns the live engine and this feature on, then retries. */
   private enableFeature(): void {
     session.enableAssistantFeature(this.polish ? 'ai_panel' : 'translation')
   }
-  /** Raised card (Android RaisedKeyboardHost / ImeToolEditor parity): a
-   * compact elevated card above the keyboard, keyboard stays typable below.
-   * ✕ collapses it and releases the protruding height. */
+  /** HM-Q6 极简布局（Android RaisedKeyboardHost parity）：选择器直接与顶部
+   * ✕ 同行同级（紧贴 ✕ 左侧），不再单独占一行；上方多余提示语全部删除。
+   * 主体只有一行：左内容框（输入/预览）+ 右侧一键动作按钮。翻 译按钮本身
+   * 即翻译并直接上屏（actorTranslationCommit 内含生成的兜底），润色按钮
+   * 依次走 润色→替换/插入 的已接线动作。✕ 收起并释放窗口高度。 */
   @Builder closeButton() {
     Text('✕').fontSize('18vp').fontColor(ImeTheme.label).width(36).height(36)
       .textAlign(TextAlign.Center).accessibilityText('关闭并收起')
       .onClick(() => { this.panel = '' })
   }
+  /** 顶部同行选择器（紧贴 ✕ 左侧）：翻译 = 目标语言（按设置里开启的语言
+   *  zh/en/ja/ko 循环点选），润色 = 风格。点按切换，环形展开。 */
+  @Builder topSelector() {
+    if (!this.polish) {
+      Text(this.studio.target === 'en' ? '译为英语' : this.studio.target === 'ja' ? '译为日语' :
+        this.studio.target === 'ko' ? '译为韩语' : '译为中文').fontSize('12vp').fontColor(ImeTheme.label)
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
+        .accessibilityText('翻译目标语言，点按切换')
+        .onClick(() => session.actorTranslationLanguage(false))
+    } else {
+      Text(this.style).fontSize('12vp').fontColor(ImeTheme.label)
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
+        .accessibilityText('润色风格，点按切换')
+        .onClick(() => this.cycleStyle())
+    }
+  }
+  private cycleStyle(): void {
+    const idx: number = this.styles.indexOf(this.style)
+    this.style = this.styles[(idx + 1) % this.styles.length]
+  }
+  @Builder actionButton() {
+    if (this.polish) {
+      if (this.studio.aiPreview) {
+        // 已有润色预览：右侧动作即 替换/插入 二选一主按钮（插入优先，
+        // 有选区时替换）。点击完成并收起，与旧三按钮同一链路。
+        Button(!!this.studio.aiSelection ? '替换' : '插入').width(64).height(40).fontSize('13vp')
+          .enabled(!this.studio.aiBusy)
+          .accessibilityText(!!this.studio.aiSelection ? '替换选中文字' : '插入润色结果')
+          .onClick(() => { session.actorAiApply(!!this.studio.aiSelection); this.panel = '' })
+      } else {
+        Button(this.studio.aiBusy ? '…' : '润色').width(64).height(40).fontSize('13vp')
+          .enabled(!this.studio.aiBusy)
+          .accessibilityText('生成润色预览')
+          .onClick(() => session.actorAiGenerate('polish'))
+      }
+    } else {
+      Button('上屏').width(64).height(40).fontSize('13vp')
+        .enabled(!!this.studio.preview)
+        .accessibilityText('把译文上屏')
+        .onClick(() => session.actorTranslationCommit())
+    }
+  }
   build() {
     Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Blank()
+        this.topSelector()
+        this.closeButton()
+      }.width('100%').alignItems(VerticalAlign.Center)
       if (!this.engineReady()) {
-        Text(!this.access ? '请先开启完全访问（设置 → 输入法 → 允许完全访问）' :
-          '该功能未开启：点下方启用（本地润色 / 翻译无需先启动输入引擎）')
-        Row({ space: 10 }) {
-          Button(this.live ? '启用' : '启用增强模式').layoutWeight(1).onClick(() => this.enableFeature())
-          Button('设置').layoutWeight(1).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
+        Row({ space: 8 }) {
+          Text(!this.access ? '未开启完全访问' : '功能未开启').fontSize('12vp').fontColor(ImeTheme.secondary)
+            .layoutWeight(1).maxLines(1)
+          Button(this.live ? '启用' : '启用增强模式').height(34).fontSize('12vp')
+            .onClick(() => this.enableFeature())
+          Button('设置').height(34).fontSize('12vp').backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
             .onClick(() => session.settings())
-          this.closeButton()
-        }.width('100%')
-      } else {
-        if (this.fallbackNote()) {
-          Text(this.fallbackNote()).fontSize('11vp').fontColor(ImeTheme.secondary).maxLines(2)
-        }
-        Row({ space: 6 }) {
-          if (!this.polish) {
-            Text(this.studio.source).padding(8).backgroundColor(ImeTheme.key).borderRadius(8).onClick(() => session.actorTranslationLanguage(true))
-            Text('→').fontColor(ImeTheme.label)
-            Text(this.studio.target).padding(8).backgroundColor(ImeTheme.key).borderRadius(8).onClick(() => session.actorTranslationLanguage(false))
-            Blank()
-          } else {
-            Text('风格 · ' + this.style).padding(8).backgroundColor(ImeTheme.key).borderRadius(8).onClick(() => this.styleOpen = !this.styleOpen)
-            Text(this.studio.aiBusy ? '正在润色…' : (this.studio.aiStatus || '')).fontSize('11vp')
-              .fontColor(ImeTheme.secondary).maxLines(1).layoutWeight(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          this.closeButton()
         }.width('100%').alignItems(VerticalAlign.Center)
-        if (this.polish && this.styleOpen) {
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(this.styles, (item: string) => {
-              Text(item).fontSize('13vp').padding({ left: 12, right: 12, top: 7, bottom: 7 }).backgroundColor(item === this.style ? ImeTheme.accent : ImeTheme.key).fontColor(item === this.style ? Color.White : ImeTheme.label).borderRadius(14).onClick(() => { this.style = item; this.styleOpen = false })
-            })
-          }.width('100%').height(34)
-        }
-        Scroll() {
-          Text(this.polish ? this.studio.aiPreview || this.studio.raw || this.studio.aiStatus || '选中文字后点击润色' :
-            this.studio.preview || this.studio.raw || this.studio.status || '选择要翻译的文字')
-            .fontSize('13vp').maxLines(2).width('100%')
-        }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
-        Row({ space: 12 }) {
-          if (this.polish) {
-            Button('润色').layoutWeight(1).enabled(!this.studio.aiBusy).onClick(() => session.actorAiGenerate('polish'))
-            Button('替换').layoutWeight(1).enabled(!!this.studio.aiPreview && !!this.studio.aiSelection).onClick(() => session.actorAiApply(true))
-            Button('插入').layoutWeight(1).enabled(!!this.studio.aiPreview).onClick(() => session.actorAiApply(false))
-          } else {
-            Button('翻译').layoutWeight(1).onClick(() => session.actorTranslationSource())
-            Button('上屏').layoutWeight(1).enabled(!!this.studio.preview).onClick(() => session.actorTranslationCommit())
-          }
-        }.width('100%')
+      } else {
+        // 主体单行：左内容框（原文/预览）+ 右动作按钮，极简无提示语。
+        Row({ space: 8 }) {
+          Scroll() {
+            Text(this.polish ? this.studio.aiPreview || this.studio.raw || this.studio.aiStatus || '' :
+              this.studio.preview || this.studio.raw || this.studio.status || '')
+              .fontSize('13vp').maxLines(3).width('100%')
+          }.layoutWeight(1).height(44).scrollBar(BarState.Off)
+            .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .accessibilityText(this.polish ? '润色预览' : '译文预览')
+          this.actionButton()
+        }.width('100%').alignItems(VerticalAlign.Center)
       }
     }.width('100%').height('100%').padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .justifyContent(FlexAlign.Center).backgroundColor(ImeTheme.elevated)
@@ -334,20 +349,27 @@ struct RemoteComputerPanel {
   @State private device: string = '选择目标电脑'
   @State private open: boolean = false
   private devices: string[] = ['暂无已配对电脑', '开发电脑 · 未连接']
-  /** Raised status card (Android showComputerInputPanel parity): device
-   * picker + connection status protrude above the keyboard; ✕ collapses
-   * and releases the height. No send action is invented — Harmony has no
-   * paired-computer transport yet, so the status stays honest. */
+  /** HM-Q6 极简 raised strip (Android showComputerInputPanel parity):
+   * 目标电脑选择器直接与顶部 ✕ 同行同级（✕ 左侧），不再单独占一行框；
+   * 删除上方多余提示语；主体左框（状态/内容）右「发送」按钮。Harmony
+   * 尚无配对电脑传输，发送保持禁用并诚实提示，不虚构已发送。
+   * ✕ 收起并释放窗口高度。 */
+  @Builder closeButton() {
+    Text('✕').fontSize('18vp').fontColor(ImeTheme.label).width(36).height(36)
+      .textAlign(TextAlign.Center).accessibilityText('关闭并收起')
+      .onClick(() => { this.panel = '' })
+  }
   build() {
     Column({ space: 6 }) {
-      Row() {
-        Text('输入到电脑').fontSize('15vp').fontWeight(FontWeight.Medium).layoutWeight(1)
-        Text('✕').fontSize('18vp').fontColor(ImeTheme.label).width(36).height(36)
-          .textAlign(TextAlign.Center).accessibilityText('关闭并收起')
-          .onClick(() => { this.panel = '' })
+      Row({ space: 6 }) {
+        Blank()
+        Text(this.device).fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
+          .accessibilityText('目标电脑，点按切换')
+          .onClick(() => this.open = !this.open)
+        this.closeButton()
       }.width('100%').alignItems(VerticalAlign.Center)
-      Text(this.device).width('100%').height(36).padding({ left: 14, right: 14 }).backgroundColor(ImeTheme.key).borderRadius(10)
-        .onClick(() => this.open = !this.open)
       if (this.open) {
         Row({ space: 6 }) {
           ForEach(this.devices, (item: string) => {
@@ -356,8 +378,15 @@ struct RemoteComputerPanel {
           })
         }.width('100%')
       }
-      Text(this.device === '选择目标电脑' ? '请先在电脑端开启远程输入并完成配对' : '连接状态：未连接')
-        .fontSize('12vp').fontColor(ImeTheme.label).width('100%')
+      Row({ space: 8 }) {
+        Text(this.device === '选择目标电脑' ? '未配对电脑' : '未连接')
+          .fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(2)
+          .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 10, bottom: 10 })
+          .accessibilityText('连接状态')
+        Button('发送').width(64).height(40).fontSize('13vp').enabled(false)
+          .accessibilityText('发送到电脑（未配对）')
+          .onClick(() => session.setKeyboardNotice('请先在电脑端开启远程输入并完成配对'))
+      }.width('100%').alignItems(VerticalAlign.Center)
     }.width('100%').height('100%').padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .justifyContent(FlexAlign.Center).backgroundColor(ImeTheme.elevated)
     .borderRadius(14).border({ width: 1, color: ImeTheme.separator })

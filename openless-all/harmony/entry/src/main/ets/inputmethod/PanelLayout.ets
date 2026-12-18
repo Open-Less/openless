@@ -127,12 +127,38 @@ class PanelLayout {
    * height above the unchanged keyboard area; closing releases it and the
    * plain keyboard returns seamlessly. Idempotent per height value.
    */
-  setExtensionHeight(heightVp: number): void {
+  setExtensionHeight(heightVp: number): Promise<void> {
     const target = Number.isFinite(heightVp) ? Math.max(0, heightVp) : 0;
-    if (Math.abs(target - this.extensionHeight) < 0.5) return;
+    if (Math.abs(target - this.extensionHeight) < 0.5) return Promise.resolve();
     this.extensionHeight = target;
     this.geometry = '';
-    this.refresh();
+    // Callers (InputMethodPanel) await this so the ArkUI raised slot is
+    // mounted/unmounted only after the native window and the published
+    // keyboardPanelActualHeight agree — unmounting the slot first would
+    // grow body() by the extension height for a frame (the fixed-mode
+    // end-of-animation jump).
+    return this.refresh();
+  }
+
+  /** Floating keyboard height WITHOUT the raised extension (vp). */
+  private floatingBaseHeightVp(): number {
+    return this.floatHeight > 0 ? this.floatHeight : 304 * this.scale;
+  }
+
+  /**
+   * HM-Q6 floating top edge, bottom-anchored: the stored y fraction is
+   * defined over the BASE keyboard height, and the extension height is
+   * subtracted in px, so opening a raised card moves the window top UP
+   * by exactly the card height while the keyboard bottom (and every key)
+   * keeps its absolute screen Y. Clamped into the physical display — a
+   * card opened flush against the top edge cannot grow above it.
+   */
+  private floatingTopPx(screenHeightPx: number, density: number, totalHeightPx: number): number {
+    const basePx = Math.round(this.floatingBaseHeightVp() * density);
+    const rangeBase = Math.max(0, screenHeightPx - basePx);
+    const top = Math.round(this.y * rangeBase) - Math.round(this.extensionHeight * density);
+    const maxTop = Math.max(0, screenHeightPx - totalHeightPx);
+    return Math.max(0, Math.min(maxTop, top));
   }
 
   /** Current raised-extension height in vp (0 = closed). */
@@ -362,7 +388,7 @@ class PanelLayout {
     await panel.resize(this.width, this.height);
     if (this.panel !== panel) return;
     if (floating) await panel.moveTo(Math.round(this.x * (screen.width - this.width)),
-      Math.round(this.y * (screen.height - this.height)));
+      this.floatingTopPx(screen.height, density, this.height));
     if (this.panel !== panel) return;
     this.geometry = geometry;
     // Publish the effective UI layout, but save() retains the requested mode.
@@ -498,8 +524,12 @@ class PanelLayout {
   drag(dx: number, dy: number): void {
     if (this.mode !== 'floating' || !this.panel) return;
     const screen = display.getDefaultDisplaySync();
+    // y is defined over the BASE height (see floatingTopPx), so drag room
+    // must exclude the extension too — otherwise grabbing the toolbar
+    // with a card open re-bases y and the keyboard jumps sideways.
+    const basePx = Math.round(this.floatingBaseHeightVp() * screen.densityPixels);
     this.nextX = this.clamp(this.dragX + dx * screen.densityPixels / Math.max(1, screen.width - this.width), 0, 1);
-    this.nextY = this.clamp(this.dragY + dy * screen.densityPixels / Math.max(1, screen.height - this.height), 0, 1);
+    this.nextY = this.clamp(this.dragY + dy * screen.densityPixels / Math.max(1, screen.height - basePx), 0, 1);
     if (this.moving) return;
     this.moving = true;
     const panel = this.panel;
@@ -508,7 +538,7 @@ class PanelLayout {
         while (this.mode === 'floating' && this.panel === panel) {
           this.x = this.nextX; this.y = this.nextY;
           await panel.moveTo(Math.round(this.x * (screen.width - this.width)),
-            Math.round(this.y * (screen.height - this.height)));
+            this.floatingTopPx(screen.height, screen.densityPixels, this.height));
           if (this.panel !== panel || (this.x === this.nextX && this.y === this.nextY)) break;
         }
       } finally { this.moving = false; }

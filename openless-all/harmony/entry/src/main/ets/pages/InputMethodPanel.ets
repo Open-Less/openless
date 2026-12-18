@@ -18,7 +18,12 @@ import { imeStorage } from '../inputmethod/InputSession'
 struct InputMethodPanel {
   @State @Watch('syncRaisedCard') panel: string = ''
   @State keyboard: string = '全键'
+  // HM-Q6: native panel height INCLUDING the raised extension, published by
+  // PanelLayout. The ArkUI slot height must mirror THIS (the window), not
+  // the requested card height — otherwise slot and window disagree for a
+  // frame and body()/keyHeight() jump at animation end.
   @LocalStorageProp('keyboardPanelActualHeight') heightVp: number = 314
+  @LocalStorageProp('keyboardExtensionHeight') extensionVp: number = 0
   @LocalStorageProp('keyboardBottomSafeInset') inset: number = BOTTOM_SAFE_INSET_VP
   @LocalStorageProp('keyboardLayout') mode: string = 'standard'
   @LocalStorageProp('numberRowEnabled') @Watch('resize') digits: boolean = true
@@ -98,34 +103,46 @@ struct InputMethodPanel {
     const target: number = raisedExtensionHeight(targetPanel)
     const anim: number = ++this.raisedAnim
     if (target > 0) {
-      // The window grows at once (no per-frame native resize); all visible
-      // motion happens inside it via animateTo below. Closing delays the
-      // release until the fade finishes (timer below), so the window never
-      // shrinks out from under the still-visible card.
-      panelLayout.setExtensionHeight(target)
-      this.raisedPanel = targetPanel
-      // First mount of an empty (height 0) card: start at 0, then animate.
-      this.getUIContext().animateTo({ duration: this.raisedDuration(), curve: Curve.EaseOut }, () => {
+      // HM-Q6: grow the native window FIRST and mount the slot only after
+      // the resize lands (extensionVp published). Mounting before would
+      // let body() subtract a slot the window does not have yet.
+      void panelLayout.setExtensionHeight(target).then(() => {
         if (anim !== this.raisedAnim) return
-        this.raisedHeight = target
-        this.raisedOpacity = 1
+        this.raisedPanel = targetPanel
+        this.raisedHeight = 0
+        this.raisedOpacity = 0
+        this.getUIContext().animateTo({ duration: this.raisedDuration(), curve: Curve.EaseOut }, () => {
+          if (anim !== this.raisedAnim) return
+          this.raisedHeight = target
+          this.raisedOpacity = 1
+        })
       })
       return
     }
-    if (!this.raisedPanel) { panelLayout.setExtensionHeight(0); return }
-    // Closing (or switching to a non-raised panel): fade/shrink in place,
-    // then release the window height and unmount in the same tick, so the
-    // keyboard below keeps its exact height. A reopen bumps raisedAnim, so
-    // this finish (and the delayed window release) is ignored.
-    // The timer fallback unmounts even if onFinish is somehow skipped.
-    setTimeout(() => {
-      if (anim !== this.raisedAnim) return
-      panelLayout.setExtensionHeight(0)
-      this.raisedPanel = ''
-      this.raisedHeight = 0
-      this.raisedOpacity = 0
-    }, this.raisedDuration() + 50)
-    this.getUIContext().animateTo({ duration: this.raisedDuration(), curve: Curve.EaseIn }, () => {
+    if (!this.raisedPanel && this.extensionVp <= 0) { void panelLayout.setExtensionHeight(0); return }
+    // HM-Q6 closing: shrink the card INSIDE the still-grown window, then
+    // in onFinish shrink the window and only after that resize resolves
+    // unmount the slot. The old setTimeout(+50) release raced the native
+    // resize: the slot vanished first, body() grew by the card height for
+    // a frame, and the keyboard jumped once at animation end. A reopen
+    // bumps raisedAnim, so a stale finish is ignored.
+    this.getUIContext().animateTo({
+      duration: this.raisedDuration(), curve: Curve.EaseIn,
+      onFinish: () => {
+        if (anim !== this.raisedAnim) return
+        void panelLayout.setExtensionHeight(0).then(() => {
+          if (anim !== this.raisedAnim) return
+          this.raisedPanel = ''
+          this.raisedHeight = 0
+          this.raisedOpacity = 0
+        }).catch(() => {
+          if (anim !== this.raisedAnim) return
+          this.raisedPanel = ''
+          this.raisedHeight = 0
+          this.raisedOpacity = 0
+        })
+      }
+    }, () => {
       if (anim !== this.raisedAnim) return
       this.raisedHeight = 0
       this.raisedOpacity = 0
@@ -212,9 +229,12 @@ struct InputMethodPanel {
   // height minus that band — key rows keep their exact pre-card height and
   // never move while the card animates (the band is a fixed slot).
   private raisedLive(): boolean { return raisedExtensionHeight(this.panel) > 0 || this.raisedPanel !== '' }
-  // Slot height stays reserved for the whole live period (opening, open,
-  // closing) so keyHeight()/body() are invariant while the card animates.
-  private raisedSlot(): number { const t: number = raisedExtensionHeight(this.panel); return t > 0 ? t : raisedExtensionHeight(this.raisedPanel) }
+  // Slot height mirrors the NATIVE window extension (extensionVp, published
+  // after resize): while the card animates the window already carries the
+  // full height and the card grows inside the slot; on close the slot only
+  // drops together with that same published value — never before it — so
+  // body()/keyHeight() cannot see a one-frame mismatch and jump.
+  private raisedSlot(): number { return Math.max(0, this.extensionVp) }
   private body(): number {
     // HM-Fix-6: overlay 直接叠在真实键盘上，body 必须用真实拟合高度而非
     // 固定面板的 heightVp 估算，否则四边手柄与真实键盘错位。悬浮形态用
@@ -375,7 +395,7 @@ struct InputMethodPanel {
           Column() {
             ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
               .height(this.raisedHeight).width('100%').opacity(this.raisedOpacity).clip(true)
-          }.height(raisedExtensionHeight(this.raisedPanel)).width('100%').clip(true)
+          }.height(this.raisedSlot()).width('100%').clip(true)
         }
         if (this.panel === '定制工具栏') {
           // HM-Fix-6：编辑态顶部条 = 实时预览（✕ / 已固定图标点按删除 / ✓）
