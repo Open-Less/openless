@@ -71,6 +71,9 @@ export function imeToolGlyph(id: string): string {
   if (id === 'floating') {
     return 'M2 7 H22 V21 H2 Z M8 3 H16 M12 1 V5 M6 12 H18 M7 16 H17';
   }
+  if (id === 'onehand') {
+    return 'M5 2 H19 V22 H5 Z M10 18 H14 M12 7 L8 11 H16 M8 11 L12 15 M16 11 L12 15';
+  }
   if (id === 'resize') {
     return 'M6 6 H18 V18 H6 Z M2 8 V2 H8 M16 22 H22 V16';
   }

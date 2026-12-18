@@ -1294,7 +1294,8 @@ class InputSession {
           // to the four header entries this build ships with, while keeping real
           // user edits and any unknown id intact.
           const legacy = toolbar.split(',').map((item: string) => item === 'emoji' ? 'kaomoji' :
-            item === 'voice' || item === 'hidden' ? 'clipboard' : item);
+            item === 'camera' ? 'photo' : item === 'layout' || item === 'inputMethods' ? 'modes' :
+              item === 'voice' || item === 'hidden' ? 'clipboard' : item);
           const actions = legacy.length === IME_TOOLBAR_SLOTS && legacy[0] === 'layout' &&
             legacy[1] === 'kaomoji' && legacy[2] === 'clipboard' && legacy[3] === 'settings'
             ? IME_TOOLBAR_DEFAULT.slice() : legacy;
@@ -2037,8 +2038,15 @@ class InputSession {
     const stored = imeStorage.get<string[]>('imeTools');
     const list = stored && stored.length > 0 ? stored.filter((id: string) => imeToolKnown(id)) : [];
     const order = list.length > 0 ? list : IME_TOOL_ORDER.slice();
-    // 定制工具栏 is the only editor entry: never let a persisted order hide it.
+    // 定制工具栏 is the only editor entry: never let a persisted order hide it. A
+    // saved pre-alignment order predates floating/onehand/system, so Android's
+    // tail (append floating, onehand, system in that order) is restored once.
     if (!order.includes('customize')) order.push('customize');
+    if (list.length > 0 && !list.includes('floating')) {
+      for (const tail of ['floating', 'onehand', 'system']) {
+        if (!order.includes(tail)) order.push(tail);
+      }
+    }
     return order;
   }
 

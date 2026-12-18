@@ -434,6 +434,9 @@ export struct ImeFunctionPanels {
   @LocalStorageProp('status') status: string = ''
   @LocalStorageProp('keyboardNotice') notice: string = ''
   @LocalStorageProp('imeTools') toolOrder: string[] = []
+  @LocalStorageProp('keyboardLayout') layout: string = 'standard'
+  @State private toolPageIndex: number = 0
+  private toolSwiper: SwiperController = new SwiperController()
   private layouts: string[] = ['拼音九键', '拼音二十六键', '手写', '五笔键盘', '双拼键盘', '笔画键盘']
 
   private tools(): string[] {
@@ -465,6 +468,9 @@ export struct ImeFunctionPanels {
   private runAction(action: string): void {
     switch (action) {
       case 'handwriting': this.keyboard = '手写'; this.panel = ''; break
+      case 'floating': panelLayout.select(this.layout === 'floating' ? 'standard' : 'floating'); this.panel = ''; break
+      case 'onehand': panelLayout.select('onehand'); this.panel = ''; break
+      case 'system': this.panel = '键盘'; break
       case 'numberRow': session.toggleUx('numberRowEnabled'); break
       case 'selectall': session.selectAll(); break
       case 'copy': session.copySelection(); break
@@ -483,10 +489,16 @@ export struct ImeFunctionPanels {
     if (spec.panel) { this.panel = spec.panel; return }
   }
 
+  private tileLabel(id: string): string {
+    // Android ensureTools shortens resize/customize and strips a locale suffix.
+    if (id === 'resize' || id === 'customize') return id === 'resize' ? '大小与位置' : '工具栏'
+    return imeToolLabel(id).split(' /')[0]
+  }
+
   @Builder tile(id: string) {
     Column({ space: 3 }) {
       ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TILE_ICON })
-      Text(imeToolLabel(id)).fontSize('11vp').fontColor(ImeTheme.secondary).maxLines(1)
+      Text(this.tileLabel(id)).fontSize('11vp').fontColor(ImeTheme.secondary).maxLines(1)
         .minFontSize('8vp').maxFontSize('11vp').textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .width('100%').height('100%').justifyContent(FlexAlign.Center).padding({ left: 2, right: 2 })
@@ -521,16 +533,32 @@ export struct ImeFunctionPanels {
   build() {
     Column() {
       if (this.panel === '工具') {
-        Swiper() {
-          ForEach(this.pages(), (items: string[]) => {
-            Column() {
-              this.toolPage(items)
-            }.padding({ left: 4, right: 4, top: 4, bottom: ImeMetrics.PAGE_DOT_CLEARANCE }).height('100%').width('100%')
-          }, (items: string[]) => items.join(','))
-        }.loop(false)
-          .indicator(Indicator.dot().itemWidth(6).itemHeight(6).selectedItemWidth(9).selectedItemHeight(6)
-            .color(ImeTheme.secondary).selectedColor(ImeTheme.accent).bottom(8))
-          .height('100%').width('100%')
+        // Android ImeToolPager reserves a 24dp indicator bar below the pages
+        // (4dp page padding, 5dp dots centred in 24dp tap targets). A Swiper-
+        // built-in indicator floats over the tiles, so the dots live in their
+        // own row here and swipe changes are read back from onChange.
+        Column() {
+          Swiper(this.toolSwiper) {
+            ForEach(this.pages(), (items: string[]) => {
+              Column() {
+                this.toolPage(items)
+              }.padding({ left: 4, right: 4, top: 4, bottom: 0 }).layoutWeight(1).width('100%')
+            }, (items: string[]) => items.join(','))
+          }.loop(false).indicator(false).layoutWeight(1).width('100%')
+            .onChange((index: number) => { this.toolPageIndex = index })
+          Row({ space: 0 }) {
+            ForEach(this.pages(), (_items: string[], index: number) => {
+              Stack() {
+                Text('').width(5).height(5).borderRadius(3)
+                  .backgroundColor(index === this.toolPageIndex ? ImeTheme.accent : ImeTheme.secondary)
+                  .opacity(index === this.toolPageIndex ? 1 : 0.25)
+              }.width(24).height(24)
+                .accessibilityText(`第 ${index + 1} 页，共 ${this.pages().length} 页`)
+                .onClick(() => { this.toolPageIndex = index; this.toolSwiper.changeIndex(index) })
+            }, (_items: string[], index: number) => `dot${index}`)
+          }.height(ImeMetrics.PAGE_DOT_BAR_HEIGHT).width('100%').justifyContent(FlexAlign.Center)
+            .padding({ top: ImeMetrics.PAGE_DOT_TOP_CLEARANCE })
+        }.height('100%').width('100%')
       } else if (this.panel === '键盘') {
         Column({ space: 4 }) {
           if (this.notice) {

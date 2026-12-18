@@ -20,27 +20,26 @@ export class ImeToolSpec {
   }
 }
 
-/** Every tool the keyboard can show. Order here is the default tool-page order. */
+/**
+ * Every tool the expanded tool page can show, in Android ImeToolbarConfig.tools
+ * order (camera/photo first, system last). Anything Android does not list here
+ * (voice, symbols, numbers, select-all/copy/paste editing, key sound, settings)
+ * stays reachable from its dedicated key/panel instead of duplicating a tile;
+ * those ids remain available as pinned header slots via IME_TOOLBAR_ACTIONS.
+ */
 export const IME_TOOLS: ImeToolSpec[] = [
-  new ImeToolSpec('modes', '键盘选择', '键盘', ''),
-  new ImeToolSpec('kaomoji', '表情', '表情', ''),
-  new ImeToolSpec('clipboard', '剪贴板', '剪贴板', ''),
-  new ImeToolSpec('voice', '语音', '语音', ''),
-  new ImeToolSpec('handwriting', '手写找字', '', 'handwriting'),
-  new ImeToolSpec('polish', '润色', '润色', ''),
-  new ImeToolSpec('translation', '翻译', '翻译', ''),
-  new ImeToolSpec('computer', '输入到电脑', '输入到电脑', ''),
   new ImeToolSpec('photo', '拍照输入', '拍照输入', ''),
-  new ImeToolSpec('symbols', '常用符号', '符号', ''),
-  new ImeToolSpec('numbers', '数字键盘', '数字', ''),
-  new ImeToolSpec('numberRow', '数字行', '', 'numberRow'),
-  new ImeToolSpec('selectall', '全选', '', 'selectall'),
-  new ImeToolSpec('copy', '复制', '', 'copy'),
-  new ImeToolSpec('paste', '粘贴', '', 'paste'),
-  new ImeToolSpec('sound', '按键音', '', 'sound'),
-  new ImeToolSpec('settings', '键盘设置', '', 'settings'),
-  new ImeToolSpec('resize', '键盘大小', '键盘大小', ''),
+  new ImeToolSpec('kaomoji', '表情', '表情', ''),
+  new ImeToolSpec('resize', '键盘大小与位置', '键盘大小', ''),
+  new ImeToolSpec('modes', '键盘选择', '键盘', ''),
   new ImeToolSpec('customize', '定制工具栏', '定制工具栏', ''),
+  new ImeToolSpec('clipboard', '剪切板', '剪贴板', ''),
+  new ImeToolSpec('translation', '翻译', '翻译', ''),
+  new ImeToolSpec('polish', '润色', '润色', ''),
+  new ImeToolSpec('computer', '输入到电脑', '输入到电脑', ''),
+  new ImeToolSpec('floating', '悬浮键盘', '', 'floating'),
+  new ImeToolSpec('onehand', '单手模式', '', 'onehand'),
+  new ImeToolSpec('system', '切换输入法', '', 'system'),
 ];
 
 /** Canvas order of the tool page before the user edits it. */
@@ -51,29 +50,29 @@ export const IME_TOOL_ORDER: string[] = IME_TOOLS.map((tool: ImeToolSpec) => too
  * Android ImeToolbarConfig.labels restricts the same four slots.
  */
 export const IME_TOOLBAR_ACTIONS: ImeToolSpec[] = [
-  new ImeToolSpec('customize', '工具栏', '定制工具栏', ''),
+  new ImeToolSpec('photo', '拍照输入', '拍照输入', ''),
+  new ImeToolSpec('symbols', '常用符号', '符号', ''),
   new ImeToolSpec('polish', '润色', '润色', ''),
   new ImeToolSpec('translation', '翻译', '翻译', ''),
   new ImeToolSpec('computer', '输入到电脑', '输入到电脑', ''),
-  new ImeToolSpec('photo', '拍照输入', '拍照输入', ''),
-  new ImeToolSpec('kaomoji', '表情', '表情', ''),
-  new ImeToolSpec('clipboard', '剪贴板', '剪贴板', ''),
-  new ImeToolSpec('voice', '语音', '语音', ''),
-  new ImeToolSpec('symbols', '常用符号', '符号', ''),
-  new ImeToolSpec('numbers', '数字键盘', '数字', ''),
-  new ImeToolSpec('layout', '键盘选择', '键盘', ''),
-  new ImeToolSpec('inputMethods', '切换输入法', '键盘', ''),
-  new ImeToolSpec('language', '中 / 英', '', 'language'),
-  new ImeToolSpec('resize', '键盘大小', '键盘大小', ''),
   new ImeToolSpec('settings', '键盘设置', '', 'settings'),
+  new ImeToolSpec('kaomoji', '表情', '表情', ''),
+  new ImeToolSpec('numbers', '数字键盘', '数字', ''),
+  new ImeToolSpec('language', '中 / 英', '', 'language'),
+  new ImeToolSpec('clipboard', '剪切板', '剪贴板', ''),
+  new ImeToolSpec('modes', '键盘选择', '键盘', ''),
+  new ImeToolSpec('floating', '悬浮键盘', '', 'floating'),
+  new ImeToolSpec('onehand', '单手模式', '', 'onehand'),
+  new ImeToolSpec('handwriting', '手写找字', '', 'handwriting'),
+  new ImeToolSpec('system', '切换输入法', '', 'system'),
 ];
 
 export const IME_TOOLBAR_SLOTS: number = 4;
 
-// The four visible header entries beside the OpenLess icon: translation, polish,
-// connect-to-computer and photo input, matching Android's toolbar intent. The
-// expanded tool page still offers every other tool, and 定制工具栏 edits both.
-export const IME_TOOLBAR_DEFAULT: string[] = ['polish', 'translation', 'computer', 'photo'];
+// The four visible header entries beside the OpenLess icon. Android's default
+// order (polish, translation, computer, settings, then camera appended) with
+// its default hidden set leaves exactly these four visible on a fresh install.
+export const IME_TOOLBAR_DEFAULT: string[] = ['polish', 'translation', 'computer', 'settings'];
 
 export function imeTool(id: string): ImeToolSpec {
   for (const tool of IME_TOOLS) {

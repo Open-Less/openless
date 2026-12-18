@@ -261,11 +261,18 @@ export struct ImeHeaderBar {
   // a downward drag dismisses the keyboard.
   onStep: (direction: number) => void = (direction: number) => {}
   @Builder brand() {
-    Image($r('app.media.openless_icon')).width(26).height(26).borderRadius(6).objectFit(ImageFit.Contain)
+    if (this.panel === '工具') {
+      // Expanded (Android setPanelExpanded on the ⌘ button): the same slot
+      // draws a downward chevron, and tapping it collapses the tool page.
+      Text('⌄').fontSize(22).fontColor(ImeTheme.label).textAlign(TextAlign.Center)
+    } else {
+      Image($r('app.media.openless_icon')).width(36).height(36).borderRadius(7).objectFit(ImageFit.Contain)
+    }
   }
   @Builder brandSlot(size: number) {
-    Stack() { this.brand() }.width(size).height(size).borderRadius(9).backgroundColor(ImeTheme.key)
-      .accessibilityText('OpenLess 工具').onClick(() => { this.panel = this.panel === '工具' ? '' : '工具' })
+    Stack() { this.brand() }.width(size).height(size).borderRadius(7).backgroundColor(ImeTheme.key)
+      .accessibilityText(this.panel === '工具' ? '收起面板' : 'OpenLess 工具')
+      .onClick(() => { this.panel = this.panel === '工具' ? '' : '工具' })
   }
   // The four pinned slots come from InputSession (Android ImeToolbarConfig):
   // the user edits them in 定制工具栏 instead of them being hardcoded here.
@@ -380,7 +387,7 @@ export struct ImeHeaderBar {
           // Reserved raise band: keeps the candidate row at its fixed slot.
           Row().width('100%').height(PREEDIT_HEIGHT)
           Row() {
-            if (!this.hasCandidates()) this.brandSlot(30)
+            if (!this.hasCandidates()) this.brandSlot(36)
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
             Text(this.panel === '候选' ? '⌃' : '⌄').fontSize(22).width(44).height(CANDIDATE_HEIGHT).textAlign(TextAlign.Center)
               .onClick(() => { this.panel = this.panel ? '' : '候选' })
@@ -393,23 +400,32 @@ export struct ImeHeaderBar {
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
           }.height(CANDIDATE_HEIGHT).width('100%')
         } else {
+          // Android onMeasure: 68-unit side padding, 36dp caps, slots start
+          // 22 units after the brand. Collapsed, the pinned four sit left of
+          // the hide key; expanded only the brand slot (now a chevron) and
+          // the hide key stay, the four slots do not show at the same time.
           Row() {
-            this.brandSlot(30)
-            ForEach([0, 1, 2, 3], (index: number) => {
-              Stack() {
-                if (this.slotAt(index)) {
-                  ImeToolIcon({ glyph: this.slotAt(index), iconSize: ImeMetrics.TOOLBAR_ICON,
-                    accent: this.panel === imeTool(this.slotAt(index)).panel })
-                }
-              }.width(30).height(30).borderRadius(15).backgroundColor(ImeTheme.key)
-                .accessibilityText(this.slotAt(index) ? imeToolLabel(this.slotAt(index)) : '空工具栏位')
-                .onClick(() => { if (this.slotAt(index)) this.runSlot(this.slotAt(index)) })
-            }, (index: number) => `pinned${index}`)
+            this.brandSlot(36)
+            Row({ space: 18 }) {
+              if (this.panel !== '工具') {
+                ForEach([0, 1, 2, 3], (index: number) => {
+                  Stack() {
+                    if (this.slotAt(index)) {
+                      ImeToolIcon({ glyph: this.slotAt(index), iconSize: ImeMetrics.TOOLBAR_ICON,
+                        accent: this.panel === imeTool(this.slotAt(index)).panel })
+                    }
+                  }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
+                    .accessibilityText(this.slotAt(index) ? imeToolLabel(this.slotAt(index)) : '空工具栏位')
+                    .onClick(() => { if (this.slotAt(index)) this.runSlot(this.slotAt(index)) })
+                }, (index: number) => `pinned${index}`)
+              }
+            }.margin({ left: 22 }).layoutWeight(1)
+            if (this.panel === '工具') Blank()
             Stack() {
               Text('⌄').fontSize(20).fontColor(ImeTheme.label)
-            }.width(30).height(30).borderRadius(15).backgroundColor(ImeTheme.key)
+            }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
               .accessibilityText('收起键盘').onClick(() => session.hide())
-          }.height(38).width('100%').justifyContent(FlexAlign.SpaceBetween).padding({ left: 4, right: 4 })
+          }.height(38).width('100%').padding({ left: 12, right: 12 })
         }
       }.height(HEADER_HEIGHT).width('100%').justifyContent(FlexAlign.Center)
       if (this.draft && (!this.panel || this.panel === '候选')) {

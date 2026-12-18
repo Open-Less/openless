@@ -28,10 +28,11 @@ export class ImeMetrics {
    * slot keeps a 4 vp margin around the glyph instead of the old 20 vp,
    * which read as a tiny speck inside the round cap).
    */
-  static readonly TOOLBAR_ICON: number = 26;
-  static readonly TILE_ICON: number = 28;
-  /** Clearance between the tool-page tiles and the Swiper page dots below them. */
-  static readonly PAGE_DOT_CLEARANCE: number = 28;
+  static readonly TOOLBAR_ICON: number = 21;
+  static readonly TILE_ICON: number = 26;
+  /** Height of the tool-page indicator row, and top clearance above its dots. */
+  static readonly PAGE_DOT_BAR_HEIGHT: number = 24;
+  static readonly PAGE_DOT_TOP_CLEARANCE: number = 8;
   /** Primary glyph of a letter cap. */
   static readonly LETTER: number = 20;
   /** Number row above the 26 letters. */
