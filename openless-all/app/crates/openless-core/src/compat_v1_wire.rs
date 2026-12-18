@@ -105,6 +105,12 @@ struct UserPreferencesWire {
     windows_insertion_mode: WindowsInsertionMode,
     #[serde(default)]
     linux_insertion_backend_priority: Vec<crate::shared_types::LinuxInsertionBackend>,
+    #[serde(default)]
+    linux_overlay_backend_priority: Vec<crate::shared_types::LinuxOverlayBackend>,
+    #[serde(default)]
+    linux_active_app_backend_priority: Vec<crate::shared_types::LinuxActiveAppBackend>,
+    #[serde(default)]
+    linux_selection_backend_priority: Vec<crate::shared_types::LinuxSelectionBackend>,
     #[serde(
         default,
         rename = "windowsSendInputNewlineMode",
@@ -603,6 +609,18 @@ impl UserPreferencesWire {
             linux_insertion_backend_priority:
                 crate::shared_types::normalize_linux_insertion_backend_priority(
                     &wire.linux_insertion_backend_priority,
+                ),
+            linux_overlay_backend_priority:
+                crate::shared_types::normalize_linux_overlay_backend_priority(
+                    &wire.linux_overlay_backend_priority,
+                ),
+            linux_active_app_backend_priority:
+                crate::shared_types::normalize_linux_active_app_backend_priority(
+                    &wire.linux_active_app_backend_priority,
+                ),
+            linux_selection_backend_priority:
+                crate::shared_types::normalize_linux_selection_backend_priority(
+                    &wire.linux_selection_backend_priority,
                 ),
             macos_newline_mode: wire.macos_newline_mode,
             windows_sendinput_insertion_only: resolve_windows_sendinput_insertion_only_legacy(

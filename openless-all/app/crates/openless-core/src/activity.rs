@@ -69,45 +69,66 @@ pub(crate) fn totals(sources: &BTreeMap<String, DayStats>) -> DayStats {
             total
         })
 }
-/// Canonical display name for one activity row. Linux reports the same browser
-/// through several source paths (`google-chrome` from fcitx/AT-SPI process
-/// names, `Google Chrome` from a desktop entry, `谷歌浏览器` from a localized
-/// desktop entry or AT-SPI application name); bump and aggregation both route
-/// through this mapping so one application is one row.
+/// Canonical display name for one activity row.
+///
+/// Generic Linux `.desktop` index first: every spelling of one
+/// application (desktop stem, `StartupWMClass`, `Exec` basename,
+/// English `Name`, localized `Name[zh_CN]`) resolves to the same
+/// canonical entry and displays its `Name[zh_CN]`-preferred name, so
+/// one application is one row for *all* Linux apps — no per-app
+/// hard-coded special cases. (The former Chrome-only mapping remains
+/// as a fallback for environments where the `.desktop` index is
+/// unavailable, e.g. non-Linux platforms and unit tests with no
+/// applications installed; it only fires when the generic index has
+/// no entry for the name.)
 pub fn canonical_activity_app_name(name: &str) -> Option<String> {
-    let canonical_group_key = normalized_activity_key(name);
-    canonical_group_key.map(|key| match key.as_str() {
-        "googlechrome" | "comgooglechrome" => "谷歌浏览器".to_string(),
-        _ => name.trim().to_string(),
-    })
-}
-
-fn normalized_activity_key(name: &str) -> Option<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let without_prefix = trimmed
-        .strip_prefix("linux:")
-        .unwrap_or(trimmed);
-    let without_suffix = without_prefix
-        .strip_suffix(".desktop")
-        .unwrap_or(without_prefix);
-    let key: String = without_suffix
-        .chars()
-        .filter(|character| character.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
-    if key == "谷歌浏览器" || key == "comgooglechrome" {
-        return Some("googlechrome".to_string());
+    if let Some(app) = crate::desktop_apps::DesktopAppIndex::load_default().resolve(trimmed) {
+        return Some(app.display_name.clone());
     }
-    if key == "chromium" {
-        return Some("chromium".to_string());
+    normalized_activity_key(trimmed).map(|key| match key.as_str() {
+        "googlechrome" | "comgooglechrome" => "谷歌浏览器".to_string(),
+        _ => trimmed.to_string(),
+    })
+}
+
+fn normalized_activity_key(name: &str) -> Option<String> {
+    crate::desktop_apps::normalize_app_key(name).map(|key| {
+        if key == "谷歌浏览器" {
+            "googlechrome".to_string()
+        } else {
+            key
+        }
+    })
+}
+
+/// Grouping key for aggregation: the generic `.desktop` canonical key
+/// when known, otherwise the normalized spelling key. `谷歌浏览器`
+/// (the legacy Chrome display name) folds into `googlechrome` so
+/// historical rows merge with the canonical Chrome cluster even when
+/// the index is unavailable.
+fn activity_group_key(name: &str) -> Option<String> {
+    if let Some(key) =
+        crate::desktop_apps::DesktopAppIndex::load_default().canonical_key(name.trim())
+    {
+        return Some(key);
     }
-    (!key.is_empty()).then_some(key)
+    normalized_activity_key(name)
 }
 
 fn canonical_activity_display(key: &str, fallback: &str) -> String {
+    if let Some(app) = crate::desktop_apps::DesktopAppIndex::load_default()
+        .apps()
+        .iter()
+        .find(|app| {
+            crate::desktop_apps::normalize_app_key(&app.app_id).as_deref() == Some(key)
+        })
+    {
+        return app.display_name.clone();
+    }
     match key {
         "googlechrome" | "comgooglechrome" => "谷歌浏览器".to_string(),
         _ => fallback.trim().to_string(),
@@ -138,7 +159,7 @@ pub(crate) fn merge_activity_app_counts<'a>(
     let mut groups = BTreeMap::<String, (String, u32)>::new();
     for (_, apps) in days {
         for (name, count) in apps {
-            let Some(key) = normalized_activity_key(name) else {
+            let Some(key) = activity_group_key(name) else {
                 continue;
             };
             let entry = groups.entry(key.clone()).or_insert_with(|| {

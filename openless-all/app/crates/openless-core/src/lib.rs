@@ -8,6 +8,7 @@ extern crate self as openless_core;
 mod host_profiles;
 
 pub mod activity;
+pub mod desktop_apps;
 pub mod app_catalog;
 pub mod app_style_routing;
 pub mod input_scene;
@@ -383,8 +384,11 @@ pub use remote_input_service::{
 pub use selection_voice_intent::SelectionVoiceIntent;
 pub use settings::*;
 pub use shared_types::{
-    default_linux_insertion_backend_priority, normalize_linux_insertion_backend_priority,
-    LinuxInsertionBackend,
+    default_linux_active_app_backend_priority, default_linux_insertion_backend_priority,
+    default_linux_overlay_backend_priority, default_linux_selection_backend_priority,
+    normalize_linux_active_app_backend_priority, normalize_linux_insertion_backend_priority,
+    normalize_linux_overlay_backend_priority, normalize_linux_selection_backend_priority,
+    LinuxActiveAppBackend, LinuxInsertionBackend, LinuxOverlayBackend, LinuxSelectionBackend,
 };
 pub use shared_types::{
     CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle, CredentialsStatus, HotkeyMode,
