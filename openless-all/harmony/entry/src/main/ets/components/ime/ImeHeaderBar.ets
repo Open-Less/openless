@@ -257,6 +257,7 @@ export struct ImeHeaderBar {
   @LocalStorageProp('candidates') words: string[] = []
   @LocalStorageProp('englishCandidates') english: string[] = []
   @LocalStorageProp('chinese') chinese: boolean = true
+  @LocalStorageProp('otpSuggestion') otp: string = ''
   // Android ImeKeyboardHeader.onModeStep: left/right swipe steps the input mode,
   // a downward drag dismisses the keyboard.
   onStep: (direction: number) => void = (direction: number) => {}
@@ -374,6 +375,14 @@ export struct ImeHeaderBar {
     const len = Array.from(this.displayMap().display).length
     return Math.min(320, Math.max(48, len * 12 + 8))
   }
+  @Builder otpChip() {
+    // 验证码一键条：候选栏首位，点按逐字上屏并自动消费（见 InputSession.useOtpSuggestion）。
+    Text('验证码：' + this.otp).fontSize('15vp').fontColor(Color.White)
+      .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+      .backgroundColor(ImeTheme.accent).borderRadius(10)
+      .accessibilityText('验证码 ' + this.otp + '，点按逐字上屏')
+      .onClick(() => session.useOtpSuggestion())
+  }
   build() {
     // The pinyin pill floats UP above the candidate strip (Android-style
     // protruding bar) instead of shrinking into the header: it is absolutely
@@ -383,7 +392,17 @@ export struct ImeHeaderBar {
     // that band. See KeyboardMetrics.
     Stack({ alignContent: Alignment.TopStart }) {
       Column() {
-        if (this.draft && (!this.panel || this.panel === '候选')) {
+        if (this.otp && !this.panel) {
+          // OTP chip owns the strip at the head position; normal candidates
+          // (if any) keep rendering after it once the code is consumed.
+          Row().width('100%').height(PREEDIT_HEIGHT)
+          Row() {
+            this.otpChip()
+            if (this.hasCandidates()) {
+              Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
+            }
+          }.height(CANDIDATE_HEIGHT).width('100%')
+        } else if (this.draft && (!this.panel || this.panel === '候选')) {
           // Reserved raise band: keeps the candidate row at its fixed slot.
           Row().width('100%').height(PREEDIT_HEIGHT)
           Row() {
@@ -392,7 +411,7 @@ export struct ImeHeaderBar {
             Text(this.panel === '候选' ? '⌃' : '⌄').fontSize(22).width(44).height(CANDIDATE_HEIGHT).textAlign(TextAlign.Center)
               .onClick(() => { this.panel = this.panel ? '' : '候选' })
           }.height(CANDIDATE_HEIGHT).width('100%')
-        } else if (!this.panel && this.hasCandidates()) {
+        } else if (!this.panel && (this.hasCandidates() || this.otp)) {
           // Candidates own the row: the brand icon (Android updateControls)
           // is hidden so every horizontal vp goes to the strip.
           Row().width('100%').height(PREEDIT_HEIGHT)

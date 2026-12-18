@@ -3,6 +3,7 @@ import { ImeVocabulary, LocalVocabulary, LocalPack, LocalWord } from '../../data
 import { UpstreamVocabFetcher, MAX_UPSTREAM_WORDS } from '../../data/UpstreamVocabFetcher';
 import { UpstreamVocabSource } from '../../data/BuiltinPresets';
 import { imeVocabularyDir } from '../../common/ImeSharing';
+import { maybeSyncContactsVocabulary } from '../../inputmethod/ContactsVocabSync';
 import { Motion, Palette, Space, Type } from '../../common/Theme';
 import { Group, InputField, PrimaryButton, Tag, TextButton, notify } from '../Kit';
 import { symbolOf } from '../Icons';
@@ -67,6 +68,11 @@ export struct MemorySections {
       this.dir = groupDir;
       this.dirReady = true;
       this.refreshFromDisk();
+      // Authorized-only contact sync: writes the shared vocab pack, then
+      // re-reads so the new names show up without reopening the page.
+      // (IME attach does the same silently; see ContactsVocabSync.)
+      maybeSyncContactsVocabulary(host as common.Context);
+      setTimeout((): void => { this.refreshFromDisk(); }, 1500);
     }).catch(() => {
       this.resolvingDir = false;
       this.dir = this.legacyDir;

@@ -6,12 +6,13 @@ import { ImeTheme } from '../../inputmethod/ImeTheme'
 @Component
 export struct ImeClipboard {
   @State phrases: boolean = false
+  @LocalStorageProp('clipboardGranted') granted: boolean = false
   @LocalStorageProp('clipboardItems') entries: ClipboardEntry[] = []
   @LocalStorageProp('clipboardStatus') status: string = ''
   @LocalStorageProp('clipboardPreviewText') preview: string = ''
   @LocalStorageProp('clipboardPreviewLease') lease: number = 0
   @LocalStorageProp('actorPro') config: string = '{}'
-  aboutToAppear(): void { session.setClipboardPanelVisible(true) }
+  aboutToAppear(): void { session.setClipboardPanelVisible(true); session.refreshClipboard() }
   aboutToDisappear(): void { session.setClipboardPanelVisible(false); session.cancelClipboardPreview(this.lease) }
   private snippets(): LiveSnippet[] {
     if (!this.config) return []
@@ -29,14 +30,20 @@ export struct ImeClipboard {
       // Android centres the 34 dp tab capsule between the header controls and
       // reserves the trailing edge for the phrase add button.
       Row() {
-        // 系统安全控件：点按才拿「本次内容」的临时读权限（PasteButtonOnClickResult
-        // SUCCESS=0），回调里立刻 session.refreshClipboard() 经
-        // grantClipboardFromPasteButton 落地。绝不先弹「需要先授权」——点按钮
-        // 本身即授权。安全控件样式不可动态改（SDK 约束），故固定 icon+text+capsule。
-        PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
-          .height(34).onClick((e: ClickEvent, result: PasteButtonOnClickResult) => {
-            session.grantClipboardFromPasteButton(result === PasteButtonOnClickResult.SUCCESS)
-          })
+        // 已获批 READ_PASTEBOARD 时靠 watchClipboard 静默监听，此处只显示状态、
+        // 不再放按钮；真正未授权才保留系统安全控件兜底：点按才拿「本次内容」的
+        // 临时读权限（PasteButtonOnClickResult SUCCESS=0），回调里立刻
+        // session.refreshClipboard() 经 grantClipboardFromPasteButton 落地。
+        // 绝不先弹「需要先授权」——点按钮本身即授权。安全控件样式不可改。
+        if (this.granted) {
+          Text('剪贴板自动同步中').fontSize(13).fontColor(ImeTheme.label)
+            .accessibilityText('剪贴板自动同步中，复制新文字后自动更新')
+        } else {
+          PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
+            .height(34).onClick((e: ClickEvent, result: PasteButtonOnClickResult) => {
+              session.grantClipboardFromPasteButton(result === PasteButtonOnClickResult.SUCCESS)
+            })
+        }
         Blank()
         // The capsule owns the key background; the accent pill slides underneath
         // the two labels, so the labels must be built after the pill.

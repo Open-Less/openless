@@ -2,7 +2,7 @@ import { abilityAccessCtrl } from '@kit.AbilityKit';
 import { imeGroupDir, imeVocabularyDir, openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, structuredClipboard, tunedFeedbackDuration, feedbackGain, clipboardNeedsPreview } from './FrontendPolicy';
+import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, extractOtpCode, structuredClipboard, tunedFeedbackDuration, feedbackGain, clipboardNeedsPreview } from './FrontendPolicy';
 import { vibrator } from '@kit.SensorServiceKit';
 import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
 import { ImeVocabulary } from '../data/ImeVocabulary';
@@ -17,6 +17,7 @@ import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
 import { ImeSecurityPolicy, IME_SECURITY_UNKNOWN } from './ImeSecurityPolicy';
 import { IME_TOOL_ORDER, IME_TOOLBAR_DEFAULT, IME_TOOLBAR_SLOTS, imeToolKnown, imeToolbarActionKnown } from './ImeTools';
 import { encodePhotoForOcr, ImeOcrBlock, imeOcrReadiness, recognizePhoto } from './ImePhotoOcr';
+import { maybeSyncContactsVocabulary } from './ContactsVocabSync';
 
 import nativeHost from 'libopenless_harmony.so';
 import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
@@ -81,6 +82,8 @@ class InputPanelState {
   clipboardPreviewText: string = '';
   clipboardPreviewLease: number = 0;
   clipboardSuggestions: ClipboardSuggestion[] = [];
+  clipboardGranted: boolean = false;
+  otpSuggestion: string = '';
   imeReducedMotion: boolean = false;
   imeHighContrast: boolean = false;
   imeHaptic: boolean = false;
@@ -1234,6 +1237,7 @@ class InputSession {
   }
 
   private stopClipboardWatch(): void {
+    this.clearOtpChip();
     this.clearClipboardSuggestions();
     this.resetClipboardHistory();
     try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
@@ -1271,6 +1275,8 @@ class InputSession {
     this.cloudSettings = undefined;
     imeStorage.setOrCreate('settingsStatus', '');
     this.resetClipboardHistory();
+    imeStorage.setOrCreate('clipboardGranted', false);
+    imeStorage.setOrCreate('otpSuggestion', '');
     let clipboardAutoRead = false;
     try { clipboardAutoRead = context.resourceManager.getBooleanByName('ime_clipboard_auto_read'); } catch (_) {}
     imeStorage.setOrCreate('clipboardAutoRead', clipboardAutoRead);
@@ -1395,6 +1401,9 @@ class InputSession {
       imeStorage.setOrCreate('editorVerified', true);
       if (!password) {
         this.watchClipboard();
+        // Authorized-only silent contact-name sync into the shared vocab
+        // pack. Never requests permission; never uploads (ContactsVocabSync).
+        maybeSyncContactsVocabulary(context);
         if (this.clipboardPanelVisible) this.prepareClipboardHistory();
       }
       this.compatibilityEditor = !attribute.bundleName || attribute.bundleName === 'com.droi.tong';
@@ -2243,6 +2252,73 @@ class InputSession {
     imeStorage.setOrCreate('clipboardSuggestions', this.clipboardSuggestions.slice());
     this.suggestionTimer = setTimeout(() => { this.clearClipboardSuggestions(); }, 120000);
   }
+  // ---- 验证码一键输入 ----
+  // Silent reads (watchClipboard -> refreshClipboard) and the explicit preview
+  // path both funnel here. The code lives in memory only, for at most 120 s,
+  // publishes as otpSuggestion for the header chip at the head of the
+  // candidate strip, and is consumed on use, expiry, or watch teardown.
+  private otpGrant?: RestrictedEditGrant;
+  private otpTimer: number = -1;
+  private otpInsertPending: boolean = false;
+  private offerOtpChip(text: string): void {
+    const code = extractOtpCode(text);
+    if (!code) { this.clearOtpChip(); return; }
+    clearTimeout(this.otpTimer);
+    this.otpGrant = this.restrictedGrant() || undefined;
+    imeStorage.setOrCreate('otpSuggestion', code);
+    this.otpTimer = setTimeout(() => { this.clearOtpChip(); }, 120000);
+  }
+  private clearOtpChip(): void {
+    clearTimeout(this.otpTimer);
+    this.otpTimer = -1;
+    this.otpGrant = undefined;
+    if (imeStorage.get<string>('otpSuggestion')) imeStorage.setOrCreate('otpSuggestion', '');
+  }
+  /** Header chip tap: commit the code char-by-char (~50 ms apart). */
+  useOtpSuggestion(): void {
+    if (!this.requireFullAccess('验证码')) return;
+    if (this.otpInsertPending) return;
+    const grant = this.otpGrant;
+    const code = (imeStorage.get<string>('otpSuggestion') || '').trim();
+    if (!grant || !this.grantValid(grant) || !code || imeStorage.get<boolean>('password') ||
+      !imeStorage.get<boolean>('editorVerified')) {
+      this.clearOtpChip();
+      return;
+    }
+    if (this.live && (this.liveQuarantined || this.live.hasDraft())) {
+      imeStorage.setOrCreate('status', '请先确认或取消当前草稿，验证码保留至到期');
+      return;
+    }
+    // Consume before writing: a failed char must never replay the code.
+    this.clearOtpChip();
+    this.otpInsertPending = true;
+    this.insertOtpCode(code, grant, 0);
+  }
+  private insertOtpCode(text: string, grant: RestrictedEditGrant, index: number): void {
+    if (!this.grantValid(grant) || imeStorage.get<boolean>('password') ||
+      !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('pendingCommit')) {
+      this.otpInsertPending = false;
+      return;
+    }
+    if (index >= text.length) { this.otpInsertPending = false; return; }
+    const ch = text.charAt(index);
+    const step = (): void => { this.insertOtpCode(text, grant, index + 1); };
+    if (this.live) {
+      if (this.liveQuarantined || this.live.hasDraft()) { this.otpInsertPending = false; return; }
+      this.live.insertLiteral(ch);
+      setTimeout(step, 50);
+      return;
+    }
+    if (imeStorage.get<boolean>('chinese')) {
+      // Digits feed Rime as literal payload: one char per queued operation.
+      this.rimeOperation('literal', ch, false, grant, undefined, undefined, (): boolean => true, step);
+      return;
+    }
+    this.perform('otp insert', async (client: inputMethodEngine.InputClient): Promise<boolean> =>
+      this.writeText(client, ch, grant), grant);
+    setTimeout(step, 50);
+  }
+
   useClipboardSuggestion(id: string): void {
     if (!this.requireFullAccess('剪贴板建议')) return;
     const grant = this.suggestionGrant;
@@ -2286,6 +2362,7 @@ class InputSession {
       const text = data.getPrimaryText();
       if (text) {
         if (previewOnly) {
+          this.offerOtpChip(text);
           this.offerClipboardSuggestions(text);
           imeStorage.setOrCreate('clipboardStatus', '本次建议仅内存保留120秒；验证码不保存。链接/单号未联网核验。');
           return;
@@ -2332,11 +2409,13 @@ class InputSession {
     if (!this.fullAccess()) { this.stopClipboardWatch(); return; }
     if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
     if (!this.clipboardGranted()) {
-      // 无打扰：长期授权未给时不写「请先授权」状态。剪贴板面板仍可用本地
-      // 历史，系统内容靠用户主动点 PasteButton 一次读取（见 ImeClipboard）。
-      this.stopClipboardWatch();
+      // 无打扰：长期授权未给时不写「请先授权」状态，也不清本地历史（那曾在
+      // attach/settings 路径上反复把已加载记录打掉）。只发布未授权标记，面板
+      // 据此保留 PasteButton 兜底；已加载的本地历史继续可用。
+      imeStorage.setOrCreate('clipboardGranted', false);
       return;
     }
+    imeStorage.setOrCreate('clipboardGranted', true);
     if (!this.clipboardBoard) {
       try {
         this.clipboardBoard = pasteboard.getSystemPasteboard();
@@ -2365,6 +2444,8 @@ class InputSession {
       }
       const text = data.getPrimaryText();
       if (text && this.canMutateClipboard()) { this.clipboard?.add(text); this.saveClipboard(); }
+      // 验证码只进候选栏首位一键条（内存、最长120秒），绝不落历史。
+      this.offerOtpChip(text || '');
       imeStorage.setOrCreate('clipboardStatus', text ? '已读取系统剪贴板，复制新文字后自动更新' : '系统剪贴板中没有文字');
     }).catch((error: BusinessError) => {
       if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
@@ -2374,6 +2455,7 @@ class InputSession {
         // 临时授权）。清临时旗、停监听、只留中性空状态，绝不再提示「先授权」。
         this.clipboardTempGrant = false;
         this.stopClipboardWatch();
+        imeStorage.setOrCreate('clipboardGranted', false);
         imeStorage.setOrCreate('clipboardStatus', '暂无系统剪贴板内容，可用下方「读取」');
       } else {
         imeStorage.setOrCreate('clipboardStatus', '暂时无法读取系统剪贴板，请刷新重试');

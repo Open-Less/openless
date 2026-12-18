@@ -49,9 +49,32 @@ export interface ClipboardSuggestion {
   expiresAt: number;
 }
 
+const OTP_KEYWORD: string = '(?:验证码|校验码|动态码|短信码|确认码|verification\\s*code|one[-\\s]*time\\s*(?:code|password)|\\bOTP\\b|\\bcode\\b)';
+
+/**
+ * Extract a one-time code (4-8 digits, or 4-8 alphanumerics containing a
+ * digit) near a keyword such as 验证码/动态码/校验码/code/OTP, in either
+ * order ("123456是您的验证码"). Returns '' when nothing reliable matches:
+ * a bare keyword without a nearby code, or a lone number inside a longer
+ * text, must never be guessed. Callers keep such texts out of history but
+ * show no chip.
+ */
+export function extractOtpCode(text: string): string {
+  if (!text || text.length > 16384) return '';
+  const trimmed = text.trim();
+  const bare = trimmed.match(/^([0-9]{4,8})$/);
+  if (bare) return bare[1];
+  const near = new RegExp(OTP_KEYWORD + '[\\s\\S]{0,24}?\\b([0-9]{4,8}|(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{4,8})\\b', 'i').exec(text);
+  if (near) return near[1];
+  const reversed = new RegExp('\\b([0-9]{4,8}|(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{4,8})\\b[\\s\\S]{0,24}?' + OTP_KEYWORD, 'i').exec(text);
+  if (reversed) return reversed[1];
+  return '';
+}
+
 export function containsOtp(text: string): boolean {
-  return text.length <= 16384 && (/^[0-9]{4,8}$/.test(text.trim()) ||
-    /(?:验证码|校验码|动态码|verification\s*code|one.time\s*(?:code|password)|\bOTP\b)/i.test(text));
+  if (text.length > 16384) return false;
+  if (/^[0-9]{4,8}$/.test(text.trim())) return true;
+  return new RegExp(OTP_KEYWORD, 'i').test(text) && extractOtpCode(text).length > 0;
 }
 
 export function redactClipboard(text: string): string {
@@ -65,11 +88,11 @@ export function redactClipboard(text: string): string {
 export function structuredClipboard(text: string, now: number): ClipboardSuggestion[] {
   if (!text || text.length > 16384 || !Number.isFinite(now)) return [];
   const rows: ClipboardSuggestion[] = [];
-  if (containsOtp(text)) {
-    const contextual = text.match(/(?:验证码|校验码|动态码|verification\s*code|one.time\s*(?:code|password)|OTP)[\s\S]{0,24}?\b([0-9]{4,8})\b/i);
-    const code = contextual || text.trim().match(/^([0-9]{4,8})$/);
-    if (code) rows.push({ id: 'otp', kind: 'otp', label: contextual ? '验证码（仅本次，120秒）' : '数字短码（请核对，仅本次120秒）', value: code[1], expiresAt: now + 120000 });
-    else return []; // Unsupported code format stays out of both history and previews.
+  const otpCode = extractOtpCode(text);
+  if (otpCode) {
+    rows.push({ id: 'otp', kind: 'otp', label: '验证码：' + otpCode, value: otpCode, expiresAt: now + 120000 });
+  } else if (new RegExp(OTP_KEYWORD, 'i').test(text)) {
+    return []; // Keyword present but no reliable code: stay out of history and previews.
   } else {
     // Exact HTTP(S) literal only: do not strip query, decode escapes, open links
     // or accept credentials/control characters/ambiguous trailing punctuation.
