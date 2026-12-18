@@ -653,6 +653,17 @@ pub fn run() {
                 Some("Full polished background result")
             );
 
+            // Background retranscription result is retained for View Record even across resets.
+            view.update(cx, |ws, _| {
+                ws.save_background_recognition("rec-bg-2", "Retranscribed transcript".into());
+            });
+            assert_eq!(
+                view.read(cx)
+                    .saved_recognition_for("rec-bg-2")
+                    .map(|s| s.as_ref()),
+                Some("Retranscribed transcript")
+            );
+
             let _ = window.update(cx, |_, w, _| {
                 w.remove_window();
             });

@@ -542,12 +542,38 @@ impl Workspace {
         })
         .detach();
     }
+    pub(crate) fn saved_recognition_for(&self, id: &str) -> Option<&SharedString> {
+        self.history.saved_recognitions.get(id)
+    }
+
+    pub(crate) fn save_background_recognition(&mut self, id: &str, text: SharedString) {
+        super::feedback::evict_oldest_cache_entry(&mut self.history.saved_recognitions, id);
+        self.history.saved_recognitions.insert(id.to_owned(), text);
+    }
+
+    pub(crate) fn open_recognized_record(
+        &mut self,
+        id: &str,
+        text: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_background_recognition(id, text.clone());
+        self.open_record_by_id(id, cx);
+        if self.selected.as_deref() == Some(id) {
+            self.history.recognition = Some(Ok(text));
+            self.history.tab = Tab::Recognition;
+            self.history.content.set_offset(Point::default());
+            cx.notify();
+        }
+    }
+
     pub(super) fn retranscribe(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.history.pending.is_some() {
             return;
         }
         self.history.pending = Some(Pending::Recognition);
         self.history.recognition = None;
+        self.history.saved_recognitions.remove(id);
         self.history.tab = Tab::Recognition;
         self.history.content.set_offset(Point::default());
         let generation = self.history.generation;
@@ -574,12 +600,14 @@ impl Workspace {
                 if !still_here {
                     let open_id = target.clone();
                     match result {
-                        Ok(_) => {
+                        Ok(value) => {
+                            let transcript: SharedString = value.text.into();
+                            s.save_background_recognition(&open_id, transcript.clone());
                             let done_msg = s.t("desktop.retranscribeDone");
                             let open_action = crate::toast::ToastAction {
                                 label: s.t("desktop.viewRecord"),
                                 callback: std::rc::Rc::new(move |s, _, cx| {
-                                    s.open_record_by_id(&open_id, cx);
+                                    s.open_recognized_record(&open_id, transcript.clone(), cx);
                                 }),
                             };
                             let _ = s.finish_progress_toast(

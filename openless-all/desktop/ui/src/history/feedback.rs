@@ -2,17 +2,21 @@ use super::*;
 use crate::actions::Field;
 use std::time::Duration;
 
+pub(super) fn evict_oldest_cache_entry<V>(map: &mut std::collections::HashMap<String, V>, key: &str) {
+    if !map.contains_key(key) && map.len() >= 32 {
+        if let Some(evict) = map.keys().next().cloned() {
+            map.remove(&evict);
+        }
+    }
+}
+
 impl Workspace {
     pub(crate) fn saved_polish_for(&self, id: &str) -> Option<&Polished> {
         self.history.saved_polishes.get(id).and_then(|v| v.first())
     }
 
     pub(crate) fn save_background_polish(&mut self, id: &str, polished: Polished) {
-        if !self.history.saved_polishes.contains_key(id) && self.history.saved_polishes.len() >= 32 {
-            if let Some(evict) = self.history.saved_polishes.keys().next().cloned() {
-                self.history.saved_polishes.remove(&evict);
-            }
-        }
+        evict_oldest_cache_entry(&mut self.history.saved_polishes, id);
         let entries = self
             .history
             .saved_polishes

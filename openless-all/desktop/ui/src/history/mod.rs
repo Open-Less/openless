@@ -63,6 +63,7 @@ pub struct History {
     polish: Option<Polishing>,
     saved_polishes: HashMap<String, Vec<Polished>>,
     recognition: Option<Result<SharedString, SharedString>>,
+    saved_recognitions: HashMap<String, SharedString>,
     pending: Option<Pending>,
     generation: u64,
     audio_missing: bool,
@@ -891,6 +892,9 @@ impl Workspace {
                     results: saved,
                     error: None,
                 });
+            }
+            if let Some(transcript) = self.history.saved_recognitions.get(&r.id).cloned() {
+                self.history.recognition = Some(Ok(transcript));
             }
             if source_available(r) && r.final_text.trim().is_empty() {
                 self.history.tab = Tab::Original
