@@ -1,4 +1,5 @@
 import { openImePreferences } from '../../common/ImeSharing';
+import { KEYBOARD_SURFACE_IDS, KEYBOARD_SURFACE_LABELS, normalizeKeyboardSurface } from '../../inputmethod/ImeKeyboardMode';
 import { Nav } from '../Nav';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -52,6 +53,11 @@ export struct ImeSettings {
   @State private status: string = '加载输入法本机设置…';
   @State private heightVp: number = 300;
   @State private heightPreview: number = 300;
+  // G1 read-only summaries (spec #1.4/#1.5): floating scale/position are
+  // edited in-keyboard (PanelLayout drag/edges); here they are displayed
+  // and resettable, never faked as editable sliders.
+  @State private floatScale: number = 1;
+  @State private floatSummary: string = '—';
   @State private model: string = '检查本机资产…';
   private store?: preferences.Preferences;
   private layout?: preferences.Preferences;
@@ -72,6 +78,11 @@ export struct ImeSettings {
       const values: Map<string, preferences.ValueType> = new Map();
       Object.keys(all).forEach((key: string) => { values.set(key, all[key]); });
       values.set('mode', await layout.get('mode', 'standard'));
+      values.set('scale', await layout.get('scale', 1));
+      values.set('float_width', await layout.get('float_width', 0));
+      values.set('float_height', await layout.get('float_height', 0));
+      values.set('x', await layout.get('x', 0.5));
+      values.set('y', await layout.get('y', 0.7));
       const height = Number(await layout.get('height', 300));
       const raw = await store.get('actorPro', '{}');
       const config = JSON.parse(typeof raw === 'string' ? raw : '{}') as LiveProConfig;
@@ -80,6 +91,13 @@ export struct ImeSettings {
       if (!this.alive || epoch !== this.epoch) return;
       this.heightVp = Number.isFinite(height) ? Math.max(220, Math.min(420, height)) : 300;
       this.heightPreview = this.heightVp;
+      const scaleRaw = Number(values.get('scale'));
+      this.floatScale = Number.isFinite(scaleRaw) ? Math.max(0.8, Math.min(1.2, scaleRaw)) : 1;
+      const fw = Number(values.get('float_width'));
+      const fh = Number(values.get('float_height'));
+      this.floatSummary = fw >= 240 && fh >= 220
+        ? Math.round(fw) + ' × ' + Math.round(fh) + ' vp'
+        : Math.round(400 * this.floatScale) + ' × ' + Math.round(304 * this.floatScale) + ' vp（按缩放）';
       this.store = store; this.layout = layout; this.config = config; this.values = values;
       this.actorEnabled = values.get('actorEnabled') === true; this.ready = true;
       this.status = '修改会自动保存，键盘重新加载时生效。';
@@ -92,7 +110,8 @@ export struct ImeSettings {
   private async save(key: string, value: preferences.ValueType): Promise<boolean> {
     if (!this.ready || this.busy || !this.store || !this.layout) return false;
     this.busy = true; const epoch = this.epoch;
-    const target = key === 'mode' || key === 'height' ? this.layout : this.store;
+    const target = key === 'mode' || key === 'height' || key === 'scale' || key === 'float_width' ||
+      key === 'float_height' || key === 'x' || key === 'y' ? this.layout : this.store;
     try {
       await target.put(key, value);
       if (key === 'height') await target.put('height_customized', value !== 300);
@@ -137,6 +156,7 @@ export struct ImeSettings {
   private selected(): number {
     if (this.choice === 'scheme') return SCHEMES.indexOf(this.config.scheme || 'full');
     if (this.choice === 'mode') return ['standard', 'split', 'floating', 'onehand'].indexOf(String(this.values.get('mode') || 'standard'));
+    if (this.choice === 'keyboard_surface') return KEYBOARD_SURFACE_IDS.indexOf(normalizeKeyboardSurface(String(this.values.get('keyboard_surface') || 'pinyin26')));
     if (this.choice === 'letterGestureMode') return ['NormalTap', 'Glide', 'OverlayHandwriting', 'SwipeCursor'].indexOf(String(this.values.get('letterGestureMode') || 'NormalTap'));
     if (this.choice === 'holdDelay') return [250, 350, 500, 650, 800].indexOf(this.num('holdDelay', 350));
     if (this.choice === 'swipeDistance') return [18, 26, 36, 48, 64].indexOf(this.num('swipeDistance', 26));
@@ -155,6 +175,7 @@ export struct ImeSettings {
       this.save('actorPro', JSON.stringify(next));
     } else if (this.choice === 'letterGestureMode') this.save(this.choice, ['NormalTap', 'Glide', 'OverlayHandwriting', 'SwipeCursor'][index]);
     else if (this.choice === 'mode') this.save('mode', ['standard', 'split', 'floating', 'onehand'][index]);
+    else if (this.choice === 'keyboard_surface') this.save(this.choice, KEYBOARD_SURFACE_IDS[index]);
     else if (this.choice === 'holdDelay') this.save(this.choice, [250, 350, 500, 650, 800][index]);
     else if (this.choice === 'swipeDistance') this.save(this.choice, [18, 26, 36, 48, 64][index]);
     else if (this.choice === 'key_font_size') this.save(this.choice, [20, 22, 24, 26][index]);
@@ -226,6 +247,29 @@ export struct ImeSettings {
       }.layoutWeight(1).width('100%')
     }.padding(16).width('100%').height('100%').backgroundColor(Palette.bgElevated())
     }
+  }
+  private async resetFloat(): Promise<void> {
+    if (this.busy || !this.ready) return;
+    this.busy = true; const epoch = this.epoch;
+    try {
+      if (!this.layout) return;
+      await this.layout.put('scale', 1);
+      await this.layout.put('float_width', 0);
+      await this.layout.put('float_height', 0);
+      await this.layout.flush();
+      if (!this.alive || epoch !== this.epoch) return;
+      const values = new Map(this.values);
+      values.set('scale', 1); values.set('float_width', 0); values.set('float_height', 0);
+      this.values = values;
+      this.floatScale = 1;
+      this.floatSummary = '400 × 304 vp（按缩放）';
+      this.failed = false;
+      this.status = '已保存 · 键盘重新加载时生效。';
+    } catch (_) {
+      if (this.alive && epoch === this.epoch) {
+        this.failed = true; this.ready = false; this.status = '保存失败，未确认生效。请重新读取后再修改。';
+      }
+    } finally { if (this.alive && epoch === this.epoch) this.busy = false; }
   }
   private async setHeight(height: number): Promise<void> {
     if (this.busy || !this.ready) return;
@@ -306,9 +350,12 @@ export struct ImeSettings {
         }
       }
       if (this.group === 'layout') {
-        SettingsSection({ title: '外观与布局', footer: '主字母手势互斥；本版本实验手势仅保存配置。' }) {
-          RowItem({ title: '键盘形态', value: ['自动适配', '拇指分离', '悬浮', '单手'][Math.max(0, ['standard', 'split', 'floating', 'onehand'].indexOf(String(this.values.get('mode') || 'standard')))], showChevron: true, onTap: () => this.open('mode', '键盘形态', ['自动适配', '拇指分离', '悬浮', '单手']) })
-          ImeSettingSwitch({ label: '单手键盘靠左', hint: '关闭为右单手；仅在单手形态生效', checked: this.flag('actorLeftHand'), onToggle: (value: boolean) => this.save('actorLeftHand', value) })
+        SettingsSection({ title: '键盘布局与形态', footer: '保存后在键盘重新加载时生效；悬浮缩放与位置在键盘内「键盘大小」中拖拽调整。' }) {
+          RowItem({ title: '默认键盘面', value: KEYBOARD_SURFACE_LABELS[KEYBOARD_SURFACE_IDS.indexOf(normalizeKeyboardSurface(String(this.values.get('keyboard_surface') || 'pinyin26')))], subtitle: '下次聚焦键盘时打开此面；键盘内切换也会更新此项', showChevron: true, onTap: () => this.open('keyboard_surface', '默认键盘面', KEYBOARD_SURFACE_LABELS) })
+          RowItem({ title: '键盘形态', value: ['普通', '拇指分体', '悬浮窗', '单手'][Math.max(0, ['standard', 'split', 'floating', 'onehand'].indexOf(String(this.values.get('mode') || 'standard')))], showChevron: true, onTap: () => this.open('mode', '键盘形态', ['普通', '拇指分体', '悬浮窗', '单手']) })
+          ImeSettingSwitch({ label: '单手靠左', hint: '关闭为单手靠右；仅「单手」形态生效', checked: this.flag('actorLeftHand'), onToggle: (value: boolean) => this.save('actorLeftHand', value) })
+          RowItem({ title: '悬浮键盘缩放', value: '×' + this.floatScale.toFixed(2) + ' · ' + this.floatSummary, subtitle: '在键盘内拖拽四边或工具栏缩放；此处仅显示与重置' })
+          RowItem({ title: '重置悬浮缩放至 ×1.00', onTap: () => this.resetFloat() })
         }
       }
       if (this.group === 'feedback') {

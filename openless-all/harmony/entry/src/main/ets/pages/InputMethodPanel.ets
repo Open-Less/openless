@@ -25,6 +25,14 @@ struct InputMethodPanel {
 
   @LocalStorageProp('actorActive') @Watch('syncKeyboard') live: boolean = false
   @LocalStorageProp('actorPro') @Watch('syncKeyboard') pro: string = '{}'
+  // Default surface (spec G1 #1.7): the persisted `keyboard_surface`
+  // loaded by InputSession at editor attach. The watcher only applies it
+  // while the panel has never been used this editor session, so an
+  // explicit in-keyboard switch is never clobbered mid-session.
+  @LocalStorageProp('keyboardSurface') @Watch('syncDefaultSurface') defaultSurface: string = 'pinyin26'
+  @LocalStorageProp('onehandLeftInset') leftInset: number = 0
+  @LocalStorageProp('onehandRightInset') rightInset: number = 0
+  private surfaceApplied: boolean = false
   aboutToAppear(): void { this.syncKeyboard(); this.syncRaisedCard() }
   /**
    * Translation / polish / computer-input protrude UP as a raised card
@@ -35,12 +43,26 @@ struct InputMethodPanel {
   private syncRaisedCard(): void { panelLayout.setExtensionHeight(raisedExtensionHeight(this.panel)) }
   private raised(): boolean { return raisedExtensionHeight(this.panel) > 0 }
   private syncKeyboard(): void {
-    if (this.live && this.pro && (this.keyboard === '全键' || this.keyboard === '九键')) {
+    // Experimental T9 config only overrides the 26-key surface; it must
+    // never pull a stroke default back into pinyin mid-focus.
+    if (this.live && this.pro && this.keyboard === '全键') {
       this.keyboard = session.actorProConfig().t9 ? '九键' : '全键'
     }
   }
   private resize(): void { panelLayout.refresh() }
-  private reset(): void { this.panel = '' }
+  private reset(): void { this.panel = ''; this.surfaceApplied = false; this.syncDefaultSurface() }
+  private syncDefaultSurface(): void {
+    // Apply the persisted default once per editor focus (spec G1 #1.7):
+    // the value arrives asynchronously from InputSession's settings load,
+    // so the watcher re-fires until it has been consumed. A surface the
+    // user picked in-keyboard during this session is left alone.
+    if (this.surfaceApplied) return
+    this.surfaceApplied = true
+    if (!this.zh) return
+    if (this.defaultSurface === 'stroke') this.keyboard = '笔画键盘'
+    else if (this.defaultSurface === 'pinyin9') this.keyboard = '九键'
+    else this.keyboard = '全键'
+  }
   // Android swipeInputMode(): STROKE -> CLIPBOARD -> ENGLISH, clamped at both ends.
   private modeIndex(): number {
     if (!this.zh) return 2
@@ -164,7 +186,11 @@ struct InputMethodPanel {
           }
         }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !this.raised() && !['数字', '符号'].includes(this.panel))
       }
-    }.width('100%').height('100%').padding({ left: 5, right: 5 })
+    }.width('100%').height('100%')
+    // Single-hand edge (spec G1 #1.6): PanelLayout publishes the pad that
+    // keeps the narrowed keyboard at the chosen edge; the base 5vp is the
+    // ordinary content margin in every other form.
+    .padding({ left: 5 + this.leftInset, right: 5 + this.rightInset })
     .onTouch((e: TouchEvent) => this.rootTouch(e))
     // The pinyin pill floats up into the reserved raise band at the very top
     // of the panel (PanelLayout sized the window for it), so keys and the

@@ -112,6 +112,9 @@ class InputPanelState {
   commitNeedsConfirmation: boolean = false;
   cloudEnabled: boolean = false;
   symbolFeedback: string = '';
+  keyboardSurface: string = 'pinyin26';
+  onehandLeftInset: number = 0;
+  onehandRightInset: number = 0;
   keyboardWidth: number = 574;
   keyWidth: number = 52;
   dictionaryStatus: string = '公共词库：自动更新';
@@ -706,6 +709,21 @@ class InputSession {
       if(text)actor.offerSuggestions(text);
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
+  /**
+   * Persist the default keyboard surface (spec G1 #1.7, key
+   * `keyboard_surface`: pinyin26 / pinyin9 / stroke). Called by the in-
+   * keyboard mode switcher on an explicit choice; published to imeStorage
+   * on flush success so InputMethodPanel restores it on editor focus.
+   * Before editor settings load (cloudSettings undefined) writeSetting
+   * refuses and leaves the in-memory choice untouched, so a key tap before
+   * load never writes a wrong default; the choice takes effect next focus.
+   */
+  setKeyboardSurface(surface: string): void {
+    if (!['pinyin26', 'pinyin9', 'stroke'].includes(surface)) return;
+    this.writeSetting('keyboard_surface', surface, () => {
+      imeStorage.setOrCreate('keyboardSurface', surface);
+    });
+  }
   setMainInputMode(mode: string): void {
     if (!['text', 'voice'].includes(mode)) return;
     this.writeSetting('mainInputMode', mode, () => {
@@ -1297,6 +1315,7 @@ class InputSession {
       const swipe = await settings.get('swipe_symbols', true);
       const sound = await settings.get('key_sound', false);
       const leftHand = await settings.get('actorLeftHand', false);
+      const keyboardSurfaceRaw = await settings.get('keyboard_surface', 'pinyin26');
       const mainInputMode = await settings.get('mainInputMode', 'text');
       const letterMode = await settings.get('letterGestureMode', '');
       const numbers = new Map<string, number>([['inkWidth', 3], ['inkColor', 0], ['holdDelay', 350], ['swipeDistance', 26]]);
@@ -1322,6 +1341,7 @@ class InputSession {
       if (generation === this.generation && this.client === client && this.context === context && !this.cloudSettings) {
         this.cloudSettings = settings;
         imeStorage.setOrCreate('actorLeftHand', leftHand === true);
+        imeStorage.setOrCreate('keyboardSurface', keyboardSurfaceRaw === 'pinyin9' || keyboardSurfaceRaw === 'stroke' ? keyboardSurfaceRaw as string : 'pinyin26');
         imeStorage.setOrCreate('mainInputMode', mainInputMode === 'voice' ? 'voice' : 'text');
         numbers.forEach((value: number, key: string) => imeStorage.setOrCreate(key, value));
         flags.forEach((value: boolean, key: string) => imeStorage.setOrCreate(key, value));

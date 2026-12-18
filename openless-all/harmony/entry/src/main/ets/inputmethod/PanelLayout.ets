@@ -58,6 +58,12 @@ class PanelLayout {
   // UP and the keyboard below keeps its exact height — the window grows by
   // this amount instead of the keys shrinking. 0 = no card.
   private extensionHeight: number = 0;
+  // Single-hand edge side (spec G1 #1.6): settings key `actorLeftHand` in
+  // ime_cloud_candidates, loaded at attach and mirrored to 0-content insets
+  // so the panel can pad the keyboard to the chosen edge. Default right.
+  private leftHand: boolean = false;
+  private onehandLeftInset: number = 0;
+  private onehandRightInset: number = 0;
 
   async attach(panel: inputMethodEngine.Panel, context: InputMethodExtensionContext): Promise<void> {
     this.panel = panel;
@@ -83,6 +89,11 @@ class PanelLayout {
       const y = this.clamp(Number(await settings.get('y', 0.7)), 0, 1);
       const floatWidth = this.clamp(Number(await settings.get('float_width', 0)), 0, 720);
       const floatHeight = this.clamp(Number(await settings.get('float_height', 0)), 0, 720);
+      let leftHand = false;
+      try {
+        const main = await openImePreferences(context, 'ime_cloud_candidates');
+        leftHand = (await main.get('actorLeftHand', false)) === true;
+      } catch (_) { /* one-hand defaults to the right edge */ }
       if (this.panel !== panel) return;
       this.settings = settings;
       this.mode = saved === 'split' || saved === 'floating' || saved === 'onehand' || saved === 'voice'
@@ -94,6 +105,7 @@ class PanelLayout {
       this.y = y;
       this.floatWidth = floatWidth >= 240 ? floatWidth : 0;
       this.floatHeight = floatHeight >= 220 ? floatHeight : 0;
+      this.leftHand = leftHand;
     } catch (_) {
       if (this.panel !== panel) return;
       this.heightCustomized = false;
@@ -168,6 +180,28 @@ class PanelLayout {
       this.floatHeight = 0;
       this.geometry = '';
       await this.apply();
+      if (this.panel !== panel) return;
+      await this.save();
+    }).catch(() => {
+      if (this.panel === panel) imeStorage.setOrCreate('status', '悬浮键盘重置失败');
+    });
+  }
+
+  /**
+   * Restore the floating panel to scale 1.0 even when the current form is
+   * not floating (spec G1 #1.4 read-only reset entry in the settings page):
+   * clears custom bounds and persists scale=1 without resizing a non-
+   * floating window. The next floating attach reads the reset value.
+   */
+  resetFloatingScaleFromSettings(): void {
+    const panel = this.panel;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      if (!panel || this.panel !== panel) return;
+      this.scale = 1;
+      this.floatWidth = 0;
+      this.floatHeight = 0;
+      this.geometry = '';
+      if (this.mode === 'floating') await this.apply();
       if (this.panel !== panel) return;
       await this.save();
     }).catch(() => {
@@ -297,6 +331,15 @@ class PanelLayout {
     // Width adaptation is independent of the user's fixed-panel height.
     // Rotating a wide tablet changes the effective split, not its saved height.
     const keyboardWidth = this.mode === 'onehand' ? Math.min(420, this.width / density * 0.72) - 12 : this.width / density - 12;
+    // Single-hand edge (spec G1 #1.6): the narrowed keyboard hugs the
+    // chosen edge and the panel pads the opposite side. A zero keyboard
+    // width would leave the panel at 12vp, so the pad never goes negative.
+    const onehand = this.mode === 'onehand';
+    const padVp = onehand ? Math.max(0, this.width / density - 12 - keyboardWidth) : 0;
+    this.onehandLeftInset = onehand && !this.leftHand ? padVp : 0;
+    this.onehandRightInset = onehand && this.leftHand ? padVp : 0;
+    imeStorage.setOrCreate('onehandLeftInset', this.onehandLeftInset);
+    imeStorage.setOrCreate('onehandRightInset', this.onehandRightInset);
     const keyWidth = (keyboardWidth - gaps * gap) / columns;
     // Do not cap fixed rows at 52vp or round each row down: the selected total
     // height must be used in full. Floating keeps its independent key-width cap.
@@ -367,6 +410,13 @@ class PanelLayout {
       if (this.panel === panel) imeStorage.setOrCreate('status', '布局切换失败，请重试');
     });
   }
+
+  /**
+   * Single-hand edge insets in vp [left, right]; 0 outside one-hand form.
+   * The panel pads by these so the narrowed keyboard sits at the edge that
+   * `actorLeftHand` selects (false = right edge, the historical default).
+   */
+  onehandInsetsVp(): number[] { return [this.onehandLeftInset, this.onehandRightInset]; }
 
   // Keep Android's 220..420vp customization range.
   // Floating keeps resize(delta)'s independent scale and voice its small window.
