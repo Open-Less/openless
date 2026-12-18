@@ -42,8 +42,11 @@ export struct ImeKey {
   // Android insets numeric caps by 2 x 1.5 dp inside the untouched hit box.
   @Prop numeric: boolean = false
   // Only the letter layers paint a microphone on the space bar; T9, numeric and
-  // stroke layers keep the "空格" label.
+  // stroke layers paint a plain space glyph (a long ruled bar) instead of the
+  // "空格" word, so every layer shows an icon, never the word.
   @Prop micSpace: boolean = true
+  // 回车/确认键: green cap with the enter arrow glyph, never the word "返回".
+  @Prop enterGlyph: boolean = false
   // Stroke panel keys are flat, wider-radius caps (ImeActionButton), not keycaps.
   @Prop flat: boolean = false
   @Prop radius: number = ImeMetrics.RADIUS
@@ -143,12 +146,18 @@ export struct ImeKey {
   }
 
   @Builder modeFloat() {
-    ImeModeSwitcher({
-      currentKeyboard: this.currentKeyboard,
-      onChooseMode: (id: string) => { this.modeOpen = false; this.chooseMode(id) },
-      onClose: () => { this.modeOpen = false },
-      onResize: () => { this.modeOpen = false; this.onResizeKeyboard() }
-    })
+    // The float pops upward from the bottom-row key it was invoked on and
+    // scrolls vertically, so the lower sections (panel forms, resize row)
+    // stay reachable instead of being clipped by the panel top.
+    Scroll() {
+      ImeModeSwitcher({
+        currentKeyboard: this.currentKeyboard,
+        onChooseMode: (id: string) => { this.modeOpen = false; this.chooseMode(id) },
+        onClose: () => { this.modeOpen = false },
+        onResize: () => { this.modeOpen = false; this.onResizeKeyboard() }
+      })
+    }.scrollable(ScrollDirection.Vertical).scrollBar(BarState.Off)
+      .width('100%').constraintSize({ maxHeight: 320 })
   }
 
   private ink(): ResourceColor {
@@ -294,8 +303,22 @@ export struct ImeKey {
       if (this.sliding) {
         Text('◀ 移动光标 ▶').fontSize('10vp').maxLines(1).fontColor(ImeTheme.accent)
       } else {
-        SymbolGlyph($r('sys.symbol.mic')).fontSize('17vp').fontColor([this.secondaryInk()])
+        SymbolGlyph($r('sys.symbol.mic')).fontSize('20vp').fontColor([this.secondaryInk()])
       }
+    } else if (this.label === '空格') {
+      // Icon-drawn space bar: a long horizontal rule with end ticks, centred
+      // in the cap. Never the word "空格".
+      Path().width(64).height(12)
+        .commands('M1 1.5 V10.5 M63 1.5 V10.5 M2 6 H62')
+        .stroke(this.ink()).strokeWidth(1.8).strokeLineCap(LineCapStyle.Round)
+        .fill(Color.Transparent)
+    } else if (this.enterGlyph) {
+      // Android enter cap: a left-pointing return arrow (↵), drawn, not text.
+      Path().width(26).height(20)
+        .commands('M24 4 H9 A4 4 0 0 0 5 8 V16 M2 13 L8 19 L14 13')
+        .stroke(this.ink()).strokeWidth(2).strokeLineCap(LineCapStyle.Round)
+        .strokeLineJoin(LineJoinStyle.Round)
+        .fill(Color.Transparent)
     } else if (this.label === '⌫') {
       // ImeTypingPanel.drawBackspaceIcon: outline arrow with an X, never a font glyph.
       Path().width(26).height(18)
@@ -312,16 +335,25 @@ export struct ImeKey {
           .translate({ x: this.punctuationInkX(), y: this.punctuationInkY() })
       }.width('100%').height('100%').justifyContent(FlexAlign.Center)
     } else {
-      Stack({ alignContent: Alignment.TopEnd }) {
+      Stack({ alignContent: Alignment.Center }) {
         Row() {
+          // Fixed line box (labelSize * 1.2) centred in the cap: narrow
+          // ASCII marks (;, :, ?, *, ...) and full-width CJK share one
+          // baseline rule, so the top-row ×/÷ and the ; : ? row sit on
+          // the cap centre instead of floating by font metrics, and a
+          // 中/英 flip cannot shift them.
           Text(this.label).fontSize(`${this.labelSize}vp`).fontColor(this.ink()).maxLines(1).textAlign(TextAlign.Center)
+            .lineHeight(this.labelSize * 1.2)
             .minFontSize('9vp').maxFontSize(`${this.labelSize}vp`).width('100%')
             .translate({ y: this.showSecondary() ? 2.2 : 0 })
         }.width('100%').height('100%')
         if (this.showSecondary()) {
           Text(this.hintText()).fontSize(`${ImeMetrics.HINT}vp`).maxLines(1)
             .minFontSize('8vp').maxFontSize(`${ImeMetrics.HINT}vp`)
-            .fontColor(this.secondaryInk()).margin({ top: 2.5, right: 4.5 })
+            .fontColor(this.secondaryInk())
+            .position({ x: '100%', y: 0 })
+            .translate({ x: '-100%', y: 2.5 })
+            .margin({ right: 4.5 })
             .constraintSize({ maxWidth: '62%' })
         }
       }.width('100%').height('100%')
@@ -358,6 +390,8 @@ export struct ImeKey {
     .height('100%').layoutWeight(this.weight).borderRadius(this.radius).clip(false)
     .bindPopup(this.modeOpen, {
       builder: this.modeFloat(),
+      // Upward pop only: the float always opens above its bottom-row anchor
+      // (Placement.Top), never sideways off the key.
       placement: Placement.Top,
       enableArrow: false,
       autoCancel: true,
@@ -367,7 +401,7 @@ export struct ImeKey {
       shadow: { radius: 14, offsetY: 4, color: '#33000000' },
       onStateChange: (event: PopupStateChangeParam) => { this.modeOpen = event.isVisible }
     })
-    .accessibilityText(this.modeTap ? '键盘模式，长按或点击切换键盘模式' : this.language ?
+    .accessibilityText(this.enterGlyph ? '回车' : this.modeTap ? '键盘模式，长按或点击切换键盘模式' : this.language ?
       (this.modeChoice ? `${this.label}，切换语言，长按切换键盘` : `${this.label}，切换语言`) : this.label)
     .onAreaChange((previous: Area, current: Area) => this.measure(current))
     .onTouch((e: TouchEvent) => this.touch(e))
@@ -404,8 +438,9 @@ export struct ImeBottomRow {
     Row({ space: ImeMetrics.GAP }) {
       ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25,
         tap: () => { this.panel = '符号' } })
-      // The target language is named in Chinese (Android ImeKeyLabels): 中/英.
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, modeChoice: true,
+      // The target language is named in Chinese (Android ImeKeyLabels): 中/英,
+      // on the same grey function cap as 符号/键盘/123 (never the white letter cap).
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, modeChoice: true,
         currentKeyboard: this.keyboard,
         chooseMode: (id: string) => this.applyMode(id), onResizeKeyboard: () => this.onResizeKeyboard(),
         tap: () => session.toggleLanguage() })
@@ -421,9 +456,11 @@ export struct ImeBottomRow {
         tap: () => session.insertSymbol(this.zh ? '。' : '.') })
       ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25,
         tap: () => { this.panel = '数字' } })
-      ImeKey({ label: this.enter, labelSize: ImeMetrics.ENTER, weight: 1.6,
-        color: ['换行', '回车', 'return', 'enter', '↵'].includes(this.enter.toLowerCase()) ? '#BEC1C6' : '#1CC58E',
-        tap: () => session.enter() })
+      // Green confirm/enter cap (Android parity): the arrow glyph, never a
+      // word — in particular never "返回". The host enterLabel only drives
+      // the accessibility text now.
+      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, enterGlyph: true,
+        color: '#1CC58E', tap: () => session.enter() })
     }.width('100%').height(this.h)
   }
 }

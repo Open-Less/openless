@@ -84,7 +84,11 @@ export struct ImeQwertyKeyboard {
         }
       }
     }
-    this.arbiter.touch(e, this.zh && !this.shift ? this.draft : '', this.swipe && !glide ? this.distance : 0, this.delay)
+    // Number-row exclusivity: while the independent digit row is shown the
+    // letters must not also accept swipe-up-to-type-a-digit. Passing a zero
+    // distance forbids the arbiter's secondary (hint symbol) gesture.
+    const swipeDistance = this.digits ? 0 : (this.swipe && !glide ? this.distance : 0)
+    this.arbiter.touch(e, this.zh && !this.shift ? this.draft : '', swipeDistance, this.delay)
   }
   @State shift: number = 0
   @LocalStorageProp('connected') @Watch('resetCase') connected: boolean = false
@@ -92,11 +96,14 @@ export struct ImeQwertyKeyboard {
   @LocalStorageProp('actorActive') @Watch('cancelGesture') live: boolean = false
   @LocalStorageProp('actorPro') pro: string = '{}'
   private legend(key: string, tip: string): string {
+    // Digit-row exclusivity: with the number row visible, the letter hints
+    // that duplicate those digits (1234567890) are suppressed entirely.
+    if (this.digits && '1234567890'.includes(tip)) return ''
     const scheme = this.zh && this.live && this.pro ? session.actorProConfig().scheme : ''
     const index = key.charCodeAt(0) - 97
     if (scheme === 'wubi86') return ROOTS[index]
     if (scheme === 'flypy') return FLYPY[index]
-    return this.digits && '1234567890'.includes(tip) ? '' : tip
+    return tip
   }
   private resetCase(): void { this.cancelGesture(); this.shift = 0 }
   private changeCase(): void {
@@ -111,7 +118,11 @@ export struct ImeQwertyKeyboard {
   }
   @Builder letters(keys: string, tips: string) {
     ForEach(keys.split(''), (key: string, i: number) => {
-      ImeKey({ label: this.zh || this.shift ? key.toUpperCase() : key, hint: tips[i], legend: this.legend(key, tips[i]), preview: true,
+      // hint is the swipe-up target; with the digit row shown it must be empty
+      // (legend alone cannot suppress it: hintText falls back to hint).
+      ImeKey({ label: this.zh || this.shift ? key.toUpperCase() : key,
+        hint: this.digits && '1234567890'.includes(tips[i]) ? '' : tips[i],
+        legend: this.legend(key, tips[i]), preview: true,
         edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: ImeMetrics.LETTER,
         arbiter: this.arbiter, code: key, tap: () => this.typeLetter(key) })
     })

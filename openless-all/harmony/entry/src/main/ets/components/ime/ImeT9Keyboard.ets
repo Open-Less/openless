@@ -24,7 +24,7 @@ export struct ImeT9Keyboard {
   private cancelTouches(): void { this.arbiter.cancel() }
   aboutToDisappear(): void { this.cancelTouches() }
   private groups: string[] = ['分词', 'ABC', 'DEF', 'GHI', 'JKL', 'MNO', 'PQRS', 'TUV', 'WXYZ']
-  private actions: string[] = ['⌫', '重输', '回车']
+  private actions: string[] = ['⌫', '重输', '↵']
 
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   private applyMode(id: string): void {
@@ -75,7 +75,8 @@ export struct ImeT9Keyboard {
                   else session.t9Key(`${row * 3 + n}`)
                 } })
             })
-            ImeKey({ label: this.actions[row], labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6',
+            ImeKey({ label: this.actions[row], labelSize: ImeMetrics.FUNCTION, enterGlyph: row === 2,
+              color: row === 2 ? '#1CC58E' : '#BEC1C6',
               tap: () => this.action(row) })
           }.width('100%').layoutWeight(1)
         })
@@ -83,16 +84,15 @@ export struct ImeT9Keyboard {
         // weight, one enter weight, so the two layers cannot drift apart.
         Row({ space: ImeMetrics.GAP }) {
           ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, tap: () => { this.panel = '符号' } })
-          ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, modeChoice: true, currentKeyboard: this.keyboard,
+          ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, modeChoice: true, currentKeyboard: this.keyboard,
             chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
           ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, modeTap: true, currentKeyboard: this.keyboard,
             chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
           ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8,
             micSpace: false, hold: 'voice', tap: () => session.space() })
           ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, tap: () => { this.panel = '数字' } })
-          ImeKey({ label: this.enter, labelSize: ImeMetrics.ENTER, weight: 1.6,
-            color: ['换行', '回车', 'return', 'enter', '↵'].includes(this.enter.toLowerCase()) ? '#BEC1C6' : '#1CC58E',
-            tap: () => session.enter() })
+          ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, enterGlyph: true,
+            color: '#1CC58E', tap: () => session.enter() })
         }.width('100%').layoutWeight(1)
       }.layoutWeight(1)
       .onTouch((e: TouchEvent) => this.arbiter.touch(e, this.draft, this.swipe ? this.distance : 0, this.delay))

@@ -22,9 +22,14 @@ export class ImeMetrics {
    */
   static readonly DEPTH: number = 3;
   static readonly NUMERIC_DEPTH: number = 1;
-  /** Toolbar / tool-page glyph sizes: one scale for header slots and tiles. */
-  static readonly TOOLBAR_ICON: number = 20;
-  static readonly TILE_ICON: number = 24;
+  /**
+   * Toolbar / tool-page glyph sizes: one scale for header slots and tiles.
+   * 26/28 vp matches Android's pinned-slot glyph ratio (the 30 vp header
+   * slot keeps a 4 vp margin around the glyph instead of the old 20 vp,
+   * which read as a tiny speck inside the round cap).
+   */
+  static readonly TOOLBAR_ICON: number = 26;
+  static readonly TILE_ICON: number = 28;
   /** Clearance between the tool-page tiles and the Swiper page dots below them. */
   static readonly PAGE_DOT_CLEARANCE: number = 28;
   /** Primary glyph of a letter cap. */

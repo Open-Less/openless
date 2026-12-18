@@ -135,7 +135,7 @@ export struct ImeStrokeKeyboard {
       Row({ space: ImeMetrics.GAP }) {
         ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, weight: 1.25, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6',
           tap: () => { this.panel = '符号' } })
-        ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, flat: true, radius: ImeMetrics.FLAT_RADIUS, modeChoice: true, currentKeyboard: this.keyboard,
+        ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, flat: true, radius: ImeMetrics.FLAT_RADIUS, modeChoice: true, currentKeyboard: this.keyboard,
           chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
         ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, weight: 1.1, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', modeTap: true, currentKeyboard: this.keyboard,
           chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
@@ -143,7 +143,7 @@ export struct ImeStrokeKeyboard {
           hold: 'voice', tap: () => { if (this.code) this.choose(this.words[0]); else session.space() } })
         ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, weight: 1.25, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6',
           tap: () => { this.panel = '数字' } })
-        ImeKey({ label: '回车', labelSize: ImeMetrics.ENTER, weight: 1.6, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6',
+        ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, flat: true, radius: ImeMetrics.FLAT_RADIUS, enterGlyph: true, color: '#1CC58E',
           tap: () => session.enter() })
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%')
