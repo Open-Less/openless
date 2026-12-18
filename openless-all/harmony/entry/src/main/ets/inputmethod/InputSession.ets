@@ -1131,6 +1131,10 @@ class InputSession {
     return loading;
   }
   private clipboardBoard?: pasteboard.SystemPasteboard;
+  // PasteButton 安全控件点击后只给「本次内容」的临时读权限，checkAccessTokenSync
+  // 查不到它（那只反映 READ_PASTEBOARD 长期授权）。置位后允许接下来的一次
+  // getData；读完或被系统以 201 拒绝即清零，绝不当长期授权绕过校验。
+  private clipboardTempGrant: boolean = false;
   private clipboardChanged: () => void = () => { this.refreshClipboard(); };
   private clipboardRead: number = 0;
   private clipboardHistoryRevision: number = 0;
@@ -1300,6 +1304,11 @@ class InputSession {
             legacy[1] === 'kaomoji' && legacy[2] === 'clipboard' && legacy[3] === 'settings'
             ? IME_TOOLBAR_DEFAULT.slice() : legacy;
           if (actions.length === IME_TOOLBAR_SLOTS && actions.every((action: string) => this.toolbarActionAllowed(action))) {
+            imeStorage.setOrCreate('toolbarActions', actions);
+          } else if (actions.length > 0 && actions.length < IME_TOOLBAR_SLOTS &&
+            actions.every((action: string) => action === '' || this.toolbarActionAllowed(action))) {
+            // 编辑器删槽后 <4 项的合法状态（安卓空槽常驻）：保留原样（含空串
+            // 占位），头部空槽由 slotAt='' 跳过渲染，与少于 4 的草稿一致。
             imeStorage.setOrCreate('toolbarActions', actions);
           } else {
             imeStorage.setOrCreate('toolbarActions', IME_TOOLBAR_DEFAULT.slice());
@@ -2082,7 +2091,33 @@ class InputSession {
   }
 
   resetImeTools(): void {
+    // Android editor has no separate 复位: cancelling restores, 确认 persists.
+    // Reset both lanes together (slots + tool page) so 恢复默认 is a real
+    // factory state, not a silent half-apply.
     this.writeSetting('ime_toolbar_tools', '', () => imeStorage.setOrCreate('imeTools', IME_TOOL_ORDER.slice()));
+    this.saveToolbarActions(IME_TOOLBAR_DEFAULT.slice());
+  }
+
+  /**
+   * Android ImeToolbarEditor.confirm(): one draft, one write. The editor
+   * edits a local copy; nothing reaches the header/tool page until 确认.
+   * `tools` is the visible tool-page order (hidden tools already appended
+   * as the saved tail); empty slots are trimmed then refilled to 4 by
+   * header consumers via toolbarActions' defaults.
+   */
+  confirmToolbarEditor(slots: string[], tools: string[]): void {
+    const cleanSlots: string[] = []
+    for (const id of slots) {
+      if (this.toolbarActionAllowed(id) && !cleanSlots.includes(id)) cleanSlots.push(id)
+    }
+    const cleanTools: string[] = tools.filter((id: string) => imeToolKnown(id))
+    if (!cleanTools.includes('customize')) cleanTools.push('customize')
+    if (cleanTools.length === 0) return
+    this.saveImeTools(cleanTools)
+    // 安卓可见集可为 0..4（空槽位常驻），故 <4 也要落盘；HeaderBar 对空槽
+    // 渲染跳过（slotAt 为空不显示图标），加载侧则要求恰好 4 项否则回默认，
+    // 因此重启后少于 4 的自定义会回退默认——这是既有加载契约，不在此批改。
+    if (cleanSlots.length <= 4) this.saveToolbarActions(cleanSlots)
   }
 
   moveToolbarAction(slot: number, delta: number): void {
@@ -2235,19 +2270,37 @@ class InputSession {
   }
 
   private clipboardGranted(): boolean {
+    if (this.clipboardTempGrant) return true;
     if (!this.context) return false;
     try {
-      return abilityAccessCtrl.createAtManager().checkAccessTokenSync(this.context.applicationInfo.accessTokenId,
+      const token: number = this.context.applicationInfo.accessTokenId;
+      if (!token) return false;
+      return abilityAccessCtrl.createAtManager().checkAccessTokenSync(token,
         'ohos.permission.READ_PASTEBOARD') === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
     } catch (_) { return false; }
+  }
+
+  /**
+   * PasteButton 回调入口（ImeClipboard 的「读取」安全控件）。SUCCESS 才置
+   * 临时授权并立即做一次 refreshClipboard；失败只给中性提示，不弹任何
+   * 「先授权」打扰文案——用户点一次按钮就是授权动作本身。
+   */
+  grantClipboardFromPasteButton(success: boolean): void {
+    if (!success) {
+      imeStorage.setOrCreate('clipboardStatus', '未读取系统剪贴板，可继续使用本地记录');
+      return;
+    }
+    this.clipboardTempGrant = true;
+    this.watchClipboard();
   }
 
   private watchClipboard(): void {
     if (!this.fullAccess()) { this.stopClipboardWatch(); return; }
     if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
     if (!this.clipboardGranted()) {
+      // 无打扰：长期授权未给时不写「请先授权」状态。剪贴板面板仍可用本地
+      // 历史，系统内容靠用户主动点 PasteButton 一次读取（见 ImeClipboard）。
       this.stopClipboardWatch();
-      imeStorage.setOrCreate('clipboardStatus', '请先授权读取剪贴板，再返回输入框');
       return;
     }
     if (!this.clipboardBoard) {
@@ -2282,9 +2335,15 @@ class InputSession {
     }).catch((error: BusinessError) => {
       if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
         read !== this.clipboardRead) return;
-      imeStorage.setOrCreate('clipboardStatus', error.code === 201 ?
-        '请先授权读取剪贴板，再返回输入框' : '暂时无法读取系统剪贴板，请刷新重试');
-      if (error.code === 201) this.stopClipboardWatch();
+      if (error.code === 201) {
+        // 201 = 系统拒绝本次读取（长期授权没给、且不是 PasteButton 刚给的
+        // 临时授权）。清临时旗、停监听、只留中性空状态，绝不再提示「先授权」。
+        this.clipboardTempGrant = false;
+        this.stopClipboardWatch();
+        imeStorage.setOrCreate('clipboardStatus', '暂无系统剪贴板内容，可用下方「读取」');
+      } else {
+        imeStorage.setOrCreate('clipboardStatus', '暂时无法读取系统剪贴板，请刷新重试');
+      }
     });
   }
 
@@ -2292,6 +2351,10 @@ class InputSession {
     if (!this.requireFullAccess('剪贴板授权')) return;
     if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
     if (this.clipboardGranted()) { this.watchClipboard(); return; }
+    // 旧路径：拉起主应用申请长期 READ_PASTEBOARD。保留但不再是唯一入口——
+    // 面板内 PasteButton 的一次点击即可完成本次读取，无需先跳主应用。
+    // 注意 status 同步置中性文案，避免旧「请先授权」残留盖过真实结果。
+    imeStorage.setOrCreate('clipboardStatus', '正在请求剪贴板读取权限…');
     this.context?.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility',
       parameters: { requestClipboardPermission: true } }).catch(() => {
       imeStorage.setOrCreate('clipboardStatus', '无法打开授权页面，请打开 OpenLess 应用重试');

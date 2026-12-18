@@ -9,7 +9,7 @@ import { ImeToolIcon } from './ImeToolIcon'
 import { ImeMetrics } from './ImeMetrics'
 import { switchKeyboardMode } from '../../inputmethod/ImeKeyboardMode'
 import { ImeModeSwitcher } from './ImeModeSwitcher'
-import { IME_TOOLS, IME_TOOLBAR_ACTIONS, ImeToolSpec, imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
+import { IME_TOOLS, ImeToolSpec, imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
 
 @Component
 export struct ImeVoice {
@@ -419,38 +419,74 @@ struct ImeKeyboardResizePanel {
 }
 
 /**
- * 定制工具栏 (Android ImeToolbarEditor). Two lanes: the four pinned slots beside
- * the OpenLess button, and the tool page order/visibility. Both persist through
- * InputSession, so nothing about the toolbar is hardcoded any more.
+ * 定制工具栏 (Android ImeToolbarEditor 对齐).
+ *
+ * Android 只有一页，没有「键盘槽位 / 工具页面」双标签：
+ *  - 顶部 54dp 横条：左「取消」、右「确认」（accent 色）；
+ *  - 槽位条：MAX_VISIBLE=4 个已钉槽位（pill 图标，选中态 accent 混色）+ 空槽「＋」，
+ *    每个已钉槽位右上角有「−」直接移除（Android slot() 的 tag=ime-toolbar-delete-*）；
+ *  - 说明行：「已添加 N/4 · 按添加顺序排列，点 − 移除」；
+ *  - 下方备选目录：4 列网格（88dp 行高、44dp 图标 pill + 标题、已添加打 ✓、
+ *    accent 混色背景），点按切换加/移；满 4 时未添加项置灰（alpha .45）且点按
+ *    提示「工具栏已满，请先移除一项」。
+ *
+ * 鸿蒙侧把「工具页面顺序/可见性」一并收进同一页的目录区（编辑工具页顺序与
+ * 槽位集合）：目录里的工具同时决定工具页是否保留（✓=在工具页）与顺序
+ * （目录顺序即工具页顺序，↑↓ 微调）。所有修改只落在本地草稿 draft*，
+ * 点「确认」才经 session.confirmToolbarEditor 一次落盘，点「取消」
+ * （Android 原生只有取消/确认、没有复位按钮）直接丢弃——这正是旧实现
+ * 「双标签 + 每点即存 + 复位」与安卓不一致的根源。
  */
 @Component
 struct ImeToolbarEditor {
   @Link panel: string
-  @State tab: number = 0
-  @State selected: number = 0
+  @State draftSlots: string[] = []
+  @State draftTools: string[] = []
+  @State selected: string = ''
   @LocalStorageProp('toolbarActions') slots: string[] = []
   @LocalStorageProp('imeTools') tools: string[] = []
 
-  private slotAt(index: number): string {
-    const id = this.slots[index]
-    return id ? id : ''
+  aboutToAppear(): void {
+    // 草稿深拷贝：取消必须能完全回退（Android updateDraft 只改本地 visible，
+    // confirm() 才写 prefs 的 ime_toolbar_order/hidden）。
+    // 含空串占位的 <4 槽位是合法编辑态（删槽后为空槽），原样带入草稿，
+    // slotCell 对空 id 只渲染「＋」、不渲染「−」角标，与 HeaderBar 一致。
+    this.draftSlots = (this.slots || []).filter((id: string) => id !== '').slice()
+    this.draftTools = session.imeToolOrder()
+    this.selected = this.draftSlots.length > 0 ? this.draftSlots[0] : ''
   }
 
-  private assigned(action: string): boolean {
-    return this.slots.includes(action)
+  /** 取消：丢弃草稿直接关闭，不触碰任何持久化（等价 Android onClose）。 */
+  private cancel(): void { this.panel = '' }
+
+  /** 确认：一次落盘（槽位 + 工具页顺序/可见性），然后回工具页。 */
+  private confirm(): void {
+    session.confirmToolbarEditor(this.draftSlots.slice(), this.draftTools.slice())
+    this.panel = '工具'
   }
 
-  /** Visible tool ids; an empty persisted list means the full default catalogue. */
-  private activeIds(): string[] {
-    if (this.tools && this.tools.length > 0) return this.tools
-    return IME_TOOLS.map((spec: ImeToolSpec) => spec.id)
+  /** 恢复默认（安卓无此按钮，鸿蒙此前「复位」即时清库与之冲突，故并入草稿语义）：
+   *  只改草稿为默认四槽 + 默认工具顺序，仍需点「确认」才落盘。 */
+  private resetDraft(): void {
+    // 只改草稿（含默认四槽的 Harmony 默认值，与 IME_TOOLBAR_DEFAULT 一致）；
+    // 不在此处调 session.resetImeTools——那会立刻落盘，与取消语义冲突。
+    this.draftSlots = ['polish', 'translation', 'computer', 'settings']
+    this.draftTools = IME_TOOLS.map((spec: ImeToolSpec) => spec.id)
+    this.selected = this.draftSlots[0]
   }
 
-  /** Current order first (so ↑↓ are visible), then every tool that was hidden. */
-  private orderedTools(): ImeToolSpec[] {
+  private toolVisible(id: string): boolean {
+    return this.draftTools.includes(id)
+  }
+
+  private slotVisible(id: string): boolean {
+    return this.draftSlots.includes(id)
+  }
+
+  /** 目录行：先当前工具页顺序里的工具，再补齐被隐藏的（保证每个工具都有入口）。 */
+  private catalogue(): ImeToolSpec[] {
     const out: ImeToolSpec[] = []
-    const active = this.activeIds()
-    for (const id of active) {
+    for (const id of this.draftTools) {
       for (const spec of IME_TOOLS) {
         if (spec.id === id && !out.includes(spec)) out.push(spec)
       }
@@ -461,106 +497,133 @@ struct ImeToolbarEditor {
     return out
   }
 
-  @Builder tabButton(index: number, title: string) {
-    Text(title).fontSize('13vp').height(30).layoutWeight(1).textAlign(TextAlign.Center)
-      .fontColor(this.tab === index ? Color.White : ImeTheme.label)
-      .backgroundColor(this.tab === index ? ImeTheme.accent : ImeTheme.key)
-      .borderRadius(8).onClick(() => { this.tab = index })
+  private removeSlot(id: string): void {
+    this.draftSlots = this.draftSlots.filter((item: string) => item !== id)
+    if (this.selected === id) {
+      this.selected = this.draftSlots.length > 0 ? this.draftSlots[0] : ''
+    }
   }
 
-  @Builder slotsLane() {
-    Column({ space: 6 }) {
-      Row({ space: 8 }) {
-        ForEach([0, 1, 2, 3], (index: number) => {
-          Stack() {
-            if (this.slotAt(index)) {
-              ImeToolIcon({ glyph: this.slotAt(index), iconSize: 20, accent: this.selected === index })
-            } else {
-              Text('＋').fontSize('18vp').fontColor(ImeTheme.secondary)
-            }
-          }.layoutWeight(1).height(44)
-          .backgroundColor(this.selected === index ? ImeTheme.selected : ImeTheme.key)
-          .borderRadius(12)
-          .border({ width: 1, color: this.selected === index ? ImeTheme.accent : Color.Transparent })
-          .accessibilityText(this.slotAt(index) ? `${imeToolLabel(this.slotAt(index))}，第 ${index + 1} 个槽位` :
-            `空槽位，第 ${index + 1} 个槽位`)
-          .onClick(() => { this.selected = index })
-        }, (index: number) => `slot${index}`)
-      }.width('100%')
-      Row({ space: 8 }) {
-        Text('← 左移').fontSize('12vp').fontColor(ImeTheme.label).height(24).layoutWeight(1).textAlign(TextAlign.Center)
-          .backgroundColor(ImeTheme.key).borderRadius(8)
-          .onClick(() => session.moveToolbarAction(this.selected, -1))
-        Text(`第 ${this.selected + 1} 槽：点按下方工具替换`).fontSize('11vp').fontColor(ImeTheme.secondary)
-          .layoutWeight(2.4).textAlign(TextAlign.Center)
-        Text('右移 →').fontSize('12vp').fontColor(ImeTheme.label).height(24).layoutWeight(1).textAlign(TextAlign.Center)
-          .backgroundColor(ImeTheme.key).borderRadius(8)
-          .onClick(() => session.moveToolbarAction(this.selected, 1))
-      }.width('100%')
-      List({ space: 4 }) {
-        ForEach(IME_TOOLBAR_ACTIONS, (spec: ImeToolSpec) => {
-          ListItem() {
-            Row({ space: 6 }) {
-              ImeToolIcon({ glyph: spec.id, iconSize: 16 })
-              Text(spec.label).fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
-              Text(this.assigned(spec.id) ? '✓' : '＋').fontSize('14vp')
-                .fontColor(this.assigned(spec.id) ? ImeTheme.accent : ImeTheme.secondary)
-                .width(24).height(26).textAlign(TextAlign.Center)
-            }.width('100%').height(28).padding({ left: 6, right: 4 })
-            .backgroundColor(this.assigned(spec.id) ? ImeTheme.selected : ImeTheme.key)
-            .borderRadius(8)
-            .accessibilityText(spec.label + (this.assigned(spec.id) ? '，已在工具栏' : '，点按加入槽位'))
-            .onClick(() => session.setToolbarAction(this.selected, spec.id))
-          }
-        }, (spec: ImeToolSpec) => spec.id)
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
-    }.width('100%').height('100%')
+  private toggleCatalogue(id: string): void {
+    // Android tile()：已添加点按移除；未添加且未满则按添加顺序追加；满 4 时
+    // 仅提示「工具栏已满，请先移除一项」而不改状态。
+    if (this.slotVisible(id)) {
+      this.selected = id
+      this.removeSlot(id)
+      return
+    }
+    if (this.draftSlots.length >= 4) {
+      session.setKeyboardNotice('工具栏已满，请先移除一项')
+      return
+    }
+    this.selected = id
+    this.draftSlots = this.draftSlots.concat([id])
   }
 
-  @Builder toolsLane() {
-    Column({ space: 4 }) {
-      Text(`已保留 ${this.activeIds().length} 项 · 点按切换显示，再点 ↑↓ 调整顺序`)
-        .fontSize('11vp').fontColor(ImeTheme.secondary).width('100%')
-      List({ space: 4 }) {
-        ForEach(this.orderedTools(), (spec: ImeToolSpec) => {
-          ListItem() {
-            Row({ space: 4 }) {
-              ImeToolIcon({ glyph: spec.id, iconSize: 16 })
-              Text(spec.label).fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
-              Text('↑').fontSize('14vp').fontColor(ImeTheme.secondary).width(24).height(26).textAlign(TextAlign.Center)
-                .accessibilityText('上移' + spec.label).onClick(() => session.moveImeTool(spec.id, -1))
-              Text('↓').fontSize('14vp').fontColor(ImeTheme.secondary).width(24).height(26).textAlign(TextAlign.Center)
-                .accessibilityText('下移' + spec.label).onClick(() => session.moveImeTool(spec.id, 1))
-              Text(this.activeIds().includes(spec.id) ? '✓' : '+')
-                .fontSize('14vp')
-                .fontColor(this.activeIds().includes(spec.id) ? ImeTheme.accent : ImeTheme.secondary)
-                .width(26).height(26).textAlign(TextAlign.Center)
-            }.width('100%').height(30).padding({ left: 6, right: 4 })
-            .backgroundColor(this.activeIds().includes(spec.id) ? ImeTheme.selected : ImeTheme.key)
-            .borderRadius(8)
-            .onClick(() => session.toggleImeTool(spec.id))
-          }
-        }, (spec: ImeToolSpec, index: number) => `${index}:${spec.id}`)
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
-    }.width('100%').height('100%')
+  private toggleToolPage(id: string): void {
+    const index: number = this.draftTools.indexOf(id)
+    if (index >= 0) {
+      // 定制工具栏自身永远不能被藏（与 session.toggleImeTool 同一护栏）。
+      if (id === 'customize' || this.draftTools.length <= 1) return
+      this.draftTools = this.draftTools.filter((item: string) => item !== id)
+    } else {
+      this.draftTools = this.draftTools.concat([id])
+    }
+  }
+
+  private moveToolPage(id: string, delta: number): void {
+    const tools: string[] = this.draftTools.slice()
+    const from: number = tools.indexOf(id)
+    const to: number = from + delta
+    if (from < 0 || to < 0 || to >= tools.length) return
+    const value: string = tools[from]
+    tools[from] = tools[to]
+    tools[to] = value
+    this.draftTools = tools
+  }
+
+  @Builder slotCell(id: string) {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      ImeToolIcon({ glyph: id, iconSize: 20, accent: this.selected === id })
+      if (id) {
+        Text('−').fontSize('11vp').fontColor(Color.White).width(16).height(16)
+          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.secondary).borderRadius(8)
+          .accessibilityText('移除' + imeToolLabel(id))
+          .onClick(() => this.removeSlot(id))
+      }
+    }.layoutWeight(1).height(44)
+    .backgroundColor(this.selected === id ? ImeTheme.selected : ImeTheme.key)
+    .borderRadius(12)
+    .accessibilityText(id ? `${imeToolLabel(id)}，点按选择排序` : '空槽，添加工具')
+    .onClick(() => { this.selected = id })
   }
 
   build() {
     Column({ space: 6 }) {
-      Row({ space: 6 }) {
-        this.tabButton(0, '键盘槽位')
-        this.tabButton(1, '工具页面')
-        Text('复位').fontSize('12vp').fontColor(ImeTheme.secondary).width(40).height(30).textAlign(TextAlign.Center)
-          .onClick(() => session.resetImeTools())
+      // Android top bar: 取消 left / 确认 right(accent)，54dp 带内垂直居中。
+      Row() {
+        Text('取消').fontSize('14vp').fontColor(ImeTheme.label).width(56).height(36)
+          .textAlign(TextAlign.Center).accessibilityText('取消')
+          .onClick(() => this.cancel())
+        Blank()
+        Text('恢复默认').fontSize('12vp').fontColor(ImeTheme.secondary).width(64).height(36)
+          .textAlign(TextAlign.Center).accessibilityText('恢复默认（需再点确认）')
+          .onClick(() => this.resetDraft())
+        Blank()
+        Text('确认').fontSize('14vp').fontColor(ImeTheme.accent).width(56).height(36)
+          .textAlign(TextAlign.Center).accessibilityText('确认')
+          .onClick(() => this.confirm())
+      }.width('100%').height(40)
+
+      // 已固定槽位预览（MAX_VISIBLE=4）：已钉 pill +「−」角标，空槽补「＋」凑满 4。
+      Row({ space: 8 }) {
+        ForEach(this.draftSlots, (id: string) => {
+          this.slotCell(id)
+        }, (id: string) => `slot-${id}`)
+        ForEach([0, 1, 2, 3], (index: number) => {
+          if (index >= this.draftSlots.length) {
+            Text('＋').fontSize('18vp').fontColor(ImeTheme.secondary).layoutWeight(1).height(44)
+              .textAlign(TextAlign.Center).backgroundColor(ImeTheme.key).borderRadius(12)
+              .accessibilityText('空槽，添加工具')
+          }
+        }, (index: number) => `empty-${index}`)
       }.width('100%')
-      if (this.tab === 0) {
-        this.slotsLane()
-      } else {
-        this.toolsLane()
-      }
-      Row({ space: 10 }) {
-        Button('完成').layoutWeight(1).onClick(() => { this.panel = '工具' })
-      }.width('100%').height(30)
+
+      Text(`已添加 ${this.draftSlots.length}/4 · 按添加顺序排列，点 − 移除`)
+        .fontSize('11vp').fontColor(ImeTheme.secondary).width('100%')
+
+      // 备选工具目录：4 列网格。同一行里 ✓ 表示已钉在工具栏槽位，点按加/移；
+      // 行尾 ↑↓ + 工具页开关管理工具页的顺序与可见性（都在草稿里，确认才落盘）。
+      List({ space: 4 }) {
+        ForEach(this.catalogue(), (spec: ImeToolSpec) => {
+          ListItem() {
+            Row({ space: 4 }) {
+              Stack() {
+                ImeToolIcon({ glyph: spec.id, iconSize: 18 })
+                if (this.slotVisible(spec.id)) {
+                  Text('✓').fontSize('11vp').fontColor(ImeTheme.accent)
+                }
+              }.width(36).height(36).backgroundColor(this.slotVisible(spec.id) ? ImeTheme.selected : ImeTheme.key)
+              .borderRadius(18)
+              Text(spec.label).fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
+              Text('↑').fontSize('13vp').fontColor(ImeTheme.secondary).width(22).height(28).textAlign(TextAlign.Center)
+                .accessibilityText('上移' + spec.label).onClick(() => this.moveToolPage(spec.id, -1))
+              Text('↓').fontSize('13vp').fontColor(ImeTheme.secondary).width(22).height(28).textAlign(TextAlign.Center)
+                .accessibilityText('下移' + spec.label).onClick(() => this.moveToolPage(spec.id, 1))
+              Text(this.toolVisible(spec.id) ? '✓' : '+').fontSize('13vp')
+                .fontColor(this.toolVisible(spec.id) ? ImeTheme.accent : ImeTheme.secondary)
+                .width(24).height(28).textAlign(TextAlign.Center)
+                .accessibilityText(this.toolVisible(spec.id) ? spec.label + '，在工具页，点按隐藏' : spec.label + '，点按加入工具页')
+                .onClick(() => this.toggleToolPage(spec.id))
+            }.width('100%').height(38).padding({ left: 4, right: 4 })
+            .backgroundColor(this.slotVisible(spec.id) ? ImeTheme.selected : ImeTheme.key)
+            .borderRadius(10)
+            .opacity(this.slotVisible(spec.id) || this.draftSlots.length < 4 ? 1 : 0.45)
+            .accessibilityText(spec.label + (this.slotVisible(spec.id) ? '，已添加，点按移除' : '，点按添加'))
+            .onClick(() => this.toggleCatalogue(spec.id))
+          }
+        }, (spec: ImeToolSpec) => spec.id)
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
     }.width('100%').height('100%').padding({ left: 4, right: 4, top: 2, bottom: 2 })
   }
 }

@@ -95,7 +95,16 @@ export default class EntryAbility extends UIAbility {
     this.clipboardRequested = false;
     if (!this.context.resourceManager.getBooleanByName('ime_clipboard_auto_read')) return;
     abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.context, ['ohos.permission.READ_PASTEBOARD'])
-      .then((result) => { console.info('[OpenLess] clipboard permission result=' + result.authResults.join(',')); })
+      .then((result) => {
+        // 回写给输入法会话同一份 AppStorage 状态：IME 扩展的 watchClipboard
+        // 靠 clipboardGranted() 的同步查询拿结果，主应用不回写则永远要用户
+        // 「再返回输入框」才碰巧刷新，且旧状态还停在「请先授权」。
+        const granted = result.authResults.length > 0 &&
+          result.authResults[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+        console.info('[OpenLess] clipboard permission result granted=' + granted);
+        Store.put<boolean>('clipboardPermissionGranted', granted);
+        Store.put<string>('clipboardStatus', granted ? '' : '暂时无法读取系统剪贴板，可用下方「读取」');
+      })
       .catch(() => { console.warn('[OpenLess] clipboard permission request unavailable'); });
   }
 

@@ -29,8 +29,14 @@ export struct ImeClipboard {
       // Android centres the 34 dp tab capsule between the header controls and
       // reserves the trailing edge for the phrase add button.
       Row() {
-        Text('读取').fontSize(14).fontColor(ImeTheme.label).height(34).padding({ left: 8, right: 8 })
-          .onClick(() => session.pasteClipboard(true))
+        // 系统安全控件：点按才拿「本次内容」的临时读权限（PasteButtonOnClickResult
+        // SUCCESS=0），回调里立刻 session.refreshClipboard() 经
+        // grantClipboardFromPasteButton 落地。绝不先弹「需要先授权」——点按钮
+        // 本身即授权。安全控件样式不可动态改（SDK 约束），故固定 icon+text+capsule。
+        PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
+          .height(34).onClick((e: ClickEvent, result: PasteButtonOnClickResult) => {
+            session.grantClipboardFromPasteButton(result === PasteButtonOnClickResult.SUCCESS)
+          })
         Blank()
         // The capsule owns the key background; the accent pill slides underneath
         // the two labels, so the labels must be built after the pill.
@@ -79,7 +85,11 @@ export struct ImeClipboard {
                   .onClick(() => session.pasteClipboardItem(item.id))
               }.backgroundColor(ImeTheme.key).borderRadius(9).swipeAction({ end: this.actions(item) })
             })
-            if (!this.entries.length) { ListItem() { Text(this.status || '暂无剪贴板记录') } }
+            if (!this.entries.length) {
+              ListItem() {
+                Text(this.status && this.status.indexOf('授权') < 0 ? this.status : '暂无剪贴板记录，复制文字后可点上方「读取」')
+              }
+            }
           }
         }.scrollBar(BarState.Off).layoutWeight(1).width('100%')
       }
