@@ -1,4 +1,5 @@
-import { openImePreferences } from '../../common/ImeSharing';
+import { IME_CLIPBOARD_EPOCH_KEY, IME_CLIPBOARD_HISTORY_KEY, imeGroupDir, openImePreferences } from '../../common/ImeSharing';
+import { fileIo } from '@kit.CoreFileKit';
 import { KEYBOARD_SURFACE_IDS, KEYBOARD_SURFACE_LABELS, normalizeKeyboardSurface } from '../../inputmethod/ImeKeyboardMode';
 import { Nav } from '../Nav';
 import { common } from '@kit.AbilityKit';
@@ -17,6 +18,7 @@ import { SettingsActionSheet, SettingsSheetHeader } from './SettingsOverlays';
 
 const SCHEMES: string[] = ['full', 'flypy', 'natural', 'microsoft', 'sogou', 'abc', 'pyjj', 'ziguang', 'wubi86', 'wubi98'];
 const SCHEME_NAMES: string[] = ['全拼', '小鹤双拼', '自然码双拼', '微软双拼', '搜狗双拼', '智能 ABC 双拼', '拼音加加双拼', '紫光双拼', '五笔 86', '五笔 98'];
+interface ClipboardWireRow { id?: string; text?: string; }
 // FUZZY_GROUPS (ImeFuzzyPinyin) is the 7-group main-path model; the old
 // per-bit rows are kept only as the experimental-mask sync target.
 
@@ -254,12 +256,15 @@ export struct ImeSettings {
   }
   @Builder
   private editor() {
-    if (this.choice === 'deletePhrase' || this.choice === 'deleteContacts') {
-      SettingsActionSheet({ title: this.choice === 'deletePhrase' ? '删除此常用语' : '删除联系人来源组',
-        message: '仅删除本机数据，无法撤销。', busy: this.busy,
+    if (this.choice === 'deletePhrase' || this.choice === 'deleteContacts' || this.choice === 'clearSessionData') {
+      SettingsActionSheet({ title: this.choice === 'deletePhrase' ? '删除此常用语' : (this.choice === 'deleteContacts' ? '删除联系人来源组' : '清除输入法临时数据'),
+        message: this.choice === 'clearSessionData'
+          ? '将删除本机剪贴板历史（含置顶项）与拍照输入缓存，无法撤销。手动词库、联系人词库、常用语与核心设置不会删除。'
+          : '仅删除本机数据，无法撤销。', busy: this.busy, label: this.choice === 'clearSessionData' ? '清除' : '删除',
         onConfirm: () => {
           if (this.choice === 'deletePhrase') this.savePhrase(true);
-          else { this.sheet = false; this.contacts(true); }
+          else if (this.choice === 'deleteContacts') { this.sheet = false; this.contacts(true); }
+          else { this.sheet = false; this.clearSessionData(); }
         }, onCancel: () => { this.sheet = false; } })
     } else {
     Column({ space: 12 }) {
@@ -284,6 +289,60 @@ export struct ImeSettings {
       }.layoutWeight(1).width('100%')
     }.padding(16).width('100%').height('100%').backgroundColor(Palette.bgElevated())
     }
+  }
+  /** G6: 清除会话临时数据 — 真实清理，仅限白名单，绝不触碰词库/设置。
+   * 实际删除：(1) 剪贴板历史键 `clipboard_history`（含置顶项，用户明确确认）
+   * + 递增 `clipboard_history_epoch` 墓碑代次，防输入法进程凭旧内存缓存复活；
+   * (2) 拍照输入缓存图 `<groupDir>/ime-photo.jpg`（不存在视为已清）。
+   * 绝不删除：手动/学习词库（ImeVocabulary 文件）、联系人来源组、常用语、
+   * actorPro 与全部核心设置键、Rime 用户词典（rime-user 目录）——均不在白名单内。
+   * 完成后状态行给出条数+是否含拍照缓存的明确提示；仅菜单项不算完成。 */
+  private async clearSessionData(): Promise<void> {
+    if (!this.ready || this.busy || !this.store) return;
+    this.busy = true;
+    const epoch = this.epoch;
+    try {
+      const store = this.store;
+      const before = await store.get(IME_CLIPBOARD_HISTORY_KEY, '[]');
+      const wire = typeof before === 'string' ? before : '[]';
+      let clipCount = 0;
+      try {
+        const parsed = JSON.parse(wire) as ClipboardWireRow[];
+        if (Array.isArray(parsed)) clipCount = parsed.length;
+      } catch (_) { clipCount = 0; }
+      const epochRaw = await store.get(IME_CLIPBOARD_EPOCH_KEY, 0);
+      const prevEpoch = typeof epochRaw === 'number' && Number.isFinite(epochRaw) && epochRaw >= 0 ? Math.floor(epochRaw) : 0;
+      // Tombstone first, then the payload: a concurrent IME-process write
+      // racing between the two is caught by its epoch guard on save and
+      // discarded instead of resurrecting cleared rows.
+      await store.put(IME_CLIPBOARD_EPOCH_KEY, prevEpoch + 1);
+      await store.flush();
+      await store.delete(IME_CLIPBOARD_HISTORY_KEY);
+      await store.flush();
+      const verify = await store.get(IME_CLIPBOARD_HISTORY_KEY, '');
+      if (typeof verify === 'string' && verify.length > 0) throw new Error('clipboard verify failed');
+      let photoCleared = false;
+      try {
+        const dir = await imeGroupDir(this.context());
+        const base = dir.endsWith('/') ? dir : dir + '/';
+        try { fileIo.unlinkSync(base + 'ime-photo.jpg'); photoCleared = true; }
+        catch (_) { try { fileIo.statSync(base + 'ime-photo.jpg'); } catch (__) { photoCleared = true; } }
+      } catch (_) { photoCleared = false; }
+      if (!this.alive || epoch !== this.epoch) return;
+      const values = new Map(this.values);
+      values.delete(IME_CLIPBOARD_HISTORY_KEY);
+      values.set(IME_CLIPBOARD_EPOCH_KEY, prevEpoch + 1);
+      this.values = values;
+      this.failed = false;
+      this.status = '已清除输入法临时数据：剪贴板历史 ' + clipCount + ' 条' +
+        (photoCleared ? '、拍照缓存已删除。' : '（拍照缓存清理未确认，请重试）。') +
+        '手动词库、常用语与核心设置未受影响。';
+    } catch (_) {
+      if (this.alive && epoch === this.epoch) {
+        this.failed = true; this.ready = false;
+        this.status = '清除临时数据未确认完成，请重新读取后重试；词库与设置未被删除。';
+      }
+    } finally { if (this.alive && epoch === this.epoch) this.busy = false; }
   }
   private async resetFloat(): Promise<void> {
     if (this.busy || !this.ready) return;
@@ -380,6 +439,9 @@ export struct ImeSettings {
     Column({ space: 20 }) {
       if (this.group === 'keyboard') { this.keyboardPreview() }
       if (this.group === 'experimental') {
+        SettingsSection({ title: '隐私与安全', footer: '清除仅删除剪贴板历史与拍照缓存等会话临时数据；手动词库、联系人词库、常用语与核心设置保留不变。清除不可撤销，下次复制内容会重新开始记录。' }) {
+          RowItem({ title: '清除输入法临时数据', subtitle: '剪贴板历史（含置顶项）与拍照输入缓存', onTap: () => { this.open('clearSessionData', '清除输入法临时数据', []); } })
+        }
         SettingsSection({ title: '实验输入与安全', footer: '总开关仅可配合实验语音草稿使用，不能开启事务编辑。' }) {
           ImeSettingSwitch({ label: '实验灰度总开关', hint: '默认关闭；不绕过 FULL / 密码框 / 写入所有权屏障', checked: this.actorEnabled, onToggle: (value: boolean) => this.save('actorEnabled', value) })
           ImeSettingSwitch({ label: '实验语音草稿', hint: '词级替代仅修改本次识别草稿', checked: this.flag('speechDraftEnabled'), onToggle: (value: boolean) => this.save('speechDraftEnabled', value) })

@@ -1,5 +1,5 @@
 import { abilityAccessCtrl } from '@kit.AbilityKit';
-import { imeGroupDir, imeVocabularyDir, openImePreferences } from '../common/ImeSharing';
+import { IME_CLIPBOARD_EPOCH_KEY, IME_CLIPBOARD_HISTORY_KEY, imeGroupDir, imeVocabularyDir, openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, extractOtpCode, structuredClipboard, tunedFeedbackDuration, feedbackGain, clipboardNeedsPreview } from './FrontendPolicy';
@@ -29,6 +29,7 @@ import { HarmonyImeLiveDecoder } from '../imeactor/HarmonyImeLiveDecoder';
 import { HarmonyContactNames } from '../imeactor/HarmonyContactNames';
 import { HarmonyImeLocalInference } from '../imeactor/HarmonyImeLocalInference';
 import { systemCodeStatus } from '../imeactor/HarmonySystemCode';
+interface ClipboardLoadResult { wire: string; epoch: number; }
 interface InkRequest { strokes: LivePoint[][]; }
 interface InkAnchor { generation: number; end: number; text: string; choices: string[]; }
 interface LiveCapability { ok: boolean; protocol?: number; }
@@ -1180,6 +1181,8 @@ class InputSession {
   }
   private sound?: KeySound;
   private clipboard?: ClipboardHistory;
+  // G6: 跨进程清理代次. -1 = 尚未与共享库对齐; 与库内 IME_CLIPBOARD_EPOCH_KEY 不一致 = 主应用已清除，旧内存缓存作废。
+  private clipboardEpoch: number = -1;
   private clipboardLoaded: boolean = false;
   private clipboardLoading?: Promise<void>;
   private clipboardPanelVisible: boolean = false;
@@ -1191,6 +1194,7 @@ class InputSession {
   private resetClipboardHistory(): void {
     this.clipboardRead++;
     this.clipboardHistoryRevision++;
+    this.clipboardEpoch = -1;
     this.clipboard = new ClipboardHistory();
     this.clipboardLoaded = false;
     this.clipboardLoading = undefined;
@@ -1210,15 +1214,25 @@ class InputSession {
     const grant = this.restrictedGrant();
     if (!grant) return Promise.resolve();
     const read = this.clipboardRead;
-    const loading: Promise<void> = this.settingsWrites.then(() => {
+    const loading: Promise<void> = this.settingsWrites.then(async (): Promise<ClipboardLoadResult> => {
       if (!this.grantValid(grant) || settings !== this.cloudSettings || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
-        !imeStorage.get<boolean>('editorVerified')) return '[]';
-      return settings.get('clipboard_history', '[]');
-    }).then((wire: preferences.ValueType) => {
+        !imeStorage.get<boolean>('editorVerified')) return { wire: '[]', epoch: this.clipboardEpoch };
+      // G6 epoch probe (same-process guarded by the checks above): a mismatch
+      // vs a cache loaded before a main-app clear is detected on the next
+      // loadClipboardHistory()/saveClipboard() call. The cross-process stale
+      // instance is defused at its own settings boundary by re-opening.
+      const epochRaw = await settings.get(IME_CLIPBOARD_EPOCH_KEY, 0);
+      const epoch = typeof epochRaw === 'number' && Number.isFinite(epochRaw) && epochRaw >= 0 ? Math.floor(epochRaw) : 0;
+      if (!this.grantValid(grant) || settings !== this.cloudSettings || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
+        !imeStorage.get<boolean>('editorVerified')) return { wire: '[]', epoch };
+      const wire = await settings.get(IME_CLIPBOARD_HISTORY_KEY, '[]');
+      return { wire: typeof wire === 'string' ? wire : '[]', epoch };
+    }).then((loaded: ClipboardLoadResult) => {
+      const wire: string = loaded.wire;
       if (!this.grantValid(grant) || settings !== this.cloudSettings || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
         !imeStorage.get<boolean>('editorVerified')) return;
-      if (typeof wire !== 'string') throw new Error('invalid clipboard store');
       if (!this.clipboard) this.clipboard = new ClipboardHistory();
+      this.clipboardEpoch = loaded.epoch;
       this.clipboard.load(wire);
       this.clipboardLoaded = true;
       imeStorage.setOrCreate('clipboardHistoryReady', true);
@@ -2617,11 +2631,16 @@ class InputSession {
 
   private saveClipboard(): void {
     const history = this.clipboard;
+    // G6: epoch -1 means this cache never probed the shared store epoch
+    // (e.g. loaded before a main-app clear). Never write it back: reset and
+    // re-read so cleared history cannot resurrect from stale memory.
+    if (this.clipboardEpoch < 0) { this.resetClipboardHistory(); this.prepareClipboardHistory(); return; }
     if (!history || !this.canMutateClipboard()) return;
+    const savedEpoch = this.clipboardEpoch;
     const saved = history.serialize();
     const rows = history.list();
-    const eligible = (): boolean => this.clipboard === history && this.canMutateClipboard();
-    this.writeSetting('clipboard_history', saved, () => imeStorage.setOrCreate('clipboardItems', rows), (success: boolean) => {
+    const eligible = (): boolean => this.clipboard === history && this.clipboardEpoch === savedEpoch && this.canMutateClipboard();
+    this.writeSetting(IME_CLIPBOARD_HISTORY_KEY, saved, () => imeStorage.setOrCreate('clipboardItems', rows), (success: boolean) => {
       if (!success && this.clipboard === history) {
         this.resetClipboardHistory();
         imeStorage.setOrCreate('clipboardStatus', '剪贴板记录保存失败，正在重新读取');

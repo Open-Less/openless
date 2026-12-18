@@ -4,6 +4,15 @@ import { preferences } from '@kit.ArkData';
 // Matches OpenLessInputMethod.dataGroupIds and the signed bundle entitlement.
 const GROUP_ID: string = 'group.1516753898738609157';
 
+/** G6 会话临时数据清理的跨进程契约（ime_cloud_candidates 库内）。
+ * `clipboard_history_epoch`：单调递增的清理代次。主应用设置页清除时将其
+ * 递增并清空 `clipboard_history`；输入法进程在装载/保存剪贴板历史时若发现
+ * 代次与进程内缓存不一致，必须弃置旧缓存、按新代次重读，绝不凭旧内存复写
+ * 已被用户清除的历史（防止「清除后重开键盘历史复活」）。
+ * `clipboard_history`：剪贴板历史键（InputSession 唯一写方，设置页仅删除）。 */
+export const IME_CLIPBOARD_HISTORY_KEY: string = 'clipboard_history';
+export const IME_CLIPBOARD_EPOCH_KEY: string = 'clipboard_history_epoch';
+
 export async function imeGroupDir(context: common.Context): Promise<string> {
   try {
     const dir = await context.getGroupDir(GROUP_ID);
