@@ -17,7 +17,9 @@ export struct ImeVoice {
   @LocalStorageProp('voiceText') transcript: string = ''
   @LocalStorageProp('status') status: string = ''
   aboutToDisappear(): void {
-    if (this.phase === 'recording' || this.phase === 'starting') session.cancelVoice()
+    // Panel switches (hold-to-talk page swap) must not cancel a live hold;
+    // the space-bar release / panel root touch decides when recording ends.
+    if (this.phase === 'recording' || this.phase === 'starting') session.detachVoiceHold()
   }
   private canCopy(): boolean {
     return this.phase === 'preview_only' || this.phase === 'outcome_unknown'

@@ -178,7 +178,9 @@ export struct ImeKey {
   }
 
   aboutToDisappear(): void {
+    if (this.hold === 'voice') session.detachVoiceHold()
     if (this.arbiter) this.arbiter.unregister(this.code)
+    else if (!this.pressed) { clearTimeout(this.timer); this.timer = -1 }
     else this.finish(true)
   }
 
@@ -237,7 +239,10 @@ export struct ImeKey {
         if (this.live) session.actorMoveCursor(steps)
         else for (let i = 0; i < Math.min(16, Math.abs(steps)); i++) session.moveCursor(steps < 0 ? 3 : 4)
       }
-      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clearTimeout(this.timer)
+      // Sub-pixel jitter on a held space must not cancel the long-press.
+      if (this.hold === 'voice' && !this.consumed) {
+        if (Math.abs(dx) > 18 || Math.abs(dy) > 18) clearTimeout(this.timer)
+      } else if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clearTimeout(this.timer)
     } else if (e.type === TouchType.Up) this.finish(false)
   }
 

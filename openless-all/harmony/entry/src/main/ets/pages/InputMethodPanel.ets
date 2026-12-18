@@ -55,12 +55,32 @@ struct InputMethodPanel {
     }
   }
   private review(): void {
-    if (this.phase === 'outcome_unknown') { this.panel = '语音'; return }
-    // Auto-commit can pass through review synchronously. Don't replace the keyboard for it.
+    // Any live voice phase (starting/recording/processing) shows the voice
+    // page immediately — including hold-to-talk from the space bar, which
+    // previously recorded invisibly behind the keyboard.
+    if (['starting', 'recording', 'processing', 'outcome_unknown'].includes(this.phase)) {
+      if (this.panel !== '语音') this.panel = '语音'
+      return
+    }
     if (this.phase === 'review' || this.phase === 'preview_only') {
+      // Auto-commit can pass through review synchronously. Don't replace the
+      // keyboard for it, but do show genuine manual review / preview.
       Promise.resolve().then(() => {
         if (this.phase === 'review' || this.phase === 'preview_only') this.panel = '语音'
       })
+      return
+    }
+    // Voice finished (inserted / cancelled / failed): leave the voice page
+    // and return to the previous keyboard.
+    if (this.phase === 'idle' && this.panel === '语音') this.panel = ''
+  }
+  private voiceHoldUp: boolean = false
+  private rootTouch(e: TouchEvent): void {
+    if (e.type === TouchType.Down) { this.voiceHoldUp = false; return }
+    if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+      if (this.voiceHoldUp) return
+      this.voiceHoldUp = true
+      session.releaseVoiceHold()
     }
   }
   // The extension already converted panel pixels to vp. Reserve the bottom inset once.
@@ -106,7 +126,9 @@ struct InputMethodPanel {
           }
         }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !['数字', '符号', '表情'].includes(this.panel))
       }
-    }.width('100%').height('100%').padding({ left: 5, right: 5 }).linearGradient({ direction: GradientDirection.Bottom, colors: [[Color.Transparent, 0],
+    }.width('100%').height('100%').padding({ left: 5, right: 5 })
+    .onTouch((e: TouchEvent) => this.rootTouch(e))
+    .linearGradient({ direction: GradientDirection.Bottom, colors: [[Color.Transparent, 0],
       [Color.Transparent, this.mode === 'voice' ? 0 : 16 / this.heightVp],
       [ImeTheme.keyboard, this.mode === 'voice' ? 0 : 16 / this.heightVp], [ImeTheme.keyboard, 1]] })
   }

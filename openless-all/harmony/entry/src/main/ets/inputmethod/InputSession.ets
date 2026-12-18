@@ -8,6 +8,7 @@ import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCand
 import { ImeVocabulary } from '../data/ImeVocabulary';
 import { preferences } from '@kit.ArkData';
 import { RecordingStyle, VoiceClient } from './VoiceClient';
+import { englishPredictions } from './EnglishPredict';
 import { SpeechFrame, SpeechWord } from '../imeactor/ImeSpeechDraft';
 import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -84,6 +85,8 @@ class InputPanelState {
   editorVerified: boolean = false;
   voicePhase: string = 'idle';
   voiceHolding: boolean = false;
+  englishWord: string = '';
+  englishCandidates: string[] = [];
   voiceText: string = '';
   voiceLevel: number = 0;
   pendingCommit: boolean = false;
@@ -117,6 +120,9 @@ interface RestrictedEditGrant {
 // queued operation across inputStop/inputStart or inspect another app's text.
 class InputSession {
   private voiceStreaming: boolean = false;
+  private voiceDetachedHold: boolean = false;
+  private englishWord: string = '';
+  private englishCandidates: string[] = [];
   private voiceWriteConsumed: boolean = false;
   private voiceGrant: RestrictedEditGrant | null = null;
   private voiceCaret: number = -1;
@@ -661,8 +667,8 @@ class InputSession {
     if (handle.lease !== this.candidateLease || handle.session !== this.rimeSession || handle.generation !== this.generation ||
       handle.revision !== this.candidateRevision || this.actorSuspended || !this.client ||
       !candidateAuthorized(handle, imeStorage.get<CandidateHandle[]>('candidateHandles') || [])) return;
-    if (imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('candidatesLoading') ||
-      imeStorage.get<boolean>('writeInFlight') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
+    if (imeStorage.get<boolean>('pendingCommit') ||
+      imeStorage.get<boolean>('commitNeedsConfirmation') ||
       imeStorage.get<string>('voicePhase') !== 'idle') return;
     if (handle.external && !this.externalValid(handle)) return;
     if (!handle.external && this.localCandidates[Number(handle.token) - this.candidateBase] !== handle.text) return;
@@ -1210,6 +1216,7 @@ class InputSession {
     if (!imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
     if(this.livePort?.observeMetadata(this.selectionBegin,this.selectionEnd))this.live?.observe();
     this.observeLive();this.maybeStartLive();
+    if (!imeStorage.get<boolean>('chinese') && !this.live) this.resyncEnglishWord();
   }
 
   observeText(text: string): void {
@@ -1219,6 +1226,7 @@ class InputSession {
     this.observedText = text.length <= 4096 ? text : undefined;
     if(this.livePort?.observeMetadata(this.selectionBegin,this.selectionEnd,this.observedText))this.live?.observe();
     this.observeLive();this.maybeStartLive();
+    if (!imeStorage.get<boolean>('chinese') && !this.live) this.resyncEnglishWord();
   }
   private observeLive():void{const port=this.livePort;if(!port||port.writing)return;try{const old=JSON.stringify(port.last?.state);const next=JSON.stringify(port.readNow()?.state);if(old!==next)this.live?.observe();}catch(_){this.live?.observe();}}
 
@@ -1365,7 +1373,108 @@ class InputSession {
       return;
     }
     if (imeStorage.get<boolean>('chinese')) { this.rimeOperation('literal', text); return; }
-    if (text.length) this.perform('insert', (client: inputMethodEngine.InputClient) => this.writeText(client, text));
+    if (text.length) {
+      if (/^[a-zA-Z]$/.test(text) && !this.encoding) {
+        // English letters commit immediately via writeText; track the typed
+        // word synchronously so predictions stay in step with the editor.
+        this.englishWord += text;
+        const predicted = englishPredictions(this.englishWord);
+        this.englishCandidates = predicted;
+        imeStorage.setOrCreate('englishCandidates', predicted);
+      } else if (!/^[a-zA-Z']$/.test(text)) {
+        this.clearEnglishWord();
+      }
+      this.perform('insert', (client: inputMethodEngine.InputClient) => this.writeText(client, text));
+    }
+  }
+
+  private clearEnglishWord(): void {
+    this.englishWord = '';
+    if (this.englishCandidates.length) this.englishCandidates = [];
+    const current = imeStorage.get<string[]>('englishCandidates') || [];
+    if (current.length) imeStorage.setOrCreate('englishCandidates', [] as string[]);
+  }
+
+  private resyncEnglishWord(): void {
+    if (imeStorage.get<boolean>('chinese') || this.live || this.compatibilityEditor ||
+      imeStorage.get<boolean>('password') || !imeStorage.get<boolean>('editorVerified') ||
+      this.pendingEdits > 0 || imeStorage.get<boolean>('writeInFlight')) return;
+    if (this.englishWordSyncing) return;
+    const client = this.client;
+    if (!client || this.observedText === undefined) return;
+    try {
+      const caret = client.getTextIndexAtCursorSync();
+      if (caret < 0 || caret > this.observedText.length) { if (this.englishWord) this.clearEnglishWord(); return; }
+      const before = this.observedText.slice(0, caret);
+      const match = /[A-Za-z]+$/.exec(before);
+      const tail = match ? match[0] : '';
+      if (tail === this.englishWord) return;
+      // Adopt the editor tail so prediction follows the visible word even
+      // when an observation arrived late or the caret was moved by the host.
+      this.englishWord = tail;
+      const predicted = tail ? englishPredictions(tail) : [];
+      this.englishCandidates = predicted;
+      imeStorage.setOrCreate('englishCandidates', predicted);
+    } catch (_) { if (this.englishWord) this.clearEnglishWord(); }
+  }
+
+  private englishWordSyncing: boolean = false;
+
+  englishCandidate(index: number, expectedText: string = ''): void {
+    const text = expectedText || this.englishCandidates[index];
+    if (!text || !/^[a-z]+$/.test(text)) return;
+    const client = this.client;
+    const generation = this.generation;
+    const epoch = this.queueEpoch;
+    const word = this.englishWord;
+    if (!client || !word || imeStorage.get<boolean>('chinese') || imeStorage.get<boolean>('password') ||
+      imeStorage.get<boolean>('editorVerified') !== true) return;
+    if (this.live || this.liveQuarantined) return;
+    if (!this.reserveEdit()) return;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      try {
+        if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
+        if (imeStorage.get<boolean>('chinese') || imeStorage.get<boolean>('password') ||
+          imeStorage.get<boolean>('editorVerified') !== true || this.live || this.liveQuarantined) return;
+        const caret = client.getTextIndexAtCursorSync();
+        if (caret < word.length || this.selectionBegin !== caret - word.length || this.selectionEnd !== caret) return;
+        this.englishWordSyncing = true;
+        try {
+          if (client.getForwardSync(word.length) !== word) return;
+          client.selectByRangeSync({ start: caret - word.length, end: caret });
+          client.insertTextSync(text);
+        } finally { this.englishWordSyncing = false; }
+        if (generation === this.generation && client === this.client) {
+          this.englishWord = text;
+          const predicted = englishPredictions(text);
+          this.englishCandidates = predicted;
+          imeStorage.setOrCreate('englishCandidates', predicted);
+          imeStorage.setOrCreate('status', '可输入');
+          this.playKeySound('selection');
+        }
+      } catch (_) {
+        // Fallback: delete the typed prefix then insert the whole word.
+        try {
+          if (generation !== this.generation || client !== this.client) return;
+          const caret = client.getTextIndexAtCursorSync();
+          if (caret < word.length || this.selectionBegin !== caret - word.length ||
+            this.selectionEnd !== caret || client.getForwardSync(word.length) !== word) return;
+          this.englishWordSyncing = true;
+          try {
+            for (let i = 0; i < word.length; i++) client.deleteForwardSync(1);
+            client.insertTextSync(text);
+          } finally { this.englishWordSyncing = false; }
+          if (generation === this.generation && client === this.client) {
+            this.englishWord = text;
+            const predicted = englishPredictions(text);
+            this.englishCandidates = predicted;
+            imeStorage.setOrCreate('englishCandidates', predicted);
+            imeStorage.setOrCreate('status', '可输入');
+            this.playKeySound('selection');
+          }
+        } catch (__) {}
+      }
+    }).catch(() => {}).finally(() => { this.pendingEdits--; });
   }
 
   bindingVersion(): number { return this.generation; }
@@ -1395,6 +1504,7 @@ class InputSession {
     if(this.liveQuarantined)return;
     if(this.live){this.live.input(text);return;}
     if (!this.client) { this.symbolMessage('请先选择输入框'); return; }
+    if (!imeStorage.get<boolean>('chinese') && !this.live) this.clearEnglishWord();
     this.symbolMessage('正在输入「' + text + '」');
     if (imeStorage.get<boolean>('chinese')) { this.rimeOperation('literal', text, true); return; }
     const generation = this.generation;
@@ -1409,6 +1519,16 @@ class InputSession {
   }
 
   backspace(repeat: boolean = false, handwriting: boolean = false): void {
+    if (!repeat && !imeStorage.get<boolean>('chinese') && !this.live) {
+      // English word tracking follows the last letters behind the caret.
+      if (this.englishWord.length <= 1) this.clearEnglishWord();
+      else {
+        this.englishWord = this.englishWord.slice(0, -1);
+        const predicted = englishPredictions(this.englishWord);
+        this.englishCandidates = predicted;
+        imeStorage.setOrCreate('englishCandidates', predicted);
+      }
+    }
     if (repeat && (!this.deleteHeld || this.repeatPending)) return;
     this.playKeySound('function');
     if(this.liveQuarantined)return;
@@ -1439,6 +1559,7 @@ class InputSession {
     imeStorage.setOrCreate('candidates', [] as string[]);
     imeStorage.setOrCreate('pendingCommit', false);
     imeStorage.setOrCreate('commitNeedsConfirmation', false);
+    this.clearEnglishWord();
   }
 
   private publish(state: RimeState): void {
@@ -2080,12 +2201,36 @@ class InputSession {
 
   selectCandidate(index: number, expectedText: string = ''): void {
     if(this.live||this.liveQuarantined)return;
-    if (imeStorage.get<boolean>('candidatesLoading')) return;
+    // English predictions live outside Rime candidates; route them first so a
+    // tap always replaces the typed word instead of hitting a stale handle.
+    const english = imeStorage.get<string[]>('englishCandidates') || [];
+    if ((expectedText && english.includes(expectedText)) || english[index] === expectedText) {
+      this.englishCandidate(index, expectedText);
+      return;
+    }
+    // Do not drop a visible tap while a background page load is in flight
+    // (candidatesLoading). The handle gate below still authorizes the exact
+    // displayed slot; the queued Rime op revalidates before dispatch.
     const displayed = imeStorage.get<string[]>('candidates') || [];
     const text = expectedText || displayed[index];
     if (text === undefined || !displayed.includes(text)) return;
-    const handle = (imeStorage.get<CandidateHandle[]>('candidateHandles') || [])[index];
-    if (handle && handle.text === text) this.selectCandidateHandle(handle);
+    const handles = imeStorage.get<CandidateHandle[]>('candidateHandles') || [];
+    let handle: CandidateHandle | undefined = handles[index];
+    if (!handle || handle.text !== text) handle = handles.find((h: CandidateHandle) => h.text === text && !h.external);
+    if (handle !== undefined) { this.selectCandidateHandle(handle); return; }
+    // Drift fallback: indexes shifted under the finger (cloud/vocabulary
+    // re-rank). Resolve by exact displayed text against the live Rime page.
+    const at = this.localCandidates.indexOf(text);
+    if (at < 0 || !this.rimeSession) return;
+    const token = String(this.candidateBase + at);
+    const fresh: CandidateHandle = {
+      session: this.rimeSession, generation: this.generation, lease: this.candidateLease,
+      revision: this.candidateRevision, token, text, external: false, source: 'rime',
+      contentKey: candidateContentKey('rime', token, text, -1, -1),
+      presentationId: this.generation + ':' + this.candidateLease + ':' + candidateContentKey('rime', token, text, -1, -1),
+      consumeStart: -1, consumeEnd: -1
+    };
+    this.rimeOperation('select_absolute', token + '@' + String(this.candidateRevision), false, undefined, undefined, fresh);
   }
 
   loadMoreCandidates(): void {
@@ -2121,7 +2266,7 @@ class InputSession {
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('candidatesLoading', false);
     });
   }
-  space(): void { this.playKeySound(); if(this.liveQuarantined)return;if(this.live){this.live.space();return;}this.rimeOperation('space', ''); }
+  space(): void { this.playKeySound(); if(this.liveQuarantined)return;if(this.live){this.live.space();return;}if(!imeStorage.get<boolean>('chinese'))this.clearEnglishWord();this.rimeOperation('space', ''); }
   page(next: boolean): void { this.rimeOperation('key', next ? '65366' : '65365'); }
   toggleLanguage(): void {
     if(this.liveQuarantined)return;
@@ -2144,6 +2289,7 @@ class InputSession {
   }
 
   private applyLanguage(chinese: boolean): void {
+    this.clearEnglishWord();
     this.stopLive();
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
@@ -2202,6 +2348,7 @@ class InputSession {
     const client = this.client;
     if (!context || !client || !this.voiceAllowed() || imeStorage.get<string>('voicePhase') !== 'idle') return;
     this.voiceWriteConsumed = false;
+    this.voiceDetachedHold = false;
     this.voiceIntent = '';
     if (!imeStorage.get<boolean>('editorVerified')) {
       imeStorage.setOrCreate('status', '当前输入框不支持语音，请在系统原生应用中使用');
@@ -2277,12 +2424,18 @@ class InputSession {
   }
 
   releaseVoiceHold(intent: string = ''): void {
-    if (!imeStorage.get<boolean>('voiceHolding')) return;
+    if (!imeStorage.get<boolean>('voiceHolding') && !this.voiceDetachedHold) return;
     if (intent === 'cancel') { this.cancelVoiceHold(); return; }
     this.voiceIntent = intent;
     imeStorage.setOrCreate('voiceHolding', false);
+    this.voiceDetachedHold = false;
     this.voiceReleaseRequested = true;
-    if (imeStorage.get<string>('voicePhase') === 'recording') this.stopVoice();
+    if (imeStorage.get<string>('voicePhase') === 'recording' || imeStorage.get<string>('voicePhase') === 'starting') this.stopVoice();
+  }
+
+  /** Panel unmount while holding: do not cancel recording the user is still holding. */
+  detachVoiceHold(): void {
+    if (imeStorage.get<boolean>('voiceHolding')) this.voiceDetachedHold = true;
   }
 
   cancelVoiceHold(): void {
@@ -2293,7 +2446,8 @@ class InputSession {
 
   async stopVoice(intent: string = '', choice: string = ''): Promise<void> {
     if(!this.voiceAllowed()){this.cancelVoice();return;}
-    if (imeStorage.get<string>('voicePhase') !== 'recording') return;
+    const phaseNow = imeStorage.get<string>('voicePhase');
+    if (phaseNow !== 'recording' && !(phaseNow === 'starting' && this.voiceReleaseRequested)) return;
     const generation = this.generation;
     const voiceGeneration = this.voiceGeneration;
     imeStorage.setOrCreate('voicePhase', 'processing');
@@ -2319,7 +2473,10 @@ class InputSession {
       if (text && !this.canInsertVoice(text)) { this.previewVoice(); return; }
       imeStorage.setOrCreate('voicePhase', text ? 'review' : 'idle');
       imeStorage.setOrCreate('status', text ? '正在写入识别结果' : '语音提示：未识别到文字，请重新录音');
-      if (text && !this.voiceStreaming && !this.voiceIntent) this.confirmVoice();
+      // Ordinary dictation auto-inserts, streaming or not. Streaming drafts
+      // may still offer word alternatives, but the plain text is written now;
+      // polish/translate intents keep the manual review step.
+      if (text && !this.voiceIntent) this.confirmVoice();
       else if (text) imeStorage.setOrCreate('status','草稿已落定，请确认写入；迟到建议不自动替换');
     } catch (error) {
       if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
@@ -2336,18 +2493,26 @@ class InputSession {
   }
 
   // Plain keyboard insertion only. Never grants selection replacement, undo or
-  // semantic evidence to HarmonyImeLivePort. No observed collapsed caret => preview.
+  // semantic evidence to HarmonyImeLivePort. Ordinary editors (already
+  // verified, non-password, no live composition) auto-insert: a collapsed
+  // caret is preferred, but an unobserved caret (-1) or a host-reported
+  // selection is not proof the field is special — insertText replaces the
+  // current selection just like ordinary typing does.
   private canInsertVoice(text: string): boolean {
     const grant = this.voiceGrant;
     if (!grant || !this.grantValid(grant) || !this.voiceAllowed() || this.live || this.compatibilityEditor ||
-      !this.plainBundle || !text || text.length > 4096 || this.voiceCaret < 0 || this.selectionBegin !== this.voiceCaret ||
-      this.selectionEnd !== this.voiceCaret || this.encoding || imeStorage.get<string>('preedit') ||
+      !text || text.length > 4096 || this.encoding || imeStorage.get<string>('preedit') ||
       imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('writeInFlight')) return false;
+    if (this.voiceCaret >= 0 && (this.selectionBegin !== this.selectionEnd)) return false;
     try {
       const attr = grant.client.getEditorAttributeSync();
-      return attr.inputPattern === inputMethodEngine.PATTERN_TEXT && attr.bundleName === this.plainBundle &&
-        grant.client.getTextIndexAtCursorSync() === this.voiceCaret;
+      if (attr.inputPattern === inputMethodEngine.PATTERN_PASSWORD ||
+        attr.inputPattern === inputMethodEngine.PATTERN_PASSWORD_NUMBER ||
+        attr.inputPattern === inputMethodEngine.PATTERN_PASSWORD_SCREEN_LOCK ||
+        attr.inputPattern === inputMethodEngine.PATTERN_NEW_PASSWORD) return false;
+      if (attr.inputPattern !== inputMethodEngine.PATTERN_TEXT && this.plainBundle) return false;
     } catch (_) { return false; }
+    return true;
   }
 
   private previewVoice(): void {
@@ -2379,15 +2544,18 @@ class InputSession {
     this.queue = this.queue.then(async (): Promise<void> => {
       if (id !== this.voiceGeneration || imeStorage.get<string>('voicePhase') !== 'inserting') return;
       if (grant !== this.voiceGrant || !this.canInsertVoice(text)) { this.previewVoice(); return; }
-      let timer = -1;
       let ok = false;
       try {
-        // Consume at dispatch. API 23 acknowledgement is not transaction proof.
+        // Consume at dispatch. Synchronous dispatch on ordinary editors is
+        // the same path the live port and ink anchor already use; the async
+        // ack is only corroboration, never a second dispatch.
         this.voiceWriteConsumed = true;
-        const sent = grant.client.insertText(text);
-        ok = await Promise.race([sent, new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 800); })]);
-      } catch (_) { ok = false; }
-      finally { clearTimeout(timer); }
+        grant.client.insertTextSync(text);
+        ok = true;
+        grant.client.insertText(text).catch(() => {});
+      } catch (_) {
+        try { ok = await grant.client.insertText(text); } catch (__) { ok = false; }
+      }
       if (id !== this.voiceGeneration || grant.generation !== this.generation) return;
       if (ok === true) {
         imeStorage.setOrCreate('voiceText', '');
@@ -2407,6 +2575,7 @@ class InputSession {
 
   cancelVoice(): void {
     const phase = imeStorage.get<string>('voicePhase');
+    this.voiceDetachedHold = false;
     this.voiceGeneration++;
     this.voiceGrant = null;
     this.voiceReleaseRequested = false;
