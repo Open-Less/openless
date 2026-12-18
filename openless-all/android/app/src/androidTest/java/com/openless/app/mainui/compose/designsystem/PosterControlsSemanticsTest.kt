@@ -20,12 +20,19 @@ class PosterControlsSemanticsTest {
     @get:Rule
     val composeTestRule = createComposeRule()
 
-    private fun mountControl(direction: LayoutDirection, onSelect: (Int) -> Unit) {
+    private fun mountControl(
+        direction: LayoutDirection,
+        initialPageOffsetFraction: Float = 0f,
+        onSelect: (Int) -> Unit,
+    ) {
         composeTestRule.setContent {
             OpenLessTheme {
                 val tokens = OpenLessTheme.tokens
                 CompositionLocalProvider(LocalLayoutDirection provides direction) {
-                    val pager = rememberPagerState(initialPage = 1) { 3 }
+                    val pager = rememberPagerState(
+                        initialPage = 1,
+                        initialPageOffsetFraction = initialPageOffsetFraction,
+                    ) { 3 }
                     PosterPageControl(
                         state = pager,
                         modifier = Modifier.testTag(CONTROL_TAG),
@@ -100,6 +107,19 @@ class PosterControlsSemanticsTest {
         }
 
         composeTestRule.runOnIdle { assertEquals(emptyList<Int>(), selections) }
+    }
+
+    @Test
+    fun fractionalPositionUsesVisibleActiveCapsuleWidthForDirectTap() {
+        val selections = mutableListOf<Int>()
+        mountControl(LayoutDirection.Ltr, initialPageOffsetFraction = 0.4f) { selections += it }
+
+        composeTestRule.onNodeWithTag(CONTROL_TAG).performTouchInput {
+            val capsuleTap = width * (9.5f / 70f)
+            click(center + Offset(capsuleTap, 0f))
+        }
+
+        composeTestRule.runOnIdle { assertEquals(listOf(2), selections) }
     }
 
     private companion object {

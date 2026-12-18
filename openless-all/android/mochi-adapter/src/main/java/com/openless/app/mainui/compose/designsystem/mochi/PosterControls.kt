@@ -83,6 +83,7 @@ fun PosterPageControl(
         }.pointerInput(state, count, rtl) {
             val pitch = MochiPageControlDefaults.Pitch.toPx()
             val activeWidth = MochiPageControlDefaults.ActiveWidth.toPx()
+            val dotSize = MochiPageControlDefaults.DotSize.toPx()
             awaitEachGesture {
                 val down = awaitFirstDown(pass = PointerEventPass.Initial)
                 val bounds = Rect(0f, 0f, size.width.toFloat(), size.height.toFloat())
@@ -115,7 +116,9 @@ fun PosterPageControl(
                                 else (position - (visible - 1) / 2f)
                                     .coerceIn(0f, (count - visible).toFloat())
                             val activeDx = (activePage - windowStart - (visible - 1) / 2f) * pitch
-                            if (abs(dx - activeDx) <= activeWidth / 2f) activePage
+                            val activeT = (1f - abs(activePage - position)).coerceIn(0f, 1f)
+                            val activeHalfWidth = (dotSize + (activeWidth - dotSize) * activeT) * 0.5f
+                            if (abs(dx - activeDx) <= activeHalfWidth) activePage
                             else (dx / pitch + count / 2f).toInt().coerceIn(0, count - 1)
                         }
                         if (target != null) select(target)
