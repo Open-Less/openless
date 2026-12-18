@@ -17,6 +17,12 @@ export function imeToolGlyph(id: string): string {
   if (id === 'clipboard') {
     return 'M5 4 H19 V22 H5 Z M9 2 H15 V6.5 H9 Z M9 11 H15 M9 15 H15';
   }
+  if (id === 'close') {
+    return 'M5 5 L19 19 M19 5 L5 19';
+  }
+  if (id === 'square') {
+    return 'M7 7 H17 V17 H7 Z';
+  }
   if (id === 'voice') {
     return 'M12 3.5 A2.8 2.8 0 0 1 14.8 6.3 V11.2 A2.8 2.8 0 0 1 9.2 11.2 V6.3 A2.8 2.8 0 0 1 12 3.5 Z M6.5 11.5 A5.5 5.5 0 0 0 17.5 11.5 M12 17.2 V21 M9 21 H15';
   }

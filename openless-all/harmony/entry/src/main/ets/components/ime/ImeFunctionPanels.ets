@@ -12,19 +12,24 @@ import { ImeModeSwitcher } from './ImeModeSwitcher'
 import { IME_TOOLS, IME_TOOLBAR_ACTIONS, ImeToolSpec, imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
 
 /**
- * Voice input page, Android ImeVoicePanel parity:
- * status line → mode-hint line → mode-chip row (RAW / 速记 / 云笔记 / 取消) →
- * ONE large centred mic disc that owns the rest of the panel height →
- * @ / 换行 / ⌫ footer. No header bar of its own: the keyboard header above
- * (candidate strip excluded) already carries the tool slots, and Android's
- * panel only re-hosts that same 40dp header — here the compact voice window
- * must stay clean, so the page starts straight at the status line.
+ * Voice input page — Android Mochi V2 parity (OpenLessVoiceControls, the
+ * Compose control slot installed in ImeVoicePanel): a TRANSPARENT surface
+ * (no panel card, no top status/hint strips, no mode chips, no footer keys),
+ * one centred ≤72vp mic circle flanked by two compact fixed slots:
+ *   left  = processing indicator, else the microphone level ring while
+ *           recording (empty when idle);
+ *   right = the compact ✕ cancel button (enabled only while a take can be
+ *           cancelled; in review it stays inert and the centre confirms).
+ * The mic glyph becomes a solid square while recording (finishing), and
+ * swipes on the mic resolve directions like Android (↑ RAW / ← 速记 /
+ * → 云笔记 / ↓ cancel) via onTouch — tap stays a plain toggle. RAW / 速记 /
+ * 云笔记 survive ONLY as swipe gestures, never as visible chips.
  *
  * The disc is the recording button: tap idle starts, tap recording finishes
  * (ordinary dictation auto-inserts in InputSession; polish/translate intents
- * land in review, where a tap confirms = 上屏). While recording the disc
- * keeps the error-recording colour and two rings breathe with the published
- * voiceLevel (0..1); 复制 only appears in preview_only / outcome_unknown.
+ * land in review, where a tap confirms = 上屏). Preview-only results keep
+ * their scrollable transcript under the row instead of hiding the text;
+ * 复制 only appears in preview_only / outcome_unknown.
  */
 @Component
 export struct ImeVoice {
@@ -56,15 +61,50 @@ export struct ImeVoice {
     return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
   }
   private micSize(): number {
-    // Android resizeVoiceButton: the disc takes the body height left after
-    // status/chips/footer, clamped to 190dp, and 150dp on small heights.
-    return this.compact ? (this.recording() ? 104 : 92) : 150;
+    // Android OpenLessVoiceControls: the primary disc is
+    // min(72dp, availableHeight, availableWidth - 2 side slots), clamped to
+    // at least one touch target. The compact floating window (148vp) leaves
+    // ≈72vp; the docked page caps at the same 72vp, ring breathing aside.
+    return 72;
   }
   private ringSize(): number {
     return this.micSize() + 14 + 22 * this.level01();
   }
   private ring2Size(): number {
     return this.micSize() + 30 + 38 * this.level01();
+  }
+  // Right-slot ✕ is cancellable while recording/processing (Android packs
+  // cancel into the single compact button: enabled = cancellable).
+  private cancellable(): boolean {
+    return this.recording() || this.processing() || this.phase === 'starting' ||
+      this.phase === 'outcome_unknown' || this.phase === 'review';
+  }
+  private swipeMoved: boolean = false
+  private swipeDownX: number = 0
+  private swipeDownY: number = 0
+  private swipePointer: number = -1
+  /** Android resolveVoiceGesture: swipe direction on the mic disc. */
+  private micSwipe(e: TouchEvent): void {
+    if (e.type === TouchType.Cancel || e.touches.length > 1) {
+      this.swipeMoved = false; this.swipePointer = -1; return;
+    }
+    const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.swipePointer)
+    if (!point) return
+    if (e.type === TouchType.Down) {
+      this.swipeMoved = false; this.swipePointer = point.id
+      this.swipeDownX = point.x; this.swipeDownY = point.y; return
+    }
+    const dx = point.x - this.swipeDownX
+    const dy = point.y - this.swipeDownY
+    if (e.type === TouchType.Move && (Math.abs(dx) > 28 || Math.abs(dy) > 28)) this.swipeMoved = true
+    if (e.type === TouchType.Up && this.swipeMoved) {
+      this.swipeMoved = false; this.swipePointer = -1
+      const horizontal = Math.abs(dx); const vertical = Math.abs(dy)
+      if (vertical >= horizontal && dy < 0) this.rawFinish()
+      else if (vertical >= horizontal && dy > 0) { if (this.recording()) session.cancelVoice() }
+      else if (dx < 0) this.polishFinish()
+      else this.translateFinish()
+    }
   }
   private statusText(): string {
     if (this.canCopy()) return this.status;
@@ -100,44 +140,53 @@ export struct ImeVoice {
     if (this.compact) panelLayout.select('standard');
     else this.panel = '';
   }
-  @Builder modeChip(label: string, enabled: boolean, active: boolean, tap: () => void) {
-    Text(label).fontSize('12vp').fontColor(active ? Color.White : ImeTheme.label)
-      .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-      .backgroundColor(active ? ImeTheme.accent : ImeTheme.key).borderRadius(15)
-      .opacity(enabled ? 1 : 0.4).accessibilityText(label)
-      .onClick(() => { if (enabled) tap(); })
+  /** Android Mochi V2 side slots: fixed touch-target cells flanking the
+   * mic so the pressed disc never shifts when level/phase updates. */
+  /** Left slot: processing spinner, else the recording level arc (a real
+   * Progress ring, determinate from voiceLevel), else empty. */
+  @Builder leftSlot() {
+    Column() {
+      if (this.processing()) {
+        LoadingProgress().width(24).height(24).color(ImeTheme.label)
+          .accessibilityText('正在识别')
+      } else if (this.recording()) {
+        Progress({ value: this.level01() * 100, total: 100, type: ProgressType.Ring })
+          .width(36).height(36).color(ImeTheme.accent)
+          .style({ strokeWidth: 3 })
+          .accessibilityText('麦克风音量')
+      }
+    }.width(44).height(44).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
   }
-  @Builder footerKey(label: string, weight: number, enabled: boolean, tap: () => void) {
-    Text(label).fontSize('16vp').fontColor(ImeTheme.label).textAlign(TextAlign.Center)
-      .layoutWeight(weight).height(38).backgroundColor(ImeTheme.key).borderRadius(6)
-      .opacity(enabled ? 1 : 0.4).accessibilityText(label)
-      .onClick(() => { if (enabled) tap(); })
+  /** Right slot: the one compact ✕ — Android's cancellable cancel button.
+   * Idle in the docked page it returns to the keyboard (the old 「键盘」
+   * chip's job); in the floating window idle leaves an empty slot. */
+  @Builder rightSlot() {
+    Column() {
+      if (this.recording() || this.processing() || this.phase === 'starting' ||
+        this.phase === 'outcome_unknown' || this.phase === 'review') {
+        Button({ type: ButtonType.Circle }) {
+          ImeToolIcon({ glyph: 'close', iconSize: 20, foreground: '#FFFFFF' })
+        }.width(44).height(44).backgroundColor(ImeTheme.error)
+          .opacity(this.cancellable() ? 1 : 0.4)
+          .accessibilityText('取消听写')
+          .onClick(() => { if (this.cancellable()) session.cancelVoice(); })
+      } else if (!this.compact) {
+        Button({ type: ButtonType.Circle }) {
+          ImeToolIcon({ glyph: 'close', iconSize: 20, foreground: '#FFFFFF' })
+        }.width(44).height(44).backgroundColor(ImeTheme.functionKey)
+          .accessibilityText('关闭语音面板')
+          .onClick(() => this.leaveToKeyboard())
+      }
+    }.width(44).height(44).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
   }
   build() {
-    Column({ space: 4 }) {
-      Text(this.statusText()).fontSize('13vp').fontColor(ImeTheme.secondary)
-        .textAlign(TextAlign.Center).maxLines(1).width('100%').height(22)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      if (!this.compact) {
-        Text('上滑 RAW · 左滑速记 · 右滑云笔记 · 点按开始/结束')
-          .fontSize('11vp').fontColor(ImeTheme.secondary).textAlign(TextAlign.Center)
-          .maxLines(1).width('100%').height(18)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      Row({ space: 8 }) {
-        Blank().layoutWeight(1)
-        this.modeChip('RAW', !this.processing(), this.phase === 'idle' && this.pendingIntent === '', () => this.rawFinish())
-        this.modeChip('速记', !this.processing(), this.pendingIntent === 'polish', () => this.polishFinish())
-        this.modeChip('云笔记', !this.processing(), this.pendingIntent === 'translate', () => this.translateFinish())
-        this.modeChip(this.phase === 'idle' ? '键盘' : '取消', this.phase !== 'inserting', false, () => {
-          if (this.phase !== 'idle') session.cancelVoice();
-          else this.leaveToKeyboard();
-        })
-        Blank().layoutWeight(1)
-      }.width('100%').height(30).alignItems(VerticalAlign.Center)
-      // Body: the one centred mic disc. Preview-only results keep their
-      // scrollable transcript under the disc instead of hiding the text.
-      Stack({ alignContent: Alignment.Center }) {
+    // Transparent surface (Android Mochi V2): no card, no status/hint
+    // strips, no chips, no footer. One centred row: level/processing
+    // slot · ≤72vp mic disc · ✕ slot. Preview/review text stays below.
+    Column() {
+      Row({ space: 12 }) {
+        this.leftSlot()
+        Stack({ alignContent: Alignment.Center }) {
         if (this.recording()) {
           Column().width(this.ring2Size()).height(this.ring2Size()).borderRadius(this.ring2Size() / 2)
             .backgroundColor(ImeTheme.wave).opacity(0.18)
@@ -146,30 +195,37 @@ export struct ImeVoice {
         }
         Button({ type: ButtonType.Circle }) {
           Column({ space: 2 }) {
-            ImeToolIcon({ glyph: 'voice', iconSize: this.micSize() * 0.42, foreground: '#FFFFFF' })
+            ImeToolIcon({ glyph: this.recording() ? 'square' : 'voice',
+              iconSize: this.micSize() * 0.42, foreground: '#FFFFFF' })
             if (this.phase === 'review') {
               Text('上屏').fontSize('12vp').fontColor(Color.White).fontWeight(FontWeight.Medium)
             }
           }.width('100%').height('100%').justifyContent(FlexAlign.Center)
         }.width(this.micSize()).height(this.micSize())
-          .backgroundColor(this.recording() ? ImeTheme.error : ImeTheme.accent)
+          .backgroundColor(this.recording() ? ImeTheme.error : '#3D7EFF')
           .opacity(this.processing() ? 0.55 : 1)
           .enabled(this.canCopy() || ['idle', 'recording', 'review'].includes(this.phase))
           .accessibilityText(this.canCopy() ? '复制全文' : this.phase === 'review' ? '确认上屏' :
             this.recording() ? '结束听写' : '开始听写')
-          .onClick(() => this.micTap())
-      }.width('100%').layoutWeight(1)
-      if (this.canCopy() && !this.compact) {
+          .onClick(() => { if (!this.swipeMoved) this.micTap(); })
+          .onTouch((e: TouchEvent) => this.micSwipe(e))
+        }.width(this.micSize()).height(this.micSize())
+        this.rightSlot()
+      }.alignItems(VerticalAlign.Center).justifyContent(FlexAlign.Center)
+      if (this.canCopy()) {
         Scroll() { Text(this.transcript).fontSize('14vp').fontColor(ImeTheme.label) }
           .layoutWeight(1).width('100%').scrollBar(BarState.Off)
         Text(this.status).fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(2).width('100%')
       }
-      Row({ space: 6 }) {
-        this.footerKey('@', 1, !this.recording() && !this.processing(), () => session.insertSymbol('@'))
-        this.footerKey('换行', 1.6, !this.recording() && !this.processing(), () => session.enter())
-        this.footerKey('⌫', 1.6, !this.recording() && !this.processing(), () => session.backspace())
-      }.width('100%').height(38)
-    }.width('100%').height('100%').padding({ left: 6, right: 6, top: 2, bottom: 4 })
+      else if (this.phase === 'review') {
+        // Review needs its text visible but not as a top bar: one compact
+        // line under the controls row.
+        Text(this.transcript || this.statusText()).fontSize('12vp').fontColor(ImeTheme.secondary)
+          .textAlign(TextAlign.Center).maxLines(1).width('100%')
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+      .backgroundColor(Color.Transparent)
   }
 }
 

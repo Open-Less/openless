@@ -442,7 +442,7 @@ export struct ImeSettings {
         SettingsSection({ title: '隐私与安全', footer: '清除仅删除剪贴板历史与拍照缓存等会话临时数据；手动词库、联系人词库、常用语与核心设置保留不变。清除不可撤销，下次复制内容会重新开始记录。' }) {
           RowItem({ title: '清除输入法临时数据', subtitle: '剪贴板历史（含置顶项）与拍照输入缓存', onTap: () => { this.open('clearSessionData', '清除输入法临时数据', []); } })
         }
-        SettingsSection({ title: '实验输入与安全', footer: '总开关仅可配合实验语音草稿使用，不能开启事务编辑。' }) {
+        SettingsSection({ title: '实验输入与安全', footer: '此总开关只控制实验语音草稿的词级替代等增强能力；五笔、双拼、九键、手写、笔画等键盘模式在普通文本框中可直接使用，无需开启本项。' }) {
           ImeSettingSwitch({ label: '实验灰度总开关', hint: '默认关闭；不绕过 FULL / 密码框 / 写入所有权屏障', checked: this.actorEnabled, onToggle: (value: boolean) => this.save('actorEnabled', value) })
           ImeSettingSwitch({ label: '实验语音草稿', hint: '词级替代仅修改本次识别草稿', checked: this.flag('speechDraftEnabled'), onToggle: (value: boolean) => this.save('speechDraftEnabled', value) })
           RowItem({ title: '主输入模式', value: this.values.get('mainInputMode') === 'voice' ? '语音' : '文字', showChevron: true, onTap: () => this.open('mainInputMode', '主输入模式', ['文字', '语音']) })

@@ -24,7 +24,12 @@ export struct ImeT9Keyboard {
   private cancelTouches(): void { this.arbiter.cancel() }
   aboutToDisappear(): void { this.cancelTouches() }
   private groups: string[] = ['分词', 'ABC', 'DEF', 'GHI', 'JKL', 'MNO', 'PQRS', 'TUV', 'WXYZ']
-  private actions: string[] = ['⌫', '重输', '↵']
+  // HM-Fix-5: ONE enter key per T9 surface. The old grid put '↵' at the end
+  // of row 3 AND another '↵' at the right end of the bottom row, so the
+  // floating (narrow) form showed two enter keys side by side in spirit.
+  // Row 3 now ends with 重输 and the bottom row's ↵ is the only enter key,
+  // matching the 26-key bottom line (123 immediately left of 回车).
+  private actions: string[] = ['⌫', '重输', '重输']
 
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   private applyMode(id: string): void {
@@ -75,7 +80,7 @@ export struct ImeT9Keyboard {
                   else session.t9Key(`${row * 3 + n}`)
                 } })
             })
-            ImeKey({ label: this.actions[row], labelSize: ImeMetrics.FUNCTION, enterGlyph: row === 2,
+            ImeKey({ label: this.actions[row], labelSize: ImeMetrics.FUNCTION, enterGlyph: false,
               color: '#BEC1C6',
               tap: () => this.action(row) })
           }.width('100%').layoutWeight(1)
@@ -93,6 +98,7 @@ export struct ImeT9Keyboard {
           ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, tap: () => { this.panel = '数字' } })
           ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, enterGlyph: true,
             tap: () => session.enter() })
+          // (the single enter key; the grid's old second ↵ is gone)
         }.width('100%').layoutWeight(1)
       }.layoutWeight(1)
       .onTouch((e: TouchEvent) => this.arbiter.touch(e, this.draft, this.swipe ? this.distance : 0, this.delay))

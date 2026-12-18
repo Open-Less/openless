@@ -4,7 +4,7 @@ import { inputMethod } from '@kit.IMEKit'
 /** Keyboard modes in the self-drawn mode float (tap on the 键盘 key, long press on 中/英). */
 export const IME_MODES: string[] = ['拼音二十六键', '拼音九键', '手写', '五笔键盘', '笔画键盘'];
 export const IME_MODE_LABELS: string[] = ['26 键', '9 键', '手写', '五笔', '笔画'];
-export const IME_MODE_FULL_LABELS: string[] = ['中文 26 键', '中文九键', '中文手写', '中文五笔/笔画', '笔画键盘'];
+export const IME_MODE_FULL_LABELS: string[] = ['中文 26 键', '中文九键', '中文手写', '中文五笔', '笔画键盘'];
 
 /** Panel forms in the float's dim bottom strip, mapped to PanelLayout modes. */
 export const IME_FORM_IDS: string[] = ['standard', 'split', 'onehand', 'floating'];
@@ -80,21 +80,27 @@ export interface KeyboardModeOutcome {
 
 /**
  * One authority for switching the key surface. The tool page and the language
- * cap's long-press menu both call this, so the transaction-input requirement for
- * 五笔/双拼 and the "confirm the draft first" guard cannot diverge between the
- * two entry points. An empty `keyboard` means nothing was switched: the caller
- * shows `notice` instead of pretending the mode changed.
+ * cap's long-press menu both call this.
+ *
+ * HM-Fix-5: the experimental "事务输入" grey switch must never block ordinary
+ * typing. 五笔/双拼/手写/笔画/九键 all switch freely in a normal text field;
+ * the live-actor scheme sync (selectActorScheme / selectNinePinyin /
+ * selectFullPinyin) only runs when the live engine is actually running, and
+ * even then a refused scheme save no longer blocks the surface switch — the
+ * keyboard the user picked is shown regardless (the actor config simply
+ * keeps its previous value until the next successful save). An empty
+ * `keyboard` is no longer produced by this guard; it stays in the outcome
+ * shape only for source compatibility with existing callers.
  */
 export function switchKeyboardMode(name: string, live: boolean, actorEnabled: boolean, zh: boolean): KeyboardModeOutcome {
   const scheme = name === '五笔键盘' || name === '双拼键盘';
-  if (scheme && !live) {
-    return { keyboard: '', notice: '五笔和双拼需在设置中启用事务输入，并在普通文本框使用' };
-  }
   const nine = name === '拼音九键';
-  if (scheme || (actorEnabled && (nine || name === '拼音二十六键'))) {
-    const accepted = scheme ? session.selectActorScheme(name === '五笔键盘') :
-      nine ? session.selectNinePinyin() : session.selectFullPinyin();
-    if (!accepted) return { keyboard: '', notice: imeStorage.get<string>('status') || '请先确认草稿，再切换键盘' };
+  if (live && (scheme || nine || name === '拼音二十六键')) {
+    // Live-engine scheme sync only; a refusal (unsaved draft / pending
+    // settings write) must not strand the user on the old surface.
+    if (scheme) session.selectActorScheme(name === '五笔键盘');
+    else if (nine) session.selectNinePinyin();
+    else session.selectFullPinyin();
   }
   if (!zh) session.toggleLanguage();
   const keyboard = nine ? '九键' : name === '五笔键盘' ? '五笔键盘' :

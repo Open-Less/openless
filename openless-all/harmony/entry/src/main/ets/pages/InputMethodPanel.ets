@@ -251,7 +251,8 @@ struct InputMethodPanel {
     // The pinyin pill floats up into the reserved raise band at the very top
     // of the panel (PanelLayout sized the window for it), so keys and the
     // candidate strip keep their exact positions with or without a draft.
-    .linearGradient({ direction: GradientDirection.Bottom, colors: [[ImeTheme.keyboard, 0],
-      [ImeTheme.keyboard, this.mode === 'voice' ? 0 : 16 / this.heightVp], [ImeTheme.keyboard, 1]] })
+    // Floating voice window (Android Mochi V2): fully transparent shell,
+    // only the centred mic row paints. Typing surfaces keep the panel tint.
+    .backgroundColor(this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard)
   }
 }

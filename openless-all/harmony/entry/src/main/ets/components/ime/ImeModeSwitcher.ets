@@ -10,7 +10,7 @@ import { inputMethod } from '@kit.IMEKit'
 /**
  * Self-drawn compact keyboard-mode float (小艺-style), shared by the dedicated
  * 键盘MODE key tap and the 中/英 long press. Layout, top to bottom:
- *  - a vertical list of this keyboard's own layouts (26键/九键/手写/五笔/笔画);
+ *  - a vertical list of this keyboard's own layouts (26键/九键/手写/中文五笔/笔画键盘, each independent);
  *  - the other enabled system input methods, loaded and switched through the
  *    HarmonyOS inputMethod APIs (no system picker sheet);
  *  - a dim horizontal strip of panel forms (普通/拇指/单手/悬浮), applied via
