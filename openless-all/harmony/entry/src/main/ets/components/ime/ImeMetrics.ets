@@ -64,4 +64,38 @@ export class ImeMetrics {
   /** 中/英 language cap: the target glyph plus its dimmed counterpart. */
   static readonly LANGUAGE: number = 15;
   static readonly LANGUAGE_SMALL: number = 11;
+
+  /**
+   * HM-Fix-4 dynamic scale: glyph sizes track the keyboard/key height so a
+   * resized keyboard never leaves digits, letters and corner hints at
+   * mismatched sizes. `keyHeight` is the `h` prop every keyboard already
+   * receives (InputMethodPanel derives it from the actual window height),
+   * so no new setting is needed. Scale 1.0 at the design height 44 vp,
+   * clamped so a tablet or a maximally shrunk keyboard stays legible.
+   * Call sites that pass no height keep the legacy static sizes.
+   */
+  static readonly DESIGN_KEY_HEIGHT: number = 44;
+  static readonly MIN_SCALE: number = 0.72;
+  static readonly MAX_SCALE: number = 1.3;
+  static scaleFor(keyHeight: number): number {
+    if (!(keyHeight > 0)) return 1;
+    const raw: number = keyHeight / ImeMetrics.DESIGN_KEY_HEIGHT;
+    return Math.max(ImeMetrics.MIN_SCALE, Math.min(ImeMetrics.MAX_SCALE, raw));
+  }
+  static scaled(base: number, keyHeight: number): number {
+    return Math.round(base * ImeMetrics.scaleFor(keyHeight) * 10) / 10;
+  }
+  /**
+   * Swipe-up corner hint size: derived from its own cap's label size
+   * (never a fixed 10 vp), so letters, digits and hints grow together.
+   * The floor keeps the hint readable on a maximally shrunk keyboard.
+   */
+  static hintFor(labelSize: number, keyHeight: number): number {
+    return Math.max(9, Math.round(ImeMetrics.scaled(labelSize, keyHeight) * 0.62 * 10) / 10);
+  }
+  /** Corner-hint inset from the cap's top/right edges (vp): clear of the
+   *  radius and of the primary glyph, scaled with the keyboard. */
+  static hintInset(keyHeight: number): number {
+    return Math.round(6.5 * ImeMetrics.scaleFor(keyHeight) * 10) / 10;
+  }
 }

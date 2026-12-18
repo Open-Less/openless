@@ -70,27 +70,39 @@ export struct ImeSymbolKeyboard {
   @Prop h: number = 44
   @State category: number = 0
 
+  // HM-Fix-4: glyph scale follows the keyboard height, exactly like the
+  // 26-key layers (ImeMetrics.scaleFor).
+  private keyScale(): number { return ImeMetrics.scaleFor(this.h) }
+  // HM-Fix-4: symbol-page rows are vertically compressed relative to the
+  // letter rows so more symbols fit on one screen: 0.72 x the key height,
+  // floored so glyphs stay tappable. At the design height this is ~32 vp
+  // against the old full-height rows.
+  private symbolRowH(): number { return Math.max(30, Math.min(44, this.h * 0.72)) }
+  private symbolSize(): number {
+    return Math.max(13, Math.round(ImeMetrics.SYMBOL * (this.symbolRowH() / ImeMetrics.DESIGN_KEY_HEIGHT) * 10) / 10)
+  }
+
   @Builder symbolRow(row: number) {
     Row({ space: ImeMetrics.GAP }) {
-      if (row === 2) {
-        ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.5,
+      if (row === 4) {
+        ImeKey({ label: '123', labelSize: ImeMetrics.scaled(ImeMetrics.FUNCTION, this.h), color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(),
           tap: () => { this.panel = '数字' } })
       }
-      ForEach(PAGES[this.category].split(' ').slice(row * 10, row * 10 + 10), (value: string, i: number) => {
-        ImeKey({ label: value, labelSize: ImeMetrics.SYMBOL, preview: true,
-          edge: row === 2 ? 0 : i === 0 ? 1 : i === 9 ? -1 : 0,
+      ForEach(PAGES[this.category].split(' ').slice(row * 6, row * 6 + 6), (value: string, i: number) => {
+        ImeKey({ label: value, labelSize: this.symbolSize(), glyphScale: this.keyScale(), preview: true,
+          edge: row === 4 ? 0 : i === 0 ? 1 : i === 5 ? -1 : 0,
           // Sticky page like Android: picking a symbol keeps the page open; only × clears candidates.
           tap: () => session.insertSymbol(value) })
-      }, (value: string, i: number) => `${i}:${value}`)
-      if (row === 2) {
-        ImeKey({ label: '⌫', color: '#BEC1C6', weight: 1.5, tap: () => session.backspace() })
+      }, (value: string, i: number) => `${row}:${i}:${value}`)
+      if (row === 4) {
+        ImeKey({ label: '⌫', color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(), tap: () => session.backspace() })
       }
-    }.width('100%').layoutWeight(1).alignItems(VerticalAlign.Center)
+    }.width('100%').height(this.symbolRowH()).alignItems(VerticalAlign.Center)
   }
 
   @Builder categories() {
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: '←', color: '#1CC58E', weight: 1.35, tap: () => { this.panel = '' } })
+      ImeKey({ label: '←', color: '#1CC58E', weight: 1.35, glyphScale: this.keyScale(), tap: () => { this.panel = '' } })
       ForEach(ICONS, (icon: string, i: number) => {
         Stack({ alignContent: Alignment.Center }) {
           if (this.category === i) {
@@ -100,7 +112,7 @@ export struct ImeSymbolKeyboard {
           // Android keeps every category glyph in the secondary ink colour; the
           // separator disc alone marks the selection. The disc and the glyph
           // share one centred line box, so nothing drifts with the language.
-          Text(icon).fontSize(`${ImeMetrics.CATEGORY}vp`).maxLines(1).lineHeight(24).textAlign(TextAlign.Center).fontColor(ImeTheme.secondary)
+          Text(icon).fontSize(`${ImeMetrics.scaled(ImeMetrics.CATEGORY, this.h)}vp`).maxLines(1).lineHeight(24).textAlign(TextAlign.Center).fontColor(ImeTheme.secondary)
         }.layoutWeight(1).height('100%').accessibilityText('符号分类：' + TITLES[i])
           .onClick(() => { this.category = i })
       })
@@ -115,7 +127,35 @@ export struct ImeSymbolKeyboard {
   // and aligns every bottom cap with the rails above.
   @Builder numericKey(label: string, size: number, gray: boolean, action: () => void) {
     ImeKey({ label: label, labelSize: size, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
-      color: gray ? '#BEC1C6' : '#FCFDFD', preview: true, tap: action })
+      color: gray ? '#BEC1C6' : '#FCFDFD', preview: true, glyphScale: this.keyScale(), tap: action })
+  }
+  // HM-Fix-4 (Huawei-style numeric page): the four operators beside the
+  // digit 9 column ('+ - * /') sit in ONE rounded container — a single
+  // grey surface with no divider lines between cells — and their glyphs
+  // share the digit size so the rail reads as one block beside 7/8/9.
+  // The cells stay individually tappable; each press flashes its own cell.
+  @Builder railCell(label: string, first: boolean, last: boolean, action: () => void) {
+    Stack({ alignContent: Alignment.Center }) {
+      Text(label).fontSize(`${ImeMetrics.scaled(ImeMetrics.DIGIT, this.h)}vp`).maxLines(1)
+        .fontColor(ImeTheme.label).textAlign(TextAlign.Center).lineHeight(24)
+    }.width('100%').layoutWeight(1)
+      .borderRadius({ topLeft: first ? ImeMetrics.RADIUS : 0, topRight: first ? ImeMetrics.RADIUS : 0,
+        bottomLeft: last ? ImeMetrics.RADIUS : 0, bottomRight: last ? ImeMetrics.RADIUS : 0 })
+      .backgroundColor(ImeTheme.functionKey)
+      .border({ width: 0.5, color: ImeTheme.stroke })
+      .onClick(() => action())
+  }
+  @Builder operatorRail() {
+    Column() {
+      this.railCell('+', true, false, () => session.actorLiteral('+'))
+      this.railCell('-', false, false, () => session.actorLiteral('-'))
+      this.railCell('*', false, false, () => session.actorLiteral('*'))
+      this.railCell('/', false, true, () => session.actorLiteral('/'))
+    }.width('100%').height('100%')
+      .borderRadius(ImeMetrics.RADIUS).backgroundColor(ImeTheme.functionKey)
+      .border({ width: 0.5, color: ImeTheme.stroke })
+      .shadow({ radius: 3, type: ShadowType.COLOR, color: ImeTheme.shadow, offsetX: 0, offsetY: 1 })
+      .clip(true)
   }
   @Builder numbers() {
     // Numeric pad gaps: every cell is separated by a visible gutter
@@ -124,11 +164,8 @@ export struct ImeSymbolKeyboard {
     // only spacing is added inside the same 100% x 100% box.
     Column({ space: ImeMetrics.ROW_GAP }) {
       Row({ space: ImeMetrics.GAP }) {
-        Column({ space: ImeMetrics.ROW_GAP }) {
-          this.numericKey('+', ImeMetrics.RAIL, true, () => session.actorLiteral('+'))
-          this.numericKey('-', ImeMetrics.RAIL, true, () => session.actorLiteral('-'))
-          this.numericKey('*', ImeMetrics.RAIL, true, () => session.actorLiteral('*'))
-          this.numericKey('/', ImeMetrics.RAIL, true, () => session.actorLiteral('/'))
+        Column() {
+          this.operatorRail()
         }.width('20%').height('100%')
         Column({ space: ImeMetrics.ROW_GAP }) {
           ForEach([['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9']], (row: string[]) => {
@@ -143,20 +180,26 @@ export struct ImeSymbolKeyboard {
           ImeKey({ label: '⌫', numeric: true, depth: ImeMetrics.NUMERIC_DEPTH, color: '#BEC1C6',
             tap: () => session.backspace() })
           this.numericKey('@', ImeMetrics.RAIL, true, () => session.actorLiteral('@'))
-          this.numericKey('.', ImeMetrics.DIGIT, false, () => session.insertDecimal())
+          // HM-Fix-4: '.' takes the same grey function surface as the rail
+          // above it (was the white digit cap).
+          this.numericKey('.', ImeMetrics.DIGIT, true, () => session.insertDecimal())
         }.width('20%').height('100%')
       }.width('100%').height('75%')
       Row({ space: ImeMetrics.GAP }) {
+        // HM-Fix-4: 符号 shifts left so it sits directly under the left
+        // rail's four operator cells (rail 20% + one gutter) — aligned to
+        // the left column, not centred under the digit grid.
+        Row() {}.width(ImeMetrics.GAP)
         this.numericKey('符号', ImeMetrics.RAIL, true, () => { this.panel = '符号' })
-        // Numeric-page space shares the U-trough glyph and, like every other
-        // space cap, long-presses for voice (hold:'voice'); a tap is a space.
+        // Numeric-page space: white/main digit surface like the digit caps
+        // (was grey), U-trough glyph, long-press for voice; a tap is a space.
         ImeKey({ label: '空格', labelSize: ImeMetrics.RAIL, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
-          micSpace: false, color: '#BEC1C6', hold: 'voice', tap: () => session.space() })
+          micSpace: false, color: '#FCFDFD', glyphScale: this.keyScale(), hold: 'voice', tap: () => session.space() })
         this.numericKey('0', ImeMetrics.DIGIT, false, () => session.actorLiteral('0'))
         ImeKey({ label: '返回', labelSize: ImeMetrics.RAIL, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
-          numericEnter: true, tap: () => { this.panel = '' } })
+          numericEnter: true, glyphScale: this.keyScale(), tap: () => { this.panel = '' } })
         ImeKey({ label: '↵', labelSize: ImeMetrics.RAIL, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
-          enterGlyph: true, tap: () => session.enter() })
+          enterGlyph: true, glyphScale: this.keyScale(), tap: () => session.enter() })
       }.width('100%').height('25%')
     }.width('100%').height('100%').padding({ left: 2, right: 2 })
   }
@@ -165,6 +208,8 @@ export struct ImeSymbolKeyboard {
   // parity: category tabs, 8/3-column density, bounded 最近). This symbol
   // keyboard only serves 符号 / 数字 now; the fallback below is kept
   // unreachable-but-safe for any legacy panel value.
+  // Legacy fallback surface: rows 0-2 only, now with the compressed
+  // HM-Fix-4 row height (5 full rows live in the 符号 branch below).
   @Builder emoji() {
     this.symbolRow(0)
     this.symbolRow(1)
@@ -174,9 +219,14 @@ export struct ImeSymbolKeyboard {
   build() {
     Column({ space: ImeMetrics.ROW_GAP }) {
       if (this.panel === '符号') {
+        // HM-Fix-4: five compressed rows (31 symbols incl. the 123/⌫
+        // command caps on the last row) instead of three full-height
+        // rows — roughly two extra rows of symbols per screen.
         this.symbolRow(0)
         this.symbolRow(1)
         this.symbolRow(2)
+        this.symbolRow(3)
+        this.symbolRow(4)
         this.categories()
       } else if (this.panel === '数字') {
         this.numbers()

@@ -150,6 +150,7 @@ export struct ImeQwertyKeyboard {
         hint: this.digits && '1234567890'.includes(tips[i]) ? '' : tips[i],
         legend: this.legend(key, tips[i]), preview: true,
         edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: ImeMetrics.LETTER,
+        glyphScale: ImeMetrics.scaleFor(this.h),
         arbiter: this.arbiter, code: key, tap: () => this.typeLetter(key) })
     })
   }
@@ -159,7 +160,7 @@ export struct ImeQwertyKeyboard {
         Row({ space: ImeMetrics.GAP }) {
           ForEach('1234567890'.split(''), (d: string) => {
             ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
-              labelSize: ImeMetrics.DIGIT_ROW, tap: () => session.actorLiteral(d) })
+              labelSize: ImeMetrics.DIGIT_ROW, glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.actorLiteral(d) })
           })
         }.height(this.h).width('100%')
       }
@@ -182,9 +183,9 @@ export struct ImeQwertyKeyboard {
       Row({ space: ImeMetrics.GAP }) { this.letters('asdfghjkl', '~@#!%&*()') }.width('90%').height(this.h)
       Row({ space: ImeMetrics.GAP }) {
         ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.5,
-          shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', tap: () => this.changeCase() })
+          shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h), tap: () => this.changeCase() })
         this.letters('zxcvbnm', "'/-_:;?")
-        ImeKey({ label: '⌫', weight: 1.5, color: '#BEC1C6', tap: () => session.backspace() })
+        ImeKey({ label: '⌫', weight: 1.5, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.backspace() })
       }.height(this.h).width('100%')
     }.width('100%')
     .onAreaChange((_old: Area, area: Area) => { this.gridWidth = Number(area.width) })

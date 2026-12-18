@@ -17,6 +17,9 @@ export struct ImeKey {
   @Prop punctuation: boolean = false
   @State alternate: string = ''
   @Prop labelSize: number = ImeMetrics.LETTER
+  // HM-Fix-4: keyboard-height-driven glyph scale. 0 = legacy static sizes,
+  // so T9/stroke call sites that pass no height are unchanged.
+  @Prop glyphScale: number = 0
   @Prop weight: number = 1
   @Prop color: string = '#FCFDFD'
   @Prop hold: string = ''
@@ -115,6 +118,18 @@ export struct ImeKey {
 
   private capRadius(): number { return this.radius }
 
+  // Effective primary-glyph size: the call site's labelSize scaled by the
+  // keyboard height. minFontSize in the faces below stays a hard floor.
+  private glyphSize(): number {
+    return this.glyphScale > 0 ? ImeMetrics.scaled(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : this.labelSize
+  }
+  private hintSize(): number {
+    return this.glyphScale > 0 ? ImeMetrics.hintFor(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.HINT
+  }
+  private hintInset(): number {
+    return this.glyphScale > 0 ? ImeMetrics.hintInset(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 4.5
+  }
+
   /** Android paints the secondary glyph in the top-right corner, not above the letter. */
   private showSecondary(): boolean {
     if (!this.hint || !this.showHint) return false
@@ -140,12 +155,12 @@ export struct ImeKey {
 
   /** Android inkOrigin: a CJK mark's ink sits left of its advance centre. */
   private punctuationInkX(): number {
-    return this.label === '，' || this.label === '。' || this.label === '、' ? this.labelSize * 0.3 : 0
+    return this.label === '，' || this.label === '。' || this.label === '、' ? this.glyphSize() * 0.3 : 0
   }
 
   /** Android punctuationBaseline: the ink centre sits a touch below the cap centre. */
   private punctuationInkY(): number {
-    return this.label === '，' || this.label === '。' || this.label === '、' ? this.labelSize * 0.14 : 0
+    return this.label === '，' || this.label === '。' || this.label === '、' ? this.glyphSize() * 0.14 : 0
   }
 
   @Builder modeFloat() {
@@ -299,14 +314,14 @@ export struct ImeKey {
     } else if (this.language) {
       // Android renders 中/英 (never "EN"): the target language is named in Chinese.
       Text() {
-        Span(this.label === '中' ? '中' : '英').fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize(`${ImeMetrics.LANGUAGE}vp`)
-        Span(this.label === '中' ? '/英' : '/中').fontColor(this.secondaryInk()).fontSize(`${ImeMetrics.LANGUAGE_SMALL}vp`)
+        Span(this.label === '中' ? '中' : '英').fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE}vp`)
+        Span(this.label === '中' ? '/英' : '/中').fontColor(this.secondaryInk()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE_SMALL, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE_SMALL}vp`)
       }.maxLines(1)
     } else if (this.label === '空格' && this.micSpace) {
       if (this.sliding) {
         Text('◀ 移动光标 ▶').fontSize('10vp').maxLines(1).fontColor(ImeTheme.accent)
       } else {
-        SymbolGlyph($r('sys.symbol.mic')).fontSize('20vp').fontColor([this.secondaryInk()])
+        SymbolGlyph($r('sys.symbol.mic')).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(20, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 20}vp`).fontColor([this.secondaryInk()])
       }
     } else if (this.label === '空格') {
       // Icon-drawn space bar: a long horizontal trough with a flat bottom and
@@ -336,7 +351,7 @@ export struct ImeKey {
       // CJK marks keep their ink centred inside a full-width advance, which the
       // font paints in the lower-left corner, so they alone get an optical nudge.
       Row() {
-        Text(this.label).fontSize(`${this.labelSize}vp`).fontColor(this.ink()).maxLines(1)
+        Text(this.label).fontSize(`${this.glyphSize()}vp`).fontColor(this.ink()).maxLines(1)
           .textAlign(TextAlign.Center)
           .translate({ x: this.punctuationInkX(), y: this.punctuationInkY() })
       }.width('100%').height('100%').justifyContent(FlexAlign.Center)
@@ -348,18 +363,22 @@ export struct ImeKey {
           // baseline rule, so the top-row ×/÷ and the ; : ? row sit on
           // the cap centre instead of floating by font metrics, and a
           // 中/英 flip cannot shift them.
-          Text(this.label).fontSize(`${this.labelSize}vp`).fontColor(this.ink()).maxLines(1).textAlign(TextAlign.Center)
-            .lineHeight(this.labelSize * 1.2)
-            .minFontSize('9vp').maxFontSize(`${this.labelSize}vp`).width('100%')
+          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontColor(this.ink()).maxLines(1).textAlign(TextAlign.Center)
+            .lineHeight(this.glyphSize() * 1.2)
+            .minFontSize(this.glyphScale > 0 ? `${Math.max(9, this.glyphSize() * 0.55)}vp` : '9vp').maxFontSize(`${this.glyphSize()}vp`).width('100%')
             .translate({ y: this.showSecondary() ? 2.2 : 0 })
         }.width('100%').height('100%')
         if (this.showSecondary()) {
-          Text(this.hintText()).fontSize(`${ImeMetrics.HINT}vp`).maxLines(1)
-            .minFontSize('8vp').maxFontSize(`${ImeMetrics.HINT}vp`)
+          // HM-Fix-4: the swipe-up hint sits visibly inside the corner
+          // (inset scaled with the keyboard, well clear of the radius)
+          // and is sized off the primary glyph, not a fixed 10 vp that
+          // vanished at small keyboard heights.
+          Text(this.hintText()).fontSize(`${this.hintSize()}vp`).maxLines(1)
+            .minFontSize(`${Math.max(8, this.hintSize() * 0.8)}vp`).maxFontSize(`${this.hintSize()}vp`)
             .fontColor(this.secondaryInk())
             .position({ x: '100%', y: 0 })
-            .translate({ x: '-100%', y: 2.5 })
-            .margin({ right: 4.5 })
+            .translate({ x: '-100%', y: this.hintInset() })
+            .margin({ right: this.hintInset() })
             .constraintSize({ maxWidth: '62%' })
         }
       }.width('100%').height('100%')
@@ -425,6 +444,8 @@ export struct ImeBottomRow {
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   @Prop h: number = 44
+  // HM-Fix-4: bottom-row glyphs scale with the keyboard height too.
+  private keyScale(): number { return ImeMetrics.scaleFor(this.h) }
 
   private applyMode(id: string): void {
     const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
@@ -442,30 +463,30 @@ export struct ImeBottomRow {
     // then 123 sits immediately left of 回车 on the right. Symbols stay full
     // words (never abbreviated 符) so left and right keep the same cap scale.
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25,
+      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(),
         tap: () => { this.panel = '符号' } })
       // The target language is named in Chinese (Android ImeKeyLabels): 中/英,
       // on the same grey function cap as 符号/键盘/123 (never the white letter cap).
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, modeChoice: true,
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, glyphScale: this.keyScale(), modeChoice: true,
         currentKeyboard: this.keyboard,
         chooseMode: (id: string) => this.applyMode(id), onResizeKeyboard: () => this.onResizeKeyboard(),
         tap: () => session.toggleLanguage() })
-      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, modeTap: true,
+      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, glyphScale: this.keyScale(), modeTap: true,
         currentKeyboard: this.keyboard,
         chooseMode: (id: string) => this.applyMode(id), onResizeKeyboard: () => this.onResizeKeyboard(),
         tap: () => { this.panel = '' } })
-      ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
+      ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, glyphScale: this.keyScale(),
         tap: () => session.insertSymbol(this.zh ? '，' : ',') })
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8, hold: 'voice',
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8, glyphScale: this.keyScale(), hold: 'voice',
         tap: () => session.space() })
-      ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
+      ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, glyphScale: this.keyScale(),
         tap: () => session.insertSymbol(this.zh ? '。' : '.') })
-      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25,
+      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(),
         tap: () => { this.panel = '数字' } })
       // Plain (non-green) enter cap carrying the drawn arrow glyph, never a
       // word — in particular never "返回"; green belongs to return keys
       // (HM-Fix-3). The host enterLabel only drives accessibility text now.
-      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, enterGlyph: true,
+      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, glyphScale: this.keyScale(), enterGlyph: true,
         tap: () => session.enter() })
     }.width('100%').height(this.h)
   }
