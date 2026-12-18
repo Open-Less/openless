@@ -125,10 +125,11 @@ if not desktop_profile or clipboard:
     manifest = target / 'entry/src/main/module.json5'
     module = json.loads(re.sub(r'(?m)^[ \t]*//[^\n]*\n', '', manifest.read_text()))
     if not desktop_profile:
+        # The standard local debug profile only grants phone/tablet, so drop the
+        # desktop device type. Keep "floating" in supportWindowMode: tablets
+        # support the top-right swipe freeform window and stripping it only
+        # disabled that form factor.
         module['module']['deviceTypes'].remove('2in1')
-        for ability in module['module']['abilities']:
-            if 'floating' in ability.get('supportWindowMode', []):
-                ability['supportWindowMode'].remove('floating')
     if clipboard:
         # The release manifest already declares the approved permission. Keep
         # staging idempotent; this switch only enables the guarded read feature.
