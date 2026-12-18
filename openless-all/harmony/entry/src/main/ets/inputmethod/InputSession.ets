@@ -459,7 +459,7 @@ class InputSession {
     // HM-R3: 无输入未操作（无进行中翻译、无预览）时静默清理，绝不落
     // 「已取消，原文保留」——该文案只在真有翻译在飞/已生成预览时出现。
     const studio = imeStorage.get<LiveStudio>('actorStudio');
-    const hadWork = this.assistantBusy || !!(studio?.preview);
+    const hadWork = this.assistantBusy || !!(studio?.preview) || studio?.status === '翻译中' || studio?.status === '等待翻译（350ms防抖）';
     this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), false, '', hadWork ? '已取消，原文保留' : '', '', '');
   }
   actorTranslationCommit(): void {
@@ -1639,7 +1639,11 @@ class InputSession {
           // user edits and any unknown id intact.
           const legacy = toolbar.split(',').map((item: string) => item === 'emoji' ? 'kaomoji' :
             item === 'camera' ? 'photo' : item === 'layout' || item === 'inputMethods' ? 'modes' :
-              item === 'voice' || item === 'hidden' ? 'clipboard' : item);
+              item === 'voice' || item === 'hidden' ? 'clipboard' : item)
+            // QA: modes/system 已下线为顶栏槽位（imeToolbarActionKnown 目录里仍留条目
+            // 供工具页/旧引用，但不应再渲染为顶栏图标）。老存档里残留的这两项在加载时
+            // 无条件过滤为空槽占位（保持槽位数与空槽渲染语义），防止残留图标。
+            .map((item: string) => item === 'modes' || item === 'system' ? '' : item);
           // legacy[0] was already mapped layout -> modes above, so the dead
           // 'layout' check never fired and users who kept Android's default
           // four slots kept modes/kaomoji/clipboard/settings instead of the

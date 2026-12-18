@@ -398,7 +398,11 @@ export struct RemoteComputerPanel {
   @Link panel: string
   @State private device: string = '选择目标电脑'
   @State private selectorOpen: boolean = false
-  private devices: string[] = ['暂无已配对电脑', '开发电脑 · 未连接']
+  // QA: 不放「暂无已配对电脑」/「开发电脑 · 未连接」假设备占位——前者是状态文案
+  // 不是设备，后者虚构了并不存在的已配对电脑。Harmony 尚无真实配对来源，故空
+  // 列表表示未配对（下方以「未配对电脑」提示）；将来接入真实配对时填入真设备，
+  // 仅 1 台时 onlyDevice() 可达、selectorOptions 只列真设备。
+  private devices: string[] = []
   /** HM-R3 目标电脑选择器（向左对齐）：点开紧凑选择框列出全部已配对电脑
    * 供点选；仅 1 台时选择器直接显示该设备名，点击即连接（无选择框）。
    * Harmony 尚无配对电脑传输，连接/发送保持诚实禁用提示，不虚构已发送。 */
@@ -450,7 +454,7 @@ export struct RemoteComputerPanel {
         Blank()
         this.closeButton()
       }.width('100%').alignItems(VerticalAlign.Center)
-      if (this.selectorOpen && !this.onlyDevice()) {
+      if (this.selectorOpen && !this.onlyDevice() && this.devices.length > 0) {
         Row() { this.selectorOptions() }.width('100%')
       }
       Row({ space: 8 }) {

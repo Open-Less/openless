@@ -463,6 +463,11 @@ export struct ImeHeaderBar {
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
           .width(this.pillWidth()).height(PREEDIT_HEIGHT)
           .hitTestBehavior(HitTestMode.Default)
+          // QA: 手动横滚必须实时同步 pillScroll，否则 caret Rect（caretX-pillScroll）
+          // 与 pillTouch 的 `p.x+pillScroll` 点击映射都停留在旧偏移，出现错位。
+          // onDidScroll 在用户滚动与 scrollTo 后都触发；赋值后 followCaret 的
+          // |target-pillScroll|<1 守卫避免反向 scrollTo 死循环。
+          .onDidScroll(() => { this.pillScroll = this.pinyinScroller.currentOffset().xOffset })
           .onAreaChange((_previous: Area, current: Area) => {
             const w = Number(current.width)
             if (Number.isFinite(w) && w > 0 && Math.abs(w - this.pillViewport) > 0.5) {
