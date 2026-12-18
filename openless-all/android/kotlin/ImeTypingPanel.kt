@@ -1581,6 +1581,19 @@ internal class ImeTypingPanel(
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun dpf(value: Float) = value * resources.displayMetrics.density
 
+    /** Backspace trims the echo tail synchronously, mirroring the actor. */
+    internal fun echoBackspace() {
+        val echo = pendingPinyinEcho ?: return
+        val base = candidatePreedit.orEmpty()
+        if (!echo.startsWith(base) || base.isEmpty()) { pendingPinyinEcho = null; return }
+        val trimmed = base.dropLast(1)
+        pendingPinyinEcho = trimmed.ifEmpty { null }
+        candidatePreedit = trimmed.ifEmpty { null }
+        spelling = ImePinyinDisplay.from(trimmed, null)
+        paintDraft()
+        updatePreeditVisibility()
+    }
+
     private inner class PreviewBubble(context: Context) : View(context) {
         private var glyph: String = ""
         private var accentHighlight: Boolean = false
@@ -2727,19 +2740,6 @@ internal class ImeTypingPanel(
             paintDraft()
             updatePreeditVisibility()
             preeditScroll.post { preeditScroll.fullScroll(android.view.View.FOCUS_RIGHT) }
-        }
-
-        /** Backspace trims the echo tail synchronously, mirroring the actor. */
-        internal fun echoBackspace() {
-            val echo = pendingPinyinEcho ?: return
-            val base = candidatePreedit.orEmpty()
-            if (!echo.startsWith(base) || base.isEmpty()) { pendingPinyinEcho = null; return }
-            val trimmed = base.dropLast(1)
-            pendingPinyinEcho = trimmed.ifEmpty { null }
-            candidatePreedit = trimmed.ifEmpty { null }
-            spelling = ImePinyinDisplay.from(trimmed, null)
-            paintDraft()
-            updatePreeditVisibility()
         }
 
         private fun showChoicesBubble() {
