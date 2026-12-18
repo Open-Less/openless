@@ -41,4 +41,13 @@ export class ImeMetrics {
   static readonly SYMBOL: number = 20;
   /** Symbol category glyphs. */
   static readonly CATEGORY: number = 19;
+  /** Stroke-panel flat caps (ImeActionButton) corner radius. */
+  static readonly FLAT_RADIUS: number = 9;
+  /** Stroke glyphs on the stroke grid. */
+  static readonly STROKE_GLYPH: number = 26;
+  /** Stroke command caps (delete/enter): the wide single glyph of the rail. */
+  static readonly STROKE_COMMAND: number = 22;
+  /** 中/英 language cap: the target glyph plus its dimmed counterpart. */
+  static readonly LANGUAGE: number = 15;
+  static readonly LANGUAGE_SMALL: number = 11;
 }

@@ -255,8 +255,8 @@ export struct ImeKey {
     } else if (this.language) {
       // Android renders 中/英 (never "EN"): the target language is named in Chinese.
       Text() {
-        Span(this.label === '中' ? '中' : '英').fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize('15vp')
-        Span(this.label === '中' ? '/英' : '/中').fontColor(this.secondaryInk()).fontSize('11vp')
+        Span(this.label === '中' ? '中' : '英').fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize(`${ImeMetrics.LANGUAGE}vp`)
+        Span(this.label === '中' ? '/英' : '/中').fontColor(this.secondaryInk()).fontSize(`${ImeMetrics.LANGUAGE_SMALL}vp`)
       }.maxLines(1)
     } else if (this.label === '空格' && this.micSpace) {
       if (this.sliding) {
