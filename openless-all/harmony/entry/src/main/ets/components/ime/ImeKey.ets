@@ -4,6 +4,7 @@ import { inputSession as session } from '../../inputmethod/InputSession'
 import { ImeMetrics } from './ImeMetrics'
 import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
 import { ImeModeSwitcher } from './ImeModeSwitcher'
+import { display } from '@kit.ArkUI'
 
 @Component
 export struct ImeKey {
@@ -31,6 +32,14 @@ export struct ImeKey {
   chooseMode: (id: string) => void = () => {}
   onResizeKeyboard: () => void = () => {}
   @State modeOpen: boolean = false
+  // HM-Q1 self-drawn mode float: window Y of this cap's top edge and its
+  // centre X, captured on layout. The float is positioned absolutely from
+  // them, so it always opens upward and never relies on bindPopup
+  // placement (which the system flips to Right when the space above the
+  // bottom-row anchor is too small -- exactly why it used to bulge right).
+  @State anchorTop: number = 0
+  @State anchorLeft: number = 0
+  @State anchorWidth: number = 0
   private openMode(): void {
     this.consumed = true
     this.modeOpen = true
@@ -75,6 +84,16 @@ export struct ImeKey {
 
   private measure(area: Area): void {
     this.keyWidth = Number(area.width)
+    // HM-Q1: remember where this cap sits in the window so the mode float
+    // can anchor itself above the cap (never sideways). GlobalPosition is
+    // in px; convert to vp.
+    let density: number = 1
+    try { const gp = display.getDefaultDisplaySync(); density = gp.densityPixels > 0 ? gp.densityPixels : 1 } catch (_) {}
+    const top: number = Number(area.globalPosition.y) / density
+    const left: number = Number(area.globalPosition.x) / density
+    if (Number.isFinite(top)) this.anchorTop = top
+    if (Number.isFinite(left)) this.anchorLeft = left
+    this.anchorWidth = Number(area.width) / density
     this.arbiter?.register(this.code, area, (active: boolean, secondary: boolean) => {
       this.pressed = active
       this.alternate = secondary ? this.hint : ''
@@ -153,29 +172,119 @@ export struct ImeKey {
     return this.keyWidth > 0 ? Math.max(48, this.keyWidth + 24) : 52
   }
 
-  /** Android inkOrigin: a CJK mark's ink sits left of its advance centre. */
-  private punctuationInkX(): number {
-    return this.label === '，' || this.label === '。' || this.label === '、' ? this.glyphSize() * 0.3 : 0
+  private isCjkPunctuation(): boolean {
+    return this.label === '，' || this.label === '。' || this.label === '、'
   }
 
-  /** Android punctuationBaseline: the ink centre sits a touch below the cap centre. */
+  /**
+   * HM-Q1: one fixed advance box for ，/, and 。/. so a 中/英 flip can never
+   * shift the mark. The box is a cap-invariant fraction of the primary
+   * glyph (never derived from the label text), the font size is pinned
+   * (no min/maxfontSize auto-shrink), the line box is fixed at 1.2x and
+   * centred in the cap, so the baseline is identical in both languages.
+   * Only the ink-centring nudge differs: CJK marks paint their ink in the
+   * lower-left of a full-width advance, ASCII marks paint near the
+   * advance centre, so each gets its own small optical offset -- but both
+   * sit on the SAME baseline and in the SAME box, so nothing jumps.
+   */
+  private punctuationBox(): number {
+    return this.glyphSize() * 1.2
+  }
+
+  private punctuationInkX(): number {
+    // CJK ink sits left of its advance centre; ASCII ,/. sits ~(near) centre.
+    return this.isCjkPunctuation() ? this.glyphSize() * 0.3 : 0
+  }
+
   private punctuationInkY(): number {
-    return this.label === '，' || this.label === '。' || this.label === '、' ? this.glyphSize() * 0.14 : 0
+    // One rule for both languages: ink centre a touch below cap centre.
+    return this.glyphSize() * 0.14
+  }
+
+  /** Width of the self-drawn mode float (kept from the old bindPopup width). */
+  private modeFloatWidth(): number { return 212 }
+
+  /**
+   * HM-Q1: float height that fits above this bottom-row cap. The IME window
+   * top is near y=0, so the room above the anchor is (anchorTop - gap);
+   * cap at 320vp (the old popup height) and never below 120vp so the
+   * scrollable list stays usable on a short panel.
+   */
+  private modeFloatHeight(): number {
+    const room: number = this.anchorTop > 12 ? Math.floor(this.anchorTop - 12) : 320
+    return Math.max(120, Math.min(320, room))
+  }
+
+  /** Window size in vp (for the float backdrop, which spans the window). */
+  private windowSize(): number[] {
+    try {
+      const s = display.getDefaultDisplaySync()
+      return [s.width / s.densityPixels, s.height / s.densityPixels]
+    } catch (_) { return [360, 800] }
+  }
+
+  /**
+   * HM-Q1: X of the float's left edge: centred on the anchor cap, then
+   * clamped inside the window with an 8vp margin. Without a measured
+   * anchor (first frame) fall back to the left-aligned position.
+   */
+  private modeFloatX(): number {
+    // X relative to this cap's own origin (the float is positioned inside
+    // this key's Stack): centre the card on the cap, clamped so it stays
+    // inside the window. anchorLeft is the cap's window X (vp).
+    const screenW: number = this.windowSize()[0]
+    const centre: number = this.anchorLeft + this.anchorWidth / 2
+    const desiredWinX: number = this.anchorWidth > 0 ? centre - this.modeFloatWidth() / 2 : 8
+    const maxWinX: number = Math.max(8, screenW - this.modeFloatWidth() - 8)
+    const winX: number = Math.max(8, Math.min(desiredWinX, maxWinX))
+    return winX - this.anchorLeft
   }
 
   @Builder modeFloat() {
-    // The float pops upward from the bottom-row key it was invoked on and
-    // scrolls vertically, so the lower sections (panel forms, resize row)
-    // stay reachable instead of being clipped by the panel top.
-    Scroll() {
-      ImeModeSwitcher({
-        currentKeyboard: this.currentKeyboard,
-        onChooseMode: (id: string) => { this.modeOpen = false; this.chooseMode(id) },
-        onClose: () => { this.modeOpen = false },
-        onResize: () => { this.modeOpen = false; this.onResizeKeyboard() }
-      })
-    }.scrollable(ScrollDirection.Vertical).scrollBar(BarState.Off)
-      .width('100%').constraintSize({ maxHeight: 320 })
+    // HM-Q1 self-drawn upward float (replaces bindPopup): an absolutely
+    // positioned panel anchored to the TOP edge of this bottom-row cap,
+    // opening straight up. bindPopup with Placement.Top was still flipped
+    // to the right by the system on device because the IME window leaves
+    // too little room above a bottom-row anchor for the system's popup
+    // placement algorithm -- so the float is now a plain in-panel layer
+    // that can only ever go up. The dim backdrop closes it on an outside
+    // tap; the panel itself scrolls vertically.
+    Stack() {
+      // Full-window dim backdrop: tap outside the float to dismiss.
+      // Sized to the window and offset from this cap's origin so it
+      // covers the whole IME window even though it lives inside the key.
+      Column()
+        .width(this.windowSize()[0]).height(this.windowSize()[1])
+        .backgroundColor('#33000000')
+        .position({ x: -this.anchorLeft, y: -this.anchorTop })
+        .zIndex(-1)
+        .onClick(() => { this.modeOpen = false })
+      // The float card: bottom edge pinned 8vp above the anchor cap.
+      Column() {
+        Row() {
+          Text('键盘模式').fontSize('12vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
+          Text('✕').fontSize('13vp').fontColor(ImeTheme.secondary).width(28).height(28).textAlign(TextAlign.Center)
+            .accessibilityText('关闭键盘模式')
+            .onClick(() => { this.modeOpen = false })
+        }.width('100%').height(32).padding({ left: 12, right: 4 })
+        Scroll() {
+          ImeModeSwitcher({
+            currentKeyboard: this.currentKeyboard,
+            onChooseMode: (id: string) => { this.modeOpen = false; this.chooseMode(id) },
+            onClose: () => { this.modeOpen = false },
+            onResize: () => { this.modeOpen = false; this.onResizeKeyboard() }
+          })
+        }.scrollable(ScrollDirection.Vertical).scrollBar(BarState.Off)
+          .layoutWeight(1).width('100%')
+      }
+      .width(this.modeFloatWidth()).height(this.modeFloatHeight())
+      .backgroundColor(ImeTheme.elevated)
+      .borderRadius(14)
+      .border({ width: 0.5, color: ImeTheme.separator })
+      .shadow({ radius: 14, offsetY: 4, color: '#33000000' })
+      .position({ x: this.modeFloatX(), y: -this.modeFloatHeight() - 8 })
+    }
+    .width('100%').height('100%')
   }
 
   private ink(): ResourceColor {
@@ -184,6 +293,13 @@ export struct ImeKey {
 
   private secondaryInk(): ResourceColor {
     return ImeTheme.secondary
+  }
+
+  // HM-Q1: the top-right swipe hint uses its own paler ink (ime_hint_secondary)
+  // instead of the shared secondary, so it reads softer/smaller without
+  // lightening every other secondary label (中/英 counterpart, mic, ...).
+  private hintInk(): ResourceColor {
+    return ImeTheme.hintSecondary
   }
   @State deleteSteps: number = -1
   private dragging: boolean = false
@@ -346,15 +462,21 @@ export struct ImeKey {
         .commands('M7.5 0 L26 0 L26 18 L7.5 18 L0 9 Z M13.5 6 L19.5 12 M19.5 6 L13.5 12')
         .stroke(this.ink()).strokeWidth(1.8).fill(Color.Transparent)
     } else if (this.punctuation) {
-      // Real font ink, never a drawn glyph: the English cap shows the font's own
-      // ',' and '.' (ImeKeyGeometry.drawPunctuation only special-cases ，and 。).
-      // CJK marks keep their ink centred inside a full-width advance, which the
-      // font paints in the lower-left corner, so they alone get an optical nudge.
-      Row() {
-        Text(this.label).fontSize(`${this.glyphSize()}vp`).fontColor(this.ink()).maxLines(1)
-          .textAlign(TextAlign.Center)
-          .translate({ x: this.punctuationInkX(), y: this.punctuationInkY() })
-      }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+      // HM-Q1: real font ink, never a drawn glyph. Both ，/, and 。/. share
+      // ONE fixed-width box (punctuationBox), ONE pinned font size (no
+      // min/maxFontSize auto-shrink that could differ per script), ONE
+      // fixed 1.2x line box and ONE baseline rule, centred in the cap --
+      // so flipping 中/英 cannot move the mark a single pixel. Only the
+      // optical ink nudge differs (CJK ink sits lower-left of its advance).
+      Stack({ alignContent: Alignment.Center }) {
+        Row() {
+          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontColor(this.ink()).maxLines(1)
+            .textAlign(TextAlign.Center)
+            .lineHeight(this.glyphSize() * 1.2)
+            .width(this.punctuationBox())
+            .translate({ x: this.punctuationInkX(), y: this.punctuationInkY() })
+        }.width('100%').height('100%').justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+      }.width('100%').height('100%')
     } else {
       Stack({ alignContent: Alignment.Center }) {
         Row() {
@@ -369,16 +491,18 @@ export struct ImeKey {
             .translate({ y: this.showSecondary() ? 2.2 : 0 })
         }.width('100%').height('100%')
         if (this.showSecondary()) {
-          // HM-Fix-4: the swipe-up hint sits visibly inside the corner
-          // (inset scaled with the keyboard, well clear of the radius)
-          // and is sized off the primary glyph, not a fixed 10 vp that
-          // vanished at small keyboard heights.
+          // HM-Q1: swipe-up hint pulled in from the right edge (inset now
+          // 9vp scaled, clear of the corner radius), sized at ~0.46x the
+          // primary glyph (~9.2vp on a 20vp letter), and painted in the
+          // paler hint ink. The min font floor matches hintSize()'s own
+          // 8.5vp floor so the auto-shrink can never kick in differently.
           Text(this.hintText()).fontSize(`${this.hintSize()}vp`).maxLines(1)
-            .minFontSize(`${Math.max(8, this.hintSize() * 0.8)}vp`).maxFontSize(`${this.hintSize()}vp`)
-            .fontColor(this.secondaryInk())
+            .minFontSize(`${Math.max(8.5, this.hintSize() * 0.8)}vp`).maxFontSize(`${this.hintSize()}vp`)
+            .fontColor(this.hintInk())
+            .textAlign(TextAlign.End)
             .position({ x: '100%', y: 0 })
             .translate({ x: '-100%', y: this.hintInset() })
-            .margin({ right: this.hintInset() })
+            .padding({ right: this.hintInset() })
             .constraintSize({ maxWidth: '62%' })
         }
       }.width('100%').height('100%')
@@ -411,21 +535,24 @@ export struct ImeKey {
           .translate({ x: -this.popupWidth() / 2 + this.edge * 14, y: -45 })
           .hitTestBehavior(HitTestMode.None)
       }
+      // HM-Q1: self-drawn upward mode float (replaces bindPopup, which the
+      // system flipped Right on device). Absolutely positioned above this
+      // bottom-row cap, scrollable, always upward.
+      if (this.modeOpen) {
+        this.modeFloat()
+      }
     }
     .height('100%').layoutWeight(this.weight).borderRadius(this.radius).clip(false)
-    .bindPopup(this.modeOpen, {
-      builder: this.modeFloat(),
-      // Upward pop only: the float always opens above its bottom-row anchor
-      // (Placement.Top), never sideways off the key.
-      placement: Placement.Top,
-      enableArrow: false,
-      autoCancel: true,
-      width: 212,
-      radius: 14,
-      popupColor: ImeTheme.elevated,
-      shadow: { radius: 14, offsetY: 4, color: '#33000000' },
-      onStateChange: (event: PopupStateChangeParam) => { this.modeOpen = event.isVisible }
-    })
+    // HM-Q1: NO bindPopup any more. The system popup flipped a
+    // Placement.Top float to the right on device (too little room above
+    // the bottom-row anchor), so the mode float is now a self-drawn
+    // layer inside the panel: absolutely anchored above this cap,
+    // always upward, scrollable, dim backdrop to dismiss. zIndex lifts
+    // it (and its backdrop) above the letter rows painted earlier; our
+    // ancestors do not clip (see InputMethodPanel: the keyboard Column
+    // is clip(false) whenever the panel is '') so it paints over the
+    // rows above instead of being cut by the bottom row.
+    .zIndex(this.modeOpen ? 100 : 0)
     .accessibilityText(this.enterGlyph ? '回车' : this.modeTap ? '键盘模式，长按或点击切换键盘模式' : this.language ?
       (this.modeChoice ? `${this.label}，切换语言，长按切换键盘` : `${this.label}，切换语言`) : this.label)
     .onAreaChange((previous: Area, current: Area) => this.measure(current))

@@ -7,6 +7,8 @@ export class ImeTheme {
   static readonly functionKey: Resource = $r('app.color.ime_function_background');
   static readonly label: Resource = $r('app.color.ime_foreground');
   static readonly secondary: Resource = $r('app.color.ime_secondary');
+  // HM-Q1: paler than `secondary` -- only for the tiny top-right swipe hints.
+  static readonly hintSecondary: Resource = $r('app.color.ime_hint_secondary');
   static readonly accent: Resource = $r('app.color.ime_accent');
   static readonly shadow: Resource = $r('app.color.ime_key_shadow');
   static readonly stroke: Resource = $r('app.color.ime_key_stroke');

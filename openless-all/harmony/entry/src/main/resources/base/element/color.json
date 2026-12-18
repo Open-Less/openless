@@ -66,6 +66,10 @@
       "value": "#80000000"
     },
     {
+      "name": "ime_hint_secondary",
+      "value": "#4D000000"
+    },
+    {
       "name": "ime_accent",
       "value": "#1CC58E"
     },

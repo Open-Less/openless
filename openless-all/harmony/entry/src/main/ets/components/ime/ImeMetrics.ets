@@ -91,11 +91,16 @@ export class ImeMetrics {
    * The floor keeps the hint readable on a maximally shrunk keyboard.
    */
   static hintFor(labelSize: number, keyHeight: number): number {
-    return Math.max(9, Math.round(ImeMetrics.scaled(labelSize, keyHeight) * 0.62 * 10) / 10);
+    // HM-Q1: ~0.46 x the primary glyph (20vp letter -> 9.2vp, floored at
+    // 8.5vp). The old 0.62x read too large in the corner; the floor keeps
+    // the hint legible on a maximally shrunk keyboard.
+    return Math.max(8.5, Math.round(ImeMetrics.scaled(labelSize, keyHeight) * 0.46 * 10) / 10);
   }
   /** Corner-hint inset from the cap's top/right edges (vp): clear of the
    *  radius and of the primary glyph, scaled with the keyboard. */
   static hintInset(keyHeight: number): number {
-    return Math.round(6.5 * ImeMetrics.scaleFor(keyHeight) * 10) / 10;
+    // HM-Q1: pulled further in from the right edge (was 6.5) so the hint
+    // reads centred in the corner instead of hugging the right border.
+    return Math.round(9 * ImeMetrics.scaleFor(keyHeight) * 10) / 10;
   }
 }
