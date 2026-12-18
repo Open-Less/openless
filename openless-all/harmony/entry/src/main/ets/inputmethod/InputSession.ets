@@ -13,6 +13,7 @@ import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
 import { ImeSecurityPolicy, IME_SECURITY_UNKNOWN } from './ImeSecurityPolicy';
+import { IME_TOOL_ORDER, IME_TOOLBAR_DEFAULT, IME_TOOLBAR_SLOTS, imeToolKnown, imeToolbarActionKnown } from './ImeTools';
 
 import nativeHost from 'libopenless_harmony.so';
 import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
@@ -51,7 +52,9 @@ class InputPanelState {
   preedit: string = '';
   candidates: string[] = [];
   candidatesLoading: boolean = false;
-  toolbarActions: string[] = ['layout', 'emoji', 'clipboard', 'settings'];
+  toolbarActions: string[] = IME_TOOLBAR_DEFAULT;
+  imeTools: string[] = IME_TOOL_ORDER;
+  keyboardNotice: string = '';
   keyFontSize: number = 22;
   swipeSymbols: boolean = true;
   keySound: boolean = false;
@@ -922,6 +925,7 @@ class InputSession {
       const enabled = await settings.get('enabled', false);
       const publicUpdates = await settings.get('public_updates', true);
       const toolbar = await settings.get('toolbar_actions', 'layout,emoji,clipboard,settings');
+      const toolOrder = await settings.get('ime_toolbar_tools', '');
       const font = Number(await settings.get('key_font_size', 22));
       const swipe = await settings.get('swipe_symbols', true);
       const sound = await settings.get('key_sound', false);
@@ -963,10 +967,19 @@ class InputSession {
         imeStorage.setOrCreate('keySound', sound === true);
         this.prewarmKeySound();
         if (typeof toolbar === 'string') {
-          const actions = toolbar.split(',').map((item: string) => item === 'voice' || item === 'hidden' ? 'clipboard' : item);
-          if (actions.length === 4 && actions.every((action: string) => this.toolbarActionAllowed(action))) {
+          const actions = toolbar.split(',').map((item: string) => item === 'emoji' ? 'kaomoji' :
+            item === 'voice' || item === 'hidden' ? 'clipboard' : item);
+          if (actions.length === IME_TOOLBAR_SLOTS && actions.every((action: string) => this.toolbarActionAllowed(action))) {
             imeStorage.setOrCreate('toolbarActions', actions);
+          } else {
+            imeStorage.setOrCreate('toolbarActions', IME_TOOLBAR_DEFAULT);
           }
+        }
+        if (typeof toolOrder === 'string' && toolOrder.length > 0) {
+          // Keep only known tools; unknown ids from an older build are dropped
+          // instead of being rendered as an empty tile.
+          const stored = toolOrder.split(',').filter((id: string) => imeToolKnown(id));
+          if (stored.length > 0) imeStorage.setOrCreate('imeTools', stored);
         }
         imeStorage.setOrCreate('actorEnabled',actorEnabled===true);
         imeStorage.setOrCreate('speechDraftEnabled',speechDraftEnabled===true);
@@ -1525,7 +1538,58 @@ class InputSession {
   }
 
   private toolbarActionAllowed(action: string): boolean {
-    return ['clipboard','layout', 'emoji', 'settings', 'symbols', 'numbers', 'language', 'inputMethods'].includes(action);
+    return imeToolbarActionKnown(action);
+  }
+
+  /**
+   * Tool page order/visibility (Android ImeToolbarConfig.order/visible). The page
+   * is no longer a hardcoded array: the user's saved order is authoritative and
+   * any tool missing from it is treated as removed.
+   */
+  /** Route a refused keyboard-mode switch to the keyboard panel's notice line. */
+  setKeyboardNotice(notice: string): void {
+    imeStorage.setOrCreate('keyboardNotice', notice);
+  }
+
+  imeToolOrder(): string[] {
+    const stored = imeStorage.get<string[]>('imeTools');
+    const list = stored && stored.length > 0 ? stored.filter((id: string) => imeToolKnown(id)) : [];
+    return list.length > 0 ? list : IME_TOOL_ORDER.slice();
+  }
+
+  saveImeTools(tools: string[]): void {
+    const next = tools.filter((id: string) => imeToolKnown(id));
+    if (next.length === 0) return;
+    this.writeSetting('ime_toolbar_tools', next.join(','), () => imeStorage.setOrCreate('imeTools', next));
+  }
+
+  toggleImeTool(id: string): void {
+    if (!imeToolKnown(id)) return;
+    const tools = this.imeToolOrder();
+    const index = tools.indexOf(id);
+    if (index >= 0) {
+      // Keep the page usable: never leave the editor itself unreachable.
+      if (id === 'customize' || tools.length <= 1) return;
+      tools.splice(index, 1);
+    } else {
+      tools.push(id);
+    }
+    this.saveImeTools(tools);
+  }
+
+  moveImeTool(id: string, delta: number): void {
+    const tools = this.imeToolOrder();
+    const from = tools.indexOf(id);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= tools.length) return;
+    const value = tools[from];
+    tools[from] = tools[to];
+    tools[to] = value;
+    this.saveImeTools(tools);
+  }
+
+  resetImeTools(): void {
+    this.writeSetting('ime_toolbar_tools', '', () => imeStorage.setOrCreate('imeTools', IME_TOOL_ORDER.slice()));
   }
 
   moveToolbarAction(slot: number, delta: number): void {

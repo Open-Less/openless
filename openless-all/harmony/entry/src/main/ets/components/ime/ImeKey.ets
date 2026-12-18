@@ -1,6 +1,8 @@
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { inputSession as session } from '../../inputmethod/InputSession'
+import { ImeMetrics } from './ImeMetrics'
+import { IME_MODES, IME_MODE_LABELS, switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
 
 @Component
 export struct ImeKey {
@@ -13,10 +15,15 @@ export struct ImeKey {
   @Prop language: boolean = false
   @Prop punctuation: boolean = false
   @State alternate: string = ''
-  @Prop labelSize: number = 18
+  @Prop labelSize: number = ImeMetrics.LETTER
   @Prop weight: number = 1
   @Prop color: string = '#FCFDFD'
   @Prop hold: string = ''
+  // The 中 / 英 cap opens the keyboard-mode menu on a long press (Android
+  // "hold and slide up to choose keyboard").
+  @Prop modeChoice: boolean = false
+  chooseMode: (id: string) => void = () => {}
+  @State modeOpen: boolean = false
   // Android numeric layers use a 1 dp shadow strip and a flatter cap; letters use 3 dp.
   @Prop depth: number = 3
   // Android insets numeric caps by 2 x 1.5 dp inside the untouched hit box.
@@ -108,6 +115,27 @@ export struct ImeKey {
     return this.keyWidth > 0 ? Math.max(48, this.keyWidth + 24) : 52
   }
 
+  /** Android inkOrigin: a CJK mark's ink sits left of its advance centre. */
+  private punctuationInkX(): number {
+    return this.label === '，' || this.label === '。' || this.label === '、' ? this.labelSize * 0.3 : 0
+  }
+
+  /** Android punctuationBaseline: the ink centre sits a touch below the cap centre. */
+  private punctuationInkY(): number {
+    return this.label === '，' || this.label === '。' || this.label === '、' ? this.labelSize * 0.14 : 0
+  }
+
+  @Builder modeMenu() {
+    Menu() {
+      ForEach(IME_MODES, (id: string, i: number) => {
+        MenuItem({ content: IME_MODE_LABELS[i] }).onClick(() => {
+          this.modeOpen = false
+          this.chooseMode(id)
+        })
+      }, (id: string) => id)
+    }
+  }
+
   private ink(): ResourceColor {
     return this.color === '#1CC58E' ? $r('app.color.ime_accent_foreground') : ImeTheme.label
   }
@@ -173,6 +201,12 @@ export struct ImeKey {
       if (this.label === '⌫') {
         session.beginDeletePress()
         this.timer = setTimeout(() => this.repeatDelete(), this.delay)
+      } else if (this.modeChoice && this.language) {
+        this.timer = setTimeout(() => {
+          if (!this.pressed || this.owner !== session.bindingVersion()) return
+          this.consumed = true
+          this.modeOpen = true
+        }, this.delay)
       } else if (this.hold === 'voice') {
         this.timer = setTimeout(() => {
           if (this.owner !== session.bindingVersion()) { this.finish(true); return }
@@ -236,16 +270,13 @@ export struct ImeKey {
         .commands('M7.5 0 L26 0 L26 18 L7.5 18 L0 9 Z M13.5 6 L19.5 12 M19.5 6 L13.5 12')
         .stroke(this.ink()).strokeWidth(1.8).fill(Color.Transparent)
     } else if (this.punctuation) {
-      // Center the ink rather than the font's full-width punctuation advance.
-      Stack() {
-        if (this.label === '。') {
-          Row() {}.width(6).height(6).border({ color: this.ink(), width: 1.5, radius: 3 })
-        } else if (this.label === '.') {
-          Row() {}.width(4).height(4).borderRadius(2).backgroundColor(this.ink())
-        } else {
-          Polygon().width(6).height(8).points([[2, 1], [5, 1], [5, 4], [4, 6], [1, 8], [0, 7], [2, 4]]).fill(this.ink())
-        }
-      }.width(12).height(12).translate({ y: 1 })
+      // Real font ink, never a drawn glyph: the English cap shows the font's own
+      // ',' and '.' (ImeKeyGeometry.drawPunctuation only special-cases ，and 。).
+      // CJK marks keep their ink centred inside a full-width advance, which the
+      // font paints in the lower-left corner, so they alone get an optical nudge.
+      Text(this.label).fontSize(`${this.labelSize}vp`).fontColor(this.ink()).maxLines(1)
+        .textAlign(TextAlign.Center).width('100%').height('100%')
+        .translate({ x: this.punctuationInkX(), y: this.punctuationInkY() })
     } else {
       Stack({ alignContent: Alignment.TopEnd }) {
         Row() {
@@ -293,7 +324,13 @@ export struct ImeKey {
       }
     }
     .height('100%').layoutWeight(this.weight).borderRadius(this.radius).clip(false)
-    .accessibilityText(this.language ? `${this.label}，切换语言` : this.label)
+    .bindMenu(this.modeOpen, this.modeMenu(), {
+      placement: Placement.Top,
+      enableArrow: false,
+      onDisappear: () => { this.modeOpen = false }
+    })
+    .accessibilityText(this.language ?
+      (this.modeChoice ? `${this.label}，切换语言，长按切换键盘` : `${this.label}，切换语言`) : this.label)
     .onAreaChange((previous: Area, current: Area) => this.measure(current))
     .onTouch((e: TouchEvent) => this.touch(e))
   }
@@ -302,19 +339,41 @@ export struct ImeKey {
 @Component
 export struct ImeBottomRow {
   @Link panel: string
+  @Link keyboard: string
   @LocalStorageProp('chinese') zh: boolean = true
   @LocalStorageProp('enterLabel') enter: string = '换行'
   @LocalStorageProp('voiceHolding') holding: boolean = false
+  @LocalStorageProp('actorActive') live: boolean = false
+  @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   @Prop h: number = 44
+
+  private applyMode(id: string): void {
+    const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
+    if (outcome.notice) {
+      reportModeNotice(outcome.notice)
+      this.panel = '键盘'
+      return
+    }
+    this.keyboard = outcome.keyboard
+    this.panel = ''
+  }
+
   build() {
-    Row({ space: 4 }) {
-      ImeKey({ label: '符', color: '#BEC1C6', tap: () => { this.panel = '符号' } })
-      ImeKey({ label: '123', labelSize: 15, color: '#BEC1C6', tap: () => { this.panel = '数字' } })
-      ImeKey({ label: this.zh ? '，' : ',', punctuation: true, preview: true, tap: () => session.insertSymbol(this.zh ? '，' : ',') })
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: 14, weight: 2.8, hold: 'voice', tap: () => session.space() })
-      ImeKey({ label: this.zh ? '。' : '.', punctuation: true, preview: true, tap: () => session.insertSymbol(this.zh ? '。' : '.') })
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, tap: () => session.toggleLanguage() })
-      ImeKey({ label: this.enter, labelSize: 16, weight: 1.6, color: ['换行', '回车', 'return', 'enter', '↵'].includes(this.enter.toLowerCase()) ? '#BEC1C6' : '#1CC58E', tap: () => session.enter() })
+    Row({ space: ImeMetrics.GAP }) {
+      ImeKey({ label: '符', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', tap: () => { this.panel = '符号' } })
+      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', tap: () => { this.panel = '数字' } })
+      ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
+        tap: () => session.insertSymbol(this.zh ? '，' : ',') })
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8, hold: 'voice',
+        tap: () => session.space() })
+      ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
+        tap: () => session.insertSymbol(this.zh ? '。' : '.') })
+      // The target language is named in Chinese (Android ImeKeyLabels): 中/英.
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, modeChoice: true,
+        chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
+      ImeKey({ label: this.enter, labelSize: ImeMetrics.ENTER, weight: 1.6,
+        color: ['换行', '回车', 'return', 'enter', '↵'].includes(this.enter.toLowerCase()) ? '#BEC1C6' : '#1CC58E',
+        tap: () => session.enter() })
     }.width('100%').height(this.h)
   }
 }

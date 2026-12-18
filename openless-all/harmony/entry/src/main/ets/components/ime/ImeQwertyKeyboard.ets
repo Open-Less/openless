@@ -3,6 +3,7 @@ import { ImeInk } from './ImeInk'
 import type { LivePoint } from '../../imeactor/ImeLiveController'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { ImeKey, ImeBottomRow } from './ImeKey'
+import { ImeMetrics } from './ImeMetrics'
 
 const ROOTS = '工戈 子耳 又巴 大石 月用 土寸 王五 目止 水小 日虫 口川 田车 山贝 已心 火米 之宀 金儿 白手 木丁 禾竹 立辛 女刀 人八 纟弓 言文 万能'.split(' ')
 const FLYPY = 'a in ao ai e en eng ang ch·i an ing·uai iang·uang ian iao o·uo ie iu uan ong·iong ue·ve sh·u zh·ui ei ua·ia un ou'.split(' ')
@@ -10,6 +11,7 @@ const FLYPY = 'a in ao ai e en eng ang ch·i an ing·uai iang·uang ian iao o·u
 @Component
 export struct ImeQwertyKeyboard {
   @Link panel: string
+  @Link keyboard: string
   @Prop h: number = 44
   @Prop digits: boolean = true
   @LocalStorageProp('chinese') @Watch('resetCase') zh: boolean = true
@@ -110,36 +112,37 @@ export struct ImeQwertyKeyboard {
   @Builder letters(keys: string, tips: string) {
     ForEach(keys.split(''), (key: string, i: number) => {
       ImeKey({ label: this.zh || this.shift ? key.toUpperCase() : key, hint: tips[i], legend: this.legend(key, tips[i]), preview: true,
-        edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: 20,
+        edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: ImeMetrics.LETTER,
         arbiter: this.arbiter, code: key, tap: () => this.typeLetter(key) })
     })
   }
   build() {
-    Column({ space: 6 }) {
+    Column({ space: ImeMetrics.ROW_GAP }) {
       if (this.digits) {
-        Row({ space: 4 }) {
+        Row({ space: ImeMetrics.GAP }) {
           ForEach('1234567890'.split(''), (d: string) => {
-            ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0, labelSize: 18, tap: () => session.actorLiteral(d) })
+            ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
+              labelSize: ImeMetrics.DIGIT_ROW, tap: () => session.actorLiteral(d) })
           })
         }.height(this.h).width('100%')
       }
       Stack() {
         this.letterGrid()
         if (this.live && this.mode === 'OverlayHandwriting' && this.pro && session.actorProConfig().handwriting) {
-          ImeInk({ panel: $panel, h: this.h, overLetters: true, arbiter: this.arbiter,
+          ImeInk({ panel: $panel, keyboard: $keyboard, h: this.h, overLetters: true, arbiter: this.arbiter,
             draft: this.zh ? (imeStorage.get<string>('preedit') || '') : '',
             distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
             delay: imeStorage.get<number>('holdDelay') || 350 })
         }
       }.width('100%').height(this.h * 3 + 12)
-      ImeBottomRow({ panel: $panel, h: this.h })
+      ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h })
     }.width('100%')
   }
   @Builder letterGrid() {
-    Column({ space: 6 }) {
-      Row({ space: 4 }) { this.letters('qwertyuiop', '1234567890') }.width('100%').height(this.h)
-      Row({ space: 4 }) { this.letters('asdfghjkl', '~@#!%&*()') }.width('90%').height(this.h)
-      Row({ space: 4 }) {
+    Column({ space: ImeMetrics.ROW_GAP }) {
+      Row({ space: ImeMetrics.GAP }) { this.letters('qwertyuiop', '1234567890') }.width('100%').height(this.h)
+      Row({ space: ImeMetrics.GAP }) { this.letters('asdfghjkl', '~@#!%&*()') }.width('90%').height(this.h)
+      Row({ space: ImeMetrics.GAP }) {
         ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.5,
           shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', tap: () => this.changeCase() })
         this.letters('zxcvbnm', "'/-_:;?")

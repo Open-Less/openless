@@ -9,6 +9,7 @@ const INK_SLOP = 10
 @Component
 export struct ImeInk {
   @Link panel: string
+  @Link keyboard: string
   @Prop h: number = 44
   @Prop overLetters: boolean = false
   // Overlay mode only: the letter grid's arbiter plus its gesture settings, so a
@@ -205,7 +206,7 @@ export struct ImeInk {
           })
         }.width(56).height('100%')
       }.width('100%').layoutWeight(1).backgroundColor($r('app.color.ime_panel_background'))
-      ImeBottomRow({ panel: $panel, h: this.h })
+      ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h })
     }.width('100%').height('100%')
   }
 }

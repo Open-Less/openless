@@ -1,6 +1,7 @@
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
-import { symbolOf } from '../Icons'
+import { ImeToolIcon } from './ImeToolIcon'
+import { imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
 import type { LiveRow } from '../../imeactor/ImeLiveController'
 
 @Component
@@ -95,8 +96,19 @@ export struct ImeHeaderBar {
   @Builder brand() {
     Image($r('app.media.openless_icon')).width(26).height(26).borderRadius(6).objectFit(ImageFit.Contain)
   }
-  private actions: string[] = ['工具', '键盘', '剪贴板', '收起']
-  private icons: string[] = ['close', 'keyboard', 'copy', 'chevron_down']
+  // The four pinned slots come from InputSession (Android ImeToolbarConfig):
+  // the user edits them in 定制工具栏 instead of them being hardcoded here.
+  @LocalStorageProp('toolbarActions') slots: string[] = []
+  private slotAt(index: number): string {
+    const id = this.slots[index]
+    return id ? id : ''
+  }
+  private runSlot(id: string): void {
+    const spec = imeTool(id)
+    if (spec.action === 'language') { session.toggleLanguage(); return }
+    if (spec.action === 'settings') { session.settings(); return }
+    if (spec.panel) this.panel = this.panel === spec.panel ? '' : spec.panel
+  }
   private compositionChanged(): void {
     if (!this.draft && this.panel === '候选') this.panel = ''
   }
@@ -120,21 +132,19 @@ export struct ImeHeaderBar {
           if (!this.panel && (this.live ? this.rows.length : this.words.length) > 0) {
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(36)
           }
-          ForEach(this.actions, (name: string, i: number) => {
+          Stack() { this.brand() }.width(30).height(30).borderRadius(9).backgroundColor(ImeTheme.key)
+            .accessibilityText('OpenLess 工具').onClick(() => { this.panel = this.panel === '工具' ? '' : '工具' })
+          ForEach([0, 1, 2, 3], (index: number) => {
             Stack() {
-              if (i === 0 && !this.panel) {
-                this.brand()
-              } else {
-                SymbolGlyph(symbolOf(this.icons[i])).fontSize('20vp')
-                  .fontColor([this.panel === name ? ImeTheme.accent : ImeTheme.label])
-              }
-            }.width(32).height(32).borderRadius(i === 0 && !this.panel ? 9 : 16).backgroundColor(ImeTheme.key)
-              .accessibilityText(i === 0 ? (this.panel ? '关闭' : 'OpenLess 工具') : name).onClick(() => {
-                if (name === '收起') session.hide()
-                else if (i === 0 && this.panel) this.panel = ''
-                else this.panel = this.panel === name ? '' : name
-              })
-          })
+              ImeToolIcon({ glyph: this.slotAt(index), iconSize: 19, accent: this.panel === imeTool(this.slotAt(index)).panel })
+            }.width(30).height(30).borderRadius(15).backgroundColor(ImeTheme.key)
+              .accessibilityText(imeToolLabel(this.slotAt(index)))
+              .onClick(() => this.runSlot(this.slotAt(index)))
+          }, (index: number) => `pinned${index}`)
+          Stack() {
+            Text('⌄').fontSize(20).fontColor(ImeTheme.label)
+          }.width(30).height(30).borderRadius(15).backgroundColor(ImeTheme.key)
+            .accessibilityText('收起键盘').onClick(() => session.hide())
         }.height(38).width('100%').justifyContent(FlexAlign.SpaceBetween).padding({ left: 4, right: 4 })
       }
     }.height(54).width('100%')

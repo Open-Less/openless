@@ -2,6 +2,8 @@ import { util } from '@kit.ArkTS'
 import { inputSession as session } from '../../inputmethod/InputSession'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeKey } from './ImeKey'
+import { ImeMetrics } from './ImeMetrics'
+import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
 
 const MARKS = '一丨丿丶乙＊'
 const CODES = 'hspnz*'
@@ -11,6 +13,10 @@ const STROKES: string[][] = [['一', '丨', '丿'], ['丶', '乙', '通配'], ['
 @Component
 export struct ImeStrokeKeyboard {
   @Link panel: string
+  @Link keyboard: string
+  @LocalStorageProp('chinese') zh: boolean = true
+  @LocalStorageProp('actorActive') live: boolean = false
+  @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   @Prop h: number = 44
   @State code: string = ''
   @State words: string[] = []
@@ -49,6 +55,16 @@ export struct ImeStrokeKeyboard {
     this.words = exact.concat(prefix.filter((word: string) => !exact.includes(word))).slice(0, 48)
   }
 
+  private applyMode(id: string): void {
+    const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
+    if (outcome.notice) {
+      reportModeNotice(outcome.notice)
+      this.panel = '键盘'
+      return
+    }
+    this.keyboard = outcome.keyboard
+    this.panel = ''
+  }
   private choose(word: string): void {
     if (!word) return
     session.actorLiteral(word)
@@ -93,7 +109,7 @@ export struct ImeStrokeKeyboard {
       Row({ space: 3 }) {
         Column({ space: 2 }) {
           ForEach(PUNCTUATION, (mark: string) => {
-            ImeKey({ label: mark, labelSize: 17, flat: true, radius: 9, color: '#BEC1C6',
+            ImeKey({ label: mark, labelSize: ImeMetrics.DIGIT_ROW, flat: true, radius: 9, color: '#BEC1C6',
               punctuation: true, tap: () => session.insertSymbol(mark) })
           })
         }.width('13.5%').height('100%').padding(1).borderRadius(6).backgroundColor(ImeTheme.functionKey)
@@ -114,12 +130,17 @@ export struct ImeStrokeKeyboard {
           ImeKey({ label: '↵', labelSize: 22, flat: true, radius: 9, color: '#BEC1C6', tap: () => session.enter() })
         }.width('17.5%').height('100%')
       }.width('100%').layoutWeight(3)
-      Row({ space: 4 }) {
-        ImeKey({ label: '符', labelSize: 15, flat: true, radius: 9, color: '#BEC1C6', tap: () => { this.panel = '符号' } })
-        ImeKey({ label: '空格', labelSize: 15, weight: 2.4, micSpace: false, flat: true, radius: 9, hold: 'voice',
-          tap: () => { if (this.code) this.choose(this.words[0]); else session.space() } })
-        ImeKey({ label: '中', language: true, flat: true, radius: 9, tap: () => session.toggleLanguage() })
-        ImeKey({ label: '回车', labelSize: 15, flat: true, radius: 9, color: '#BEC1C6', tap: () => session.enter() })
+      // The stroke layer keeps its flat ImeActionButton caps but reads the shared
+      // function/space/enter sizes so the bottom line matches the other layers.
+      Row({ space: ImeMetrics.GAP }) {
+        ImeKey({ label: '符', labelSize: ImeMetrics.FUNCTION, flat: true, radius: 9, color: '#BEC1C6',
+          tap: () => { this.panel = '符号' } })
+        ImeKey({ label: '空格', labelSize: ImeMetrics.SPACE, weight: 2.8, micSpace: false, flat: true, radius: 9,
+          hold: 'voice', tap: () => { if (this.code) this.choose(this.words[0]); else session.space() } })
+        ImeKey({ label: this.zh ? '中' : 'EN', language: true, weight: 1.1, flat: true, radius: 9, modeChoice: true,
+          chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
+        ImeKey({ label: '回车', labelSize: ImeMetrics.ENTER, weight: 1.6, flat: true, radius: 9, color: '#BEC1C6',
+          tap: () => session.enter() })
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%')
   }

@@ -1,0 +1,32 @@
+import { ImeTheme } from '../../inputmethod/ImeTheme'
+import { imeToolGlyph } from './ImeToolGlyphs'
+
+/**
+ * One tool glyph. The 24-unit outline grid is scaled by the Shape viewPort, so
+ * the tool page tile, the pinned header slot and the editor option all render
+ * the same drawing at whatever cap size they need.
+ */
+@Component
+export struct ImeToolIcon {
+  @Prop glyph: string = ''
+  @Prop iconSize: number = 22
+  @Prop accent: boolean = false
+
+  build() {
+    Shape() {
+      Path()
+        .width(24)
+        .height(24)
+        .commands(imeToolGlyph(this.glyph))
+        .stroke(this.accent ? ImeTheme.accent : ImeTheme.label)
+        .strokeWidth(1.6)
+        .strokeLineCap(LineCapStyle.Round)
+        .strokeLineJoin(LineJoinStyle.Round)
+        .fill(Color.Transparent)
+    }
+    .viewPort({ x: 0, y: 0, width: 24, height: 24 })
+    .width(this.iconSize)
+    .height(this.iconSize)
+    .accessibilityLevel('no')
+  }
+}

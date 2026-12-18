@@ -12,7 +12,6 @@ import { panelLayout, BOTTOM_SAFE_INSET_VP } from '../inputmethod/PanelLayout'
 @Component
 struct InputMethodPanel {
   @State panel: string = ''
-  @State symbolsLocked: boolean = true
   @State keyboard: string = '全键'
   @LocalStorageProp('keyboardPanelActualHeight') heightVp: number = 314
   @LocalStorageProp('keyboardBottomSafeInset') inset: number = BOTTOM_SAFE_INSET_VP
@@ -85,7 +84,7 @@ struct InputMethodPanel {
         ImeVoice({ panel: $panel, compact: true })
       } else {
         if (this.panel === '符号') {
-          ImeSymbolBar({ panel: $panel, locked: $symbolsLocked })
+          ImeSymbolBar({ panel: $panel })
         } else {
           ImeHeaderBar({ panel: $panel, onStep: (direction: number) => this.stepMode(direction) })
         }
@@ -93,15 +92,17 @@ struct InputMethodPanel {
           if (this.panel === '候选') {
             ImeExpandedCandidates({ panel: $panel })
           } else if (['数字', '符号', '表情'].includes(this.panel)) {
-            ImeSymbolKeyboard({ panel: $panel, locked: this.symbolsLocked, h: this.keyHeight() })
+            // Android keeps the symbol page open until × closes it; there is no
+            // lock toggle in the bar, so the page is always sticky.
+            ImeSymbolKeyboard({ panel: $panel, locked: true, h: this.keyHeight() })
           } else if (this.panel || (this.keyboard === '手写' && this.zh)) {
             ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
           } else if (this.keyboard === '笔画键盘' && this.zh) {
-            ImeStrokeKeyboard({ panel: $panel, h: this.keyHeight() })
+            ImeStrokeKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
           } else if (this.keyboard === '九键' && this.zh) {
-            ImeT9Keyboard({ panel: $panel, h: this.keyHeight() })
+            ImeT9Keyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
           } else {
-            ImeQwertyKeyboard({ panel: $panel, h: this.keyHeight(true), digits: this.numbers() })
+            ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
           }
         }.height(this.body()).width('100%').justifyContent(FlexAlign.Center).clip(this.panel !== '' && !['数字', '符号', '表情'].includes(this.panel))
       }
