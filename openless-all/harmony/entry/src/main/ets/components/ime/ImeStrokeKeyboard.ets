@@ -8,7 +8,13 @@ import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeybo
 const MARKS = '一丨丿丶乙＊'
 const CODES = 'hspnz*'
 const PUNCTUATION: string[] = ['，', '。', '？', '！']
-const STROKES: string[][] = [['一', '丨', '丿'], ['丶', '乙', '通配'], ['123', '分词', '语音']]
+// HM-P1-E stroke layout, in standard stroke order (横/竖/撇/捺/折):
+// codes h s p n z, each with its 1-5 numeral hint in the cap corner.
+// The five strokes sit as two large rows (3 + 2) in the centre column;
+// 通配/分词 move to the right-hand utility rail, and 123/语音 leave the
+// grid entirely (already on the bottom row / long-press space).
+const STROKE_KEYS: string[] = ['一', '丨', '丿', '丶', '乙']
+const STROKE_HINTS: string[] = ['1', '2', '3', '4', '5']
 
 @Component
 export struct ImeStrokeKeyboard {
@@ -88,6 +94,11 @@ export struct ImeStrokeKeyboard {
     // command and punctuation cell uses the auxiliary colour.
     return MARKS.includes(label) || label === '通配' ? '#FCFDFD' : '#BEC1C6'
   }
+  // HM-P1-E: glyphs track the keyboard/key height like every other layer:
+  // call sites pass the raw design size plus glyphScale (never a pre-scaled
+  // size, which would scale twice). The drawn delete/enter glyphs floor at
+  // 0.85x inside ImeKey's own glyph scaling.
+  private keyScale(): number { return ImeMetrics.scaleFor(this.h) }
   build() {
     Column({ space: 6 }) {
       Row() {
@@ -104,46 +115,60 @@ export struct ImeStrokeKeyboard {
           }
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).align(Alignment.Start)
       }.height(30).width('100%')
-      // ImeStrokePanel.buildStrokeBody: punctuation rail 13.5%, stroke grid 69%,
-      // action rail 17.5% — a three-column body, never a flat 4x3 grid.
-      Row({ space: 3 }) {
-        Column({ space: 2 }) {
+      // HM-P1-E body: punctuation rail 12%, stroke grid 68%, utility rail
+      // 20% — a three-column body, never a flat 4x3 grid. The five large
+      // stroke caps (standard order 横竖撇 / 捺折, 1-5 corner hints) are the
+      // only keys in the centre column; 通配/分词/⌫/重输/↵ share the right
+      // rail, and every cell keeps a visible gutter (GAP/ROW_GAP).
+      Row({ space: ImeMetrics.GAP }) {
+        Column({ space: ImeMetrics.ROW_GAP }) {
           ForEach(PUNCTUATION, (mark: string) => {
-            ImeKey({ label: mark, labelSize: ImeMetrics.DIGIT_ROW, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6',
+            ImeKey({ label: mark, labelSize: ImeMetrics.FUNCTION, glyphScale: this.keyScale(), flat: true, color: '#BEC1C6',
               punctuation: true, tap: () => session.insertSymbol(mark) })
           })
-        }.width('13.5%').height('100%').padding(1).borderRadius(6).backgroundColor(ImeTheme.functionKey)
-        Column({ space: 4 }) {
-          ForEach(STROKES, (row: string[]) => {
-            Row({ space: 4 }) {
-              ForEach(row, (key: string) => {
-                ImeKey({ label: key, labelSize: MARKS.includes(key) ? ImeMetrics.STROKE_GLYPH : ImeMetrics.FUNCTION, flat: true, radius: ImeMetrics.FLAT_RADIUS,
-                  color: this.strike(key),
-                  tap: () => this.press(key) })
-              })
-            }.width('100%').layoutWeight(1)
-          })
+        }.width('12%').height('100%')
+        Column({ space: ImeMetrics.ROW_GAP }) {
+          Row({ space: ImeMetrics.GAP }) {
+            ForEach([0, 1, 2], (i: number) => {
+              ImeKey({ label: STROKE_KEYS[i], labelSize: ImeMetrics.STROKE_GLYPH, hint: STROKE_HINTS[i],
+                glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS,
+                color: this.strike(STROKE_KEYS[i]),
+                tap: () => this.press(STROKE_KEYS[i]) })
+            })
+          }.width('100%').layoutWeight(1)
+          Row({ space: ImeMetrics.GAP }) {
+            ForEach([3, 4], (i: number) => {
+              ImeKey({ label: STROKE_KEYS[i], labelSize: ImeMetrics.STROKE_GLYPH, hint: STROKE_HINTS[i],
+                glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS,
+                color: this.strike(STROKE_KEYS[i]),
+                tap: () => this.press(STROKE_KEYS[i]) })
+            })
+            ImeKey({ label: '通配', labelSize: ImeMetrics.FUNCTION, hint: '*', glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS,
+              color: this.strike('通配'),
+              tap: () => this.press('通配') })
+          }.width('100%').layoutWeight(1)
         }.layoutWeight(1).height('100%')
-        Column({ space: 2 }) {
-          ImeKey({ label: '⌫', labelSize: ImeMetrics.STROKE_COMMAND, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', tap: () => this.press('删除') })
-          ImeKey({ label: '重输', labelSize: ImeMetrics.FUNCTION, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', tap: () => this.press('重输') })
-          ImeKey({ label: '↵', labelSize: ImeMetrics.STROKE_COMMAND, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', enterGlyph: true, tap: () => session.enter() })
-        }.width('17.5%').height('100%')
+        Column({ space: ImeMetrics.ROW_GAP }) {
+          ImeKey({ label: '分词', labelSize: ImeMetrics.FUNCTION, glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', tap: () => this.press('分词') })
+          ImeKey({ label: '⌫', glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', tap: () => this.press('删除') })
+          ImeKey({ label: '重输', labelSize: ImeMetrics.FUNCTION, glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', tap: () => this.press('重输') })
+          ImeKey({ label: '↵', glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', enterGlyph: true, tap: () => session.enter() })
+        }.width('20%').height('100%')
       }.width('100%').layoutWeight(3)
       // The stroke layer keeps its flat ImeActionButton caps but reads the shared
       // function/space/enter sizes so the bottom line matches the other layers.
       Row({ space: ImeMetrics.GAP }) {
-        ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, weight: 1.25, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6',
+        ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, glyphScale: this.keyScale(), weight: 1.25, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6',
           tap: () => { this.panel = '符号' } })
-        ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, flat: true, radius: ImeMetrics.FLAT_RADIUS, modeChoice: true, currentKeyboard: this.keyboard,
+        ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', glyphScale: this.keyScale(), weight: 1.1, flat: true, radius: ImeMetrics.FLAT_RADIUS, modeChoice: true, currentKeyboard: this.keyboard,
           chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
-        ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, weight: 1.1, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', modeTap: true, currentKeyboard: this.keyboard,
+        ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, glyphScale: this.keyScale(), weight: 1.1, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', modeTap: true, currentKeyboard: this.keyboard,
           chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
-        ImeKey({ label: '空格', labelSize: ImeMetrics.SPACE, weight: 2.8, micSpace: false, flat: true, radius: ImeMetrics.FLAT_RADIUS,
+        ImeKey({ label: '空格', labelSize: ImeMetrics.SPACE, glyphScale: this.keyScale(), weight: 2.8, micSpace: false, flat: true, radius: ImeMetrics.FLAT_RADIUS,
           hold: 'voice', tap: () => { if (this.code) this.choose(this.words[0]); else session.space() } })
-        ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, weight: 1.25, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6',
+        ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, glyphScale: this.keyScale(), weight: 1.25, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6',
           tap: () => { this.panel = '数字' } })
-        ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, flat: true, radius: ImeMetrics.FLAT_RADIUS, enterGlyph: true,
+        ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, glyphScale: this.keyScale(), weight: 1.6, flat: true, radius: ImeMetrics.FLAT_RADIUS, enterGlyph: true,
           tap: () => session.enter() })
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%')

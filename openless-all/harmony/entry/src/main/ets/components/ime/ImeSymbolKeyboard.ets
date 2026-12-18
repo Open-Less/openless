@@ -7,16 +7,29 @@ import { ImeMetrics } from './ImeMetrics'
 const TITLES: string[] = ['常用', '中', '英', '括号', '货币', '数学', '拼音', '日文']
 const ICONS: string[] = ['◷', '中', '英', '{}', '$¥', '+−', 'ǎ', 'あ']
 const PAGES: string[] = [
-  '_ — ; | % + - × ÷ = 【 】 { } 《 》 # $ & · 「 」 < > ^ *',
-  '， 。 、 ； ： ？ ！ … — · “ ” ‘ ’ （ ） 【 】 《 》 「 」 『 』 ﹏ ～',
-  ", . / ; : ? ! ' \" ` ~ @ # $ % & * _ - \\ | ( ) [ ] {",
-  '（ ） 【 】 《 》 「 」 『 』 ﹙ ﹚ ﹛ ﹜ 〔 〕 〈 〉 〖 〗 [ ] { } < >',
-  '¥ $ € £ ¢ ₩ ₽ ₹ ₫ ฿ ₱ ₺ ₴ ₦ ₲ ₡ ₵ ₭ ₮ ₸ ¤ ￥ ＄ ￡ ￠ ₿',
-  '+ − × ÷ = ≠ ≈ ≤ ≥ ± ∞ √ ∑ ∏ ∫ ∂ ∆ π ° ‰ ½ ¼ ¾ ² ³ %',
-  'ā á ǎ à ē é ě è ī í ǐ ì ō ó ǒ ò ū ú ǔ ù ǖ ǘ ǚ ǜ ü ê',
-  'あ い う え お か き く け こ さ し す せ そ た ち つ て と な に ぬ ね の ん'
+  '_ — ; | % + - × ÷ = 【 】 { } 《 》 # $ & · 「 」 < > ^ * @ ~',
+  '， 。 、 ； ： ？ ！ … — · “ ” ‘ ’ （ ） 【 】 《 》 「 」 『 』 ﹏ ～ ﹗ ﹖',
+  ", . / ; : ? ! ' \" ` ~ @ # $ % & * _ - \\ | ( ) [ ] { } >",
+  '（ ） 【 】 《 》 「 」 『 』 ﹙ ﹚ ﹛ ﹜ 〔 〕 〈 〉 〖 〗 [ ] { } < > « »',
+  '¥ $ € £ ¢ ₩ ₽ ₹ ₫ ฿ ₱ ₺ ₴ ₦ ₲ ₡ ₵ ₭ ₮ ₸ ¤ ￥ ＄ ￡ ￠ ₿ ﷼ ₨',
+  '+ − × ÷ = ≠ ≈ ≤ ≥ ± ∞ √ ∑ ∏ ∫ ∂ ∆ π ° ‰ ½ ¼ ¾ ² ³ % ∠ ∟',
+  'ā á ǎ à ē é ě è ī í ǐ ì ō ó ǒ ò ū ú ǔ ù ǖ ǘ ǚ ǜ ü ê â ǹ',
+  'あ い う え お か き く け こ さ し す せ そ た ち つ て と な に ぬ ね の ん は ひ'
 ]
 const QUICK: string[] = ['?', "'", '×', ':', '.', '-', '/']
+// HM-P1-E: symbol grid geometry, local to this page (ImeMetrics.SYMBOL_COLS
+// is shared state and stays 8 for the other layout readers). 10 columns:
+// 2 full rows (20 glyphs) + the command/tail row (8 glyphs beside 123/⌫).
+// Every page above now holds 28 glyphs, so each cap stays a full tap target
+// and one tap row shows 10 symbols instead of 8.
+const SYMBOL_COLS: number = 10
+const SYMBOL_FULL_ROWS: number = 2
+// HM-P1-E: bottom category/exit bar restored to a normal tappable height
+// and glyph size (was the HM-Q2 slim strip: 36vp bar, 15vp icons, 26vp disc
+// and a 78%-height exit cap -- too small to read or hit).
+const SYMBOL_BAR_HEIGHT: number = 48
+const SYMBOL_BAR_ICON: number = 19
+const SYMBOL_BAR_DISC: number = 34
 
 @Component
 export struct ImeSymbolBar {
@@ -73,30 +86,25 @@ export struct ImeSymbolKeyboard {
   // HM-Fix-4: glyph scale follows the keyboard height, exactly like the
   // 26-key layers (ImeMetrics.scaleFor).
   private keyScale(): number { return ImeMetrics.scaleFor(this.h) }
-  // HM-Q2: the symbol page is a compact 8-column x 4-row grid — vertically
-  // compressed so more common symbols fit per screen (not a stretched-out
-  // few-column row, and never the old 6x5 tall-cap layout). Row height
-  // tracks the keyboard height at 0.64x, clamped 28..36vp; the glyph
-  // stays proportional to the row with a 13vp floor.
-  // HM-R2: the four grid rows SHARE the container height equally
-  // (layoutWeight(1) in the page Column below), so the symbol page total
-  // is exactly the host height -- identical to the main keyboard --
-  // instead of a fixed 28..36vp row stacking taller than it. This helper
-  // now only sizes the glyphs: proportional to the nominal row height
-  // with the 13vp floor.
+  // HM-P1-E: 10 columns x 3 rows (2 full + command/tail row) — more
+  // symbols per screen at the same total height, rows still sharing the
+  // container height equally (layoutWeight(1) below), so the page total
+  // tracks the host exactly like the main keyboard. Narrower caps carry
+  // a slightly smaller glyph than the old 8-column page, height-scaled
+  // with a 14vp floor so wide CJK glyphs never clip.
   private symbolRowH(): number {
     return Math.max(28, Math.min(36, Math.round(this.h * 0.64 * 10) / 10))
   }
   private symbolSize(): number {
-    return Math.max(13, Math.round(ImeMetrics.SYMBOL * (this.symbolRowH() / ImeMetrics.DESIGN_KEY_HEIGHT) * 10) / 10)
+    return Math.max(14, Math.round(ImeMetrics.SYMBOL * 0.8 * (this.symbolRowH() / ImeMetrics.DESIGN_KEY_HEIGHT) * 10) / 10)
   }
 
   private rowValues(row: number): string[] {
-    const cols: number = ImeMetrics.SYMBOL_COLS
+    const cols: number = SYMBOL_COLS
     return PAGES[this.category].split(' ').slice(row * cols, row * cols + cols)
   }
   private tailValues(): string[] {
-    return PAGES[this.category].split(' ').slice(3 * ImeMetrics.SYMBOL_COLS)
+    return PAGES[this.category].split(' ').slice(SYMBOL_FULL_ROWS * SYMBOL_COLS)
   }
   private rowEdge(row: number, i: number): number {
     const values: string[] = this.rowValues(row)
@@ -113,51 +121,51 @@ export struct ImeSymbolKeyboard {
     }.width('100%').layoutWeight(1).height(0).alignItems(VerticalAlign.Center)
   }
 
-  // HM-Q2 command row: the 2-symbol tail of the 26-symbol page (row 3 of
-  // the 8x4 grid) beside 123 / ⌫ caps, weights 1.5/1/1/1.5 so nothing is
-  // dropped and the tail caps stay compact instead of stretching wide.
+  // HM-P1-E command row: the 8-symbol tail of the 28-symbol page (row 3
+  // of the 10-column grid) beside 123 / ⌫ caps, each tail cap at the same
+  // weight as a grid cap so nothing is dropped, shrunk or stretched.
   @Builder symbolCommandRow() {
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: '123', labelSize: ImeMetrics.scaled(ImeMetrics.FUNCTION, this.h), color: '#BEC1C6', weight: 1.5, glyphScale: this.keyScale(),
+      ImeKey({ label: '123', labelSize: ImeMetrics.scaled(ImeMetrics.FUNCTION, this.h), color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(),
         tap: () => { this.panel = '数字' } })
       ForEach(this.tailValues(), (value: string, i: number) => {
         ImeKey({ label: value, labelSize: this.symbolSize(), glyphScale: this.keyScale(), preview: true,
           edge: i === 0 ? 1 : i === this.tailValues().length - 1 ? -1 : 0,
           tap: () => session.insertSymbol(value) })
       }, (value: string, i: number) => `tail:${i}:${value}`)
-      ImeKey({ label: '⌫', color: '#BEC1C6', weight: 1.5, glyphScale: this.keyScale(), tap: () => session.backspace() })
+      ImeKey({ label: '⌫', color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(), tap: () => session.backspace() })
     }.width('100%').layoutWeight(1).height(0).alignItems(VerticalAlign.Center)
   }
 
   @Builder categories() {
-    // HM-Q2: compact bottom bar — fixed 36vp height (was layoutWeight(1),
-    // i.e. all the panel height the rows left over, with 19vp glyphs),
-    // smaller glyphs and selection disc, and no leading ImeKey cap: the
-    // ← back glyph and the category glyphs are plain centred Text cells
-    // in one row, so the bar reads as a slim navigation strip.
+    // HM-P1-E: bottom exit/category bar restored to a normal height
+    // (48vp, was the HM-Q2 36vp slim strip) with full-size glyphs: the
+    // green return cap is now full-height with a 22vp arrow, and the
+    // category icons render at 19vp over a 34vp selection disc, so the
+    // whole strip reads and taps like the rest of the keyboard.
     Row({ space: ImeMetrics.GAP }) {
-      // HM-R2: green rounded return button -- a left-fixed accent-filled
+      // Green rounded return button -- a left-fixed accent-filled
       // round-cornered cap (weight 1.35 like the old plain cell) with a
       // white centred arrow, instead of the bare green glyph.
       Stack({ alignContent: Alignment.Center }) {
-        Text('←').fontSize('18vp').fontColor('#FFFFFF').fontWeight(FontWeight.Medium).maxLines(1)
-          .lineHeight(22).textAlign(TextAlign.Center)
-      }.layoutWeight(1.35).height('78%').borderRadius(8).backgroundColor(ImeTheme.accent)
+        Text('←').fontSize('22vp').fontColor('#FFFFFF').fontWeight(FontWeight.Medium).maxLines(1)
+          .lineHeight(26).textAlign(TextAlign.Center)
+      }.layoutWeight(1.35).height('100%').borderRadius(8).backgroundColor(ImeTheme.accent)
         .accessibilityText('返回键盘').onClick(() => { this.panel = '' })
       ForEach(ICONS, (icon: string, i: number) => {
         Stack({ alignContent: Alignment.Center }) {
           if (this.category === i) {
-            Row() {}.width(26).height(26)
-              .borderRadius(13).backgroundColor(ImeTheme.separator)
+            Row() {}.width(SYMBOL_BAR_DISC).height(SYMBOL_BAR_DISC)
+              .borderRadius(SYMBOL_BAR_DISC / 2).backgroundColor(ImeTheme.separator)
           }
           // Android keeps every category glyph in the secondary ink colour; the
           // separator disc alone marks the selection. The disc and the glyph
           // share one centred line box, so nothing drifts with the language.
-          Text(icon).fontSize(`${ImeMetrics.SYMBOL_BAR_ICON}vp`).maxLines(1).lineHeight(20).textAlign(TextAlign.Center).fontColor(ImeTheme.secondary)
+          Text(icon).fontSize(`${SYMBOL_BAR_ICON}vp`).maxLines(1).lineHeight(26).textAlign(TextAlign.Center).fontColor(ImeTheme.secondary)
         }.layoutWeight(1).height('100%').accessibilityText('符号分类：' + TITLES[i])
           .onClick(() => { this.category = i })
       })
-    }.width('100%').height(ImeMetrics.SYMBOL_BAR_HEIGHT).alignItems(VerticalAlign.Center)
+    }.width('100%').height(SYMBOL_BAR_HEIGHT).alignItems(VerticalAlign.Center)
   }
 
   // ImeKeyboardLayouts.numbersRows + ImeNumericGeometry: five fixed columns on a
@@ -250,9 +258,9 @@ export struct ImeSymbolKeyboard {
   // parity: category tabs, 8/3-column density, bounded 最近). This symbol
   // keyboard only serves 符号 / 数字 now; the fallback below is kept
   // unreachable-but-safe for any legacy panel value.
-  // Legacy fallback surface: first three HM-Q2 rows + slim category bar.
+  // Legacy fallback surface: first two grid rows + category bar.
   @Builder emoji() {
-    // Legacy fallback surface: first three of the four HM-Q2 rows.
+    // Legacy fallback surface: first two of the grid rows.
     this.symbolRow(0)
     this.symbolRow(1)
     this.symbolRow(2)
@@ -261,13 +269,12 @@ export struct ImeSymbolKeyboard {
   build() {
     Column({ space: ImeMetrics.ROW_GAP }) {
       if (this.panel === '符号') {
-        // HM-Q2: four compact rows of 8 (8x4 grid). Each page holds 26
-        // symbols: rows 0-2 are full (24), row 3 carries the 2-symbol tail
-        // beside a 123 cap and a ⌫ cap, so the command row stays tappable
-        // without stretching the tail caps. See symbolCommandRow().
+        // HM-P1-E: three rows of 10 (2 full + command/tail row). Each page
+        // holds 28 symbols: rows 0-1 are full (20), the command row carries
+        // the 8-symbol tail beside 123 / ⌫ caps at near-grid weight, so
+        // every row shows 10 slots. See symbolCommandRow().
         this.symbolRow(0)
         this.symbolRow(1)
-        this.symbolRow(2)
         this.symbolCommandRow()
         this.categories()
       } else if (this.panel === '数字') {
