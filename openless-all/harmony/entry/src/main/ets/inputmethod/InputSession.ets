@@ -4,7 +4,8 @@ import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, extractOtpCode, structuredClipboard, tunedFeedbackDuration, feedbackGain, clipboardNeedsPreview } from './FrontendPolicy';
 import { vibrator } from '@kit.SensorServiceKit';
-import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
+import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo, scheduleApplyFuzzyPinyin } from './RimeClient';
+import { FUZZY_GROUP_IDS, applyFuzzyGroup, fuzzyGroupsFromMask, normalizeFuzzyMask, parseFuzzyGroups, serializeFuzzyGroups } from './ImeFuzzyPinyin';
 import { ImeVocabulary } from '../data/ImeVocabulary';
 import { preferences } from '@kit.ArkData';
 import { fileIo } from '@kit.CoreFileKit';
@@ -818,6 +819,42 @@ class InputSession {
   }
   cycleActorScheme():void{const config=this.actorProConfig();const values:string[]=['full','flypy','natural','microsoft','sogou','wubi86','wubi98','abc','pyjj','ziguang'];config.scheme=values[(values.indexOf(config.scheme||'full')+1)%values.length];this.saveActorPro(config);}
   toggleActorFuzzy(bit:number):void{if(bit<0||bit>9)return;const config=this.actorProConfig();config.fuzzy=(config.fuzzy||0)^(1<<bit);this.saveActorPro(config);}
+  /**
+   * Toggle a fuzzy-pinyin group (spec G2 #2.2) from the in-keyboard
+   * surface: persist `pinyin_fuzzy_groups` and the matching
+   * `actorPro.fuzzy` bits together, then apply the patch onto the main
+   * Rime path on the editor queue (next session picks it up; the live
+   * editor keeps its current composition). Unknown group ids and calls
+   * made before the settings snapshot loads are ignored.
+   */
+  toggleFuzzyGroup(groupId:string):void{
+    if(!this.fuzzyGroupsLoaded||!FUZZY_GROUP_IDS.includes(groupId))return;
+    const enabled=!this.activeFuzzyGroups.includes(groupId);
+    const groups=enabled?this.activeFuzzyGroups.concat(groupId):this.activeFuzzyGroups.filter((id:string)=>id!==groupId);
+    const config=this.actorProConfig();
+    const mask=applyFuzzyGroup(normalizeFuzzyMask(config.fuzzy),groupId,enabled);
+    config.fuzzy=mask;
+    const serialized=serializeFuzzyGroups(groups);
+    const saved=this.saveActorPro(config);
+    if(!saved)return;
+    this.writeSetting('pinyin_fuzzy_groups',serialized,()=>{
+      this.activeFuzzyGroups=parseFuzzyGroups(serialized);
+      this.fuzzyLegacyMask=mask;
+      this.applyFuzzyOnQueue(this.generation,this.queueEpoch);
+    });
+  }
+  private applyFuzzyOnQueue(generation:number,queueEpoch:number):void{
+    if(!this.fuzzyGroupsLoaded||!this.context)return;
+    const context=this.context;
+    const groups=this.activeFuzzyGroups.slice();
+    const revision=++this.fuzzyAppliedRevision;
+    this.queue=this.queue.then(async():Promise<void>=>{
+      if(generation!==this.generation||queueEpoch!==this.queueEpoch||revision!==this.fuzzyAppliedRevision)return;
+      await initializeRime(context.filesDir,context.resourceManager,'rime-user',context.cacheDir);
+      if(generation!==this.generation||queueEpoch!==this.queueEpoch||revision!==this.fuzzyAppliedRevision)return;
+      scheduleApplyFuzzyPinyin(context.filesDir,groups);
+    }).catch(()=>{});
+  }
   cycleActorPenalty():void{const config=this.actorProConfig();const values:number[]=[100,800,2000,5000];config.penalty=values[(values.indexOf(config.penalty||800)+1)%values.length];this.saveActorPro(config);}
   toggleActorProFlag(flag:string):void{const config=this.actorProConfig();if(flag==='ai_panel')config.ai_panel=!config.ai_panel;else if(flag==='clipboard_auto')config.clipboard_auto=!config.clipboard_auto;else if(flag==='emoji')config.emoji=!config.emoji;else if(flag==='templates')config.templates=!config.templates;else if(flag==='snippet_prefix')config.snippet_prefix=!config.snippet_prefix;else if(flag==='t9')config.t9=!config.t9;else if(flag==='clipboard')config.clipboard=!config.clipboard;else if(flag==='traditional')config.traditional=!config.traditional;else if(flag==='translation')config.translation=!config.translation;else if(flag==='translation_cloud')config.translation_cloud=!config.translation_cloud;else if(flag==='handwriting')config.handwriting=!config.handwriting;else return;this.saveActorPro(config);}
   saveActorSnippet(previous:string,row:LiveSnippet):boolean{
@@ -1071,6 +1108,15 @@ class InputSession {
   private candidateTimer: number = -1;
   private cloudChoices: string[] = [];
   private cloudSettings?: preferences.Preferences;
+  // Fuzzy pinyin (spec G2 #2.2): the group selection resolved at attach
+  // from `pinyin_fuzzy_groups`, falling back to the legacy 10-bit
+  // `actorPro.fuzzy` mask. `fuzzyGroupsLoaded` stays false until the
+  // settings snapshot lands, so prepareRime never applies a premature
+  // empty patch over the persisted selection.
+  private activeFuzzyGroups: string[] = [];
+  private fuzzyGroupsLoaded: boolean = false;
+  private fuzzyLegacyMask: number | undefined = undefined;
+  private fuzzyAppliedRevision: number = -1;
   private settingsWrites: Promise<void> = Promise.resolve();
   private settingKeysInFlight: Set<string> = new Set();
   private actorSettingsPending: boolean = false;
@@ -1300,6 +1346,9 @@ class InputSession {
     imeStorage.setOrCreate('clipboardAutoRead', clipboardAutoRead);
     imeStorage.setOrCreate('clipboardStatus', clipboardAutoRead ? '' : '自动读取待权限开放；当前可主动粘贴并保存本地记录');
     imeStorage.setOrCreate('cloudEnabled', false);
+    this.fuzzyGroupsLoaded = false;
+    this.activeFuzzyGroups = [];
+    this.fuzzyAppliedRevision++;
     this.settingsWrites.then(async (): Promise<preferences.Preferences> => {
       // Main App and extension can live in different processes. Drain all old
       // writes before opening the authoritative on-disk settings for this editor.
@@ -1335,6 +1384,7 @@ class InputSession {
       const speechDraftEnabled = await settings.get('speechDraftEnabled', false);
       const actorLearning = await settings.get('actorLearning', false);
       const actorPro = await settings.get('actorPro', '{}');
+      const fuzzyGroupsRaw = await settings.get('pinyin_fuzzy_groups', '');
       const actorCalibration = await settings.get('actorCalibration', false);
       const actorGlide = await settings.get('actorGlide', false);
       // Personal history is intentionally absent from cold-start settings I/O.
@@ -1388,6 +1438,23 @@ class InputSession {
         imeStorage.setOrCreate('speechDraftEnabled',speechDraftEnabled===true);
         imeStorage.setOrCreate('actorLearning',actorLearning===true);
         imeStorage.setOrCreate('actorPro',typeof actorPro==='string'?actorPro:'{}');
+        // Fuzzy groups: the dedicated key wins; absent it, derive from
+        // the legacy experimental mask so pre-existing per-bit choices
+        // keep working on the main path. The legacy mask is remembered
+        // for the prepareRime race below.
+        {
+          let legacyMask: number | undefined = undefined;
+          try {
+            const parsed: LiveProConfig = typeof actorPro === 'string' ? (JSON.parse(actorPro) as LiveProConfig) : ({ } as LiveProConfig);
+            if (parsed && typeof parsed.fuzzy === 'number') legacyMask = normalizeFuzzyMask(parsed.fuzzy);
+          } catch (_) {}
+          this.fuzzyLegacyMask = legacyMask;
+          const stored = typeof fuzzyGroupsRaw === 'string' ? parseFuzzyGroups(fuzzyGroupsRaw) : [];
+          this.activeFuzzyGroups = typeof fuzzyGroupsRaw === 'string' && fuzzyGroupsRaw.length > 0
+            ? stored : (legacyMask !== undefined ? fuzzyGroupsFromMask(legacyMask) : []);
+          this.fuzzyGroupsLoaded = true;
+          if (this.rimeSession) this.applyFuzzyOnQueue(generation, this.queueEpoch);
+        }
         imeStorage.setOrCreate('actorCalibration',actorCalibration===true);
         const mode=typeof letterMode==='string'&&['NormalTap','Glide','OverlayHandwriting','SwipeCursor'].includes(letterMode)?letterMode:(actorGlide===true?'Glide':'NormalTap');
         imeStorage.setOrCreate('letterGestureMode',mode);imeStorage.setOrCreate('actorGlide',mode==='Glide');
@@ -1472,6 +1539,16 @@ class InputSession {
     this.queue = this.queue.then(async (): Promise<void> => {
       if (generation !== this.generation || epoch !== this.queueEpoch) return;
       await initializeRime(context.filesDir, context.resourceManager, 'rime-user', context.cacheDir);
+      if (generation !== this.generation || epoch !== this.queueEpoch) return;
+      // Apply the persisted fuzzy patch before minting the session so
+      // `select_schema` deploys it. A session created before the
+      // settings snapshot landed applies the legacy-mask groups (or
+      // skips when nothing is known) rather than clearing the patch.
+      if (this.fuzzyGroupsLoaded) {
+        scheduleApplyFuzzyPinyin(context.filesDir, this.activeFuzzyGroups.slice());
+      } else if (this.fuzzyLegacyMask !== undefined) {
+        scheduleApplyFuzzyPinyin(context.filesDir, fuzzyGroupsFromMask(this.fuzzyLegacyMask));
+      }
       if (generation !== this.generation || epoch !== this.queueEpoch) return;
       const state = await rimeRequest('create', '', learning ? 'learning' : 'private');
       if (generation !== this.generation || epoch !== this.queueEpoch) { await rimeRequest('destroy', state.session); return; }

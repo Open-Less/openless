@@ -2,6 +2,7 @@ import { resourceManager } from '@kit.LocalizationKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import nativeHost from 'libopenless_harmony.so';
 import { util } from '@kit.ArkTS';
+import { FUZZY_PATCH_SCHEMAS, fuzzyCustomYaml } from './ImeFuzzyPinyin';
 
 export interface RimeState {
   ok: boolean;
@@ -23,6 +24,92 @@ let validated: boolean = false;
 let publicRefresh: Promise<PublicDictionaryInfo | undefined> | undefined = undefined;
 let nextPublicCheck: number = 0;
 let publicInfo: PublicDictionaryInfo | undefined = undefined;
+// Fuzzy-pinyin patch state: `fuzzyApplied` records the group yaml last
+// written to the user profile (null = no patch file) so a warm session
+// only rewrites + redeploys on a real change. `fuzzyPending` coalesces
+// applies that arrive while a write/redeploy is already in flight.
+let fuzzyApplied: string | null | undefined = undefined;
+let fuzzyPending: string[] | undefined = undefined;
+let fuzzyRunning: Promise<void> | undefined = undefined;
+let fuzzyRevision: number = 0;
+
+/**
+ * Apply the fuzzy-pinyin group patch to the main Rime path (spec G2
+ * #2.2 / task 2-03), Android parity (RimeFuzzyPinyin + applyFuzzyPinyin):
+ * write `<schema>.custom.yaml` into the user profile for both pinyin
+ * schemas (or delete it when no group is selected), then redeploy.
+ *
+ * Contract: must be awaited on the queue that serializes editor work
+ * BEFORE `rimeRequest('create', ...)` mints a session, so the session
+ * picks the patch up at select_schema time. Callers that run outside
+ * that queue (settings page) must not call this directly — they persist
+ * the keys and the next focus applies them. When Rime has not been
+ * initialized yet in this process the files are still written, but the
+ * redeploy is skipped: `initializeRime` deploys schemas from the user
+ * directory, so the patch is picked up at warm-up.
+ */
+export async function applyFuzzyPinyin(filesDir: string, groups: string[]): Promise<void> {
+  try {
+    const yaml = fuzzyCustomYaml(groups);
+    const userDir = filesDir + '/rime-user';
+    if (!fs.accessSync(userDir)) fs.mkdirSync(userDir, true);
+    for (const schema of FUZZY_PATCH_SCHEMAS) {
+      const path = userDir + '/' + schema + '.custom.yaml';
+      if (yaml === null) {
+        if (fs.accessSync(path)) fs.unlinkSync(path);
+      } else {
+        const tmp = path + '.tmp';
+        const bytes = new util.TextEncoder().encodeInto(yaml);
+        const file = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        try {
+          let offset = 0;
+          while (offset < bytes.byteLength) {
+            const written = fs.writeSync(file.fd, bytes.buffer.slice(bytes.byteOffset + offset, bytes.byteOffset + bytes.byteLength));
+            if (written <= 0 || written > bytes.byteLength - offset) throw new Error('fuzzy patch write failed');
+            offset += written;
+          }
+        } finally { fs.closeSync(file); }
+        fs.renameSync(tmp, path);
+      }
+    }
+    fuzzyApplied = yaml;
+    if (initialization) {
+      try { await rimeRequest('redeploy'); }
+      catch (_) { fuzzyApplied = undefined; throw new Error('fuzzy patch redeploy failed'); }
+    }
+  } catch (_) {
+    fuzzyApplied = undefined;
+    throw new Error('fuzzy patch apply failed');
+  }
+}
+
+/**
+ * Single-flight wrapper for the in-session apply: concurrent attach/
+ * settings-load triggers coalesce into one write + redeploy, and a
+ * second distinct selection queued mid-flight is applied right after.
+ * The revision guard keeps a caller that arrives after its editor
+ * changed from redeploying under a newer session.
+ */
+export function scheduleApplyFuzzyPinyin(filesDir: string, groups: string[]): void {
+  fuzzyPending = groups.slice();
+  const revision = ++fuzzyRevision;
+  if (fuzzyRunning) return;
+  fuzzyRunning = (async (): Promise<void> => {
+    try {
+      while (fuzzyPending !== undefined) {
+        const next = fuzzyPending;
+        fuzzyPending = undefined;
+        if (revision !== fuzzyRevision) continue;
+        if (fuzzyApplied === fuzzyCustomYaml(next)) continue;
+        await applyFuzzyPinyin(filesDir, next);
+      }
+    } catch (_) {
+      console.warn('[OpenLess Rime] fuzzy patch apply failed; will retry on next focus');
+    } finally {
+      if (fuzzyPending === undefined) fuzzyRunning = undefined;
+    }
+  })();
+}
 
 export interface PublicDictionaryInfo { data_path: string; revision: string; pending: boolean; checked: number; }
 interface DictionaryReply { ok: boolean; value?: PublicDictionaryInfo; }

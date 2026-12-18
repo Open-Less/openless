@@ -7,6 +7,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { LiveProConfig, LiveSnippet } from '../../imeactor/ImeLiveController';
 import { ImePhraseCatalog } from '../../imeactor/ImePhraseCatalog';
 import { HarmonyContactNames } from '../../imeactor/HarmonyContactNames';
+import { FUZZY_GROUPS, FuzzyGroup, applyFuzzyGroup, fuzzyGroupsFromMask, normalizeFuzzyMask, parseFuzzyGroups, serializeFuzzyGroups } from '../../inputmethod/ImeFuzzyPinyin';
 import { Palette, Radius } from '../../common/Theme';
 import { RowItem, notify } from '../Kit';
 import { ImeSettingSwitch } from './ImeSettingSwitch';
@@ -16,7 +17,8 @@ import { SettingsActionSheet, SettingsSheetHeader } from './SettingsOverlays';
 
 const SCHEMES: string[] = ['full', 'flypy', 'natural', 'microsoft', 'sogou', 'abc', 'pyjj', 'ziguang', 'wubi86', 'wubi98'];
 const SCHEME_NAMES: string[] = ['全拼', '小鹤双拼', '自然码双拼', '微软双拼', '搜狗双拼', '智能 ABC 双拼', '拼音加加双拼', '紫光双拼', '五笔 86', '五笔 98'];
-const FUZZY: string[] = ['z / zh', 'c / ch', 's / sh', 'l / n', 'f / h', 'an / ang', 'en / eng', 'in / ing', 'ian / iang', 'uan / uang'];
+// FUZZY_GROUPS (ImeFuzzyPinyin) is the 7-group main-path model; the old
+// per-bit rows are kept only as the experimental-mask sync target.
 
 /** Shared with InputSession, not Core's unrelated desktop preferences.
  * Writes are acknowledged only after flush; an existing editor is never retargeted.
@@ -107,6 +109,37 @@ export struct ImeSettings {
   }
   private flag(key: string, fallback: boolean = false): boolean { return this.values.has(key) ? this.values.get(key) === true : fallback; }
   private num(key: string, fallback: number): number { const value = this.values.get(key); return typeof value === 'number' ? value : fallback; }
+  // Resolve the effective fuzzy group selection: the dedicated
+  // `pinyin_fuzzy_groups` key is authoritative when present in the
+  // store; otherwise derive from the legacy 10-bit actorPro mask.
+  private fuzzyGroups(): string[] {
+    const raw = this.values.get('pinyin_fuzzy_groups');
+    if (typeof raw === 'string') return parseFuzzyGroups(raw);
+    return fuzzyGroupsFromMask(normalizeFuzzyMask(this.config.fuzzy));
+  }
+  private fuzzyGroupChecked(groupId: string): boolean {
+    // Authoritative key present -> read it; legacy-only -> fully-on bits.
+    if (typeof this.values.get('pinyin_fuzzy_groups') === 'string') {
+      return this.fuzzyGroups().includes(groupId);
+    }
+    const group = FUZZY_GROUPS.find((row) => row.id === groupId);
+    if (!group || group.bits.length === 0) return false;
+    const mask = normalizeFuzzyMask(this.config.fuzzy);
+    return group.bits.every((bit: number) => (mask & (1 << bit)) !== 0);
+  }
+  private async saveFuzzyGroup(groupId: string, enabled: boolean): Promise<boolean> {
+    if (!this.ready || this.busy || !this.store) return false;
+    const groups = enabled
+      ? this.fuzzyGroups().concat(groupId)
+      : this.fuzzyGroups().filter((id: string) => id !== groupId);
+    const serialized = serializeFuzzyGroups(groups);
+    const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig;
+    next.fuzzy = applyFuzzyGroup(normalizeFuzzyMask(next.fuzzy), groupId, enabled);
+    // Persist both keys atomically-ish: groups first (authoritative),
+    // then the experimental mask. A groups-only failure keeps state.
+    if (!await this.save('pinyin_fuzzy_groups', serialized)) return false;
+    return this.save('actorPro', JSON.stringify(next));
+  }
   private async save(key: string, value: preferences.ValueType): Promise<boolean> {
     if (!this.ready || this.busy || !this.store || !this.layout) return false;
     this.busy = true; const epoch = this.epoch;
@@ -119,11 +152,16 @@ export struct ImeSettings {
       if (!this.alive || epoch !== this.epoch) return false;
       const values = new Map(this.values); values.set(key, value); this.values = values;
       if (key === 'actorEnabled') this.actorEnabled = value === true;
+      if (key === 'pinyin_fuzzy_groups') this.status = '已保存 · 键盘重新加载时生效。';
       if (key === 'actorPro' && typeof value === 'string') this.config = JSON.parse(value) as LiveProConfig;
       this.failed = false;
       const reserved = ['actorPro', 'actorLearning', 'actorCalibration', 'letterGestureMode', 'autoSpaceDigits',
         'autoSpaceLetters', 'doubleSpace', 'inkColor', 'inkWidth', 'inkFade'].includes(key);
-      this.status = reserved ? '仅保存配置 · 当前版本未提供事务执行能力。' : '已保存 · 键盘重新加载时生效。';
+      // A fuzzy-group save lands actorPro second (mask sync); the main
+      // Rime patch is already persisted via pinyin_fuzzy_groups, so the
+      // honest status is the reload-effective one, not the experiment one.
+      const fuzzySynced = key === 'actorPro' && typeof this.values.get('pinyin_fuzzy_groups') === 'string';
+      this.status = reserved && !fuzzySynced ? '仅保存配置 · 当前版本未提供事务执行能力。' : '已保存 · 键盘重新加载时生效。';
       return true;
     } catch (_) {
       if (this.alive && epoch === this.epoch) {
@@ -182,11 +220,6 @@ export struct ImeSettings {
     else if (this.choice === 'inkWidth') this.save(this.choice, [1, 3, 5, 8][index]);
     else if (this.choice === 'candidateSize' || this.choice === 'inkColor') this.save(this.choice, index);
     else if (this.choice === 'mainInputMode') this.save(this.choice, index === 0 ? 'text' : 'voice');
-  }
-  private fuzzy(bit: number, value: boolean): Promise<boolean> {
-    const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig;
-    next.fuzzy = value ? (next.fuzzy || 0) | (1 << bit) : (next.fuzzy || 0) & ~(1 << bit);
-    return this.save('actorPro', JSON.stringify(next));
   }
   private edit(row?: LiveSnippet): void {
     this.previous = row?.trigger || ''; this.phraseTrigger = row?.trigger || '';
@@ -387,13 +420,15 @@ export struct ImeSettings {
           RowItem({ title: '中文输入方案', value: SCHEME_NAMES[Math.max(0, SCHEMES.indexOf(this.config.scheme || 'full'))], showChevron: true, onTap: () => this.open('scheme', '输入方案', SCHEME_NAMES) })
           ImeSettingSwitch({ label: '繁体输出', checked: this.config.traditional === true, onToggle: (value: boolean) => this.pro('traditional', value) })
           ImeSettingSwitch({ label: '九宫格 T9', checked: this.config.t9 === true, onToggle: (value: boolean) => this.pro('t9', value) })
+          ImeSettingSwitch({ label: '云拼音候选', hint: '开启后将当前拼音发送查询云候选；默认关闭，密码框与基础模式不发送', checked: this.flag('enabled'), onToggle: (value: boolean) => this.save('enabled', value) })
+          ImeSettingSwitch({ label: 'Shift 单击锁定大写', hint: '开启后单击 Shift 直接锁定大写，再次单击释放；关闭时大写只保持一个字母', checked: this.flag('shiftLock'), onToggle: (value: boolean) => this.save('shiftLock', value) })
           RowItem({ title: '万象 LTS 模型', value: this.model, subtitle: '可选离线语言模型 · 382 MB，未安装时使用基础词库。' })
           RowItem({ title: '公式计算器', value: '当前版本不可用', subtitle: '输入数字与 + - * / ()，以 = 请求本地结果；选择候选才写入。' })
         }
-        SettingsSection({ title: '模糊音 · 10 组' }) {
-          ForEach(FUZZY, (name: string, bit: number) => {
-            ImeSettingSwitch({ label: name, checked: ((this.config.fuzzy || 0) & (1 << bit)) !== 0, onToggle: (value: boolean) => this.fuzzy(bit, value) })
-          }, (name: string) => name)
+        SettingsSection({ title: '模糊音', footer: '7 组常用模糊音对齐安卓主路径；开启后在键盘重新加载时生效。实验位掩码同步保存。' }) {
+          ForEach(FUZZY_GROUPS, (group: FuzzyGroup) => {
+            ImeSettingSwitch({ label: group.labelZh, checked: this.fuzzyGroupChecked(group.id), onToggle: (value: boolean) => this.saveFuzzyGroup(group.id, value) })
+          }, (group: FuzzyGroup) => group.id)
         }
       }
       if (this.group === 'assist') {

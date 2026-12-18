@@ -91,6 +91,10 @@ export struct ImeQwertyKeyboard {
     this.arbiter.touch(e, this.zh && !this.shift ? this.draft : '', swipeDistance, this.delay)
   }
   @State shift: number = 0
+  // G2 #2.6 `shiftLock`: when on, shift never auto-releases to lower after
+  // one key — a single tap toggles lower<->locked (caps), a second tap
+  // releases. When off, the legacy cycle lower -> once -> locked holds.
+  @LocalStorageProp('shiftLock') shiftLockOn: boolean = false
   @LocalStorageProp('connected') @Watch('resetCase') connected: boolean = false
 
   @LocalStorageProp('actorActive') @Watch('cancelGesture') live: boolean = false
@@ -105,15 +109,37 @@ export struct ImeQwertyKeyboard {
     if (scheme === 'flypy') return FLYPY[index]
     return tip
   }
-  private resetCase(): void { this.cancelGesture(); this.shift = 0 }
+  private resetCase(): void {
+    this.cancelGesture()
+    // A locked caps (shift === 2) survives reconnect / language flips
+    // only when the `shiftLock` setting allows it; one-shot (1) always
+    // resets. Without the setting, behavior is exactly as before.
+    if (!(this.shiftLockOn && this.shift === 2)) this.shift = 0
+  }
   private changeCase(): void {
     if (this.zh && this.draft) { session.insert("'"); return }
-    // Pinyin toggles literal capitals; English cycles lower → once → locked.
-    this.shift = this.zh ? (this.shift === 2 ? 0 : 2) : (this.shift + 1) % 3
+    if (this.zh) {
+      // Chinese path is a literal-capital toggle; `shiftLock` adds only
+      // the English one-shot protection below (pinyin already latches).
+      this.shift = this.shift === 2 ? 0 : 2
+      return
+    }
+    if (this.shiftLockOn) {
+      // Setting on: single tap goes straight to caps lock and the next
+      // tap releases — no intermediate one-shot state to fall through.
+      this.shift = this.shift === 2 ? 0 : 2
+      return
+    }
+    // Setting off (legacy): English cycles lower → once → locked.
+    this.shift = (this.shift + 1) % 3
   }
   private typeLetter(key: string): void {
     if (this.shift) session.actorLiteral(key.toUpperCase())
     else session.insert(key)
+    // One-shot (1) always releases after a letter. With `shiftLock` on,
+    // state 2 is caps lock and holds across letters; with it off, the
+    // legacy path still releases a locked 2 after a letter only via the
+    // shift key — unchanged from before (2 never auto-released here).
     if (this.shift === 1) this.shift = 0
   }
   @Builder letters(keys: string, tips: string) {
