@@ -517,26 +517,28 @@ function fileUriOf(path: string): string {
 }
 
 /**
- * 键盘大小与位置编辑器 (HM-Fix-6：直接覆盖真实键盘四边拖拽).
+ * 键盘大小与位置编辑器 (HM-R3：覆盖真实键盘四边拖拽 + 跟手预览).
  *
- * 不再有迷你缩略预览舞台：组件原地覆盖真实键盘区域，半透明层只在真实键盘
- * 边界上画四边手柄——拖上/下边改高、拖左/右边改宽（固定/单手形态为全宽
- * 窗口，左右边只作手柄反馈、实际只调高），中央紧凑浮钮只放「重置 / 完成」。
- * 悬浮形态额外支持按住顶部工具栏直接拖动整窗移位（x/y 偏移随手势持久化，
- * 见 InputMethodPanel 的 move 感知区），本组件只在四边拖拽中顺带保持偏移不变。
+ * 拖动语义：
+ *  - 上边手柄：调键盘高度；带顶边可见钳制（距屏幕顶的安全边距），
+ *    高度再大也不能把上边线拖出画面顶部被系统遮挡；
+ *  - 下边手柄：调键盘底部距离屏幕底边的距离 bottomOffset（固定形态
+ *    窗口底部留白带抬高键盘，悬浮形态整窗底边距），不再当作调高；
+ *  - 左/右边手柄：仅悬浮形态调宽（固定形态全宽窗口只作反馈），且
+ *    手柄条本身向内偏移避开系统侧滑返回热区，触摸 Block + stopPropagation
+ *    抢占消费，防止拖左右边时误触发系统返回；
+ *  - 悬浮形态四边均可调宽高（上边调高保持底距、下边调距保持高，
+ *    左边调宽保持右锚、右边调宽保持左锚）。
  *
- * HM-Q3 关键修复（拖动时整个键盘上下乱跳）：拖动期间绝不逐帧 resize 原生
- * 系统窗口 —— 窗口一变，触点下的手柄/键盘随之漂移，display 坐标虽是屏幕系
- * 不漂，但原生 resize/move 的异步回布局会让 ArkUI 反复重排、命中区抖动，
- * 实测反馈振荡导致完全拖不动。现在：Move 只更新覆盖层上的高亮预览边框与
- * 目标宽高读数（boxW/boxH 即预览值），松手（Up/Cancel）时才一次性经
- * PanelLayout 更新原生窗口尺寸并持久化（固定面板 220..420vp，悬浮面板
- * setFloatingBounds 显式宽高/偏移），彻底消除反馈振荡。
+ * 跟手预览（HM-R3）：按下去由白变绿的那条手柄条在 Move 时按钳制后的
+ * 实际位移实时跟着手指移动（dragDx/dragDy），不再留在原位；拖动期间
+ * 仍绝不逐帧 resize 原生窗口（HM-Q3 反馈振荡根因），只在覆盖层画按目标
+ * 几何（真实高度/距底换算）缩放的预览框，松手（Up/Cancel）时一次性
+ *  经 PanelLayout 落盘（高度 setPanelHeight、距底 setPanelBottomOffset /
+ *  setFloatingBounds）。
  *
- * 坐标：手柄用 TouchObject 的 displayX/displayY（应用屏幕坐标系，已是 vp
- * 单位 —— SDK common.d.ts TouchObject.displayX "Unit: vp"），这样窗口在拖拽
- * 中被原生 resize/move 时，本地坐标系随窗口漂移也不会产生反馈。切勿再除以
- * densityPixels：那会把位移缩小 density 倍，手柄像被拖不动（HM 复核修复）。
+ * 坐标：TouchObject.displayX/displayY 已是 vp 的应用屏幕坐标系，切勿
+ * 再除以 densityPixels（HM 复核修复，保留）。
  */
 @Component
 export struct ImeKeyboardResizeOverlay {
@@ -544,10 +546,12 @@ export struct ImeKeyboardResizeOverlay {
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
   @State private boxW: number = 0
   @State private boxH: number = 0
+  @State private boxBottom: number = 0
   @State private offX: number = 0.5
-  @State private offY: number = 0.7
   @State private activeEdge: string = ''
   @State private dragging: boolean = false
+  @State private dragDx: number = 0
+  @State private dragDy: number = 0
   @State private areaW: number = 0
   @State private areaH: number = 0
   private dragEdge: string = ''
@@ -555,37 +559,47 @@ export struct ImeKeyboardResizeOverlay {
   private startTy: number = 0
   private startW: number = 0
   private startH: number = 0
+  private startBottom: number = 0
   private startOffX: number = 0.5
-  private startOffY: number = 0.7
 
   aboutToAppear(): void { this.initFromLayout() }
   private floating(): boolean { return this.layout === 'floating' }
   private voice(): boolean { return this.layout === 'voice' }
   private initFromLayout(): void {
+    this.boxBottom = panelLayout.panelBottomOffsetVp()
     if (this.floating()) {
       this.boxW = panelLayout.floatingWidthVp()
       this.boxH = panelLayout.floatingHeightVp()
       const offset: number[] = panelLayout.floatingOffset()
       this.offX = offset[0]
-      this.offY = offset[1]
       return
     }
     const screen: number[] = panelLayout.screenSizeVp()
     this.boxW = screen[0]
     this.boxH = this.voice() ? 180 : Math.round(panelLayout.panelHeightVp())
     this.offX = 0
-    this.offY = 0
   }
   private clamp(value: number, min: number, max: number): number {
     return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min
   }
-  /** 一次性应用到原生窗口并落盘：仅在松手（Up/Cancel）与重置时调用，
-   *  绝不在 Move 逐帧调用（逐帧原生 resize 是键盘上下乱跳的根因，HM-Q3）。 */
+  /** 固定形态高度上限：上边线不得拖出画面顶部（预留顶部工具栏/状态区
+   *  ~96vp），下限仍是 220vp；屏幕极矮时下限优先（钳制区间退化为下限）。 */
+  private maxFixedHeight(): number {
+    const screen: number[] = panelLayout.screenSizeVp()
+    return Math.max(220, Math.min(420, screen[1] - this.startBottom - 96))
+  }
+  /** 距底上限：键盘底边抬升的同时上边线仍须留在画面内。 */
+  private maxBottomOffset(heightVp: number): number {
+    const screen: number[] = panelLayout.screenSizeVp()
+    return Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - heightVp - 96))
+  }
+  /** 一次性应用到原生窗口并落盘：仅在松手（Up/Cancel）与重置时调用。 */
   private persist(): void {
     if (this.floating()) {
-      panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.offY)
+      panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom)
     } else if (!this.voice()) {
       panelLayout.setPanelHeight(Math.round(this.boxH))
+      panelLayout.setPanelBottomOffset(this.boxBottom)
     }
   }
   private reset(): void {
@@ -594,21 +608,28 @@ export struct ImeKeyboardResizeOverlay {
       const screen: number[] = panelLayout.screenSizeVp()
       this.boxW = Math.min(screen[0] * 0.9, 400)
       this.boxH = 304
+      this.boxBottom = panelLayout.panelBottomOffsetVp()
+      this.offX = panelLayout.floatingOffset()[0]
       return
     }
     if (this.voice()) return
     panelLayout.resetPanelHeight()
+    panelLayout.setPanelBottomOffset(0)
     this.boxH = DEFAULT_HEIGHT
+    this.boxBottom = 0
   }
   private label(): string {
     if (this.voice()) return '语音悬浮窗大小固定'
     if (this.floating()) {
-      return `宽 ${Math.round(this.boxW)}vp · 高 ${Math.round(this.boxH)}vp`
+      return `宽 ${Math.round(this.boxW)}vp · 高 ${Math.round(this.boxH)}vp · 距底 ${Math.round(this.boxBottom)}vp`
     }
-    return `高度 ${Math.round(this.boxH)}vp`
+    return `高度 ${Math.round(this.boxH)}vp · 距底 ${Math.round(this.boxBottom)}vp`
   }
   private edgeTouch(edge: string, e: TouchEvent): void {
     if (this.voice()) return
+    // 抢占消费：左右边手柄已向内偏移避开系统侧滑热区，这里再在源头
+    // 阻断冒泡，拖动边框绝不把手势漏给系统返回或根 Column 的移位逻辑。
+    e.stopPropagation()
     const touch: TouchObject[] = e.touches
     if (!touch || touch.length === 0) return
     const tx: number = touch[0].displayX
@@ -617,12 +638,14 @@ export struct ImeKeyboardResizeOverlay {
       this.dragEdge = edge
       this.activeEdge = edge
       this.dragging = true
+      this.dragDx = 0
+      this.dragDy = 0
       this.startTx = tx
       this.startTy = ty
       this.startW = this.boxW
       this.startH = this.boxH
+      this.startBottom = this.boxBottom
       this.startOffX = this.offX
-      this.startOffY = this.offY
       return
     }
     if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
@@ -630,7 +653,9 @@ export struct ImeKeyboardResizeOverlay {
         this.dragEdge = ''
         this.activeEdge = ''
         this.dragging = false
-        // 松手才一次性 resize 原生窗口 + 落盘（HM-Q3）。
+        this.dragDx = 0
+        this.dragDy = 0
+        // 松手才一次性 resize 原生窗口 + 落盘（HM-Q3/HM-R3）。
         this.persist()
       }
       return
@@ -639,59 +664,92 @@ export struct ImeKeyboardResizeOverlay {
     const dx: number = tx - this.startTx
     const dy: number = ty - this.startTy
     if (!this.floating()) {
-      // Fixed/split/one-hand: full-width window, only the height moves.
-      // 只改覆盖层预览值（boxH 高亮边框 + label 读数随之更新），不碰原生窗口。
-      if (edge === 'top') this.boxH = this.clamp(this.startH - dy, 220, 420)
-      else if (edge === 'bottom') this.boxH = this.clamp(this.startH + dy, 220, 420)
-      else return
+      // Fixed/split/one-hand: full-width window. 上边调高（顶边钳制）、
+      // 下边调距底；左右条只作视觉反馈（全宽窗口调不了宽）但仍跟手高亮。
+      this.dragDx = 0
+      if (edge === 'top') {
+        this.boxH = this.clamp(this.startH - dy, 220, this.maxFixedHeight())
+        // 上边实际位移 = 高度增量的负值（长高 → bar 上移为负）。
+        this.dragDy = this.startH - this.boxH
+      } else if (edge === 'bottom') {
+        this.boxBottom = this.clamp(this.startBottom - dy, 0, this.maxBottomOffset(this.boxH))
+        // 下边实际位移：距底减小 = 键盘下移为正。
+        this.dragDy = this.startBottom - this.boxBottom
+      } else {
+        this.dragDy = 0
+      }
       return
     }
+    // Floating: 四边均可调整宽高/距底；offX 仍由左锚位置换算，boxBottom
+    // 直接是底边距屏幕底边的距离（上边拖动保持距底、下边拖动保持高度）。
     const screen: number[] = panelLayout.screenSizeVp()
     const left0: number = this.startOffX * Math.max(0, screen[0] - this.startW)
-    const top0: number = this.startOffY * Math.max(0, screen[1] - this.startH)
     if (edge === 'left') {
       this.boxW = this.clamp(this.startW - dx, 240, 720)
-      const room: number = screen[0] - this.boxW
-      this.offX = room > 0 ? this.clamp((left0 + dx) / room, 0, 1) : 0
+      const room: number = Math.max(0, screen[0] - this.boxW)
+      const targetLeft: number = this.clamp(left0 + dx, 0, room)
+      this.offX = room > 0 ? targetLeft / room : 0
+      this.dragDx = targetLeft - left0
+      this.dragDy = 0
     } else if (edge === 'right') {
-      this.boxW = this.clamp(this.startW + dx, 240, 720)
-      const room: number = screen[0] - this.boxW
+      this.boxW = this.clamp(this.startW + dx, 240, Math.max(240, Math.min(720, screen[0] - left0)))
+      const room: number = Math.max(0, screen[0] - this.boxW)
       this.offX = room > 0 ? this.clamp(left0 / room, 0, 1) : 0
+      this.dragDx = this.boxW - this.startW
+      this.dragDy = 0
     } else if (edge === 'top') {
-      this.boxH = this.clamp(this.startH - dy, 220, 720)
-      const room: number = screen[1] - this.boxH
-      this.offY = room > 0 ? this.clamp((top0 + dy) / room, 0, 1) : 0
+      // 顶边可见钳制：上边线距屏幕顶至少留 12vp，绝不拖出画面顶部。
+      const maxH: number = Math.max(220, Math.min(720, screen[1] - this.startBottom - 12))
+      this.boxH = this.clamp(this.startH - dy, 220, maxH)
+      this.dragDy = this.startH - this.boxH
+      this.dragDx = 0
     } else if (edge === 'bottom') {
-      this.boxH = this.clamp(this.startH + dy, 220, 720)
-      const room: number = screen[1] - this.boxH
-      this.offY = room > 0 ? this.clamp(top0 / room, 0, 1) : 0
+      const maxB: number = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - this.startH - 12))
+      this.boxBottom = this.clamp(this.startBottom - dy, 0, maxB)
+      this.dragDy = this.startBottom - this.boxBottom
+      this.dragDx = 0
     } else {
       return
     }
-    // 拖动中只更新覆盖层预览（boxW/boxH/box 边框与读数），松手才 persist()。
+    // 拖动中只更新覆盖层预览（跟手条 + 预览框 + 读数），松手才 persist()。
   }
-  /** 预览边框宽高（覆盖层未量到/onAreaChange 未回时退化为整层）：按目标/起点
-   *  之比缩放整层，让边框锚在被拖的那条边上实时长大/缩小。 */
-  private previewW(): number {
-    if (this.areaW <= 10 || this.startW <= 10) return this.areaW
-    return this.areaW * this.clamp(this.boxW / this.startW, 0.2, 3)
+  /** 预览框几何：由被拖边的实际位移（dragDx/dragDy，均已钳制）直接推出，
+   *  锚在对边不动，与跟手手柄条严丝合缝。 */
+  private previewRectX(): number {
+    return this.dragEdge === 'left' ? this.dragDx : 0
   }
-  private previewH(): number {
-    if (this.areaH <= 10 || this.startH <= 10) return this.areaH
-    return this.areaH * this.clamp(this.boxH / this.startH, 0.2, 3)
+  private previewRectY(): number {
+    return this.dragEdge === 'top' ? this.dragDy : 0
   }
-  private previewX(): number {
-    // 左边被拖：右锚点固定，预览框从右边倒推左边；其余边预览框贴左。
-    return this.dragEdge === 'left' ? Math.max(0, this.areaW - this.previewW()) : 0
+  private previewRectW(): number {
+    if (this.dragEdge === 'left') return Math.max(1, this.areaW - this.dragDx)
+    if (this.dragEdge === 'right') return Math.max(1, this.areaW + this.dragDx)
+    return this.areaW
   }
-  private previewY(): number {
-    // 上边被拖：下锚点固定（键盘坐在底部），预览框顶可负（向上长）；其余贴顶。
-    return this.dragEdge === 'top' ? this.areaH - this.previewH() : 0
+  private previewRectH(): number {
+    if (this.dragEdge === 'top') return Math.max(1, this.areaH - this.dragDy)
+    if (this.dragEdge === 'bottom') return Math.max(1, this.areaH + this.dragDy)
+    return this.areaH
+  }
+  /** 手柄条位置：静止时贴边（左右条内偏避开系统侧滑热区）；拖动时当前
+   *  边条按实际位移跟手移动，其余边条保持原位。 */
+  private topBarY(): number {
+    return this.dragging && this.dragEdge === 'top' ? this.dragDy - 9 : -9
+  }
+  private bottomBarY(): number {
+    const delta: number = this.dragging && this.dragEdge === 'bottom' ? this.dragDy : 0
+    return this.areaH - 9 + delta
+  }
+  private leftBarX(): number {
+    const delta: number = this.dragging && this.dragEdge === 'left' ? this.dragDx : 0
+    // 内偏 14vp：条体落在 x≈5..23，避开屏幕边缘侧滑返回热区（约前 8vp）。
+    return delta - 9 + 14
+  }
+  private rightBarX(): number {
+    const delta: number = this.dragging && this.dragEdge === 'right' ? this.dragDx : 0
+    return this.areaW - 9 - 14 + delta
   }
   @Builder edgeBar(edge: string) {
-    // 满边条（覆盖整条真实键盘边界的 1/3 长度）：比旧的 36vp 小手柄更容易
-    // 命中，拖动方向与边平行无歧义；非悬浮形态左右条只作视觉反馈（全宽
-    // 窗口调不了宽），按住后高亮但不改宽。
     Row()
       .width(edge === 'top' || edge === 'bottom' ? '55%' : 18)
       .height(edge === 'top' || edge === 'bottom' ? 18 : '55%')
@@ -700,7 +758,9 @@ export struct ImeKeyboardResizeOverlay {
       .opacity(this.voice() ? 0.4 : 1)
       .borderRadius(9)
       .border({ width: 1, color: this.activeEdge === edge ? ImeTheme.accent : ImeTheme.secondary })
-      .accessibilityText(`拖动调整键盘${edge === 'top' ? '上边' : edge === 'bottom' ? '下边' : edge === 'left' ? '左边' : '右边'}`)
+      // 左右手柄 Block 抢占触摸（配合内偏位置），防止拖边误触发系统侧滑返回。
+      .hitTestBehavior(edge === 'left' || edge === 'right' ? HitTestMode.Block : HitTestMode.Default)
+      .accessibilityText(`拖动调整键盘${edge === 'top' ? '上边高度' : edge === 'bottom' ? '底部距底距离' : edge === 'left' ? '左边' : '右边'}`)
       .onTouch((e: TouchEvent) => this.edgeTouch(edge, e))
     if (edge === 'top' || edge === 'bottom') {
       Row().width(18).height(4).borderRadius(2)
@@ -714,44 +774,40 @@ export struct ImeKeyboardResizeOverlay {
   }
   build() {
     Stack() {
-      // 半透明罩：只提示「正在调整」，触摸穿透到四边条带；真实键盘在其下
-      // 随 PanelLayout 实时缩放/移位，不再画任何缩略预览。
       Column()
         .width('100%').height('100%')
         .backgroundColor(ImeTheme.accent).opacity(0.08)
         .hitTestBehavior(HitTestMode.Transparent).borderRadius(this.floating() ? 16 : 12)
-      // 真实键盘边界描边（四边条带贴在边界上直接拖）。
+      // 真实键盘边界描边（四边条带贴在边界上直接拖；左右条内偏避开系统热区）。
       Column()
         .width('100%').height('100%')
         .backgroundColor(Color.Transparent)
         .border({ width: this.activeEdge !== '' ? 2.5 : 1.5,
           color: this.activeEdge !== '' ? ImeTheme.accent : ImeTheme.secondary })
         .borderRadius(this.floating() ? 16 : 12).hitTestBehavior(HitTestMode.Transparent)
-      // HM-Q3 拖动预览框：拖动期间原生窗口不动，只在覆盖层上按目标宽高
-      // 实时缩放这只 accent 边框（锚在被拖边），读数在中央浮钮同步变化；
-      // 松手时才一次性 resize 系统窗口，预览框随即与真实键盘重合。
+      // HM-R3 拖动预览框：原生窗口拖动中不动，预览框按被拖边实际位移实时
+      // 长大/缩小（锚对边），与跟手绿条一致；松手落盘后与真实键盘重合。
       if (this.dragging && this.areaW > 10 && this.areaH > 10) {
         Column()
-          .width(this.previewW()).height(this.previewH())
+          .width(this.previewRectW()).height(this.previewRectH())
           .backgroundColor(Color.Transparent)
           .border({ width: 2.5, color: ImeTheme.accent })
           .borderRadius(this.floating() ? 16 : 12)
           .hitTestBehavior(HitTestMode.None)
-          .position({ x: this.previewX(), y: this.previewY() })
+          .position({ x: this.previewRectX(), y: this.previewRectY() })
       }
       Column() { this.edgeBar('top') }
         .width('100%').height(18).alignItems(HorizontalAlign.Center)
-        .position({ x: 0, y: -9 })
+        .position({ x: 0, y: this.topBarY() })
       Column() { this.edgeBar('bottom') }
         .width('100%').height(18).alignItems(HorizontalAlign.Center)
-        .position({ x: 0, y: '100%' }).translate({ y: -9 })
+        .position({ x: 0, y: this.bottomBarY() })
       Row() { this.edgeBar('left') }
         .width(18).height('100%').justifyContent(FlexAlign.Center)
-        .position({ x: -9, y: 0 })
+        .position({ x: this.leftBarX(), y: 0 })
       Row() { this.edgeBar('right') }
         .width(18).height('100%').justifyContent(FlexAlign.Center)
-        .position({ x: '100%', y: 0 }).translate({ x: -9 })
-      // 中央紧凑浮钮：只放尺寸读数 + 重置/完成，去掉旧的底部整行按钮与说明。
+        .position({ x: this.rightBarX(), y: 0 })
       Row({ space: 8 }) {
         Text(this.label()).fontSize('11vp').fontColor(ImeTheme.label).maxLines(1)
         Text('重置').fontSize('12vp').fontColor(ImeTheme.label).width(44).height(28)
