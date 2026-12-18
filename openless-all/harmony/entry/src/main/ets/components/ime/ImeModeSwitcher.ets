@@ -179,7 +179,12 @@ export struct ImeModeSwitcher {
     }
     .width('100%').height('100%').padding({ left: 0, right: 0, top: 0, bottom: 8 })
     .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
-    .hitTestBehavior(HitTestMode.Block)
+    // HM-S1: Default, NOT Block. HitTestMode.Block blocks this component's
+    // own descendants from the touch test, which made every mode row and
+    // form cell (all onClick) unreachable -- the float could be opened and
+    // closed but never chose anything. Default lets the rows receive taps
+    // while the card shell still keeps them away from the keyboard behind.
+    .hitTestBehavior(HitTestMode.Default)
     .accessibilityText('键盘模式')
   }
 }

@@ -42,6 +42,11 @@ export struct ImeKey {
   // face itself (vs. bubbling up from inside the float card).
   private modeGuardUntil: number = 0
   private capPressed: boolean = false
+  // HM-S1: a gesture that started while the mode float was open belongs to
+  // the float (card row or outside-tap backdrop). The root cap onTouch is
+  // bubbled the same Down/Up; mark the whole gesture ignored so it can never
+  // press the cap behind the float, re-open it, or toggle it shut.
+  private ignoreGesture: boolean = false
   // HM-Q1 self-drawn mode float: window Y of this cap's top edge and its
   // centre X, captured on layout. The float is positioned absolutely from
   // them, so it always opens upward and never relies on bindPopup
@@ -53,6 +58,12 @@ export struct ImeKey {
   private openMode(): void {
     this.consumed = true
     this.modeOpen = true
+  }
+  private closeFloat(): void {
+    this.modeOpen = false
+    // Swallow the remainder of the dismissing gesture if its Down/Up still
+    // bubbles to this key's root onTouch.
+    this.modeGuardUntil = Date.now() + 400
   }
   private tapKey(): void {
     if (this.modeTap) {
@@ -262,15 +273,15 @@ export struct ImeKey {
    * anchor (first frame) fall back to the left-aligned position.
    */
   private modeFloatX(): number {
-    // X relative to this cap's own origin (the float is positioned inside
-    // this key's Stack): centre the card on the cap, clamped so it stays
-    // inside the window. anchorLeft is the cap's window X (vp).
+    // HM-S1: absolute window X (vp) of the float card's left edge: centred
+    // on the cap, clamped so it stays inside the window. The float layer is
+    // a full-window Stack translated to the window origin, so this value is
+    // directly its local X.
     const screenW: number = this.windowSize()[0]
     const centre: number = this.anchorLeft + this.anchorWidth / 2
     const desiredWinX: number = this.anchorWidth > 0 ? centre - this.modeFloatWidth() / 2 : 8
     const maxWinX: number = Math.max(8, screenW - this.modeFloatWidth() - 8)
-    const winX: number = Math.max(8, Math.min(desiredWinX, maxWinX))
-    return winX - this.anchorLeft
+    return Math.max(8, Math.min(desiredWinX, maxWinX))
   }
 
   @Builder modeFloat() {
@@ -283,34 +294,29 @@ export struct ImeKey {
     // that can only ever go up. The dim backdrop closes it on an outside
     // tap; the panel itself scrolls vertically.
     Stack() {
-      // Full-window dim backdrop: tap outside the float to dismiss.
-      // Sized to the window and offset from this cap's origin so it
-      // covers the whole IME window even though it lives inside the key.
+      // HM-S1: full-window transparent backdrop: outside taps dismiss the
+      // float on Down (before any key behind reacts). Block is correct here
+      // (no children; it must stop siblings behind it from being hit).
       Column()
-        .width(this.windowSize()[0]).height(this.windowSize()[1])
-        // No dim, no shadow: the old '#33000000' full-window wash read as a
-        // big dark shadow covering the lower-right keyboard. The backdrop
-        // is fully transparent now and exists purely as the outside-tap
-        // catcher (Block hit-test + close on Down, so an outside press
-        // dismisses the float immediately, before any key behind reacts).
+        .width('100%').height('100%')
         .backgroundColor(Color.Transparent)
         .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
         .hitTestBehavior(HitTestMode.Block)
-        .position({ x: -this.anchorLeft, y: -this.anchorTop })
-        .zIndex(-1)
         .onTouch((e: TouchEvent) => {
-          if (e.type === TouchType.Down) { this.modeOpen = false; this.modeGuardUntil = Date.now() + 400 }
-          else if (e.type === TouchType.Up) { this.modeOpen = false }
+          if (e.type === TouchType.Down || e.type === TouchType.Up) { this.closeFloat() }
         })
-        .onClick(() => { this.modeOpen = false })
+        .onClick(() => { this.closeFloat() })
       // The float card: bottom edge pinned 8vp above the anchor cap.
-      // HM-R2: no title row, no close cross, no shadow -- the card starts
-      // straight with the layout list; tapping the dim backdrop closes.
+      // HM-S1: NO HitTestMode.Block on the card -- Block blocks the card's
+      // own children (mode rows / form cells) from the touch test, so every
+      // tap landed on the card shell and no onClick ever fired. Default lets
+      // the rows receive the tap while still keeping it away from the keys
+      // behind the card.
       ImeModeSwitcher({
         currentKeyboard: this.currentKeyboard,
-        onChooseMode: (id: string) => { this.modeOpen = false; this.chooseMode(id) },
-        onClose: () => { this.modeOpen = false },
-        onResize: () => { this.modeOpen = false; this.onResizeKeyboard() }
+        onChooseMode: (id: string) => { this.closeFloat(); this.chooseMode(id) },
+        onClose: () => { this.closeFloat() },
+        onResize: () => { this.closeFloat(); this.onResizeKeyboard() }
       })
       .width(this.modeFloatWidth()).height(this.modeFloatHeight())
       .backgroundColor(ImeTheme.elevated)
@@ -318,10 +324,15 @@ export struct ImeKey {
       .border({ width: 0.5, color: ImeTheme.separator })
       // Flat card: explicitly no shadow anywhere on the float.
       .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
-      .hitTestBehavior(HitTestMode.Block)
-      .position({ x: this.modeFloatX(), y: -this.modeFloatHeight() - 8 })
+      .hitTestBehavior(HitTestMode.Default)
+      .position({ x: this.modeFloatX(), y: this.anchorTop - this.modeFloatHeight() - 8 })
     }
-    .width('100%').height('100%')
+    // HM-S1: the layer itself spans the whole IME window (translated to the
+    // window origin) so both the card and the backdrop sit inside their
+    // parent's bounds instead of overflowing the key's own hit box.
+    .width(this.windowSize()[0]).height(this.windowSize()[1])
+    .position({ x: -this.anchorLeft, y: -this.anchorTop })
+    .clip(false)
   }
 
   private ink(): ResourceColor {
@@ -395,6 +406,20 @@ export struct ImeKey {
 
   private touch(e: TouchEvent): void {
     if (this.arbiter) return
+    // HM-S1: when this gesture belongs to the open mode float (card row or
+    // outside-tap backdrop), swallow it completely instead of running the
+    // cap press/tap state machine. Without this the bubbled Down/Up could
+    // re-open or toggle the float and light the cap behind the card.
+    if (e.type === TouchType.Down) {
+      this.ignoreGesture = this.modeOpen || Date.now() < this.modeGuardUntil
+      if (this.ignoreGesture) return
+    } else if (this.ignoreGesture) {
+      if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+        this.ignoreGesture = false
+        this.modeGuardUntil = 0
+      }
+      return
+    }
     e.stopPropagation()
     if (e.type === TouchType.Cancel) { this.finish(true); return }
     const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.pointer)
@@ -607,6 +632,13 @@ export struct ImeKey {
       }
     }
     .height('100%').layoutWeight(this.weight).borderRadius(this.radius).clip(false)
+    // HM-S1: while the float is open, this key's own touch region is widened
+    // to the whole IME window so the absolutely-positioned float layer
+    // (card + backdrop, which sit above/around this cap) is reliably inside
+    // the hit-tested region even if a parent clips overflow hit tests.
+    .responseRegion(this.modeOpen
+      ? [{ x: -this.anchorLeft, y: -this.anchorTop, width: this.windowSize()[0], height: this.windowSize()[1] }]
+      : [{ x: 0, y: 0, width: '100%', height: '100%' }])
     // HM-Q1: NO bindPopup any more. The system popup flipped a
     // Placement.Top float to the right on device (too little room above
     // the bottom-row anchor), so the mode float is now a self-drawn
@@ -635,8 +667,9 @@ export struct ImeBottomRow {
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   @Prop h: number = 44
-  // HM-R5: handwriting pad paints its enter key green (ImeTheme.accent via
-  // the '#1CC58E' cap colour); every other surface keeps the plain cap.
+  // Kept for source compatibility with callers (ImeInk passes it): the
+  // bottom-row enter cap is green on every surface now (HM-S1), so this prop
+  // no longer changes the paint.
   @Prop enterAccent: boolean = false
   // HM-Fix-4: bottom-row glyphs scale with the keyboard height too.
   private keyScale(): number { return ImeMetrics.scaleFor(this.h) }
@@ -677,13 +710,12 @@ export struct ImeBottomRow {
         tap: () => session.insertSymbol(this.zh ? '。' : '.') })
       ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(),
         tap: () => { this.panel = '数字' } })
-      // Plain (non-green) enter cap carrying the drawn arrow glyph, never a
-      // word — in particular never "返回"; green belongs to return keys
-      // (HM-Fix-3). HM-R5 exception: the handwriting pad (enterAccent)
-      // paints this cap ImeTheme.accent. The host enterLabel only drives
-      // accessibility text now.
+      // HM-S1: the 26-key main keyboard's enter cap is green again
+      // (ImeTheme.accent via '#1CC58E'), carrying the drawn arrow glyph,
+      // never a word (never "返回"). The host enterLabel only drives
+      // accessibility text.
       ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, glyphScale: this.keyScale(), enterGlyph: true,
-        color: this.enterAccent ? '#1CC58E' : '#FCFDFD',
+        color: '#1CC58E',
         tap: () => session.enter() })
     }.width('100%').height(this.h)
   }
