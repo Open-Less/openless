@@ -712,7 +712,11 @@ impl Workspace {
                 row()
                     .w_full()
                     .flex_shrink_0()
-                    .items_start()
+                    // Vertically centered: the close button, author avatar and
+                    // action buttons sit on the header's cross axis center
+                    // instead of hugging the top edge. The unopened market
+                    // cards keep their original alignment untouched.
+                    .items_center()
                     .gap(dp(10.))
                     .child(close_btn)
                     .child(

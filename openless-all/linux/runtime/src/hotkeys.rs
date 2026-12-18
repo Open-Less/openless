@@ -57,7 +57,18 @@ pub fn spawn(
                     Ok(listener) => { listener.set_waker(std::thread::current()); Some(listener) },
                     Err(error) => { eprintln!("[linux] fcitx5 热键监听不可用：{error}"); None }
                 };
-                let hotkeys_ready = || openless_linux_host::plugin_diagnostics()["hotkeysReady"] == true;
+                // Gate on the addon being *loaded* (its D-Bus interface is
+                // present), not on the stricter `hotkeysReady` introspection
+                // summary. That summary additionally demands particular
+                // method/signal names in the introspection XML; when it
+                // transiently disagrees, the IME was treated as not ready,
+                // hotkey registration was filtered out every cycle, the
+                // portal fallback took over, and its triggerless bindings
+                // then suppressed the fcitx5 events — every shortcut died.
+                // Registration itself tolerates older addons (optional
+                // methods), so `loaded` is the correct readiness gate;
+                // `hotkeysReady` remains a diagnostic in plugin_diagnostics.
+                let hotkeys_ready = || openless_linux_host::fcitx5_available();
                 let fcitx5_ready = listener.is_some() && hotkeys_ready();
                 let mut x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(
                     &backend.get_preferences(),

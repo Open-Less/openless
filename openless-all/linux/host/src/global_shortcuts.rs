@@ -1,4 +1,4 @@
-use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+use std::{collections::{HashMap, VecDeque}, sync::{Arc, Mutex}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 use dbus::{arg::{PropMap, RefArg, Variant}, blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection}, channel::Sender};
 use openless_core::{BackendError, BackendErrorCode, HotkeyRuntimeTarget, UserPreferences};
 use crate::LinuxHotkeyEvent;
@@ -121,6 +121,13 @@ struct State { session: Option<Session>, last_error: Option<String> }
 struct Session {
     connection: Arc<SyncConnection>, owner: String, path: dbus::Path<'static>,
     live: Arc<AtomicBool>, held: Arc<Mutex<HashMap<String,u64>>>, actions: Arc<HashMap<String,Action>>,
+    // Subset of `actions` the portal can actually deliver: the desktop bound
+    // it with a concrete trigger (a preferred trigger we sent, or a
+    // non-empty trigger_description it assigned). Bindings without any
+    // trigger (bare modifiers, unsupported keys) are accepted by
+    // BindShortcuts but never fire, so they must not claim — and thereby
+    // suppress — the same event arriving via fcitx5/X11. See `deliverable`.
+    owned: Arc<HashMap<String,Action>>,
     closed: Arc<(Mutex<bool>, std::sync::Condvar)>,
     target: HotkeyRuntimeTarget, descriptions: serde_json::Value,
     failure: Arc<Mutex<Option<&'static str>>>,
@@ -133,7 +140,7 @@ impl GlobalShortcuts {
     pub fn set_waker(&self, thread: std::thread::Thread) { *self.waker.lock().unwrap() = Some(thread); }
     pub fn drain(&self) -> Vec<LinuxHotkeyEvent> { self.queue.lock().unwrap().drain(..).collect() }
     pub fn owns(&self, event: &LinuxHotkeyEvent) -> bool {
-        self.state.lock().unwrap().session.as_ref().is_some_and(|session| session.live.load(Ordering::Acquire) && session.actions.values().any(|action|action.owns(event)))
+        self.state.lock().unwrap().session.as_ref().is_some_and(|session| session.live.load(Ordering::Acquire) && session.owned.values().any(|action|action.owns(event)))
     }
     pub fn check_preferences(&self, preferences: &UserPreferences) {
         let changed = self.state.lock().unwrap().session.as_ref().is_some_and(|session| {
@@ -228,8 +235,10 @@ impl GlobalShortcuts {
             parse_bound(reply.get("shortcuts").ok_or_else(||error("No authorized shortcuts were returned"))?.0.as_ref())
         })();
         let bound = match registered { Ok(bound) => bound, Err(failure) => { close_session(&connection,&owner,&path); return Err(failure); } };
-        let ids: HashSet<_> = bound.iter().map(|(id,_)|id.as_str()).collect();
-        let actions: Arc<HashMap<_,_>> = Arc::new(bindings.into_iter().filter(|binding|ids.contains(binding.id.as_str())).map(|binding|(binding.id,binding.action)).collect());
+        let bound: HashMap<&str,&str> = bound.iter().map(|(id,description)|(id.as_str(),description.as_str())).collect();
+        let (actions,owned) = deliverable(bindings,&bound);
+        let actions: Arc<HashMap<_,_>> = Arc::new(actions);
+        let owned: Arc<HashMap<_,_>> = Arc::new(owned);
         if actions.is_empty() { close_session(&connection,&owner,&path); return Err(error("No shortcuts were authorized; Fcitx5 shortcuts remain unchanged")); }
         let live = Arc::new(AtomicBool::new(true)); let held = Arc::new(Mutex::new(HashMap::<String,u64>::new()));
         for (member,pressed) in [("Activated",true),("Deactivated",false)] {
@@ -306,7 +315,7 @@ impl GlobalShortcuts {
         }).map_err(|_| { close_session(&connection,&owner,&path); error("Desktop shortcut listener could not start") })?;
         let mut state = self.state.lock().unwrap();
         if cancelled.load(Ordering::Acquire) { live.store(false,Ordering::Release); close_session(&connection,&owner,&path); return Err(error("Desktop shortcut authorization was cancelled")); }
-        *state = State { session:Some(Session { connection,owner,path,live,held,actions,closed,target,descriptions,failure }),last_error:None };
+        *state = State { session:Some(Session { connection,owner,path,live,held,actions,owned,closed,target,descriptions,failure }),last_error:None };
         drop(state);
         wake(&self.waker); Ok(())
     }
@@ -357,6 +366,26 @@ fn request(connection: &SyncConnection, owner: &str, cancelled: &AtomicBool, cal
     })();
     let _=connection.remove_match(signal); result
 }
+/// Split portal-bound bindings into every bound action and the subset the
+/// portal can actually deliver an event for. A binding is deliverable only
+/// when it carries a concrete trigger: a preferred trigger we sent, or a
+/// non-empty `trigger_description` the desktop assigned. Bare modifiers and
+/// unsupported keys have neither — BindShortcuts still returns them, but no
+/// Activated signal will ever arrive. Claiming such actions in
+/// `GlobalShortcuts::owns` made the runtime drop the identical fcitx5/X11
+/// event, leaving dictation and selection-polish completely dead whenever a
+/// portal session existed alongside the IME listener.
+fn deliverable(bindings: Vec<Binding>, bound: &HashMap<&str,&str>) -> (HashMap<String,Action>,HashMap<String,Action>) {
+    let mut actions = HashMap::new();
+    let mut owned = HashMap::new();
+    for binding in bindings {
+        let Some(description) = bound.get(binding.id.as_str()) else { continue; };
+        let can_deliver = binding.trigger.is_some() || !description.trim().is_empty();
+        if can_deliver { owned.insert(binding.id.clone(),binding.action.clone()); }
+        actions.insert(binding.id,binding.action);
+    }
+    (actions,owned)
+}
 fn parse_bound(value: &dyn RefArg) -> Result<Vec<(String,String)>,BackendError> {
     let entries=value.as_iter().ok_or_else(||error("Invalid authorized shortcut list"))?;
     let mut result=Vec::new();
@@ -404,5 +433,39 @@ mod tests {
         assert_eq!(trigger(&openless_core::shared_types::ShortcutBinding { primary: "F5".into(), modifiers: vec!["ctrl".into(), "shift".into()] }).as_deref(), Some("CTRL+SHIFT+F5"));
         assert_eq!(trigger(&openless_core::shared_types::ShortcutBinding { primary: ":".into(), modifiers: vec!["ctrl".into()] }).as_deref(), Some("CTRL+SHIFT+semicolon"));
         assert!(trigger(&openless_core::shared_types::ShortcutBinding { primary: "LeftAlt".into(), modifiers: vec![] }).is_none());
+    }
+    #[test]
+    fn undeliverable_portal_bindings_never_claim_ime_events() {
+        // Regression: a bare-modifier dictation binding (e.g. RightAlt) and a
+        // selection-polish binding the portal bound without any trigger were
+        // still recorded as portal-owned. The runtime then dropped the
+        // fcitx5 event for the same action, and since the portal never fires
+        // Activated for a triggerless binding, both shortcuts died outright
+        // whenever a portal session coexisted with the IME listener.
+        let bindings = vec![
+            Binding { id: "dictation".into(), description: "dictation".into(), trigger: None, action: Action::Dictation },
+            Binding { id: "selection".into(), description: "selection".into(), trigger: None, action: Action::Selection },
+            Binding { id: "qa".into(), description: "qa".into(), trigger: Some("CTRL+semicolon".into()), action: Action::Qa },
+            Binding { id: "quick_note".into(), description: "quick note".into(), trigger: None, action: Action::QuickNote },
+            Binding { id: "open_app".into(), description: "open app".into(), trigger: Some("CTRL+ALT+o".into()), action: Action::OpenApp },
+        ];
+        // Portal returns every id, but only qa has a trigger_description;
+        // quick_note got a desktop-assigned trigger despite no preference.
+        let bound: HashMap<&str,&str> = HashMap::from([
+            ("dictation",""),("selection",""),("qa","Ctrl+;"),
+            ("quick_note","Ctrl+Alt+N"),("open_app","")]);
+        let (actions, owned) = deliverable(bindings,&bound);
+        assert_eq!(actions.len(), 5, "every bound id stays dispatchable");
+        assert!(owned.contains_key("qa"), "preferred trigger is deliverable");
+        assert!(owned.contains_key("open_app"), "a sent preferred trigger counts even with an empty description");
+        assert!(owned.contains_key("quick_note"), "a desktop-assigned trigger is deliverable");
+        assert!(!owned.contains_key("dictation"), "triggerless dictation must not suppress fcitx5");
+        assert!(!owned.contains_key("selection"), "triggerless selection must not suppress fcitx5");
+    }
+    #[test]
+    fn unbound_bindings_stay_out_of_both_maps() {
+        let bindings = vec![Binding { id: "dictation".into(), description: "d".into(), trigger: Some("CTRL+Space".into()), action: Action::Dictation }];
+        let (actions, owned) = deliverable(bindings,&HashMap::new());
+        assert!(actions.is_empty() && owned.is_empty());
     }
 }

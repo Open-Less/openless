@@ -184,22 +184,21 @@ pub fn run(renderer: Option<Renderer>) {
                             .map_err(|error| error.to_string())
                     }));
                 }
-                probes.push(startup_probe::Probe::new("ibus-engine", || {
-                    openless_linux_host::ibus::enable()
-                        .map(|_| "IBus 输入法引擎已自动注册".to_string())
-                        .map_err(|error| error.to_string())
-                }));
-                probes.push(startup_probe::Probe::new("remote-desktop-keyboard", || {
-                    openless_linux_host::remote_desktop::restore()
-                        .map(|_| "远程桌面键盘会话已恢复".to_string())
-                        .map_err(|error| error.to_string())
-                }));
+                // Deliberately NOT probed here: IBus engine registration and
+                // RemoteDesktop session restore. Both were added as startup
+                // probes and both race the input stack the user actually
+                // uses: IBus registration can steal the global engine/focus
+                // from fcitx5 (the hotkey source), and RemoteDesktop
+                // restore re-opens a portal authorization session (90s
+                // dialog timeout) competing with the GlobalShortcuts portal
+                // the hotkey manager owns. Users on those backends enable
+                // them explicitly in settings (`ibus::enable` /
+                // `remote_desktop::enable`); startup must not touch them.
                 let outcomes = startup_probe::run_all(probes);
                 if shutdown.is_requested() {
                     // Undo only what these probes own: the hotkey manager keeps
                     // its own portal session and lifecycle shutdown handles it.
                     text_access.disable();
-                    openless_linux_host::ibus::disable();
                     return;
                 }
                 startup_probe::report(&outcomes);

@@ -73,7 +73,11 @@ impl LinuxCapabilitySnapshot {
             tray_available,
         );
         snapshot.capabilities.supports_ime_input &= plugin["insertionReady"] == true;
-        snapshot.capabilities.supports_desktop_hotkey &= plugin["hotkeysReady"] == true;
+        // Desktop-hotkey support follows the same `loaded` gate as the
+        // runtime hotkey manager (see runtime/hotkeys.rs). The stricter
+        // `hotkeysReady` introspection summary stays a plugin diagnostic;
+        // gating capability on it reported "no hotkeys" for a loaded addon
+        // whose registration path tolerates older interfaces.
         snapshot
     }
 }
@@ -170,7 +174,7 @@ impl PlatformApi for LinuxPlatformApi {
     fn hotkey_status(&self) -> BoxFuture<'static, Result<HotkeyStatus, BackendError>> {
         Box::pin(async {
             #[cfg(target_os = "linux")]
-            let ready = tokio::task::spawn_blocking(|| crate::plugin_diagnostics()["hotkeysReady"] == true)
+            let ready = tokio::task::spawn_blocking(|| crate::plugin_diagnostics()["loaded"] == true)
                 .await
                 .map_err(|error| {
                     BackendError::new(
