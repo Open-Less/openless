@@ -14,6 +14,21 @@ export async function imeGroupDir(context: common.Context): Promise<string> {
   return context.filesDir;
 }
 
+// Single-flight resolution of the shared vocabulary directory. The IME
+// extension calls this once on attach (and lazily on first use, since
+// attach-time IO competes with keyboard startup); the main app resolves it
+// in MemorySections.aboutToAppear. Both processes must read/write the vocab
+// JSON in this shared dir — using each process's own filesDir was the root
+// cause of auto-learned words never appearing in the app.
+let vocabGroupDirPromise: Promise<string> | undefined = undefined;
+
+export function imeVocabularyDir(context: common.Context): Promise<string> {
+  if (!vocabGroupDirPromise) {
+    vocabGroupDirPromise = imeGroupDir(context);
+  }
+  return vocabGroupDirPromise;
+}
+
 /** Reopen at editor/settings boundaries so the other process's flush is visible. */
 export async function openImePreferences(context: common.Context, name: string): Promise<preferences.Preferences> {
   const shared = (await imeGroupDir(context)) !== context.filesDir;

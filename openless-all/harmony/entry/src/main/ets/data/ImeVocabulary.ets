@@ -25,6 +25,33 @@ export class LocalVocabulary {
 export class ImeVocabulary {
   private static path(dir: string): string { return dir + '/ime-local-words-v1.json'; }
 
+  // One-time rescue for installs written before the vocabulary lived in the
+  // shared data group: each process used to write to its own filesDir, so
+  // the IME extension's learned words were invisible to the main app (and
+  // vice versa). When the shared file does not exist yet, copy this
+  // process's legacy file over verbatim. Never overwrites shared data.
+  static migrateLegacy(primaryDir: string, legacyDir: string): void {
+    if (!primaryDir || !legacyDir || primaryDir === legacyDir) return;
+    try {
+      const target = ImeVocabulary.path(primaryDir);
+      if (fs.accessSync(target)) return;
+      const legacy = ImeVocabulary.path(legacyDir);
+      if (!fs.accessSync(legacy)) return;
+      const text = fs.readTextSync(legacy);
+      if (!text || text.length === 0) return;
+      // Validate before publishing so a corrupt legacy file cannot poison
+      // the shared store.
+      const parsed = JSON.parse(text) as LocalVocabulary;
+      if (!Array.isArray(parsed.learned) && !Array.isArray(parsed.packs)) return;
+      const tmp = target + '.tmp';
+      const file = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, text);
+      } finally { fs.closeSync(file); }
+      fs.renameSync(tmp, target);
+    } catch (_) { /* Migration is best-effort; reads fall back to empty. */ }
+  }
+
   static read(dir: string): LocalVocabulary {
     const path = ImeVocabulary.path(dir);
     if (!fs.accessSync(path)) return new LocalVocabulary();

@@ -150,6 +150,7 @@ export struct VocabPage {
   aboutToAppear(): void {
     this.viewActive = true;
     Store.put<boolean>('vocabSelecting', false);
+    Store.put<number>('vocabFilesTick', (AppStorage.get<number>('vocabFilesTick') ?? 0) + 1);
     this.reload();
   }
 
@@ -158,6 +159,13 @@ export struct VocabPage {
     this.readGeneration++;
     this.confirmController?.close();
     Store.put<boolean>('vocabSelecting', false);
+  }
+
+  // Returning to the dictionary page / app foreground: MemorySections stays
+  // mounted and re-reads the shared IME vocabulary file via this tick.
+  onPageShow(): void {
+    if (!this.viewActive) return;
+    Store.put<number>('vocabFilesTick', (AppStorage.get<number>('vocabFilesTick') ?? 0) + 1);
   }
 
   private onOverlayBack(): void {

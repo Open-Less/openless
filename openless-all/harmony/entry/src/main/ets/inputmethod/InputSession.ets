@@ -1,5 +1,5 @@
 import { abilityAccessCtrl } from '@kit.AbilityKit';
-import { imeGroupDir, openImePreferences } from '../common/ImeSharing';
+import { imeGroupDir, imeVocabularyDir, openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, structuredClipboard, tunedFeedbackDuration, feedbackGain, clipboardNeedsPreview } from './FrontendPolicy';
@@ -935,8 +935,33 @@ class InputSession {
   }
   private vocabulary = new ImeVocabulary();
 
+  // Shared data-group directory resolved once per process (single-flight in
+  // ImeSharing). Learning/candidate reads are gated on the same password +
+  // editor-verification checks as voice, but NOT on voiceAllowed()'s ASR
+  // quarantine: auto-learned words belong to the local keyboard, and gating
+  // them on speech health silently dropped every commit's learning (one of
+  // the reasons the learned library appeared empty). The main app reads the
+  // same shared file, so writes here are immediately visible there.
+  private vocabularyDirCache: string = '';
+  private vocabularyDirPending: boolean = false;
+
   private vocabularyDir(): string {
-    return this.context && !this.compatibilityEditor && this.voiceAllowed() ? this.context.filesDir : '';
+    if (!this.context || this.compatibilityEditor) return '';
+    if (imeStorage.get<boolean>('password') || imeStorage.get<boolean>('editorVerified') !== true) return '';
+    if (!this.vocabularyDirCache) {
+      if (!this.vocabularyDirPending) {
+        this.vocabularyDirPending = true;
+        const context = this.context;
+        imeVocabularyDir(context).then((dir: string) => {
+          if (this.context === context) {
+            this.vocabularyDirCache = dir;
+            ImeVocabulary.migrateLegacy(dir, context.filesDir);
+          }
+        }).catch(() => { this.vocabularyDirPending = false; });
+      }
+      return '';
+    }
+    return this.vocabularyDirCache;
   }
 
   private localWords(): string[] {

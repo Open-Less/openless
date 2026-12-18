@@ -2,8 +2,11 @@ import { VocabPreset } from '../../data/Api';
 import { ImeVocabulary, LocalVocabulary, LocalPack, LocalWord } from '../../data/ImeVocabulary';
 import { UpstreamVocabFetcher, MAX_UPSTREAM_WORDS } from '../../data/UpstreamVocabFetcher';
 import { UpstreamVocabSource } from '../../data/BuiltinPresets';
+import { imeVocabularyDir } from '../../common/ImeSharing';
 import { Motion, Palette, Space, Type } from '../../common/Theme';
-import { Group, notify } from '../Kit';
+import { Group, InputField, PrimaryButton, Tag, TextButton, notify } from '../Kit';
+import { symbolOf } from '../Icons';
+import { common } from '@kit.AbilityKit';
 
 @Component
 export struct MemorySections {
@@ -20,19 +23,69 @@ export struct MemorySections {
   @State private downloading: string[] = [];
   @State private downloadFailed: string[] = [];
   private dir: string = '';
+  private legacyDir: string = '';
+  private dirReady: boolean = false;
+  private resolvingDir: boolean = false;
 
   aboutToAppear(): void {
     try {
-      this.dir = this.getUIContext().getHostContext()?.filesDir ?? '';
-      if (!this.dir) throw new Error('context');
+      this.legacyDir = this.getUIContext().getHostContext()?.filesDir ?? '';
+      if (!this.legacyDir) throw new Error('context');
+      // Paint immediately from this process's own file, then upgrade to the
+      // shared data-group directory where the IME extension actually learns.
+      this.dir = this.legacyDir;
       this.data = ImeVocabulary.read(this.dir);
       this.data.learning = true;
+      this.resolveVocabDir();
     } catch (_) { notify('本机词库读取失败'); }
+  }
+
+  // VocabPage bumps 'vocabFilesTick' on every onPageShow (returning to the
+  // dictionary tab / app foreground); the IME process may have learned new
+  // words meanwhile, so re-read the shared file then. Editing rows are
+  // skipped so an in-progress draft is never clobbered.
+  @StorageLink('vocabFilesTick') @Watch('onVocabFilesTick') private vocabFilesTick: number = 0;
+
+  private onVocabFilesTick(): void {
+    if (!this.dirReady) {
+      this.resolveVocabDir();
+      return;
+    }
+    this.refreshFromDisk();
+  }
+
+  private resolveVocabDir(): void {
+    if (this.resolvingDir || this.dirReady) return;
+    const host = this.getUIContext().getHostContext();
+    if (!host) return;
+    this.resolvingDir = true;
+    imeVocabularyDir(host as common.Context).then((groupDir: string) => {
+      this.resolvingDir = false;
+      // One-time rescue: old installs learned into the IME extension's
+      // private filesDir; copy that file into the shared dir exactly once.
+      ImeVocabulary.migrateLegacy(groupDir, this.legacyDir);
+      this.dir = groupDir;
+      this.dirReady = true;
+      this.refreshFromDisk();
+    }).catch(() => {
+      this.resolvingDir = false;
+      this.dir = this.legacyDir;
+      this.dirReady = true;
+      this.refreshFromDisk();
+    });
+  }
+
+  private refreshFromDisk(): void {
+    if (!this.dir || !this.dirReady || this.editing.length > 0) return;
+    try {
+      this.data = ImeVocabulary.read(this.dir);
+      this.data.learning = true;
+    } catch (_) { /* keep the last good snapshot on screen */ }
   }
 
   private save(change: (data: LocalVocabulary) => boolean): boolean {
     try {
-      if (!this.dir) throw new Error('context');
+      if (!this.dirReady || !this.dir) { notify('词库正在准备，请稍后重试'); return false; }
       let applied = false;
       this.data = ImeVocabulary.update(this.dir, (data: LocalVocabulary): boolean => {
         const ok = change(data);
@@ -124,10 +177,25 @@ export struct MemorySections {
     this.expanded = this.expanded.filter((id: string) => id !== 'pack/' + packId);
   }
 
+  // Live validation mirroring the manual-entry editor: empty or duplicate
+  // text disables Save and shows the reason under the field.
+  private draftError(id: string, word: LocalWord): string {
+    const text = this.draft.trim();
+    if (!text) return '请输入词条';
+    const words = id ? this.data.packs.find((pack: LocalPack) => pack.id === id)?.words : this.data.learned;
+    if (words && words.some((item: LocalWord) => item.text === text && item.text !== word.text)) {
+      return '该词条已存在';
+    }
+    return '';
+  }
+
   private changeWord(id: string, word: LocalWord, action: string): void {
     const text = this.draft.trim();
     const editingKey = this.editing;
-    if (action === 'edit' && !text) { notify('请输入词条'); return; }
+    if (action === 'edit') {
+      const validation = this.draftError(id, word);
+      if (validation.length > 0) { notify(validation); return; }
+    }
     const ok = this.save((data: LocalVocabulary): boolean => {
       const words = id ? data.packs.find((pack: LocalPack) => pack.id === id)?.words : data.learned;
       if (!words) return false;
@@ -166,47 +234,130 @@ export struct MemorySections {
     .onClick(() => this.toggle(key))
   }
 
+  // Whole-pack delete lives in the title row, immediately right of the pack
+  // name. Tapping the trash icon swaps the row below the header for a
+  // confirmation strip; nothing is deleted until it is confirmed there.
+  @Builder
+  packDeleteIcon(pack: LocalPack) {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      SymbolGlyph(symbolOf('trash')).fontSize(20).fontColor([Palette.danger()])
+    }.width(44).height(44).padding(0).margin({ right: 6 }).backgroundColor(Color.Transparent)
+    .accessibilityText('删除整库 ' + pack.name)
+    .onClick(() => { this.confirmingPack = pack.id; })
+  }
+
+  @Builder
+  packConfirmStrip(pack: LocalPack) {
+    if (this.confirmingPack === pack.id) {
+      Divider().color(Palette.line()).strokeWidth(0.5)
+      Row({ space: Space.xs }) {
+        Text('删除整库「' + pack.name + '」？此操作不可撤销。').fontSize(13).fontColor(Palette.danger()).layoutWeight(1)
+        TextButton({ label: '取消', tone: 'quiet', onTap: () => { this.confirmingPack = ''; } })
+        TextButton({ label: '确认删除', tone: 'danger', onTap: () => this.removePack(pack.id) })
+      }.width('100%').padding({ left: 14, right: 10, top: 6, bottom: 10 })
+    }
+  }
+
+  // Same action row as the manual-entry editor (LibraryPages.entryAction):
+  // 16px medium label on the left, small trailing icon on the right.
+  @Builder
+  entryActionRow(label: string, icon: Resource, ink: ResourceColor, action: () => void) {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Row() {
+        Text(label).fontSize(16).fontWeight(FontWeight.Medium).fontColor(ink)
+        Image(icon).width(17).height(17).fillColor(ink)
+      }.width('100%').justifyContent(FlexAlign.SpaceBetween)
+    }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 6, right: 6 })
+      .borderRadius(12).backgroundColor(Color.Transparent).hoverEffect(HoverEffect.Highlight)
+      .accessibilityText(label).onClick(action)
+  }
+
   @Builder
   wordRow(id: string, word: LocalWord) {
     Divider().color(Palette.line()).strokeWidth(0.5)
     if (this.editing === JSON.stringify([id, word.text])) {
-      Column() {
-        TextInput({ text: this.draft }).onChange((value: string) => { this.draft = value; })
-        Row() {
-          Button(this.confirming ? '确认删除' : '删除').type(ButtonType.Normal).backgroundColor(Color.Transparent)
-            .fontColor(Palette.danger()).onClick(() => {
-              if (this.confirming) this.changeWord(id, word, 'delete');
-              else this.confirming = true;
-            })
-          Blank()
-          Button(word.enabled ? '停用' : '启用').type(ButtonType.Normal).backgroundColor(Color.Transparent)
-            .fontColor(Palette.text2()).onClick(() => this.changeWord(id, word, 'toggle'))
-          Button('取消').backgroundColor(Color.Transparent).fontColor(Palette.text2()).onClick(() => { this.editing = ''; this.confirming = false; })
-          Button('保存').backgroundColor(Palette.accent()).onClick(() => this.changeWord(id, word, 'edit'))
+      // Inline editor styled exactly like the manual-entry detail editor:
+      // InputField + live error + PrimaryButton/TextButton row, then the
+      // enable/disable and delete actions as full-width entry rows.
+      Column({ space: Space.sm }) {
+        InputField({
+          label: '修改词条',
+          placeholder: '输入专有名词或短语',
+          value: this.draft,
+          onInput: (value: string) => { this.draft = value; }
+        })
+        if (this.draftError(id, word).length > 0) {
+          Text(this.draftError(id, word)).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
+        }
+        Row({ space: Space.sm }) {
+          PrimaryButton({
+            label: '保存',
+            usable: this.draftError(id, word).length === 0,
+            onTap: () => this.changeWord(id, word, 'edit')
+          })
+          TextButton({
+            label: '取消',
+            tone: 'quiet',
+            onTap: () => { this.editing = ''; this.confirming = false; }
+          })
         }.width('100%')
-      }.padding(10)
+        Divider().strokeWidth(0.5).color(Palette.line())
+        this.entryActionRow(word.enabled ? '停用词条' : '启用词条',
+          word.enabled ? $r('app.media.vocab_stop') : $r('app.media.vocab_check'), Palette.text1(),
+          () => this.changeWord(id, word, 'toggle'))
+        Divider().strokeWidth(0.5).color(Palette.line()).opacity(0.55).width('calc(100% - 12vp)')
+        if (this.confirming) {
+          Column({ space: Space.sm }) {
+            Text('将删除「' + word.text + '」，此操作不可撤销。')
+              .fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
+            Row({ space: Space.sm }) {
+              PrimaryButton({
+                label: '确认删除',
+                destructive: true,
+                onTap: () => this.changeWord(id, word, 'delete')
+              })
+              TextButton({
+                label: '取消',
+                tone: 'quiet',
+                onTap: () => { this.confirming = false; }
+              })
+            }.width('100%')
+          }.width('100%')
+        } else {
+          this.entryActionRow('删除词条', $r('app.media.vocab_trash'), Palette.danger(),
+            () => { this.confirming = true; })
+        }
+      }.width('100%').padding(Space.md)
     } else {
       Row({ space: Space.xs }) {
         Text(word.text).fontSize(Type.body).fontColor(word.enabled ? Palette.text1() : Palette.text3())
           .layoutWeight(1).maxLines(1)
-        Button('编辑').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.text2())
-          .accessibilityText('编辑 ' + word.text)
-          .onClick(() => {
+        if (!word.enabled) {
+          Tag({ text: '已停用', tone: 'neutral' })
+        }
+        TextButton({
+          label: '编辑',
+          icon: $r('app.media.edit_pencil'),
+          onTap: () => {
             this.draft = word.text;
             this.confirming = false;
             this.editing = JSON.stringify([id, word.text]);
-          })
-        Button(word.enabled ? '停用' : '启用').type(ButtonType.Normal).backgroundColor(Color.Transparent)
-          .fontColor(word.enabled ? Palette.text2() : Palette.accent())
-          .accessibilityText((word.enabled ? '停用 ' : '启用 ') + word.text)
-          .onClick(() => this.changeWord(id, word, 'toggle'))
-        Button('删除').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.danger())
-          .accessibilityText('删除 ' + word.text)
-          .onClick(() => {
-            this.draft = word.text;
-            this.confirming = true;
-            this.editing = JSON.stringify([id, word.text]);
-          })
+          }
+        })
+        TextButton({
+          label: word.enabled ? '停用' : '启用',
+          tone: word.enabled ? 'quiet' : 'accent',
+          onTap: () => this.changeWord(id, word, 'toggle')
+        })
+        Button({ type: ButtonType.Normal, stateEffect: true }) {
+          SymbolGlyph(symbolOf('trash')).fontSize(18).fontColor([Palette.danger()])
+        }.width(36).height(36).padding(0).backgroundColor(Color.Transparent)
+        .accessibilityText('删除 ' + word.text)
+        .onClick(() => {
+          this.draft = word.text;
+          this.confirming = true;
+          this.editing = JSON.stringify([id, word.text]);
+        })
       }.width('100%').padding({ left: 14, right: 6, top: 8, bottom: 8 })
     }
   }
@@ -227,27 +378,6 @@ export struct MemorySections {
     }.width('100%').transition(TransitionEffect.OPACITY)
   }
 
-  @Builder
-  packFooter(pack: LocalPack) {
-    Divider().color(Palette.line()).strokeWidth(0.5)
-    if (this.confirmingPack === pack.id) {
-      Row({ space: Space.xs }) {
-        Text('删除整库「' + pack.name + '」？').fontSize(13).fontColor(Palette.danger()).layoutWeight(1)
-        Button('取消').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.text2())
-          .onClick(() => { this.confirmingPack = ''; })
-        Button('确认整库删除').type(ButtonType.Normal).backgroundColor(Palette.danger()).fontColor(Color.White)
-          .onClick(() => this.removePack(pack.id))
-      }.width('100%').padding({ left: 14, right: 10, top: 10, bottom: 12 })
-    } else {
-      Row() {
-        Blank()
-        Button('删除整库').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.danger())
-          .accessibilityText('删除整库 ' + pack.name)
-          .onClick(() => { this.confirmingPack = pack.id; })
-      }.width('100%').padding({ right: 10, top: 4, bottom: 8 })
-    }
-  }
-
   build() {
     Column({ space: Space.sm }) {
       Group() {
@@ -263,12 +393,11 @@ export struct MemorySections {
         Group() {
           Row() {
             this.heading('pack/' + pack.id, pack.name, pack.words.length + ' 词 · ' + (pack.enabled ? '已启用' : '已停用'))
-          }.width('100%')
+            this.packDeleteIcon(pack)
+          }.width('100%').alignItems(VerticalAlign.Center)
+          this.packConfirmStrip(pack)
           if (this.expanded.includes('pack/' + pack.id) || this.query.trim().length > 0) {
             this.rows(pack.id, this.filtered(pack.words))
-            this.packFooter(pack)
-          } else {
-            this.packFooter(pack)
           }
         }
       }, (pack: LocalPack) => JSON.stringify(pack))
