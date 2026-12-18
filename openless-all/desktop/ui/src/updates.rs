@@ -371,62 +371,17 @@ impl Workspace {
     ) {
         self.resolve_notification("app-update", cx);
         let action = Rc::new(RefCell::new(Some(finalize)));
-        let notif_action = action.clone();
         let ready_title = self.t("settings.about.updateDialog.downloaded.title");
         let ready_body = self
             .lang
             .fmt("desktop.updatePrepared", &[("version", version)]);
         let restart_label = self.t("settings.about.updateDialog.restartNow");
-        // Owned clones so the rebuild closure outlives the moves into `dialog(...)`.
-        let notif_title = ready_title.clone();
-        let notif_body = ready_body.clone();
-        let busy_spec = move || {
-            crate::notifications::NotificationSpec::new(
-                notif_title.clone(),
-                notif_body.clone(),
-                crate::notifications::NotifKind::Update,
-            )
-        };
-        let notif_spec = busy_spec()
-            .key("app-update-ready")
-            .decision()
-            .action(crate::notifications::NotifAction::primary(
-                restart_label.clone(),
-                Rc::new(move |s, _, cx| {
-                    if !s.can_restart() {
-                        s.toast_status(
-                            s.t("desktop.updateBusy"),
-                            crate::toast::ToastTone::Warning,
-                            cx,
-                        );
-                        // invoke_action already dismissed this card before running the
-                        // callback; re-push it (deduped by key) so the reminder survives
-                        // and the user can retry once the blocking operation finishes.
-                        // The finalize closure is untouched, so retry remains possible.
-                        s.notify(busy_spec().key("app-update-ready").decision(), cx);
-                        return;
-                    }
-                    let Some(finish) = notif_action.borrow_mut().take() else {
-                        return;
-                    };
-                match finish() {
-                    Ok(()) => {
-                        s.resolve_notification("app-update-ready", cx);
-                        #[cfg(target_os = "macos")]
-                        cx.restart();
-                        #[cfg(windows)]
-                        cx.quit();
-                    }
-                    Err(_) => {
-                        s.toast_status(
-                            s.t("settings.about.updateError"),
-                            crate::toast::ToastTone::Error,
-                            cx,
-                        );
-                    }
-                }
-            }),
-        ));
+        let notif_spec = update_ready_notification_spec(
+            ready_title.clone(),
+            ready_body.clone(),
+            restart_label.clone(),
+            action.clone(),
+        );
         self.dialog(
             ready_title,
             ready_body,
@@ -460,5 +415,108 @@ impl Workspace {
         self.dialog_options(450., false, true);
         // Keep a persistent reminder in the notification inbox if user postpones restart.
         self.notify(notif_spec, cx);
+    }
+}
+
+fn update_ready_notification_spec(
+    ready_title: SharedString,
+    ready_body: SharedString,
+    restart_label: SharedString,
+    notif_action: Rc<RefCell<Option<Finalize>>>,
+) -> crate::notifications::NotificationSpec {
+    let title = ready_title.clone();
+    let body = ready_body.clone();
+    let label = restart_label.clone();
+    let cb_action = notif_action.clone();
+    crate::notifications::NotificationSpec::new(
+        ready_title,
+        ready_body,
+        crate::notifications::NotifKind::Update,
+    )
+    .key("app-update-ready")
+    .decision()
+    .action(crate::notifications::NotifAction::primary(
+        restart_label,
+        Rc::new(move |s, _, cx| {
+            if !s.can_restart() {
+                s.toast_status(
+                    s.t("desktop.updateBusy"),
+                    crate::toast::ToastTone::Warning,
+                    cx,
+                );
+                // invoke_action already dismissed this card before running the
+                // callback; re-push the full actionable spec (deduped by key)
+                // so both the reminder and its restart button survive while busy.
+                s.notify(
+                    update_ready_notification_spec(
+                        title.clone(),
+                        body.clone(),
+                        label.clone(),
+                        cb_action.clone(),
+                    ),
+                    cx,
+                );
+                return;
+            }
+            let Some(finish) = cb_action.borrow_mut().take() else {
+                return;
+            };
+            match finish() {
+                Ok(()) => {
+                    s.resolve_notification("app-update-ready", cx);
+                    #[cfg(target_os = "macos")]
+                    cx.restart();
+                    #[cfg(windows)]
+                    cx.quit();
+                }
+                Err(_) => {
+                    s.toast_status(
+                        s.t("settings.about.updateError"),
+                        crate::toast::ToastTone::Error,
+                        cx,
+                    );
+                }
+            }
+        }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Finalize, update_ready_notification_spec};
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    #[test]
+    fn update_ready_notification_spec_attaches_restart_action() {
+        let called = Arc::new(AtomicBool::new(false));
+        let called_clone = called.clone();
+        let finalize: Finalize = Box::new(move || {
+            called_clone.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let action = Rc::new(RefCell::new(Some(finalize)));
+        let spec = update_ready_notification_spec(
+            "Ready".into(),
+            "Prepared".into(),
+            "Restart".into(),
+            action.clone(),
+        );
+        assert_eq!(
+            spec.dedup_key.as_ref().map(|k| k.as_ref()),
+            Some("app-update-ready")
+        );
+        assert!(spec.needs_decision);
+        assert_eq!(spec.actions.len(), 1);
+        assert_eq!(spec.actions[0].label.as_ref(), "Restart");
+        assert!(spec.actions[0].primary);
+        assert!(action.borrow().is_some());
+        assert!(!called.load(Ordering::SeqCst));
     }
 }

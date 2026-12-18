@@ -230,7 +230,7 @@ pub(crate) fn insert_selection_result(
             false,
             crate::types::PasteShortcut::CtrlV,
             expected,
-            || material_insertion_target_is_current(target),
+            || non_native_paste_is_current(target),
         );
         return map_selection_paste_status(status, || selection_result_fallback(target, text));
     }
@@ -600,10 +600,82 @@ pub(crate) fn native_input_target_is_current(target: &SelectionInsertionTarget) 
     }
 }
 
+fn non_native_paste_flags_allowed(
+    cancelled: bool,
+    read_only_target: bool,
+    secure_input: bool,
+    is_password: bool,
+    is_read_only: bool,
+    bundle_id: Option<&str>,
+) -> bool {
+    !cancelled
+        && !read_only_target
+        && !secure_input
+        && !is_password
+        && !is_read_only
+        && !bundle_id.is_some_and(crate::host_document::is_terminal_bundle_id)
+}
+
+fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
+    let Some(captured) = target.macos.as_ref() else {
+        return false;
+    };
+    if !non_native_paste_flags_allowed(
+        target.cancelled.load(std::sync::atomic::Ordering::Acquire),
+        target.read_only_target,
+        crate::unicode_keystroke::is_secure_input_enabled(),
+        false,
+        false,
+        captured.bundle_id.as_deref(),
+    ) {
+        return false;
+    }
+    if !material_insertion_target_is_current(target) {
+        return false;
+    }
+    if captured
+        .front_app
+        .as_deref()
+        .is_some_and(|name| current_front_app().as_deref() != Some(name))
+    {
+        return false;
+    }
+    let Some(pid) = captured.front_app_pid else {
+        return false;
+    };
+    if let Some(window) = captured.dictation_ax_window.as_ref() {
+        if !window.is_focused_window(pid) {
+            return false;
+        }
+    }
+    if let Some(element) = captured.dictation_element.as_ref() {
+        if !element.is_current() {
+            return false;
+        }
+        if let Some(window) = captured.dictation_ax_window.as_ref() {
+            if !element.belongs_to_window(window) {
+                return false;
+            }
+        }
+    }
+    if target.dictation_position.is_some()
+        && !target_position::unchanged(
+            target.dictation_position,
+            crate::host_document::focused_input_position(),
+        )
+    {
+        return false;
+    }
+    let (is_password, is_read_only) = macos_ax::focused_is_password_or_readonly();
+    !is_password && !is_read_only
+}
+
 pub(crate) fn validate_selection_insertion_target(
     target: &SelectionInsertionTarget,
     expected_selection: &str,
 ) -> SelectionInsertionTargetValidation {
+    use openless_desktop_host::selection::non_native::{self, NonNativeOutcome};
+
     if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return SelectionInsertionTargetValidation::TargetChanged;
     }
@@ -612,25 +684,21 @@ pub(crate) fn validate_selection_insertion_target(
     };
 
     if !target.is_native_bound() {
-        if !material_insertion_target_is_current(target) {
-            return SelectionInsertionTargetValidation::TargetChanged;
-        }
-        let front_now = current_front_app();
-        if captured
-            .front_app
-            .as_deref()
-            .is_some_and(|name| front_now.as_deref() != Some(name))
-        {
-            return SelectionInsertionTargetValidation::TargetChanged;
-        }
-        if !target.captured_via_clipboard {
-            if let Some(current_selection) = read_selection_for_validation() {
-                if !current_selection.is_empty() && current_selection != expected_selection {
-                    return SelectionInsertionTargetValidation::SelectionChanged;
-                }
+        return match non_native::revalidate(
+            expected_selection,
+            target.captured_via_clipboard,
+            &target.original_clipboard,
+            || non_native_paste_is_current(target),
+            read_selection_for_validation,
+            crate::insertion::clipboard_sequence,
+            crate::insertion::capture_selection_via_clipboard_with_receipt,
+        ) {
+            NonNativeOutcome::Valid => SelectionInsertionTargetValidation::Valid,
+            NonNativeOutcome::TargetChanged => SelectionInsertionTargetValidation::TargetChanged,
+            NonNativeOutcome::SelectionChanged => {
+                SelectionInsertionTargetValidation::SelectionChanged
             }
-        }
-        return SelectionInsertionTargetValidation::Valid;
+        };
     }
 
     if !selection_insertion_target_is_current(target) {
@@ -1567,5 +1635,65 @@ mod tests {
             openless_core::InsertOutcome::CopiedFallback
         );
         assert_eq!(fallback_calls, 1);
+    }
+
+    #[test]
+    fn macos_non_native_paste_flags_block_terminals_readonly_and_secure_input() {
+        assert!(non_native_paste_flags_allowed(
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            true,
+            false,
+            false,
+            false,
+            false,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            false,
+            true,
+            false,
+            false,
+            false,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            false,
+            false,
+            true,
+            false,
+            false,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            false,
+            false,
+            false,
+            true,
+            false,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            false,
+            false,
+            false,
+            false,
+            true,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some("com.apple.Terminal"),
+        ));
     }
 }

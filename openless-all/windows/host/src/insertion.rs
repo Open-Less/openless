@@ -425,12 +425,14 @@ fn simulate_windows_copy() -> bool {
 
 struct WindowsSelectionClipboardCapture {
     clipboard: arboard::Clipboard,
+    restored_sequence: Option<u64>,
 }
 
 impl WindowsSelectionClipboardCapture {
     fn new() -> Result<Self, String> {
         Ok(Self {
             clipboard: arboard::Clipboard::new().map_err(|error| error.to_string())?,
+            restored_sequence: None,
         })
     }
 
@@ -501,6 +503,7 @@ impl openless_desktop_host::selection::clipboard_capture::ClipboardCapture
         match owned_clipboard::write_text(text, Some(expected)) {
             Ok(receipt) => {
                 crate::dictation_references::self_write().commit_revision(Some(receipt.revision));
+                self.restored_sequence = Some(receipt.revision);
                 true
             }
             Err(_) => false,
@@ -508,7 +511,7 @@ impl openless_desktop_host::selection::clipboard_capture::ClipboardCapture
     }
 }
 
-pub(crate) fn capture_selection_via_clipboard() -> Result<Option<String>, String> {
+pub(crate) fn capture_selection_via_clipboard_with_receipt() -> Result<(Option<String>, Option<u64>), String> {
     use openless_desktop_host::selection::clipboard_capture::{
         capture_with_restore, ClipboardPollOutcome,
     };
@@ -519,10 +522,15 @@ pub(crate) fn capture_selection_via_clipboard() -> Result<Option<String>, String
     if !post_ok {
         return Err("failed to dispatch copy shortcut".into());
     }
-    match outcome {
-        ClipboardPollOutcome::Captured(text) if !text.is_empty() => Ok(Some(text)),
-        _ => Ok(None),
-    }
+    let text = match outcome {
+        ClipboardPollOutcome::Captured(text) if !text.is_empty() => Some(text),
+        _ => None,
+    };
+    Ok((text, capture.restored_sequence))
+}
+
+pub(crate) fn capture_selection_via_clipboard() -> Result<Option<String>, String> {
+    capture_selection_via_clipboard_with_receipt().map(|(text, _)| text)
 }
 
 fn simulate_windows_paste(shortcut: PasteShortcut) -> Result<(), clipboard_delivery::DispatchError> {

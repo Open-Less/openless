@@ -211,7 +211,7 @@ pub(crate) fn insert_selection_result(
             false,
             crate::types::PasteShortcut::CtrlV,
             expected,
-            || window_target_is_current(target),
+            || non_native_paste_is_current(target),
         );
         return map_selection_paste_status(status, || selection_result_fallback(target, text));
     }
@@ -404,10 +404,89 @@ fn native_input_target_is_current(target: &SelectionInsertionTarget) -> bool {
     }
 }
 
+fn windows_terminal_app(app: Option<&openless_core::app_style_routing::InputApp>) -> bool {
+    const TERMINAL_NAMES: &[&str] = &[
+        "windowsterminal",
+        "wt",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "conhost",
+        "mintty",
+        "alacritty",
+        "wezterm",
+        "wezterm-gui",
+        "kitty",
+        "hyper",
+        "tabby",
+    ];
+    app.is_some_and(|app| {
+        let lower = app.name.trim().to_ascii_lowercase();
+        TERMINAL_NAMES.iter().any(|name| lower == *name)
+    })
+}
+
+fn non_native_destination_matches(
+    captured: WindowsSelectionTarget,
+    current: WindowsSelectionTarget,
+    captured_control: Option<&[i32]>,
+    current_control: Option<&[i32]>,
+    captured_pos: Option<(u64, u64)>,
+    current_pos: Option<(u64, u64)>,
+) -> bool {
+    if !windows_selection_targets_match(captured, current) {
+        return false;
+    }
+    if captured_control.is_some() && !target_position::same_control(captured_control, current_control)
+    {
+        return false;
+    }
+    if captured_pos.is_some() && !target_position::unchanged(captured_pos, current_pos) {
+        return false;
+    }
+    true
+}
+
+fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
+    if target.cancelled.load(std::sync::atomic::Ordering::Acquire)
+        || target.read_only_target
+        || windows_terminal_app(target.windows_app.as_ref())
+    {
+        return false;
+    }
+    let Some(captured) = target.windows else {
+        return false;
+    };
+    let Some(current) = capture_windows_selection_target() else {
+        return false;
+    };
+    let current_control = target
+        .dictation_control
+        .as_ref()
+        .and_then(|_| crate::host_document::focused_input_identity());
+    let current_pos = target
+        .dictation_position
+        .and_then(|_| crate::host_document::focused_input_position());
+    if !non_native_destination_matches(
+        captured,
+        current,
+        target.dictation_control.as_deref(),
+        current_control.as_deref(),
+        target.dictation_position,
+        current_pos,
+    ) {
+        return false;
+    }
+    let (is_password, is_read_only) = crate::host_document::focused_is_password_or_readonly();
+    !is_password && !is_read_only
+}
+
 pub(crate) fn validate_selection_insertion_target(
     target: &SelectionInsertionTarget,
     expected_selection: &str,
 ) -> SelectionInsertionTargetValidation {
+    use openless_desktop_host::selection::non_native::{self, NonNativeOutcome};
+
     if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return SelectionInsertionTargetValidation::TargetChanged;
     }
@@ -416,22 +495,21 @@ pub(crate) fn validate_selection_insertion_target(
     };
 
     if !target.is_native_bound() {
-        let Some(current) = capture_windows_selection_target() else {
-            return SelectionInsertionTargetValidation::TargetUnavailable;
-        };
-        if current.foreground_window != captured.foreground_window
-            || current.foreground_process_id != captured.foreground_process_id
-        {
-            return SelectionInsertionTargetValidation::TargetChanged;
-        }
-        if !target.captured_via_clipboard {
-            if let Some(current_selection) = read_selection_for_validation() {
-                if !current_selection.is_empty() && current_selection != expected_selection {
-                    return SelectionInsertionTargetValidation::SelectionChanged;
-                }
+        return match non_native::revalidate(
+            expected_selection,
+            target.captured_via_clipboard,
+            &target.original_clipboard,
+            || non_native_paste_is_current(target),
+            read_selection_for_validation,
+            crate::insertion::clipboard_sequence,
+            crate::insertion::capture_selection_via_clipboard_with_receipt,
+        ) {
+            NonNativeOutcome::Valid => SelectionInsertionTargetValidation::Valid,
+            NonNativeOutcome::TargetChanged => SelectionInsertionTargetValidation::TargetChanged,
+            NonNativeOutcome::SelectionChanged => {
+                SelectionInsertionTargetValidation::SelectionChanged
             }
-        }
-        return SelectionInsertionTargetValidation::Valid;
+        };
     }
 
     if !selection_insertion_target_is_current(target) {
@@ -829,5 +907,68 @@ mod tests {
             openless_core::InsertOutcome::CopiedFallback
         );
         assert_eq!(fallback_calls, 1);
+    }
+
+    #[test]
+    fn windows_non_native_destination_rejects_control_or_focus_changes_in_same_window() {
+        let captured = windows_target(10);
+        assert!(non_native_destination_matches(
+            captured,
+            captured,
+            Some(&[1, 2]),
+            Some(&[1, 2]),
+            Some((0, 5)),
+            Some((0, 5)),
+        ));
+
+        let mut other_focus = captured;
+        other_focus.focused_window += 1;
+        assert!(!non_native_destination_matches(
+            captured,
+            other_focus,
+            None,
+            None,
+            None,
+            None,
+        ));
+
+        assert!(!non_native_destination_matches(
+            captured,
+            captured,
+            Some(&[1, 2]),
+            Some(&[1, 3]),
+            None,
+            None,
+        ));
+
+        assert!(!non_native_destination_matches(
+            captured,
+            captured,
+            Some(&[1, 2]),
+            None,
+            None,
+            None,
+        ));
+
+        assert!(!non_native_destination_matches(
+            captured,
+            captured,
+            None,
+            None,
+            Some((0, 5)),
+            Some((2, 5)),
+        ));
+    }
+
+    #[test]
+    fn windows_terminal_detection_blocks_clipboard_reprobe_and_paste() {
+        let app = |name: &str| openless_core::app_style_routing::InputApp {
+            id: "id".into(),
+            name: name.into(),
+        };
+        assert!(windows_terminal_app(Some(&app("WindowsTerminal"))));
+        assert!(windows_terminal_app(Some(&app("pwsh"))));
+        assert!(!windows_terminal_app(Some(&app("Code"))));
+        assert!(!windows_terminal_app(None));
     }
 }
