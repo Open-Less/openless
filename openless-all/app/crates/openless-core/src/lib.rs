@@ -168,7 +168,8 @@ pub mod contract {
         MarketplaceMyPackItem, MarketplaceQuery, MarketplaceUploadResult, MicrophoneDevice,
         OAuthDeviceFlow, OAuthPollResult, PlatformApi, ProviderApi, ProviderCheckResult,
         ProviderKind, ProviderModelsResult, ProviderRequest, QaApi, QaInput, QaMessage, QaPhase,
-        QaSnapshot, RemoteInputApi, RemoteInputConfig, RemoteInputStatus, SelectionApi,
+        QaSnapshot, RemoteInputApi, RemoteInputConfig, RemoteInputStatus, RemotePairedDevice,
+        SelectionApi,
         SelectionCapture, SelectionPhase, SelectionPolishRequest, SelectionSnapshot,
         SelectionVoiceApi, SelectionVoiceApplyOutcome, SelectionVoiceApplyTicket,
         SelectionVoiceDisposition, SelectionVoiceEditAction, SelectionVoiceEditPreviewResult,
@@ -375,8 +376,9 @@ pub use qa_service::QaService;
 pub use qa_service::standalone as ask;
 pub use remote_input_service::{
     constant_time_eq, finish_remote_input_connection, validate_pairing_pin, RemoteFrameCodec,
-    RemoteInputService, RemoteStreamSequence, REMOTE_INPUT_MAX_PCM_FRAME_BYTES,
-    REMOTE_INPUT_PAIRING_PIN_LEN,
+    RemoteInputService, RemoteStreamSequence, remote_pairing_qr_payload,
+    REMOTE_INPUT_MAX_PCM_FRAME_BYTES,
+    REMOTE_INPUT_MDNS_SERVICE_TYPE, REMOTE_INPUT_PAIRING_PIN_LEN,
 };
 pub use selection_voice_intent::SelectionVoiceIntent;
 pub use settings::*;

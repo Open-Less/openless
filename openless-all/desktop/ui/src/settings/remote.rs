@@ -4,7 +4,9 @@ use crate::{
     widgets::*,
 };
 use gpui::{prelude::*, *};
-use openless_core::{RemoteInputConfig, credentials::SecretValue};
+use openless_core::{
+    RemoteInputConfig, RemoteInputStatus, RemotePairedDevice, credentials::SecretValue,
+};
 
 #[derive(Default)]
 pub(super) struct Remote {
@@ -14,13 +16,92 @@ pub(super) struct Remote {
     pending: bool,
     generation: u64,
     pub(super) error: Option<String>,
+    /// LAN addresses from `list_local_ips`; fills the QR payload / IP list
+    /// when the status snapshot carries none (older host builds).
+    ips: Vec<String>,
+    ips_pending: bool,
+    devices: Vec<RemotePairedDevice>,
+    devices_pending: bool,
+    revoking: Option<String>,
 }
 impl Remote {
     pub(super) fn leave(&mut self) {
         self.pin = None;
         self.pending = false;
+        self.devices.clear();
+        self.revoking = None;
         self.generation += 1;
     }
+}
+
+/// Payload/matrix stay in `openless-core` (`remote_pairing_qr_payload`) so
+/// they are unit-tested there; the desktop UI only renders the matrix.
+pub(super) use openless_core::remote_pairing_qr_payload as pairing_qr_payload;
+
+fn qr_matrix(payload: &str) -> Option<Vec<Vec<bool>>> {
+    let code = qrcode::QrCode::new(payload.as_bytes()).ok()?;
+    let width = code.width();
+    let colors = code.to_colors();
+    if width == 0 || colors.len() != width * width {
+        return None;
+    }
+    Some(
+        (0..width)
+            .map(|y| {
+                (0..width)
+                    .map(|x| colors[y * width + x] == qrcode::Color::Dark)
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// Renders a QR module matrix on a canvas (quiet zone included, dark runs
+/// coalesced into single quads). Paper stays light in both themes so phone
+/// cameras can scan it regardless of the desktop dark-mode setting.
+fn qr_code_view(matrix: Vec<Vec<bool>>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            let paper = Hsla::from(rgb(0xffffff));
+            let ink = Hsla::from(rgb(0x111111));
+            w.paint_quad(fill(bounds, paper));
+            let n = matrix.len();
+            if n == 0 {
+                return;
+            }
+            let quiet = 2f32;
+            let cells = n as f32 + quiet * 2.;
+            let cell = (f32::from(bounds.size.width) / cells)
+                .min(f32::from(bounds.size.height) / cells);
+            let ox = bounds.origin.x + px((f32::from(bounds.size.width) - cell * cells) / 2.);
+            let oy = bounds.origin.y + px((f32::from(bounds.size.height) - cell * cells) / 2.);
+            for (y, row) in matrix.iter().enumerate() {
+                let mut run_start: Option<usize> = None;
+                for x in 0..=row.len() {
+                    let dark = x < row.len() && row[x];
+                    match (dark, run_start) {
+                        (true, None) => run_start = Some(x),
+                        (false, Some(start)) => {
+                            let origin = point(
+                                ox + px((start as f32 + quiet) * cell),
+                                oy + px((y as f32 + quiet) * cell),
+                            );
+                            w.paint_quad(fill(
+                                Bounds::new(origin, size(px((x - start) as f32 * cell), px(cell))),
+                                ink,
+                            ));
+                            run_start = None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        },
+    )
+    .size(px(168.))
+    .rounded(dp(10.))
+    .flex_shrink_0()
 }
 
 impl Workspace {
@@ -68,6 +149,136 @@ impl Workspace {
                 }
                 s.update_remote(cx);
                 s.load_pairing_code(false, cx);
+            },
+        );
+    }
+    /// 在本机页面打开且服务运行时拉取多网卡 IP 与已配对设备（与配对码同一生命周期）。
+    pub(super) fn load_remote_aux(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Settings
+            || self.settings.sub != "phone"
+            || !self.prefs.remote_input_enabled
+        {
+            return;
+        }
+        let core = self.desktop.core.clone();
+        let running = core
+            .services()
+            .remote_input
+            .status()
+            .is_ok_and(|s| s.running);
+        if !running {
+            return;
+        }
+        let (generation, load_ips, load_devices) = {
+            let state = &mut self.settings.remote;
+            let load_ips = !state.ips_pending && state.ips.is_empty();
+            let load_devices = !state.devices_pending;
+            if load_ips {
+                state.ips_pending = true;
+            }
+            if load_devices {
+                state.devices_pending = true;
+            }
+            (state.generation, load_ips, load_devices)
+        };
+        if load_ips {
+            let api = core.services().remote_input.clone();
+            self.work(
+                cx,
+                async move { Ok(api.list_local_ips().await?) },
+                move |s, result, _cx| {
+                    let state = &mut s.settings.remote;
+                    if state.generation == generation {
+                        state.ips_pending = false;
+                        if let Ok(ips) = result {
+                            state.ips = ips;
+                        }
+                    }
+                },
+            );
+        }
+        if load_devices {
+            let api = core.services().remote_input.clone();
+            self.work(
+                cx,
+                async move { Ok(api.paired_devices().await?) },
+                move |s, result, _cx| {
+                    let state = &mut s.settings.remote;
+                    if state.generation == generation {
+                        state.devices_pending = false;
+                        if let Ok(devices) = result {
+                            state.devices = devices;
+                        }
+                    }
+                },
+            );
+        }
+    }
+    pub(super) fn set_clipboard_sync(&mut self, device_id: String, enabled: bool, cx: &mut Context<Self>) {
+        let core = self.desktop.core.clone();
+        let generation = self.settings.remote.generation;
+        self.work(
+            cx,
+            async move {
+                core.services()
+                    .remote_input
+                    .set_device_clipboard_sync(&device_id, enabled)
+                    .await?;
+                Ok(core.services().remote_input.paired_devices().await?)
+            },
+            move |s, result, cx| {
+                let state = &mut s.settings.remote;
+                if state.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(devices) => state.devices = devices,
+                    Err(error) => {
+                        s.settings.remote.devices_pending = false;
+                        s.toast(error.to_string(), true, cx);
+                        s.load_remote_aux(cx);
+                    }
+                }
+            },
+        );
+    }
+    pub(super) fn revoke_remote_device(&mut self, device_id: String, name: String, cx: &mut Context<Self>) {
+        if self.settings.remote.revoking.is_some() {
+            return;
+        }
+        self.settings.remote.revoking = Some(device_id.clone());
+        let core = self.desktop.core.clone();
+        let generation = self.settings.remote.generation;
+        let toast_name = name.clone();
+        self.work(
+            cx,
+            async move {
+                core.services()
+                    .remote_input
+                    .revoke_paired_device(&device_id)
+                    .await?;
+                Ok(core.services().remote_input.paired_devices().await?)
+            },
+            move |s, result, cx| {
+                let state = &mut s.settings.remote;
+                if state.generation != generation {
+                    return;
+                }
+                state.revoking = None;
+                match result {
+                    Ok(devices) => {
+                        state.devices = devices;
+                        s.toast(
+                            s.lang.fmt(
+                                "settings.remoteInput.deviceRevoked",
+                                &[("name", toast_name)],
+                            ),
+                            false,
+                            cx,
+                        );
+                    }
+                    Err(error) => s.toast(error.to_string(), true, cx),
+                }
             },
         );
     }
@@ -204,6 +415,7 @@ impl Workspace {
         }
         let fingerprint = status
             .ca_fingerprint_sha256
+            .clone()
             .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
         if let Some(hash) = fingerprint {
             let formatted = hash
@@ -254,7 +466,7 @@ impl Workspace {
                 p.red,
             ))
         }
-        for (i, url) in status.urls.into_iter().enumerate() {
+        for (i, url) in status.urls.clone().into_iter().enumerate() {
             let link = format!("{}/cert.mobileconfig", url.trim_end_matches('/'));
             card = card.child(
                 self.setting(
@@ -295,7 +507,89 @@ impl Workspace {
             .as_ref()
             .map(|pin| pin.expose_secret().to_owned())
             .unwrap_or_else(|| "…".into());
-        card.child(
+        // --- 监听 / mDNS / 多网卡状态 + 配对二维码 ---
+        let mut lan_ips: Vec<String> = Vec::new();
+        let mut seen_ip = std::collections::BTreeSet::new();
+        for ip in status.local_ips.iter().chain(state.ips.iter()) {
+            let ip = ip.trim().trim_matches(['[', ']']);
+            if !ip.is_empty() && seen_ip.insert(ip.to_owned()) {
+                lan_ips.push(ip.to_owned());
+            }
+        }
+        let payload = pairing_qr_payload(&status, &pin, &state.ips);
+        let qr = qr_matrix(&payload).map(qr_code_view);
+        let listen_text = self.lang.fmt(
+            "settings.remoteInput.listenRunning",
+            &[
+                ("port", status.port.to_string()),
+                ("count", status.connection_count.to_string()),
+            ],
+        );
+        let mdns_text = if status.mdns_advertised {
+            self.lang.fmt(
+                "settings.remoteInput.mdnsOn",
+                &[(
+                    "service",
+                    status
+                        .mdns_service_type
+                        .clone()
+                        .unwrap_or_else(|| openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.into()),
+                )],
+            )
+        } else {
+            self.t("settings.remoteInput.mdnsOff")
+        };
+        let ips_text = if lan_ips.is_empty() {
+            self.t("settings.remoteInput.noLanIp").to_string()
+        } else {
+            lan_ips.join("  ·  ")
+        };
+        card = card
+            .child(self.setting(
+                "settings.remoteInput.listenStateLabel",
+                "",
+                row()
+                    .gap(dp(8.))
+                    .child(div().size(px(9.)).rounded_full().bg(p.green).flex_shrink_0())
+                    .child(paragraph(listen_text, 13., p.text)),
+            ))
+            .child(self.setting(
+                "settings.remoteInput.mdnsLabel",
+                "",
+                row()
+                    .gap(dp(8.))
+                    .child(paragraph(mdns_text, 13., if status.mdns_advertised { p.text } else { p.muted })),
+            ))
+            .child(
+                self.setting(
+                    "settings.remoteInput.lanIpsLabel",
+                    "",
+                    paragraph(ips_text, 13., p.text),
+                ),
+            )
+            .child(self.setting("settings.remoteInput.qrTitle", "settings.remoteInput.qrHint", {
+                let mut controls = row().gap(dp(14.)).items_center();
+                if let Some(qr) = qr {
+                    controls = controls.child(qr);
+                }
+                controls
+                    .child(
+                        col()
+                            .gap(dp(10.))
+                            .child(paragraph(payload.clone(), 12., p.muted))
+                            .child(
+                                p.button("refresh-qr", self.t("settings.remoteInput.refreshQr"))
+                                    .on_press(self.click(cx, |s, _, cx| {
+                                        s.load_pairing_code(true, cx)
+                                    })),
+                            )
+                            .child(
+                                p.button("copy-qr", self.t("settings.remoteInput.certFingerprintCopy"))
+                                    .on_press(self.click(cx, move |s, _, cx| s.copy(payload.clone(), cx))),
+                            ),
+                    )
+            }));
+        card = card.child(
             self.setting(
                 "settings.remoteInput.pinLabel",
                 "",
@@ -307,8 +601,86 @@ impl Workspace {
                             .on_press(self.click(cx, |s, _, cx| s.load_pairing_code(true, cx))),
                     ),
             ),
-        )
-        .child(paragraph(
+        );
+        // --- 已配对设备（一对一）---
+        card = card.child(paragraph(
+            self.t("settings.remoteInput.devicesTitle"),
+            13.,
+            p.ink,
+        ));
+        if state.devices.is_empty() {
+            card = card.child(paragraph(
+                self.t("settings.remoteInput.noDevices"),
+                13.,
+                p.muted,
+            ));
+        }
+        for device in &state.devices {
+            let device_id = device.id.clone();
+            let device_name = device.name.clone();
+            let status_text = if device.connected {
+                self.t("settings.remoteInput.deviceConnected")
+            } else {
+                self.t("settings.remoteInput.deviceOffline")
+            };
+            let revoking = state.revoking.as_deref() == Some(device.id.as_str());
+            card = card.child(
+                col()
+                    .gap(dp(6.))
+                    .py(dp(8.))
+                    .child(
+                        row()
+                            .gap(dp(10.))
+                            .items_center()
+                            .child(label(device.name.clone(), 14., p.text))
+                            .child(
+                                div()
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(if device.connected { p.green } else { p.idle })
+                                    .flex_shrink_0(),
+                            )
+                            .child(paragraph(status_text, 12., p.muted))
+                            .child(paragraph(device.peer.clone(), 12., p.muted)),
+                    )
+                    .child(self.setting(
+                        "settings.remoteInput.clipboardSyncLabel",
+                        "settings.remoteInput.clipboardSyncDesc",
+                        self.switch_control(
+                            SharedString::from(format!("clipboardSync:{}", device.id)),
+                            self.t("settings.remoteInput.clipboardSyncLabel"),
+                            device.clipboard_sync,
+                            cx,
+                            {
+                                let did = device.id.clone();
+                                move |s, enabled, _, cx| s.set_clipboard_sync(did.clone(), enabled, cx)
+                            },
+                        ),
+                    )),
+            );
+            let _ = (device_id, device_name, revoking);
+            let did = device.id.clone();
+            let dname = device.name.clone();
+            card = card.child(
+                row().gap(dp(10.)).child(
+                    p.button(SharedString::from(format!("revoke:{}", device.id)), self.t("settings.remoteInput.revokeDevice"))
+                        .on_press(self.click(cx, move |s, w, cx| {
+                            let did = did.clone();
+                            let dname = dname.clone();
+                            let title = s.t("settings.remoteInput.revokeDevice");
+                            let message = s.lang.fmt(
+                                "settings.remoteInput.revokeDeviceConfirm",
+                                &[("name", dname.clone())],
+                            );
+                            s.dialog(title, message, s.t("settings.remoteInput.revokeDevice"), vec![], w, cx, move |s, _, _, cx| {
+                                s.confirmed(cx);
+                                s.revoke_remote_device(did.clone(), dname.clone(), cx);
+                            })
+                        })),
+                ),
+            );
+        }
+        card.child(paragraph(
             self.t("settings.remoteInput.securityHint"),
             13.,
             p.muted,
@@ -320,3 +692,4 @@ impl Workspace {
         ))
     }
 }
+

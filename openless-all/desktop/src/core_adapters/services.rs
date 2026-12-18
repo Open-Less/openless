@@ -93,6 +93,12 @@ impl openless_core::RemoteInputRuntimeAdapter for NativeRemoteInputRuntimeAdapte
                 urls: crate::remote_server::access_urls(handle.bound_port),
                 urls_stale: false,
                 ca_fingerprint_sha256: Some(handle.ca_fingerprint_sha256.clone()),
+                mdns_service_type: Some(openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.to_string()),
+                mdns_advertised: handle.mdns_advertised,
+                local_ips: crate::remote_server::local_lan_ips()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
             };
             *server.lock().await = Some(handle);
             Ok(binding)
@@ -111,7 +117,7 @@ impl openless_core::RemoteInputRuntimeAdapter for NativeRemoteInputRuntimeAdapte
 
     fn list_local_ips(&self) -> BoxFuture<'static, Result<Vec<String>, BackendError>> {
         Box::pin(async {
-            Ok(crate::remote_server::local_lan_ipv4s()
+            Ok(crate::remote_server::local_lan_ips()
                 .iter()
                 .map(ToString::to_string)
                 .collect())

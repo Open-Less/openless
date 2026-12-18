@@ -85,6 +85,9 @@ impl RemoteInputRuntimeAdapter for FixtureRemoteRuntime {
                 urls: vec![format!("https://192.168.1.2:{}", config.port)],
                 urls_stale: false,
                 ca_fingerprint_sha256,
+                mdns_service_type: None,
+                mdns_advertised: false,
+                local_ips: vec!["192.168.1.2".to_string()],
             })
         })
     }

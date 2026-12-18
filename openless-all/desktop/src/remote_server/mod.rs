@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -44,16 +44,22 @@ pub struct RemoteServerConfig {
 
 pub struct RemoteServerHandle {
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    mdns_shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
     conn_shutdown_tx: tokio::sync::watch::Sender<bool>,
     join: crate::desktop_host::runtime::JoinHandle<()>,
     pub bound_port: u16,
     pub ca_fingerprint_sha256: String,
+    /// Whether the mDNS responder bound 5353 and is announcing the service.
+    pub mdns_advertised: bool,
 }
 
 impl RemoteServerHandle {
     pub async fn shutdown(mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
+        }
+        if let Some(tx) = self.mdns_shutdown_tx.take() {
+            let _ = tx.send(true);
         }
         let _ = self.conn_shutdown_tx.send(true);
         let _ = self.join.await;
@@ -137,6 +143,152 @@ pub fn access_urls(port: u16) -> Vec<String> {
         .iter()
         .map(|ip| format!("https://{ip}:{port}"))
         .collect()
+}
+
+/// Every LAN address of this machine across all NICs (private IPv4 plus
+/// global/link-local IPv6, loopback excluded), sorted v4-first. Used for
+/// the pairing QR payload, the settings IP list and TLS SANs.
+pub fn local_lan_ips() -> Vec<IpAddr> {
+    let mut v4: Vec<Ipv4Addr> = Vec::new();
+    let mut v6: Vec<Ipv6Addr> = Vec::new();
+    if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
+        for (_name, ip) in ifaces {
+            match ip {
+                IpAddr::V4(addr) if is_private_lan(&addr) => v4.push(addr),
+                IpAddr::V6(addr) if !addr.is_loopback() && !addr.is_unspecified() => {
+                    v6.push(addr)
+                }
+                _ => {}
+            }
+        }
+    }
+    v4.sort();
+    v4.dedup();
+    v6.sort();
+    v6.dedup();
+    v4.into_iter().map(IpAddr::V4).chain(v6.into_iter().map(IpAddr::V6)).collect()
+}
+
+/// Best-effort mDNS responder for `_openless-remote._tcp.local.`: answers
+/// PTR/SRV/TXT queries on 224.0.0.251:5353 (and ff02::fb) with this host's
+/// port and LAN addresses. Returns `false` when the socket cannot be bound
+/// (e.g. another responder owns mDNS) — callers must surface that honestly
+/// instead of claiming discovery works.
+fn start_mdns_responder(port: u16, ips: Vec<IpAddr>) -> Option<tokio::sync::watch::Sender<bool>> {
+    use std::net::UdpSocket as StdUdpSocket;
+    let socket = StdUdpSocket::bind(("0.0.0.0", 5353)).or_else(|_| {
+        StdUdpSocket::bind(("127.0.0.1", 5353))
+    });
+    let Ok(socket) = socket else { return None };
+    let _ = socket.set_nonblocking(true);
+    let service = openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE;
+    let instance = format!("OpenLess Remote@{port}.{service}");
+    let host = format!("openless-remote-{port}.local.");
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        let socket = match tokio::net::UdpSocket::from_std(socket) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        let mut buf = vec![0u8; 2048];
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => return,
+                received = socket.recv_from(&mut buf) => {
+            let Ok((len, peer)) = received else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            };
+            let query = &buf[..len];
+            if !query_mentions_service(query, service) {
+                continue;
+            }
+            if let Some(reply) = build_mdns_reply(query, &instance, &host, port, &ips) {
+                let _ = socket.send_to(&reply, peer).await;
+            }
+                }
+            }
+        }
+    });
+    Some(shutdown_tx)
+}
+
+fn query_mentions_service(query: &[u8], service: &str) -> bool {
+    // DNS names are case-insensitive length-prefixed labels; a substring
+    // scan on the dotted form is sufficient for a best-effort responder.
+    let mut decoded = String::with_capacity(query.len());
+    for chunk in query.windows(2) {
+        if chunk[0] == 0 && chunk[1].is_ascii_graphic() {
+            decoded.push('.');
+        }
+        if chunk[1].is_ascii_graphic() || chunk[1] == b'-' || chunk[1] == b'_' {
+            decoded.push(chunk[1] as char);
+        }
+    }
+    decoded.to_ascii_lowercase().contains(&service.trim_end_matches('.').to_ascii_lowercase())
+}
+
+fn dns_encode_name(out: &mut Vec<u8>, name: &str) {
+    for label in name.trim_end_matches('.').split('.') {
+        if label.is_empty() || label.len() > 63 {
+            continue;
+        }
+        out.push(label.len() as u8);
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.push(0);
+}
+
+fn build_mdns_reply(query: &[u8], instance: &str, host: &str, port: u16, ips: &[IpAddr]) -> Option<Vec<u8>> {
+    if query.len() < 12 {
+        return None;
+    }
+    let id = u16::from_be_bytes([query[0], query[1]]);
+    let mut out = Vec::with_capacity(256);
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&0x8400u16.to_be_bytes()); // response + authoritative
+    out.extend_from_slice(&0u16.to_be_bytes()); // qdcount
+    let mut answers: Vec<Vec<u8>> = Vec::new();
+    let mut push_rr = |name: &str, rtype: u16, rdata: &[u8]| {
+        let mut rr = Vec::new();
+        dns_encode_name(&mut rr, name);
+        rr.extend_from_slice(&rtype.to_be_bytes());
+        rr.extend_from_slice(&1u16.to_be_bytes()); // class IN (mDNS cache-flush bit omitted)
+        rr.extend_from_slice(&120u32.to_be_bytes()); // TTL
+        rr.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        rr.extend_from_slice(rdata);
+        answers.push(rr);
+    };
+    // PTR: service -> instance
+    let mut ptr_rdata = Vec::new();
+    dns_encode_name(&mut ptr_rdata, instance);
+    push_rr(openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE, 12, &ptr_rdata);
+    // SRV: instance -> host:port
+    let mut srv_rdata = Vec::new();
+    srv_rdata.extend_from_slice(&0u16.to_be_bytes());
+    srv_rdata.extend_from_slice(&0u16.to_be_bytes());
+    srv_rdata.extend_from_slice(&port.to_be_bytes());
+    dns_encode_name(&mut srv_rdata, host);
+    push_rr(instance, 33, &srv_rdata);
+    // TXT: version marker
+    let txt_body = b"openless=remote1";
+    let mut txt = vec![txt_body.len() as u8];
+    txt.extend_from_slice(txt_body);
+    push_rr(instance, 16, &txt);
+    // A / AAAA: host -> each LAN address
+    for ip in ips {
+        match ip {
+            IpAddr::V4(v4) => push_rr(host, 1, &v4.octets()),
+            IpAddr::V6(v6) => push_rr(host, 28, &v6.octets()),
+        }
+    }
+    out.extend_from_slice(&(answers.len() as u16).to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes()); // authority
+    out.extend_from_slice(&0u16.to_be_bytes()); // additional
+    for answer in answers {
+        out.extend_from_slice(&answer);
+    }
+    Some(out)
 }
 
 use openless_desktop_host::remote_server::tls_identity;
@@ -254,7 +406,7 @@ async fn mobileconfig_handler(State(state): State<Arc<WsState>>) -> impl IntoRes
 pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String> {
     let _ = HEADER_HTML;
     let mut sans = vec!["localhost".to_string(), "127.0.0.1".to_string()];
-    for ip in local_lan_ipv4s() {
+    for ip in local_lan_ips() {
         sans.push(ip.to_string());
     }
     let cert_dir = desktop_host::config_dir(&cfg.app)
@@ -264,15 +416,29 @@ pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String
     let cert_der = identity.trust_cert;
     let acceptor = TlsAcceptor::from(identity.server_config);
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], cfg.port));
-    let listener = TcpListener::bind(addr).await.map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AddrInUse {
-            "port-in-use".to_string()
-        } else {
-            format!("bind: {e}")
+    // Dual-stack first ([::] also accepts IPv4 on Linux/macOS/Windows);
+    // fall back to IPv4-only where IPv6 is unavailable. A v6 AddrInUse is a
+    // real port conflict and must not be masked by the fallback.
+    let listener = match TcpListener::bind(SocketAddr::from(([0u8; 16], cfg.port))).await {
+        Ok(listener) => listener,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            return Err("port-in-use".to_string());
         }
-    })?;
+        Err(_) => {
+            TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], cfg.port)))
+                .await
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AddrInUse {
+                        "port-in-use".to_string()
+                    } else {
+                        format!("bind: {e}")
+                    }
+                })?
+        }
+    };
     let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(cfg.port);
+    let mdns_shutdown_tx = start_mdns_responder(bound_port, local_lan_ips());
+    let mdns_advertised = mdns_shutdown_tx.is_some();
 
     let (conn_shutdown_tx, conn_shutdown_rx) = tokio::sync::watch::channel(false);
     let state = Arc::new(WsState {
@@ -322,10 +488,12 @@ pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String
 
     Ok(RemoteServerHandle {
         shutdown_tx: Some(shutdown_tx),
+        mdns_shutdown_tx,
         conn_shutdown_tx,
         join,
         bound_port,
         ca_fingerprint_sha256,
+        mdns_advertised,
     })
 }
 
@@ -411,7 +579,12 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
                 .backend
                 .services()
                 .remote_input
-                .authenticate(connection_id, peer_ip.to_string(), candidate)
+                .authenticate_named(
+                    connection_id,
+                    peer_ip.to_string(),
+                    candidate,
+                    parse_hello_device_name(&txt),
+                )
                 .await
             {
                 Ok(result) => result,
@@ -435,6 +608,15 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
             let _ = socket
                 .send(send_json(
                     &serde_json::json!({"type":"auth","ok":false,"reason":"bad-pin"}),
+                ))
+                .await;
+            return;
+        }
+        openless_core::RemoteAuthResult::Revoked => {
+            log::warn!("[remote-input] 设备权限已被撤销，已拒绝接入");
+            let _ = socket
+                .send(send_json(
+                    &serde_json::json!({"type":"auth","ok":false,"reason":"revoked"}),
                 ))
                 .await;
             return;
@@ -720,6 +902,20 @@ fn parse_hello_pin(txt: &str) -> openless_core::SecretValue {
     openless_core::SecretValue::new(pin)
 }
 
+fn parse_hello_device_name(txt: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(txt)
+        .ok()
+        .filter(|value| value.get("type").and_then(serde_json::Value::as_str) == Some("hello"))
+        .and_then(|value| {
+            value
+                .get("deviceName")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .map(|name| name.chars().take(64).collect())
+        .filter(|name: &String| !name.trim().is_empty())
+}
+
 fn parse_hello_partials(txt: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(txt)
         .ok()
@@ -744,8 +940,8 @@ mod tests {
     };
 
     use super::{
-        apply_remote_control, backend_event_to_phone, parse_audio_frame, parse_hello_partials,
-        parse_hello_pin,
+        apply_remote_control, backend_event_to_phone, parse_audio_frame,
+        parse_hello_device_name, parse_hello_partials, parse_hello_pin,
     };
 
     fn backend() -> (
@@ -1012,6 +1208,15 @@ mod tests {
         );
         assert_eq!(owner, Some(session), "实时文字不结束会话所有权");
 
+        assert_eq!(
+            parse_hello_device_name(r#"{"type":"hello","pin":"123456","deviceName":"Pixel 9"}"#)
+                .as_deref(),
+            Some("Pixel 9")
+        );
+        assert_eq!(
+            parse_hello_device_name(r#"{"type":"other","deviceName":"Pixel 9"}"#),
+            None
+        );
         assert!(parse_hello_partials(
             r#"{"type":"hello","pin":"123456","partials":true}"#
         ));

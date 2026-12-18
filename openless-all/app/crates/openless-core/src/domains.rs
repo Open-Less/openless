@@ -1402,6 +1402,16 @@ pub struct RemoteInputStatus {
     pub connection_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_session_id: Option<SessionId>,
+    /// Bonjour/mDNS service type advertised on the LAN, e.g.
+    /// `_openless-remote._tcp.local.`; `None` until a host advertises it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mdns_service_type: Option<String>,
+    /// Whether the mDNS responder is currently announcing the service.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mdns_advertised: bool,
+    /// Every LAN address the listener is reachable on (IPv4 and IPv6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_ips: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1417,6 +1427,10 @@ pub enum RemoteAuthResult {
     Ok,
     BadPin,
     Locked,
+    /// This peer was explicitly revoked in the desktop UI; refuse even a
+    /// correct PIN until the user pairs again (regenerating the PIN or a
+    /// fresh successful pair clears the revocation).
+    Revoked,
 }
 
 pub struct RemoteInputServerConfig {
@@ -1429,6 +1443,32 @@ pub struct RemoteInputServerBinding {
     pub urls: Vec<String>,
     pub urls_stale: bool,
     pub ca_fingerprint_sha256: Option<String>,
+    /// mDNS service type the host is announcing (`_openless-remote._tcp.local.`).
+    pub mdns_service_type: Option<String>,
+    /// Whether mDNS advertisement actually started; hosts without a responder
+    /// report `false` instead of silently claiming discovery works.
+    pub mdns_advertised: bool,
+    /// All LAN addresses (v4 + v6) the listener is reachable on.
+    pub local_ips: Vec<String>,
+}
+
+/// One phone that completed pairing (one-time PIN) at least once. Devices are
+/// kept across disconnects so the desktop UI can list them and revoke a
+/// single device without touching the others; `connected` reflects the live
+/// connection owned by `connection_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePairedDevice {
+    pub id: String,
+    pub name: String,
+    pub peer: String,
+    pub connected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<SessionId>,
+    /// Per-device opt-in (default off): sync clipboard text with this phone.
+    #[serde(default)]
+    pub clipboard_sync: bool,
+    pub paired_at_unix_ms: i64,
 }
 
 /// Native transport and shared-dictation bridge. TLS, sockets, H5 assets and
@@ -1509,10 +1549,50 @@ pub trait RemoteInputApi: Send + Sync {
     }
     fn authenticate(
         &self,
-        _connection_id: SessionId,
-        _peer: String,
-        _pin: crate::credentials::SecretValue,
+        connection_id: SessionId,
+        peer: String,
+        pin: crate::credentials::SecretValue,
     ) -> BoxFuture<'static, Result<RemoteAuthResult, BackendError>> {
+        self.authenticate_named(connection_id, peer, pin, None)
+    }
+    /// Authenticate a pairing attempt while optionally naming the device
+    /// (from the phone's `hello` message). Hosts that only implement
+    /// [`Self::authenticate`] keep working: the default delegates there and
+    /// the service derives a placeholder name from the peer address.
+    fn authenticate_named(
+        &self,
+        connection_id: SessionId,
+        peer: String,
+        pin: crate::credentials::SecretValue,
+        _device_name: Option<String>,
+    ) -> BoxFuture<'static, Result<RemoteAuthResult, BackendError>> {
+        let _ = (connection_id, peer, pin);
+        unsupported("remote input")
+    }
+    /// Paired devices for the settings UI. The default (hosts/core stubs
+    /// without a device registry) reports an empty list rather than failing,
+    /// so older hosts degrade to "no devices" instead of an error banner.
+    fn paired_devices(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<RemotePairedDevice>, BackendError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Revoke one paired device: forget it and drop its live connection, if
+    /// any. Other devices are unaffected.
+    fn revoke_paired_device(
+        &self,
+        _device_id: &str,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        unsupported("remote input")
+    }
+    /// Toggle clipboard sync for one device (default off). Turning it on for
+    /// an unknown device is an error, so the UI cannot resurrect a revoked
+    /// device by flipping a stale switch.
+    fn set_device_clipboard_sync(
+        &self,
+        _device_id: &str,
+        _enabled: bool,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
         unsupported("remote input")
     }
     fn disconnect(
@@ -2525,6 +2605,9 @@ mod tests {
             locale: "zh-CN".into(),
             connection_count: 1,
             active_session_id: Some(SessionId::new()),
+            mdns_service_type: None,
+            mdns_advertised: false,
+            local_ips: vec![],
         };
         let serialized = serde_json::to_string(&status).unwrap();
         assert!(!serialized.contains("pin"));

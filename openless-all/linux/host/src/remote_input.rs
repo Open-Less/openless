@@ -98,6 +98,11 @@ impl RemoteInputRuntimeAdapter for LinuxRemoteInputRuntime {
                 urls: access_urls(handle.bound_port),
                 urls_stale: false,
                 ca_fingerprint_sha256: Some(handle.ca_fingerprint_sha256.clone()),
+                mdns_service_type: Some(
+                    openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.to_string(),
+                ),
+                mdns_advertised: handle.mdns_advertised,
+                local_ips: local_lan_ips(),
             };
             *server.lock().await = Some(handle);
             Ok(binding)
@@ -115,7 +120,7 @@ impl RemoteInputRuntimeAdapter for LinuxRemoteInputRuntime {
     }
 
     fn list_local_ips(&self) -> BoxFuture<'static, Result<Vec<String>, BackendError>> {
-        Box::pin(async { Ok(local_lan_ipv4s()) })
+        Box::pin(async { Ok(local_lan_ips()) })
     }
 
     fn start_audio_session(
@@ -188,7 +193,7 @@ use axum::{
 #[cfg(target_os = "linux")]
 use hyper_util::rt::{TokioExecutor, TokioIo};
 #[cfg(target_os = "linux")]
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 #[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
@@ -216,10 +221,12 @@ const AUDIO_IDLE_TIMEOUT_SECS: u64 = 15;
 #[cfg(target_os = "linux")]
 struct LinuxRemoteServerHandle {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    mdns_shutdown: Option<tokio::sync::watch::Sender<bool>>,
     connections_shutdown: tokio::sync::watch::Sender<bool>,
     join: tokio::task::JoinHandle<()>,
     bound_port: u16,
     ca_fingerprint_sha256: String,
+    mdns_advertised: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -227,6 +234,9 @@ impl LinuxRemoteServerHandle {
     async fn shutdown(mut self) {
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
+        }
+        if let Some(mdns) = self.mdns_shutdown.take() {
+            let _ = mdns.send(true);
         }
         let _ = self.connections_shutdown.send(true);
         let _ = self.join.await;
@@ -237,6 +247,7 @@ impl LinuxRemoteServerHandle {
 struct LinuxRemoteServerHandle {
     bound_port: u16,
     ca_fingerprint_sha256: String,
+    mdns_advertised: bool,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -273,6 +284,123 @@ fn local_lan_ipv4s() -> Vec<String> {
 #[cfg(not(target_os = "linux"))]
 fn local_lan_ipv4s() -> Vec<String> {
     Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn local_lan_ips() -> Vec<String> {
+    let mut v4: Vec<Ipv4Addr> = Vec::new();
+    let mut v6: Vec<Ipv6Addr> = Vec::new();
+    for (_, address) in local_ip_address::list_afinet_netifas().unwrap_or_default() {
+        match address {
+            IpAddr::V4(addr) if is_private_lan(addr) => v4.push(addr),
+            IpAddr::V6(addr) if !addr.is_loopback() && !addr.is_unspecified() => v6.push(addr),
+            _ => {}
+        }
+    }
+    v4.sort();
+    v4.dedup();
+    v6.sort();
+    v6.dedup();
+    v4.into_iter()
+        .map(|a| a.to_string())
+        .chain(v6.into_iter().map(|a| a.to_string()))
+        .collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn local_lan_ips() -> Vec<String> {
+    Vec::new()
+}
+
+/// Best-effort `_openless-remote._tcp.local.` responder (see desktop host).
+/// Returns the shutdown sender when 5353 could be bound, else `None`.
+#[cfg(target_os = "linux")]
+fn start_mdns_responder(port: u16, ips: Vec<String>) -> Option<tokio::sync::watch::Sender<bool>> {
+    use std::net::UdpSocket as StdUdpSocket;
+    let socket = StdUdpSocket::bind(("0.0.0.0", 5353))
+        .or_else(|_| StdUdpSocket::bind(("127.0.0.1", 5353)))
+        .ok()?;
+    let _ = socket.set_nonblocking(true);
+    let socket = tokio::net::UdpSocket::from_std(socket).ok()?;
+    let service = openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE;
+    let instance = format!("OpenLess Remote@{port}.{service}");
+    let host = format!("openless-remote-{port}.local.");
+    let (tx, mut rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 2048];
+        loop {
+            tokio::select! {
+                _ = rx.changed() => return,
+                received = socket.recv_from(&mut buf) => {
+                    let Ok((len, peer)) = received else { continue };
+                    if let Some(reply) = build_mdns_reply(&buf[..len], service, &instance, &host, port, &ips) {
+                        let _ = socket.send_to(&reply, peer).await;
+                    }
+                }
+            }
+        }
+    });
+    Some(tx)
+}
+
+#[cfg(target_os = "linux")]
+fn mdns_encode_name(out: &mut Vec<u8>, name: &str) {
+    for label in name.trim_end_matches('.').split('.') {
+        if label.is_empty() || label.len() > 63 { continue; }
+        out.push(label.len() as u8);
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.push(0);
+}
+
+#[cfg(target_os = "linux")]
+fn build_mdns_reply(query: &[u8], service: &str, instance: &str, host: &str, port: u16, ips: &[String]) -> Option<Vec<u8>> {
+    use std::net::IpAddr as StdIpAddr;
+    if query.len() < 12 { return None; }
+    let mut decoded = String::new();
+    for w in query.windows(2) {
+        if w[0] == 0 && w[1].is_ascii_graphic() { decoded.push('.'); }
+        if w[1].is_ascii_graphic() || w[1] == b'-' || w[1] == b'_' { decoded.push(w[1] as char); }
+    }
+    if !decoded.to_ascii_lowercase().contains(&service.trim_end_matches('.').to_ascii_lowercase()) {
+        return None;
+    }
+    let mut answers: Vec<Vec<u8>> = Vec::new();
+    let mut rr = |name: &str, rtype: u16, rdata: &[u8]| {
+        let mut rec = Vec::new();
+        mdns_encode_name(&mut rec, name);
+        rec.extend_from_slice(&rtype.to_be_bytes());
+        rec.extend_from_slice(&1u16.to_be_bytes());
+        rec.extend_from_slice(&120u32.to_be_bytes());
+        rec.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        rec.extend_from_slice(rdata);
+        answers.push(rec);
+    };
+    let mut ptr = Vec::new();
+    mdns_encode_name(&mut ptr, instance);
+    rr(service, 12, &ptr);
+    let mut srv = Vec::new();
+    srv.extend_from_slice(&0u16.to_be_bytes());
+    srv.extend_from_slice(&0u16.to_be_bytes());
+    srv.extend_from_slice(&port.to_be_bytes());
+    mdns_encode_name(&mut srv, host);
+    rr(instance, 33, &srv);
+    for raw in ips {
+        match raw.parse::<StdIpAddr>() {
+            Ok(StdIpAddr::V4(v4)) => rr(host, 1, &v4.octets()),
+            Ok(StdIpAddr::V6(v6)) => rr(host, 28, &v6.octets()),
+            Err(_) => {}
+        }
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&query[0..2]);
+    out.extend_from_slice(&0x8400u16.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&(answers.len() as u16).to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    for a in answers { out.extend_from_slice(&a); }
+    Some(out)
 }
 
 #[cfg(target_os = "linux")]
@@ -421,13 +549,21 @@ async fn start_server(
     let ca_fingerprint_sha256 = identity.ca_fingerprint_sha256;
     let cert_der = identity.trust_cert;
     let acceptor = TlsAcceptor::from(identity.server_config);
-    let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
-        .await
-        .map_err(|error| remote_platform_error(format!("remote input bind failed: {error}")))?;
+    let listener = match TcpListener::bind(SocketAddr::from(([0u8; 16], port))).await {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            return Err(remote_platform_error("port-in-use".to_string()));
+        }
+        Err(_) => TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
+            .await
+            .map_err(|error| remote_platform_error(format!("remote input bind failed: {error}")))?,
+    };
     let bound_port = listener
         .local_addr()
         .map(|address| address.port())
         .unwrap_or(port);
+    let mdns_shutdown = start_mdns_responder(bound_port, local_lan_ips());
+    let mdns_advertised = mdns_shutdown.is_some();
     let (connections_shutdown, receiver) = tokio::sync::watch::channel(false);
     let state = Arc::new(WebState {
         backend,
@@ -466,10 +602,12 @@ async fn start_server(
     });
     Ok(LinuxRemoteServerHandle {
         shutdown: Some(shutdown),
+        mdns_shutdown,
         connections_shutdown,
         join,
         bound_port,
         ca_fingerprint_sha256,
+        mdns_advertised,
     })
 }
 
@@ -495,7 +633,12 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
                 .backend
                 .services()
                 .remote_input
-                .authenticate(connection_id, peer.to_string(), hello_pin(&text))
+                .authenticate_named(
+                    connection_id,
+                    peer.to_string(),
+                    hello_pin(&text),
+                    hello_device_name(&text),
+                )
                 .await
         }
         _ => return,
@@ -505,6 +648,7 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
         openless_core::RemoteAuthResult::Ok => (true, None),
         openless_core::RemoteAuthResult::BadPin => (false, Some("bad-pin")),
         openless_core::RemoteAuthResult::Locked => (false, Some("locked")),
+        openless_core::RemoteAuthResult::Revoked => (false, Some("revoked")),
     };
     let _ = socket
         .send(json_message(serde_json::json!({
@@ -652,6 +796,20 @@ fn hello_pin(text: &str) -> SecretValue {
         })
         .unwrap_or_default();
     SecretValue::new(pin)
+}
+
+fn hello_device_name(text: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .filter(|value| value.get("type").and_then(serde_json::Value::as_str) == Some("hello"))
+        .and_then(|value| {
+            value
+                .get("deviceName")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .map(|name| name.chars().take(64).collect())
+        .filter(|name: &String| !name.trim().is_empty())
 }
 
 #[cfg(target_os = "linux")]

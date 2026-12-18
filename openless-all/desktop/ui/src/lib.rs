@@ -1,3 +1,5 @@
+#![recursion_limit = "4096"]
+
 pub use openless_ask_host::files::run_pdf_worker_if_requested;
 
 mod legacy;
