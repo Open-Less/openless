@@ -224,12 +224,22 @@ impl Workspace {
         );
     }
     fn assign(&mut self, assignment: Option<Assignment>, cx: &mut Context<Self>) {
+        self.assign_with(assignment, |_, _| {}, cx);
+    }
+
+    fn assign_with(
+        &mut self,
+        assignment: Option<Assignment>,
+        on_success: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.packs.route_busy {
             return;
         }
         self.packs.route_busy = true;
         self.packs.route_revision += 1;
         let core = self.desktop.core.clone();
+        let mut on_success = Some(on_success);
         self.work(
             cx,
             async move {
@@ -238,10 +248,15 @@ impl Workspace {
                     None => core.clear_input_app_history()?,
                 })
             },
-            |s, result, cx| {
+            move |s, result, cx| {
                 s.packs.route_busy = false;
                 match result {
-                    Ok(routing) => s.show_routes(routing, cx),
+                    Ok(routing) => {
+                        s.show_routes(routing, cx);
+                        if let Some(cb) = on_success.take() {
+                            cb(s, cx);
+                        }
+                    }
                     Err(error) => s.toast(error.to_string(), true, cx),
                 }
             },
@@ -577,27 +592,39 @@ impl Workspace {
                                             )
                                             .when_some(old, |d, name| d.child(p.badge(name)))
                                             .on_press(s.click(cx, move |s, _, cx| {
-                                                s.assign(Some(assignment.clone()), cx);
-                                                if !checked && prev_category.is_some() {
-                                                    let revert = Assignment::Membership {
-                                                        member_id: member_id.clone(),
-                                                        category: prev_category.clone(),
-                                                    };
-                                                    let msg = s.lang.fmt(
-                                                        "desktop.appMoved",
-                                                        &[
-                                                            ("app", app_name.clone()),
-                                                            ("target", target_name.clone()),
-                                                        ],
-                                                    );
-                                                    s.toast_undo(
-                                                        msg,
-                                                        std::rc::Rc::new(move |s, _, cx| {
-                                                            s.assign(Some(revert.clone()), cx);
-                                                        }),
-                                                        cx,
-                                                    );
-                                                }
+                                                let revert_category = prev_category.clone();
+                                                let member_id = member_id.clone();
+                                                let app_name = app_name.clone();
+                                                let target_name = target_name.clone();
+                                                s.assign_with(
+                                                    Some(assignment.clone()),
+                                                    move |s, cx| {
+                                                        if !checked && revert_category.is_some() {
+                                                            let revert = Assignment::Membership {
+                                                                member_id,
+                                                                category: revert_category,
+                                                            };
+                                                            let msg = s.lang.fmt(
+                                                                "desktop.appMoved",
+                                                                &[
+                                                                    ("app", app_name),
+                                                                    ("target", target_name),
+                                                                ],
+                                                            );
+                                                            s.toast_undo(
+                                                                msg,
+                                                                std::rc::Rc::new(move |s, _, cx| {
+                                                                    s.assign(
+                                                                        Some(revert.clone()),
+                                                                        cx,
+                                                                    );
+                                                                }),
+                                                                cx,
+                                                            );
+                                                        }
+                                                    },
+                                                    cx,
+                                                );
                                             })),
                                     ),
                                 )
