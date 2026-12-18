@@ -3,6 +3,54 @@ use crate::actions::Field;
 use std::time::Duration;
 
 impl Workspace {
+    pub(crate) fn saved_polish_for(&self, id: &str) -> Option<&Polished> {
+        self.history.saved_polishes.get(id).and_then(|v| v.first())
+    }
+
+    pub(crate) fn save_background_polish(&mut self, id: &str, polished: Polished) {
+        if !self.history.saved_polishes.contains_key(id) && self.history.saved_polishes.len() >= 32 {
+            if let Some(evict) = self.history.saved_polishes.keys().next().cloned() {
+                self.history.saved_polishes.remove(&evict);
+            }
+        }
+        let entries = self
+            .history
+            .saved_polishes
+            .entry(id.to_owned())
+            .or_default();
+        entries.retain(|r| r.text != polished.text || r.pack != polished.pack);
+        entries.insert(0, polished);
+        entries.truncate(8);
+    }
+
+    pub(crate) fn open_polished_record(
+        &mut self,
+        id: &str,
+        polished: Polished,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_background_polish(id, polished.clone());
+        self.open_record_by_id(id, cx);
+        if self.selected.as_deref() == Some(id) {
+            let state = self.history.polish.get_or_insert_with(|| Polishing {
+                pack: polished.pack.clone(),
+                results: Vec::new(),
+                error: None,
+            });
+            state.pack = polished.pack.clone();
+            if state
+                .results
+                .first()
+                .is_none_or(|r| r.text != polished.text || r.pack != polished.pack)
+            {
+                state.results.insert(0, polished);
+            }
+            self.history.tab = Tab::Polish;
+            self.history.content.set_offset(Point::default());
+            cx.notify();
+        }
+    }
+
     pub(super) fn repolish(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.history.pending.is_some() {
             return;
@@ -52,12 +100,18 @@ impl Workspace {
                     let open_id = target_id.clone();
                     match result {
                         Ok(text) => {
+                            let polished = Polished {
+                                text: text.clone().into(),
+                                pack: pack.clone(),
+                                title: title.clone(),
+                            };
+                            s.save_background_polish(&open_id, polished.clone());
                             let done_msg = s.t("desktop.repolishDone");
                             let text_preview: String = text.chars().take(120).collect();
                             let open_cb: std::rc::Rc<
                                 dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
                             > = std::rc::Rc::new(move |s, _, cx| {
-                                s.open_record_by_id(&open_id, cx);
+                                s.open_polished_record(&open_id, polished.clone(), cx);
                             });
                             let _ = s.finish_progress_toast(
                                 progress_id,
@@ -195,6 +249,7 @@ impl Workspace {
                     Ok(_) => {
                         s.history.tab = Tab::Result;
                         s.history.polish = None;
+                        s.history.saved_polishes.remove(&undo_id);
                         if let Some((prev_text, prev_pack)) = previous {
                             let undo_id = undo_id.clone();
                             s.toast_undo(

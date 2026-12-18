@@ -227,6 +227,13 @@ impl NotificationOverlay {
         self.items.iter().filter(|i| i.in_inbox).count()
     }
 
+    pub(crate) fn id_for_key(&self, key: &str) -> Option<u64> {
+        self.items
+            .iter()
+            .find(|i| i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key))
+            .map(|i| i.id)
+    }
+
     pub(crate) fn inbox_open(&self) -> bool {
         self.inbox_open
     }

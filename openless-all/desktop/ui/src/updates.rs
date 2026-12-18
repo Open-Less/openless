@@ -119,7 +119,7 @@ impl Workspace {
         cx.notify()
     }
 
-    fn notify_available_update(
+    pub(crate) fn notify_available_update(
         &mut self,
         release: Release,
         channel: UpdateChannel,
@@ -162,6 +162,26 @@ impl Workspace {
         .action(crate::notifications::NotifAction::primary(
             action_label,
             Rc::new(|s, w, cx| {
+                if s.has_dialog() || s.updates.transfer.is_some() {
+                    if let Some((rel, ch)) = s.updates.pending_release.take() {
+                        s.updates.offer = Some((
+                            Release {
+                                version: rel.version.clone(),
+                                notes: rel.notes.clone(),
+                                package: rel.package.clone(),
+                            },
+                            false,
+                            ch,
+                        ));
+                        s.notify_available_update(rel, ch, cx);
+                    }
+                    s.toast_status(
+                        s.t("desktop.updateBusy"),
+                        crate::toast::ToastTone::Warning,
+                        cx,
+                    );
+                    return;
+                }
                 if let Some((rel, ch)) = s.updates.pending_release.take() {
                     s.present_update_dialog(rel, ch, w, cx);
                 }

@@ -28,10 +28,10 @@ enum Tab {
     Recognition,
 }
 #[derive(Clone)]
-struct Polished {
-    text: SharedString,
-    pack: String,
-    title: SharedString,
+pub(crate) struct Polished {
+    pub(crate) text: SharedString,
+    pub(crate) pack: String,
+    pub(crate) title: SharedString,
 }
 #[derive(Default)]
 struct Polishing {
@@ -61,6 +61,7 @@ pub struct History {
     reveal: bool,
     playing: Option<Clip>,
     polish: Option<Polishing>,
+    saved_polishes: HashMap<String, Vec<Polished>>,
     recognition: Option<Result<SharedString, SharedString>>,
     pending: Option<Pending>,
     generation: u64,
@@ -884,6 +885,13 @@ impl Workspace {
         if self.selected.as_ref() != Some(&r.id) {
             self.history.reset_record(&self.desktop.core);
             self.selected = Some(r.id.clone());
+            if let Some(saved) = self.history.saved_polishes.get(&r.id).cloned() {
+                self.history.polish = Some(Polishing {
+                    pack: saved.first().map(|p| p.pack.clone()).unwrap_or_default(),
+                    results: saved,
+                    error: None,
+                });
+            }
             if source_available(r) && r.final_text.trim().is_empty() {
                 self.history.tab = Tab::Original
             }
