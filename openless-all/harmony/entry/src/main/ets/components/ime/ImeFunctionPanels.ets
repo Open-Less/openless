@@ -1,4 +1,4 @@
-import { inputSession as session } from '../../inputmethod/InputSession'
+import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
 import { panelLayout } from '../../inputmethod/PanelLayout'
 import { DEFAULT_HEIGHT } from '../../inputmethod/KeyboardMetrics'
 import type { LiveStudio } from '../../imeactor/ImeLiveController'
@@ -807,6 +807,39 @@ export struct ImeToolbarEditor {
     return this.draftSlots.includes(id)
   }
 
+  private reducedMotion(): boolean {
+    return imeStorage.get<boolean>('imeReducedMotion') === true
+  }
+
+  /** HM-Q5：下方可选区只显示「还没上顶部」的项——已在顶部工具栏的工具
+   *  直接隐藏（不再标「已添加/移除」）；顶部点掉后重新出现在下方。 */
+  private catalogueVisible(): ImeToolSpec[] {
+    const out: ImeToolSpec[] = []
+    for (const spec of this.catalogue()) {
+      if (!this.slotVisible(spec.id)) out.push(spec)
+    }
+    return out
+  }
+
+  /** HM-Q5：每行 4 个整齐成行（手动分行，保证不满行/隐藏项时列数稳定）。 */
+  private catalogueRows(): ImeToolSpec[][] {
+    const all: ImeToolSpec[] = this.catalogueVisible()
+    const rows: ImeToolSpec[][] = []
+    for (let i = 0; i < all.length; i += 4) rows.push(all.slice(i, i + 4))
+    return rows
+  }
+
+  private addToToolbar(id: string): void {
+    // HM-Q5：点下方任意工具平滑加入顶部工具栏；已满 4 项只提示不改状态。
+    if (this.draftSlots.length >= 4) {
+      session.setKeyboardNotice('工具栏已满，请先移除一项')
+      return
+    }
+    this.getUIContext().animateTo({ duration: this.reducedMotion() ? 0 : 220, curve: Curve.EaseOut }, () => {
+      this.draftSlots = this.draftSlots.concat([id])
+    })
+  }
+
   /**
    * 目录行：工具页顺序（draftTools）里的 IME_TOOLS 先行，再补齐隐藏的工具页
    * 工具，最后补齐仅能钉在槽位、不能进工具页的动作（IME_TOOLBAR_ACTIONS
@@ -848,52 +881,77 @@ export struct ImeToolbarEditor {
   }
 
   private toggleCatalogue(id: string): void {
-    // Android tile()：已添加点按移除；未添加且未满则按添加顺序追加；满 4 时
-    // 仅提示「工具栏已满，请先移除一项」而不改状态。
+    // HM-Q5：下方网格只剩「未添加」项（已添加的已隐藏），点按一律走加入
+    // 路径（满 4 时只提示）。已添加项的移除改由顶部预览条「−」角标承担，
+    // 这里保留分支仅作防御（正常路径走不到）：走 removeSlot 同语义。
     if (this.slotVisible(id)) {
       this.selected = id
       this.removeSlot(id)
       return
     }
-    if (this.draftSlots.length >= 4) {
-      session.setKeyboardNotice('工具栏已满，请先移除一项')
-      return
-    }
     this.selected = id
-    this.draftSlots = this.draftSlots.concat([id])
+    this.addToToolbar(id)
   }
 
 
 
-  build() {
-    // HM-Fix-6 极简编辑面：顶部真实工具栏（ImeHeaderBar）本身就是预览条
-    // （✕ 取消 / 中间已固定图标点按删除 / ✓ 确认），这里只剩下方可选网格。
-    // 点网格项切换加/移（最多 4 项，满时只提示不改状态），不渲染工具页
-    // ↑↓/✓ 等多余管理控件——那些与工具栏槽位编辑无关，后续单独立项。
-    List({ space: 4 }) {
-      ForEach(this.catalogue(), (spec: ImeToolSpec) => {
-        ListItem() {
-          Row({ space: 4 }) {
-            Stack() {
-              ImeToolIcon({ glyph: spec.id, iconSize: 18 })
-              if (this.slotVisible(spec.id)) {
-                Text('✓').fontSize('11vp').fontColor(ImeTheme.accent)
-              }
-            }.width(36).height(36).backgroundColor(this.slotVisible(spec.id) ? ImeTheme.selected : ImeTheme.key)
-            .borderRadius(18)
-            Text(spec.label).fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
-            if (this.slotVisible(spec.id)) {
-              Text('移除').fontSize('11vp').fontColor(ImeTheme.secondary)
-            }
-          }.width('100%').height(38).padding({ left: 4, right: 4 })
-          .backgroundColor(this.slotVisible(spec.id) ? ImeTheme.selected : ImeTheme.key)
-          .borderRadius(10)
-          .opacity(this.slotVisible(spec.id) || this.draftSlots.length < 4 ? 1 : 0.45)
-          .accessibilityText(spec.label + (this.slotVisible(spec.id) ? '，已添加，点按移除' : '，点按添加到工具栏'))
-          .onClick(() => this.toggleCatalogue(spec.id))
-        }
+  @Builder catalogueTile(spec: ImeToolSpec) {
+    // HM-Q5：4 列网格单项——圆角边框卡片 + 居中图标（ImeMetrics.TOOLBAR_ICON
+    // 25vp，与顶部预览条同比例）+ 下方小标签；整卡可点加入顶部工具栏。
+    // 卡片带边框与底色，和键盘底拉开层次；已满 4 项时整区置灰提示。
+    Column({ space: 4 }) {
+      ImeToolIcon({ glyph: spec.id, iconSize: ImeMetrics.TOOLBAR_ICON })
+      Text(spec.label).fontSize('11vp').fontColor(ImeTheme.secondary).maxLines(1)
+        .minFontSize('8vp').maxFontSize('11vp').textAlign(TextAlign.Center)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }.width('100%').height(76).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+    .padding({ left: 4, right: 4 })
+    .backgroundColor(ImeTheme.key).borderRadius(14)
+    .border({ width: 1, color: ImeTheme.separator })
+    .opacity(this.draftSlots.length < 4 ? 1 : 0.45)
+    .accessibilityText(spec.label + '，点按添加到工具栏')
+    .onClick(() => this.toggleCatalogue(spec.id))
+  }
+  @Builder catalogueRow(row: ImeToolSpec[]) {
+    Row({ space: 8 }) {
+      ForEach(row, (spec: ImeToolSpec) => {
+        Column() { this.catalogueTile(spec) }.layoutWeight(1)
+          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.7, y: 0.7 })))
       }, (spec: ImeToolSpec) => spec.id)
-    }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+      if (row.length < 4) {
+        // 补齐空位保持列宽稳定，编辑区看起来整齐。
+        ForEach([0, 1, 2, 3], (index: number) => {
+          if (index >= row.length) {
+            Column().layoutWeight(1).height(76).opacity(0)
+          }
+        }, (index: number) => `pad-${index}`)
+      }
+    }.width('100%')
+  }
+  build() {
+    // HM-Fix-6 / HM-Q5 下方可选区：每行 4 个的网格、圆角边框卡片；已经在
+    // 顶部工具栏的项直接隐藏（catalogueVisible 过滤），点任意项平滑加入
+    // 顶部（addToToolbar 带 animateTo + .transition，满 4 提示）。顶部
+    // 预览条（InputMethodPanel.toolbarPreviewBar）承担删除（「−」角标）。
+    Column({ space: 6 }) {
+      Text(this.draftSlots.length >= 4 ? '工具栏已满（4/4），点顶部图标的「−」移除一项后可再添加' :
+        `可选工具 · 已添加 ${this.draftSlots.length}/4，点按加入顶部工具栏`)
+        .fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(1).width('100%')
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Scroll() {
+        Column({ space: 8 }) {
+          ForEach(this.catalogueRows(), (row: ImeToolSpec[], rowIndex: number) => {
+            this.catalogueRow(row)
+          }, (_row: ImeToolSpec[], rowIndex: number) => `row-${rowIndex}`)
+          if (this.catalogueVisible().length === 0) {
+            Text('全部工具都已在顶部工具栏')
+              .fontSize('12vp').fontColor(ImeTheme.secondary).width('100%').textAlign(TextAlign.Center)
+          }
+        }.width('100%')
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+    }.width('100%').layoutWeight(1).padding({ left: 10, right: 10, top: 6, bottom: 6 })
+    .backgroundColor(ImeTheme.panel).borderRadius(14)
+    .border({ width: 1, color: ImeTheme.separator })
   }
 }
 

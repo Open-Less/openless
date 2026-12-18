@@ -4,6 +4,7 @@ import { ImeStrokeKeyboard } from '../components/ime/ImeStrokeKeyboard'
 import { inputSession as session } from '../inputmethod/InputSession'
 import { ImeTheme } from '../inputmethod/ImeTheme'
 import { ImeToolIcon } from '../components/ime/ImeToolIcon'
+import { ImeMetrics } from '../components/ime/ImeMetrics'
 import { imeToolLabel } from '../inputmethod/ImeTools'
 import { ImeT9Keyboard } from '../components/ime/ImeT9Keyboard'
 import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyboard'
@@ -72,7 +73,11 @@ struct InputMethodPanel {
     this.toolbarDraftTools = session.imeToolOrder()
   }
   private removeToolbarSlot(id: string): void {
-    this.toolbarDraftSlots = this.toolbarDraftSlots.filter((item: string) => item !== id)
+    // HM-Q5：删槽在 animateTo 内改草稿，配合槽位 .transition() 做平滑
+    // 收起/位移过渡（减动效时 raisedDuration() 为 0，瞬时完成）。
+    this.getUIContext().animateTo({ duration: this.raisedDuration(), curve: Curve.EaseOut }, () => {
+      this.toolbarDraftSlots = this.toolbarDraftSlots.filter((item: string) => item !== id)
+    })
   }
   private cancelToolbarEdit(): void {
     this.initToolbarDraft()
@@ -236,29 +241,46 @@ struct InputMethodPanel {
     // Android lets the grid fill the body; only clamp absurd values on tablets.
     return Math.max(12, Math.min(64, (this.body() - gaps) / this.rows(qwerty)))
   }
+  @Builder toolbarPreviewSlot(id: string) {
+    // HM-Q5：固定槽位单元——38vp 圆钮（与真实工具栏一致）+ 图标
+    // ImeMetrics.TOOLBAR_ICON（25vp），左上角（Start/Top）叠圆形「−」
+    // 角标（红色，呼应「删除」语义）；整格点击即从草稿删除。角标定位
+    // 偏出格外（-5,-5），但不扩大触摸目标：点击落在整格，角标
+    // HitTestMode.None 不单独拦截触摸。
+    Stack() {
+      Stack({ alignContent: Alignment.Center }) {
+        ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TOOLBAR_ICON })
+      }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
+      Text('−').fontSize('13vp').fontColor(Color.White).fontWeight(FontWeight.Bold)
+        .width(17).height(17).borderRadius(8.5).textAlign(TextAlign.Center)
+        .backgroundColor(ImeTheme.error)
+        .position({ x: -5, y: -5 }).hitTestBehavior(HitTestMode.None)
+    }.width(38).height(38)
+    .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.6, y: 0.6 })))
+    .accessibilityText(imeToolLabel(id) + '，点按从工具栏删除')
+    .onClick(() => this.removeToolbarSlot(id))
+  }
   @Builder toolbarPreviewBar() {
-    // HM-Fix-6 工具栏编辑极简化：顶部真实工具栏本身就是实时预览条——
-    // 最左 ✕ 取消、最右 ✓ 确认，中间实时显示当前草稿已固定项；点击任意
-    // 工具图标直接删除（只改草稿，确认才落盘）。高度与正常工具栏一致
-    // （54vp 带），下方区域只剩可选网格，编辑态不触发任何槽位功能。
+    // HM-Fix-6 / HM-Q5 工具栏编辑：顶部真实工具栏本身就是实时预览条——
+    // 最左 ✕ 取消、最右 ✓ 确认，中间实时显示当前草稿已固定项，每项左上角
+    // 带圆形「−」角标、点击即删除（只改草稿，确认才落盘；删除在
+    // animateTo 内改草稿 + .transition() 平滑收起/位移）。空槽仍占位
+    // 「＋」显示槽位总数（4），与下方网格的增删动画不冲突。高度与正常
+    // 工具栏一致（54vp 带），编辑态不触发任何槽位功能。
     Row() {
       Stack({ alignContent: Alignment.Center }) {
         Text('✕').fontSize('16vp').fontColor(ImeTheme.label)
       }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
         .accessibilityText('取消工具栏编辑').onClick(() => this.cancelToolbarEdit())
-      Row({ space: 18 }) {
+      Row({ space: 14 }) {
         ForEach(this.toolbarDraftSlots, (id: string) => {
-          Stack({ alignContent: Alignment.Center }) {
-            ImeToolIcon({ glyph: id, iconSize: 20 })
-          }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
-            .accessibilityText(imeToolLabel(id) + '，点按删除')
-            .onClick(() => this.removeToolbarSlot(id))
+          this.toolbarPreviewSlot(id)
         }, (id: string) => `draft-${id}`)
         ForEach([0, 1, 2, 3], (index: number) => {
           if (index >= this.toolbarDraftSlots.length) {
             Stack({ alignContent: Alignment.Center }) {
               Text('＋').fontSize('16vp').fontColor(ImeTheme.secondary)
-            }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
+            }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
               .accessibilityText('空槽，从下方添加工具')
           }
         }, (index: number) => `draft-empty-${index}`)
