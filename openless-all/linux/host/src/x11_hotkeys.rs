@@ -127,6 +127,9 @@ enum X11Action {
     SwitchStyle,
     SkipAuto,
     OpenApp,
+    LessComputer,
+    LessComputerPanel,
+    LessComputerQuick,
     StylePack(u32, u32),
 }
 
@@ -150,6 +153,9 @@ impl X11Action {
             Self::SwitchStyle => LinuxHotkeyEvent::SwitchStylePressed,
             Self::SkipAuto => LinuxHotkeyEvent::SkipAutoStylePressed,
             Self::OpenApp => LinuxHotkeyEvent::OpenAppPressed,
+            Self::LessComputer => LinuxHotkeyEvent::LessComputerPressed { press_id, at: Instant::now() },
+            Self::LessComputerPanel => LinuxHotkeyEvent::LessComputerPanelPressed,
+            Self::LessComputerQuick => LinuxHotkeyEvent::LessComputerQuickPressed,
             Self::StylePack(sym, st) => LinuxHotkeyEvent::StylePackPressed {
                 symbol: sym,
                 states: st,
@@ -169,6 +175,10 @@ impl X11Action {
                 symbol,
                 states,
                 pressed: false,
+            }),
+            Self::LessComputer => Some(LinuxHotkeyEvent::LessComputerReleased {
+                press_id,
+                at: Instant::now(),
             }),
             _ => None,
         }
@@ -237,6 +247,17 @@ fn collect_grab_specs(target: &HotkeyRuntimeTarget) -> Vec<RawGrabSpec> {
     push_binding(&target.skip_auto_style, X11Action::SkipAuto);
     if let Some(binding) = &target.open_app {
         push_binding(binding, X11Action::OpenApp);
+    }
+    if target.coding_agent_enabled {
+        if let Some(binding) = &target.coding_agent_voice {
+            push_binding(binding, X11Action::LessComputer);
+        }
+        if let Some(binding) = &target.coding_agent_panel {
+            push_binding(binding, X11Action::LessComputerPanel);
+        }
+        if let Some(binding) = &target.coding_agent_quick {
+            push_binding(binding, X11Action::LessComputerQuick);
+        }
     }
     for pack in &target.style_packs {
         if let Ok((symbol, states)) = crate::shortcut_to_raw(&pack.binding) {

@@ -4,6 +4,87 @@ use std::sync::{Arc, Mutex};
 
 pub type MicMonitorSlot = Arc<Mutex<Option<openless_linux_host::MicrophoneMonitor>>>;
 
+pub type LessComputerSlot =
+    Arc<Mutex<Option<openless_core::LessComputerVoiceSession>>>;
+
+struct LessComputerRecordingSink {
+    runtime: tokio::runtime::Handle,
+    slot: LessComputerSlot,
+}
+
+impl openless_core::RecordingControlSink for LessComputerRecordingSink {
+    fn request(
+        &self,
+        session_id: openless_core::SessionId,
+        action: openless_core::RecordingControlAction,
+    ) -> Result<(), openless_core::BackendError> {
+        let slot = self.slot.clone();
+        self.runtime.spawn(async move {
+            let session = slot.lock().unwrap().take();
+            let Some(session) = session else { return };
+            if session.session_id() != session_id {
+                *slot.lock().unwrap() = Some(session);
+                return;
+            }
+            match action {
+                openless_core::RecordingControlAction::Stop => {
+                    if let Err(error) = session.finish().await {
+                        log::warn!("[less-computer] voice finish failed: {error}");
+                    }
+                }
+                openless_core::RecordingControlAction::Cancel => {
+                    let _ = session.cancel().await;
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+fn dispatch_less_computer_edge(
+    backend: &Arc<OpenLessBackend>,
+    runtime: &Arc<tokio::runtime::Runtime>,
+    slot: &LessComputerSlot,
+    edge: DictationHotkeyEdge,
+    mode: openless_core::LessComputerVoiceMode,
+) {
+    let backend = backend.clone();
+    let slot = slot.clone();
+    let handle = runtime.handle().clone();
+    runtime.spawn(async move {
+        let action = backend.dispatch_less_computer_hotkey_edge(edge);
+        use openless_core::LessComputerHotkeyAction;
+        match action {
+            LessComputerHotkeyAction::Noop => {}
+            LessComputerHotkeyAction::Start => {
+                let session_id = openless_core::SessionId::new();
+                let sink: Arc<dyn openless_core::RecordingControlSink> =
+                    Arc::new(LessComputerRecordingSink { runtime: handle, slot: slot.clone() });
+                match backend.start_less_computer_voice_with(session_id, sink, openless_core::LessComputerVoiceOptions { mode, publish_start_error: true }).await {
+                    Ok(session) => { *slot.lock().unwrap() = Some(session); }
+                    Err(error) => log::warn!("[less-computer] voice start failed: {error}"),
+                }
+            }
+            LessComputerHotkeyAction::Finish => {
+                let session = slot.lock().unwrap().take();
+                if let Some(session) = session {
+                    if let Err(error) = session.finish().await {
+                        log::warn!("[less-computer] voice finish failed: {error}");
+                    }
+                }
+            }
+            LessComputerHotkeyAction::Cancel => {
+                let session = slot.lock().unwrap().take();
+                if let Some(session) = session {
+                    let _ = session.cancel().await;
+                } else {
+                    let _ = backend.cancel_less_computer(None).await;
+                }
+            }
+        }
+    });
+}
+
 pub fn stop_monitor(slot: &MicMonitorSlot) {
     drop(slot.lock().unwrap().take());
 }
@@ -133,6 +214,7 @@ pub fn spawn(
                 // `LinuxHost::dispatch_hotkey_event` path has its own).
                 let mut hotkey_dedupe = openless_linux_host::LinuxHotkeyDeduplicator::default();
                 let quick_note_gate = Arc::new(tokio::sync::Mutex::new(()));
+                let less_computer_slot: LessComputerSlot = Arc::new(Mutex::new(None));
                 let mut registered_owner=None;
                 let mut registration_at=std::time::Instant::now();
                 let mut lease = crate::shortcut_capture::Lease::default();
@@ -242,7 +324,10 @@ pub fn spawn(
                         let at = match event {
                             LinuxHotkeyEvent::DictationPressed { at, .. }
                             | LinuxHotkeyEvent::DictationReleased { at, .. }
-                            | LinuxHotkeyEvent::DictationCombined { at, .. } => *at,
+                            | LinuxHotkeyEvent::DictationCombined { at, .. }
+                            | LinuxHotkeyEvent::LessComputerPressed { at, .. }
+                            | LinuxHotkeyEvent::LessComputerReleased { at, .. }
+                            | LinuxHotkeyEvent::LessComputerCombined { at, .. } => *at,
                             _ => dedupe_now,
                         };
                         let accepted = hotkey_dedupe.accept(event, at);
@@ -313,7 +398,14 @@ pub fn spawn(
                                 }
                             });
                         }
-                        LinuxHotkeyEvent::QaPressed => {}
+                        LinuxHotkeyEvent::QaPressed => {
+                            let backend_qa = backend.clone();
+                            runtime.spawn(async move {
+                                if let Err(error) = backend_qa.dispatch_cli_intent(openless_core::CliIntent::ToggleQa).await {
+                                    log::warn!("[hotkey] QA toggle failed: {error}");
+                                }
+                            });
+                        }
                         LinuxHotkeyEvent::OpenAppPressed => {
                             let _ =
                                 backend.request_host_action(openless_core::HostAction::ShowMain);
@@ -377,6 +469,21 @@ pub fn spawn(
                             } else {
                                 translation_at = Some(std::time::Instant::now());
                             }
+                        }
+                        LinuxHotkeyEvent::LessComputerPressed { press_id, at } => {
+                            dispatch_less_computer_edge(&backend, &runtime, &less_computer_slot, DictationHotkeyEdge::Pressed { press_id, at }, openless_core::LessComputerVoiceMode::Submit);
+                        }
+                        LinuxHotkeyEvent::LessComputerReleased { press_id, at } => {
+                            dispatch_less_computer_edge(&backend, &runtime, &less_computer_slot, DictationHotkeyEdge::Released { press_id, at }, openless_core::LessComputerVoiceMode::Submit);
+                        }
+                        LinuxHotkeyEvent::LessComputerCombined { press_id, at } => {
+                            dispatch_less_computer_edge(&backend, &runtime, &less_computer_slot, DictationHotkeyEdge::Combined { press_id, at }, openless_core::LessComputerVoiceMode::Submit);
+                        }
+                        LinuxHotkeyEvent::LessComputerPanelPressed => {
+                            let _ = backend.request_host_action(openless_core::HostAction::ShowLessComputer);
+                        }
+                        LinuxHotkeyEvent::LessComputerQuickPressed => {
+                            dispatch_less_computer_edge(&backend, &runtime, &less_computer_slot, DictationHotkeyEdge::Pressed { press_id: openless_linux_host::next_local_press_id(), at: std::time::Instant::now() }, openless_core::LessComputerVoiceMode::Dictate);
                         }
                         LinuxHotkeyEvent::TranslationPressed { pressed: false, .. } => {}
                     }}

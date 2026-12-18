@@ -69,6 +69,95 @@ pub(crate) fn totals(sources: &BTreeMap<String, DayStats>) -> DayStats {
             total
         })
 }
+/// Canonical display name for one activity row. Linux reports the same browser
+/// through several source paths (`google-chrome` from fcitx/AT-SPI process
+/// names, `Google Chrome` from a desktop entry, `谷歌浏览器` from a localized
+/// desktop entry or AT-SPI application name); bump and aggregation both route
+/// through this mapping so one application is one row.
+pub fn canonical_activity_app_name(name: &str) -> Option<String> {
+    let canonical_group_key = normalized_activity_key(name);
+    canonical_group_key.map(|key| match key.as_str() {
+        "googlechrome" | "comgooglechrome" => "谷歌浏览器".to_string(),
+        _ => name.trim().to_string(),
+    })
+}
+
+fn normalized_activity_key(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_prefix = trimmed
+        .strip_prefix("linux:")
+        .unwrap_or(trimmed);
+    let without_suffix = without_prefix
+        .strip_suffix(".desktop")
+        .unwrap_or(without_prefix);
+    let key: String = without_suffix
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if key == "谷歌浏览器" || key == "comgooglechrome" {
+        return Some("googlechrome".to_string());
+    }
+    if key == "chromium" {
+        return Some("chromium".to_string());
+    }
+    (!key.is_empty()).then_some(key)
+}
+
+fn canonical_activity_display(key: &str, fallback: &str) -> String {
+    match key {
+        "googlechrome" | "comgooglechrome" => "谷歌浏览器".to_string(),
+        _ => fallback.trim().to_string(),
+    }
+}
+
+fn activity_display_score(name: &str) -> i32 {
+    let trimmed = name.trim();
+    let mut score = 0;
+    if trimmed.chars().any(|c| c.is_alphabetic()) {
+        score += 4;
+    }
+    if trimmed.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+        score += 2;
+    }
+    if trimmed.contains(' ') {
+        score += 1;
+    }
+    if trimmed.contains('-') || trimmed.contains('_') {
+        score -= 1;
+    }
+    score
+}
+
+pub(crate) fn merge_activity_app_counts<'a>(
+    days: impl Iterator<Item = (&'a String, &'a BTreeMap<String, u32>)>,
+) -> Vec<(String, u32)> {
+    let mut groups = BTreeMap::<String, (String, u32)>::new();
+    for (_, apps) in days {
+        for (name, count) in apps {
+            let Some(key) = normalized_activity_key(name) else {
+                continue;
+            };
+            let entry = groups.entry(key.clone()).or_insert_with(|| {
+                (canonical_activity_display(&key, name), 0)
+            });
+            if activity_display_score(name) > activity_display_score(&entry.0) {
+                entry.0 = canonical_activity_display(&key, name);
+            }
+            entry.1 = entry.1.saturating_add(*count);
+        }
+    }
+    let mut result: Vec<_> = groups
+        .into_values()
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    result.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    result
+}
+
 struct ActivityState {
     days: BTreeMap<String, DayBucket>,
     local_source: Option<String>,
@@ -139,7 +228,7 @@ impl ActivityStore {
 
     /// Application aggregates are local and independent of history retention and sync documents.
     pub fn bump_app(&self, date: &str, name: Option<&str>) -> Result<(), BackendError> {
-        let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
+        let Some(name) = name.and_then(canonical_activity_app_name) else {
             return Ok(());
         };
         if !valid_date(date) {
@@ -167,7 +256,7 @@ impl ActivityStore {
         if let Some(doc) = &self.apps_doc {
             let apps_file = self.apps_file.clone();
             next = doc.store(|tx| {
-                crate::store::activity_rows::bump_app(tx, &apps_file, date, name)?;
+                crate::store::activity_rows::bump_app(tx, &apps_file, date, &name)?;
                 crate::store::activity_rows::load_apps(tx, &apps_file)
             })?;
         }
@@ -183,19 +272,10 @@ impl ActivityStore {
         if let Some(doc) = &self.apps_doc {
             *state = Some(doc.load_apps()?);
         }
-        let mut totals = BTreeMap::<String, u32>::new();
         let days = state
             .as_ref()
             .ok_or_else(|| persistence_error("application activity unavailable"))?;
-        for (_, apps) in days.iter().filter(|(date, _)| date.starts_with(year)) {
-            for (name, count) in apps {
-                let total = totals.entry(name.clone()).or_default();
-                *total = total.saturating_add(*count);
-            }
-        }
-        let mut result: Vec<_> = totals.into_iter().collect();
-        result.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        Ok(result)
+        Ok(merge_activity_app_counts(days.iter().filter(|(date, _)| date.starts_with(year))))
     }
 
     /// Memory-only Host identity attachment; it never attributes imported totals to this device.
@@ -559,6 +639,41 @@ mod tests {
         assert_eq!(store.snapshot().unwrap()[1].count, 4);
         drop(store);
         let _ = crate::fs_ops::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chrome_activity_variants_merge_into_one_row() {
+        let store = ActivityStore::in_memory(&crate::PlatformProfile::portable());
+        for name in [
+            "google-chrome",
+            "Google-chrome",
+            "Google Chrome",
+            "谷歌浏览器",
+            "linux:google-chrome",
+            "com.google.Chrome",
+        ] {
+            store.bump_app("2026-01-01", Some(name)).unwrap();
+        }
+        store.bump_app("2026-01-02", Some("Chromium")).unwrap();
+        assert_eq!(
+            store.app_counts("2026-").unwrap(),
+            vec![("谷歌浏览器".into(), 6), ("Chromium".into(), 1)]
+        );
+    }
+
+    #[test]
+    fn legacy_chrome_rows_merge_on_read_and_unknown_case_variants_merge() {
+        let mut day = BTreeMap::new();
+        day.insert("google-chrome".to_string(), 2);
+        day.insert("Google Chrome".to_string(), 3);
+        day.insert("谷歌浏览器".to_string(), 4);
+        day.insert("My Editor".to_string(), 1);
+        day.insert("my-editor".to_string(), 2);
+        let days = BTreeMap::from([("2026-01-01".to_string(), day)]);
+        assert_eq!(
+            merge_activity_app_counts(days.iter()),
+            vec![("谷歌浏览器".into(), 9), ("My Editor".into(), 3)]
+        );
     }
 
     #[test]

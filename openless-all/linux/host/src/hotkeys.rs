@@ -30,6 +30,11 @@ pub enum HotkeyDedupeKey {
     SwitchStylePressed,
     SkipAutoStylePressed,
     OpenAppPressed,
+    LessComputerPressed,
+    LessComputerReleased,
+    LessComputerCombined,
+    LessComputerPanelPressed,
+    LessComputerQuickPressed,
     StylePackPressed { symbol: u32, states: u32 },
 }
 
@@ -48,6 +53,11 @@ impl HotkeyDedupeKey {
             LinuxHotkeyEvent::SwitchStylePressed => Self::SwitchStylePressed,
             LinuxHotkeyEvent::SkipAutoStylePressed => Self::SkipAutoStylePressed,
             LinuxHotkeyEvent::OpenAppPressed => Self::OpenAppPressed,
+            LinuxHotkeyEvent::LessComputerPressed { .. } => Self::LessComputerPressed,
+            LinuxHotkeyEvent::LessComputerReleased { .. } => Self::LessComputerReleased,
+            LinuxHotkeyEvent::LessComputerCombined { .. } => Self::LessComputerCombined,
+            LinuxHotkeyEvent::LessComputerPanelPressed => Self::LessComputerPanelPressed,
+            LinuxHotkeyEvent::LessComputerQuickPressed => Self::LessComputerQuickPressed,
             LinuxHotkeyEvent::StylePackPressed { symbol, states } => {
                 Self::StylePackPressed { symbol, states }
             }
@@ -112,7 +122,9 @@ static NEXT_PRESS_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 #[derive(Default)]
 struct HotkeyPressIds {
     dictation: std::sync::atomic::AtomicU64,
+    less_computer: std::sync::atomic::AtomicU64,
     trigger_symbol: std::sync::atomic::AtomicU32,
+    less_computer_trigger_symbol: std::sync::atomic::AtomicU32,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -151,6 +163,20 @@ pub enum LinuxHotkeyEvent {
     SwitchStylePressed,
     SkipAutoStylePressed,
     OpenAppPressed,
+    LessComputerPressed {
+        press_id: u64,
+        at: std::time::Instant,
+    },
+    LessComputerReleased {
+        press_id: u64,
+        at: std::time::Instant,
+    },
+    LessComputerCombined {
+        press_id: u64,
+        at: std::time::Instant,
+    },
+    LessComputerPanelPressed,
+    LessComputerQuickPressed,
     StylePackPressed {
         symbol: u32,
         states: u32,
@@ -304,6 +330,16 @@ fn run_listener(
                         symbol: 0,
                         states: 0,
                         press_id,
+                        at: std::time::Instant::now(),
+                    });
+                }
+                let less_computer_press_id = owner_ids
+                    .less_computer
+                    .swap(0, std::sync::atomic::Ordering::AcqRel);
+                if less_computer_press_id != 0 {
+                    let _=owner_events.send(LinuxHotkeyEvent::LessComputerCombined{press_id:less_computer_press_id,at:std::time::Instant::now()});
+                    let _ = owner_events.send(LinuxHotkeyEvent::LessComputerReleased {
+                        press_id: less_computer_press_id,
                         at: std::time::Instant::now(),
                     });
                 }
@@ -463,6 +499,45 @@ fn event_from_signal(
         ("SwitchStyleEvent", true) => Some(LinuxHotkeyEvent::SwitchStylePressed),
         ("SkipAutoStyleEvent", true) => Some(LinuxHotkeyEvent::SkipAutoStylePressed),
         ("OpenAppEvent", true) => Some(LinuxHotkeyEvent::OpenAppPressed),
+        ("LessComputerEvent", true) => {
+            let press_id = match press_ids
+                .less_computer
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                0 => {
+                    let press_id = next_press_id();
+                    press_ids
+                        .less_computer_trigger_symbol
+                        .store(symbol, std::sync::atomic::Ordering::Relaxed);
+                    press_ids
+                        .less_computer
+                        .store(press_id, std::sync::atomic::Ordering::Release);
+                    press_id
+                }
+                _ => return None,
+            };
+            Some(LinuxHotkeyEvent::LessComputerPressed { press_id, at })
+        }
+        ("LessComputerEvent", false) => Some(LinuxHotkeyEvent::LessComputerReleased {
+            press_id: press_ids
+                .less_computer
+                .swap(0, std::sync::atomic::Ordering::AcqRel),
+            at,
+        }),
+        ("LessComputerCombinedEvent", true) => {
+            let press_id = press_ids
+                .less_computer
+                .load(std::sync::atomic::Ordering::Acquire);
+            let trigger = press_ids
+                .less_computer_trigger_symbol
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if press_id == 0 || symbol == trigger {
+                return None;
+            }
+            Some(LinuxHotkeyEvent::LessComputerCombined { press_id, at })
+        }
+        ("LessComputerPanelEvent", true) => Some(LinuxHotkeyEvent::LessComputerPanelPressed),
+        ("LessComputerQuickEvent", true) => Some(LinuxHotkeyEvent::LessComputerQuickPressed),
         ("StylePackHotkeyEvent", true) => {
             Some(LinuxHotkeyEvent::StylePackPressed { symbol, states })
         }
@@ -687,5 +762,30 @@ mod tests {
             event_from_signal("TranslationModifierEvent", 0xffe1, 0, false, at, &press_ids),
             Some(LinuxHotkeyEvent::TranslationPressed { pressed: false, .. })
         ));
+        let lc_press_ids = HotkeyPressIds::default();
+        let lc_pressed = event_from_signal("LessComputerEvent", 7, 0, true, at, &lc_press_ids)
+            .expect("less computer press");
+        let LinuxHotkeyEvent::LessComputerPressed { press_id: lc_id, .. } = lc_pressed else {
+            panic!("expected less computer press")
+        };
+        assert_ne!(lc_id, 0);
+        assert_eq!(event_from_signal("LessComputerEvent", 7, 0, true, at, &lc_press_ids), None);
+        assert!(matches!(
+            event_from_signal("LessComputerCombinedEvent", 8, 0, true, at, &lc_press_ids),
+            Some(LinuxHotkeyEvent::LessComputerCombined { press_id, .. }) if press_id == lc_id
+        ));
+        assert_eq!(event_from_signal("LessComputerCombinedEvent", 7, 0, true, at, &lc_press_ids), None);
+        assert_eq!(
+            event_from_signal("LessComputerEvent", 7, 0, false, at, &lc_press_ids),
+            Some(LinuxHotkeyEvent::LessComputerReleased { press_id: lc_id, at })
+        );
+        assert_eq!(
+            event_from_signal("LessComputerPanelEvent", 9, 0, true, at, &lc_press_ids),
+            Some(LinuxHotkeyEvent::LessComputerPanelPressed)
+        );
+        assert_eq!(
+            event_from_signal("LessComputerQuickEvent", 10, 0, true, at, &lc_press_ids),
+            Some(LinuxHotkeyEvent::LessComputerQuickPressed)
+        );
     }
 }

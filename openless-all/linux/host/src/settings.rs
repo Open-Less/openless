@@ -195,7 +195,31 @@ impl LinuxSettingsEffects for Fcitx5SettingsEffects {
             "[fcitx] hotkey registration: {}",
             registration_summary(target)
         );
-        tolerate_optional_fcitx_method(apply_action_hotkey("SetLessComputerHotkeyRaw", None))?;
+        let less_computer_voice = if target.coding_agent_enabled {
+            target.coding_agent_voice.as_ref()
+        } else {
+            None
+        };
+        tolerate_optional_fcitx_method(apply_action_hotkey(
+            "SetLessComputerHotkeyRaw",
+            less_computer_voice,
+        ))?;
+        tolerate_optional_fcitx_method(apply_action_hotkey(
+            "SetLessComputerPanelHotkeyRaw",
+            if target.coding_agent_enabled {
+                target.coding_agent_panel.as_ref()
+            } else {
+                None
+            },
+        ))?;
+        tolerate_optional_fcitx_method(apply_action_hotkey(
+            "SetLessComputerQuickHotkeyRaw",
+            if target.coding_agent_enabled {
+                target.coding_agent_quick.as_ref()
+            } else {
+                None
+            },
+        ))?;
         apply_dictation_hotkey(&target.dictation)?;
         apply_action_hotkey("SetQaHotkeyRaw", target.qa.as_ref())?;
         tolerate_optional_fcitx_method(apply_action_hotkey(
@@ -716,6 +740,23 @@ mod tests {
             modifiers: vec!["ctrl".into(), "shift".into()],
         };
         assert_eq!(shortcut_to_raw(&qa).unwrap(), (b';' as u32, 0x5));
+    }
+
+    #[test]
+    #[test]
+    fn less_computer_optional_methods_are_tolerated() {
+        for method in [
+            "SetLessComputerHotkeyRaw",
+            "SetLessComputerPanelHotkeyRaw",
+            "SetLessComputerQuickHotkeyRaw",
+        ] {
+            let message = format!("Unknown method {method}");
+            assert!(tolerate_optional_fcitx_method(Err(BackendError::new(
+                BackendErrorCode::Platform,
+                message,
+            )))
+            .is_ok());
+        }
     }
 
     #[test]

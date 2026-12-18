@@ -12,7 +12,7 @@ fn prop_string(map: &PropMap, key: &str) -> Option<String> { map.get(key)?.0.as_
 fn token() -> String { format!("ol{}", uuid::Uuid::new_v4().simple()) }
 
 #[derive(Clone)]
-enum Action { Dictation, Qa, QuickNote, Selection, Translation, SwitchStyle, SkipAuto, OpenApp, Pack(u32,u32) }
+enum Action { Dictation, Qa, QuickNote, Selection, Translation, SwitchStyle, SkipAuto, OpenApp, LessComputer, LessComputerPanel, LessComputerQuick, Pack(u32,u32) }
 impl Action {
     fn press(&self, press_id: u64) -> LinuxHotkeyEvent {
         match self {
@@ -21,13 +21,18 @@ impl Action {
             Self::Selection => LinuxHotkeyEvent::SelectionPolishPressed,
             Self::Translation => LinuxHotkeyEvent::TranslationPressed { symbol: 0, states: 0, pressed: true },
             Self::SwitchStyle => LinuxHotkeyEvent::SwitchStylePressed, Self::SkipAuto => LinuxHotkeyEvent::SkipAutoStylePressed,
-            Self::OpenApp => LinuxHotkeyEvent::OpenAppPressed, Self::Pack(symbol,states) => LinuxHotkeyEvent::StylePackPressed { symbol:*symbol,states:*states },
+            Self::OpenApp => LinuxHotkeyEvent::OpenAppPressed,
+            Self::LessComputer => LinuxHotkeyEvent::LessComputerPressed { press_id, at: Instant::now() },
+            Self::LessComputerPanel => LinuxHotkeyEvent::LessComputerPanelPressed,
+            Self::LessComputerQuick => LinuxHotkeyEvent::LessComputerQuickPressed,
+            Self::Pack(symbol,states) => LinuxHotkeyEvent::StylePackPressed { symbol:*symbol,states:*states },
         }
     }
     fn release(&self, press_id: u64) -> Option<LinuxHotkeyEvent> {
         match self {
             Self::Dictation => Some(LinuxHotkeyEvent::DictationReleased { symbol: 0, states: 0, press_id, at: Instant::now() }),
             Self::Translation => Some(LinuxHotkeyEvent::TranslationPressed { symbol: 0, states: 0, pressed: false }),
+            Self::LessComputer => Some(LinuxHotkeyEvent::LessComputerReleased { press_id, at: Instant::now() }),
             _ => None,
         }
     }
@@ -36,7 +41,10 @@ impl Action {
             | (Self::Qa,LinuxHotkeyEvent::QaPressed) | (Self::QuickNote,LinuxHotkeyEvent::QuickNotePressed)
             | (Self::Selection,LinuxHotkeyEvent::SelectionPolishPressed) | (Self::Translation,LinuxHotkeyEvent::TranslationPressed{..})
             | (Self::SwitchStyle,LinuxHotkeyEvent::SwitchStylePressed) | (Self::SkipAuto,LinuxHotkeyEvent::SkipAutoStylePressed)
-            | (Self::OpenApp,LinuxHotkeyEvent::OpenAppPressed))
+            | (Self::OpenApp,LinuxHotkeyEvent::OpenAppPressed)
+            | (Self::LessComputer,LinuxHotkeyEvent::LessComputerPressed{..} | LinuxHotkeyEvent::LessComputerReleased{..} | LinuxHotkeyEvent::LessComputerCombined{..})
+            | (Self::LessComputerPanel,LinuxHotkeyEvent::LessComputerPanelPressed)
+            | (Self::LessComputerQuick,LinuxHotkeyEvent::LessComputerQuickPressed))
             || matches!((self,event), (Self::Pack(a,b),LinuxHotkeyEvent::StylePackPressed{symbol,states}) if a==symbol && b==states)
     }
 }
@@ -96,6 +104,9 @@ fn bindings(target: &HotkeyRuntimeTarget) -> Result<Vec<Binding>, BackendError> 
         ("switch_style", "Previous output style", target.switch_style.as_ref(), Action::SwitchStyle),
         ("skip_auto", "Toggle automatic output style", Some(&target.skip_auto_style), Action::SkipAuto),
         ("open_app", "Show OpenLess", target.open_app.as_ref(), Action::OpenApp),
+        ("less_computer", "Less Computer voice", if target.coding_agent_enabled { target.coding_agent_voice.as_ref() } else { None }, Action::LessComputer),
+        ("less_computer_panel", "Less Computer panel", if target.coding_agent_enabled { target.coding_agent_panel.as_ref() } else { None }, Action::LessComputerPanel),
+        ("less_computer_quick", "Less Computer quick dictation", if target.coding_agent_enabled { target.coding_agent_quick.as_ref() } else { None }, Action::LessComputerQuick),
     ] {
         if let Some(binding) = binding.filter(|binding| !binding.primary.is_empty()) {
             result.push(Binding { id:id.into(), description:description.into(), trigger:trigger(binding), action });

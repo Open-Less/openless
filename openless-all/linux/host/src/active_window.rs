@@ -117,9 +117,10 @@ impl ActiveApp {
         let name = name
             .and_then(clean_label)
             .or_else(|| desktop_entry_name(id));
+        let canonical_id = canonical_linux_app_id(id);
         Some(Self {
-            app_id: format!("linux:{}", id.to_ascii_lowercase()),
-            app_name: name.unwrap_or_else(|| id.to_owned()),
+            app_id: format!("linux:{canonical_id}"),
+            app_name: canonical_linux_app_label(&canonical_id, name.as_deref()),
             window_title: title.and_then(clean_label),
         })
     }
@@ -130,6 +131,41 @@ impl ActiveApp {
         }
     }
 }
+pub(crate) fn canonical_linux_app_id(raw_id: &str) -> String {
+    let trimmed = raw_id.trim();
+    let without_prefix = trimmed.strip_prefix("linux:").unwrap_or(trimmed);
+    let without_suffix = without_prefix
+        .strip_suffix(".desktop")
+        .unwrap_or(without_prefix);
+    let lower = without_suffix.to_ascii_lowercase();
+    match lower.as_str() {
+        "google-chrome" | "google-chrome-stable" | "com.google.chrome" | "chrome" => {
+            "google-chrome".to_string()
+        }
+        _ => lower,
+    }
+}
+
+pub(crate) fn canonical_linux_app_label(id: &str, name: Option<&str>) -> String {
+    let candidate = name.map(str::trim).filter(|text| !text.is_empty());
+    let label_key = |value: &str| -> String {
+        value
+            .chars()
+            .filter(|character| character.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let from_id = label_key(id) == "googlechrome";
+    let from_name = candidate.is_some_and(|value| label_key(value) == "googlechrome" || value == "谷歌浏览器");
+    let from_canonical_id = canonical_linux_app_id(id) == "google-chrome";
+    if from_id || from_name || from_canonical_id {
+        return "谷歌浏览器".to_string();
+    }
+    candidate
+        .map(str::to_string)
+        .unwrap_or_else(|| id.to_string())
+}
+
 fn id_part(id: &str) -> &str {
     let id = id.trim();
     id.strip_suffix(".desktop").unwrap_or(id)
@@ -663,6 +699,33 @@ mod tests {
         assert_eq!(app.window_title.as_deref(), Some("Focused File"));
         assert!(gnome_focused_window([&focused, &focused]).is_none());
     }
+    #[test]
+    fn chrome_identity_variants_canonicalize_to_one_app() {
+        for (id, name, expected_id) in [
+            (Some("google-chrome"), None, "linux:google-chrome"),
+            (Some("Google-chrome"), None, "linux:google-chrome"),
+            (Some("com.google.Chrome"), None, "linux:google-chrome"),
+            (Some("google-chrome-stable"), None, "linux:google-chrome"),
+            (Some("Google Chrome"), None, "linux:google-chrome"),
+        ] {
+            let program = if id == Some("Google Chrome") { Some("google-chrome") } else { None };
+            let app = ActiveApp::from_metadata(id, program, name, None).unwrap();
+            assert_eq!(app.app_id, expected_id);
+            assert_eq!(app.app_name, "谷歌浏览器");
+        }
+        let localized = ActiveApp::from_metadata(
+            Some("google-chrome"),
+            None,
+            Some("谷歌浏览器"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(localized.app_name, "谷歌浏览器");
+        let chromium = ActiveApp::from_metadata(Some("chromium"), None, None, None).unwrap();
+        assert_eq!(chromium.app_id, "linux:chromium");
+        assert_ne!(chromium.app_name, "谷歌浏览器");
+    }
+
     #[test]
     fn normalize_metadata_without_guessing_from_titles_or_executables() {
         for name in [

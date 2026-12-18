@@ -114,6 +114,12 @@ public:
           skipAutoStyleRawStates_(0),
           openAppRawSym_(0),
           openAppRawStates_(0),
+          lessComputerRawSym_(0),
+          lessComputerRawStates_(0),
+          lessComputerPanelRawSym_(0),
+          lessComputerPanelRawStates_(0),
+          lessComputerQuickRawSym_(0),
+          lessComputerQuickRawStates_(0),
           hasCustomDictationKey_(false),
           dictationTriggerHeld_(false),
           dictationTriggerCombined_(false),
@@ -181,6 +187,10 @@ public:
                     if (isPress) {
                         if (switchStyleHeld_ && sym != switchStyleRawSym_) switchStyleCombined_ = true;
                         if (skipAutoStyleHeld_ && sym != skipAutoStyleRawSym_) skipAutoStyleCombined_ = true;
+                        if (lessComputerHeld_ && sym != lessComputerRawSym_ && !lessComputerCombined_) {
+                            lessComputerCombined_ = true;
+                            lessComputerCombinedEvent(sym, states, true);
+                        }
                     }
 
                     // 命中判定统一走 hotkey_match.h：字母大小写折叠 + US 布局
@@ -349,6 +359,33 @@ public:
                         consume(openAppRawSym_);
                         return;
                     }
+                    if (lessComputerRawSym_ != 0 &&
+                        hit(lessComputerRawSym_, lessComputerRawStates_)) {
+                        const bool repeat = !openless_hotkeys::shouldNotifyAction(isPress, static_cast<uint32_t>(keyEvent.origKey().states())) && isPress;
+                        if (isModifierKeySym(lessComputerRawSym_) && lessComputerRawStates_ == 0) {
+                            if (isPress && !repeat) { lessComputerHeld_ = true; lessComputerCombined_ = false; }
+                            if (!isPress) { lessComputerHeld_ = false; lessComputerEvent(sym, states, false); }
+                        } else if (!repeat) {
+                            lessComputerHeld_ = isPress;
+                            if (isPress) lessComputerCombined_ = false;
+                            lessComputerEvent(sym, states, isPress);
+                        }
+                        consume(lessComputerRawSym_);
+                        return;
+                    }
+                    if (lessComputerPanelRawSym_ != 0 &&
+                        hit(lessComputerPanelRawSym_, lessComputerPanelRawStates_) && isPress) {
+                        lessComputerPanelEvent(sym, states, true);
+                        consume(lessComputerPanelRawSym_);
+                        return;
+                    }
+                    if (lessComputerQuickRawSym_ != 0 &&
+                        hit(lessComputerQuickRawSym_, lessComputerQuickRawStates_) && isPress &&
+                        openless_hotkeys::shouldNotifyAction(true, static_cast<uint32_t>(keyEvent.origKey().states()))) {
+                        lessComputerQuickEvent(sym, states, true);
+                        consume(lessComputerQuickRawSym_);
+                        return;
+                    }
                     for (const auto &[packId, packSym, packStates] : stylePackHotkeys_) {
                         if (packSym != 0 && hit(packSym, packStates)) {
                             stylePackHotkeyEvent(sym, states, isPress);
@@ -366,8 +403,12 @@ public:
                     dictationKeyEvent(physicalDictation_.sym,physicalDictation_.states,false);
                 }
                 if (physicalTranslation_.held) translationModifierEvent(physicalTranslation_.sym,physicalTranslation_.states,false);
+                if (lessComputerHeld_ && lessComputerRawSym_ != 0) {
+                    lessComputerEvent(lessComputerRawSym_, lessComputerRawStates_, false);
+                }
                 resetDictationTriggerState();
                 switchStyleHeld_ = skipAutoStyleHeld_ = false;
+                lessComputerHeld_ = lessComputerCombined_ = false;
                 ++focusEpoch_;
             }));
         // 4. 监听 InputContext 销毁事件，自动清空 savedIc_ 避免野指针
@@ -413,6 +454,7 @@ public:
     void beginShortcutCapture() {
         captureOwner_ = currentMessage()->sender();
         dictationTriggerHeld_ = switchStyleHeld_ = skipAutoStyleHeld_ = false;
+        lessComputerHeld_ = lessComputerCombined_ = false;
         captureWatch_ = captureWatcher_->watchService(captureOwner_,
             [this](const std::string &name, const std::string &, const std::string &owner) {
                 if (name == captureOwner_ && owner.empty()) captureOwner_.clear();
@@ -951,6 +993,24 @@ public:
         persistRawHotkey("OpenApp", sym, states);
     }
 
+    void setLessComputerHotkeyRaw(uint32_t sym, uint32_t states) {
+        lessComputerRawSym_ = sym;
+        lessComputerRawStates_ = states;
+        persistRawHotkey("LessComputer", sym, states);
+    }
+
+    void setLessComputerPanelHotkeyRaw(uint32_t sym, uint32_t states) {
+        lessComputerPanelRawSym_ = sym;
+        lessComputerPanelRawStates_ = states;
+        persistRawHotkey("LessComputerPanel", sym, states);
+    }
+
+    void setLessComputerQuickHotkeyRaw(uint32_t sym, uint32_t states) {
+        lessComputerQuickRawSym_ = sym;
+        lessComputerQuickRawStates_ = states;
+        persistRawHotkey("LessComputerQuick", sym, states);
+    }
+
     void setStylePackHotkeys(
         const std::vector<dbus::DBusStruct<std::string, uint32_t, uint32_t>> &bindings) {
         stylePackHotkeys_.clear();
@@ -1143,6 +1203,9 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(setSwitchStyleHotkeyRaw, "SetSwitchStyleHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setSkipAutoStyleHotkeyRaw, "SetSkipAutoStyleHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setOpenAppHotkeyRaw, "SetOpenAppHotkeyRaw", "uu", "");
+    FCITX_OBJECT_VTABLE_METHOD(setLessComputerHotkeyRaw, "SetLessComputerHotkeyRaw", "uu", "");
+    FCITX_OBJECT_VTABLE_METHOD(setLessComputerPanelHotkeyRaw, "SetLessComputerPanelHotkeyRaw", "uu", "");
+    FCITX_OBJECT_VTABLE_METHOD(setLessComputerQuickHotkeyRaw, "SetLessComputerQuickHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setStylePackHotkeys, "SetStylePackHotkeys", "a(suu)", "");
     FCITX_OBJECT_VTABLE_METHOD(getSelectionText, "GetSelectionText", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(getSurroundingText, "GetSurroundingText", "", "s");
@@ -1157,6 +1220,10 @@ public:
     FCITX_OBJECT_VTABLE_SIGNAL(switchStyleEvent, "SwitchStyleEvent", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(skipAutoStyleEvent, "SkipAutoStyleEvent", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(openAppEvent, "OpenAppEvent", "uub");
+    FCITX_OBJECT_VTABLE_SIGNAL(lessComputerEvent, "LessComputerEvent", "uub");
+    FCITX_OBJECT_VTABLE_SIGNAL(lessComputerCombinedEvent, "LessComputerCombinedEvent", "uub");
+    FCITX_OBJECT_VTABLE_SIGNAL(lessComputerPanelEvent, "LessComputerPanelEvent", "uub");
+    FCITX_OBJECT_VTABLE_SIGNAL(lessComputerQuickEvent, "LessComputerQuickEvent", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(stylePackHotkeyEvent, "StylePackHotkeyEvent", "uub");
 
     Instance *instance() { return instance_; }
@@ -1210,6 +1277,9 @@ public:
         loadRawHotkey(raw, "SwitchStyle", switchStyleRawSym_, switchStyleRawStates_);
         loadRawHotkey(raw, "SkipAutoStyle", skipAutoStyleRawSym_, skipAutoStyleRawStates_);
         loadRawHotkey(raw, "OpenApp", openAppRawSym_, openAppRawStates_);
+        loadRawHotkey(raw, "LessComputer", lessComputerRawSym_, lessComputerRawStates_);
+        loadRawHotkey(raw, "LessComputerPanel", lessComputerPanelRawSym_, lessComputerPanelRawStates_);
+        loadRawHotkey(raw, "LessComputerQuick", lessComputerQuickRawSym_, lessComputerQuickRawStates_);
         stylePackHotkeys_.clear();
         if (auto *countValue = raw.valueByPath("StylePackHotkeyCount")) {
             const auto count = std::min<size_t>(
@@ -1373,6 +1443,9 @@ private:
             {"switch_style", switchStyleRawSym_, switchStyleRawStates_},
             {"skip_auto_style", skipAutoStyleRawSym_, skipAutoStyleRawStates_},
             {"open_app", openAppRawSym_, openAppRawStates_},
+            {"less_computer", lessComputerRawSym_, lessComputerRawStates_},
+            {"less_computer_panel", lessComputerPanelRawSym_, lessComputerPanelRawStates_},
+            {"less_computer_quick", lessComputerQuickRawSym_, lessComputerQuickRawStates_},
         };
         if (hasCustomDictationKey_) {
             entries.push_back({"dictation_custom",
@@ -1504,6 +1577,14 @@ private:
     bool skipAutoStyleCombined_ = false;
     uint32_t openAppRawSym_;
     uint32_t openAppRawStates_;
+    uint32_t lessComputerRawSym_;
+    uint32_t lessComputerRawStates_;
+    uint32_t lessComputerPanelRawSym_;
+    uint32_t lessComputerPanelRawStates_;
+    uint32_t lessComputerQuickRawSym_;
+    uint32_t lessComputerQuickRawStates_;
+    bool lessComputerHeld_ = false;
+    bool lessComputerCombined_ = false;
     std::vector<std::tuple<std::string, uint32_t, uint32_t>> stylePackHotkeys_;
     Key customDictationKey_;
     bool hasCustomDictationKey_;

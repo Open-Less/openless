@@ -3,8 +3,8 @@ pub const INSTALL_DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
 pub use openless_core::{
     BackendError, BackendErrorCode, BackendEvent, BackendSnapshot, CliDispatchOutcome, CliIntent,
     DictationHotkeyEdge, DictationPhase, DictationStartOptions, EventRecvError, EventSubscription,
-    HostAction, OpenLessBackend, SelectionPolishRequest, SettingsRuntime, SettingsUpdateOptions,
-    SettingsUpdateOutcome, UserPreferences,
+    HostAction, LessComputerVoiceMode, OpenLessBackend, SelectionPolishRequest, SettingsRuntime,
+    SettingsUpdateOptions, SettingsUpdateOutcome, UserPreferences,
 };
 
 pub mod ask_target;
@@ -177,10 +177,25 @@ pub use single_instance::{
 };
 pub use tray::{LinuxTray, TrayCommand, TrayError, TrayMicrophone, TrayStyle};
 
+struct LessComputerRecordingSink;
+
+impl openless_core::RecordingControlSink for LessComputerRecordingSink {
+    fn request(
+        &self,
+        _session_id: openless_core::SessionId,
+        _action: openless_core::RecordingControlAction,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
+}
+
 pub struct LinuxHost {
     backend: std::sync::Arc<OpenLessBackend>,
     settings_runtime: std::sync::Arc<dyn SettingsRuntime>,
     translation_pending: std::sync::atomic::AtomicBool,
+    less_computer_session: std::sync::Mutex<
+        Option<openless_core::LessComputerVoiceSession>,
+    >,
     /// Cross-channel hotkey dedupe for this dispatch surface: with fcitx5,
     /// portal and X11 channels concurrently armed, one physical press can
     /// be delivered twice; repeats inside 120ms are dropped here.
@@ -265,6 +280,7 @@ impl LinuxHost {
             backend,
             settings_runtime,
             translation_pending: std::sync::atomic::AtomicBool::new(false),
+            less_computer_session: std::sync::Mutex::new(None),
             hotkey_dedupe: shared_hotkey_deduplicator(),
         }
     }
@@ -323,6 +339,62 @@ impl LinuxHost {
         }
     }
 
+    async fn dispatch_less_computer_edge(
+        &self,
+        edge: DictationHotkeyEdge,
+        mode: LessComputerVoiceMode,
+    ) -> Result<Option<CliDispatchOutcome>, BackendError> {
+        use openless_core::LessComputerHotkeyAction;
+        let action = self.backend.dispatch_less_computer_hotkey_edge(edge);
+        match action {
+            LessComputerHotkeyAction::Noop => Ok(None),
+            LessComputerHotkeyAction::Start => {
+                let session_id = openless_core::SessionId::new();
+                let sink: std::sync::Arc<dyn openless_core::RecordingControlSink> =
+                    std::sync::Arc::new(LessComputerRecordingSink);
+                match self
+                    .backend
+                    .start_less_computer_voice_with(
+                        session_id,
+                        sink,
+                        openless_core::LessComputerVoiceOptions {
+                            mode,
+                            publish_start_error: true,
+                        },
+                    )
+                    .await
+                {
+                    Ok(session) => {
+                        *self.less_computer_session.lock().unwrap() = Some(session);
+                        Ok(None)
+                    }
+                    Err(error) => {
+                        log::warn!("[less-computer] voice start failed: {error}");
+                        Ok(None)
+                    }
+                }
+            }
+            LessComputerHotkeyAction::Finish => {
+                let session = self.less_computer_session.lock().unwrap().take();
+                if let Some(session) = session {
+                    if let Err(error) = session.finish().await {
+                        log::warn!("[less-computer] voice finish failed: {error}");
+                    }
+                }
+                Ok(None)
+            }
+            LessComputerHotkeyAction::Cancel => {
+                let session = self.less_computer_session.lock().unwrap().take();
+                if let Some(session) = session {
+                    let _ = session.cancel().await;
+                } else {
+                    let _ = self.backend.cancel_less_computer(None).await;
+                }
+                Ok(None)
+            }
+        }
+    }
+
     pub async fn dispatch_hotkey_event(
         &self,
         event: LinuxHotkeyEvent,
@@ -336,7 +408,10 @@ impl LinuxHost {
             let at = match &event {
                 LinuxHotkeyEvent::DictationPressed { at, .. }
                 | LinuxHotkeyEvent::DictationReleased { at, .. }
-                | LinuxHotkeyEvent::DictationCombined { at, .. } => *at,
+                | LinuxHotkeyEvent::DictationCombined { at, .. }
+                | LinuxHotkeyEvent::LessComputerPressed { at, .. }
+                | LinuxHotkeyEvent::LessComputerReleased { at, .. }
+                | LinuxHotkeyEvent::LessComputerCombined { at, .. } => *at,
                 _ => std::time::Instant::now(),
             };
             if !dedupe.accept(&event, at) {
@@ -417,6 +492,24 @@ impl LinuxHost {
                 self.backend.request_host_action(HostAction::ShowMain)?;
                 self.backend.request_host_action(HostAction::FocusMain)?;
                 Ok(None)
+            }
+            LinuxHotkeyEvent::LessComputerPressed { press_id, at } => {
+                self.dispatch_less_computer_edge(DictationHotkeyEdge::Pressed { press_id, at }, LessComputerVoiceMode::Submit).await
+            }
+            LinuxHotkeyEvent::LessComputerReleased { press_id, at } => {
+                self.dispatch_less_computer_edge(DictationHotkeyEdge::Released { press_id, at }, LessComputerVoiceMode::Submit).await
+            }
+            LinuxHotkeyEvent::LessComputerCombined { press_id, at } => {
+                self.dispatch_less_computer_edge(DictationHotkeyEdge::Combined { press_id, at }, LessComputerVoiceMode::Submit).await
+            }
+            LinuxHotkeyEvent::LessComputerPanelPressed => {
+                self.backend.request_host_action(HostAction::ShowLessComputer)?;
+                Ok(None)
+            }
+            LinuxHotkeyEvent::LessComputerQuickPressed => {
+                let at = std::time::Instant::now();
+                let press_id = hotkeys::next_press_id();
+                self.dispatch_less_computer_edge(DictationHotkeyEdge::Pressed { press_id, at }, LessComputerVoiceMode::Dictate).await
             }
             LinuxHotkeyEvent::StylePackPressed { symbol, states } => {
                 let preferences = self.backend.get_preferences();
