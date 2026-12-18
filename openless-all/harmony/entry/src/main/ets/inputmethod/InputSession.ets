@@ -709,9 +709,10 @@ class InputSession {
       // index against the freshly published preedit (HM-R1).
       imeStorage.setOrCreate('preedit', state.preedit || state.input);
       imeStorage.setOrCreate('draftCursor', this.rawFromEncodingCursor(this.rimeCursorFor));
-      const rebuilt = state.input && !state.commit ? await this.prefetchCandidates(state) : state.candidates;
+      const rebuiltPrefetch: boolean = !!state.input && !state.commit;
+      const rebuilt = rebuiltPrefetch ? await this.prefetchCandidates(state) : state.candidates;
       if (generation !== this.generation || epoch !== this.queueEpoch) return;
-      this.finishPublish(state, rebuilt, 0, false);
+      this.finishPublish(state, rebuilt, 0, rebuiltPrefetch && this.prefetchedHasMore);
     }).catch(() => {
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '拼音编辑失败，请重试');
     }).finally(() => { this.pendingEdits--; });
@@ -1110,6 +1111,11 @@ class InputSession {
   // HM-R1: revision whose candidate list was already presented complete
   // (single prefetch), so the generic queue tail never re-presents page 0.
   private prefetchedRevision: number = -1;
+  // True when the prefetch left further candidate batches on the native side
+  // (the expanded reply's candidateHasNext). Must be carried into
+  // finishPublish instead of hard-coding hasNext=false, otherwise scroll-to-end
+  // paging dies after the first batch.
+  private prefetchedHasMore: boolean = false;
   private presentation: PresentationBatch = new PresentationBatch();
   private actorPresentation: PresentationBatch = new PresentationBatch();
   private exposedCandidates: string[] = [];
@@ -2301,6 +2307,7 @@ class InputSession {
     this.candidateBase = 0;
     this.candidatesAppended = false;
     this.prefetchedRevision = -1;
+    this.prefetchedHasMore = false;
     imeStorage.setOrCreate('candidatesLoading', false);
     this.encoding = '';
     this.rimeCursorFor = -1;
@@ -2352,27 +2359,52 @@ class InputSession {
     imeStorage.setOrCreate('status', 'Rime 拼音');
     this.scheduleCloud();
   }
-  // Fetch every remaining candidate page for [state] in one pass (bounded),
-  // resolving with the concatenated list. Runs on the caller's serial queue,
-  // so it can never interleave with a newer key event; the trailing revision/
-  // input revalidation makes any staleness a no-op in finishPublish's caller.
+  // Fetch the NEXT candidate batch (exactly one bounded expanded page, at
+  // most 32 rows) for [state] before presenting it, so page 0 and the first
+  // tail batch render together in one frame without the old 60 ms
+  // loadMoreCandidates append flicker.
+  //
+  // P0 fix: only ONE batch may be requested. The native `candidates` op walks
+  // Rime's lazily generated full candidate list (Menu::GetCandidateAt ->
+  // Prepare(index + 1)), so the previous while-loop (driven by the page-level
+  // `hasNext`, which stays true forever because it is page 0's is_last_page)
+  // issued up to 16 sequential native calls per keystroke and forced Rime to
+  // materialise ~512 candidates. Combined with presenting hundreds of chips
+  // this stalled the serial edit queue and the UI thread, so both 26-key and
+  // T9 appeared completely dead. The expanded reply's `candidateHasNext` is
+  // the only valid "more rows exist" signal; `hasNext` must never drive the
+  // prefetch loop. On failure / stale reply we keep page 0 and preserve the
+  // page flag so loadMoreCandidates can still fetch the tail on scroll.
   private async prefetchCandidates(state: RimeState): Promise<string[]> {
-    let rows: string[] = state.candidates.slice();
-    let current: RimeState = state;
-    let guard = 0;
-    while (current.hasNext && current.candidates.length > 0 && guard < 16) {
-      guard++;
-      const offset = (current.candidateOffset ?? 0) + current.candidates.length;
-      let next: RimeState;
-      try {
-        next = await rimeRequest('candidates', current.session, offset.toString() + '@' + current.revision.toString());
-      } catch (_) { break; }
-      if (next.revision !== state.revision || next.input !== state.input || next.commit ||
-        next.candidateOffset !== offset || next.candidates.length === 0) break;
-      rows = rows.concat(next.candidates);
-      current = next;
+    this.prefetchedHasMore = false;
+    const rows: string[] = state.candidates.slice();
+    if (!state.hasNext || !state.session || !state.input || state.commit || rows.length === 0) return rows;
+    const offset = (state.candidateOffset ?? 0) + rows.length;
+    // Never let the extra batch delay the first render: a stalled/slow
+    // native reply past 150 ms falls back to page 0 (tail loads on scroll).
+    let timer: number = -1;
+    const deadline = new Promise<RimeState | undefined>((resolve: (value: RimeState | undefined) => void): void => {
+      timer = setTimeout(() => { resolve(undefined); }, 150);
+    });
+    const pending: Promise<RimeState | undefined> = rimeRequest('candidates', state.session,
+      offset.toString() + '@' + state.revision.toString()).catch((): RimeState | undefined => undefined);
+    let next: RimeState | undefined = undefined;
+    try {
+      next = await Promise.race<RimeState | undefined>([pending, deadline]);
+    } catch (_) {
+      next = undefined;
+    } finally {
+      clearTimeout(timer);
     }
-    return rows;
+    if (!next || next.revision !== state.revision || next.input !== state.input || next.commit ||
+      next.candidateOffset !== offset) {
+      this.prefetchedHasMore = state.hasNext;
+      return rows;
+    }
+    if (next.candidates.length === 0) return rows;
+    this.prefetchedHasMore = next.candidateHasNext === undefined
+      ? next.candidates.length >= 32 : next.candidateHasNext === true;
+    return rows.concat(next.candidates);
   }
 
   private scheduleCloud(): void {
@@ -3088,9 +3120,10 @@ class InputSession {
         if (!current()) return;
         this.t9Digits = digits;
         imeStorage.setOrCreate('t9Queries', queries);
-        const all = decoded.input && !decoded.commit ? await this.prefetchCandidates(decoded) : decoded.candidates;
+        const t9Prefetch: boolean = !!decoded.input && !decoded.commit;
+        const all = t9Prefetch ? await this.prefetchCandidates(decoded) : decoded.candidates;
         if (!current()) return;
-        this.finishPublish(decoded, all, 0, false);
+        this.finishPublish(decoded, all, 0, t9Prefetch && this.prefetchedHasMore);
         return;
       }
       if (operation === 'backspace' && (!this.rimeSession || !this.encoding)) {
@@ -3105,9 +3138,10 @@ class InputSession {
       let state = await rimeRequest(operation === 'backspace' || operation === 'space' ? 'key' : delimiter ? 'key' : operation === 'literal' ? 'confirm' : operation, this.rimeSession, key);
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
       if (switching && !state.commit) {
-        const swAll = state.input && !state.commit ? await this.prefetchCandidates(state) : state.candidates;
+        const swPrefetch: boolean = !!state.input && !state.commit;
+        const swAll = swPrefetch ? await this.prefetchCandidates(state) : state.candidates;
         if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
-        this.finishPublish(state, swAll, 0, false);
+        this.finishPublish(state, swAll, 0, swPrefetch && this.prefetchedHasMore);
         return;
       }
       if (state.commit) {
@@ -3145,14 +3179,14 @@ class InputSession {
       }
       if ((!grant || this.grantValid(grant)) && generation === this.generation && client === this.client &&
         epoch === this.queueEpoch) {
-        if (this.prefetchedRevision === state.revision && state.input && !state.commit) {
-          // This revision was already presented complete (switching/T9/
-          // rebuild prefetch paths above, or the commit-branch publish);
-          // presenting page 0 again is exactly the tail flicker HM-R1 removes.
-        } else if (state.input && !state.commit && state.hasNext) {
+        // P0 fix: always present the state returned by this operation. The
+        // old prefetchedRevision short-circuit trusted finishPublish's value
+        // even when localCandidates was empty / encoding drifted, which could
+        // drop the whole publish and leave both surfaces blank.
+        if (state.input && !state.commit && state.hasNext) {
           const all = await this.prefetchCandidates(state);
           if (generation === this.generation && client === this.client && epoch === this.queueEpoch)
-            this.finishPublish(state, all, 0, false);
+            this.finishPublish(state, all, 0, this.prefetchedHasMore);
         } else {
           this.publish(state);
         }

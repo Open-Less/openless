@@ -6,10 +6,11 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
 import { imeStorage } from './InputSession';
 
-// Reserve the gesture/navigation indicator region below fixed IME content.
-// The native panel still reaches the display bottom, so ArkUI must leave this
-// hit-safe band inside the panel rather than letting the last row sit under it.
-export const BOTTOM_SAFE_INSET_VP: number = 24;
+// HM-P1-F: fixed form no longer reserves a separate 24vp band below the typing
+// rows. bottomOffset alone is the distance from the keyboard bottom to the
+// display bottom, so its 0 floor lets the keyboard sit truly flush with the
+// screen bottom. Kept exported (value 0) for default-prop importers.
+export const BOTTOM_SAFE_INSET_VP: number = 0;
 
 /** 键盘底部距屏幕底边的最大距离 (vp，HM-R3)：固定形态靠窗口底部留白带
  * 抬高键盘、悬浮形态整窗底边距；超过即钳制，与上边可见钳制共同保证
@@ -115,14 +116,22 @@ class PanelLayout {
       this.y = y;
       this.floatWidth = floatWidth >= 240 ? floatWidth : 0;
       this.floatHeight = floatHeight >= 220 ? floatHeight : 0;
-      // HM-R3 迁移：新键缺失时由旧 y 分数按当前浮窗高换算距底（与
-      // floatingTopPx 的旧定义严格互逆），保证升级后位置不跳。
+      // HM-P1-F 迁移：旧 y 分数只描述悬浮窗顶边位置，固定形态（standard/split/
+      // onehand/voice）过去误把它当固定留白带，平板默认 y=0.7 直接算出并被
+      // 钳成 240vp（底部总留一大块空白）。因此只有 floating 才做旧 y 换算，
+      // 其余形态默认 bottomOffset=0（真正贴底）；且 y 仍是历史默认 0.7 视为
+      // 未调整，不再把默认值换算成大距底。旧 y 是顶边在可用空间中的比例，
+      // 距底 = (1 - y) * (screenH - baseH)，与旧 floatingTopPx 严格互逆。
       if (savedBottom >= 0) {
         this.bottomOffset = this.clamp(savedBottom, 0, MAX_BOTTOM_OFFSET_VP);
-      } else {
-        const baseH = floatHeight >= 220 ? floatHeight : 304 * this.scale;
+      } else if (this.mode === 'floating' && Math.abs(y - 0.7) > 0.001) {
+        const baseH = this.floatHeight > 0 ? this.floatHeight : 304 * this.scale;
         const screenH = screen.height / screen.densityPixels;
-        this.bottomOffset = this.clamp(screenH - baseH - y * Math.max(0, screenH - baseH), 0, MAX_BOTTOM_OFFSET_VP);
+        const roomVp = Math.max(0, screenH - baseH);
+        const maxVp = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, roomVp - 12));
+        this.bottomOffset = this.clamp((1 - y) * roomVp, 0, maxVp);
+      } else {
+        this.bottomOffset = 0;
       }
       this.leftHand = leftHand;
     } catch (_) {
@@ -411,7 +420,7 @@ class PanelLayout {
     // HM-R3: 固定形态窗口在键盘之下还要装 bottomOffset 的留白带，总高
     // 上限同步放宽（且永不越物理屏、永不低于最小可用高），使下边手柄
     // 抬升距底时键盘真实高度不被 65% 上限压缩。
-    const bottomBand = floating ? 0 : this.bottomOffset;
+    const bottomBand = floating ? 0 : Math.max(0, this.bottomOffset);
     const maxPanelVp = Math.min(screen.height / density, requestedHeight + bottomBand,
       Math.max(minimumPanelVp + bottomBand, Math.floor(screen.height * 0.65 / density) + this.extensionHeight + bottomBand));
     const showNumberRow = digits && maxPanelVp - inset - PILL_RAISE_VP - (floating ? 30 : 0) >= 240;
@@ -487,14 +496,23 @@ class PanelLayout {
     this.queue = this.queue.then(async (): Promise<void> => {
       if (this.panel !== panel) return;
       const previous = this.mode;
+      const previousBottomOffset = this.bottomOffset;
       this.mode = mode;
+      // HM-P1-F: 悬浮/语音移位的距底不能带回固定键盘变成底部留白带；回到
+      // standard/split/onehand 一律用合理默认 0（真正贴底）。
+      if ((previous === 'floating' || previous === 'voice') &&
+        mode !== 'floating' && mode !== 'voice') {
+        this.bottomOffset = 0;
+      }
       try { await this.apply(); }
       catch (error) {
         console.error('[OpenLess IME] layout failed: ' + JSON.stringify(error));
         // A failure raised by an old panel after detach/attach belongs to that
         // old target: do not roll the new panel back or overwrite its status.
         if (this.panel !== panel) return;
-        this.mode = previous; await this.apply(); throw new Error('layout failed');
+        this.mode = previous;
+        this.bottomOffset = previousBottomOffset;
+        await this.apply(); throw new Error('layout failed');
       }
       // apply() can early-return after its owner checks; a stale select must not
       // save its mode into the new extension's settings.
@@ -587,11 +605,14 @@ class PanelLayout {
     // with a card open re-bases y and the keyboard jumps sideways.
     const basePx = Math.round(this.floatingBaseHeightVp() * screen.densityPixels);
     this.nextX = this.clamp(this.dragX + dx * screen.densityPixels / Math.max(1, screen.width - this.width), 0, 1);
-    // HM-R3: 工具栏移位按距底换算（向下拖 = 距底减小），并同步旧 y 分数
-    // 镜像保持（beginMove 的 dragY 以距底为基，见 beginMove 注释）。
+    // HM-P1-F 悬浮移位：dx/dy 是相对按下点的累计 vp 位移，基准必须是
+    // beginMove 拍下的 dragY 快照（而不是每帧被队列写回的实时 bottomOffset）。
+    // 旧实现拿实时 bottomOffset 再减累计 dy，第二次 Move 会把位移再加一遍，
+    // 手只动一点键盘就指数式飞远。距底 px = dragY(vp)*density - dy(vp)*density，
+    // density 只在此处乘一次（vp -> px），队列里再除回 vp。
     const roomPx = Math.max(1, screen.height - basePx);
-    const bottomPx = Math.round(this.bottomOffset * screen.densityPixels);
-    this.nextY = this.clamp(bottomPx - dy * screen.densityPixels, 0, Math.max(0, screen.height - basePx - 12 * screen.densityPixels));
+    const bottomPx = Math.round(this.dragY * screen.densityPixels);
+    this.nextY = this.clamp(bottomPx - dy * screen.densityPixels, 0, Math.max(0, roomPx - 12 * screen.densityPixels));
     if (this.moving) return;
     this.moving = true;
     const panel = this.panel;

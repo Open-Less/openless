@@ -66,8 +66,16 @@ export async function restoreHarmonyCredentials(): Promise<number> {
   // E2EE local wrapping keys MUST be hydrated before Core reads its journals.
   const ready = JSON.parse(await nativeHost.invokeAsync('__credentials_ready', '{}')) as ReadyReply;
   if (!ready.ok) {
-    console.error(`[OpenLess Vault] credentials_ready failed: ${ready.error || '加密同步后端恢复失败'}`);
-    throw new Error(ready.error || '加密同步后端恢复失败');
+    const reason: string = ready.error || '';
+    // Legacy Harmony backends start Core during openless_init() and have no
+    // readiness command; treating that legacy response as fatal red-screened
+    // the whole main window. Current backends still require an ok reply.
+    if (reason === 'HarmonyOS command not implemented: __credentials_ready') {
+      console.warn('[OpenLess Vault] legacy backend already initialized without __credentials_ready');
+    } else {
+      console.error(`[OpenLess Vault] credentials_ready failed: ${reason || '加密同步后端恢复失败'}`);
+      throw new Error(reason || '加密同步后端恢复失败');
+    }
   }
   await flushStartupKeys();
   console.info('[OpenLess Vault] secure credentials restored');
