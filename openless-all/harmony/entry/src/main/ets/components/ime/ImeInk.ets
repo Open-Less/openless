@@ -2,6 +2,7 @@ import { imeStorage, inputSession as session } from '../../inputmethod/InputSess
 import type { LivePoint } from '../../imeactor/ImeLiveController'
 import { ImeBottomRow } from './ImeKey'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
+import { ImeTheme } from '../../inputmethod/ImeTheme'
 
 /** Overlay ink activation slop in vp; same role as Android touchSlop for ImeOverlayInkGate. */
 const INK_SLOP = 10
@@ -239,8 +240,15 @@ export struct ImeInk {
       Row() {
         Canvas(this.ctx).layoutWeight(1).height('100%').onTouch((e: TouchEvent) => this.draw(e))
         Column({ space: 2 }) {
-          Text('⌫').height(36).width('100%').fontSize('19vp').textAlign(TextAlign.Center).borderRadius(6)
-            .backgroundColor($r('app.color.ime_key_background')).onClick(() => {
+          // HM-R5: strict H+V centring inside the key box — a full-size
+          // centre-aligned Stack (the bare Text with one height could sit
+          // a font-metric step off vertical centre).
+          Stack({ alignContent: Alignment.Center }) {
+            Text('⌫').fontSize('19vp').textAlign(TextAlign.Center).maxLines(1).fontColor(ImeTheme.label)
+          }.width('100%').height(36).borderRadius(6)
+            .backgroundColor($r('app.color.ime_key_background'))
+            .accessibilityText('删除')
+            .onClick(() => {
               const pending = this.strokes.length > 0
               this.clear()
               if (!pending) session.backspace(false, true)
@@ -251,7 +259,8 @@ export struct ImeInk {
           })
         }.width(56).height('100%')
       }.width('100%').layoutWeight(1).backgroundColor($r('app.color.ime_panel_background'))
-      ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h,
+      // HM-R5: handwriting enter key is green (enterAccent -> ImeTheme.accent).
+      ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h, enterAccent: true,
         onResizeKeyboard: () => { this.panel = '键盘大小' } })
     }.width('100%').height('100%')
   }

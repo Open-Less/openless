@@ -24,8 +24,11 @@ export struct ImeKey {
   @Prop weight: number = 1
   @Prop color: string = '#FCFDFD'
   @Prop hold: string = ''
-  // The 中 / 英 cap opens the self-drawn mode float on a long press, and the
-  // dedicated 键盘MODE cap opens it on a tap; both reuse ImeModeSwitcher.
+  // HM-R5: the 中 / 英 cap is tap-only (short press toggles language); the
+  // long-press mode float on the language cap is gone — the dedicated
+  // 键盘MODE cap (modeTap) is the sole opener of ImeModeSwitcher. The
+  // modeChoice prop is kept for source compatibility but no longer arms
+  // any long-press timer.
   @Prop modeChoice: boolean = false
   @Prop modeTap: boolean = false
   @Prop currentKeyboard: string = '全键'
@@ -372,11 +375,6 @@ export struct ImeKey {
       if (this.label === '⌫') {
         session.beginDeletePress()
         this.timer = setTimeout(() => this.repeatDelete(), this.delay)
-      } else if (this.modeChoice && this.language) {
-        this.timer = setTimeout(() => {
-          if (!this.pressed || this.owner !== session.bindingVersion()) return
-          this.openMode()
-        }, this.delay)
       } else if (this.hold === 'voice') {
         this.timer = setTimeout(() => {
           if (this.owner !== session.bindingVersion()) { this.finish(true); return }
@@ -416,36 +414,51 @@ export struct ImeKey {
 
   @Builder face() {
     if (this.deleteSteps >= 0) {
-      Text(this.deleteSteps ? `删${this.deleteSteps}词` : '取消').fontColor(this.ink()).maxLines(1)
-        .minFontSize('9vp').maxFontSize('14vp')
+      // HM-R5: explicit centre alignment so the delete-count label sits
+      // strictly mid-cap both axes (not dependent on the outer Stack default).
+      Stack({ alignContent: Alignment.Center }) {
+        Text(this.deleteSteps ? `删${this.deleteSteps}词` : '取消').fontColor(this.ink()).maxLines(1)
+          .minFontSize('9vp').maxFontSize('14vp').textAlign(TextAlign.Center)
+      }.width('100%').height('100%')
     } else if (this.shiftState >= 0) {
-      Column({ space: 2 }) {
-        Polygon().width(22).height(20).points([[11, 1], [21, 11], [16, 11], [16, 19], [6, 19], [6, 11], [1, 11]])
-          .stroke(this.shiftState ? '#1CC58E' : this.ink()).strokeWidth(1.7)
-          .fill(this.shiftState ? '#1CC58E' : Color.Transparent)
-        if (this.shiftState === 2) { Rect().width(13).height(2).fill('#1CC58E') }
-      }
+      Stack({ alignContent: Alignment.Center }) {
+        Column({ space: 2 }) {
+          Polygon().width(22).height(20).points([[11, 1], [21, 11], [16, 11], [16, 19], [6, 19], [6, 11], [1, 11]])
+            .stroke(this.shiftState ? '#1CC58E' : this.ink()).strokeWidth(1.7)
+            .fill(this.shiftState ? '#1CC58E' : Color.Transparent)
+          if (this.shiftState === 2) { Rect().width(13).height(2).fill('#1CC58E') }
+        }.alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center)
+      }.width('100%').height('100%')
     } else if (this.language) {
       // Android renders 中/英 (never "EN"): the target language is named in Chinese.
-      Text() {
-        Span(this.label === '中' ? '中' : '英').fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE}vp`)
-        Span(this.label === '中' ? '/英' : '/中').fontColor(this.secondaryInk()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE_SMALL, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE_SMALL}vp`)
-      }.maxLines(1)
+      // HM-R5: explicit centre alignment (see deleteSteps branch above).
+      Stack({ alignContent: Alignment.Center }) {
+        Text() {
+          Span(this.label === '中' ? '中' : '英').fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE}vp`)
+          Span(this.label === '中' ? '/英' : '/中').fontColor(this.secondaryInk()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE_SMALL, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE_SMALL}vp`)
+        }.maxLines(1)
+      }.width('100%').height('100%')
     } else if (this.label === '空格' && this.micSpace) {
-      if (this.sliding) {
-        Text('◀ 移动光标 ▶').fontSize('10vp').maxLines(1).fontColor(ImeTheme.accent)
-      } else {
-        SymbolGlyph($r('sys.symbol.mic')).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(20, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 20}vp`).fontColor([this.secondaryInk()])
-      }
+      // HM-R5: explicit centre alignment (see deleteSteps branch above).
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.sliding) {
+          Text('◀ 移动光标 ▶').fontSize('10vp').maxLines(1).fontColor(ImeTheme.accent)
+        } else {
+          SymbolGlyph($r('sys.symbol.mic')).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(20, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 20}vp`).fontColor([this.secondaryInk()])
+        }
+      }.width('100%').height('100%')
     } else if (this.label === '空格') {
       // Icon-drawn space bar: a long horizontal trough with a flat bottom and
       // short vertical ends (shallow U), centred in the cap. Never the word
       // "空格". The flat bottom is the bar's resting line (y=10 of 12).
-      Path().width(64).height(12)
-        .commands('M4 2 V7 A3 3 0 0 0 7 10 H57 A3 3 0 0 0 60 7 V2')
-        .stroke(this.ink()).strokeWidth(1.8).strokeLineCap(LineCapStyle.Round)
-        .strokeLineJoin(LineJoinStyle.Round)
-        .fill(Color.Transparent)
+      // HM-R5: explicit centre alignment (see deleteSteps branch above).
+      Stack({ alignContent: Alignment.Center }) {
+        Path().width(64).height(12)
+          .commands('M4 2 V7 A3 3 0 0 0 7 10 H57 A3 3 0 0 0 60 7 V2')
+          .stroke(this.ink()).strokeWidth(1.8).strokeLineCap(LineCapStyle.Round)
+          .strokeLineJoin(LineJoinStyle.Round)
+          .fill(Color.Transparent)
+      }.width('100%').height('100%')
     } else if (this.enterGlyph) {
       // Standard enter arrow (↵), drawn, not text: down the right side, then
       // a leftward turn with an arrowhead pointing left at the foot.
@@ -453,18 +466,27 @@ export struct ImeKey {
       // ENTER_GLYPH_W x ENTER_GLYPH_H (31x24vp at scale 1, scaled by the
       // keyboard height with a 0.85 floor) and the old 26x20 box / 26x18
       // delete box are gone — labelSize never sized these drawn glyphs.
-      Path().width(ImeMetrics.ENTER_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.ENTER_GLYPH_H * this.glyphScaleOf())
-        .commands('M28 1.2 V12.6 A5.4 5.4 0 0 1 22.6 18 H3.6 M10.2 11.4 L3.6 18 L10.2 24.6')
-        .stroke(this.ink()).strokeWidth(2.4 * this.glyphScaleOf()).strokeLineCap(LineCapStyle.Round)
-        .strokeLineJoin(LineJoinStyle.Round)
-        .fill(Color.Transparent)
+      // HM-R5: explicit centre alignment so the glyph is strictly centred
+      // in the cap both axes (not dependent on the outer Stack default).
+      Stack({ alignContent: Alignment.Center }) {
+        Path().width(ImeMetrics.ENTER_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.ENTER_GLYPH_H * this.glyphScaleOf())
+          .commands('M28 1.2 V12.6 A5.4 5.4 0 0 1 22.6 18 H3.6 M10.2 11.4 L3.6 18 L10.2 24.6')
+          .stroke(this.ink()).strokeWidth(2.4 * this.glyphScaleOf()).strokeLineCap(LineCapStyle.Round)
+          .strokeLineJoin(LineJoinStyle.Round)
+          .fill(Color.Transparent)
+      }.width('100%').height('100%')
     } else if (this.label === '⌫') {
       // ImeTypingPanel.drawBackspaceIcon: outline arrow with an X, never a font glyph.
       // HM-Q2: viewBox DELETE_GLYPH_W x DELETE_GLYPH_H (31x22vp at scale 1),
       // height-scaled with the same 0.85 floor as the enter glyph.
-      Path().width(ImeMetrics.DELETE_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.DELETE_GLYPH_H * this.glyphScaleOf())
-        .commands('M9 0 L31 0 L31 22 L9 22 L0 11 Z M16.2 7.2 L23.4 14.4 M23.4 7.2 L16.2 14.4')
-        .stroke(this.ink()).strokeWidth(2.2 * this.glyphScaleOf()).fill(Color.Transparent)
+      // HM-R5: explicit centre alignment so the delete icon is strictly
+      // centred in the cap both axes (the bare Path previously relied on
+      // the host Stack's default alignment).
+      Stack({ alignContent: Alignment.Center }) {
+        Path().width(ImeMetrics.DELETE_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.DELETE_GLYPH_H * this.glyphScaleOf())
+          .commands('M9 0 L31 0 L31 22 L9 22 L0 11 Z M16.2 7.2 L23.4 14.4 M23.4 7.2 L16.2 14.4')
+          .stroke(this.ink()).strokeWidth(2.2 * this.glyphScaleOf()).fill(Color.Transparent)
+      }.width('100%').height('100%')
     } else if (this.punctuation) {
       // HM-Q1: real font ink, never a drawn glyph. Both ，/, and 。/. share
       // ONE fixed-width box (punctuationBox), ONE pinned font size (no
@@ -557,8 +579,8 @@ export struct ImeKey {
     // is clip(false) whenever the panel is '') so it paints over the
     // rows above instead of being cut by the bottom row.
     .zIndex(this.modeOpen ? 100 : 0)
-    .accessibilityText(this.enterGlyph ? '回车' : this.modeTap ? '键盘模式，长按或点击切换键盘模式' : this.language ?
-      (this.modeChoice ? `${this.label}，切换语言，长按切换键盘` : `${this.label}，切换语言`) : this.label)
+    .accessibilityText(this.enterGlyph ? '回车' : this.modeTap ? '键盘模式，点击切换键盘模式' : this.language ?
+      `${this.label}，切换语言` : this.label)
     .onAreaChange((previous: Area, current: Area) => this.measure(current))
     .onTouch((e: TouchEvent) => this.touch(e))
   }
@@ -575,6 +597,9 @@ export struct ImeBottomRow {
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   @Prop h: number = 44
+  // HM-R5: handwriting pad paints its enter key green (ImeTheme.accent via
+  // the '#1CC58E' cap colour); every other surface keeps the plain cap.
+  @Prop enterAccent: boolean = false
   // HM-Fix-4: bottom-row glyphs scale with the keyboard height too.
   private keyScale(): number { return ImeMetrics.scaleFor(this.h) }
 
@@ -598,9 +623,9 @@ export struct ImeBottomRow {
         tap: () => { this.panel = '符号' } })
       // The target language is named in Chinese (Android ImeKeyLabels): 中/英,
       // on the same grey function cap as 符号/键盘/123 (never the white letter cap).
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, glyphScale: this.keyScale(), modeChoice: true,
-        currentKeyboard: this.keyboard,
-        chooseMode: (id: string) => this.applyMode(id), onResizeKeyboard: () => this.onResizeKeyboard(),
+      // HM-R5: tap-only language toggle — no long-press mode float here;
+      // the adjacent 键盘 cap (modeTap) owns the mode switcher.
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, glyphScale: this.keyScale(),
         tap: () => session.toggleLanguage() })
       ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, glyphScale: this.keyScale(), modeTap: true,
         currentKeyboard: this.keyboard,
@@ -616,8 +641,11 @@ export struct ImeBottomRow {
         tap: () => { this.panel = '数字' } })
       // Plain (non-green) enter cap carrying the drawn arrow glyph, never a
       // word — in particular never "返回"; green belongs to return keys
-      // (HM-Fix-3). The host enterLabel only drives accessibility text now.
+      // (HM-Fix-3). HM-R5 exception: the handwriting pad (enterAccent)
+      // paints this cap ImeTheme.accent. The host enterLabel only drives
+      // accessibility text now.
       ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, glyphScale: this.keyScale(), enterGlyph: true,
+        color: this.enterAccent ? '#1CC58E' : '#FCFDFD',
         tap: () => session.enter() })
     }.width('100%').height(this.h)
   }

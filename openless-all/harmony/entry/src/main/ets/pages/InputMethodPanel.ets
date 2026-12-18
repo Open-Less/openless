@@ -351,7 +351,9 @@ struct InputMethodPanel {
       Text(label).fontSize(11).fontColor(ImeTheme.label).textAlign(TextAlign.Center).maxLines(1)
     }.width(46).constraintSize({ minHeight: 58 }).padding({ top: 9, bottom: 9 })
       .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
-      .backgroundColor(ImeTheme.key).borderRadius(23)
+      // HM-R5: no white pill on the blank band — fully transparent so the
+      // buttons melt into the panel ground (icon + label only).
+      .backgroundColor(Color.Transparent).borderRadius(23)
       .accessibilityText(label)
       .onClick(() => action())
   }

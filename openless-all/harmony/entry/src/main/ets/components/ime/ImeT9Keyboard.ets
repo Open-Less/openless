@@ -24,13 +24,17 @@ export struct ImeT9Keyboard {
   private cancelTouches(): void { this.arbiter.cancel() }
   aboutToDisappear(): void { this.cancelTouches() }
   private groups: string[] = ['分词', 'ABC', 'DEF', 'GHI', 'JKL', 'MNO', 'PQRS', 'TUV', 'WXYZ']
-  // HM-Fix-5: ONE enter key per T9 surface. The old grid put '↵' at the end
-  // of row 3 AND another '↵' at the right end of the bottom row, so the
-  // floating (narrow) form showed two enter keys side by side in spirit.
-  // Row 3 now ends with 重输 and the bottom row's ↵ is the only enter key,
-  // matching the 26-key bottom line (123 immediately left of 回车).
-  private actions: string[] = ['⌫', '重输', '重输']
 
+  // HM-R5 layout (three vertical columns):
+  //  - left: the four punctuation marks （，。？！） merged into ONE unified
+  //    rounded box (function-grey ground, no dividers between marks), with
+  //    the 符号 key directly beneath the box, same width, left-aligned to it;
+  //  - middle: the 3x3 digit grid plus the bottom row (中/英 · 键盘 · 空格 ·
+  //    123, then a blank spacer where the tall enter key sits);
+  //  - right: ⌫ / 重输 / ↵ — exactly ONE 重输, and the enter key is a single
+  //    tall cap spanning the third grid row + the bottom row (it occupies
+  //    the cell the second 重输 used to waste). Weights 3 : 1.6 keep the
+  //    digit/enter widths identical to the old per-row proportions.
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   private applyMode(id: string): void {
     const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
@@ -42,76 +46,92 @@ export struct ImeT9Keyboard {
     this.keyboard = outcome.keyboard
     this.panel = ''
   }
-  private action(row: number): void {
-    // Row 2's cap reads 重输 (HM-Fix-5), so it must clear the preedit like
-    // row 1 — routing it to enter() made the second 重输 key send a newline
-    // while labelled as a retype key.
-    if (row === 0) session.backspace()
-    else session.clearPreedit(this.draft)
-  }
   build() {
     Row({ space: ImeMetrics.GAP }) {
-      Column() {
-        ForEach(['，', '。', '？', '！'], (mark: string) => {
-          Text(mark).fontSize(`${ImeMetrics.DIGIT_ROW}vp`).fontColor(ImeTheme.label)
-            .textAlign(TextAlign.Center).width('100%').layoutWeight(1)
-            .onClick(() => session.insertSymbol(mark))
-        })
-      }.width(46).height('100%')
-      if (this.queries.length) {
-        List() {
-          ForEach(this.queries, (q: string) => {
-            ListItem() {
-              Text(q).height(40).fontSize('17vp').fontColor(ImeTheme.label).width('100%').textAlign(TextAlign.Center)
-                .onClick(() => session.t9Query(q))
-            }
-          })
-        }.scrollBar(BarState.Off).width(58).height('100%')
-      }
+      // Left rail: unified punctuation box + 符号 directly under it.
       Column({ space: ImeMetrics.ROW_GAP }) {
-        ForEach([0, 1, 2], (row: number) => {
-          Row({ space: ImeMetrics.GAP }) {
-            ForEach([1, 2, 3], (n: number) => {
-              // T9 groups are multi-character labels (ABC/分词): the same function
-              // size Android's KeyCapView gives any non-single-character cap.
-              // HM-R1: a plain long press must NOT type the digit (ImeKey's
-              // hold callback routes through actorLiteral/insert, which in
-              // Chinese mode commits the raw digit and swallows the press —
-              // that is why nig键 looked dead). Digits stay on swipe-up
-              // (secondary gesture) only; the tap decodes via t9Key.
-              // code is the unique digit, not the Latin label: duplicate
-              // labels (重输, repeated groups) used to overwrite each
-              // other's arbiter registration and steal each other's taps.
-              ImeKey({ label: this.groups[row * 3 + n - 1], labelSize: ImeMetrics.FUNCTION,
-                hint: `${row * 3 + n}`,
-                arbiter: this.arbiter, code: `t9-${row * 3 + n}`,
-                tap: () => {
-                  if (row === 0 && n === 1) session.insert("'")
-                  else session.t9Key(`${row * 3 + n}`)
-                } })
+        Stack({ alignContent: Alignment.Center }) {
+          Column() {
+            ForEach(['，', '。', '？', '！'], (mark: string) => {
+              Stack({ alignContent: Alignment.Center }) {
+                Text(mark).fontSize(`${ImeMetrics.DIGIT_ROW}vp`).fontColor(ImeTheme.label)
+                  .textAlign(TextAlign.Center).maxLines(1)
+              }.width('100%').layoutWeight(1)
+                .onClick(() => session.insertSymbol(mark))
             })
-            ImeKey({ label: this.actions[row], labelSize: ImeMetrics.FUNCTION, enterGlyph: false,
-              color: '#BEC1C6',
-              tap: () => this.action(row) })
-          }.width('100%').layoutWeight(1)
-        })
-        // Same cap scale as the 26-key bottom row: one function size, one space
-        // weight, one enter weight, so the two layers cannot drift apart.
+          }.width('100%').height('100%')
+        }.width('100%').layoutWeight(3)
+          .backgroundColor(ImeTheme.functionKey)
+          .borderRadius(ImeMetrics.RADIUS)
+          .border({ width: 0.5, color: ImeTheme.stroke })
+        ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', tap: () => { this.panel = '符号' } })
+          .layoutWeight(1)
+      }.width(46).height('100%')
+      // Middle: digit grid (with the optional query rail) over the bottom row.
+      Column({ space: ImeMetrics.ROW_GAP }) {
         Row({ space: ImeMetrics.GAP }) {
-          ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, tap: () => { this.panel = '符号' } })
-          ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, modeChoice: true, currentKeyboard: this.keyboard,
-            chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
+          if (this.queries.length) {
+            List() {
+              ForEach(this.queries, (q: string) => {
+                ListItem() {
+                  Text(q).height(40).fontSize('17vp').fontColor(ImeTheme.label).width('100%').textAlign(TextAlign.Center)
+                    .onClick(() => session.t9Query(q))
+                }
+              })
+            }.scrollBar(BarState.Off).width(58).height('100%')
+          }
+          Column({ space: ImeMetrics.ROW_GAP }) {
+            ForEach([0, 1, 2], (row: number) => {
+              Row({ space: ImeMetrics.GAP }) {
+                ForEach([1, 2, 3], (n: number) => {
+                  // HM-R1: a plain long press must NOT type the digit (ImeKey's
+                  // hold callback routes through actorLiteral/insert, which in
+                  // Chinese mode commits the raw digit and swallows the press —
+                  // that is why nig键 looked dead). Digits stay on swipe-up
+                  // (secondary gesture) only; the tap decodes via t9Key.
+                  // HM-R5: preview:true — the arbiter's hold-secondary path
+                  // (long press) and swipe-up path both arm the popup via
+                  // press(true, true), which sets `alternate` to the digit
+                  // hint; without preview the bubble never painted (the cap
+                  // passed no preview, so the 按住上滑 digits showed nothing).
+                  // code is the unique digit, not the Latin label: duplicate
+                  // labels (repeated groups) used to overwrite each other's
+                  // arbiter registration and steal each other's taps.
+                  ImeKey({ label: this.groups[row * 3 + n - 1], labelSize: ImeMetrics.FUNCTION,
+                    hint: `${row * 3 + n}`, preview: true,
+                    arbiter: this.arbiter, code: `t9-${row * 3 + n}`,
+                    tap: () => {
+                      if (row === 0 && n === 1) session.insert("'")
+                      else session.t9Key(`${row * 3 + n}`)
+                    } })
+                })
+              }.width('100%').layoutWeight(1)
+            })
+          }.layoutWeight(1).height('100%')
+        }.width('100%').layoutWeight(3)
+        // Same cap scale as the 26-key bottom row: one function size, one space
+        // weight. The trailing Blank (enter weight 1.6) reserves the tall
+        // enter key's column, which lives in the right rail below.
+        Row({ space: ImeMetrics.GAP }) {
+          ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, tap: () => session.toggleLanguage() })
           ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, modeTap: true, currentKeyboard: this.keyboard,
             chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
           ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8,
             micSpace: false, hold: 'voice', tap: () => session.space() })
           ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, tap: () => { this.panel = '数字' } })
-          ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, enterGlyph: true,
-            tap: () => session.enter() })
-          // (the single enter key; the grid's old second ↵ is gone)
+          Blank().layoutWeight(1.6)
         }.width('100%').layoutWeight(1)
-      }.layoutWeight(1)
+      }.layoutWeight(3).height('100%')
       .onTouch((e: TouchEvent) => this.arbiter.touch(e, this.draft, this.swipe ? this.distance : 0, this.delay))
+      // Right rail: ⌫ / 重输 / tall ↵ (row 3 + bottom row). One 重输 only.
+      Column({ space: ImeMetrics.ROW_GAP }) {
+        ImeKey({ label: '⌫', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6',
+          tap: () => session.backspace() })
+        ImeKey({ label: '重输', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6',
+          tap: () => session.clearPreedit(this.draft) })
+        ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 2, enterGlyph: true,
+          tap: () => session.enter() })
+      }.layoutWeight(1.6).height('100%')
     }.height('100%').width('100%')
   }
 }
