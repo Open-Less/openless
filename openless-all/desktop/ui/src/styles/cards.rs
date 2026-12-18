@@ -9,7 +9,7 @@ fn card_id(pack: &StylePack, action: &'static str) -> ElementId {
 
 impl Workspace {
     fn import_pack(&self, cx: &mut Context<Self>) {
-        self.choose_file(self.t("style.pack.importZip"), cx, |s, path, cx| {
+        self.choose_zip_file(self.t("style.pack.importZip"), cx, |s, path, cx| {
             if s.packs.importing {
                 return;
             }

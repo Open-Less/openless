@@ -257,9 +257,11 @@ impl X11ClientStatePtr {
         }
         state.cursor_styles.remove(&x_window);
 
-        if state.windows.is_empty() {
-            state.common.signal.stop();
-        }
+        // OpenLess: keep the event loop alive with zero windows so the
+        // tray-resident process survives closing the main window; explicit
+        // cx.quit() (tray Quit / Cmd+Q) is the only exit path. See the
+        // Wayland backend for the same change.
+        let _ = &state.common.signal;
     }
 
     pub fn update_ime_position(&self, bounds: Bounds<Pixels>) {

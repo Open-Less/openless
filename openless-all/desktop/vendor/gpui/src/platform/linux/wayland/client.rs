@@ -404,9 +404,11 @@ impl WaylandClientStatePtr {
         {
             state.keyboard_focused_window = Some(window);
         }
-        if state.windows.is_empty() {
-            state.common.signal.stop();
-        }
+        // OpenLess: a tray-resident app must survive having zero windows
+        // (main window closed to the tray). Upstream stopped the event loop
+        // here, so closing the last window exited the process. Quitting is
+        // now driven only by explicit cx.quit() (tray Quit / Cmd+Q).
+        let _ = &state.common.signal;
     }
 }
 

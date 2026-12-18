@@ -211,6 +211,7 @@ impl Workspace {
             directories: true,
             multiple: false,
             prompt: Some(self.t("localAsr.storageChooseTitle")),
+            file_extensions: Vec::new(),
         });
         cx.spawn_in(w, async move |view, cx| match request.await {
             Ok(Ok(Some(files))) if !files.is_empty() => {

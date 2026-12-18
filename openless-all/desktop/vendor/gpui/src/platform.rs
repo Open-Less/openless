@@ -1355,6 +1355,11 @@ pub struct PathPromptOptions {
     pub multiple: bool,
     /// The prompt to show to a user when selecting a path
     pub prompt: Option<SharedString>,
+    /// OpenLess: restrict selectable files to these extensions (without a
+    /// leading dot, case-insensitive), e.g. `["zip"]`. Empty means no
+    /// restriction (all files). Path validation in callers remains the
+    /// final guard; this only drives the native picker filter.
+    pub file_extensions: Vec<String>,
 }
 
 /// What kind of prompt styling to show

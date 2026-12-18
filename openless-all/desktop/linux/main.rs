@@ -52,8 +52,17 @@ impl Platform for Linux {
             .unwrap_or_default()
         })
     }
-    fn silent_start(&self, _: &openless_core::UserPreferences) -> bool {
-        std::env::args_os().any(|arg| arg == "--minimized")
+    fn silent_start(&self, prefs: &openless_core::UserPreferences) -> bool {
+        // Honor the persisted "start minimized" preference as well as the
+        // --minimized flag the autostart entry passes. The old code only
+        // checked argv, so enabling the switch without a fresh autostart
+        // entry (or a manual launch carrying the preference) still popped
+        // the main window. Require onboarding to be finished so a
+        // first-run user still sees the guide, mirroring macOS/Windows.
+        let requested = prefs.start_minimized
+            || std::env::args_os().any(|arg| arg == "--minimized");
+        requested
+            && openless_ui::onboarding_complete(self.0.core.data_dir())
     }
     fn preferences_changed(&self) {
         let minimized = self.0.core.get_preferences().start_minimized;

@@ -604,7 +604,11 @@ impl Workspace {
                 let download_id = scoped("download");
                 let install_morph_id = scoped("install");
                 let install_btn_id = scoped("install-btn");
-                let install_label = self.t("marketplace.installBtn");
+                let install_label = self.t(if installed {
+                    "marketplace.installingBtn"
+                } else {
+                    "marketplace.installBtn"
+                });
                 let install_name = self.t(if installed {
                     "marketplace.installingBtn"
                 } else {

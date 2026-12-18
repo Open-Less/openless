@@ -1388,7 +1388,8 @@
       "discardSwitchConfirm": "Discard unsaved changes and switch to \"{{name}}\"?",
       "derivativeBadge": "Derived from @{{login}}",
       "resetBuiltinScope": "Permanently replace the saved customizations for “{{name}}” with its defaults? If encrypted sync is enabled, the reset can sync to other devices.",
-      "deleteLocalScope": "Permanently delete “{{name}}” from this device? If encrypted sync is enabled, the deletion can sync to other devices. Any marketplace listing is kept."
+      "deleteLocalScope": "Permanently delete “{{name}}” from this device? If encrypted sync is enabled, the deletion can sync to other devices. Any marketplace listing is kept.",
+      "notZip": "Please choose a ZIP archive."
     }
   },
   "translation": {

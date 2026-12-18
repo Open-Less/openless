@@ -1388,7 +1388,8 @@
       "discardSwitchConfirm": "要放弃当前未保存修改，并切换到\"{{name}}\"吗？",
       "derivativeBadge": "衍生自 @{{login}}",
       "resetBuiltinScope": "恢复「{{name}}」的默认设置并永久清除已保存的自定义设置？如果已开启加密同步，重置可能同步到其他设备。",
-      "deleteLocalScope": "从本机永久删除「{{name}}」？如果已开启加密同步，删除可能同步到其他设备。市场上已发布的版本会保留。"
+      "deleteLocalScope": "从本机永久删除「{{name}}」？如果已开启加密同步，删除可能同步到其他设备。市场上已发布的版本会保留。",
+      "notZip": "请选择 ZIP 压缩包文件。"
     }
   },
   "translation": {
