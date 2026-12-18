@@ -58,20 +58,19 @@ impl Workspace {
         let mut library_rows = col().gap(dp(6.));
         for (preset, builtin) in &libraries {
             let id = preset.id.clone();
-            let saved = if *builtin {
-                disabled.contains(id.as_str())
-            } else {
-                false
-            };
+            let is_disabled = *builtin && disabled.contains(id.as_str());
             let name = preset_label(preset, self.lang);
             let count = self.lang.fmt(
                 "vocab.summary.words",
                 &[("count", preset.phrases.len().to_string())],
             );
-            let (action_label, action_key) = if saved {
-                (self.t("vocab.summary.removeLibrary"), "trash")
-            } else {
+            // Label must match `toggle_summary_library`: a disabled builtin
+            // re-imports on click; an enabled builtin is removed (disabled)
+            // and a custom library is removed (group deleted).
+            let (action_label, action_key) = if is_disabled {
                 (self.t("vocab.summary.importLibrary"), "plus")
+            } else {
+                (self.t("vocab.summary.removeLibrary"), "trash")
             };
             library_rows = library_rows.child(
                 row()
