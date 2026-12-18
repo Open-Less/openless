@@ -60,6 +60,9 @@
         "startWindowBackground": "$color:start_window_background",
         // One UI for phone, tablet and 2-in-1: the window may rotate, split and
         // float, and every layout decision comes from the window size class.
+        // "floating" is required on tablets too: it enables the system
+        // free-form window gesture (swipe toward the top-right corner to shrink
+        // the main window into a floating small window), not only on 2-in-1.
         "orientation": "auto_rotation",
         "supportWindowMode": [
           "fullscreen",

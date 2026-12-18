@@ -260,14 +260,18 @@ export struct AppShell {
             colors: [[Palette.canvasAccent(this.accentIndex), 0], [$r('app.color.c_canvas_mid'), 0.42],
               [Palette.bg(), 0.74]] })
           .scale({ x: Math.max(1, 3 * this.canvasWidth / this.canvasHeight), y: 1 })
+          // Paint layer expands its own drawing into the status-bar/nav-bar
+          // safe areas; AppShell sits below Index's top inset, so the sky only
+          // reaches the status bar when every layer in this chain expands.
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
       }
         .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
           this.canvasWidth = Number(size.width) || 360;
           this.canvasHeight = Math.max(1, Number(size.height) || 800);
         })
-        .clip(true)
         .width('100%').height('100%')
         .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
         .backgroundColor(Palette.bg())
         .hitTestBehavior(HitTestMode.None)
         .zIndex(-2)
@@ -382,6 +386,7 @@ export struct AppShell {
     }
     .width('100%')
     .height('100%')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .backgroundColor(Color.Transparent)
     .focusable(true)
     .defaultFocus(true)
