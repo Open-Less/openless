@@ -28,8 +28,36 @@ export class ImeMetrics {
    * slot keeps a 4 vp margin around the glyph instead of the old 20 vp,
    * which read as a tiny speck inside the round cap).
    */
-  static readonly TOOLBAR_ICON: number = 21;
+  // HM-Q2: header-slot glyph really renders at 25vp inside its 36vp round
+  // cap (margin ~5.5vp/side) — was 21vp, a speck. TILE_ICON is the tool-page
+  // tile glyph and stays larger than the header slot glyph.
+  static readonly TOOLBAR_ICON: number = 25;
   static readonly TILE_ICON: number = 26;
+  /** HM-Q2: actually-rendered enter/backspace Path viewBoxes. Enter is
+   *  31x24vp, backspace 31x22vp (longer edge 31vp > the 24-26vp floor the
+   *  short edge meets at 24/22vp — see ImeKey.face()). Glyphs scale with
+   *  the keyboard height (scaleFor), floored at 0.85x so they never shrink
+   *  back to the pre-HM-Q2 size on a short keyboard. */
+  static readonly ENTER_GLYPH_W: number = 31;
+  static readonly ENTER_GLYPH_H: number = 24;
+  static readonly DELETE_GLYPH_W: number = 31;
+  static readonly DELETE_GLYPH_H: number = 22;
+  static readonly GLYPH_MIN_SCALE: number = 0.85;
+  /** HM-Q2: symbol-page geometry — 8 columns x 4 rows of compact caps
+   *  (not the old 6x5, not a stretched few-column row). Row height tracks
+   *  the keyboard height at 0.64x, clamped 28..36vp. */
+  static readonly SYMBOL_COLS: number = 8;
+  static readonly SYMBOL_ROWS: number = 4;
+  static readonly SYMBOL_ROW_H: number = 32;
+  /** HM-Q2: height of the symbol page's bottom category/navigation bar
+   *  and its glyph size — was full-height (layoutWeight(1) of the rest of
+   *  the panel) with 19vp glyphs, reading bloated. */
+  static readonly SYMBOL_BAR_HEIGHT: number = 36;
+  static readonly SYMBOL_BAR_ICON: number = 15;
+  /** HM-Q2: scaled, floored size for a drawn enter/delete glyph. */
+  static glyphScaleFor(keyHeight: number): number {
+    return Math.max(ImeMetrics.GLYPH_MIN_SCALE, ImeMetrics.scaleFor(keyHeight));
+  }
   /** Height of the tool-page indicator row, and top clearance above its dots. */
   static readonly PAGE_DOT_BAR_HEIGHT: number = 24;
   static readonly PAGE_DOT_TOP_CLEARANCE: number = 8;

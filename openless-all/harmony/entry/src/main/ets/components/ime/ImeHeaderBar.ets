@@ -269,9 +269,10 @@ export struct ImeHeaderBar {
       // line box, which is exactly why it read as vertically off-centre. The
       // chevron is centred in its 24-unit box and uses the toolbar accent,
       // matching the pinned tool slots.
-      Path().width(18).height(18)
-        .commands('M4 6.5 L9 12 L14 6.5')
-        .stroke(ImeTheme.accent).strokeWidth(1.9).strokeLineCap(LineCapStyle.Round)
+      // HM-Q2: 26x26vp box really rendered inside the 36vp slot (was 18vp).
+      Path().width(26).height(26)
+        .commands('M5 9.5 L13 17.5 L21 9.5')
+        .stroke(ImeTheme.accent).strokeWidth(2.6).strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
     } else {
       Image($r('app.media.openless_icon')).width(36).height(36).borderRadius(7).objectFit(ImageFit.Contain)
@@ -456,7 +457,12 @@ export struct ImeHeaderBar {
             // arrow is hidden rather than showing two down arrows at once.
             if (this.panel !== '工具') {
               Stack() {
-                Text('⌄').fontSize(20).fontColor(ImeTheme.label)
+                // HM-Q2: drawn 26vp chevron (was a 20vp font-glyph small in
+                // its line box), centred in the 36vp slot like brand().
+                Path().width(26).height(26)
+                  .commands('M5 9.5 L13 17.5 L21 9.5')
+                  .stroke(ImeTheme.label).strokeWidth(2.6).strokeLineCap(LineCapStyle.Round)
+                  .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
               }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
                 .accessibilityText('收起键盘').onClick(() => session.hide())
             }

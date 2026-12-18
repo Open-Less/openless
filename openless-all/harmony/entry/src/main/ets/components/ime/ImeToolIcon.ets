@@ -22,7 +22,10 @@ export struct ImeToolIcon {
         .height(24)
         .commands(imeToolGlyph(this.glyph))
         .stroke(this.foreground ? this.foreground : (this.accent ? ImeTheme.accent : ImeTheme.label))
-        .strokeWidth(1.6)
+        // HM-Q2: stroke grows with the slot so the enlarged header glyph
+        // (TOOLBAR_ICON 25vp, was 21vp) keeps its drawn weight instead of
+        // thinning out as the viewBox scales up.
+        .strokeWidth(1.6 * Math.max(0.85, this.iconSize / 22))
         .strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round)
         .fill(Color.Transparent)

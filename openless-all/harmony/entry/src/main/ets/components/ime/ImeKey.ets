@@ -139,6 +139,12 @@ export struct ImeKey {
 
   // Effective primary-glyph size: the call site's labelSize scaled by the
   // keyboard height. minFontSize in the faces below stays a hard floor.
+  // HM-Q2: drawn enter/delete glyph scale — the keyboard-height scale with
+  // a floor, so the enlarged glyphs never shrink away on a short keyboard.
+  // glyphScale 0 (legacy call sites with no height) keeps the design size.
+  private glyphScaleOf(): number {
+    return this.glyphScale > 0 ? ImeMetrics.glyphScaleFor(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 1
+  }
   private glyphSize(): number {
     return this.glyphScale > 0 ? ImeMetrics.scaled(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : this.labelSize
   }
@@ -451,16 +457,22 @@ export struct ImeKey {
     } else if (this.enterGlyph) {
       // Standard enter arrow (↵), drawn, not text: down the right side, then
       // a leftward turn with an arrowhead pointing left at the foot.
-      Path().width(26).height(20)
-        .commands('M23 1 V10.5 A4.5 4.5 0 0 1 18.5 15 H3 M8.5 9.5 L3 15 L8.5 20.5')
-        .stroke(this.ink()).strokeWidth(2).strokeLineCap(LineCapStyle.Round)
+      // HM-Q2: really enlarged and height-scaled. The Path viewBox is
+      // ENTER_GLYPH_W x ENTER_GLYPH_H (31x24vp at scale 1, scaled by the
+      // keyboard height with a 0.85 floor) and the old 26x20 box / 26x18
+      // delete box are gone — labelSize never sized these drawn glyphs.
+      Path().width(ImeMetrics.ENTER_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.ENTER_GLYPH_H * this.glyphScaleOf())
+        .commands('M28 1.2 V12.6 A5.4 5.4 0 0 1 22.6 18 H3.6 M10.2 11.4 L3.6 18 L10.2 24.6')
+        .stroke(this.ink()).strokeWidth(2.4 * this.glyphScaleOf()).strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round)
         .fill(Color.Transparent)
     } else if (this.label === '⌫') {
       // ImeTypingPanel.drawBackspaceIcon: outline arrow with an X, never a font glyph.
-      Path().width(26).height(18)
-        .commands('M7.5 0 L26 0 L26 18 L7.5 18 L0 9 Z M13.5 6 L19.5 12 M19.5 6 L13.5 12')
-        .stroke(this.ink()).strokeWidth(1.8).fill(Color.Transparent)
+      // HM-Q2: viewBox DELETE_GLYPH_W x DELETE_GLYPH_H (31x22vp at scale 1),
+      // height-scaled with the same 0.85 floor as the enter glyph.
+      Path().width(ImeMetrics.DELETE_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.DELETE_GLYPH_H * this.glyphScaleOf())
+        .commands('M9 0 L31 0 L31 22 L9 22 L0 11 Z M16.2 7.2 L23.4 14.4 M23.4 7.2 L16.2 14.4')
+        .stroke(this.ink()).strokeWidth(2.2 * this.glyphScaleOf()).fill(Color.Transparent)
     } else if (this.punctuation) {
       // HM-Q1: real font ink, never a drawn glyph. Both ，/, and 。/. share
       // ONE fixed-width box (punctuationBox), ONE pinned font size (no
