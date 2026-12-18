@@ -369,17 +369,63 @@ fn bundled_runtime_candidates() -> Vec<PathBuf> {
     out
 }
 
+/// Fold `bin/../lib`-style hops out of a path for display/logging:
+/// canonicalize when it exists, else lexical normalization (`.` dropped,
+/// `name/..` folded; a `..` at the root of an absolute path is dropped,
+/// a leading `..` in a relative path is kept).
+#[cfg(target_os = "linux")]
+fn normalize_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    use std::path::Component;
+    let mut prefix: Option<std::ffi::OsString> = None;
+    let mut rooted = false;
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(p) => prefix = Some(p.as_os_str().to_os_string()),
+            Component::RootDir => rooted = true,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if parts.pop().is_none() && !rooted && prefix.is_none() {
+                    parts.push(component.as_os_str().to_os_string());
+                }
+            }
+            Component::Normal(part) => parts.push(part.to_os_string()),
+        }
+    }
+    let mut out = PathBuf::new();
+    if let Some(prefix) = prefix {
+        out.push(prefix);
+    }
+    if rooted {
+        out.push("/");
+    }
+    for part in parts {
+        out.push(part);
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn verified_bundled_dir(asset: &Asset) -> Option<PathBuf> {
-    // Dedupe while keeping priority order.
+    // Dedupe + normalize while keeping priority order: candidates built via
+    // `exe.parent()` hops must not surface as `.../bin/../lib/...`, and two
+    // spellings of one dir must not be probed/logged twice.
     let mut seen = std::collections::HashSet::new();
-    for candidate in bundled_runtime_candidates() {
+    for candidate in bundled_runtime_candidates().iter().map(|p| normalize_path(p)) {
+        let candidate = &candidate;
         if !seen.insert(candidate.clone()) {
             continue;
         }
-        if verify_libraries_lenient(&candidate, asset).is_ok() {
+        if verify_libraries_lenient(candidate, asset).is_ok() {
             eprintln!("[sherpa] using bundled runtime at {}", candidate.display());
-            return Some(candidate);
+            return Some(candidate.clone());
         }
     }
     None

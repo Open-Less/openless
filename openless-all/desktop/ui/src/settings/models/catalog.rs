@@ -549,12 +549,17 @@ impl Workspace {
             div().pt(dp(9.)).child(metadata)
         });
         let test_body = m.test.as_ref().filter(|t| t.target == *target).map(|test| {
+            // `testStats` templates already carry the `s` suffix
+            // (`音频时长 {{audio}}s · 加载 {{load}}s · …`), so the params
+            // must be seconds — raw milliseconds here rendered as e.g.
+            // "加载 1200s" (1000+ 秒). Mirror the Tauri UI, which divides
+            // by 1000 before interpolating.
             let timing = self.lang.fmt(
                 "localAsr.testStats",
                 &[
-                    ("audio", test.audio_ms.to_string()),
-                    ("load", test.load_ms.to_string()),
-                    ("transcribe", test.transcribe_ms.to_string()),
+                    ("audio", format_duration_s(test.audio_ms)),
+                    ("load", format_duration_s(test.load_ms)),
+                    ("transcribe", format_duration_s(test.transcribe_ms)),
                     ("backend", test.backend.clone()),
                 ],
             );
@@ -896,6 +901,27 @@ impl Workspace {
     }
     fn provider_label_for_models(&self, runtime: Runtime) -> SharedString {
         self.t(engine_title(runtime))
+    }
+}
+
+/// Milliseconds → seconds for `{{audio}}s`-style templates: one decimal place,
+/// trailing `.0` dropped (`3642ms → "3.6"`, `1200ms → "1.2"`, `40ms → "0"`).
+fn format_duration_s(ms: u64) -> String {
+    let text = format!("{:.1}", ms as f64 / 1000.0);
+    text.strip_suffix(".0").map(str::to_owned).unwrap_or(text)
+}
+
+#[cfg(test)]
+mod duration_format_tests {
+    use super::format_duration_s;
+
+    #[test]
+    fn milliseconds_render_as_seconds_not_thousands_of_seconds() {
+        assert_eq!(format_duration_s(3_642), "3.6");
+        assert_eq!(format_duration_s(1_200), "1.2");
+        assert_eq!(format_duration_s(1_000), "1");
+        assert_eq!(format_duration_s(40), "0");
+        assert_eq!(format_duration_s(0), "0");
     }
 }
 

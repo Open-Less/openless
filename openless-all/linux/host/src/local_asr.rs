@@ -104,6 +104,11 @@ impl LinuxOnlineStream {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+/// Samples of leading silence (0.5s @16k) fed to an online stream before the
+/// utterance so the first word isn't eaten when speech starts at frame 0.
+const ONLINE_LEADING_PAD_SAMPLES: usize = 8_000;
+
 impl LinuxLocalAsrRuntime {
     pub fn new(data_dir: PathBuf, models_root: PathBuf) -> Self {
         Self {
@@ -258,6 +263,14 @@ impl LinuxLocalAsrRuntime {
                     }
                     Recognizer::Online(r) => {
                         let stream = r.create_stream().map_err(failure)?;
+                        // Leading context: a streaming transducer needs some
+                        // silence before speech onset to lock onto the first
+                        // frames. A clip that starts talking immediately
+                        // (the bundled test WAV crosses audibility within
+                        // ~3ms) otherwise loses its first word ("Hello.").
+                        // Offline recognizers see the whole utterance at
+                        // once and don't need this, so pad only here.
+                        stream.accept_waveform(16_000, &vec![0.0; ONLINE_LEADING_PAD_SAMPLES]);
                         stream.accept_waveform(16_000, &pcm);
                         stream.accept_waveform(16_000, &vec![0.0; 8_000]);
                         stream.input_finished();
