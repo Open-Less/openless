@@ -147,6 +147,13 @@ pub enum HostMessage {
     StyleMenu(openless_capsule::style_menu::Event),
     SelectionEdge(openless_core::SelectionVoiceHotkeyEdge),
     SelectionNotice(openless_core::CapsuleState, SharedString),
+    SelectionConfirmClosed(openless_core::SessionId),
+    SelectionRestorePreview {
+        id: openless_core::SessionId,
+        source: SharedString,
+        text: String,
+        error: SharedString,
+    },
     Action(HostAction),
     UsageChanged,
     Event(Box<BackendEvent>),
@@ -619,6 +626,13 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     HostMessage::SelectionNotice(phase, text) => {
                         s.selection_notice_with_phase(phase, text, cx)
                     }
+                    HostMessage::SelectionConfirmClosed(id) => s.selection_confirm_closed(id),
+                    HostMessage::SelectionRestorePreview {
+                        id,
+                        source,
+                        text,
+                        error,
+                    } => s.restore_selection_preview(id, source, text, error, cx),
                     HostMessage::RecordingControl(id, cancel) => s.control_recording(id, cancel),
                     HostMessage::RecordingEscape(id) => {
                         if !s.overlay.dismiss_picker(id, cx) {

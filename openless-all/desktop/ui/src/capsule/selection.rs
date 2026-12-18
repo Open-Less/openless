@@ -43,6 +43,51 @@ impl Workspace {
             },
         );
     }
+    pub(crate) fn has_selection_preview(&self, id: SessionId) -> bool {
+        self.overlay.selection.as_ref().is_some_and(|v| v.id == id)
+    }
+
+    pub(crate) fn selection_confirm_closed(&mut self, id: SessionId) {
+        if self.overlay.selection.as_ref().is_some_and(|v| v.id == id) {
+            self.overlay.selection = None;
+        }
+    }
+
+    pub(crate) fn restore_selection_preview(
+        &mut self,
+        id: SessionId,
+        source: SharedString,
+        text: String,
+        error: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = &self.overlay.selection {
+            if view.id != id {
+                return;
+            }
+            if let Some(previous) = self.overlay.selection.take() {
+                previous.window.dismiss(cx);
+            }
+        }
+        match Draft::open_with_error(
+            self.desktop.clone(),
+            id,
+            source.to_string(),
+            text,
+            Some(error),
+            self.lang,
+            self.p,
+            cx,
+        ) {
+            Ok(window) => {
+                self.overlay.selection = Some(Preview { id, window });
+            }
+            Err(e) => {
+                self.toast(e.to_string(), true, cx);
+            }
+        }
+    }
+
     pub(super) fn selection_window(
         &mut self,
         selection: &SelectionSnapshot,
@@ -131,6 +176,19 @@ impl Draft {
         p: Palette,
         cx: &mut App,
     ) -> anyhow::Result<ToolWindow<Self>> {
+        Self::open_with_error(desktop, id, source, result, None, lang, p, cx)
+    }
+
+    pub(crate) fn open_with_error(
+        desktop: Arc<Desktop>,
+        id: SessionId,
+        source: String,
+        result: String,
+        error: Option<SharedString>,
+        lang: Language,
+        p: Palette,
+        cx: &mut App,
+    ) -> anyhow::Result<ToolWindow<Self>> {
         ToolWindow::open(
             lang.t("selectionPolishPreview.title"),
             [605., 462.],
@@ -148,7 +206,7 @@ impl Draft {
                     id,
                     source: source.into(),
                     input,
-                    error: None,
+                    error,
                     busy: false,
                     lang,
                     p,
@@ -175,19 +233,36 @@ impl Draft {
         let messages = self.desktop.messages.clone();
         let lang = self.lang;
         let id = self.id;
+        let source = self.source.clone();
         // Close the preview window before confirming so OS focus returns cleanly
         // to the original target window before reactivation/paste runs.
         w.remove_window();
+        let _ = messages.try_send(crate::HostMessage::SelectionConfirmClosed(id));
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            if let Err(error) = core.services().selection.confirm(id, Some(text)).await {
+            if let Err(error) = core.services().selection.confirm(id, Some(text.clone())).await {
                 let (phase, notice) = crate::selection_voice::map_selection_error(lang, &error);
                 log::warn!(
                     "Selection polish preview confirm failed ({:?}): {}",
                     error.code,
                     error.message
                 );
-                let _ = messages.try_send(crate::HostMessage::SelectionNotice(phase, notice));
+                let recoverable = core
+                    .services()
+                    .selection
+                    .snapshot()
+                    .await
+                    .is_ok_and(|snap| snap.session_id == Some(id) && snap.phase == Phase::Preview);
+                if recoverable {
+                    let _ = messages.try_send(crate::HostMessage::SelectionRestorePreview {
+                        id,
+                        source,
+                        text,
+                        error: notice,
+                    });
+                } else {
+                    let _ = messages.try_send(crate::HostMessage::SelectionNotice(phase, notice));
+                }
             }
         });
     }

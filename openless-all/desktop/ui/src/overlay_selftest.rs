@@ -664,6 +664,24 @@ pub fn run() {
                 Some("Retranscribed transcript")
             );
 
+            // Recoverable selection confirmation failure must be able to reopen the preview
+            // with the user's edited text and inline error message.
+            let sel_id = openless_core::SessionId::new();
+            view.update(cx, |ws, cx| {
+                ws.restore_selection_preview(
+                    sel_id,
+                    "original source".into(),
+                    "user edited text".into(),
+                    "Clipboard busy, retry".into(),
+                    cx,
+                );
+            });
+            assert!(view.read(cx).has_selection_preview(sel_id));
+            view.update(cx, |ws, _| {
+                ws.selection_confirm_closed(sel_id);
+                assert!(!ws.has_selection_preview(sel_id));
+            });
+
             let _ = window.update(cx, |_, w, _| {
                 w.remove_window();
             });
