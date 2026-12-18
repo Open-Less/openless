@@ -117,6 +117,10 @@ pub(crate) fn capture_selection_text(
         return Ok(None);
     }
 
+    if !can_clipboard_capture_selection(target) {
+        return Ok(None);
+    }
+
     if !window_target_is_current(target) {
         return Err(openless_core::BackendError::new(
             openless_core::BackendErrorCode::Cancelled,
@@ -424,6 +428,10 @@ fn windows_terminal_app(app: Option<&openless_core::app_style_routing::InputApp>
         let lower = app.name.trim().to_ascii_lowercase();
         TERMINAL_NAMES.iter().any(|name| lower == *name)
     })
+}
+
+fn can_clipboard_capture_selection(target: &SelectionInsertionTarget) -> bool {
+    !windows_terminal_app(target.windows_app.as_ref())
 }
 
 fn non_native_destination_matches(
@@ -970,5 +978,17 @@ mod tests {
         assert!(windows_terminal_app(Some(&app("pwsh"))));
         assert!(!windows_terminal_app(Some(&app("Code"))));
         assert!(!windows_terminal_app(None));
+
+        let terminal_target = SelectionInsertionTarget {
+            windows_app: Some(app("WindowsTerminal")),
+            ..Default::default()
+        };
+        assert!(!can_clipboard_capture_selection(&terminal_target));
+
+        let editor_target = SelectionInsertionTarget {
+            windows_app: Some(app("Code")),
+            ..Default::default()
+        };
+        assert!(can_clipboard_capture_selection(&editor_target));
     }
 }

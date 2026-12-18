@@ -454,7 +454,6 @@ impl WindowTextSystem {
 
         let mut lines = SmallVec::new();
         let mut line_start = 0;
-        let mut max_wrap_lines = line_clamp.unwrap_or(usize::MAX);
         let mut wrapped_lines = 0;
 
         let mut process_line = |line_text: SharedString| {
@@ -516,7 +515,7 @@ impl WindowTextSystem {
                 font_size,
                 &font_runs,
                 wrap_width,
-                Some(max_wrap_lines - wrapped_lines),
+                remaining_line_clamp(line_clamp, wrapped_lines),
                 text_wrap,
             );
             wrapped_lines += layout.wrap_boundaries.len();
@@ -940,6 +939,11 @@ impl FontMetrics {
     }
 }
 
+#[inline]
+fn remaining_line_clamp(line_clamp: Option<usize>, wrapped_lines: usize) -> Option<usize> {
+    line_clamp.map(|limit| limit.saturating_sub(wrapped_lines))
+}
+
 #[allow(unused)]
 pub(crate) fn font_name_with_fallbacks<'a>(name: &'a str, system: &'a str) -> &'a str {
     // Note: the "Zed Plex" fonts were deprecated as we are not allowed to use "Plex"
@@ -950,5 +954,18 @@ pub(crate) fn font_name_with_fallbacks<'a>(name: &'a str, system: &'a str) -> &'
         ".ZedSans" | "Zed Plex Sans" => "IBM Plex Sans",
         ".ZedMono" | "Zed Plex Mono" => "Lilex",
         _ => name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remaining_line_clamp;
+
+    #[test]
+    fn remaining_line_clamp_preserves_none_and_saturates_clamped_lines() {
+        assert_eq!(remaining_line_clamp(None, 0), None);
+        assert_eq!(remaining_line_clamp(None, 5), None);
+        assert_eq!(remaining_line_clamp(Some(3), 1), Some(2));
+        assert_eq!(remaining_line_clamp(Some(2), 5), Some(0));
     }
 }

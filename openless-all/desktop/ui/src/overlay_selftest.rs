@@ -244,6 +244,58 @@ pub fn run() {
             // Render initial workspace frame with no notifications.
             window
                 .update(cx, |_, w, cx| {
+                    // Verify production WindowTextSystem::shape_text_with_wrap preserves
+                    // unclamped (None) state so Balance differs from Normal greedy wrapping.
+                    let ts = w.text_system().clone();
+                    let font = gpui::font(".SystemUIFont");
+                    let heading: SharedString = "Alpha beta gamma delta epsilon".into();
+                    let run = gpui::TextRun {
+                        len: heading.len(),
+                        font,
+                        color: gpui::black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let single = ts
+                        .shape_text_with_wrap(
+                            heading.clone(),
+                            px(16.),
+                            std::slice::from_ref(&run),
+                            None,
+                            None,
+                            gpui::TextWrap::Normal,
+                        )
+                        .expect("shape unwrapped");
+                    let wrap_w = single[0].unwrapped_layout.width * 0.80;
+                    let unbalance = ts
+                        .shape_text_with_wrap(
+                            heading.clone(),
+                            px(16.),
+                            std::slice::from_ref(&run),
+                            Some(wrap_w),
+                            None,
+                            gpui::TextWrap::Normal,
+                        )
+                        .expect("shape Normal");
+                    let balanced = ts
+                        .shape_text_with_wrap(
+                            heading,
+                            px(16.),
+                            &[run],
+                            Some(wrap_w),
+                            None,
+                            gpui::TextWrap::Balance,
+                        )
+                        .expect("shape Balance");
+                    assert_eq!(unbalance[0].wrap_boundaries.len(), 1);
+                    assert_eq!(balanced[0].wrap_boundaries.len(), 1);
+                    assert!(
+                        balanced[0].wrap_boundaries[0] < unbalance[0].wrap_boundaries[0],
+                        "TextWrap::Balance must break earlier than greedy Normal when line_clamp is None: normal={:?} balanced={:?}",
+                        unbalance[0].wrap_boundaries,
+                        balanced[0].wrap_boundaries,
+                    );
                     w.draw(cx).clear();
                 })
                 .expect("draw initial frame");

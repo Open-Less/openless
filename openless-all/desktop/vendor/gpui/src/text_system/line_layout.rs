@@ -279,7 +279,7 @@ impl LineLayout {
         let (mut boundaries, greedy_forced) =
             self.compute_greedy_wrap_boundaries(text, wrap_width, max_lines);
 
-        if max_lines.is_some() || boundaries.is_empty() {
+        if max_lines.is_some_and(|limit| limit != usize::MAX) || boundaries.is_empty() {
             return boundaries;
         }
 
@@ -949,5 +949,12 @@ mod tests {
             pretty_p[1].trim().len() > greedy_p[1].trim().len(),
             "pretty should avoid lone trailing word: greedy={greedy_p:?} pretty={pretty_p:?}"
         );
+
+        // Sentinel `Some(usize::MAX)` from unclamped callers must still apply Balance/Pretty.
+        let balanced_sentinel = synth_layout("Configure cloud sync keys")
+            .compute_wrap_boundaries("Configure cloud sync keys", px(170.0), Some(usize::MAX), TextWrap::Balance);
+        let balanced_none = synth_layout("Configure cloud sync keys")
+            .compute_wrap_boundaries("Configure cloud sync keys", px(170.0), None, TextWrap::Balance);
+        assert_eq!(balanced_sentinel, balanced_none);
     }
 }
