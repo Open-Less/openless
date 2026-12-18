@@ -273,6 +273,9 @@ internal class ImeCameraOcrOverlay(
             }
             ImePhotoCaptureBus.Outcome.Cancelled -> {
                 busy = false
+                capturedBitmap?.recycle()
+                capturedBitmap = null
+                thumbnailView.setImageBitmap(null)
                 setStep(Step.PREVIEW)
                 thumbnailView.visibility = GONE
                 shutter.visibility = VISIBLE
@@ -479,6 +482,7 @@ internal class ImeCameraOcrOverlay(
         capturedBitmap?.recycle()
         capturedBitmap = null
         thumbnailView.setImageBitmap(null)
+        runCatching { engine.close() }
     }
 
     override fun onDetachedFromWindow() {

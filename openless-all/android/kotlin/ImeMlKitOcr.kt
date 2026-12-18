@@ -36,6 +36,8 @@ internal class ImeMlKitOcrEngine(
     },
 ) : ImeOcrEngine {
 
+    override fun close() { executor.shutdown() }
+
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "OpenLessMlKitOcr").apply { isDaemon = true }
     }

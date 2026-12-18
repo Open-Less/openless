@@ -30,6 +30,8 @@ internal class ImePpOcrOnnxEngine(
     private val dictionary: List<String> = readDictionary(context),
 ) : ImeOcrEngine {
 
+    override fun close() { executor.shutdown() }
+
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "OpenLessPpOcr").apply { isDaemon = true }
     }
@@ -307,6 +309,7 @@ internal object ImeOcrEngineFactory {
  * (most actionable) message is surfaced.
  */
 internal class ImeCompositeOcrEngine(private val engines: List<ImeOcrEngine>) : ImeOcrEngine {
+    override fun close() { engines.forEach { runCatching { it.close() } } }
     override fun readiness(): ImeOcrReadiness {
         var firstBlock: ImeOcrReadiness? = null
         for (engine in engines) {

@@ -52,6 +52,7 @@ internal class ImeCandidateStrip(
     private class Slot(var index: Int) {
         var styleWidth = -1
         var styleGear = -1
+        var styleExpanded = false
         var item: Item? = null
         var view: TextView? = null
     }
@@ -673,8 +674,8 @@ internal class ImeCandidateStrip(
         val color = if (isPrimary) palette.accent else palette.text
         if (view.currentTextColor != color) view.setTextColor(color)
         val styleWidth = (scale * 1080).toInt()
-        if (slot.styleWidth != styleWidth || slot.styleGear != gear || (expanded && view.background == null)) {
-            slot.styleWidth = styleWidth; slot.styleGear = gear
+        if (slot.styleWidth != styleWidth || slot.styleGear != gear || slot.styleExpanded != expanded) {
+            slot.styleWidth = styleWidth; slot.styleGear = gear; slot.styleExpanded = expanded
             fun chip(color: Int) = android.graphics.drawable.InsetDrawable(GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
                 setColor(color)

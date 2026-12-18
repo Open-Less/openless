@@ -249,6 +249,43 @@ class ImeBottomRowAcceptanceTest {
         assertEquals("ni", preedit.text.toString())
     }
 
+    @Test fun staleDecoderReplyDoesNotEraseNewerPinyinEchoAndBackspaceTrimsEcho() {
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context),
+            {}, {}, { false }, {})
+        panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+        panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
+        panel.layout(0, 0, 1080, 960)
+        fun keyDown(tag: String) {
+            val key = panel.findViewWithTag<View>(tag)
+            val time = android.os.SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN,
+                key.width / 2f + key.left, key.height / 2f + key.top, 0)
+            try { panel.dispatchTouchEvent(down) } finally { down.recycle() }
+            val up = MotionEvent.obtain(time, time + 5, MotionEvent.ACTION_CANCEL,
+                key.width / 2f + key.left, key.height / 2f + key.top, 0)
+            try { panel.dispatchTouchEvent(up) } finally { up.recycle() }
+        }
+        val preedit = panel.findViewWithTag<TextView>("ime-cand-preedit")
+        // Echo "nihao" on DOWN (n,i,h,a,o), then an out-of-order older reply
+        // for just "ni" arrives: it must not erase the newer echo.
+        for (tag in listOf("ime-key-letters_r3_c6","ime-key-letters_r1_c8","ime-key-letters_r2_c6","ime-key-letters_r2_c1","ime-key-letters_r1_c9")) keyDown(tag)
+        assertEquals("nihao", preedit.text.toString())
+        panel.submitCandidates(emptyList(), "ni", displayFrame = true, formatted = "ni")
+        assertEquals("nihao", preedit.text.toString())
+        // A fresh backspace trims the echo tail synchronously...
+        val back = panel.findViewWithTag<View>("ime-key-backspace")
+        assertNotNull(back)
+        val time = android.os.SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, back.width/2f+back.left, back.height/2f+back.top, 0)
+        try { panel.dispatchTouchEvent(down) } finally { down.recycle() }
+        assertEquals("niha", preedit.text.toString())
+        // ...and the matching decoder reply ("niha") is adopted, not the trimmed
+        // echo resurrected beyond it.
+        panel.submitCandidates(emptyList(), "niha", displayFrame = true, formatted = "niha")
+        assertEquals("niha", preedit.text.toString())
+    }
+
     @Test fun candidatesPageSeamlesslyAcrossFirstScreenAndExpandedPanel() {
         // The decoder pages by absolute native offset; the session drains every
         // range until the candidate list is complete and ordered, singles included.

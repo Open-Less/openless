@@ -138,6 +138,8 @@ internal object ImeOcrModel {
 internal interface ImeOcrEngine {
     fun readiness(): ImeOcrReadiness
     fun recognize(bitmap: Bitmap, callback: (Result<List<ImeOcrBlock>>) -> Unit)
+    /** Releases worker resources; default no-op for stateless engines. */
+    fun close() = Unit
 }
 
 /**
@@ -198,6 +200,8 @@ internal class ImeNativeOcrEngine(private val context: Context) : ImeOcrEngine {
         is ImeOcrReadiness.NeedsPermission -> readiness.message
         is ImeOcrReadiness.Unavailable -> readiness.message
     }
+
+    override fun close() { executor.shutdown() }
 
     private val executor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
         Thread(task, "OpenLessOcr").apply { isDaemon = true }

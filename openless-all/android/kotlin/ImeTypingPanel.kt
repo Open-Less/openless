@@ -783,6 +783,7 @@ internal class ImeTypingPanel(
             when(effect.action) {
                 ImeTouchArbiter.Action.TAP -> view.performClick()
                 ImeTouchArbiter.Action.DELETE_ONE -> {
+                    echoBackspace()
                     val permit=repeatPermit
                     uiTrace.record(ImeUiTrace.Event.REPEAT_PENDING, 1)
                     onRepeatDelete({permit.get()}) {
@@ -1394,7 +1395,13 @@ internal class ImeTypingPanel(
         // (its preedit reaches or passes the echo), the echo is consumed.
         val echo = pendingPinyinEcho
         val reply = preedit.orEmpty()
-        val echoFresh = echo != null && reply.isNotEmpty() && !echo.startsWith(reply)
+        // Fresh only while the echo is strictly AHEAD of this reply and
+        // extends it (e.g. echo "nihao" vs a stale reply "ni"). A reply
+        // that already covers or equals the echo is the decoder catching
+        // up; a reply that diverges from the echo is newer truth (e.g.
+        // after a backspace the echo must not resurrect deleted letters).
+        val echoFresh = echo != null && reply.isNotEmpty() && echo.length > reply.length &&
+            echo.startsWith(reply)
         if (!echoFresh) pendingPinyinEcho = null
         candidatePreedit = if (echoFresh) echo else preedit
         spelling = ImePinyinDisplay.from(candidatePreedit.orEmpty(), if (echoFresh) null else formatted)
@@ -2201,7 +2208,7 @@ internal class ImeTypingPanel(
             val key = capture.key
             val spec = capture.spec
             when (effect.action) {
-                ImeTouchArbiter.Action.PRESS -> { capture.visualActive=true; visualOwner=capture; pressed = key; key.isPressed = true; showPreview(key); echoPressedLetter(spec) }
+                ImeTouchArbiter.Action.PRESS -> { capture.visualActive=true; visualOwner=capture; pressed = key; key.isPressed = true; showPreview(key); echoPressedLetter(spec); if (spec.action == ImeKeyAction.Backspace) echoBackspace() }
                 ImeTouchArbiter.Action.FEEDBACK -> onSemanticFeedback(if (spec.action is ImeKeyAction.Text) ImeFeedbackIntent.TAP else ImeFeedbackIntent.FUNCTION)
                 ImeTouchArbiter.Action.TAP -> {
                     ImeFrameTrace.mark("OL.ime.arbitrated")
@@ -2241,6 +2248,7 @@ internal class ImeTypingPanel(
                 ImeTouchArbiter.Action.DELETE_FINISH -> onDeleteGesture(effect.value,true,false)
                 ImeTouchArbiter.Action.DELETE_CANCEL -> onDeleteGesture(0,true,true)
                 ImeTouchArbiter.Action.DELETE_ONE -> {
+                    echoBackspace()
                     uiTrace.record(ImeUiTrace.Event.REPEAT_PENDING, 1)
                     onRepeatDelete({capture.repeatValid}) {
                         uiTrace.record(ImeUiTrace.Event.REPEAT_PENDING, 0)

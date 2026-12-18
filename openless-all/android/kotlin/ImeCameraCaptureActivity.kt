@@ -251,18 +251,30 @@ class ImeCameraCaptureActivity : ComponentActivity() {
                 ImeOcrReadiness.Unavailable("识别引擎不可用：${it.message ?: it.javaClass.simpleName}")
             }
             if (!readiness.ready) {
+                bitmap.recycle()
+                runCatching { engine.close() }
                 runOnUiThread { fail(readinessMessage(readiness)) }
                 return@Thread
             }
             engine.recognize(bitmap) { result ->
+                runCatching { engine.close() }
                 result.onSuccess { blocks ->
                     runOnUiThread {
+                        if (finished) { bitmap.recycle(); return@runOnUiThread }
                         val thumbnail = ImePhotoImages.thumbnail(bitmap)
                         if (bitmap !== thumbnail) bitmap.recycle()
-                        deliver(ImePhotoCaptureBus.Outcome.Recognized(thumbnail, blocks))
+                        if (ImePhotoCaptureBus.hasListener()) {
+                            deliver(ImePhotoCaptureBus.Outcome.Recognized(thumbnail, blocks))
+                        } else {
+                            // Nobody will own the thumbnail: free it and let
+                            // deliver() put the recognised text on the clipboard.
+                            thumbnail.recycle()
+                            deliver(ImePhotoCaptureBus.Outcome.Recognized(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888), blocks))
+                        }
                         finish()
                     }
                 }.onFailure { error ->
+                    bitmap.recycle()
                     runOnUiThread { fail(error.message ?: "识别失败，请重拍") }
                 }
             }
