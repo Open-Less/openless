@@ -825,6 +825,9 @@ impl Workspace {
         editor.pending = true;
         let draft = editor.draft;
         let generation = self.settings.services.generation;
+        let default_name = self
+            .provider_label(provider(scope.kind().unwrap_or(Kind::Asr)), &id)
+            .to_string();
         self.work(
             cx,
             async move {
@@ -834,13 +837,19 @@ impl Workspace {
                         core.set_channel_provider_type(kind, value.id.clone(), id.clone())
                             .await?;
                         value.provider_type = id;
-                        if value.name.trim().is_empty() && value.provider_type == "orcarouter" {
+                        if value.name.trim().is_empty() {
+                            // Give blank drafts a visible name so they survive
+                            // `delete_channel_if_blank` when the user leaves.
                             if core
-                                .rename_channel(kind, value.id.clone(), "OrcaRouter".into())
+                                .rename_channel(
+                                    kind,
+                                    value.id.clone(),
+                                    default_name.clone(),
+                                )
                                 .await
                                 .is_ok()
                             {
-                                value.name = "OrcaRouter".into()
+                                value.name = default_name.clone()
                             } else {
                                 failed = true
                             }
