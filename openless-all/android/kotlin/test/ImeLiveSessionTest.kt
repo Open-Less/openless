@@ -937,6 +937,9 @@ class ImeLiveSessionTest {
         try {
             h.model.input("nihao")
             var all=h.settledView { it.second.any { r->r.text=="候选1" } }.second
+            // First screen is capped at the decoder visible strip; the long tail must
+            // still page in completely and in order (no truncation).
+            assertTrue(all.none { it.text=="候选100" })
             repeat(30) {
                 val load=h.model.nextPageLoader() ?: return@repeat
                 val size=all.size

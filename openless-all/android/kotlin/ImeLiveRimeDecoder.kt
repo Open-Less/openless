@@ -104,7 +104,15 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
         }
         return sources.flatMap { contextWords[it].orEmpty() }
     }
-    private companion object {
+    internal companion object {
+        // First-screen budget: each verified row costs a set_spelling + select_absolute
+        // JNI pair, so a keystroke must only pay for the visible strip. The rest of the
+        // menu is paged by native offset (see nextOffset/decodePage) when the candidate
+        // strip reaches its end or the expanded panel opens. Keep the session-side
+        // publish wire limit in sync with FIRST_SCREEN_CANDIDATES.
+        const val FIRST_SCREEN_CANDIDATES = 12
+        const val PAGE_CANDIDATES = 32
+        const val PREFIX_FIRST_SCREEN_CANDIDATES = 16
         val contextWorker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
             Thread(task,"OpenLessImeContext").apply { isDaemon = true }
         }
@@ -209,23 +217,39 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         val partial = linkedMapOf<String, String>()
                         val whole = mutableSetOf<String>()
                         val codes = mutableMapOf<String, String>()
-                        // Each selection reconstructs the entire spelling. Probe just a strip
-                        // for long full-pinyin queries; page by native index, not deduped size.
+                        // Each selection reconstructs the entire spelling, so every verified
+                        // row costs a set_spelling + select_absolute JNI pair. The first
+                        // screen only verifies the visible strip; the remaining native menu
+                        // is paged by absolute index (Menu.next / decodePage) when the user
+                        // reaches the end of the strip or opens the expanded panel. Never
+                        // truncate: `examined` is the native cursor into the menu, so paging
+                        // resumes exactly after the last examined row, singles included.
                         val longFull = fullPinyinRecall && input.length >= 6 && suffix.isEmpty()
                         val limit = when {
                             job.correction -> 1
                             job.glide -> 12
-                            job.onPage != null -> Int.MAX_VALUE
+                            job.onPage != null -> PAGE_CANDIDATES
                             longFull && job.primary -> 8
                             longFull && !job.prefixOnly -> 4
-                            job.primary -> Int.MAX_VALUE
-                            else -> 128
+                            job.primary -> FIRST_SCREEN_CANDIDATES
+                            else -> FIRST_SCREEN_CANDIDATES
                         }
-                        val scanned = minOf(rows?.length() ?: 0, limit)
-                        if (rows != null) for (index in 0 until scanned) {
+                        // Single-character (prefix) probes scan past multi-character rows
+                        // without selecting them; cap collected singles so the first frame
+                        // stays bounded while the native cursor still advances row by row.
+                        val validLimit = when {
+                            job.onPage != null -> PAGE_CANDIDATES
+                            job.prefixOnly -> PREFIX_FIRST_SCREEN_CANDIDATES
+                            else -> Int.MAX_VALUE
+                        }
+                        val scanBound = minOf(rows?.length() ?: 0, limit)
+                        var examined = 0
+                        if (rows != null) for (index in 0 until scanBound) {
+                            if (valid.size >= validLimit) break
+                            if (superseded()) break
+                            examined++
                             val label = rows.getString(index)
                             if (job.prefixOnly && (label.length != 1 || !isPinyinHan(label[0]))) continue
-                            if (superseded()) break
                             // The exact, non-learning schema has deterministic order for identical
                             // input. No need to enumerate the whole menu again for each selection.
                             val fresh = if (index == 0) state else resetSpelling() ?: break
@@ -271,8 +295,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         }
                         if (superseded()) continue
                         check(generation() == currentGeneration)
-                        val next = if (rows != null && scanned > 0 &&
-                            (scanned < rows.length() || state.optBoolean("candidateHasNext"))) job.offset + scanned else null
+                        val next = if (rows != null && examined > 0 &&
+                            (examined < rows.length() || state.optBoolean("candidateHasNext"))) job.offset + examined else null
                         if (state != null) job.onPage?.invoke(ImeDecodedPage(valid, partial, next))
                         if (job.primary) {
                             menu = Menu(job.raw, state?.optString("preedit").orEmpty().ifEmpty { input } + suffix, partial, whole, next)

@@ -1371,7 +1371,10 @@ class ImeLiveSession(
                 // PR #1544 consumes the ticket before rejecting any query over
                 // 16 rows. One common spelling must not lose its entire menu.
                 val result = JSONArray()
-                val wireLimit = if (androidFullProtocol) 128 else 16
+                // The live decoder caps the first screen at FIRST_SCREEN_CANDIDATES
+                // verified rows; publishing more would only reintroduce per-keystroke
+                // verification cost. Remaining rows page by absolute native offset.
+                val wireLimit = if (androidFullProtocol) ImeLiveRimeDecoder.FIRST_SCREEN_CANDIDATES else 16
                 rows.forEach { result.put(JSONArray(it.take(wireLimit))) }
                 val publish = JSONObject().put("command","publish_pro").put("ticket",ticket).put("results",result).put("clock",date)
                 if (androidFull) publish.put("android_full", true)

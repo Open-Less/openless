@@ -123,8 +123,9 @@ class ImeHotPathGlideTest {
         }
     }
 
-    @Test fun privateMenuContinuesByAbsoluteOffsetBeyondFirst128AndSixteenSingles() {
+    @Test fun privateMenuContinuesByAbsoluteOffsetBeyondFirstScreenAndSixteenSingles() {
         var revision = 0
+        var selects = 0
         val labels = List(213) { ('一' + it).toString() }
         val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), initialize = {}, generation = { 1L },
             request = { op, _, arg -> when (op) {
@@ -138,6 +139,7 @@ class ImeHotPathGlideTest {
                         .put("candidateHasNext", offset + rows.size < labels.size).put("candidates", JSONArray(rows))
                 }
                 "select_absolute" -> {
+                    selects++
                     assertEquals(revision.toString(), arg.substringAfter('@'))
                     JSONObject().put("commit", labels[arg.substringBefore('@').toInt()]).put("input", "")
                 }
@@ -145,16 +147,22 @@ class ImeHotPathGlideTest {
                 else -> error(op)
             } })
         try {
+            // First screen verifies only the visible strip (12 rows = 12 selections,
+            // not 64); every remaining single is reachable by absolute-offset paging.
             val all = decoder.decode("wo").get(3, TimeUnit.SECONDS).toMutableList()
+            assertEquals(ImeLiveRimeDecoder.FIRST_SCREEN_CANDIDATES, all.size)
+            assertEquals(ImeLiveRimeDecoder.FIRST_SCREEN_CANDIDATES, selects)
             var next = decoder.nextOffset("wo")
-            assertEquals(64, next)
+            assertEquals(ImeLiveRimeDecoder.FIRST_SCREEN_CANDIDATES, next)
             while (next != null) {
                 val page = decoder.decodePage("wo", next, single = true).get(3, TimeUnit.SECONDS)
+                assertTrue(page.whole.size <= ImeLiveRimeDecoder.PAGE_CANDIDATES)
                 all.addAll(page.whole)
                 next = page.next
             }
             assertEquals(labels, all)
-            assertEquals(64, decoder.decodePage("wo", 0, true).get(3, TimeUnit.SECONDS).whole.size)
+            assertEquals(ImeLiveRimeDecoder.PAGE_CANDIDATES,
+                decoder.decodePage("wo", 0, true).get(3, TimeUnit.SECONDS).whole.size)
         } finally { decoder.close() }
     }
 
