@@ -601,19 +601,12 @@ impl Workspace {
         } else {
             dialog.message.clone()
         };
-        let body = col()
-            .id("dialog-body")
-            .gap(dp(16.))
-            .flex_shrink()
-            .overflow_y_scroll()
-            .when(!message.is_empty(), |d| {
-                d.child(paragraph(message, 14., p.secondary))
-            })
-            .children(
+        let has_fields = !dialog.fields.is_empty();
+        let fields_block = (dialog.show_fields && !discarding && has_fields).then(|| {
+            col().gap(dp(16.)).children(
                 dialog
                     .fields
                     .iter()
-                    .filter(|_| dialog.show_fields && !discarding)
                     .enumerate()
                     .map(|(i, (title, state, lines, secret))| {
                         col()
@@ -638,6 +631,25 @@ impl Workspace {
                             ))
                     }),
             )
+        });
+        let has_extra = dialog.extra.is_some() && !discarding;
+        let body = col()
+            .id("dialog-body")
+            .flex_shrink()
+            .overflow_y_scroll()
+            .when(!message.is_empty(), |d| {
+                d.child(
+                    div()
+                        .when(has_fields || has_extra, |d| d.pb(dp(16.)))
+                        .child(paragraph(message, 14., p.secondary)),
+                )
+            })
+            .when(has_fields, |d| {
+                d.child(crate::motion::Disclosure {
+                    id: ("dialog-fields", self.modal_id()).into(),
+                    body: fields_block.map(|b| b.when(has_extra, |d| d.pb(dp(16.)))),
+                })
+            })
             .children(
                 dialog
                     .extra
@@ -662,12 +674,18 @@ impl Workspace {
         };
         let accept_fg = if accept_bg == p.ink { p.bg } else { white() };
         let problem_slot = (!discarding).then(|| {
-            div()
-                .min_h(dp(20.))
-                .flex_shrink_0()
-                .when_some(dialog.problem.clone(), |d, error| {
-                    d.child(paragraph(error, 13., p.red))
-                })
+            crate::motion::Disclosure {
+                id: ("dialog-problem", self.modal_id()).into(),
+                body: Some(
+                    div()
+                        .w_full()
+                        .min_h(dp(21.))
+                        .flex_shrink_0()
+                        .when_some(dialog.problem.clone(), |d, error| {
+                            d.child(paragraph(error, 13., p.red))
+                        }),
+                ),
+            }
         });
         let panel = col()
             .id("dialog-panel")
@@ -694,7 +712,15 @@ impl Workspace {
             .child(
                 row()
                     .justify_between()
-                    .child(label(title, 19., p.ink).font_weight(FontWeight::SEMIBOLD))
+                    .gap(dp(12.))
+                    .child(
+                        paragraph(title, 19., p.ink)
+                            .w_auto()
+                            .flex_1()
+                            .min_w_0()
+                            .text_wrap_balance()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
                     .child(
                         p.tool("dismiss", "x", self.t("common.close"))
                             .when(!dialog.busy, |d| {
@@ -824,6 +850,10 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if key == "escape" && self.close_notification_inbox(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.has_preview(cx) && key == "escape" {
             self.close_preview(cx);
             cx.stop_propagation();
@@ -924,6 +954,10 @@ impl Workspace {
                 return;
             }
         }
+        if key == "escape" && self.handle_overlay_escape(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if cmd && matches!(key, "k" | "f") {
             if matches!(
                 self.page,
@@ -1006,20 +1040,100 @@ impl Workspace {
             Some(&filename),
         );
         cx.spawn(async move |view, cx| {
-            let result = match request.await {
-                Ok(Ok(Some(path))) => tokio::task::spawn_blocking(move || action(path))
-                    .await
-                    .map_err(anyhow::Error::from)
-                    .and_then(|r| r),
-                Ok(Err(error)) => Err(error),
+            let path = match request.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Err(error)) => {
+                    let _ = view.update(cx, |s, cx| s.toast(error.to_string(), true, cx));
+                    return;
+                }
                 _ => return,
             };
+            let display = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| filename.clone());
+            let progress_id = view
+                .update(cx, |s, cx| {
+                    let msg = s.lang.fmt("desktop.exporting", &[("name", display.clone())]);
+                    s.start_progress_toast(msg, cx)
+                })
+                .unwrap_or(0);
+            let target = path.clone();
+            let result = tokio::task::spawn_blocking(move || action(target))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r);
             let _ = view.update(cx, |s, cx| match result {
-                Ok(()) => s.toast(s.t("common.saved"), false, cx),
-                Err(e) => s.toast(e.to_string(), true, cx),
+                Ok(()) => {
+                    let msg = s.lang.fmt("desktop.exported", &[("name", display.clone())]);
+                    let reveal_path = path.clone();
+                    let reveal = crate::toast::ToastAction {
+                        label: s.t("desktop.revealInFiles"),
+                        callback: std::rc::Rc::new(move |_, _, _| {
+                            reveal_in_file_manager(&reveal_path);
+                        }),
+                    };
+                    if !s.finish_progress_toast(
+                        progress_id,
+                        msg.clone(),
+                        crate::toast::ToastTone::Done,
+                        Some(reveal.clone()),
+                        cx,
+                    ) {
+                        let spec = crate::notifications::NotificationSpec::new(
+                            msg,
+                            path.display().to_string(),
+                            crate::notifications::NotifKind::Success,
+                        )
+                        .action(crate::notifications::NotifAction::primary(
+                            reveal.label,
+                            reveal.callback,
+                        ));
+                        s.notify(spec, cx);
+                    }
+                }
+                Err(e) => {
+                    let err_text = e.to_string();
+                    if !s.finish_progress_toast(
+                        progress_id,
+                        err_text.clone(),
+                        crate::toast::ToastTone::Error,
+                        None,
+                        cx,
+                    ) {
+                        let spec = crate::notifications::NotificationSpec::new(
+                            s.t("common.operationFailed"),
+                            err_text,
+                            crate::notifications::NotifKind::Error,
+                        );
+                        s.notify(spec, cx);
+                    }
+                }
             });
         })
         .detach();
+    }
+}
+
+pub(crate) fn reveal_in_file_manager(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn();
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let target = path.parent().unwrap_or(path);
+        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
     }
 }
 

@@ -638,17 +638,24 @@ export function AndroidPermissionsPanel({ mode = 'all' }: AndroidPermissionsPane
                   style={{ flex: 1, minWidth: 0 }}
                 />
                 <span
+                  className="ol-text-numeric"
                   style={{
                     fontSize: 12,
                     color: 'var(--ol-ink-3)',
                     minWidth: 42,
                     textAlign: hintAlign,
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
                   }}
                 >
-                  {sizeDraft ?? androidPrefs?.androidOverlaySizeDp ?? 72} dp
+                  {sizeDraft ?? androidPrefs?.androidOverlaySizeDp ?? 72}
+                  {'\u00A0'}dp
                 </span>
               </div>
-              <span style={{ fontSize: 11, color: 'var(--ol-ink-4)', textAlign: hintAlign }}>
+              <span
+                className="ol-text-description"
+                style={{ fontSize: 11, color: 'var(--ol-ink-4)', textAlign: hintAlign }}
+              >
                 {t('settings.permissions.androidOverlaySizeHint')}
               </span>
             </div>

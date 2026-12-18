@@ -9,6 +9,7 @@ import { KubaiLineIcon } from '../../components/KubaiLineIcon';
 import { historyStore } from '../../data/history';
 import { Button as Btn } from '../../ui/controls/Button';
 import { CopyIconButton } from '../../ui/controls/CopyIconButton';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { formatHistoryImageLabel, resolveImageIndex } from './copiedMaterials';
 
 interface Props {
@@ -68,7 +69,7 @@ export function HistoryCopiedMaterials({
       <div className="ol-history-materials-header">
         <span className="ol-history-materials-title">
           <Icon name="paperclip" size={13} />
-          {t('history.copiedContent')}
+          <HeadingText>{t('history.copiedContent')}</HeadingText>
         </span>
       </div>
 

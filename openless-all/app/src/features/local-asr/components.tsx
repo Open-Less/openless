@@ -94,6 +94,7 @@ export function FoundryPrepareProgressBlock({
                 {stage.label}
               </span>
               <span
+                className="ol-text-numeric"
                 style={{
                   fontSize: 11,
                   color: 'var(--ol-ink-4)',
@@ -176,7 +177,7 @@ export function DownloadProgressBlock({
     <div className="ol-model-download-progress">
       <header>
         <span>{t('localAsr.downloading')}</span>
-        <span className={failed ? 'is-error' : undefined}>
+        <span className={failed ? 'is-error ol-text-numeric' : 'ol-text-numeric'}>
           {failed
             ? t('localAsr.failed')
             : percent == null
@@ -190,7 +191,7 @@ export function DownloadProgressBlock({
         value={percent}
         aria-label={t('localAsr.downloading')}
       />
-      <span>
+      <span className="ol-text-numeric">
         {formatBytes(downloadedBytes)} /{' '}
         {totalBytes > 0 ? formatBytes(totalBytes) : t('localAsr.sizeUnknown')}
       </span>
@@ -256,7 +257,7 @@ export function ModelRow({
     : remoteSize?.error
       ? t('localAsr.sizeUnknown')
       : remoteSize && remoteSize.totalBytes > 0
-        ? `${formatBytes(remoteSize.totalBytes)} · ${remoteSize.fileCount} ${t('localAsr.files')}`
+        ? `${formatBytes(remoteSize.totalBytes)} · ${remoteSize.fileCount}\u00A0${t('localAsr.files')}`
         : t('localAsr.sizeUnknown');
 
   return (
@@ -298,7 +299,7 @@ export function ModelRow({
               </Pill>
             )}
           </div>
-          <div style={{ fontSize: 12, color: 'var(--ol-ink-3)' }}>
+          <div className="ol-text-description ol-text-numeric" style={{ fontSize: 12, color: 'var(--ol-ink-3)' }}>
             {model.hfRepo} · {sizeLabel}
           </div>
           <div
@@ -332,6 +333,7 @@ export function ModelRow({
                 />
               </div>
               <div
+                className="ol-text-numeric"
                 style={{
                   fontSize: 11,
                   color: 'var(--ol-ink-4)',
@@ -454,7 +456,7 @@ export function TestResultBlock({ result }: { result: LocalAsrTestResult | { err
             <span style={{ color: 'var(--ol-ink-4)' }}>{t('localAsr.testActual')}: </span>
             <strong>{result.transcribedText || '(空)'}</strong>
           </div>
-          <div style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
+          <div className="ol-text-numeric" style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
             {t('localAsr.testStats', {
               audio: (result.audioMs / 1000).toFixed(1),
               load: (result.loadMs / 1000).toFixed(1),
@@ -1017,7 +1019,9 @@ export function DownloadDialog({
                     })()}
                     {hfCard?.status === 'ok' && (
                       <div className="ol-model-description">
-                        <h4>{t('localAsr.hfDescription')}</h4>
+                        <h4>
+                          <HeadingText>{t('localAsr.hfDescription')}</HeadingText>
+                        </h4>
                         <p>{hfCard.card.description || t('localAsr.hfNoDescription')}</p>
                         <dl className="ol-model-facts">
                           <div>

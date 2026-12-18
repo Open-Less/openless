@@ -41,6 +41,9 @@ pub struct Packs {
     activating: bool,
     importing: bool,
     creating: bool,
+    creating_opened: Option<std::time::Instant>,
+    creating_epoch: u64,
+    editor_epoch: u64,
     pub icons: HashMap<String, Arc<Image>>,
     pub apps: HashMap<String, Arc<Image>>,
     icon_request: u64,
@@ -49,6 +52,7 @@ pub struct Packs {
     route_cache: routing::RouteCache,
     route_busy: bool,
     route_error: bool,
+    route_initial_error: Option<SharedString>,
     pub(crate) member: Option<String>,
     pub market: marketplace::Market,
     editor: Option<editor::Editor>,
@@ -145,16 +149,16 @@ impl Workspace {
             async move { Ok(core.activate_style_pack(&id)?) },
             |s, r, cx| {
                 s.packs.activating = false;
-                match r {
-                    Ok(pack) => s.toast(
-                        s.lang.fmt(
-                            "style.pack.activateSuccess",
-                            &[("name", s.style_label(&pack).to_string())],
+                if let Err(e) = r {
+                    s.toast(
+                        crate::error_map::map_toast(
+                            &s.lang,
+                            crate::error_map::ErrorScope::Generic,
+                            &e.to_string(),
                         ),
-                        false,
+                        true,
                         cx,
-                    ),
-                    Err(e) => s.toast(e.to_string(), true, cx),
+                    );
                 }
             },
         );

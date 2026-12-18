@@ -409,6 +409,24 @@ impl Workspace {
 
     fn present_capsule(&mut self, mut payload: CapsulePayload, seq: u64, cx: &mut Context<Self>) {
         if !self.prefs.show_capsule && !self.overlay.preview && !payload.selection_polish {
+            if payload.state == Phase::Error {
+                let body = payload
+                    .message
+                    .clone()
+                    .filter(|m| !m.trim().is_empty())
+                    .map(SharedString::from)
+                    .unwrap_or_else(|| self.t("capsule.error"));
+                let spec = crate::notifications::NotificationSpec::new(
+                    self.t("desktop.dictationFailedTitle"),
+                    body,
+                    crate::notifications::NotifKind::Error,
+                )
+                .action(crate::notifications::NotifAction::primary(
+                    self.t("desktop.viewHistory"),
+                    std::rc::Rc::new(|s, _, cx| s.go(crate::shell::Page::History, cx)),
+                ));
+                self.notify(spec, cx);
+            }
             self.overlay.close(cx);
             return;
         }
@@ -475,8 +493,9 @@ impl Workspace {
         self.overlay
             .show(frame, &self.desktop, &self.prefs, self.lang, cx);
         match state {
-            Phase::Error | Phase::Done => self.dismiss_after(2000, cx),
-            Phase::Cancelled if selection_notice && has_message => self.dismiss_after(2000, cx),
+            Phase::Error => self.dismiss_after(3200, cx),
+            Phase::Done => self.dismiss_after(2500, cx),
+            Phase::Cancelled if selection_notice && has_message => self.dismiss_after(2500, cx),
             Phase::Cancelled => self.dismiss_after(0, cx),
             _ => {}
         }
@@ -622,6 +641,14 @@ impl Workspace {
     }
 
     pub fn capsule_event(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {
+        let had_selection_preview = match &event.kind {
+            Event::SelectionStateChanged(snapshot) => self
+                .overlay
+                .selection
+                .as_ref()
+                .is_some_and(|view| snapshot.session_id == Some(view.id)),
+            _ => false,
+        };
         if let Event::SelectionStateChanged(snapshot) = &event.kind
             && snapshot.phase != openless_core::SelectionPhase::Preview
         {
@@ -682,7 +709,18 @@ impl Workspace {
                         if state.phase == D::Failed
                             && let Some(message) = state.message.as_ref()
                         {
-                            self.toast(message.clone(), true, cx);
+                            let spec = crate::notifications::NotificationSpec::new(
+                                self.t("desktop.dictationFailedTitle"),
+                                message.clone(),
+                                crate::notifications::NotifKind::Error,
+                            )
+                            .action(crate::notifications::NotifAction::primary(
+                                self.t("desktop.viewHistory"),
+                                std::rc::Rc::new(|s, _, cx| {
+                                    s.go(crate::shell::Page::History, cx)
+                                }),
+                            ));
+                            self.notify(spec, cx);
                         }
                         self.present_capsule(next, event.sequence, cx);
                         return;
@@ -852,10 +890,21 @@ impl Workspace {
                 self.overlay.language = "";
             }
             Event::RecordingControlRequested(request) => {
-                self.control_recording(
-                    request.session_id,
-                    request.action == RecordingControlAction::Cancel,
-                );
+                let cancelled = request.action == RecordingControlAction::Cancel;
+                self.control_recording(request.session_id, cancelled);
+                if self.prefs.show_capsule && !self.overlay.preview {
+                    let mut notice = payload(&State::default());
+                    notice.state = Phase::Done;
+                    notice.message = Some(
+                        self.t(if cancelled {
+                            "desktop.recordingAutoStoppedSilence"
+                        } else {
+                            "desktop.recordingAutoStoppedLimit"
+                        })
+                        .to_string(),
+                    );
+                    self.present_capsule(notice, event.sequence, cx);
+                }
             }
             Event::SelectionStateChanged(selection)
                 if self.overlay.audio.is_none() && !self.overlay.preview =>
@@ -927,7 +976,10 @@ impl Workspace {
                     }
                     Failed => {
                         self.overlay.selection_pending = None;
-                        if self.overlay.selection_inflight > 0 || self.overlay.selection.is_some() {
+                        if self.overlay.selection_inflight > 0
+                            || self.overlay.selection.is_some()
+                            || had_selection_preview
+                        {
                             return;
                         }
                         (

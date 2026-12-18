@@ -851,7 +851,7 @@ mod platform {
             note_companion_key_down(ctx);
         }
 
-        handle_optional_modifier_trigger(
+        let swallow_optional = handle_optional_modifier_trigger(
             ctx,
             vk_code,
             message,
@@ -859,8 +859,7 @@ mod platform {
             &ctx.shared.qa_trigger_held,
             HotkeyEvent::QaShortcutPressed,
             None,
-        );
-        handle_optional_modifier_trigger(
+        ) | handle_optional_modifier_trigger(
             ctx,
             vk_code,
             message,
@@ -868,8 +867,7 @@ mod platform {
             &ctx.shared.selection_polish_trigger_held,
             HotkeyEvent::SelectionPolishShortcutPressed,
             Some(HotkeyEvent::SelectionPolishShortcutReleased),
-        );
-        handle_optional_modifier_trigger(
+        ) | handle_optional_modifier_trigger(
             ctx,
             vk_code,
             message,
@@ -878,6 +876,9 @@ mod platform {
             HotkeyEvent::TranslationModifierPressed,
             None,
         );
+        if swallow_optional {
+            return true;
+        }
 
         let trigger = ctx.shared.binding.read().trigger;
         if trigger == HotkeyTrigger::Custom {
@@ -971,12 +972,12 @@ mod platform {
         held: &std::sync::atomic::AtomicBool,
         press_event: HotkeyEvent,
         release_event: Option<HotkeyEvent>,
-    ) {
+    ) -> bool {
         let Some(trigger) = trigger else {
-            return;
+            return false;
         };
         if trigger == HotkeyTrigger::Custom || vk_code != trigger_to_vk_code(trigger) {
-            return;
+            return false;
         }
         match message {
             WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -995,6 +996,7 @@ mod platform {
             }
             _ => {}
         }
+        true
     }
 
     fn trigger_to_vk_code(trigger: HotkeyTrigger) -> u32 {

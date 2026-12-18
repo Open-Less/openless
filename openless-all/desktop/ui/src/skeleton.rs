@@ -55,12 +55,17 @@ fn pulse_alpha(key: &SharedString, window: &mut Window, cx: &mut App) -> f32 {
 struct PulseWrap {
     key: SharedString,
     body: AnyElement,
+    fill: bool,
 }
 
 impl RenderOnce for PulseWrap {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let alpha = pulse_alpha(&self.key, window, cx);
-        div().w_full().opacity(alpha).child(self.body)
+        let mut wrap = div().w_full().opacity(alpha);
+        if self.fill {
+            wrap = wrap.flex().flex_col().flex_1().h_full().min_h_0();
+        }
+        wrap.child(self.body)
     }
 }
 
@@ -84,11 +89,19 @@ pub fn fill_rows(
     rows.clamp(min_rows, max_rows)
 }
 
-/// Shape-matched skeleton for vertical record / rule / channel lists.
-pub fn list_rows(id: impl Into<SharedString>, p: Palette, count: usize) -> impl IntoElement {
+/// Parameterized list skeleton matching exact settled row height, gap, and border style.
+pub fn list_rows_sized(
+    id: impl Into<SharedString>,
+    p: Palette,
+    count: usize,
+    row_height_dp: f32,
+    gap_dp: f32,
+    bordered: bool,
+) -> impl IntoElement {
+    let tall = row_height_dp >= 80.;
     let body = col()
         .w_full()
-        .gap(dp(8.))
+        .gap(dp(gap_dp))
         .children((0..count).map(|i| {
             let primary_w = match i % 3 {
                 0 => 0.62,
@@ -102,13 +115,28 @@ pub fn list_rows(id: impl Into<SharedString>, p: Palette, count: usize) -> impl 
             };
             col()
                 .w_full()
+                .h(dp(row_height_dp))
                 .flex_shrink_0()
-                .rounded(radius::md())
-                .bg(p.bg)
-                .border_1()
-                .border_color(p.line.opacity(0.45))
-                .p(dp(12.))
+                .justify_center()
+                .when_else(
+                    bordered,
+                    |d| {
+                        d.rounded(radius::md())
+                            .bg(p.bg)
+                            .border_1()
+                            .border_color(p.line.opacity(0.45))
+                            .px(dp(12.))
+                    },
+                    |d| {
+                        d.border_b_1()
+                            .border_color(p.line.opacity(0.35))
+                            .px(dp(12.))
+                    },
+                )
                 .gap(dp(8.))
+                .when(tall, |d| {
+                    d.child(bar(p, relative(0.26), 9.).opacity(0.55))
+                })
                 .child(bar(p, relative(primary_w), 11.))
                 .child(bar(p, relative(secondary_w), 9.).opacity(0.65))
         }))
@@ -116,6 +144,7 @@ pub fn list_rows(id: impl Into<SharedString>, p: Palette, count: usize) -> impl 
     PulseWrap {
         key: id.into(),
         body,
+        fill: false,
     }
 }
 
@@ -127,13 +156,28 @@ pub fn card_grid(
     count: usize,
     height_dp: f32,
 ) -> impl IntoElement {
+    let gap = if height_dp <= 60. { 8. } else { 16. };
+    card_grid_gapped(id, p, columns, count, height_dp, gap, gap)
+}
+
+/// Multi-column card skeleton with independent horizontal and vertical gaps.
+pub fn card_grid_gapped(
+    id: impl Into<SharedString>,
+    p: Palette,
+    columns: usize,
+    count: usize,
+    height_dp: f32,
+    gap_x_dp: f32,
+    gap_y_dp: f32,
+) -> impl IntoElement {
     let cols = columns.max(1) as u16;
     let compact = height_dp <= 60.;
     let body = div()
         .grid()
         .w_full()
         .grid_cols(cols)
-        .gap(dp(if compact { 8. } else { 16. }))
+        .gap_x(dp(gap_x_dp))
+        .gap_y(dp(gap_y_dp))
         .children((0..count).map(|i| {
             let title_w = match i % 4 {
                 0 => 0.62,
@@ -164,14 +208,12 @@ pub fn card_grid(
                     .flex_shrink_0()
                     .rounded(radius::card())
                     .bg(p.card)
-                    .border_1()
-                    .border_color(p.line.opacity(0.45))
                     .p(dp(16.))
                     .justify_between()
                     .child(
                         col()
                             .gap(dp(8.))
-                            .child(bar(p, relative(title_w), 13.))
+                            .child(bar(p, relative(title_w), 18.))
                             .child(
                                 row()
                                     .gap(dp(8.))
@@ -179,25 +221,25 @@ pub fn card_grid(
                                     .child(bar(p, relative(0.34), 10.).opacity(0.7)),
                             )
                             .when(height_dp >= 140., |d| {
-                                d.child(bar(p, relative(body_w1), 9.).opacity(0.55))
-                                    .child(bar(p, relative(body_w2), 9.).opacity(0.5))
+                                d.child(bar(p, relative(body_w1), 10.).opacity(0.55))
+                                    .child(bar(p, relative(body_w2), 10.).opacity(0.5))
                             }),
                     )
                     .when(height_dp >= 140., |d| {
                         d.child(
                             row()
                                 .justify_between()
-                                .child(bar(p, dp(48.), 10.).opacity(0.6))
+                                .child(bar(p, dp(48.), 12.).opacity(0.6))
                                 .child(
                                     row()
                                         .gap(dp(8.))
                                         .child(
-                                            bar(p, dp(44.), 28.)
+                                            bar(p, dp(58.), 33.)
                                                 .rounded(radius::inner(radius::CARD, 16.))
                                                 .opacity(0.55),
                                         )
                                         .child(
-                                            bar(p, dp(68.), 28.)
+                                            bar(p, dp(88.), 33.)
                                                 .rounded(radius::inner(radius::CARD, 16.))
                                                 .opacity(0.72),
                                         ),
@@ -211,6 +253,7 @@ pub fn card_grid(
     PulseWrap {
         key: id.into(),
         body,
+        fill: false,
     }
 }
 
@@ -238,6 +281,7 @@ pub fn chart_bars(id: impl Into<SharedString>, p: Palette, count: usize) -> impl
     PulseWrap {
         key: id.into(),
         body,
+        fill: true,
     }
 }
 
@@ -245,73 +289,138 @@ pub fn chart_bars(id: impl Into<SharedString>, p: Palette, count: usize) -> impl
 pub fn heatmap(id: impl Into<SharedString>, p: Palette) -> impl IntoElement {
     let body = col()
         .w_full()
+        .h_full()
         .flex_1()
-        .min_h(dp(74.))
+        .min_h(dp(88.))
         .gap(dp(4.))
-        .justify_center()
-        .children((0..7).map(|r| {
+        .child(
             row()
                 .w_full()
+                .h(dp(14.5))
+                .flex_shrink_0()
+                .justify_between()
+                .children((0..12).map(|_| bar(p, dp(22.), 8.).opacity(0.5))),
+        )
+        .child(
+            col()
+                .w_full()
+                .flex_1()
                 .gap(dp(4.))
-                .children((0..26).map(move |c| {
-                    let opacity = if (r + c) % 5 == 0 { 0.85 } else { 0.45 };
-                    div()
-                        .flex_1()
-                        .h(dp(8.))
-                        .rounded(dp(2.))
-                        .bg(p.line.opacity(opacity))
-                }))
-        }))
+                .justify_center()
+                .children((0..7).map(|r| {
+                    row()
+                        .w_full()
+                        .gap(dp(4.))
+                        .children((0..26).map(move |c| {
+                            let opacity = if (r + c) % 5 == 0 { 0.85 } else { 0.45 };
+                            div()
+                                .flex_1()
+                                .h(dp(8.))
+                                .rounded(dp(2.))
+                                .bg(p.line.opacity(opacity))
+                        }))
+                })),
+        )
         .into_any_element();
     PulseWrap {
         key: id.into(),
         body,
+        fill: true,
     }
 }
 
 /// Shape-matched skeleton for settings sections (label + trailing control).
 pub fn settings_rows(id: impl Into<SharedString>, p: Palette, count: usize) -> impl IntoElement {
+    settings_rows_sized(id, p, count, 42., 12., 4.)
+}
+
+/// Parameterized settings skeleton matching settled row height, gap, and vertical padding.
+pub fn settings_rows_sized(
+    id: impl Into<SharedString>,
+    p: Palette,
+    count: usize,
+    row_height_dp: f32,
+    gap_dp: f32,
+    pad_y_dp: f32,
+) -> impl IntoElement {
     let body = col()
         .w_full()
-        .gap(dp(12.))
-        .py(dp(4.))
+        .gap(dp(gap_dp))
+        .py(dp(pad_y_dp))
         .children((0..count).map(|i| {
             let title_w = if i % 2 == 0 { 0.42 } else { 0.34 };
             row()
                 .w_full()
-                .min_h(dp(42.))
+                .h(dp(row_height_dp))
+                .flex_shrink_0()
                 .justify_between()
                 .gap(dp(16.))
                 .child(
                     col()
                         .flex_1()
-                        .gap(dp(7.))
+                        .gap(dp(6.))
                         .child(bar(p, relative(title_w), 11.))
-                        .child(bar(p, relative(0.62), 9.).opacity(0.6)),
+                        .when(row_height_dp >= 38., |d| {
+                            d.child(bar(p, relative(0.62), 9.).opacity(0.6))
+                        }),
                 )
-                .child(bar(p, dp(72.), 28.).rounded(radius::md()).opacity(0.75))
+                .child(
+                    bar(p, dp(72.), (row_height_dp - 10.).clamp(22., 28.))
+                        .rounded(radius::md())
+                        .opacity(0.75),
+                )
         }))
         .into_any_element();
     PulseWrap {
         key: id.into(),
         body,
+        fill: false,
     }
 }
 
 /// Shape-matched skeleton for text / detail panels (retranscribe, model card, preview).
 pub fn detail_lines(id: impl Into<SharedString>, p: Palette) -> impl IntoElement {
+    document_lines(id, p, 4)
+}
+
+/// Multi-paragraph document / prompt skeleton sized to fill expanded detail surfaces.
+pub fn document_lines(id: impl Into<SharedString>, p: Palette, count: usize) -> impl IntoElement {
+    let lines = count.max(1);
     let body = col()
         .w_full()
-        .gap(dp(10.))
+        .gap(dp(12.))
         .py(dp(4.))
-        .child(bar(p, relative(0.45), 13.))
-        .child(bar(p, relative(0.92), 10.).opacity(0.7))
-        .child(bar(p, relative(0.84), 10.).opacity(0.65))
-        .child(bar(p, relative(0.68), 10.).opacity(0.55))
+        .children((0..lines).map(|i| {
+            let is_heading = i == 0 || i % 5 == 0;
+            let width = if is_heading {
+                if i == 0 { 0.44 } else { 0.36 }
+            } else {
+                match i % 5 {
+                    1 => 0.94,
+                    2 => 0.88,
+                    3 => 0.91,
+                    _ => 0.66,
+                }
+            };
+            let height = if is_heading { 13. } else { 10. };
+            let opacity = if is_heading {
+                0.88
+            } else if i % 5 == 4 {
+                0.55
+            } else {
+                0.68
+            };
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .when(is_heading && i > 0, |d| d.pt(dp(8.)))
+                .child(bar(p, relative(width), height).opacity(opacity))
+        }))
         .into_any_element();
     PulseWrap {
         key: id.into(),
         body,
+        fill: false,
     }
 }
 

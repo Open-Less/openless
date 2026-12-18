@@ -337,7 +337,7 @@ impl Workspace {
             |s, result, cx| {
                 s.guide.writing = false;
                 if result.is_err() {
-                    s.toast(s.t("desktopGuide.storageError"), true, cx)
+                    s.guide.error = Some(s.t("desktopGuide.storageError"));
                 }
                 s.drain_guide(cx);
                 s.finish_save(cx);
@@ -388,7 +388,7 @@ impl Workspace {
     }
     fn guide_primary_disabled(&self, step: &str) -> bool {
         self.guide.checking
-            || self.settings.privacy.requesting
+            || self.settings.privacy.requesting()
             || match step {
                 "microphone" => matches!(
                     self.settings.privacy.microphone,

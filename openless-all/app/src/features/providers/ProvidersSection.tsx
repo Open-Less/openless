@@ -492,9 +492,7 @@ export function ChannelCredentialFields({
               {t('settings.providers.volcengineApiKeyConsole')}
               <Icon name="external" size={13} />
             </a>
-            <p title={t('settings.providers.volcengineApiKeyNote')}>
-              {t('settings.providers.volcengineApiKeyNote')}
-            </p>
+            <p>{t('settings.providers.volcengineApiKeyNote')}</p>
           </div>
         )}
         {/* The two modes use separate credential slots: the legacy Access Token
@@ -1514,7 +1512,6 @@ function ProviderTools({
       className="ol-provider-result ol-provider-result-inline"
       data-status={status}
       role="status"
-      title={message}
     >
       <Icon
         name={status === 'success' ? 'check' : status === 'loading' ? 'refresh' : 'info'}

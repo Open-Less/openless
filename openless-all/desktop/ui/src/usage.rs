@@ -104,6 +104,7 @@ impl Totals {
 }
 #[derive(Default)]
 struct Report {
+    loaded_days: usize,
     stages: [usize; 3],
     duration: Option<u64>,
     totals: Totals,
@@ -132,6 +133,7 @@ impl Report {
         let to = now.timestamp_millis();
         let from = to - (period as i64) * 86400000;
         let mut data = Report {
+            loaded_days: period,
             duration: Some(0),
             days: (0..period)
                 .rev()
@@ -284,11 +286,17 @@ impl Workspace {
         let compact = self.prefs.stacked_row_layout || self.size.width < 970.;
         let header = row()
             .flex_none()
+            .flex_wrap()
             .justify_between()
             .gap(dp(10.))
-            .when(compact, |d| d.flex_col().items_start())
-            .child(nav)
-            .child(row().gap(dp(8.)).child(periods).when(u.tab == 1, |d| {
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(dp(10.))
+                    .child(nav)
+                    .child(periods),
+            )
+            .when(u.tab == 1, |d| {
                 d.child(
                     p.button("reset", self.t("usage.clear"))
                         .text_color(p.red)
@@ -302,12 +310,13 @@ impl Workspace {
                                 cx,
                                 |s, _, cx| {
                                     let core = s.desktop.core.clone();
+                                    let unavailable = s.t("desktop.usageLedgerUnavailable").to_string();
                                     s.save_dialog(
                                         cx,
                                         async move {
                                             let recorder =
                                                 core.services().usage_recorder.clone().ok_or_else(
-                                                    || anyhow::anyhow!("Usage ledger unavailable"),
+                                                    || anyhow::anyhow!("{unavailable}"),
                                                 )?;
                                             Ok(tokio::task::spawn_blocking(move || {
                                                 recorder.clear()
@@ -323,10 +332,9 @@ impl Workspace {
                             );
                         })),
                 )
-            }));
+            });
         let page = col()
             .size_full()
-            .gap(dp(14.))
             .child(
                 p.heading(
                     "",
@@ -334,15 +342,18 @@ impl Workspace {
                     self.t("ledger.description"),
                 )
                 .flex_none()
-                .mb(dp(10.)),
+                .mb(dp(24.)),
             )
-            .child(header)
-            .when(d.missed != 0, |d1| {
-                d1.child(label(
-                    self.lang.count("ledger.incidents", d.missed),
-                    13.,
-                    p.red,
-                ))
+            .child(div().mb(dp(14.)).child(header))
+            .child(crate::motion::Disclosure {
+                id: "usage-missed".into(),
+                body: (d.missed != 0).then(|| {
+                    div().pb(dp(14.)).child(p.numeric(
+                        self.lang.count("ledger.incidents", d.missed),
+                        13.,
+                        p.red,
+                    ))
+                }),
             });
         if let Some(error) = &u.error {
             return page.child(self.empty_failed(
@@ -355,33 +366,77 @@ impl Workspace {
             ));
         }
         if u.loading && d.days.is_empty() && d.purpose.is_empty() {
-            let list_rows = crate::skeleton::fill_rows(
-                (self.size.height - 520.).max(186.),
-                62.,
-                3,
-                10,
-            );
-            return page.child(
+            let skel_body = if u.tab == 0 {
+                let cols = if compact { 2 } else { 4 };
                 col()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
                     .gap(dp(12.))
-                    .child(crate::skeleton::card_grid("usage-metrics-skel", p, 4, 4, 96.))
+                    .child(crate::skeleton::card_grid_gapped(
+                        "usage-metrics-skel",
+                        p,
+                        cols,
+                        8,
+                        96.,
+                        14.,
+                        14.,
+                    ))
                     .child(
                         p.card()
-                            .h(dp(240.))
+                            .h(dp(250.))
                             .flex_shrink_0()
-                            .child(crate::skeleton::chart_bars("usage-chart-skel", p, 7)),
+                            .gap(dp(14.))
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .h(dp(22.))
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .w(dp(110.))
+                                            .h(dp(14.))
+                                            .rounded(dp(7.))
+                                            .bg(p.line.opacity(0.8)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(dp(84.))
+                                            .h(dp(20.))
+                                            .rounded(radius::sm())
+                                            .bg(p.line.opacity(0.65)),
+                                    ),
+                            )
+                            .child(crate::skeleton::chart_bars(
+                                "usage-chart-skel",
+                                p,
+                                u.days.min(15),
+                            ))
+                            .child(div().h(dp(16.)).flex_shrink_0()),
                     )
-                    .child(
-                        p.card()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(crate::skeleton::list_rows("usage-list-skel", p, list_rows)),
-                    ),
-            );
+                    .into_any_element()
+            } else {
+                let rows = crate::skeleton::fill_rows(
+                    (self.size.height - 260.).max(200.),
+                    76.,
+                    3,
+                    8,
+                );
+                p.card()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(crate::skeleton::list_rows_sized(
+                        "usage-tab-skel",
+                        p,
+                        rows,
+                        68.,
+                        8.,
+                        true,
+                    ))
+                    .into_any_element()
+            };
+            return page.child(skel_body);
         }
         if u.tab == 2 {
             return page.child(self.service_report());
@@ -413,7 +468,10 @@ impl Workspace {
                             row()
                                 .gap(dp(10.))
                                 .child(p.badge(self.t(purpose)).bg(p.subtle).text_color(p.blue))
-                                .child(label(model.clone(), 13., p.ink).flex_1().overflow_hidden()),
+                                .child(
+                                    p.truncated(model.clone(), 13., FontWeight::NORMAL, p.ink)
+                                        .flex_1(),
+                                ),
                         )
                         .child(
                             div()
@@ -444,7 +502,7 @@ impl Workspace {
                                                 p.numeric(value, 17., p.ink)
                                                     .font_weight(FontWeight::SEMIBOLD),
                                             )
-                                            .child(label(
+                                            .child(p.numeric(
                                                 format!("{count}/{}", data.calls),
                                                 11.,
                                                 p.muted,
@@ -500,13 +558,20 @@ impl Workspace {
                         .child(
                             row()
                                 .justify_between()
+                                .gap(dp(6.))
+                                .min_w_0()
                                 .child(
                                     p.numeric(value.clone(), 22., p.ink)
+                                        .min_w_0()
+                                        .overflow_hidden()
                                         .font_weight(FontWeight::SEMIBOLD),
                                 )
                                 .when(*key == "rate", |d1| {
                                     d1.child(
-                                        p.badge(format!("{}/{}", d.totals.samples, d.totals.calls)),
+                                        p.numeric_badge(
+                                            format!("{}/{}", d.totals.samples, d.totals.calls),
+                                            38.,
+                                        ),
                                     )
                                 }),
                         )
@@ -514,6 +579,11 @@ impl Workspace {
         );
         let peak = d.days.iter().map(|(_, n)| *n).max().unwrap_or_default();
         let total = d.days.iter().map(|(_, n)| n).sum::<usize>();
+        let loaded_days = if d.loaded_days == 0 {
+            u.days
+        } else {
+            d.loaded_days
+        };
         let chart = p
             .card()
             .h(dp(250.))
@@ -522,31 +592,34 @@ impl Workspace {
             .child(
                 row()
                     .justify_between()
+                    .gap(dp(8.))
                     .child(
                         label(self.t("ledger.daily"), 15., p.ink).font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(label(
+                    .child(p.numeric(
                         format!(
                             "{} · {}",
                             self.lang.number(total),
                             self.lang.fmt(
                                 "overview.period.dailyAverage",
-                                &[("value", self.lang.decimal(total as f64 / u.days as f64))]
+                                &[("value", self.lang.decimal(total as f64 / loaded_days as f64))]
                             )
                         ),
                         12.,
                         p.muted,
                     ))
-                    .child(p.badge(self.lang.count("ledger.peak", peak))),
+                    .child(p.numeric_badge(self.lang.count("ledger.peak", peak), 78.)),
             )
             .child(if d.days.is_empty() {
                 crate::skeleton::chart_bars("usage-daily-skel", p, u.days.min(15))
                     .into_any_element()
             } else {
+                let show_counts = loaded_days == 7 && d.days.len() <= 7;
                 div()
                     .hover_group("usage-daily")
                     .flex()
                     .flex_1()
+                    .min_h_0()
                     .gap(dp(7.))
                     .children(d.days.iter().enumerate().map(|(i, (day, n))| {
                         let title = SharedString::from(format!("{day} · {n}"));
@@ -554,36 +627,53 @@ impl Workspace {
                         col()
                             .id(("usage-bar", i))
                             .flex_1()
+                            .h_full()
                             .justify_end()
                             .items_center()
                             .gap(dp(5.))
-                            .when(u.days == 7, |d| {
-                                d.child(p.numeric(n.to_string(), 11., p.muted))
+                            .when(show_counts, |d| {
+                                d.child(
+                                    row()
+                                        .h(dp(16.))
+                                        .flex_shrink_0()
+                                        .justify_center()
+                                        .child(p.numeric(n.to_string(), 11., p.muted)),
+                                )
                             })
                             .child(
                                 div()
-                                    .rounded(dp(4.))
-                                    .bg(if *n == 0 {
-                                        p.line
-                                    } else if last {
-                                        p.blue
-                                    } else {
-                                        p.idle
-                                    })
+                                    .flex()
+                                    .flex_1()
                                     .w_full()
-                                    .min_h(dp(3.))
-                                    .h(relative(*n as f32 / peak.max(1) as f32 * 0.8)),
+                                    .min_h_0()
+                                    .items_end()
+                                    .child(
+                                        div()
+                                            .rounded(dp(4.))
+                                            .bg(if *n == 0 {
+                                                p.line
+                                            } else if last {
+                                                p.blue
+                                            } else {
+                                                p.idle
+                                            })
+                                            .w_full()
+                                            .min_h(dp(3.))
+                                            .h(relative(*n as f32 / peak.max(1) as f32 * 0.85)),
+                                    ),
                             )
                             .hover_label_in("usage-daily", Placement::Top, title)
                     }))
                     .into_any_element()
             })
             .child(
-                row().justify_between().children(
+                row().h(dp(16.)).flex_shrink_0().justify_between().children(
                     d.days
                         .iter()
                         .enumerate()
-                        .filter(|(i, _)| u.days == 7 || matches!(i, 0 | 14 | 29))
+                        .filter(|(i, _)| {
+                            (loaded_days == 7 && d.days.len() <= 7) || matches!(i, 0 | 14 | 29)
+                        })
                         .map(|(_, (day, _))| {
                             p.numeric(day.format("%m/%d").to_string(), 11., p.muted)
                         }),
