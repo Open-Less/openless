@@ -87,24 +87,53 @@ impl OpenLessBackend {
     }
 
     pub(super) fn recover_cloud_notes(&self) -> Result<(), BackendError> {
+        // Best-effort by design: a stale or damaged marker from an older
+        // build must never block application startup. Each marker is
+        // processed independently; failures are logged and skipped so a
+        // single bad marker neither aborts recovery nor start().
         let directory = self.config.data_dir.join("cloud-note-cleanup");
         if !crate::fs_ops::exists(&directory).unwrap_or(false) {
             return Ok(());
         }
-        for entry in crate::fs_ops::read_dir(directory).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
+        let entries = match crate::fs_ops::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                log::warn!("[cloud-note] recovery scan failed; continuing startup: {error}");
+                return Ok(());
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    log::warn!("[cloud-note] recovery entry unreadable; skipping: {error}");
+                    continue;
+                }
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(uuid) = uuid::Uuid::parse_str(&name) else {
+                log::warn!("[cloud-note] recovery marker has invalid name; skipping: {name}");
                 continue;
             };
             if uuid.to_string() != name {
+                log::warn!(
+                    "[cloud-note] recovery marker has non-canonical name; skipping: {name}"
+                );
                 continue;
             }
-            let id: SessionId =
-                serde_json::from_value(serde_json::Value::String(name)).map_err(|_| {
-                    BackendError::new(BackendErrorCode::Persistence, "invalid cleanup session")
-                })?;
-            self.cleanup_cloud_note(id, true)?;
+            let id: SessionId = match serde_json::from_value(serde_json::Value::String(name)) {
+                Ok(id) => id,
+                Err(error) => {
+                    log::warn!("[cloud-note] recovery marker session invalid; skipping: {error}");
+                    continue;
+                }
+            };
+            if let Err(error) = self.cleanup_cloud_note(id, true) {
+                log::warn!(
+                    "[cloud-note] recovery cleanup failed for session {id}; skipping: {error}"
+                );
+                continue;
+            }
         }
         Ok(())
     }

@@ -5905,7 +5905,12 @@ impl OpenLessBackend {
                     log::debug!("application catalog refresh unavailable: {error}");
                 }
             }));
-            self.recover_cloud_notes()?;
+            // Non-fatal: stale/damaged cloud-note markers must not block
+            // startup. Recovery itself is per-marker best-effort; mirror the
+            // E2EE sync recovery below and keep Settings/start available.
+            if let Err(error) = self.recover_cloud_notes() {
+                log::warn!("[core] cloud note recovery unavailable; continuing startup: {error}");
+            }
         }
         let before = self.get_preferences();
         let warmed =
@@ -18836,6 +18841,51 @@ mod tests {
             .exists());
         backend.shutdown().await.unwrap();
         crate::fs_ops::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cloud_note_recovery_survives_damaged_markers_and_continues_startup() {
+        let data_dir = std::env::temp_dir().join(format!(
+            "openless-cloud-recovery-soft-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let engine = Arc::new(crate::testing::FixtureDictationEngine::successful(
+            "raw", "polished",
+        ));
+        let backend = backend_with_dictation_engine(data_dir.clone(), engine);
+        let cleanup_dir = data_dir.join("cloud-note-cleanup");
+        crate::fs_ops::create_dir_all(&cleanup_dir).unwrap();
+        // Non-UUID garbage name (old/corrupt marker) — skipped.
+        crate::fs_ops::write(cleanup_dir.join("not-a-uuid"), "").unwrap();
+        // Valid UUID but upper-case / non-canonical — skipped.
+        crate::fs_ops::write(
+            cleanup_dir.join(uuid::Uuid::new_v4().to_string().to_uppercase()),
+            "",
+        )
+        .unwrap();
+        // Valid marker whose recording path is a directory: remove_file on a
+        // directory fails, so cleanup_cloud_note errors — must be warn+skip,
+        // not propagated, and must not stop the healthy marker below.
+        let bad_id = SessionId::new();
+        crate::fs_ops::write(cleanup_dir.join(bad_id.to_string()), "").unwrap();
+        let blocked_wav = data_dir.join("recordings").join(format!("{bad_id}.wav"));
+        crate::fs_ops::create_dir_all(&blocked_wav).unwrap();
+        // Healthy marker created after the bad one: must still be recovered.
+        let good_id = SessionId::new();
+        crate::fs_ops::create_dir_all(data_dir.join("recordings")).unwrap();
+        let good_wav = data_dir.join("recordings").join(format!("{good_id}.wav"));
+        crate::fs_ops::write(&good_wav, "private").unwrap();
+        crate::fs_ops::write(cleanup_dir.join(good_id.to_string()), "").unwrap();
+        // Direct recovery is best-effort and never errors out...
+        backend.recover_cloud_notes().unwrap();
+        // ...the healthy marker was still cleaned up...
+        assert!(!good_wav.exists());
+        assert!(!cleanup_dir.join(good_id.to_string()).exists());
+        // ...and start() is not blocked by the remaining damaged markers.
+        backend.start().await.unwrap();
+        assert!(backend.snapshot().running);
+        backend.shutdown().await.unwrap();
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
