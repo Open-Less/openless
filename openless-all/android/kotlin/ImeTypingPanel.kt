@@ -220,6 +220,7 @@ internal class ImeTypingPanel(
         cancelInteractions()
         if (featureOpen) { featureOpen=false; onExitFeature() }
         grid.cancelTouch(); toolsPanel.visibility=GONE; candidateStrip.closeExpanded()
+        dismissKeyboardModePopup()
         localPanel?.let { (it.parent as? ViewGroup)?.removeView(it) }; localPanel=null
         body.findViewWithTag<View>("ime-kaomoji-panel")?.let { body.removeView(it) }
         toolEditor=null
@@ -418,6 +419,30 @@ internal class ImeTypingPanel(
     private fun saveForm(form: ImeKeyboardForm) {
         uxPrefs.edit().putString("ime_keyboard_form",form.name).apply(); setKeyboardForm(form)
     }
+    private var modePopup: ImeKeyboardModePopup? = null
+    /** Compact bottom-anchored popup: keyboard modes above, keyboard forms below. */
+    internal fun showKeyboardModePopup() {
+        if (listening || processing) return
+        if (modePopup != null) { closePanels(); return }
+        closePanels()
+        val popup = ImeKeyboardModePopup(context, palette, selectedKeyboard(), keyboardForm,
+            onMode = { choice ->
+                if (!listening && !processing) { closePanels(); onFeedback(); onKeyboardChoice(choice) }
+            },
+            onForm = { form ->
+                if (!listening && !processing) { closePanels(); onFeedback(); saveForm(form) }
+            })
+        modePopup = popup
+        val params = FrameLayout.LayoutParams(dp(264), LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START)
+        body.addView(popup, params)
+        popup.post {
+            val leftInset = (paddingLeft + dp(4)).coerceAtMost((width - popup.measuredWidth - dp(4)).coerceAtLeast(0))
+            popup.translationX = leftInset.toFloat()
+            popup.translationY = popup.measuredHeight.toFloat()
+            popup.animate().translationY(0f).setDuration(120).start()
+        }
+    }
+    internal fun dismissKeyboardModePopup() { modePopup?.let { body.removeView(it) }; modePopup = null }
     private fun showChoices(items: List<Pair<String, () -> Unit>>) {
         val list=LinearLayout(context).apply { orientation=VERTICAL; setBackgroundColor(palette.surface) }
         items.forEach { (title,action) -> list.addView(label(title,16f).apply {setOnClickListener{action()}},LayoutParams(LayoutParams.MATCH_PARENT,dp(44))) }
@@ -1958,6 +1983,7 @@ internal class ImeTypingPanel(
         } else if (english) "Shift" else "大小写"
         ImeKeyAction.Space -> if (english) "Space, hold to speak" else "空格，按住说话"
         ImeKeyAction.Language -> if (english) "Switch language; hold and slide up to choose keyboard" else "切换中英文；长按上滑选择键盘"
+        ImeKeyAction.ShowKeyboardModes -> if (english) "Keyboard mode and form" else "键盘模式与形态切换"
         else -> spec.label
     }
 
@@ -2591,6 +2617,9 @@ internal class ImeTypingPanel(
 
         private fun completeKey(spec: ImeKeySpec, secondary: Boolean, point: Pair<Float, Float>?, path: List<Pair<Float, Float>>) {
             if (spec.id == "numeric_emoji") { openEmojiPanel(); return }
+            // The mode/form key is pure presentation: open the popup here instead
+            // of forwarding a text action to the service.
+            if (spec.action == ImeKeyAction.ShowKeyboardModes) { showKeyboardModePopup(); return }
             if (spec.id.startsWith("symbol_category_")) {
                 if (listening || processing) return
                 val index = spec.id.removePrefix("symbol_category_").toIntOrNull() ?: return

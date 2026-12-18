@@ -16,6 +16,8 @@ internal sealed class ImeKeyAction {
     data object Language : ImeKeyAction()
     data object ToggleNumbers : ImeKeyAction()
     data object ToggleSymbols : ImeKeyAction()
+    /** Opens the compact keyboard-mode/form popup anchored to the bottom row. */
+    data object ShowKeyboardModes : ImeKeyAction()
     data object Enter : ImeKeyAction()
 }
 
@@ -171,14 +173,19 @@ internal object ImeKeyboardLayouts {
         enterLabel: String,
     ): List<ImeKeySpec> = buildList {
         if (layer == ImeKeyboardLayer.LETTERS) {
+            // Xiaoyi-style bottom row: left-to-right 符号 → 中/英 → 键盘模式/形态切换,
+            // punctuation flanks the space bar, 123 sits immediately left of Enter.
             add(ImeKeySpec("mode_symbols", "符", ImeKeyAction.ToggleSymbols, weight = 1f, auxiliary = true))
-            add(ImeKeySpec("mode_numbers", "123", ImeKeyAction.ToggleNumbers, weight = 1f, auxiliary = true))
+            add(ImeKeySpec("language", if (language == ImeTypingLanguage.PINYIN) "中" else "EN", ImeKeyAction.Language, weight = 1.1f, auxiliary = true))
+            add(ImeKeySpec("mode_form", "⌨", ImeKeyAction.ShowKeyboardModes, weight = 1f, auxiliary = true))
             val comma = if (language == ImeTypingLanguage.PINYIN) "，" else ","
             val period = if (language == ImeTypingLanguage.PINYIN) "。" else "."
             add(ImeKeySpec("bottom_comma", comma, ImeKeyAction.Text(comma), weight = 1f))
-            add(ImeKeySpec("space", "Space", ImeKeyAction.Space, weight = 2.8f))
+            // Extra mode key joins the row, so widen Space to keep its share
+            // of the row (≈30%) instead of squeezing the thumb target.
+            add(ImeKeySpec("space", "Space", ImeKeyAction.Space, weight = 3.4f))
             add(ImeKeySpec("bottom_period", period, ImeKeyAction.Text(period), weight = 1f))
-            add(ImeKeySpec("language", if (language == ImeTypingLanguage.PINYIN) "中" else "EN", ImeKeyAction.Language, weight = 1.1f))
+            add(ImeKeySpec("mode_numbers", "123", ImeKeyAction.ToggleNumbers, weight = 1f, auxiliary = true))
             add(ImeKeySpec("enter", enterLabel, ImeKeyAction.Enter, weight = 1.6f))
             return@buildList
         }

@@ -247,12 +247,15 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         if (rows != null) for (index in 0 until scanBound) {
                             if (valid.size >= validLimit) break
                             if (superseded()) break
-                            examined++
                             val label = rows.getString(index)
-                            if (job.prefixOnly && (label.length != 1 || !isPinyinHan(label[0]))) continue
+                            if (job.prefixOnly && (label.length != 1 || !isPinyinHan(label[0]))) { examined++; continue }
                             // The exact, non-learning schema has deterministic order for identical
                             // input. No need to enumerate the whole menu again for each selection.
+                            // Count this row only once its verdict is committed to a
+                            // result list; a failed reset/selection breaks the scan
+                            // and paging must resume AT this row, never past it.
                             val fresh = if (index == 0) state else resetSpelling() ?: break
+                            examined++
                             val revision = if (fresh.has("revision")) fresh.getLong("revision")
                                 else request("state", session, "").optLong("revision", state.getLong("revision"))
                             if (superseded()) break
@@ -262,7 +265,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             // receives a whole-query sentence, never a partial consume claim.
                             val segmented = chosen.optString("commit").isEmpty() && chosen.optString("input").isNotEmpty()
                             // Never fabricate a correction by confirming an unrelated partial tail.
-                            if (segmented && job.correction) break
+                            if (segmented && job.correction) { examined--; break }
                             if (segmented && !job.prefixOnly) {
                                 // Preserve the native segment BEFORE private confirmation.
                                 // Never infer consumed spelling from a Han character count.

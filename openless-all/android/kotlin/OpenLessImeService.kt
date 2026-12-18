@@ -2025,6 +2025,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             ImeKeyAction.Language -> toggleLatinInputMode()
             ImeKeyAction.ToggleNumbers -> handleEnglishBottomModeToggle()
             ImeKeyAction.ToggleSymbols -> handleEnglishRow3ModeToggle()
+            // Presentation-only: the panel intercepts this key and shows the
+            // keyboard-mode/form popup locally; never reach the service.
+            ImeKeyAction.ShowKeyboardModes -> Unit
             ImeKeyAction.Space -> {
                 if (latinInputMode == LatinInputMode.PINYIN) {
                     rimePinyinController.space { renderPinyinCandidates(it) }

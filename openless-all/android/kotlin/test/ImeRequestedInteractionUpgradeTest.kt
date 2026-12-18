@@ -138,9 +138,9 @@ class ImeRequestedInteractionUpgradeTest {
 
     @Test fun spaceIsSlightlySmallerWithoutChangingBottomRowActions() {
         val row = ImeKeyboardLayouts.rows(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter").last()
-        assertEquals(2.8f, row.single { it.action == ImeKeyAction.Space }.weight, .001f)
+        assertEquals(3.4f, row.single { it.action == ImeKeyAction.Space }.weight, .001f)
         assertEquals(1.6f, row.single { it.action == ImeKeyAction.Enter }.weight, .001f)
-        assertEquals(listOf("mode_symbols", "mode_numbers", "bottom_comma", "space", "bottom_period", "language", "enter"), row.map { it.id })
+        assertEquals(listOf("mode_symbols", "language", "mode_form", "bottom_comma", "space", "bottom_period", "mode_numbers", "enter"), row.map { it.id })
     }
 
     private fun voiceRelease(target: ImeVoiceSlide.Target, cancel: Boolean = false, returnToOrigin: Boolean = false) {

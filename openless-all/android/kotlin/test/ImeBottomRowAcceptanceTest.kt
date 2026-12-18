@@ -104,7 +104,16 @@ class ImeBottomRowAcceptanceTest {
                         val event = MotionEvent.obtain(time, time + 10, action, local.exactCenterX(), local.top + local.height() * fraction, 0)
                         try { assertTrue("${key.tag} touch", host.dispatchTouchEvent(event)) } finally { event.recycle() }
                     }
-                    assertEquals("${key.tag} must dispatch exactly once", before + 1, actions.size)
+                    if (key.tag == "ime-key-mode_form") {
+                        // Presentation-only key: intercepted in-panel, opens the
+                        // mode/form popup instead of dispatching a service action.
+                        assertEquals(before, actions.size)
+                        assertNotNull("mode_form must open the popup", panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+                        panel.dismissKeyboardModePopup()
+                        assertNull("popup must close after dismissal", panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+                    } else {
+                        assertEquals("${key.tag} must dispatch exactly once", before + 1, actions.size)
+                    }
                 }
             }
             val bottom = location[1] + host.height - host.paddingBottom
@@ -125,8 +134,8 @@ class ImeBottomRowAcceptanceTest {
             panel.layout(0, 0, 1080, 960)
         }
         render(ImeKeyboardLayer.LETTERS)
-        val keys = listOf("mode_symbols", "mode_numbers", "bottom_comma", "space", "bottom_period")
-            .map { panel.findViewWithTag<View>("ime-key-$it") }
+        val keys = listOf("mode_symbols", "language", "mode_form", "bottom_comma", "space", "bottom_period", "mode_numbers", "enter")
+            .map { panel.findViewWithTag<View>("ime-key-$it") ?: error("missing ime-key-$it") }
         assertTrue(keys.zipWithNext().all { (left, right) -> left.left < right.left })
         keys[0].performClick()
         assertEquals(listOf(ImeKeyAction.ToggleSymbols), actions)
@@ -141,6 +150,96 @@ class ImeBottomRowAcceptanceTest {
         assertNull(panel.findViewWithTag<View>("ime-key-symbol_category_0"))
         // Tools are unrelated to layer rendering and remain unallocated until opened.
         assertNull(panel.findViewWithTag<ImeToolPager>("ime-tool-pager"))
+    }
+
+    @Test fun modeFormKeyOpensCompactPopupWithModesAboveGreyFormsBelow() {
+        val choices = mutableListOf<String>()
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context),
+            {}, {}, { false }, {}, onKeyboardChoice = { choices += it })
+        panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+        panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
+        panel.layout(0, 0, 1080, 960)
+        panel.findViewWithTag<View>("ime-key-mode_form").performClick()
+        val popup = panel.findViewWithTag<View>("ime-keyboard-mode-popup")
+        assertNotNull(popup)
+        // Modes are a vertical list; forms are a horizontal grey row beneath them.
+        for (choice in ImeKeyboardChoices.all) {
+            assertNotNull("missing mode ${choice.id}", panel.findViewWithTag<View>("ime-keyboard-mode-${choice.id}"))
+        }
+        assertEquals(ImeKeyboardModePopup.FormOption.all.map { "ime-keyboard-form-${it.id}" },
+            listOf("normal", "thumb", "onehand", "floating").map { "ime-keyboard-form-$it" })
+        val formRow = panel.findViewWithTag<ViewGroup>("ime-keyboard-form-list")
+        assertEquals(4, formRow.childCount)
+        val modeList = panel.findViewWithTag<ViewGroup>("ime-keyboard-mode-list")
+        val modeBottom = resolveBottom(modeList.getChildAt(0))
+        val formBottom = resolveBottom(formRow.getChildAt(0))
+        assertTrue("modes must sit above forms: $modeBottom vs $formBottom", modeBottom <= formBottom)
+        // No system input-method switch entry anywhere in the popup.
+        assertNull(panel.findViewWithTag<View>("ime-system-input-method"))
+        // Selecting a mode forwards the existing choice callback and closes the popup.
+        panel.findViewWithTag<View>("ime-keyboard-mode-wubi").performClick()
+        assertEquals(listOf("wubi"), choices)
+        assertNull(panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+        // Selecting a form persists and applies it, then closes the popup.
+        panel.showKeyboardModePopup()
+        panel.findViewWithTag<View>("ime-keyboard-form-floating").performClick()
+        assertTrue(panel.isFloatingForm)
+        assertNull(panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+        assertEquals("Floating", context.getSharedPreferences("openless_ime_ui", 0).getString("ime_keyboard_form", null))
+        panel.showKeyboardModePopup()
+        panel.findViewWithTag<View>("ime-keyboard-form-normal").performClick()
+        assertFalse(panel.isFloatingForm)
+    }
+
+    @Test fun candidatesPageSeamlesslyAcrossFirstScreenAndExpandedPanel() {
+        // The decoder pages by absolute native offset; the session drains every
+        // range until the candidate list is complete and ordered, singles included.
+        // Single-character rows ride the prefixOnly page channel (whole set),
+        // exactly like the proven hot-path paging test; revision advances per
+        // set_spelling so the offset revision check passes on later pages.
+        var revision = 0
+        val labels = List(80) { "候选$it" }
+        val decoder = ImeLiveRimeDecoder(context, initialize = {}, generation = { 1L },
+            request = { op, _, arg -> when (op) {
+                "create_exact" -> org.json.JSONObject().put("session", "s")
+                "set_spelling" -> org.json.JSONObject().put("revision", ++revision).put("preedit", "wo")
+                "candidates" -> {
+                    val offset = if (arg.isEmpty()) 0 else arg.substringBefore('@').toInt()
+                    val rows = labels.drop(offset).take(ImeLiveRimeDecoder.PAGE_CANDIDATES)
+                    org.json.JSONObject().put("revision", revision).put("candidateOffset", offset)
+                        .put("candidateHasNext", offset + rows.size < labels.size)
+                        .put("candidates", org.json.JSONArray(rows))
+                }
+                "select_absolute" -> org.json.JSONObject()
+                    .put("commit", labels[arg.substringBefore('@').toInt()]).put("input", "")
+                else -> error(op)
+            } })
+        try {
+            // First screen: the primary decode verifies only the visible strip.
+            val first = decoder.decode("wo").get(3, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(ImeLiveRimeDecoder.FIRST_SCREEN_CANDIDATES, first.size)
+            assertEquals(labels.take(ImeLiveRimeDecoder.FIRST_SCREEN_CANDIDATES), first)
+            // Expanded/horizontal paging resumes at the absolute native offset
+            // and drains the remaining menu completely, in order, no truncation.
+            var next: Int? = decoder.nextOffset("wo") ?: error("paging must continue past the first screen")
+            assertEquals(ImeLiveRimeDecoder.FIRST_SCREEN_CANDIDATES, next)
+            val all = first.toMutableList()
+            var guard = 0
+            while (next != null && guard++ < 10) {
+                val page = decoder.decodePage("wo", next!!, single = false).get(3, java.util.concurrent.TimeUnit.SECONDS)
+                all.addAll(page.whole)
+                next = page.next
+            }
+            assertEquals(labels, all)
+        } finally { decoder.close() }
+    }
+
+    private fun resolveBottom(view: View): Int {
+        var bottom = view.bottom
+        var p = view.parent as? View
+        while (p != null && p.javaClass.name.contains("ImeTypingPanel")) { bottom += p.top; p = p.parent as? View }
+        return bottom
     }
 
     @Test fun localizedPeriodIsImmediatelyRightOfSpace() {
