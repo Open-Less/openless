@@ -1340,7 +1340,11 @@ class InputSession {
           const legacy = toolbar.split(',').map((item: string) => item === 'emoji' ? 'kaomoji' :
             item === 'camera' ? 'photo' : item === 'layout' || item === 'inputMethods' ? 'modes' :
               item === 'voice' || item === 'hidden' ? 'clipboard' : item);
-          const actions = legacy.length === IME_TOOLBAR_SLOTS && legacy[0] === 'layout' &&
+          // legacy[0] was already mapped layout -> modes above, so the dead
+          // 'layout' check never fired and users who kept Android's default
+          // four slots kept modes/kaomoji/clipboard/settings instead of the
+          // Harmony default. Compare the mapped ids.
+          const actions = legacy.length === IME_TOOLBAR_SLOTS && legacy[0] === 'modes' &&
             legacy[1] === 'kaomoji' && legacy[2] === 'clipboard' && legacy[3] === 'settings'
             ? IME_TOOLBAR_DEFAULT.slice() : legacy;
           if (actions.length === IME_TOOLBAR_SLOTS && actions.every((action: string) => this.toolbarActionAllowed(action))) {
@@ -3165,6 +3169,13 @@ class InputSession {
     }
     imeStorage.setOrCreate('photoBusy', false);
     imeStorage.setOrCreate('photoStatus', '拍照中…拍完返回输入框后将自动识别');
+    // Clear the previous result's path so refreshPhotoResult() re-recognizes
+    // the next capture even when it lands at the same savePath with the same
+    // size (the known-path/size guard would otherwise skip it as stale).
+    imeStorage.setOrCreate('photoPath', '');
+    imeStorage.setOrCreate('photoBlocks', [] as string[]);
+    imeStorage.setOrCreate('photoSelected', [] as number[]);
+    imeStorage.setOrCreate('photoPolished', '');
   }
 
   /** Called when the photo panel (re)appears: ingest a fresh capture. */

@@ -9,7 +9,7 @@ import { ImeToolIcon } from './ImeToolIcon'
 import { ImeMetrics } from './ImeMetrics'
 import { switchKeyboardMode } from '../../inputmethod/ImeKeyboardMode'
 import { ImeModeSwitcher } from './ImeModeSwitcher'
-import { IME_TOOLS, ImeToolSpec, imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
+import { IME_TOOLS, IME_TOOLBAR_ACTIONS, ImeToolSpec, imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
 
 /**
  * Voice input page, Android ImeVoicePanel parity:
@@ -718,18 +718,34 @@ struct ImeToolbarEditor {
     return this.draftSlots.includes(id)
   }
 
-  /** 目录行：先当前工具页顺序里的工具，再补齐被隐藏的（保证每个工具都有入口）。 */
+  /**
+   * 目录行：工具页顺序（draftTools）里的 IME_TOOLS 先行，再补齐隐藏的工具页
+   * 工具，最后补齐仅能钉在槽位、不能进工具页的动作（IME_TOOLBAR_ACTIONS
+   * 中不在 IME_TOOLS 里的 symbols/numbers/language/settings/handwriting）。
+   * 之前只遍历 IME_TOOLS，这五项永远无法在编辑器里加回槽位（已钉的靠
+   * slotVisible 残留显示），与「设置」默认槽位自相矛盾。仅槽位项的
+   * 工具页开关置灰：它们本就不进工具页，toggleToolPage 对其无意义。
+   */
   private catalogue(): ImeToolSpec[] {
     const out: ImeToolSpec[] = []
+    const seen: string[] = []
+    const push = (spec: ImeToolSpec): void => {
+      if (!seen.includes(spec.id)) { seen.push(spec.id); out.push(spec) }
+    }
     for (const id of this.draftTools) {
       for (const spec of IME_TOOLS) {
-        if (spec.id === id && !out.includes(spec)) out.push(spec)
+        if (spec.id === id) push(spec)
       }
     }
-    for (const spec of IME_TOOLS) {
-      if (!out.includes(spec)) out.push(spec)
-    }
+    for (const spec of IME_TOOLS) push(spec)
+    for (const spec of IME_TOOLBAR_ACTIONS) push(spec)
+    // Currently pinned slots first-class even if somehow absent above.
+    for (const id of this.draftSlots) push(imeTool(id))
     return out
+  }
+
+  private slotOnly(id: string): boolean {
+    return !IME_TOOLS.some((spec: ImeToolSpec) => spec.id === id)
   }
 
   private removeSlot(id: string): void {
@@ -756,6 +772,9 @@ struct ImeToolbarEditor {
   }
 
   private toggleToolPage(id: string): void {
+    // Slot-only actions (symbols/numbers/language/settings/handwriting) are
+    // not tool-page tiles: never let their page-switch write draftTools.
+    if (this.slotOnly(id)) return
     const index: number = this.draftTools.indexOf(id)
     if (index >= 0) {
       // 定制工具栏自身永远不能被藏（与 session.toggleImeTool 同一护栏）。
@@ -767,6 +786,7 @@ struct ImeToolbarEditor {
   }
 
   private moveToolPage(id: string, delta: number): void {
+    if (this.slotOnly(id)) return
     const tools: string[] = this.draftTools.slice()
     const from: number = tools.indexOf(id)
     const to: number = from + delta
@@ -841,15 +861,20 @@ struct ImeToolbarEditor {
               }.width(36).height(36).backgroundColor(this.slotVisible(spec.id) ? ImeTheme.selected : ImeTheme.key)
               .borderRadius(18)
               Text(spec.label).fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
-              Text('↑').fontSize('13vp').fontColor(ImeTheme.secondary).width(22).height(28).textAlign(TextAlign.Center)
-                .accessibilityText('上移' + spec.label).onClick(() => this.moveToolPage(spec.id, -1))
-              Text('↓').fontSize('13vp').fontColor(ImeTheme.secondary).width(22).height(28).textAlign(TextAlign.Center)
-                .accessibilityText('下移' + spec.label).onClick(() => this.moveToolPage(spec.id, 1))
-              Text(this.toolVisible(spec.id) ? '✓' : '+').fontSize('13vp')
-                .fontColor(this.toolVisible(spec.id) ? ImeTheme.accent : ImeTheme.secondary)
-                .width(24).height(28).textAlign(TextAlign.Center)
-                .accessibilityText(this.toolVisible(spec.id) ? spec.label + '，在工具页，点按隐藏' : spec.label + '，点按加入工具页')
-                .onClick(() => this.toggleToolPage(spec.id))
+              if (!this.slotOnly(spec.id)) {
+                Text('↑').fontSize('13vp').fontColor(ImeTheme.secondary).width(22).height(28).textAlign(TextAlign.Center)
+                  .accessibilityText('上移' + spec.label).onClick(() => this.moveToolPage(spec.id, -1))
+                Text('↓').fontSize('13vp').fontColor(ImeTheme.secondary).width(22).height(28).textAlign(TextAlign.Center)
+                  .accessibilityText('下移' + spec.label).onClick(() => this.moveToolPage(spec.id, 1))
+                Text(this.toolVisible(spec.id) ? '✓' : '+').fontSize('13vp')
+                  .fontColor(this.toolVisible(spec.id) ? ImeTheme.accent : ImeTheme.secondary)
+                  .width(24).height(28).textAlign(TextAlign.Center)
+                  .accessibilityText(this.toolVisible(spec.id) ? spec.label + '，在工具页，点按隐藏' : spec.label + '，点按加入工具页')
+                  .onClick(() => this.toggleToolPage(spec.id))
+              } else {
+                // Slot-only action: no tool-page position to manage.
+                Text('槽位').fontSize('10vp').fontColor(ImeTheme.secondary).width(68).height(28).textAlign(TextAlign.Center)
+              }
             }.width('100%').height(38).padding({ left: 4, right: 4 })
             .backgroundColor(this.slotVisible(spec.id) ? ImeTheme.selected : ImeTheme.key)
             .borderRadius(10)

@@ -61,6 +61,11 @@ const OTP_KEYWORD: string = '(?:验证码|校验码|动态码|短信码|确认�
  */
 export function extractOtpCode(text: string): string {
   if (!text || text.length > 16384) return '';
+  // A bare URL / parcel string must never yield a "code": its digit runs
+  // (ports, paths) sit next to no keyword, but a URL containing e.g.
+  // "?code=123456" would otherwise match the keyword path below and turn a
+  // link into an OTP chip. OTPs come from SMS-style prose, not literals.
+  if (/^https?:\/\//i.test(text.trim())) return '';
   const trimmed = text.trim();
   const bare = trimmed.match(/^([0-9]{4,8})$/);
   if (bare) return bare[1];
@@ -91,7 +96,7 @@ export function structuredClipboard(text: string, now: number): ClipboardSuggest
   const otpCode = extractOtpCode(text);
   if (otpCode) {
     rows.push({ id: 'otp', kind: 'otp', label: '验证码：' + otpCode, value: otpCode, expiresAt: now + 120000 });
-  } else if (new RegExp(OTP_KEYWORD, 'i').test(text)) {
+  } else if (new RegExp(OTP_KEYWORD, 'i').test(text) && !/^https?:\/\//i.test(text.trim())) {
     return []; // Keyword present but no reliable code: stay out of history and previews.
   } else {
     // Exact HTTP(S) literal only: do not strip query, decode escapes, open links
