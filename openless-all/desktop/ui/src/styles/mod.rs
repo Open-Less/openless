@@ -43,6 +43,7 @@ pub struct Packs {
     creating: bool,
     creating_opened: Option<std::time::Instant>,
     creating_epoch: u64,
+    editor_epoch: u64,
     pub icons: HashMap<String, Arc<Image>>,
     pub apps: HashMap<String, Arc<Image>>,
     icon_request: u64,

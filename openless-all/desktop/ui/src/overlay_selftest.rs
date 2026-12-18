@@ -527,6 +527,59 @@ pub fn run() {
                     });
             }
 
+            // Actionless system Warning notifications must be dismissible via close/clear-all.
+            notif_view.update(cx, |overlay, cx| {
+                overlay.clear_all_screen(cx);
+            });
+            let before_sys_warn = view.read(cx).unread_notifications;
+            view.update(cx, |ws, cx| {
+                ws.event(
+                    openless_core::BackendEvent {
+                        sequence: 1,
+                        session_id: None,
+                        kind: BackendEventKind::Notification(
+                            openless_core::types::NotificationPayload {
+                                level: openless_core::NotificationLevel::Warning,
+                                message: "Foundry transcription fallback".into(),
+                            },
+                        ),
+                    },
+                    cx,
+                );
+            });
+            assert_eq!(view.read(cx).unread_notifications, before_sys_warn + 1);
+            notif_view.update(cx, |overlay, cx| {
+                overlay.clear_all_screen(cx);
+            });
+            assert_eq!(view.read(cx).unread_notifications, before_sys_warn);
+
+            // Style editor undo toast from Pack A must NOT overwrite Pack B after closing Pack A.
+            let pack_a = openless_core::StylePack {
+                id: "pack-a".into(),
+                name: "Pack A".into(),
+                ..openless_core::builtin_intent_pack()
+            };
+            let pack_b = openless_core::StylePack {
+                id: "pack-b".into(),
+                name: "Pack B".into(),
+                ..openless_core::builtin_intent_pack()
+            };
+            window
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |ws, cx| {
+                        ws.open_style_editor(pack_a, w, cx);
+                        ws.restore_style(w, cx);
+                        ws.finish_style_editor(cx);
+                        ws.open_style_editor(pack_b, w, cx);
+                    });
+                    toasts_view.update(cx, |overlay, cx| {
+                        overlay.trigger_action(w, cx);
+                    });
+                })
+                .expect("exercise style editor undo guard");
+            assert_eq!(view.read(cx).style_editor_pack_id(), Some("pack-b"));
+            view.update(cx, |ws, cx| ws.finish_style_editor(cx));
+
             let _ = window.update(cx, |_, w, _| {
                 w.remove_window();
             });

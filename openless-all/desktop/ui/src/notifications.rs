@@ -127,6 +127,10 @@ impl NotificationSpec {
         }
         self
     }
+
+    pub(crate) fn is_sticky_decision(&self) -> bool {
+        self.needs_decision && !self.actions.is_empty()
+    }
 }
 
 struct NotificationItem {
@@ -294,12 +298,12 @@ impl NotificationOverlay {
         let announcement = Self::announcement_for(&spec);
         let item = NotificationItem::new(id, spec, now);
         self.items.insert(0, item);
-        // Cap inbox history at 40 items (preserving needs_decision items first).
+        // Cap inbox history at 40 items (preserving sticky decision items first).
         if self.items.len() > 40 {
             if let Some(pos) = self
                 .items
                 .iter()
-                .rposition(|i| !i.spec.needs_decision && !i.on_screen)
+                .rposition(|i| !i.spec.is_sticky_decision() && !i.on_screen)
             {
                 self.items.remove(pos);
             } else {
@@ -346,7 +350,7 @@ impl NotificationOverlay {
             if item.on_screen && item.exiting_screen.is_none() {
                 item.exiting_screen = Some(now);
             }
-            if handled || !item.spec.needs_decision {
+            if handled || !item.spec.is_sticky_decision() {
                 item.in_inbox = false;
             }
         }
@@ -363,7 +367,7 @@ impl NotificationOverlay {
             if item.on_screen && item.exiting_screen.is_none() {
                 item.exiting_screen = Some(now);
             }
-            if force_remove || !item.spec.needs_decision {
+            if force_remove || !item.spec.is_sticky_decision() {
                 item.in_inbox = false;
             }
         }
@@ -377,7 +381,7 @@ impl NotificationOverlay {
             if item.on_screen && item.exiting_screen.is_none() {
                 item.exiting_screen = Some(now);
             }
-            if !item.spec.needs_decision {
+            if !item.spec.is_sticky_decision() {
                 item.in_inbox = false;
             }
         }
@@ -393,7 +397,7 @@ impl NotificationOverlay {
             if item.on_screen && item.exiting_screen.is_none() {
                 item.exiting_screen = Some(now);
             }
-            if !item.spec.needs_decision {
+            if !item.spec.is_sticky_decision() {
                 item.in_inbox = false;
             }
         }
@@ -561,8 +565,8 @@ impl NotificationOverlay {
         let p = self.palette;
         let inbox_items: Vec<&NotificationItem> =
             self.items.iter().filter(|i| i.in_inbox).collect();
-        let has_decision = inbox_items.iter().any(|i| i.spec.needs_decision);
-        let has_clearable = inbox_items.iter().any(|i| !i.spec.needs_decision);
+        let has_decision = inbox_items.iter().any(|i| i.spec.is_sticky_decision());
+        let has_clearable = inbox_items.iter().any(|i| !i.spec.is_sticky_decision());
         let top_dp = if cfg!(target_os = "macos") { 44. } else { 16. };
 
         let header = row()
@@ -629,7 +633,7 @@ impl NotificationOverlay {
                 .gap(dp(8.))
                 .children(inbox_items.into_iter().map(|item| {
                     let id = item.id;
-                    let can_close = !item.spec.needs_decision;
+                    let can_close = !item.spec.is_sticky_decision();
                     let close_label = self.lang.t("common.close");
                     div()
                         .relative()
@@ -1165,7 +1169,14 @@ mod tests {
             Some("cloud-sync-conflict")
         );
         assert!(spec.needs_decision);
+        assert!(spec.is_sticky_decision());
         assert_eq!(spec.actions.len(), 2);
         assert_eq!(NotifKind::Security.default_icon(), "shield");
+
+        // Actionless decision notices (e.g. standalone security/system warnings) remain dismissible.
+        let actionless = NotificationSpec::new("Notice", "Transient warning", NotifKind::Warning)
+            .decision();
+        assert!(actionless.needs_decision);
+        assert!(!actionless.is_sticky_decision());
     }
 }

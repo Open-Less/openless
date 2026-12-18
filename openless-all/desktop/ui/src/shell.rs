@@ -579,14 +579,11 @@ impl Workspace {
                     NotificationLevel::Warning => NotifKind::Warning,
                     NotificationLevel::Error => NotifKind::Error,
                 };
-                let mut spec = NotificationSpec::new(
+                let spec = NotificationSpec::new(
                     self.t("desktop.systemNoticeTitle"),
                     n.message,
                     kind,
                 );
-                if matches!(kind, NotifKind::Warning | NotifKind::Error) {
-                    spec = spec.decision();
-                }
                 self.notify(spec, cx);
             }
             _ => {}

@@ -365,8 +365,11 @@ impl Workspace {
             self.styles.push(pack.clone());
         }
     }
-    fn open_style_editor(&mut self, pack: StylePack, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_style_editor(&mut self, pack: StylePack, w: &mut Window, cx: &mut Context<Self>) {
         self.open_style_editor_with_opened(pack, Instant::now(), true, w, cx);
+    }
+    pub(crate) fn style_editor_pack_id(&self) -> Option<&str> {
+        self.packs.editor.as_ref().map(|e| e.draft.id.as_str())
     }
     fn open_style_editor_with_opened(
         &mut self,
@@ -379,6 +382,7 @@ impl Workspace {
         if change_surface {
             self.ui.change_surface();
         }
+        self.packs.editor_epoch = self.packs.editor_epoch.wrapping_add(1);
         self.packs.editor = Some(Editor::new_with_opened(
             pack,
             self.packs.selection,
@@ -521,9 +525,13 @@ impl Workspace {
                 w.focus(&self.focus);
             }
         }
+        let epoch = self.packs.editor_epoch;
         self.toast_undo(
             self.t("desktop.exampleRemoved"),
             std::rc::Rc::new(move |s, w, cx| {
+                if s.packs.editor_epoch != epoch || s.packs.editor.is_none() {
+                    return;
+                }
                 s.insert_style_example(i, removed.clone(), w, cx);
             }),
             cx,
@@ -531,10 +539,11 @@ impl Workspace {
         cx.notify();
     }
 
-    fn restore_style(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn restore_style(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.packs.editor.as_ref().filter(|e| !e.saving) else {
             return;
         };
+        let epoch = self.packs.editor_epoch;
         let prev_draft = e.draft.clone();
         let pack = self
             .styles
@@ -547,6 +556,9 @@ impl Workspace {
         self.toast_undo(
             self.t("desktop.draftReverted"),
             std::rc::Rc::new(move |s, w, cx| {
+                if s.packs.editor_epoch != epoch || s.packs.editor.is_none() {
+                    return;
+                }
                 s.replace_style_form(prev_draft.clone(), w, cx);
                 if let Some(ed) = s.packs.editor.as_mut() {
                     ed.initial = initial_pack.clone();
@@ -668,8 +680,9 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn finish_style_editor(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn finish_style_editor(&mut self, cx: &mut Context<Self>) {
         if self.packs.editor.take().is_some() {
+            self.packs.editor_epoch = self.packs.editor_epoch.wrapping_add(1);
             self.ui.change_surface();
             self.ui.refocus = true;
             cx.notify();
