@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import ui.feice.mochi.basic.MochiCarousel
@@ -80,6 +82,8 @@ fun PosterPageControl(
             request.multiplePointers = it.pointerCount > 1
         }.pointerInput(state, count, rtl) {
             val pitch = MochiPageControlDefaults.Pitch.toPx()
+            val activeWidth = MochiPageControlDefaults.ActiveWidth.toPx()
+            val dotSize = MochiPageControlDefaults.DotSize.toPx()
             awaitEachGesture {
                 val down = awaitFirstDown(pass = PointerEventPass.Initial)
                 val bounds = Rect(0f, 0f, size.width.toFloat(), size.height.toFloat())
@@ -101,9 +105,21 @@ fun PosterPageControl(
                         if (!change.changedToUp()) break
                         val target = if (scrubbing) request.index else {
                             if (moved) break
+                            if (count <= 0) break
                             // The fork reports relative taps; product dots are absolute.
                             val dx = (down.position.x - size.width / 2f) * if (rtl) -1 else 1
-                            (dx / pitch + count / 2f).toInt().coerceIn(0, count - 1)
+                            val position = (state.currentPage + state.currentPageOffsetFraction)
+                                .takeUnless(Float::isNaN) ?: 0f
+                            val activePage = position.roundToInt().coerceIn(0, count - 1)
+                            val visible = minOf(count, MochiPageControlDefaults.MaxVisible)
+                            val windowStart = if (count <= visible) 0f
+                                else (position - (visible - 1) / 2f)
+                                    .coerceIn(0f, (count - visible).toFloat())
+                            val activeDx = (activePage - windowStart - (visible - 1) / 2f) * pitch
+                            val activeT = (1f - abs(activePage - position)).coerceIn(0f, 1f)
+                            val activeHalfWidth = (dotSize + (activeWidth - dotSize) * activeT) * 0.5f
+                            if (abs(dx - activeDx) <= activeHalfWidth) activePage
+                            else (dx / pitch + count / 2f).toInt().coerceIn(0, count - 1)
                         }
                         if (target != null) select(target)
                         break
