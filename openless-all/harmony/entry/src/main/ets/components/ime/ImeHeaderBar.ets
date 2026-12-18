@@ -1,5 +1,4 @@
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
-import { ImeMetrics } from './ImeMetrics'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeToolIcon } from './ImeToolIcon'
 import { imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
@@ -314,6 +313,14 @@ export struct ImeHeaderBar {
     const id = this.slots[index]
     return id ? id : ''
   }
+  // HM-S3: only highlight a slot whose tool actually owns a panel that is
+  // open. Action tools (settings / language / system ...) carry panel = '',
+  // which used to compare equal to the collapsed panel state '' and pinned
+  // the 设置 icon permanently in the accent colour.
+  private slotAccent(id: string): boolean {
+    const spec = imeTool(id)
+    return spec.panel !== '' && this.panel === spec.panel
+  }
   private runSlot(id: string): void {
     const spec = imeTool(id)
     if (spec.action === 'language') { session.toggleLanguage(); return }
@@ -563,14 +570,17 @@ export struct ImeHeaderBar {
                 Stack({ alignContent: Alignment.Center }) {
                   // HM-R4: clipboard page hides the four pinned slots.
                   if (this.panel !== '工具' && this.panel !== '剪贴板') {
-                    Stack({ alignContent: Alignment.Center }) {
-                      if (this.slotAt(index)) {
-                        ImeToolIcon({ glyph: this.slotAt(index), iconSize: ImeMetrics.TOOLBAR_ICON,
-                          accent: this.panel === imeTool(this.slotAt(index)).panel })
-                      }
-                    }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
-                      .accessibilityText(this.slotAt(index) ? imeToolLabel(this.slotAt(index)) : '空工具栏位')
-                      .onClick(() => { if (this.slotAt(index)) this.runSlot(this.slotAt(index)) })
+                    // HM-S3: transparent slot (no white disc) and nothing at all
+                    // for an empty slot; the glyph is enlarged to 28vp so the
+                    // four tools read clearly without the round backing.
+                    if (this.slotAt(index)) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        ImeToolIcon({ glyph: this.slotAt(index), iconSize: 28,
+                          accent: this.slotAccent(this.slotAt(index)) })
+                      }.width(38).height(38).backgroundColor(Color.Transparent)
+                        .accessibilityText(imeToolLabel(this.slotAt(index)))
+                        .onClick(() => { if (this.slotAt(index)) this.runSlot(this.slotAt(index)) })
+                    }
                   }
                 }.layoutWeight(1).height(38)
               }, (index: number) => `pinned${index}`)
