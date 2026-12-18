@@ -205,7 +205,9 @@ class MochiSourceAdapterContractTest {
         vocabulary.resolve("VocabularyOverlays.kt").source().requireParts("OpenLessCornerMenu(", "OpenLessSheet(",
             "OpenLessActionSheet(", "OpenLessTopNotice(", "onUndo = if (state.canUndo)")
         vocabulary.resolve("VocabularyOverlays.kt").source().requireParts(
-            "MenuAction(\"Sync to keyboard (unavailable)\", false)",
+            "val syncLabel = if (syncAvailable) \"Sync to keyboard\" else \"Sync to keyboard (unavailable)\"",
+            "MenuAction(syncLabel, syncAvailable && !state.locked)",
+            "1 -> if (syncAvailable) send(VocabularyAction.Sync)",
         )
         val port = compose.resolve("assembly/VocabularyPort.kt").source()
         port.requireParts("supportsUndo = false", "is VocabularyEffect.Delete -> \"remove_vocab\"",

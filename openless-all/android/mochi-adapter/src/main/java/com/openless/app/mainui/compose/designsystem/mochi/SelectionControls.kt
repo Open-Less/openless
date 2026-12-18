@@ -42,6 +42,7 @@ fun OpenLessSelectionToolbar(
     edgeColor: Color,
     destructiveContentColor: Color,
     disabledContentColor: Color,
+    shareAvailable: Boolean,
     shareEnabled: Boolean,
     deleteEnabled: Boolean,
     onShare: () -> Unit,
@@ -49,6 +50,7 @@ fun OpenLessSelectionToolbar(
     deleteFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
+    val shareLabel = if (shareAvailable) "Share selected with keyboard" else "Share selected with keyboard (unavailable)"
     val barColors = MochiButtonDefaults.barColors()
     val deleteColors = barColors.copy(
         content = destructiveContentColor,
@@ -61,7 +63,7 @@ fun OpenLessSelectionToolbar(
         windowInsets = WindowInsets.navigationBars,
         leading = {
             SelectionToolbarIcon(
-                label = "Share selected with keyboard",
+                label = shareLabel,
                 icon = "share",
                 enabled = shareEnabled,
                 colors = barColors,

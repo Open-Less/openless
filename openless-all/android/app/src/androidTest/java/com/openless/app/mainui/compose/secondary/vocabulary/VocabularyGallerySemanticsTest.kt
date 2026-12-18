@@ -163,7 +163,7 @@ class VocabularyGallerySemanticsTest {
         }
         back()
         compose.onNodeWithContentDescription("Vocabulary menu").performClick()
-        compose.onNodeWithText("Sync to keyboard").assertIsNotEnabled()
+        compose.onNodeWithText("Sync to keyboard (unavailable)").assertIsNotEnabled()
         compose.runOnIdle {
             assertNull(state.value.pending)
         }
@@ -178,7 +178,7 @@ class VocabularyGallerySemanticsTest {
         mount()
         compose.onNodeWithContentDescription("Vocabulary menu").performClick()
         compose.onNodeWithText("Select words").assertIsNotEnabled()
-        compose.onNodeWithText("Sync to keyboard").assertIsNotEnabled()
+        compose.onNodeWithText("Sync to keyboard (unavailable)").assertIsNotEnabled()
         compose.onNodeWithText("Clear dictionary").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Add word", useUnmergedTree = true).assertIsNotEnabled()
         compose.onNodeWithText("Cancel").assertHasClickAction().assertIsEnabled().performClick()
@@ -190,7 +190,7 @@ class VocabularyGallerySemanticsTest {
     @Test fun unavailableSyncCannotEnterPendingState() {
         mount()
         compose.onNodeWithContentDescription("Vocabulary menu").performClick()
-        compose.onNodeWithText("Sync to keyboard").assertIsNotEnabled()
+        compose.onNodeWithText("Sync to keyboard (unavailable)").assertIsNotEnabled()
         compose.runOnIdle {
             assertNull(state.value.pending)
         }

@@ -45,9 +45,9 @@ import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.designsystem.OpenLessTokens
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessListRow
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSegmentedControl
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSwitch
+import com.openless.app.mainui.compose.designsystem.OpenLessListRow
+import com.openless.app.mainui.compose.designsystem.OpenLessSegmentedControl
+import com.openless.app.mainui.compose.designsystem.OpenLessSwitch
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.screens.NativeVocabulary
 import kotlinx.coroutines.flow.first
@@ -389,7 +389,11 @@ private fun VocabularyCard(
                 modifier = Modifier
                     .testTag(VocabularyRouteSemantics.toggle(row.id))
                     .semantics {
-                        contentDescription = "Enable ${row.phrase}"
+                        contentDescription = if (row.enabled) {
+                            "Disable ${row.phrase}"
+                        } else {
+                            "Enable ${row.phrase}"
+                        }
                         stateDescription = if (row.enabled) "Enabled" else "Disabled"
                     },
                 onCheckedChange = { next -> if (next != row.enabled) onToggle() },
