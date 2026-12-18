@@ -1031,6 +1031,11 @@ export struct VocabPage {
                 Column() {
                   Text((preset.name || '未命名预设') + (preset.enabled === false ? ' · 已停用' : ''))
                     .fontSize(Type.label).fontColor(Palette.text1()).width('100%')
+                  if (preset.url) {
+                    Text((preset.sourceProject ? preset.sourceProject + ' · ' : '') +
+                      '在线开源词库，在下方「添加专业词库」整库下载' + (preset.description ? ' · ' + preset.description : ''))
+                      .fontSize(Type.caption).fontColor(Palette.text3()).width('100%')
+                  }
                   ForEach(preset.phrases ?? [], (phrase: string) => {
                     RowItem({ title: phrase, showChevron: true, onTap: () => {
                       this.draft = phrase;

@@ -1,4 +1,4 @@
-import { BUILTIN_PRESETS } from './BuiltinPresets';
+import { UPSTREAM_VOCAB_CATALOG } from './BuiltinPresets';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import nativeHost from 'libopenless_harmony.so';
@@ -502,8 +502,24 @@ export class Api {
     const store = JSON.parse(wire) as VocabPresetStore;
     const disabled = store.disabledBuiltinPresetIds ?? [];
     const overrides = store.overrides ?? [];
-    const builtins = BUILTIN_PRESETS.filter((p: VocabPreset) => !disabled.includes(p.id))
-      .map((p: VocabPreset) => overrides.find((item: VocabPreset) => item.id === p.id) ?? p);
+    // Builtin catalog ships metadata only (no phrases); words are downloaded
+    // on demand via UpstreamVocabFetcher when the user adds a pack. A synced
+    // override with real phrases still wins so older documents keep working.
+    const builtins: VocabPreset[] = UPSTREAM_VOCAB_CATALOG
+      .filter((entry) => !disabled.includes(entry.id))
+      .map((entry): VocabPreset => {
+        const override = overrides.find((item: VocabPreset) => item.id === entry.id);
+        if (override && override.phrases && override.phrases.length > 0) return override;
+        return {
+          id: entry.id,
+          name: entry.name,
+          description: entry.description,
+          sourceProject: entry.sourceProject,
+          url: entry.url,
+          format: entry.format,
+          phrases: []
+        };
+      });
     return builtins.concat(store.custom ?? store.presets ?? []);
   }
 
@@ -653,6 +669,11 @@ export interface VocabPreset {
   phrases?: string[];
   enabled?: boolean;
   order?: number;
+  /** Builtin catalog metadata (upstream download-on-demand packs). */
+  description?: string;
+  sourceProject?: string;
+  url?: string;
+  format?: string;
 }
 
 interface VocabPresetStore {

@@ -1,5 +1,7 @@
 import { VocabPreset } from '../../data/Api';
 import { ImeVocabulary, LocalVocabulary, LocalPack, LocalWord } from '../../data/ImeVocabulary';
+import { UpstreamVocabFetcher, MAX_UPSTREAM_WORDS } from '../../data/UpstreamVocabFetcher';
+import { UpstreamVocabSource } from '../../data/BuiltinPresets';
 import { Motion, Palette, Space, Type } from '../../common/Theme';
 import { Group, notify } from '../Kit';
 
@@ -15,6 +17,8 @@ export struct MemorySections {
   @State private confirming: boolean = false;
   @State private confirmingPack: string = '';
   @State private limit: number = 40;
+  @State private downloading: string[] = [];
+  @State private downloadFailed: string[] = [];
   private dir: string = '';
 
   aboutToAppear(): void {
@@ -52,28 +56,61 @@ export struct MemorySections {
     });
   }
 
-  private available(): VocabPreset[] {
-    return this.presets.filter((p: VocabPreset) => !!p.id && !!p.phrases?.length &&
-      !this.data.packs.some((pack: LocalPack) => pack.id === p.id));
+  // A preset is addable when it is not already a local pack and either it
+  // carries phrases (legacy synced pack) or it points at an upstream source.
+  private isAddable(preset: VocabPreset): boolean {
+    return !!preset.id && !this.data.packs.some((pack: LocalPack) => pack.id === preset.id) &&
+      (!!(preset.phrases && preset.phrases.length > 0) || !!preset.url);
   }
 
-  private add(preset: VocabPreset): void {
+  private available(): VocabPreset[] {
+    return this.presets.filter((p: VocabPreset) => this.isAddable(p));
+  }
+
+  private async add(preset: VocabPreset): Promise<void> {
+    const id: string = preset.id;
+    if (this.downloading.includes(id)) return;
+    let texts: string[] = (preset.phrases ?? []).map((phrase: string) => phrase.trim()).filter((t: string) => t.length > 0);
+    let truncated: boolean = false;
+    if (!texts.length && preset.url) {
+      // Download-on-demand from the upstream open-source project.
+      const fmt: string = preset.format ?? 'tsv';
+      const source: UpstreamVocabSource = {
+        id, name: preset.name ?? id, description: preset.description ?? '',
+        sourceProject: preset.sourceProject ?? '', url: preset.url,
+        format: fmt === 'rime-yaml' ? 'rime-yaml' : (fmt === 'thuocl-txt' ? 'thuocl-txt' : 'tsv')
+      };
+      this.downloading = this.downloading.concat(id);
+      this.downloadFailed = this.downloadFailed.filter((key: string) => key !== id);
+      try {
+        const result = await UpstreamVocabFetcher.fetch(source);
+        texts = result.words;
+        truncated = result.truncated;
+      } catch (error) {
+        this.downloading = this.downloading.filter((key: string) => key !== id);
+        this.downloadFailed = this.downloadFailed.concat(id);
+        notify('下载失败，请检查网络后重试');
+        return;
+      }
+      this.downloading = this.downloading.filter((key: string) => key !== id);
+    }
     const words: LocalWord[] = [];
     const seen = new Set<string>();
-    for (const phrase of preset.phrases ?? []) {
-      const text = phrase.trim();
-      if (!text || seen.has(text)) continue;
+    for (const text of texts) {
+      if (seen.has(text)) continue;
       seen.add(text);
       words.push(ImeVocabulary.word(text));
+      if (words.length >= MAX_UPSTREAM_WORDS) break;
     }
     if (!words.length) { notify('这个词库没有有效词条'); return; }
-    const pack: LocalPack = { id: preset.id, name: preset.name || '未命名词库', enabled: true, words };
+    const pack: LocalPack = { id, name: preset.name || '未命名词库', enabled: true, words };
     if (!this.save((data: LocalVocabulary): boolean => {
       if (data.packs.some((item: LocalPack) => item.id === pack.id)) return false;
       data.packs.push(pack);
       return true;
     })) { notify('词库添加失败'); return; }
-    this.expanded = this.expanded.filter((id: string) => id !== 'add').concat('pack/' + pack.id);
+    this.expanded = this.expanded.filter((key: string) => key !== 'add').concat('pack/' + pack.id);
+    if (truncated) notify('词条过多，已导入前 ' + MAX_UPSTREAM_WORDS + ' 条');
   }
 
   private removePack(packId: string): void {
@@ -245,14 +282,39 @@ export struct MemorySections {
           }
           ForEach(this.available(), (preset: VocabPreset) => {
             Divider().color(Palette.line()).strokeWidth(0.5)
-            Row({ space: Space.xs }) {
-              Text(preset.name + ' · ' + preset.phrases?.length + ' 词').fontSize(Type.body)
-                .fontColor(Palette.text1()).layoutWeight(1)
-              Button('整库添加').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.accent())
-                .accessibilityText('整库添加 ' + preset.name)
-                .onClick(() => this.add(preset))
-            }.width('100%').padding({ left: 14, right: 10, top: 8, bottom: 8 })
-          }, (preset: VocabPreset) => preset.id)
+            Column() {
+              Row({ space: Space.xs }) {
+                Column({ space: 2 }) {
+                  Text(preset.name || '未命名词库').fontSize(Type.body).fontColor(Palette.text1())
+                  Text(preset.url ?
+                    (preset.sourceProject ? preset.sourceProject + ' · ' : '') + '下载后存为本机副本' :
+                    (preset.phrases?.length ?? 0) + ' 词')
+                    .fontSize(12).fontColor(Palette.text3())
+                  if (preset.description) {
+                    Text(preset.description).fontSize(12).fontColor(Palette.text3()).maxLines(2)
+                  }
+                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                if (this.downloading.includes(preset.id)) {
+                  Row({ space: 4 }) {
+                    LoadingProgress().width(16).height(16).color(Palette.accent())
+                    Text('下载中…').fontSize(13).fontColor(Palette.text2())
+                  }
+                } else if (this.downloadFailed.includes(preset.id)) {
+                  Button('重试').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.danger())
+                    .accessibilityText('重新下载 ' + (preset.name ?? ''))
+                    .onClick(() => { void this.add(preset); })
+                } else {
+                  Button('整库添加').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.accent())
+                    .accessibilityText('整库添加 ' + (preset.name ?? ''))
+                    .onClick(() => { void this.add(preset); })
+                }
+              }.width('100%').padding({ left: 14, right: 10, top: 8, bottom: 8 })
+              if (this.downloadFailed.includes(preset.id)) {
+                Text('网络请求失败，可能来源暂时不可用，请重试')
+                  .fontSize(12).fontColor(Palette.danger()).width('100%').padding({ left: 14, bottom: 10 })
+              }
+            }.width('100%')
+          }, (preset: VocabPreset) => preset.id + '|' + this.downloading.includes(preset.id) + '|' + this.downloadFailed.includes(preset.id))
         }
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
