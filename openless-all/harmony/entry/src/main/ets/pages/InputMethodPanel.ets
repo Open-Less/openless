@@ -9,7 +9,7 @@ import { imeToolLabel } from '../inputmethod/ImeTools'
 import { ImeT9Keyboard } from '../components/ime/ImeT9Keyboard'
 import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyboard'
 import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
-import { ImeFunctionPanels, ImeKeyboardResizeOverlay, ImeVoice } from '../components/ime/ImeFunctionPanels'
+import { ImeFunctionPanels, ImeKeyboardResizeOverlay, ImeVoice, AssistantPanel, RemoteComputerPanel } from '../components/ime/ImeFunctionPanels'
 import { panelLayout, BOTTOM_SAFE_INSET_VP, raisedExtensionHeight } from '../inputmethod/PanelLayout'
 import { imeStorage } from '../inputmethod/InputSession'
 
@@ -25,6 +25,10 @@ struct InputMethodPanel {
   @LocalStorageProp('keyboardPanelActualHeight') heightVp: number = 314
   @LocalStorageProp('keyboardExtensionHeight') extensionVp: number = 0
   @LocalStorageProp('keyboardBottomSafeInset') inset: number = BOTTOM_SAFE_INSET_VP
+  // HM-R3: 距屏幕底边的留白带 (vp，PanelLayout 发布)——固定形态窗口底部
+  // 的透明带高度，与 inset 并列计入 host Column，使下边手柄抬升键盘时
+  // 按键真实上移而不是被压缩；悬浮形态为 0（整窗以距底锚定）。
+  @LocalStorageProp('keyboardBottomOffset') bottomOff: number = 0
   @LocalStorageProp('keyboardLayout') mode: string = 'standard'
   @LocalStorageProp('numberRowEnabled') @Watch('resize') digits: boolean = true
   @LocalStorageProp('showNumberRow') fits: boolean = true
@@ -93,12 +97,22 @@ struct InputMethodPanel {
     this.panel = '工具'
   }
   private raisedDuration(): number { return imeStorage.get<boolean>('imeReducedMotion') === true ? 0 : 220 }
+  /** HM-R3: 翻译/润色/输入到电脑的 raised 卡活体来源——当前面板是三者之一，
+   * 或仅被工具页临时覆盖时仍以 raisedPanel 为准。点 OpenLess 图标展开工具页
+   * 只多一页覆盖，不得自动收起当前翻译/润色条（raisedPanel 全程不卸载）。 */
+  private raisedSource(): string {
+    if (['翻译', '润色', '输入到电脑'].includes(this.panel)) return this.panel
+    if (this.panel === '工具' && ['翻译', '润色', '输入到电脑'].includes(this.raisedPanel)) return this.raisedPanel
+    return ''
+  }
   private syncRaisedCard(): void {
     // Entering the toolbar editor must snapshot the persisted slots anew
     // (cancel rolls back to them via initToolbarDraft): without this, a
     // cancelled draft survives in @State and the preview bar / catalogue
     // reopen showing edits the user already discarded.
     if (this.panel === '定制工具栏') this.initToolbarDraft()
+    // HM-R3: 工具页覆盖 raised 卡时不触发任何收起/重启动画（卡片原样常驻）。
+    if (this.panel === '工具' && ['翻译', '润色', '输入到电脑'].includes(this.raisedPanel)) return
     const targetPanel: string = this.panel
     const target: number = raisedExtensionHeight(targetPanel)
     const anim: number = ++this.raisedAnim
@@ -228,7 +242,7 @@ struct InputMethodPanel {
   // the same window, so the keyboard proper is measured from the window
   // height minus that band — key rows keep their exact pre-card height and
   // never move while the card animates (the band is a fixed slot).
-  private raisedLive(): boolean { return raisedExtensionHeight(this.panel) > 0 || this.raisedPanel !== '' }
+  private raisedLive(): boolean { return this.raisedSource() !== '' || raisedExtensionHeight(this.panel) > 0 }
   // Slot height mirrors the NATIVE window extension (extensionVp, published
   // after resize): while the card animates the window already carries the
   // full height and the card grows inside the slot; on close the slot only
@@ -242,7 +256,12 @@ struct InputMethodPanel {
     if (this.mode === 'floating' && this.fittedHeightVp > 10) {
       return Math.max(0, this.fittedHeightVp - 54 - 8 - this.raisedSlot())
     }
-    return Math.max(0, this.heightVp - this.inset - 54 - 8 - 18 - this.raisedSlot())
+    // HM-R3: 固定形态窗口底部多一条 bottomOffset 留白带，须从 body 扣除，
+    // 否则键盘高度虚高、底部手柄拖动看起来不跟手。
+    return Math.max(0, this.heightVp - this.inset - this.bottomOff - 54 - 8 - 18 - this.raisedSlot())
+  }
+  private bottomBand(): number {
+    return this.mode === 'floating' || this.mode === 'voice' ? 0 : Math.max(0, this.bottomOff)
   }
   private numbers(): boolean { return this.digits && this.fits && this.body() >= 154 }
   // HM-Fix-7: the emoji page grows by the reserved bottom band so its
@@ -393,8 +412,13 @@ struct InputMethodPanel {
         // grew the native window by the same target height.
         if (this.raisedPanel) {
           Column() {
-            ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
-              .height(this.raisedHeight).width('100%').opacity(this.raisedOpacity).clip(true)
+            if (this.raisedSource() === '输入到电脑') {
+              RemoteComputerPanel({ panel: $panel })
+                .height(this.raisedHeight).width('100%').opacity(this.raisedOpacity).clip(true)
+            } else {
+              AssistantPanel({ panel: $panel, polish: this.raisedSource() === '润色' })
+                .height(this.raisedHeight).width('100%').opacity(this.raisedOpacity).clip(true)
+            }
           }.height(this.raisedSlot()).width('100%').clip(true)
         }
         if (this.panel === '定制工具栏') {
@@ -409,6 +433,8 @@ struct InputMethodPanel {
           Column() {
           if (this.panel === '候选') {
             ImeExpandedCandidates({ panel: $panel })
+          } else if (this.panel === '工具' && !this.raisedLive()) {
+            ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
           } else if (this.panel === '表情') {
             // HM-Fix-7: hand the actually-applied outer insets down so the
             // emoji page can span edge to edge, and grow it by the reserved
@@ -458,6 +484,12 @@ struct InputMethodPanel {
             ImeKeyboardResizeOverlay({ panel: $panel })
           }
         }.height(this.body()).width('100%')
+        // HM-R3: 距底留白带——固定形态键盘被 bottomOffset 抬升时，窗口底部
+        // 这条透明带占高，使键盘真实上移（留白不接收输入，键区不变形）。
+        // .height(0) 时无布局副作用；悬浮/语音形态恒 0。
+        if (this.bottomBand() > 0) {
+          Column().width('100%').height(this.bottomBand()).backgroundColor(Color.Transparent)
+        }
       }
     }.width('100%').height('100%')
     // Single-hand edge (spec G1 #1.6): PanelLayout publishes the pad that

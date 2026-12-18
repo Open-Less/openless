@@ -86,6 +86,11 @@ export function imeToolGlyph(id: string): string {
   if (id === 'erase') {
     return 'M2 12 L8 5 H22 V19 H8 Z M11 9 L17 15 M17 9 L11 15';
   }
+  if (id === 'send') {
+    // HM-R3: 发送箭头（纸飞机朝向右上）——翻译/润色/输入到电脑面板的
+    // 右侧动作图标，不显示「上屏」文字。
+    return 'M3.5 10.5 L20 3.5 L13.5 20 L10.5 13.5 Z M10.5 13.5 L20 3.5';
+  }
   if (id === 'hide') {
     return 'M4 8 L12 16 L20 8';
   }

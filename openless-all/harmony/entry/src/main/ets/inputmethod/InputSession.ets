@@ -409,6 +409,22 @@ class InputSession {
     const to = langs[(this.assistantLanguageIdx + 1) % langs.length];
     this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiBusy || false), (imeStorage.get<LiveStudio>('actorStudio')?.preview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.status || ''), from, to);
   }
+  /** HM-R3: 目标语言直选（选择框点选，不再顺序循环）。live 走控制器新增的
+   * setTranslationLanguage；本地兜底按源语言顺延定目标并同步循环游标，
+   * 保证 source!=target、游标与正式目标一致，后续循环/翻译不串位。 */
+  setTranslationLanguage(code: string): void {
+    if (this.live) { this.live.setTranslationLanguage(code); return; }
+    const langs = InputSession.ASSISTANT_LANGS;
+    if (!langs.includes(code)) return;
+    const studio = imeStorage.get<LiveStudio>('actorStudio');
+    const from = studio?.source || 'zh';
+    const fromIdx = Math.max(0, langs.indexOf(from));
+    let targetIdx = langs.indexOf(code);
+    if (targetIdx === fromIdx) targetIdx = (fromIdx + 1) % langs.length;
+    const to = langs[targetIdx];
+    this.assistantLanguageIdx = targetIdx === 0 ? langs.length - 1 : targetIdx - 1;
+    this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiBusy || false), (imeStorage.get<LiveStudio>('actorStudio')?.preview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.status || ''), from, to);
+  }
   actorTranslationSource(): void {
     if (this.live) { this.live.adoptTranslationSource(); return; }
     const source = this.assistantSourceText();
@@ -440,7 +456,11 @@ class InputSession {
   }
   actorTranslationCancel(): void {
     if (this.live) { this.live.cancelTranslation(); return; }
-    this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), false, '', '已取消，原文保留', '', '');
+    // HM-R3: 无输入未操作（无进行中翻译、无预览）时静默清理，绝不落
+    // 「已取消，原文保留」——该文案只在真有翻译在飞/已生成预览时出现。
+    const studio = imeStorage.get<LiveStudio>('actorStudio');
+    const hadWork = this.assistantBusy || !!(studio?.preview);
+    this.publishStudio((imeStorage.get<LiveStudio>('actorStudio')?.aiPreview || ''), (imeStorage.get<LiveStudio>('actorStudio')?.aiStatus || ''), false, '', hadWork ? '已取消，原文保留' : '', '', '');
   }
   actorTranslationCommit(): void {
     if (this.live) { this.live.commitTranslation(); return; }

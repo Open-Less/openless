@@ -1,5 +1,5 @@
 import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
-import { panelLayout } from '../../inputmethod/PanelLayout'
+import { panelLayout, MAX_BOTTOM_OFFSET_VP } from '../../inputmethod/PanelLayout'
 import { DEFAULT_HEIGHT } from '../../inputmethod/KeyboardMetrics'
 import type { LiveStudio } from '../../imeactor/ImeLiveController'
 import { ImeClipboard } from './ImeClipboard'
@@ -230,19 +230,28 @@ export struct ImeVoice {
 }
 
 @Component
-struct AssistantPanel {
+export struct AssistantPanel {
   @Link panel: string
   @Prop polish: boolean = false
-  @State private styleOpen: boolean = false
+  @State private selectorOpen: boolean = false
   @State private style: string = '标准'
   private styles: string[] = ['原文', '轻度润色', '标准', '清晰结构', '正式表达']
+  private langCodes: string[] = ['zh', 'en', 'ja', 'ko']
   @LocalStorageProp('actorStudio') studio: LiveStudio = { raw: '', source: 'zh', target: 'en', preview: '', status: '', ink: [] }
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('fullAccess') access: boolean = false
   @LocalStorageProp('actorPro') config: string = '{}'
   aboutToDisappear(): void {
-    if (this.polish) session.actorAiCancel()
-    else session.actorTranslationCancel()
+    // HM-R3: 仅当确实有进行中的生成/已生成的预览时才取消并清状态；
+    // 无输入未操作时面板卸载绝不写「已取消，原文保留」之类文案——那正是
+    // 旧版取消翻译面板就莫名冒出该提示、且下次打开仍残留的根源。
+    // 翻译/润色面板本身不再随工具页展开而卸载（见 InputMethodPanel
+    // raised 卡常驻），这里只是最后的卸载兜底，静默清理不落文案。
+    if (this.polish) {
+      if (this.studio.aiBusy) session.actorAiCancel()
+    } else if (this.studio.aiBusy || this.studio.preview) {
+      session.actorTranslationCancel()
+    }
   }
   private featureEnabled(): boolean {
     const pro = session.actorProConfig()
@@ -255,65 +264,107 @@ struct AssistantPanel {
   private enableFeature(): void {
     session.enableAssistantFeature(this.polish ? 'ai_panel' : 'translation')
   }
-  /** HM-Q6 极简布局（Android RaisedKeyboardHost parity）：选择器直接与顶部
-   * ✕ 同行同级（紧贴 ✕ 左侧），不再单独占一行；上方多余提示语全部删除。
-   * 主体只有一行：左内容框（输入/预览）+ 右侧一键动作按钮。翻 译按钮本身
-   * 即翻译并直接上屏（actorTranslationCommit 内含生成的兜底），润色按钮
-   * 依次走 润色→替换/插入 的已接线动作。✕ 收起并释放窗口高度。 */
+  private langLabel(code: string): string {
+    return code === 'en' ? '英语' : code === 'ja' ? '日语' : code === 'ko' ? '韩语' : '中文'
+  }
+  private selectorLabel(): string {
+    return this.polish ? this.style : '译为' + this.langLabel(this.studio.target || 'en')
+  }
+  /** HM-R3: 幻影文案过滤——取消语义的残留 status 永不显示（无输入未操作
+   * 时绝不莫名出现「已取消，原文保留」）；其余真实状态原样透出。 */
+  private displayText(): string {
+    const text: string = this.polish ? (this.studio.aiPreview || this.studio.raw || this.studio.aiStatus || '')
+      : (this.studio.preview || this.studio.raw || this.studio.status || '')
+    if (text.indexOf('已取消') >= 0) return this.studio.raw || ''
+    return text
+  }
+  private selectStyle(item: string): void {
+    this.style = item
+    this.selectorOpen = false
+  }
+  private selectLanguage(code: string): void {
+    session.setTranslationLanguage(code)
+    this.selectorOpen = false
+  }
   @Builder closeButton() {
     Text('✕').fontSize('18vp').fontColor(ImeTheme.label).width(36).height(36)
       .textAlign(TextAlign.Center).accessibilityText('关闭并收起')
       .onClick(() => { this.panel = '' })
   }
-  /** 顶部同行选择器（紧贴 ✕ 左侧）：翻译 = 目标语言（按设置里开启的语言
-   *  zh/en/ja/ko 循环点选），润色 = 风格。点按切换，环形展开。 */
+  /** HM-R3 顶部选择器（向左对齐）：点击弹出紧凑选择框列出全部选项供点选，
+   * 不再点击顺序循环切换。翻译 = 目标语言，润色 = 风格。 */
   @Builder topSelector() {
-    if (!this.polish) {
-      Text(this.studio.target === 'en' ? '译为英语' : this.studio.target === 'ja' ? '译为日语' :
-        this.studio.target === 'ko' ? '译为韩语' : '译为中文').fontSize('12vp').fontColor(ImeTheme.label)
-        .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
-        .accessibilityText('翻译目标语言，点按切换')
-        .onClick(() => session.actorTranslationLanguage(false))
-    } else {
-      Text(this.style).fontSize('12vp').fontColor(ImeTheme.label)
-        .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
-        .accessibilityText('润色风格，点按切换')
-        .onClick(() => this.cycleStyle())
-    }
+    Text(this.selectorLabel() + (this.selectorOpen ? ' ▴' : ' ▾')).fontSize('12vp').fontColor(ImeTheme.label)
+      .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
+      .accessibilityText(this.polish ? '润色风格选择器' : '翻译目标语言选择器')
+      .onClick(() => { this.selectorOpen = !this.selectorOpen })
   }
-  private cycleStyle(): void {
-    const idx: number = this.styles.indexOf(this.style)
-    this.style = this.styles[(idx + 1) % this.styles.length]
-  }
-  @Builder actionButton() {
-    if (this.polish) {
-      if (this.studio.aiPreview) {
-        // 已有润色预览：右侧动作即 替换/插入 二选一主按钮（插入优先，
-        // 有选区时替换）。点击完成并收起，与旧三按钮同一链路。
-        Button(!!this.studio.aiSelection ? '替换' : '插入').width(64).height(40).fontSize('13vp')
-          .enabled(!this.studio.aiBusy)
-          .accessibilityText(!!this.studio.aiSelection ? '替换选中文字' : '插入润色结果')
-          .onClick(() => { session.actorAiApply(!!this.studio.aiSelection); this.panel = '' })
+  @Builder selectorOptions() {
+    Column({ space: 4 }) {
+      if (this.polish) {
+        ForEach(this.styles, (item: string) => {
+          Text(item).fontSize('12vp').fontColor(item === this.style ? ImeTheme.accent : ImeTheme.label)
+            .width('100%').height(28).padding({ left: 10, right: 10 }).backgroundColor(ImeTheme.key).borderRadius(8)
+            .accessibilityText('润色风格 ' + item)
+            .onClick(() => this.selectStyle(item))
+        }, (item: string) => 'polish-' + item)
       } else {
-        Button(this.studio.aiBusy ? '…' : '润色').width(64).height(40).fontSize('13vp')
-          .enabled(!this.studio.aiBusy)
-          .accessibilityText('生成润色预览')
-          .onClick(() => session.actorAiGenerate('polish'))
+        ForEach(this.langCodes, (code: string) => {
+          Text('译为' + this.langLabel(code)).fontSize('12vp')
+            .fontColor(code === this.studio.target ? ImeTheme.accent : ImeTheme.label)
+            .width('100%').height(28).padding({ left: 10, right: 10 }).backgroundColor(ImeTheme.key).borderRadius(8)
+            .accessibilityText('译为' + this.langLabel(code))
+            .onClick(() => this.selectLanguage(code))
+        }, (code: string) => 'lang-' + code)
       }
-    } else {
-      Button('上屏').width(64).height(40).fontSize('13vp')
-        .enabled(!!this.studio.preview)
-        .accessibilityText('把译文上屏')
-        .onClick(() => session.actorTranslationCommit())
+    }.width(150).padding(4).backgroundColor(ImeTheme.panel).borderRadius(10)
+      .border({ width: 1, color: ImeTheme.separator })
+      .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
+  }
+  /** HM-R3 右侧动作为发送箭头图标（不显示「上屏」两字）：翻译 = 把译文
+   * 发送上屏；润色有预览时发送替换/插入，每步沿用既有链路。 */
+  @Builder sendArrowButton() {
+    Stack({ alignContent: Alignment.Center }) {
+      ImeToolIcon({ glyph: 'send', iconSize: 20, foreground: '#FFFFFF' })
+    }.width(44).height(40).borderRadius(12).backgroundColor(ImeTheme.accent)
+    .opacity(this.sendEnabled() ? 1 : 0.35)
+    .accessibilityText(this.sendHelpText())
+    .onClick(() => this.sendAction())
+  }
+  private sendEnabled(): boolean {
+    if (this.polish) return !this.studio.aiBusy
+    return !!this.studio.preview
+  }
+  private sendHelpText(): string {
+    if (this.polish) {
+      return this.studio.aiPreview ? (!!this.studio.aiSelection ? '替换选中文字' : '插入润色结果') : '生成润色预览'
     }
+    return '把译文上屏'
+  }
+  private sendAction(): void {
+    if (this.polish) {
+      if (this.studio.aiBusy) return
+      if (this.studio.aiPreview) {
+        session.actorAiApply(!!this.studio.aiSelection)
+        this.panel = ''
+      } else {
+        session.actorAiGenerate('polish')
+      }
+      return
+    }
+    if (!this.studio.preview) return
+    session.actorTranslationCommit()
   }
   build() {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
-        Blank()
         this.topSelector()
+        Blank()
         this.closeButton()
       }.width('100%').alignItems(VerticalAlign.Center)
+      if (this.selectorOpen) {
+        Row() { this.selectorOptions() }.width('100%')
+      }
       if (!this.engineReady()) {
         Row({ space: 8 }) {
           Text(!this.access ? '未开启完全访问' : '功能未开启').fontSize('12vp').fontColor(ImeTheme.secondary)
@@ -324,71 +375,101 @@ struct AssistantPanel {
             .onClick(() => session.settings())
         }.width('100%').alignItems(VerticalAlign.Center)
       } else {
-        // 主体单行：左内容框（原文/预览）+ 右动作按钮，极简无提示语。
         Row({ space: 8 }) {
           Scroll() {
-            Text(this.polish ? this.studio.aiPreview || this.studio.raw || this.studio.aiStatus || '' :
-              this.studio.preview || this.studio.raw || this.studio.status || '')
-              .fontSize('13vp').maxLines(3).width('100%')
+            Text(this.displayText()).fontSize('13vp').maxLines(3).width('100%')
           }.layoutWeight(1).height(44).scrollBar(BarState.Off)
             .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .accessibilityText(this.polish ? '润色预览' : '译文预览')
-          this.actionButton()
+          this.sendArrowButton()
         }.width('100%').alignItems(VerticalAlign.Center)
       }
     }.width('100%').height('100%').padding({ left: 10, right: 10, top: 6, bottom: 6 })
-    .justifyContent(FlexAlign.Center).backgroundColor(ImeTheme.elevated)
+    .justifyContent(FlexAlign.Center)
+    // HM-R3: 卡片底色统一键盘整体风格（panel 而非孤立 elevated），与键盘面一致。
+    .backgroundColor(ImeTheme.panel)
     .borderRadius(14).border({ width: 1, color: ImeTheme.separator })
     .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
   }
 }
 
 @Component
-struct RemoteComputerPanel {
+export struct RemoteComputerPanel {
   @Link panel: string
   @State private device: string = '选择目标电脑'
-  @State private open: boolean = false
+  @State private selectorOpen: boolean = false
   private devices: string[] = ['暂无已配对电脑', '开发电脑 · 未连接']
-  /** HM-Q6 极简 raised strip (Android showComputerInputPanel parity):
-   * 目标电脑选择器直接与顶部 ✕ 同行同级（✕ 左侧），不再单独占一行框；
-   * 删除上方多余提示语；主体左框（状态/内容）右「发送」按钮。Harmony
-   * 尚无配对电脑传输，发送保持禁用并诚实提示，不虚构已发送。
-   * ✕ 收起并释放窗口高度。 */
+  /** HM-R3 目标电脑选择器（向左对齐）：点开紧凑选择框列出全部已配对电脑
+   * 供点选；仅 1 台时选择器直接显示该设备名，点击即连接（无选择框）。
+   * Harmony 尚无配对电脑传输，连接/发送保持诚实禁用提示，不虚构已发送。 */
+  private onlyDevice(): string {
+    return this.devices.length === 1 ? this.devices[0] : ''
+  }
+  private connectOnly(): void {
+    const only: string = this.onlyDevice()
+    if (!only) return
+    this.device = only
+    session.setKeyboardNotice('已选择目标电脑（未连接）')
+  }
+  private pickDevice(item: string): void {
+    this.device = item
+    this.selectorOpen = false
+  }
   @Builder closeButton() {
     Text('✕').fontSize('18vp').fontColor(ImeTheme.label).width(36).height(36)
       .textAlign(TextAlign.Center).accessibilityText('关闭并收起')
       .onClick(() => { this.panel = '' })
   }
+  @Builder topSelector() {
+    Text((this.onlyDevice() || this.device) + (this.onlyDevice() ? '' : (this.selectorOpen ? ' ▴' : ' ▾')))
+      .fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
+      .accessibilityText(this.onlyDevice() ? '目标电脑，点按连接' : '目标电脑选择器')
+      .onClick(() => {
+        if (this.onlyDevice()) this.connectOnly()
+        else this.selectorOpen = !this.selectorOpen
+      })
+  }
+  @Builder selectorOptions() {
+    Column({ space: 4 }) {
+      ForEach(this.devices, (item: string) => {
+        Text(item).fontSize('12vp').fontColor(item === this.device ? ImeTheme.accent : ImeTheme.label)
+          .width('100%').height(28).padding({ left: 10, right: 10 }).backgroundColor(ImeTheme.key).borderRadius(8)
+          .accessibilityText('目标电脑 ' + item)
+          .onClick(() => this.pickDevice(item))
+      }, (item: string) => 'pc-' + item)
+    }.width(190).padding(4).backgroundColor(ImeTheme.panel).borderRadius(10)
+      .border({ width: 1, color: ImeTheme.separator })
+      .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
+  }
   build() {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
+        this.topSelector()
         Blank()
-        Text(this.device).fontSize('12vp').fontColor(ImeTheme.label).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
-          .accessibilityText('目标电脑，点按切换')
-          .onClick(() => this.open = !this.open)
         this.closeButton()
       }.width('100%').alignItems(VerticalAlign.Center)
-      if (this.open) {
-        Row({ space: 6 }) {
-          ForEach(this.devices, (item: string) => {
-            Text(item).fontSize('12vp').layoutWeight(1).height(32).padding({ left: 10, right: 10 }).backgroundColor(ImeTheme.key).borderRadius(8)
-              .onClick(() => { this.device = item; this.open = false })
-          })
-        }.width('100%')
+      if (this.selectorOpen && !this.onlyDevice()) {
+        Row() { this.selectorOptions() }.width('100%')
       }
       Row({ space: 8 }) {
         Text(this.device === '选择目标电脑' ? '未配对电脑' : '未连接')
           .fontSize('13vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(2)
           .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 10, bottom: 10 })
           .accessibilityText('连接状态')
-        Button('发送').width(64).height(40).fontSize('13vp').enabled(false)
+        // HM-R3: 右侧发送箭头图标（不显示文字），链路与既有「发送」一致：
+        // 未配对/未连接时诚实提示，绝不虚构已发送。
+        Stack({ alignContent: Alignment.Center }) {
+          ImeToolIcon({ glyph: 'send', iconSize: 20, foreground: '#FFFFFF' })
+        }.width(44).height(40).borderRadius(12).backgroundColor(ImeTheme.accent)
+          .opacity(0.35)
           .accessibilityText('发送到电脑（未配对）')
           .onClick(() => session.setKeyboardNotice('请先在电脑端开启远程输入并完成配对'))
       }.width('100%').alignItems(VerticalAlign.Center)
     }.width('100%').height('100%').padding({ left: 10, right: 10, top: 6, bottom: 6 })
-    .justifyContent(FlexAlign.Center).backgroundColor(ImeTheme.elevated)
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor(ImeTheme.panel)
     .borderRadius(14).border({ width: 1, color: ImeTheme.separator })
     .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
   }
