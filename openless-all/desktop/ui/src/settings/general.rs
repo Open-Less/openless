@@ -1,7 +1,44 @@
 use crate::{capsule::Preview, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
-use openless_core::shared_types::{HotkeyMode, PasteShortcut, WindowsInsertionMode};
+use openless_core::shared_types::{
+    HotkeyMode, LinuxInsertionBackend, PasteShortcut, WindowsInsertionMode,
+};
+use openless_core::normalize_linux_insertion_backend_priority;
 use serde_json::json;
+
+/// Drag payload for the Linux insertion-backend priority rows (right-handle
+/// drag, same pattern as DSP processing order). Dropping on a gap strip
+/// inserts the dragged backend at that gap; the strip highlights as a
+/// horizontal insertion line while dragging over it.
+#[derive(Clone)]
+struct BackendDrag {
+    index: usize,
+    name: SharedString,
+    p: Palette,
+}
+impl Render for BackendDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        row()
+            .rounded(dp(14.))
+            .shadow_lg()
+            .bg(self.p.bg)
+            .px(dp(19.))
+            .py(dp(12.))
+            .gap(dp(9.))
+            .child(icon("chevLR", 15., self.p.muted))
+            .child(label(self.name.clone(), 14., self.p.ink))
+    }
+}
+
+fn linux_backend_label(backend: LinuxInsertionBackend, workspace: &Workspace) -> SharedString {
+    workspace.t(match backend {
+        LinuxInsertionBackend::Fcitx5 => "desktop.linuxBackendFcitx5",
+        LinuxInsertionBackend::RemoteDesktop => "desktop.linuxBackendRemoteDesktop",
+        LinuxInsertionBackend::AtSpi => "desktop.linuxBackendAtSpi",
+        LinuxInsertionBackend::Ibus => "desktop.linuxBackendIbus",
+        LinuxInsertionBackend::SyntheticCtrlV => "desktop.linuxBackendSyntheticCtrlV",
+    })
+}
 
 impl Workspace {
     pub(super) fn general_settings(
@@ -358,6 +395,81 @@ impl Workspace {
             })
     }
 
+    /// Linux-only 「插入后端优先级」二级展开区: rows are drag-reordered via the
+    /// right-hand grip handle; gap strips between rows act as horizontal
+    /// insertion lines. Order persists to `/linuxInsertionBackendPriority`
+    /// and is executed by `native_insertion.rs` on the next dictation.
+    fn linux_backend_priority_settings(&self, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let order = normalize_linux_insertion_backend_priority(
+            &self.prefs.linux_insertion_backend_priority,
+        );
+        let mut card = col()
+            .gap(dp(2.))
+            .child(paragraph(self.t("desktop.linuxBackendPriorityDesc"), 12., p.muted));
+        for gap in 0..=order.len() {
+            let gap_p = p;
+            card = card.child(
+                div()
+                    .id(SharedString::from(format!("linux-backend-gap-{gap}")))
+                    .relative()
+                    .h(px(10.))
+                    .w_full()
+                    .flex_shrink_0()
+                    .drag_over::<BackendDrag>(move |style, _drag, _, _| {
+                        style.border_t(px(3.)).border_color(gap_p.blue)
+                    })
+                    .on_drop(cx.listener(move |s, drag: &BackendDrag, _, cx| {
+                        if drag.index == gap || drag.index + 1 == gap {
+                            return;
+                        }
+                        let mut next: Vec<_> = normalize_linux_insertion_backend_priority(
+                            &s.prefs.linux_insertion_backend_priority,
+                        )
+                        .into_iter()
+                        .collect();
+                        let item = next.remove(drag.index);
+                        let target = if drag.index < gap { gap - 1 } else { gap };
+                        next.insert(target, item);
+                        let ids: Vec<_> = next.iter().map(|b| b.id()).collect();
+                        s.edit("/linuxInsertionBackendPriority", json!(ids), cx);
+                    })),
+            );
+            if gap == order.len() {
+                break;
+            }
+            let i = gap;
+            let backend = order[i];
+            let name = linux_backend_label(backend, self);
+            let drag = BackendDrag {
+                index: i,
+                name: name.clone(),
+                p,
+            };
+            let handle = row()
+                .id(SharedString::from(format!("linux-backend-handle-{i}")))
+                .size(dp(27.))
+                .justify_center()
+                .cursor_grab()
+                .hover_label(self.t("desktop.linuxBackendReorderHint"))
+                .child(icon("grip", 15., p.muted))
+                .on_drag(drag, |item, _, _, cx| cx.new(|_| item.clone()));
+            card = card.child(
+                row()
+                    .id(SharedString::from(format!("linux-backend-row-{i}")))
+                    .h(dp(40.))
+                    .gap(dp(9.))
+                    .rounded(dp(10.))
+                    .px(dp(6.))
+                    .items_center()
+                    .child(p.badge((i + 1).to_string()))
+                    .child(label(name, 14., p.text).flex_1())
+                    .child(handle),
+            );
+        }
+        self.setting("desktop.linuxBackendPriority", "", card)
+    }
+
     fn text_settings(&self, cx: &Context<Self>) -> Div {
         let v = &self.prefs;
         let p = self.p;
@@ -520,7 +632,10 @@ impl Workspace {
                 "",
                 v.streaming_insert_save_clipboard,
                 cx,
-            ));
+            ))
+            .when(cfg!(target_os = "linux"), |d| {
+                d.child(self.linux_backend_priority_settings(cx))
+            });
         let startup = self
             .group_card("settings.recording.startupGroupTitle")
             .child(self.switch_row(

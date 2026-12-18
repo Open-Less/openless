@@ -1215,7 +1215,27 @@
     "deleteLearned": "Delete all collected words ({{count}})?",
     "deleteScope": "Remove the specified entries from this device’s dictionary? If encrypted sync is enabled, the deletion can sync to other devices. This cannot be undone.",
     "deleteIncomplete": "Retry to delete the remaining dictionary entries ({{count}}).",
-    "deleted": "Words deleted"
+    "deleted": "Words deleted",
+    "summary": {
+      "title": "Resumen del método de entrada",
+      "desc": "Explora vocabularios profesionales, importa una biblioteca completa y revisa las palabras recopiladas de tus hábitos.",
+      "library": "Bibliotecas profesionales",
+      "libraryHint": "Catálogos predefinidos de openless-core. Importa una biblioteca completa al diccionario activo o elimina una importada.",
+      "importLibrary": "Importar biblioteca completa",
+      "removeLibrary": "Eliminar biblioteca",
+      "builtin": "Integrado",
+      "custom": "Personalizado",
+      "words": "{{count}} palabras",
+      "habits": "Aprendidas de tu entrada",
+      "habitsHint": "Palabras frecuentes recopiladas automáticamente de tus ediciones. Las desactivadas siguen en la lista pero no se usan.",
+      "disable": "Desactivar",
+      "enable": "Activar",
+      "delete": "Eliminar",
+      "searchPlaceholder": "Buscar bibliotecas y palabras aprendidas…",
+      "emptyHabits": "Aún no hay palabras aprendidas. Las confirmadas aparecerán aquí.",
+      "emptySearch": "Sin coincidencias.",
+      "habitsCount": "{{count}} palabras aprendidas"
+    }
   },
   "style": {
     "kicker": "ESTILO",

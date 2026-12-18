@@ -1215,7 +1215,27 @@
     "deleteLearned": "Delete all collected words ({{count}})?",
     "deleteScope": "Remove the specified entries from this device’s dictionary? If encrypted sync is enabled, the deletion can sync to other devices. This cannot be undone.",
     "deleteIncomplete": "Retry to delete the remaining dictionary entries ({{count}}).",
-    "deleted": "Words deleted"
+    "deleted": "Words deleted",
+    "summary": {
+      "title": "입력 방법 요약",
+      "desc": "전문 어휘집을 둘러보고 전체를 가져오고, 입력 습관에서 자동 수집된 단어를 확인하세요.",
+      "library": "전문 어휘집",
+      "libraryHint": "openless-core 프리셋 카탈로그. 현재 사전으로 전체를 가져오거나 가져온 어휘집을 제거할 수 있습니다.",
+      "importLibrary": "전체 가져오기",
+      "removeLibrary": "어휘집 제거",
+      "builtin": "내장",
+      "custom": "사용자 지정",
+      "words": "{{count}}개 단어",
+      "habits": "입력 습관 (자동 수집)",
+      "habitsHint": "수정 내용에서 자동 수집된 고빈도 단어. 비활성화해도 목록에 남아 있지만 사용되지 않습니다.",
+      "disable": "비활성화",
+      "enable": "활성화",
+      "delete": "삭제",
+      "searchPlaceholder": "어휘집과 수집된 단어 검색…",
+      "emptyHabits": "아직 수집된 단어가 없습니다. 확인한 어휘가 여기에 표시됩니다.",
+      "emptySearch": "일치 항목이 없습니다.",
+      "habitsCount": "수집된 단어 {{count}}개"
+    }
   },
   "style": {
     "kicker": "스타일",

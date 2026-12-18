@@ -77,7 +77,7 @@ pub use floating_window::{floating_backend, floating_backend_for_environment, Fl
 #[cfg(target_os = "linux")]
 pub use text_access::{EditableField, EditableSelection, TextAccess};
 #[cfg(target_os = "linux")]
-pub use native_insertion::LinuxTextInserter;
+pub use native_insertion::{InsertionBackendPriorityHandle, LinuxTextInserter};
 mod host_actions;
 mod host_context;
 mod hotkeys;

@@ -383,6 +383,10 @@ pub use remote_input_service::{
 pub use selection_voice_intent::SelectionVoiceIntent;
 pub use settings::*;
 pub use shared_types::{
+    default_linux_insertion_backend_priority, normalize_linux_insertion_backend_priority,
+    LinuxInsertionBackend,
+};
+pub use shared_types::{
     CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle, CredentialsStatus, HotkeyMode,
     HotkeyStatus, PendingCorrection, PlatformCapabilities, SelectionPolishOutputMode,
     ShortcutBinding, UserPreferences, LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,

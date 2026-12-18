@@ -5,24 +5,69 @@ use crate::{
 use futures_util::future::BoxFuture;
 use openless_core::{
     ports::CapturedTextTarget, BackendError, BackendErrorCode, DictationContext, InsertOutcome,
-    InsertWriteResult, SessionId, TextInserter, TextInsertionSession,
+    InsertWriteResult, LinuxInsertionBackend, SessionId, TextInserter, TextInsertionSession,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, RwLock,
 };
+
+/// Live, user-reorderable insertion-backend priority. Updated whenever
+/// preferences change (`PreferencesChanged` listener in the Linux runtime);
+/// `capture_target_for_session` re-reads it on every dictation so a drag in
+/// Settings takes effect on the next insertion without a restart.
+#[derive(Clone, Default)]
+pub struct InsertionBackendPriorityHandle {
+    inner: Arc<RwLock<Vec<LinuxInsertionBackend>>>,
+}
+impl InsertionBackendPriorityHandle {
+    pub fn new(initial: Vec<LinuxInsertionBackend>) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(
+                openless_core::normalize_linux_insertion_backend_priority(&initial),
+            )),
+        }
+    }
+    pub fn set(&self, priority: &[LinuxInsertionBackend]) {
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = openless_core::normalize_linux_insertion_backend_priority(priority);
+        }
+    }
+    pub fn get(&self) -> Vec<LinuxInsertionBackend> {
+        self.inner
+            .read()
+            .map(|guard| {
+                openless_core::normalize_linux_insertion_backend_priority(&guard)
+            })
+            .unwrap_or_else(|_| openless_core::default_linux_insertion_backend_priority())
+    }
+}
 
 use crate::routes;
 pub struct LinuxTextInserter {
     fcitx: Fcitx5TextInserter,
     accessibility: Arc<TextAccess>,
+    priority: InsertionBackendPriorityHandle,
 }
 impl LinuxTextInserter {
     pub fn new(accessibility: Arc<TextAccess>) -> Self {
+        Self::with_priority(
+            accessibility,
+            InsertionBackendPriorityHandle::default(),
+        )
+    }
+    pub fn with_priority(
+        accessibility: Arc<TextAccess>,
+        priority: InsertionBackendPriorityHandle,
+    ) -> Self {
         Self {
             fcitx: Fcitx5TextInserter::new(false),
             accessibility,
+            priority,
         }
+    }
+    pub fn priority_handle(&self) -> InsertionBackendPriorityHandle {
+        self.priority.clone()
     }
 }
 impl TextInserter for LinuxTextInserter {
@@ -49,20 +94,49 @@ impl TextInserter for LinuxTextInserter {
             Arc::new(move |text: &str| target.verify(text)) as routes::Verifier
         });
         let accessible_target = accessible.map(|target| CapturedTextTarget {
-            inserter: Arc::new(FrozenInserter(Some(target.clone()))),
+            inserter: Arc::new(FrozenInserter(Some(target.clone()) )),
             host_context: target,
         });
-        // Confirmed insertion priority: fcitx5 -> KDE/RemoteDesktop keyboard
-        // -> AT-SPI -> IBus -> synthetic Ctrl+V (clipboard + portal keysym).
+        let accessible_target = std::sync::Arc::new(std::sync::Mutex::new(accessible_target));
+        // Insertion priority is the user's drag-reordered
+        // `linuxInsertionBackendPriority` (default: fcitx5 ->
+        // KDE/RemoteDesktop keyboard -> AT-SPI -> IBus -> synthetic Ctrl+V).
         // AT-SPI is still captured first (above) purely as the read-back
-        // verifier; its position as a *write* route is third.
-        let targets = routes::probe_all(vec![
-            Box::new(|| self.fcitx.capture_target_for_session(session)),
-            Box::new(|| crate::remote_desktop::capture(&self.accessibility)),
-            Box::new(move || accessible_target),
-            Box::new(|| crate::ibus::capture()),
-            Box::new(|| crate::remote_desktop::capture_synthetic_paste(&self.accessibility)),
-        ]);
+        // verifier; its *write* position follows the configured order.
+        // RemoteDesktop capture is probed at most once per dictation.
+        let fcitx = self.fcitx.clone();
+        let accessibility = self.accessibility.clone();
+        let mut probes: Vec<routes::Probe<'_, CapturedTextTarget>> = Vec::with_capacity(5);
+        for backend in self.priority.get() {
+            match backend {
+                LinuxInsertionBackend::Fcitx5 => {
+                    let fcitx = fcitx.clone();
+                    probes.push(Box::new(move || fcitx.capture_target_for_session(session)));
+                }
+                LinuxInsertionBackend::RemoteDesktop => {
+                    let accessibility = accessibility.clone();
+                    probes.push(Box::new(move || {
+                        crate::remote_desktop::capture(&accessibility)
+                    }));
+                }
+                LinuxInsertionBackend::AtSpi => {
+                    let accessible_target = accessible_target.clone();
+                    probes.push(Box::new(move || {
+                        accessible_target.lock().ok().and_then(|mut guard| guard.take())
+                    }));
+                }
+                LinuxInsertionBackend::Ibus => {
+                    probes.push(Box::new(|| crate::ibus::capture()));
+                }
+                LinuxInsertionBackend::SyntheticCtrlV => {
+                    let accessibility = accessibility.clone();
+                    probes.push(Box::new(move || {
+                        crate::remote_desktop::capture_synthetic_paste(&accessibility)
+                    }));
+                }
+            }
+        }
+        let targets = routes::probe_all(probes);
         if let Some(target) = routes::bind(targets, verify) {
             return Some(target);
         }
@@ -227,5 +301,44 @@ impl TextInsertionSession for AccessibilitySession {
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.closed.store(true, Ordering::Release);
         Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openless_core::LinuxInsertionBackend as Backend;
+
+    #[test]
+    fn priority_handle_normalizes_and_updates_live() {
+        let handle = InsertionBackendPriorityHandle::new(vec![Backend::Ibus, Backend::Ibus]);
+        assert_eq!(
+            handle.get(),
+            vec![
+                Backend::Ibus,
+                Backend::Fcitx5,
+                Backend::RemoteDesktop,
+                Backend::AtSpi,
+                Backend::SyntheticCtrlV,
+            ]
+        );
+        handle.set(&[
+            Backend::SyntheticCtrlV,
+            Backend::AtSpi,
+            Backend::Ibus,
+            Backend::RemoteDesktop,
+            Backend::Fcitx5,
+        ]);
+        assert_eq!(handle.get()[0], Backend::SyntheticCtrlV);
+        assert_eq!(handle.get().len(), 5);
+    }
+
+    #[test]
+    fn priority_handle_default_is_historical_order() {
+        let handle = InsertionBackendPriorityHandle::default();
+        assert_eq!(
+            handle.get(),
+            openless_core::default_linux_insertion_backend_priority()
+        );
     }
 }

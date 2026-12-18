@@ -103,6 +103,8 @@ struct UserPreferencesWire {
     allow_non_tsf_insertion_fallback: bool,
     #[serde(default)]
     windows_insertion_mode: WindowsInsertionMode,
+    #[serde(default)]
+    linux_insertion_backend_priority: Vec<crate::shared_types::LinuxInsertionBackend>,
     #[serde(
         default,
         rename = "windowsSendInputNewlineMode",
@@ -598,6 +600,10 @@ impl UserPreferencesWire {
                 wire.windows_sendinput_insertion_only,
             ),
             windows_sendinput_newline_mode: wire.windows_sendinput_newline_mode,
+            linux_insertion_backend_priority:
+                crate::shared_types::normalize_linux_insertion_backend_priority(
+                    &wire.linux_insertion_backend_priority,
+                ),
             macos_newline_mode: wire.macos_newline_mode,
             windows_sendinput_insertion_only: resolve_windows_sendinput_insertion_only_legacy(
                 wire.windows_insertion_mode,

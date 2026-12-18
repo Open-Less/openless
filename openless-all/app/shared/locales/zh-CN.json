@@ -1215,7 +1215,27 @@
     "deleteLearned": "删除全部已收集的词条（{{count}} 条）？",
     "deleteScope": "从本机词库中删除这些词条？如果已开启加密同步，删除可能同步到其他设备。此操作无法撤销。",
     "deleteIncomplete": "请重试以删除剩余的 {{count}} 条词条。",
-    "deleted": "已删除词条"
+    "deleted": "已删除词条",
+    "summary": {
+      "title": "输入法汇总",
+      "desc": "浏览专业词库、整库导入，并查看自动收集的输入习惯词条。",
+      "library": "专业词库",
+      "libraryHint": "来自 openless-core 的预设目录。可将整个词库导入当前词典，也可移除已导入的词库。",
+      "importLibrary": "整库导入",
+      "removeLibrary": "移除词库",
+      "builtin": "内置",
+      "custom": "自定义",
+      "words": "{{count}} 个词条",
+      "habits": "输入习惯（自动收集）",
+      "habitsHint": "根据你的修改自动收集的高频词条。停用后仍会保留展示，但不再生效。",
+      "disable": "停用",
+      "enable": "启用",
+      "delete": "删除",
+      "searchPlaceholder": "搜索词库与已收集词条…",
+      "emptyHabits": "暂无已收集词条，确认过的词汇会出现在这里。",
+      "emptySearch": "没有匹配结果。",
+      "habitsCount": "已收集 {{count}} 个词条"
+    }
   },
   "style": {
     "kicker": "风格",

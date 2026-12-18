@@ -130,7 +130,7 @@ fn frozen_v1_registry_keeps_composition_classification_and_exact_device_profile_
     let expected: std::collections::BTreeSet<_> = [
         "hotkey", "dictationHotkey", "microphoneDeviceName", "useSystemProxy", "insertAtCurrentCursor",
         "restoreClipboardAfterPaste", "pasteShortcut", "allowNonTsfInsertionFallback",
-        "windowsInsertionMode", "windowsSendInputNewlineMode", "macosNewlineMode",
+        "windowsInsertionMode", "linuxInsertionBackendPriority", "windowsSendInputNewlineMode", "macosNewlineMode",
         "windowsSendInputInsertionOnly", "windowsShowOpenlessInKeyboardList",
         concat!("qa", "Hotkey"), "qaCompanionKey", "dictationReferencesEnabled",
         "qaShortcutBehavior", "quickNoteHotkey", "selectionPolishHotkey", "customComboHotkey",

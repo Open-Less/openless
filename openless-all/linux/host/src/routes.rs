@@ -8,7 +8,9 @@ use std::sync::{
     Arc,
 };
 
-pub(crate) fn probe_all<'a, T>(probes: Vec<Box<dyn FnOnce() -> Option<T> + 'a>>) -> Vec<T> {
+pub(crate) type Probe<'a, T> = Box<dyn FnOnce() -> Option<T> + 'a>;
+
+pub(crate) fn probe_all<'a, T>(probes: Vec<Probe<'a, T>>) -> Vec<T> {
     probes.into_iter().filter_map(|probe| probe()).collect()
 }
 

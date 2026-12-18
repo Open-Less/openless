@@ -355,6 +355,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "device_bound",
     },
     PreferenceField {
+        rust_name: "linux_insertion_backend_priority",
+        key: "linuxInsertionBackendPriority",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::TextList,
+        reason: "device_bound",
+    },
+    PreferenceField {
         rust_name: "windows_sendinput_newline_mode",
         key: "windowsSendInputNewlineMode",
         class: PreferenceClass::DeviceProfile,

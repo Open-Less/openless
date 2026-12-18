@@ -41,6 +41,7 @@ struct Host {
     ask: Option<std::sync::Arc<ask::AskHost>>,
     voice_edit: std::sync::Arc<voice_edit::VoiceEdit>,
     text_access: std::sync::Arc<openless_linux_host::TextAccess>,
+    insertion_priority: openless_linux_host::InsertionBackendPriorityHandle,
     global_shortcuts: std::sync::Arc<openless_linux_host::GlobalShortcuts>,
     x11_hotkeys_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     mic_monitor: hotkeys::MicMonitorSlot,
@@ -477,6 +478,7 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
             std::sync::Arc::clone(&text_access),
         )),
         text_access,
+        insertion_priority: Default::default(),
         global_shortcuts: Default::default(),
         x11_hotkeys_active: Default::default(),
         mic_monitor: Default::default(),
@@ -537,7 +539,10 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
         builder
             .with_host_actions(host_actions)
             .with_text_inserter(std::sync::Arc::new(
-                openless_linux_host::LinuxTextInserter::new(host.text_access.clone()),
+                openless_linux_host::LinuxTextInserter::with_priority(
+                    host.text_access.clone(),
+                    host.insertion_priority.clone(),
+                ),
             ))
             .build()
     }) {
@@ -562,12 +567,14 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
             }
             {
                 let backend = runtime_parts.backend.clone();
+                let insertion_priority = host.insertion_priority.clone();
                 let mut events = backend.subscribe();
                 runtime.spawn(async move {
                     let mut last = None;
                     let mut current = live_settings::LiveSettings::default();
                     loop {
                         let prefs = backend.get_preferences();
+                        insertion_priority.set(&prefs.linux_insertion_backend_priority);
                         let ready = backend.ensure_runtime_ready().is_ok();
                         if ready {
                             current.apply(&backend, &prefs).await;
@@ -985,6 +992,7 @@ mod runtime_tests {
             ask: None,
             voice_edit: Default::default(),
             text_access: Default::default(),
+            insertion_priority: Default::default(),
             global_shortcuts: Default::default(),
             x11_hotkeys_active: Default::default(),
             mic_monitor: Default::default(),

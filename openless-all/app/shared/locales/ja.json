@@ -1215,7 +1215,27 @@
     "deleteLearned": "Delete all collected words ({{count}})?",
     "deleteScope": "Remove the specified entries from this device’s dictionary? If encrypted sync is enabled, the deletion can sync to other devices. This cannot be undone.",
     "deleteIncomplete": "Retry to delete the remaining dictionary entries ({{count}}).",
-    "deleted": "Words deleted"
+    "deleted": "Words deleted",
+    "summary": {
+      "title": "入力方法サマリー",
+      "desc": "専門用語集を参照して丸ごとインポートし、入力習慣から自動収集された単語を確認します。",
+      "library": "専門用語集",
+      "libraryHint": "openless-core のプリセットカタログ。現在の辞書へ丸ごとインポートしたり、インポート済みを削除できます。",
+      "importLibrary": "丸ごとインポート",
+      "removeLibrary": "用語集を削除",
+      "builtin": "組み込み",
+      "custom": "カスタム",
+      "words": "{{count}} 語",
+      "habits": "入力習慣（自動収集）",
+      "habitsHint": "編集内容から自動収集された高頻度の単語。無効化しても一覧に残り、使用されません。",
+      "disable": "無効化",
+      "enable": "有効化",
+      "delete": "削除",
+      "searchPlaceholder": "用語集と収集済み単語を検索…",
+      "emptyHabits": "収集済みの単語はまだありません。確認済みの語彙がここに表示されます。",
+      "emptySearch": "一致するものはありません。",
+      "habitsCount": "収集済み {{count}} 語"
+    }
   },
   "style": {
     "kicker": "スタイル",
