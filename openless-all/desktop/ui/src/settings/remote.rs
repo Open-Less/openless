@@ -487,19 +487,6 @@ impl Workspace {
                         })),
                 )
             }));
-        // Pairing PIN for manual entry (the QR payload is the primary
-        // path; the PIN lets users pair without scanning a code).
-        card = card.child(status_row(
-            "settings.remoteInput.pinLabel",
-            row()
-                .gap(dp(12.))
-                .items_center()
-                .child(label(pin.clone(), 18., p.ink).font_weight(FontWeight::SEMIBOLD))
-                .child(
-                    p.button("renew", self.t("settings.remoteInput.regeneratePin"))
-                        .on_press(self.click(cx, |s, _, cx| s.load_pairing_code(true, cx))),
-                ),
-        ));
         // --- 已配对设备（一对一）---
         card = card.child(paragraph(
             self.t("settings.remoteInput.devicesTitle"),
@@ -576,6 +563,137 @@ impl Workspace {
                 ),
             );
         }
+        // --- 旧版配置项（保留兼容，作为下方次级区块）---
+        // 新版配对流程（二维码 + 已配对设备管理 + 监听 / mDNS / 局域网地址）
+        // 在上方优先展示；这里保留旧版的访问网址、根证书 SHA-256 指纹、
+        // 旧配对码与默认录音方式，确保依赖手动复制网址 / 信任证书 /
+        // 输入配对码的旧流程不丢失。
+        let mut legacy = col()
+            .gap(dp(8.))
+            .mt(dp(6.))
+            .p(dp(12.))
+            .rounded(dp(14.))
+            .bg(p.bg)
+            .border_1()
+            .border_color(p.line)
+            .child(paragraph(
+                self.t("settings.remoteInput.certHint"),
+                12.,
+                p.muted,
+            ));
+        legacy = legacy.child(self.option_row(
+            "/remoteInputDefaultMode",
+            "settings.remoteInput.defaultModeLabel",
+            "",
+            &v.remote_input_default_mode,
+            &[
+                ("toggle", "settings.remoteInput.modeToggle"),
+                ("hold", "settings.remoteInput.modeHold"),
+            ],
+            cx,
+        ));
+        let fingerprint = status
+            .ca_fingerprint_sha256
+            .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
+        if let Some(hash) = fingerprint {
+            let formatted = hash
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|b| String::from_utf8_lossy(b).to_uppercase())
+                .collect::<Vec<_>>()
+                .join(" ");
+            legacy = legacy
+                .child(self.setting(
+                    "settings.remoteInput.certFingerprintLabel",
+                    "",
+                    p.tool(
+                        "copy-sha",
+                        "copy",
+                        self.t("settings.remoteInput.certFingerprintCopy"),
+                    )
+                    .on_press(self.click(cx, move |s, _, cx| s.copy(hash.to_uppercase(), cx))),
+                ))
+                .child(
+                    paragraph(formatted, 13., p.text)
+                        .p(dp(10.))
+                        .rounded(dp(10.))
+                        .bg(p.surface),
+                )
+                .child(
+                    paragraph(self.t("settings.remoteInput.certVerifyHint"), 12., p.muted)
+                        .pt(dp(7.)),
+                )
+                .child(paragraph(
+                    self.t("settings.remoteInput.certProfileHint"),
+                    12.,
+                    p.muted,
+                ));
+        } else {
+            legacy = legacy.child(paragraph(
+                self.t("settings.remoteInput.certFingerprintUnavailable"),
+                13.,
+                p.red,
+            ));
+        }
+        if status.urls_stale {
+            legacy = legacy.child(paragraph(
+                self.t("settings.remoteInput.urlsStale"),
+                13.,
+                p.red,
+            ));
+        }
+        for (i, url) in status.urls.into_iter().enumerate() {
+            let link = format!("{}/cert.mobileconfig", url.trim_end_matches('/'));
+            legacy = legacy.child(self.setting(
+                "settings.remoteInput.urlLabel",
+                "",
+                row()
+                    .gap(dp(7.))
+                    .child(p.button(("url", i), url.clone()).on_press(self.click(
+                        cx,
+                        move |s, _, cx| {
+                            if let Some(pin) = &s.settings.remote.pin {
+                                s.copy(
+                                    format!(
+                                        "{url}\n{}: {}",
+                                        s.t("settings.remoteInput.pinLabel"),
+                                        pin.expose_secret()
+                                    ),
+                                    cx,
+                                );
+                            } else {
+                                s.copy(url.clone(), cx)
+                            }
+                        },
+                    )))
+                    .child(
+                        p.tool(
+                            ("cert", i),
+                            "link",
+                            self.t("settings.remoteInput.certSetupLink"),
+                        )
+                        .on_press(self.click(cx, move |s, _, cx| s.copy(link.clone(), cx))),
+                    ),
+            ));
+        }
+        // 旧配对码（手动输入配对路径；二维码是上方的新版主路径）。
+        legacy = legacy.child(status_row(
+            "settings.remoteInput.pinLabel",
+            row()
+                .gap(dp(12.))
+                .items_center()
+                .child(label(pin.clone(), 18., p.ink).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    p.button("renew", self.t("settings.remoteInput.regeneratePin"))
+                        .on_press(self.click(cx, |s, _, cx| s.load_pairing_code(true, cx))),
+                ),
+        ));
+        legacy = legacy.child(paragraph(
+            self.t("settings.remoteInput.certTrustWarning"),
+            13.,
+            p.muted,
+        ));
+        card = card.child(legacy);
         card.child(paragraph(
             self.t("settings.remoteInput.securityHint"),
             13.,
