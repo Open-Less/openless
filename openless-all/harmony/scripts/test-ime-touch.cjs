@@ -54,4 +54,21 @@ touch(0, 1, 83); register('abc', 130, '2'); hold(); touch(2, 1, 83);
 assert.deepEqual(output.splice(0), ['2']);
 touch(0, 1, 145); arbiter.unregister('abc'); touch(2, 1, 145);
 assert.equal(timers.size, 0); assert.deepEqual(output, []);
+// A letter choice uses the grid's resolved target and timer, even in a
+// gutter with swipe disabled. Release coordinates win without a Move.
+const choices = [];
+arbiter.register('q', {globalPosition: {x: 0, y: 80}, width: 30, height: 40},
+  () => {}, () => output.push('tap'), () => output.push('alternate'), undefined, true,
+  (phase, x) => choices.push([phase, x]));
+touch(0, 1, 31, 100, 0); hold(); assert.equal(arbiter.choosing(1), true);
+touch(2, 1, 80, 100, 0);
+assert.deepEqual(choices.splice(0), [['open', 31], ['move', 80]]);
+assert.deepEqual(output.splice(0), ['alternate']);
+assert.equal(arbiter.choosing(1), false);
+touch(0, 1, 15); hold(); touch(0, 2, 49); touch(2, 2, 49); touch(2, 1, 15);
+assert.deepEqual(choices.splice(0), [['open', 15], ['cancel', 0]]);
+assert.deepEqual(output.splice(0), ['w']);
+touch(0, 1, 15); hold(); arbiter.cancel(); touch(2, 1, 15);
+assert.deepEqual(choices.splice(0), [['open', 15], ['cancel', 0]]);
+assert.deepEqual(output, []);
 console.log('IME touch arbitration PASS');

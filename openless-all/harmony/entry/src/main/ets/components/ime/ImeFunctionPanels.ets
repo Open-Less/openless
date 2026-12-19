@@ -38,6 +38,7 @@ const VOICE_RECORD_GREEN: string = '#22C55E';
 export struct ImeVoice {
   @Link panel: string
   @Prop compact: boolean = false
+  @LocalStorageProp('keyboardPanelActualHeight') windowHeight: number = 148
   @LocalStorageProp('voicePhase') phase: string = 'idle'
   @LocalStorageProp('voiceText') transcript: string = ''
   @LocalStorageProp('voiceLevel') level: number = 0
@@ -72,7 +73,9 @@ export struct ImeVoice {
     // min(72dp, availableHeight, availableWidth - 2 side slots), clamped to
     // at least one touch target. The compact floating window (148vp) leaves
     // ≈72vp; the docked page caps at the same 72vp, ring breathing aside.
-    return 72;
+    if (!this.compact) return 72;
+    const slots = this.windowHeight < 108 ? 34 : 64;
+    return Math.max(44, Math.min(72, this.windowHeight - slots));
   }
   private ringSize(): number {
     return this.micSize() + 14 + 22 * this.level01();
@@ -111,7 +114,7 @@ export struct ImeVoice {
   /** Android resolveVoiceGesture: swipe direction on the mic disc. */
   private micSwipe(e: TouchEvent): void {
     if (e.type === TouchType.Cancel || e.touches.length > 1) {
-      this.resetSwipe(); return;
+      this.suppressTap = true; this.resetSwipe(); return;
     }
     const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.swipePointer)
     if (!point) return
@@ -122,13 +125,18 @@ export struct ImeVoice {
     }
     const dx = point.x - this.swipeDownX
     const dy = point.y - this.swipeDownY
+    // The three cells are centred on the disc, not on the initial contact.
+    // A diagonal flick that reaches the row must not become a horizontal swipe.
+    const offset = point.x - this.micSize() / 2
+    const choice = offset < -28 ? 'cancel' : offset > 28 ? 'translate' : 'polish'
+    const above = dy <= -24 && (point.y <= -6 || Math.abs(dy) >= Math.abs(dx))
     if (e.type === TouchType.Move) {
       if (Math.abs(dx) > 28 || Math.abs(dy) > 28) { this.swipeMoved = true; this.suppressTap = true }
       // 上滑超过阈值即进入三选；已进入后持续按横向偏移映射到三项。
-      if (this.recording() && (this.upSwipe || (dy <= -24 && Math.abs(dy) >= Math.abs(dx)))) {
+      if (this.recording() && (this.upSwipe || above)) {
         this.upSwipe = true
         this.suppressTap = true
-        this.swipeChoice = dx < -30 ? 'cancel' : dx > 30 ? 'translate' : 'polish'
+        this.swipeChoice = choice
       }
       return
     }
@@ -139,12 +147,10 @@ export struct ImeVoice {
       // HM-V2: 以松手点重算位移，保证无 Move 的快速上滑也能进入三选；
       // 落项以松手点横向位置为准，高亮与最终执行始终一致。
       const finalMoved: boolean = this.swipeMoved || horizontal > 28 || vertical > 28
-      const upGesture: boolean = this.recording() &&
-        (wasUp || (dy <= -24 && vertical >= horizontal))
-      const finalChoice: string = dx < -30 ? 'cancel' : dx > 30 ? 'translate' : 'polish'
-      if (finalMoved) this.suppressTap = true
+      const upGesture: boolean = this.recording() && (wasUp || above)
+      if (finalMoved || upGesture) this.suppressTap = true
       this.resetSwipe()
-      if (upGesture) { this.applyChoice(finalChoice); return }
+      if (upGesture) { this.applyChoice(choice); return }
       if (!finalMoved) return
       if (vertical >= horizontal && dy < 0) this.rawFinish()
       else if (vertical >= horizontal && dy > 0) { if (this.recording()) session.cancelVoice() }
@@ -307,7 +313,7 @@ export struct ImeVoice {
         }.width(this.micSize()).height(this.micSize())
         this.rightSlot()
       }.alignItems(VerticalAlign.Center).justifyContent(FlexAlign.Center)
-      if (this.recording()) {
+      if (this.recording() && (!this.compact || this.windowHeight >= 108)) {
         this.voiceStatusPill()
       }
       if (this.canCopy()) {
@@ -716,7 +722,7 @@ function fileUriOf(path: string): string {
  * 跟手预览（HM-R3）：按下去由白变绿的那条手柄条在 Move 时按钳制后的
  * 实际位移实时跟着手指移动（dragDx/dragDy），不再留在原位；拖动期间
  * 仍绝不逐帧 resize 原生窗口（HM-Q3 反馈振荡根因），只在覆盖层画按目标
- * 几何（真实高度/距底换算）缩放的预览框，松手（Up/Cancel）时一次性
+ * 几何（真实高度/距底换算）缩放的预览框，松手（Up）时一次性
  *  经 PanelLayout 落盘（高度 setPanelHeight、距底 setPanelBottomOffset /
  *  setFloatingBounds）。
  *
@@ -759,6 +765,7 @@ export struct ImeKeyboardResizeOverlay {
     imeStorage.setOrCreate('keyboardSideInset', this.sideInset)
   }
   private dragEdge: string = ''
+  private dragPointer: number = -1
   private startTx: number = 0
   private startTy: number = 0
   private startW: number = 0
@@ -883,27 +890,26 @@ export struct ImeKeyboardResizeOverlay {
     // 抢占消费：左右边手柄已向内偏移避开系统侧滑热区，这里再在源头
     // 阻断冒泡，拖动边框绝不把手势漏给系统返回或根 Column 的移位逻辑。
     e.stopPropagation()
-    // HM-V2 根因修复：ArkUI 在 TouchType.Up 时 e.touches 为空数组，旧代码
-    // 先 `if (!touch || touch.length === 0) return` 导致松手事件永远被吞：
-    // dragEdge/dragging 卡死、persist() 从不调用，于是所有形态（尤其悬浮）
-    // 拖完都不落盘、窗口大小纹丝不动。这里先处理 Up/Cancel，再取坐标。
+    const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.dragPointer)
     if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-      if (this.dragEdge === edge) {
-        this.dragEdge = ''
-        this.activeEdge = ''
-        this.dragging = false
-        this.dragDx = 0; this.dragDy = 0; this.dragW = 0; this.dragH = 0
-        // 松手才一次性 resize 原生窗口 + 落盘（HM-Q3/HM-V2）。
-        this.persist()
+      if (this.dragEdge !== edge || (!point && e.changedTouches.length > 0)) return
+      // Up may have the only displacement, or no coordinates at all.
+      if (e.type === TouchType.Up && point) this.moveEdge(edge, point.displayX, point.displayY)
+      if (e.type === TouchType.Cancel) {
+        this.boxW = this.startW; this.boxH = this.startH; this.boxBottom = this.startBottom
+        this.offX = this.startOffX; this.sideInset = this.startInset
       }
+      this.dragEdge = ''; this.dragPointer = -1; this.activeEdge = ''; this.dragging = false
+      this.dragDx = 0; this.dragDy = 0; this.dragW = 0; this.dragH = 0
+      if (e.type === TouchType.Up) this.persist()
       return
     }
-    const touch: TouchObject[] = (e.changedTouches && e.changedTouches.length > 0)
-      ? e.changedTouches : e.touches
-    if (!touch || touch.length === 0) return
-    const tx: number = touch[0].displayX
-    const ty: number = touch[0].displayY
+    if (!point) return
+    const tx: number = point.displayX
+    const ty: number = point.displayY
     if (e.type === TouchType.Down) {
+      if (this.dragging) return
+      this.dragPointer = point.id
       // 每次按下先把悬浮窗口几何同步到 PanelLayout 实际值，保证基准/锚点准确。
       if (this.floating()) this.syncFloatingActual()
       this.dragEdge = edge
@@ -919,7 +925,9 @@ export struct ImeKeyboardResizeOverlay {
       this.startInset = this.sideInset
       return
     }
-    if (e.type !== TouchType.Move || this.dragEdge !== edge) return
+    if (e.type === TouchType.Move && this.dragEdge === edge) this.moveEdge(edge, tx, ty)
+  }
+  private moveEdge(edge: string, tx: number, ty: number): void {
     const dx: number = tx - this.startTx
     const dy: number = ty - this.startTy
     if (!this.floating()) {
@@ -957,7 +965,7 @@ export struct ImeKeyboardResizeOverlay {
     const left0: number = this.startOffX * Math.max(0, screen[0] - this.startW)
     if (edge === 'left') {
       const rightEdge: number = left0 + this.startW
-      this.boxW = this.clamp(this.startW - dx, 240, maxW)
+      this.boxW = this.clamp(this.startW - dx, 240, Math.min(maxW, rightEdge))
       const newLeft: number = this.clamp(rightEdge - this.boxW, 0, Math.max(0, screen[0] - this.boxW))
       const room: number = Math.max(0, screen[0] - this.boxW)
       this.offX = room > 0 ? this.clamp(newLeft / room, 0, 1) : 0
@@ -965,9 +973,9 @@ export struct ImeKeyboardResizeOverlay {
       this.dragW = this.boxW - this.startW
       // 宽度变窄后若原请求高度已超出新宽度能支撑的上限，随宽度同步压低高度。
       const fitH: number = this.floatingMaxHeightFor(this.boxW)
-      this.boxH = Math.min(this.boxH, fitH)
+      this.boxH = Math.min(this.startH, fitH)
       this.dragH = this.boxH - this.startH
-      this.dragDy = this.dragH < 0 ? -this.dragH : 0
+      this.dragDy = -this.dragH
     } else if (edge === 'right') {
       const maxByLeft: number = Math.max(240, Math.min(maxW, screen[0] - left0))
       this.boxW = this.clamp(this.startW + dx, 240, maxByLeft)
@@ -976,9 +984,9 @@ export struct ImeKeyboardResizeOverlay {
       this.dragDx = 0
       this.dragW = this.boxW - this.startW
       const fitH: number = this.floatingMaxHeightFor(this.boxW)
-      this.boxH = Math.min(this.boxH, fitH)
+      this.boxH = Math.min(this.startH, fitH)
       this.dragH = this.boxH - this.startH
-      this.dragDy = this.dragH < 0 ? -this.dragH : 0
+      this.dragDy = -this.dragH
     } else if (edge === 'top') {
       // 顶边高度上限 = 当前宽度下方键布局可支撑的最大高度；同时上边线距屏顶 min 12vp。
       const maxH: number = Math.max(220, Math.min(
@@ -1025,8 +1033,8 @@ export struct ImeKeyboardResizeOverlay {
    *  active bar follows the finger and the other bars stay in sync with the
    *  preview outline. Left/right are inset 14vp to avoid the system back
    *  gesture hot zone near the screen edges. */
-  private topBarY(): number { return this.previewRectY() - 9 }
-  private bottomBarY(): number { return this.previewRectY() + this.previewRectH() - 9 }
+  private topBarY(): number { return this.previewRectY() }
+  private bottomBarY(): number { return this.previewRectY() + this.previewRectH() - 18 }
   private leftBarX(): number { return this.previewRectX() - 9 + 14 }
   private rightBarX(): number { return this.previewRectX() + this.previewRectW() - 9 - 14 }
   @Builder edgeBar(edge: string) {
@@ -1057,7 +1065,10 @@ export struct ImeKeyboardResizeOverlay {
       Column()
         .width('100%').height('100%')
         .backgroundColor(ImeTheme.accent).opacity(0.08)
-        .hitTestBehavior(HitTestMode.Transparent).borderRadius(this.floating() ? 16 : 12)
+        // The real keyboard remains mounted underneath. Blank space in the
+        // resize overlay must not type keys or start a long press.
+        .hitTestBehavior(HitTestMode.Block).borderRadius(this.floating() ? 16 : 12)
+        .onTouch((e: TouchEvent) => e.stopPropagation())
       // 真实键盘边界描边（四边条带贴在边界上直接拖；左右条内偏避开系统热区）。
       Column()
         .width('100%').height('100%')
@@ -1076,18 +1087,18 @@ export struct ImeKeyboardResizeOverlay {
           .hitTestBehavior(HitTestMode.None)
           .position({ x: this.previewRectX(), y: this.previewRectY() })
       }
-      Column() { this.edgeBar('top') }
-        .width('100%').height(18).alignItems(HorizontalAlign.Center)
-        .position({ x: 0, y: this.topBarY() })
-      Column() { this.edgeBar('bottom') }
-        .width('100%').height(18).alignItems(HorizontalAlign.Center)
-        .position({ x: 0, y: this.bottomBarY() })
-      Row() { this.edgeBar('left') }
-        .width(18).height('100%').justifyContent(FlexAlign.Center)
-        .position({ x: this.leftBarX(), y: 0 })
-      Row() { this.edgeBar('right') }
-        .width(18).height('100%').justifyContent(FlexAlign.Center)
-        .position({ x: this.rightBarX(), y: 0 })
+      Stack() { this.edgeBar('top') }
+        .width(this.previewRectW()).height(18)
+        .position({ x: this.previewRectX(), y: this.topBarY() })
+      Stack() { this.edgeBar('bottom') }
+        .width(this.previewRectW()).height(18)
+        .position({ x: this.previewRectX(), y: this.bottomBarY() })
+      Stack() { this.edgeBar('left') }
+        .width(18).height(this.previewRectH())
+        .position({ x: this.leftBarX(), y: this.previewRectY() })
+      Stack() { this.edgeBar('right') }
+        .width(18).height(this.previewRectH())
+        .position({ x: this.rightBarX(), y: this.previewRectY() })
       Row({ space: 8 }) {
         Text(this.label()).fontSize('11vp').fontColor(ImeTheme.label).maxLines(1)
         Text('重置').fontSize('12vp').fontColor(ImeTheme.label).width(44).height(28)

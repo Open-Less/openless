@@ -8,6 +8,7 @@ interface KeyTarget {
   secondary: () => void
   hold?: () => void
   holdSecondary: boolean
+  choice?: (phase: string, x: number, y: number) => void
 }
 
 class Contact {
@@ -54,13 +55,19 @@ export class ImeTouchArbiter {
   private order: Contact[] = []
 
   register(code: string, area: Area, press: (active: boolean, secondary: boolean) => void,
-    tap: () => void, secondary: () => void, hold?: () => void, holdSecondary: boolean = false): void {
-    this.keys.set(code, { code, area, press, tap, secondary, hold, holdSecondary })
+    tap: () => void, secondary: () => void, hold?: () => void, holdSecondary: boolean = false,
+    choice?: (phase: string, x: number, y: number) => void): void {
+    this.keys.set(code, { code, area, press, tap, secondary, hold, holdSecondary, choice })
   }
 
   unregister(code: string): void {
     this.keys.delete(code)
     if (this.order.some((c: Contact) => c.key.code === code)) this.cancel()
+  }
+
+  choosing(id: number): boolean {
+    const c = this.active.get(id)
+    return !!c && c.popup && !!c.key.choice
   }
 
   /** True while this pointer still owns a plain press with no popup/gesture taken. */
@@ -107,6 +114,10 @@ export class ImeTouchArbiter {
     const c = new Contact(key, p)
     c.multi = multi || this.active.size > 0
     this.active.forEach((other: Contact) => {
+      if (other.popup && other.key.choice) {
+        other.key.choice('cancel', 0, 0)
+        other.cancelled = true
+      }
       if (other.swipe) {
         other.popup = false
         other.swipe = false
@@ -119,7 +130,7 @@ export class ImeTouchArbiter {
     this.order.push(c)
     key.press(true, false)
     const hold = key.hold
-    if (!c.multi && (hold || (symbols && key.holdSecondary))) {
+    if (!c.multi && (hold || key.choice || (symbols && key.holdSecondary))) {
       c.timer = setTimeout(() => {
         if (this.active.get(p.id) !== c || c.multi || c.swipe) return
         if (hold) {
@@ -130,6 +141,7 @@ export class ImeTouchArbiter {
           c.popup = true
           c.swipe = true
           c.key.press(true, true)
+          c.key.choice?.('open', c.x, c.y)
         }
       }, Math.max(200, Math.min(1000, delay)))
     }
@@ -154,6 +166,7 @@ export class ImeTouchArbiter {
   cancel(): void {
     this.active.forEach((c: Contact) => {
       clearTimeout(c.timer)
+      if (c.popup) c.key.choice?.('cancel', 0, 0)
       c.key.press(false, false)
     })
     this.active.clear()
@@ -166,6 +179,7 @@ export class ImeTouchArbiter {
       else e.changedTouches.forEach((point: TouchObject) => {
         const contact = this.active.get(point.id)
         if (contact) {
+          if (contact.popup) contact.key.choice?.('cancel', 0, 0)
           contact.cancelled = true
           this.release(point.id, contact)
         }
@@ -179,6 +193,7 @@ export class ImeTouchArbiter {
       }
       const c = this.active.get(p.id)
       if (!c) return
+      if (c.popup) c.key.choice?.('move', p.windowX, p.windowY)
       const dx = Math.abs(p.windowX - c.x), up = c.y - p.windowY
       if (dx > 8 || Math.abs(up) > 8) clearTimeout(c.timer)
       if (!c.popup && !c.multi && !c.held && threshold > 0) {

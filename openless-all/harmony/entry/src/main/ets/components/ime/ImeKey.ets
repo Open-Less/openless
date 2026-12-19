@@ -1,6 +1,6 @@
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
-import { inputSession as session } from '../../inputmethod/InputSession'
+import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
 import { ImeMetrics } from './ImeMetrics'
 import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
 import { ImeModeSwitcher } from './ImeModeSwitcher'
@@ -36,9 +36,9 @@ function modeFloatOverlay(args: ModeFloatOverlayArgs) {
       .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
       .hitTestBehavior(HitTestMode.Block)
       .onTouch((e: TouchEvent) => {
-        if (e.type === TouchType.Down || e.type === TouchType.Up) args.onClose()
+        e.stopPropagation()
+        if (e.type === TouchType.Down) args.onClose()
       })
-      .onClick(() => args.onClose())
     ImeModeSwitcher({
       currentKeyboard: args.currentKeyboard,
       onChooseMode: (id: string) => args.onChoose(id),
@@ -220,8 +220,6 @@ export struct ImeKey {
   code: string = ''
   private pointer: number = -1
   private timer: number = -1
-  private choicePointer: number = -1
-  private choiceTimer: number = -1
   private choiceStartX: number = 0
   private choiceStartY: number = 0
 
@@ -248,7 +246,8 @@ export struct ImeKey {
       if (this.hold && this.swipe) session.actorLiteral(this.hold)
       else if (this.hint && this.swipe) session.insertSymbol(this.hint)
       else this.tap()
-    }, this.hold ? () => session.actorLiteral(this.hold) : undefined, this.preview && !!this.hint)
+    }, this.hold ? () => session.actorLiteral(this.hold) : undefined, this.preview && !!this.hint,
+      this.slideChoices ? (phase: string, x: number, y: number) => this.trackChoice(phase, x, y) : undefined)
   }
 
   private function(): boolean {
@@ -359,7 +358,7 @@ export struct ImeKey {
   }
 
   /** Width of the self-drawn mode float (kept from the old bindPopup width). */
-  private modeFloatWidth(): number { return 244 }
+  private modeFloatWidth(): number { return Math.min(244, this.windowSize()[0] - 16) }
 
   /**
    * HM-Q1: float height that fits above this bottom-row cap. The IME window
@@ -426,10 +425,6 @@ export struct ImeKey {
     return Math.max(0, Math.min(count - 1, Math.floor((x - left) / cell)))
   }
 
-  private clearChoiceTimer(): void {
-    if (this.choiceTimer >= 0) { clearTimeout(this.choiceTimer); this.choiceTimer = -1 }
-  }
-
   private openChoice(): void {
     const items: string[] = this.choiceAlternatives()
     if (items.length <= 1) return
@@ -442,7 +437,6 @@ export struct ImeKey {
     this.choiceOpen = false
     this.choiceItems = []
     this.choiceSelect = -1
-    this.choicePointer = -1
   }
 
   private consumeChoice(): boolean {
@@ -452,71 +446,21 @@ export struct ImeKey {
     this.choiceOpen = false
     this.choiceItems = []
     this.choiceSelect = -1
-    this.choicePointer = -1
     if (pick >= 0 && pick < items.length) this.onChoice(items[pick])
     return true
   }
 
-  /**
-   * HM-V3: observe the gesture on arbiter-backed keys without taking the
-   * arbiter's ownership. Opens the Android choice strip after the hold delay
-   * (only while the finger stayed inside the 8vp slop the arbiter tolerates)
-   * and tracks horizontal sliding across its cells until release.
-   */
-  private trackArbiterGesture(e: TouchEvent): void {
-    if (!this.slideChoices) return
-    if (e.type === TouchType.Down) {
-      this.clearChoiceTimer()
+  // The grid resolves the actual down target (including gutters). Use that
+  // same contact and timer for the bubble, movement and release selection.
+  private trackChoice(phase: string, x: number, y: number): void {
+    if (phase === 'open') {
+      this.choiceStartX = x
+      this.choiceStartY = y
+      this.openChoice()
+    } else if (phase === 'cancel') {
       this.cancelChoice()
-      if (e.touches.length > 1) return
-      const p = e.changedTouches[0]
-      if (!p) return
-      if (this.choiceAlternatives().length <= 1) return
-      const id: number = p.id
-      this.choicePointer = id
-      this.choiceStartX = p.windowX
-      this.choiceStartY = p.windowY
-      this.choiceSelect = -1
-      this.choiceTimer = setTimeout(() => {
-        this.choiceTimer = -1
-        if (this.choicePointer !== id || !this.pressed) return
-        this.openChoice()
-      }, Math.max(200, Math.min(1000, this.delay)))
-      return
-    }
-    if (this.choicePointer < 0) return
-    const point = e.changedTouches.find((p: TouchObject) => p.id === this.choicePointer)
-    if (e.type === TouchType.Move) {
-      if (!point) return
-      if (this.choiceOpen) {
-        if (e.touches.length > 1) { this.choiceSelect = -1; return }
-        const next: number = this.choiceSelection(point.windowX, point.windowY)
-        if (next !== this.choiceSelect) this.choiceSelect = next
-        return
-      }
-      const dx: number = Math.abs(point.windowX - this.choiceStartX)
-      const dy: number = Math.abs(point.windowY - this.choiceStartY)
-      if (dx > 8 || dy > 8) this.clearChoiceTimer()
-      return
-    }
-    if (e.type === TouchType.Up) {
-      this.clearChoiceTimer()
-      if (this.choiceOpen && point) {
-        const next: number = this.choiceSelection(point.windowX, point.windowY)
-        if (next !== this.choiceSelect) this.choiceSelect = next
-      }
-      // The arbiter commits (tap/secondary) synchronously while this Up
-      // bubbles to the letter grid. If it never does, close the strip next
-      // tick without committing so it can never get stuck open.
-      if (this.choiceOpen) {
-        setTimeout(() => { if (this.choiceOpen) this.cancelChoice() }, 0)
-      }
-      this.choicePointer = -1
-      return
-    }
-    if (e.type === TouchType.Cancel) {
-      this.clearChoiceTimer()
-      this.cancelChoice()
+    } else if (this.choiceOpen) {
+      this.choiceSelect = this.choiceSelection(x, y)
     }
   }
 
@@ -526,7 +470,9 @@ export struct ImeKey {
   private windowSize(): number[] {
     try {
       const s = display.getDefaultDisplaySync()
-      return [s.width / s.densityPixels, s.height / s.densityPixels]
+      const floating = imeStorage.get<string>('keyboardLayout') === 'floating'
+      const width = Number(imeStorage.get<number>('keyboardWidth') || 0)
+      return [floating && width > 0 ? width + 12 : s.width / s.densityPixels, s.height / s.densityPixels]
     } catch (_) { return [360, 800] }
   }
 
@@ -648,7 +594,6 @@ export struct ImeKey {
   }
 
   aboutToDisappear(): void {
-    this.clearChoiceTimer()
     this.cancelChoice()
     this.hideModeOverlay()
     // A hold-to-talk space bar unmounts when the panel swaps to the voice page
@@ -671,10 +616,7 @@ export struct ImeKey {
   }
 
   private touch(e: TouchEvent): void {
-    if (this.arbiter) {
-      if (this.slideChoices) this.trackArbiterGesture(e)
-      return
-    }
+    if (this.arbiter) return
     // HM-S1: when this gesture belongs to the open mode float (card row or
     // outside-tap backdrop), swallow it completely instead of running the
     // cap press/tap state machine. Without this the bubbled Down/Up could

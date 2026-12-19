@@ -64,7 +64,7 @@ export struct ImeQwertyKeyboard {
             this.path.push({ x: Math.max(0, Math.min(1, p.x / this.gridWidth)),
               y: Math.max(0, Math.min(1, p.y / (this.h * 3 + 12))) })
           }
-          if (!this.consumed && (glide ? Math.abs(dx) + Math.abs(dy) > 24 :
+          if (!this.consumed && !this.arbiter.choosing(p.id) && (glide ? Math.abs(dx) + Math.abs(dy) > 24 :
             Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.3)) {
             this.arbiter.cancel()
             this.consumed = true
