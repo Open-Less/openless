@@ -36,14 +36,29 @@ export struct ImeInk {
   private armed: boolean = false
   private originX: number = 0
   private originY: number = 0
-  private clear(): void {
+  private alive: boolean = true
+  aboutToAppear(): void {
+    this.alive = true
+    // The live transaction actor refuses `recognize_handwriting` unless the
+    // pro handwriting flag is set. Opening the standalone 手写 keyboard must
+    // not leave the pad silently inert in actor mode, so enable it once.
+    if (!this.overLetters && !session.actorProConfig().handwriting) {
+      session.toggleActorProFlag('handwriting')
+    }
+  }
+  /** Clear only the drawing surface/strokes, leaving the candidate bar and
+   * in-flight recognition untouched (lets the user keep writing next char). */
+  private clearInk(): void {
     this.pointer = -1
     this.revision++
-    clearTimeout(this.timer)
     clearTimeout(this.fadeTimer)
     this.fadeTimer = -1
     this.ctx.clearRect(0, 0, this.ctx.width, this.ctx.height)
     this.strokes = []
+  }
+  private clear(): void {
+    clearTimeout(this.timer)
+    this.clearInk()
     this.choices = []
   }
   private releaseStroke(): void {
@@ -51,6 +66,7 @@ export struct ImeInk {
     imeStorage.setOrCreate('inkActive', false)
   }
   aboutToDisappear(): void {
+    this.alive = false
     this.clear()
     this.releaseStroke()
     this.arbiter?.cancel()
@@ -119,17 +135,25 @@ export struct ImeInk {
   }
   private finishStroke(): void {
     this.pointer = -1
-    const token = this.revision
     const owner = session.bindingVersion()
     this.releaseStroke()
     this.startFade()
     this.timer = setTimeout(() => {
       const ink = this.strokes
-      this.clear()
-      if (owner !== session.bindingVersion() || !ink.length) return
+      // Clear the canvas before recognition so the next character can be
+      // written immediately; keep `choices` until new candidates arrive.
+      this.clearInk()
+      if (!ink.length || !this.alive || owner !== session.bindingVersion()) return
       if (this.overLetters) { session.actorHandwriting(ink); return }
-      session.commitInk(ink, () => this.revision === token + 1 && owner === session.bindingVersion(),
-        (words: string[]) => { this.choices = words })
+      // Do NOT tie this to `revision`: beginStroke() bumps revision as soon as
+      // the user starts writing the next character, which used to make the
+      // in-flight recognition fail active() and drop both commit and bar.
+      // Only a new editor binding or unmount may invalidate the result.
+      session.commitInk(ink,
+        () => this.alive && owner === session.bindingVersion(),
+        (words: string[]) => {
+          if (this.alive && owner === session.bindingVersion()) this.choices = words
+        })
     }, 520)
   }
   /** Overlay gate: the key keeps the stream until the finger clearly leaves it. */
@@ -235,8 +259,25 @@ export struct ImeInk {
       this.pad()
     }
   }
+  @Builder candidateBar() {
+    Scroll() {
+      Row({ space: 6 }) {
+        ForEach(this.choices, (word: string, index: number) => {
+          Text(word).fontSize('17vp').maxLines(1)
+            .fontColor(index === 0 ? ImeTheme.accent : ImeTheme.label)
+            .padding({ left: 10, right: 10 }).height(30).borderRadius(6)
+            .backgroundColor($r('app.color.ime_key_background'))
+            .onClick(() => session.replaceInk(word))
+        }, (word: string, index: number) => `${index}:${word}`)
+      }.height('100%').alignItems(VerticalAlign.Center)
+    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').height(32)
+  }
   @Builder pad() {
     Column({ space: 6 }) {
+      // HM-T2: candidate bar above the handwriting area. It keeps every
+      // recognised word (first = auto-committed, tap an alternate to replace)
+      // instead of the old 56vp side rail that dropped choices[0].
+      this.candidateBar()
       Row() {
         Canvas(this.ctx).layoutWeight(1).height('100%').onTouch((e: TouchEvent) => this.draw(e))
         Column({ space: 2 }) {
@@ -253,10 +294,6 @@ export struct ImeInk {
               this.clear()
               if (!pending) session.backspace(false, true)
             })
-          ForEach(this.choices.slice(1, 5), (word: string) => {
-            Text(word).layoutWeight(1).width('100%').fontSize('16vp').maxLines(1).textAlign(TextAlign.Center)
-              .borderRadius(6).backgroundColor($r('app.color.ime_key_background')).onClick(() => session.replaceInk(word))
-          })
         }.width(56).height('100%')
       }.width('100%').layoutWeight(1).backgroundColor($r('app.color.ime_panel_background'))
       // HM-R5: handwriting enter key is green (enterAccent -> ImeTheme.accent).

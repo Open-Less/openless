@@ -36,14 +36,15 @@ export struct ImeT9Keyboard {
   //  - right: ⌫ / 重输 / ↵ — exactly ONE 重输, and the enter key is a single
   //    tall cap spanning the third grid row + the bottom row (it occupies
   //    the cell the second 重输 used to waste).
-  // Widths (recomputed): the old middle: right = layoutWeight 3 : 1.6
+  // Widths (HM-T2 rebalance): the old middle: right = layoutWeight 3 : 1.6
   // handed the right rail ~35% of the flexible width — at a 360vp panel
   // ≈106vp, far wider than one digit cap (≈64vp) — and squeezed both the
-  // left rail and the digit grid. Now the rails are fixed: left 46vp,
-  // right 60vp (a 删除/重输/↵ glyph needs ~31vp; 60 leaves breathing room
-  // without stealing digit width), and the middle carries layoutWeight(1),
-  // eating everything left: W - 46 - 60 - 2×GAP = W - 114 (≈246vp at
-  // W=360, digit caps ≈79vp — +15vp per digit vs the old split).
+  // left rail and the digit grid. HM-R5 fixed them at 46vp/60vp, which in
+  // turn left the middle 3x3 grid visibly too wide next to the narrow rails.
+  // Now the rails are balanced: left 58vp (punctuation box + 符号) and right
+  // 72vp (⌫ / 重输 / tall ↵), so the middle column carries layoutWeight(1)
+  // and absorbs the difference: W - 58 - 72 - 2×GAP = W - 138 (≈222vp at
+  // W=360, digit caps ≈71vp — a balanced three-column proportion).
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   private applyMode(id: string): void {
     const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
@@ -75,7 +76,7 @@ export struct ImeT9Keyboard {
           .border({ width: 0.5, color: ImeTheme.stroke })
         ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', tap: () => { this.panel = '符号' } })
           .layoutWeight(1)
-      }.width(46).height('100%')
+      }.width(58).height('100%')
       // Middle: digit grid (with the optional query rail) over the bottom row.
       Column({ space: ImeMetrics.ROW_GAP }) {
         Row({ space: ImeMetrics.GAP }) {
@@ -141,7 +142,7 @@ export struct ImeT9Keyboard {
           tap: () => session.clearPreedit(this.draft) })
         ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 2, enterGlyph: true,
           tap: () => session.enter() })
-      }.width(60).height('100%')
+      }.width(72).height('100%')
     }.height('100%').width('100%')
   }
 }
