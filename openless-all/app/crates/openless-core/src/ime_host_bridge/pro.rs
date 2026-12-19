@@ -167,6 +167,12 @@ impl Controller {
         .map_err(error)?;
         let full =
             !english && self.pro.config.scheme == features::Scheme::Full && !self.pro.config.t9;
+        // Double-pinyin expands to full-pinyin readings (e.g. `nihc` -> `ni'hao`);
+        // those readings use the same local lexicon composition/recall as full pinyin.
+        let dual = !english
+            && !self.pro.config.t9
+            && self.pro.config.scheme != features::Scheme::Full
+            && !self.pro.config.scheme.is_wubi();
         if full && queries.len() < 8 {
             for text in features::neighbor_queries(policy, &input) {
                 if queries.len() == 8 || queries.iter().any(|q| q.text == text) {
@@ -179,8 +185,17 @@ impl Controller {
             }
         }
         let initial_start = queries.len();
-        if full {
-            for text in self.lexicon.initial_queries(&input) {
+        let dual_seed = if dual {
+            queries
+                .iter()
+                .find(|q| q.cost == 0)
+                .map(|q| q.text.replace('\'', ""))
+        } else {
+            None
+        };
+        if full || dual_seed.is_some() {
+            let seed = dual_seed.as_deref().unwrap_or(input.as_str());
+            for text in self.lexicon.initial_queries(seed) {
                 if queries.len() == 8 {
                     break;
                 }
@@ -225,7 +240,7 @@ impl Controller {
             input,
             queries,
             initial_start,
-            lexicon_enabled: full,
+            lexicon_enabled: full || dual,
             lease: None,
             reservation,
         });
@@ -318,8 +333,52 @@ impl Controller {
         }
         let mut native_rows = BTreeMap::new();
         let lexicon = self.lexicon.clone();
-        let initial_candidates = if p.lexicon_enabled {
-            lexicon.initial_candidates(&p.input)
+        let full_scheme = self.pro.config.scheme == features::Scheme::Full;
+        // Double-pinyin decoder lanes carry expanded full-pinyin readings. Use them for the
+        // same lexicon recall/composition/lookup that full pinyin applies to its raw input.
+        let dual_readings: Vec<(usize, String)> = if p.lexicon_enabled
+            && !full_scheme
+            && !self.pro.config.scheme.is_wubi()
+            && !self.pro.config.t9
+        {
+            let mut readings: Vec<(usize, String)> = Vec::new();
+            for (i, query) in p.queries.iter().enumerate() {
+                if query.cost != 0 {
+                    continue;
+                }
+                let reading = query.text.replace('\'', "");
+                if reading.is_empty()
+                    || reading.len() > 128
+                    || !reading.bytes().all(|b| b.is_ascii_lowercase())
+                    || readings.iter().any(|(_, existing)| existing == &reading)
+                {
+                    continue;
+                }
+                readings.push((i, reading));
+            }
+            readings
+        } else {
+            Vec::new()
+        };
+        let lexicon_enabled = p.lexicon_enabled && (full_scheme || !dual_readings.is_empty());
+        let exact_lane = p
+            .queries
+            .iter()
+            .position(|query| query.cost == 0 && query.text == p.input);
+        let initial_candidates = if lexicon_enabled {
+            if dual_readings.is_empty() {
+                lexicon.initial_candidates(&p.input)
+            } else {
+                let mut rows: Vec<&str> = Vec::new();
+                for (_, reading) in &dual_readings {
+                    for text in lexicon.initial_candidates(reading) {
+                        if !rows.contains(&text) {
+                            rows.push(text);
+                        }
+                    }
+                }
+                rows
+            }
         } else {
             Vec::new()
         };
@@ -368,15 +427,33 @@ impl Controller {
                 }
             }
         }
-        let hits: Vec<_> = if p.lexicon_enabled {
-            let decoded: Vec<_> = p
-                .queries
-                .iter()
-                .zip(&results)
-                .filter(|(query, _)| query.cost == 0 && query.text == p.input)
-                .flat_map(|(_, rows)| rows.iter().map(String::as_str))
-                .collect();
-            self.recall_lexicon(&p.input, &decoded)
+        let hits: Vec<_> = if lexicon_enabled {
+            let mut merged: Vec<context_lexicon::LexiconHit> = Vec::new();
+            if dual_readings.is_empty() {
+                let decoded: Vec<_> = p
+                    .queries
+                    .iter()
+                    .zip(&results)
+                    .filter(|(query, _)| query.cost == 0 && query.text == p.input)
+                    .flat_map(|(_, rows)| rows.iter().map(String::as_str))
+                    .collect();
+                merged = self.recall_lexicon(&p.input, &decoded);
+            } else {
+                for (lane, reading) in &dual_readings {
+                    let decoded: Vec<_> = results
+                        .get(*lane)
+                        .into_iter()
+                        .flatten()
+                        .map(String::as_str)
+                        .collect();
+                    for hit in self.recall_lexicon(reading, &decoded) {
+                        if !merged.iter().any(|prev| prev.text == hit.text) {
+                            merged.push(hit);
+                        }
+                    }
+                }
+            }
+            merged
                 .into_iter()
                 .filter(|hit| {
                     !hit.text.eq_ignore_ascii_case(&p.input)
@@ -395,30 +472,47 @@ impl Controller {
         let native_full = native_rows.keys().any(|text| !text.is_ascii());
         // The primary publication has already exposed these rows. Supplemental
         // queries may extend the lease, but must not decode the same beam again.
-        let mut composed = if p.lexicon_enabled && p.lease.is_none() {
-            let native = p
-                .queries
-                .iter()
-                .zip(&results)
-                .find(|(query, _)| query.cost == 0 && query.text == p.input)
-                .map_or(&[][..], |(_, rows)| rows.as_slice());
-            lexicon.composed(&p.input, native, self.pro.config.emoji)
+        let mut composed = if lexicon_enabled && p.lease.is_none() {
+            if dual_readings.is_empty() {
+                let native = exact_lane.map_or(&[][..], |i| results[i].as_slice());
+                lexicon.composed(&p.input, native, self.pro.config.emoji)
+            } else {
+                let mut rows: Vec<super::lexicon::Decoded> = Vec::new();
+                for (lane, reading) in &dual_readings {
+                    let native: &[String] = results.get(*lane).map_or(&[][..], Vec::as_slice);
+                    for row in lexicon.composed(reading, native, self.pro.config.emoji) {
+                        if let Some(existing) = rows.iter_mut().find(|prev| prev.text == row.text) {
+                            if row.score > existing.score {
+                                *existing = row;
+                            }
+                        } else {
+                            rows.push(row);
+                        }
+                    }
+                }
+                rows
+            }
         } else {
             Vec::new()
         };
-        let exact = p
-            .queries
-            .iter()
-            .zip(&results)
-            .find(|(query, _)| query.cost == 0 && query.text == p.input)
-            .map_or(&[][..], |(_, rows)| rows.as_slice());
+        let exact: Vec<String> = if dual_readings.is_empty() {
+            exact_lane.map_or_else(Vec::new, |i| results[i].clone())
+        } else {
+            dual_readings
+                .iter()
+                .filter_map(|(lane, _)| results.get(*lane))
+                .flatten()
+                .cloned()
+                .collect()
+        };
         if self.daily.auto_space_letters {
             for row in composed.iter_mut().filter(|r| r.mixed) {
                 row.text = crate::ime_joint::spaced(&row.text);
             }
         }
         let folded = p.input.to_ascii_lowercase();
-        let direct = p.lexicon_enabled
+        let direct = lexicon_enabled
+            && full_scheme
             && p.lease.is_none()
             && folded.bytes().all(|c| c.is_ascii_alphabetic());
         let canonical = direct.then(|| english::canonical(&folded)).flatten();
@@ -433,7 +527,7 @@ impl Controller {
             .into_iter()
             .collect();
         joint.extend(composed.iter().map(|r| r.text.clone()));
-        reserve_exact_and_composed(&mut texts, exact, &joint, &p.input);
+        reserve_exact_and_composed(&mut texts, &exact, &joint, &p.input);
         // Fair round-robin: an ambiguous T9 path must not consume the entire merge budget
         // before later paths (e.g. ni'hao) contribute even their first candidate.
         for row in 0..16 {
@@ -605,8 +699,23 @@ impl Controller {
             .iter()
             .any(|r| r.0.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)));
         output.extend(ranked.into_iter().map(|r| r.0));
-        let (single_end, singles) = if p.lexicon_enabled && !abbreviation && !has_conversion {
-            self.lexicon.single_fallback(&p.input)
+        let (single_end, singles) = if lexicon_enabled && !abbreviation && !has_conversion {
+            if let Some((lane, reading)) = dual_readings.first() {
+                let (end, singles) = self.lexicon.single_fallback(reading);
+                let mut covered = 0usize;
+                let mut consumed = 0usize;
+                for segment in p.queries[*lane].text.split('\'') {
+                    if covered + segment.len() <= end {
+                        covered += segment.len();
+                        consumed += 2;
+                    } else {
+                        break;
+                    }
+                }
+                (consumed.min(p.input.len()), singles)
+            } else {
+                self.lexicon.single_fallback(&p.input)
+            }
         } else {
             (0, &[][..])
         };
