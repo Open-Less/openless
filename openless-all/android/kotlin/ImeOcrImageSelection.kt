@@ -57,10 +57,10 @@ internal object ImeOcrSelectionGeometry {
         val width = imageWidth.toFloat().coerceAtLeast(1f)
         val height = imageHeight.toFloat().coerceAtLeast(1f)
         return blocks.mapIndexed { index, block ->
-            val left = block.left.coerceIn(0f, width)
-            val top = block.top.coerceIn(0f, height)
-            val right = block.right.coerceIn(0f, width)
-            val bottom = block.bottom.coerceIn(0f, height)
+            val left = block.effectiveLeft.coerceIn(0f, width)
+            val top = block.effectiveTop.coerceIn(0f, height)
+            val right = block.effectiveRight.coerceIn(0f, width)
+            val bottom = block.effectiveBottom.coerceIn(0f, height)
             if (right - left > .5f && bottom - top > .5f) {
                 RectF(left, top, right, bottom)
             } else {

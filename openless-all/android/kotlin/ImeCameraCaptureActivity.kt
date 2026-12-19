@@ -84,6 +84,11 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     private var cardPadding = 0
     private var maxPreviewWidth = 1
     private var maxPreviewHeight = 1
+    private val ocrEngineLock = Any()
+    private val ocrEngineReady = java.util.concurrent.CompletableFuture<ImeOcrEngine?>()
+    @Volatile private var ocrEngine: ImeOcrEngine? = null
+    @Volatile private var ocrWarmStarted = false
+    @Volatile private var destroyed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -216,6 +221,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             onRetake = { retakeFromResult() },
             onInsert = { text, polished -> commitSelection(text, polished) },
             onCancel = { cancel() },
+            onInsertWithLayout = { text, polished, layout -> onPanelInsert(text, polished, layout) },
         ).apply {
             visibility = View.GONE
         }
@@ -231,6 +237,11 @@ class ImeCameraCaptureActivity : ComponentActivity() {
                 if (resultPanel?.visibility == View.VISIBLE) retakeFromResult() else cancel()
             }
         })
+
+        // Warm the OCR recognizer on a worker thread while the camera preview
+        // opens so the first shutter tap does not pay recognizer/model init.
+        ImeOcrKeyboardGate.hideForCapture(this)
+        warmUpOcrEngine()
 
         // Open straight into the live preview: no second "start camera" tap.
         if (ImeCameraPermission.granted(this)) {
@@ -543,18 +554,16 @@ class ImeCameraCaptureActivity : ComponentActivity() {
                 runOnUiThread { recognizing = false; showCaptureError("照片读取失败，请重拍") }
                 return@Thread
             }
-            val engine = ImeOcrEngineFactory.create(this@ImeCameraCaptureActivity)
+            val engine = obtainOcrEngine()
             val readiness = runCatching { engine.readiness() }.getOrElse {
                 ImeOcrReadiness.Unavailable("识别引擎不可用：${it.message ?: it.javaClass.simpleName}")
             }
             if (!readiness.ready) {
                 bitmap.recycle()
-                runCatching { engine.close() }
                 runOnUiThread { recognizing = false; showCaptureError(readinessMessage(readiness)) }
                 return@Thread
             }
             engine.recognize(bitmap) { result ->
-                runCatching { engine.close() }
                 result.onSuccess { blocks ->
                     runOnUiThread {
                         recognizing = false
@@ -639,10 +648,93 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     }
 
     /** The result panel's 「直接上屏」/「润色」 action. */
-    internal fun commitSelection(text: String, polished: Boolean) {
+    internal fun commitSelection(text: String, polished: Boolean, layout: ImeOcrLayout = ImeOcrLayout.Empty) {
         if (finished) return
-        deliver(ImePhotoCaptureBus.Outcome.Commit(text, polished))
+        if (polished) {
+            onPanelInsert(text, true, layout)
+            return
+        }
+        deliverCommit(text, layout)
+    }
+
+    /**
+     * 「润色」 runs through the OCR-local polish runner so the selected boxes'
+     * normalized coordinates reach the model as layout context. Failures keep
+     * the card open with the original selection intact.
+     */
+    private fun onPanelInsert(text: String, polished: Boolean, layout: ImeOcrLayout) {
+        if (finished) return
+        if (!polished) {
+            deliverCommit(text, layout)
+            return
+        }
+        val panel = resultPanel ?: return
+        panel.setBusy(true, polishing = true)
+        ImeOcrPolish.polish(text, layout) { result ->
+            window.decorView.post {
+                if (finished) return@post
+                panel.setBusy(false)
+                val polishedText = result?.trim().orEmpty()
+                if (polishedText.isEmpty()) {
+                    Toast.makeText(this, "润色失败，已保留识别结果", Toast.LENGTH_SHORT).show()
+                } else {
+                    deliverCommit(polishedText, layout)
+                }
+            }
+        }
+    }
+
+    private fun deliverCommit(text: String, layout: ImeOcrLayout) {
+        deliver(ImePhotoCaptureBus.Outcome.Commit(
+            text = text,
+            polished = false,
+            layoutContext = layout.polishContext(),
+        ))
         closeAndFinish()
+    }
+
+    /** Loads the OCR engine on a worker thread while the preview opens. */
+    private fun warmUpOcrEngine() {
+        synchronized(ocrEngineLock) {
+            if (ocrWarmStarted || finished || destroyed) return
+            ocrWarmStarted = true
+        }
+        Thread {
+            val engine = runCatching { ImeOcrEngineFactory.create(applicationContext) }.getOrNull()
+            val accepted = synchronized(ocrEngineLock) {
+                if (destroyed || finished || engine == null) false else {
+                    ocrEngine = engine
+                    true
+                }
+            }
+            if (!accepted) {
+                runCatching { engine?.close() }
+                ocrEngineReady.complete(null)
+                return@Thread
+            }
+            ocrEngineReady.complete(engine)
+            val ready = runCatching { engine!!.readiness() }.getOrNull()?.ready == true
+            if (ready) runCatching { engine!!.warmUp() }
+        }.apply { name = "OpenLessOcrWarmup"; isDaemon = true }.start()
+    }
+
+    /** Returns the warmed engine, waiting briefly if the warm-up thread is still creating it. */
+    private fun obtainOcrEngine(): ImeOcrEngine {
+        ocrEngine?.let { return it }
+        if (ocrWarmStarted) {
+            runCatching { ocrEngineReady.get(2, java.util.concurrent.TimeUnit.SECONDS) }
+            ocrEngine?.let { return it }
+        }
+        synchronized(ocrEngineLock) {
+            ocrEngine?.let { return it }
+            if (!ocrWarmStarted) ocrWarmStarted = true
+            val engine = ImeOcrEngineFactory.create(applicationContext)
+            if (!destroyed && !finished) {
+                ocrEngine = engine
+                ocrEngineReady.complete(engine)
+            }
+            return engine
+        }
     }
 
     private fun readinessMessage(readiness: ImeOcrReadiness): String = when (readiness) {
@@ -716,6 +808,16 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         imageCapture = null
         cameraBound = false
         cameraStarting = false
+        synchronized(ocrEngineLock) {
+            destroyed = true
+            val engine = ocrEngine
+            ocrEngine = null
+            runCatching { engine?.close() }
+        }
+        if (!ocrEngineReady.isDone) ocrEngineReady.complete(null)
+        // The card is gone and any outcome was delivered to the IME above;
+        // bring the keyboard back now that the host editor has focus again.
+        ImeOcrKeyboardGate.restoreAfterCapture()
         super.onDestroy()
     }
 

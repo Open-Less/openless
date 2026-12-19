@@ -352,11 +352,16 @@ class ImeCameraCaptureCardTest {
         ImePhotoCaptureBus.resetForTest()
     }
 
-    @Test fun captureActivityPolishCommitsPolishedFlagAndCancelDeliversCancel() {
+    @Test fun captureActivityPolishRunsWithLayoutContextAndCancelDeliversCancel() {
         ImePhotoCaptureBus.resetForTest()
         ImePhotoCapture.onOutcomeConsumed()
         val outcomes = mutableListOf<ImePhotoCaptureBus.Outcome>()
         ImePhotoCaptureBus.setListener { outcomes.add(it) }
+        var seenPrompt = ""
+        ImeOcrPolish.runnerForTest = { _, prompt, done ->
+            seenPrompt = prompt
+            done("润色后的文字")
+        }
 
         val controller = Robolectric.buildActivity(ImeCameraCaptureActivity::class.java).setup()
         val activity = controller.get()
@@ -365,9 +370,14 @@ class ImeCameraCaptureCardTest {
         activity.showResult(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888), blocks())
         layout(content, 1080, 1920)
         activity.window.decorView.findViewWithTag<View>("ime-ocr-polish")?.performClick()
+        ShadowLooper.idleMainLooper()
         val commit = outcomes.single() as ImePhotoCaptureBus.Outcome.Commit
-        assertEquals("第一行\n第二行\n第三行", commit.text)
-        assertTrue(commit.polished)
+        assertEquals("润色后的文字", commit.text)
+        assertFalse(commit.polished)
+        assertTrue(commit.layoutContext.isNotBlank())
+        assertTrue(commit.layoutContext.contains("[0.000,0.000,1.000,0.200] 第一行"))
+        assertTrue(seenPrompt.contains("【版面坐标】"))
+        assertTrue(seenPrompt.contains("第一行"))
         assertTrue(activity.isFinishing)
         controller.destroy()
 
@@ -377,6 +387,138 @@ class ImeCameraCaptureCardTest {
         assertTrue(cancelActivity.isFinishing)
         assertTrue(outcomes.last() is ImePhotoCaptureBus.Outcome.Cancelled)
         cancelController.destroy()
+        ImeOcrPolish.runnerForTest = null
+        ImeOcrKeyboardGate.resetForTest()
         ImePhotoCaptureBus.resetForTest()
+    }
+
+    @Test fun polishFailureKeepsCardOpenWithoutCommit() {
+        ImePhotoCaptureBus.resetForTest()
+        ImePhotoCapture.onOutcomeConsumed()
+        val outcomes = mutableListOf<ImePhotoCaptureBus.Outcome>()
+        ImePhotoCaptureBus.setListener { outcomes.add(it) }
+        ImeOcrPolish.runnerForTest = { _, _, done -> done(null) }
+
+        val controller = Robolectric.buildActivity(ImeCameraCaptureActivity::class.java).setup()
+        val activity = controller.get()
+        val content = activity.findViewById<View>(android.R.id.content)
+        layout(content, 1080, 1920)
+        activity.showResult(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888), blocks())
+        layout(content, 1080, 1920)
+        activity.window.decorView.findViewWithTag<View>("ime-ocr-polish")?.performClick()
+        ShadowLooper.idleMainLooper()
+        assertTrue(outcomes.isEmpty())
+        assertFalse(activity.isFinishing)
+        assertTrue(activity.window.decorView.findViewWithTag<View>("ime-ocr-insert")!!.isEnabled)
+        controller.destroy()
+        ImeOcrPolish.runnerForTest = null
+        ImeOcrKeyboardGate.resetForTest()
+        ImePhotoCaptureBus.resetForTest()
+    }
+
+    @Test fun accumulatedDragSelectionKeepsPreviousPicksAndTapCancelsOne() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val view = ImeOcrImageSelectionView(activity, ImePalette.resolve(false))
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val blocks = blocks()
+        val selection = ImeOcrSelection(blocks, initiallySelected = false)
+        view.setContent(bitmap, blocks, selection)
+        layout(view, 200, 200)
+
+        val down = SystemClock.uptimeMillis()
+        // First drag picks only the first block.
+        touch(view, MotionEvent.ACTION_DOWN, 10f, 10f, down)
+        touch(view, MotionEvent.ACTION_MOVE, 150f, 50f, down)
+        touch(view, MotionEvent.ACTION_UP, 150f, 50f, down)
+        assertTrue(selection.isSelected(0))
+        assertFalse(selection.isSelected(1))
+        assertFalse(selection.isSelected(2))
+
+        // Second drag over the third block accumulates instead of clearing.
+        touch(view, MotionEvent.ACTION_DOWN, 10f, 150f, down)
+        touch(view, MotionEvent.ACTION_MOVE, 150f, 190f, down)
+        touch(view, MotionEvent.ACTION_UP, 150f, 190f, down)
+        assertTrue(selection.isSelected(0))
+        assertFalse(selection.isSelected(1))
+        assertTrue(selection.isSelected(2))
+        assertEquals("第一行\n第三行", selection.text())
+
+        // Tapping an already-selected block removes just that block.
+        view.toggleBlock(0)
+        assertFalse(selection.isSelected(0))
+        assertTrue(selection.isSelected(2))
+        assertEquals("第三行", selection.text())
+    }
+
+    @Test fun tiltedQuadUsesPolygonHitTestingAndSelection() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val view = ImeOcrImageSelectionView(activity, ImePalette.resolve(false))
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        // Diamond line: corners are its top/right/bottom/left extremes.
+        val quad = ImeOcrQuad(
+            ImeOcrPoint(50f, 0f), ImeOcrPoint(100f, 50f),
+            ImeOcrPoint(50f, 100f), ImeOcrPoint(0f, 50f),
+        )
+        val blocks = listOf(ImeOcrBlock("dl", 0f, 0f, 100f, 100f, quad))
+        val selection = ImeOcrSelection(blocks, initiallySelected = false)
+        view.setContent(bitmap, blocks, selection)
+        layout(view, 200, 200)
+
+        // (20,20) is inside the axis-aligned bounds but outside the diamond.
+        assertEquals(null, view.blockAt(20f, 20f))
+        assertEquals(0, view.blockAt(100f, 100f))
+        assertTrue(view.selectByRect(80f, 80f, 120f, 120f))
+        assertTrue(selection.isSelected(0))
+        selection.setSelected(0, false)
+        assertFalse(view.selectByRect(0f, 0f, 30f, 30f))
+        assertFalse(selection.isSelected(0))
+    }
+
+    @Test fun smartLayoutKeepsColumnsSeparateAndJoinsSameLineWords() {
+        val columns = listOf(
+            ImeOcrBlock("左栏第一行", 0f, 0f, 100f, 20f),
+            ImeOcrBlock("左栏第二行", 0f, 30f, 100f, 50f),
+            ImeOcrBlock("右栏第一行", 300f, 0f, 400f, 20f),
+            ImeOcrBlock("右栏第二行", 300f, 30f, 400f, 50f),
+        )
+        val selection = ImeOcrSelection(columns, imageWidth = 400, imageHeight = 100)
+        val layout = selection.layout()
+        assertEquals(2, layout.columns)
+        assertEquals("左栏第一行\n左栏第二行\n\n右栏第一行\n右栏第二行", selection.text())
+        assertEquals("左栏第一行", layout.boxes.first().text)
+        assertEquals(0f, layout.boxes.first().x, .001f)
+        assertEquals(.25f, layout.boxes.first().w, .001f)
+        assertEquals(.75f, layout.boxes[2].x, .001f)
+        assertTrue(layout.polishContext().contains("[0.750,0.000,0.250,0.200] 右栏第一行"))
+
+        val words = listOf(
+            ImeOcrBlock("Hello", 0f, 0f, 40f, 20f),
+            ImeOcrBlock("world", 60f, 0f, 110f, 20f),
+        )
+        assertEquals("Hello world", ImeOcrSelection(words, imageWidth = 200, imageHeight = 50).text())
+
+        val cjk = listOf(
+            ImeOcrBlock("你", 0f, 0f, 10f, 10f),
+            ImeOcrBlock("好", 12f, 0f, 22f, 10f),
+        )
+        assertEquals("你好", ImeOcrSelection(cjk, imageWidth = 50, imageHeight = 50).text())
+    }
+
+    @Test fun keyboardHidesBeforeCaptureAndRestoresOnActivityDestroy() {
+        ImeOcrKeyboardGate.resetForTest()
+        val events = mutableListOf<String>()
+        ImeOcrKeyboardGate.attachForTest(object : ImeOcrKeyboardHost {
+            override fun hideKeyboard() { events.add("hide") }
+            override fun showKeyboard() { events.add("show") }
+        })
+        val controller = Robolectric.buildActivity(ImeCameraCaptureActivity::class.java).setup()
+        val activity = controller.get()
+        ImeOcrKeyboardGate.hideForCapture(activity)
+        assertTrue(ImeOcrKeyboardGate.hiddenForTest)
+        assertEquals(listOf("hide"), events)
+        controller.destroy()
+        assertFalse(ImeOcrKeyboardGate.hiddenForTest)
+        assertEquals(listOf("hide", "show"), events)
+        ImeOcrKeyboardGate.resetForTest()
     }
 }

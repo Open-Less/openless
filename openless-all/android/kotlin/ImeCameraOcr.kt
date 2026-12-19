@@ -169,7 +169,7 @@ internal data class ImeOcrBlock(
                 val bounds = item.optJSONArray("bounds") ?: item.optJSONArray("box")
                 fun at(position: Int): Float =
                     bounds?.takeIf { it.length() > position }?.optDouble(position, 0.0)?.toFloat() ?: 0f
-                if (bounds != null && bounds.length() >= 4) {
+                if (bounds != null) {
                     ImeOcrBlock(text, at(0), at(1), at(2), at(3), quad)
                 } else if (quad != null) {
                     ImeOcrBlock(text, quad.left, quad.top, quad.right, quad.bottom, quad)
@@ -279,7 +279,7 @@ internal data class ImeOcrLayout(
                         if (index > 0) {
                             val previousBottom = lines[index - 1].maxOf { it.bottom }
                             val gap = line.minOf { it.top } - previousBottom
-                            append(if (gap > lineHeight * 1.6f) separator + separator else separator)
+                            append(if (gap > lineHeight * 2.6f) separator + separator else separator)
                         }
                         append(joinLine(line, lineHeight))
                     }
@@ -395,13 +395,10 @@ internal data class ImeOcrLayout(
 
         private fun isCjk(c: Char?): Boolean {
             if (c == null) return false
-            return Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN ||
-                Character.UnicodeBlock.of(c) in setOf(
-                    Character.UnicodeBlock.CJK_SYMBOLS_AND_PUNCTUATION,
-                    Character.UnicodeBlock.HIRAGANA,
-                    Character.UnicodeBlock.KATAKANA,
-                    Character.UnicodeBlock.HANGUL_SYLLABLES,
-                )
+            val code = c.code
+            return code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF ||
+                code in 0x3040..0x30FF || code in 0xAC00..0xD7AF ||
+                code in 0x3000..0x303F || code in 0xF900..0xFAFF
         }
     }
 }
@@ -666,7 +663,7 @@ internal object ImeOcrPolish {
             val end = after.indexOf("【版面坐标】")
             text = (if (end >= 0) after.substring(0, end) else after).trim()
         }
-        val coordinate = Regex("""^[-•*]?\s*\[\s*\d*\.?\d+\s*,\s*\d*\.?\d+\s*,\s*\d*\.?\d+\s*,\s*\d*\.?\d+\s*\]""")
+        val coordinate = Regex("""^[-•*]?\s*\[\s*\d*\.\d+\s*,\s*\d*\.\d+\s*,\s*\d*\.\d+\s*,\s*\d*\.\d+\s*\]""")
         val lines = text.lines().filterNot { line ->
             val trimmed = line.trim()
             trimmed.startsWith("【版面坐标】") || trimmed.startsWith("【OCR 文本】") ||

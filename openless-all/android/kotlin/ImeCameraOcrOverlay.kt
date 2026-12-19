@@ -34,6 +34,7 @@ internal class ImeCameraOcrOverlay(
     private val requestPermission: () -> Boolean = { true },
     private val requestClose: () -> Unit = {},
     private val onTakePhoto: () -> Unit = {},
+    private val onPolishWithContext: ((String, ImeOcrLayout, (String?) -> Unit) -> Unit)? = null,
 ) : FrameLayout(context) {
 
     private enum class Step { PREVIEW, BUSY, RESULT, BLOCKED }
@@ -56,6 +57,7 @@ internal class ImeCameraOcrOverlay(
         onRetake = { retake() },
         onInsert = { text, polished -> insertSelected(text, polished) },
         onNotice = notice,
+        onInsertWithLayout = { text, polished, layout -> insertSelected(text, polished, layout) },
     ).apply { visibility = GONE }
 
     private var step = Step.PREVIEW
@@ -144,6 +146,9 @@ internal class ImeCameraOcrOverlay(
     /** Called once the overlay is attached and has a valid window token. */
     fun begin() {
         if (busy) return
+        // When a host keeps this overlay alive across photos, warm the
+        // recognizer once so the first capture does not pay cold start.
+        runCatching { engine.warmUp() }
         showMessage(null)
         resultPanel.clear()
         releaseCaptured()
@@ -331,7 +336,11 @@ internal class ImeCameraOcrOverlay(
         begin()
     }
 
-    private fun insertSelected(text: String, polished: Boolean) {
+    private fun insertSelected(
+        text: String,
+        polished: Boolean,
+        layout: ImeOcrLayout = ImeOcrLayout.Empty,
+    ) {
         if (busy) return
         if (!polished) {
             finish(text)
@@ -348,7 +357,11 @@ internal class ImeCameraOcrOverlay(
                 else finish(value)
             }
         }
-        runCatching { polish(text, done) }.onFailure {
+        val contextPolish = onPolishWithContext
+        runCatching {
+            if (contextPolish != null) contextPolish(text, layout, done)
+            else polish(ImeOcrPolish.buildPrompt(text, layout), done)
+        }.onFailure {
             busy = false
             resultPanel.setBusy(false)
             notice(ui("润色失败，已保留识别结果", "Polish failed; recognised text kept"))

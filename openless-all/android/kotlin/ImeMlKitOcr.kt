@@ -76,26 +76,28 @@ internal class ImeMlKitOcrEngine(
      */
     override fun warmUp() {
         if (!readiness().ready) return
-        executor.execute {
-            runCatching {
-                val probe = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
-                try {
-                    val chinese = recognizerFor(KIND_CHINESE)
-                    runCatching {
-                        Tasks.await(
-                            chinese.process(InputImage.fromBitmap(probe, 0)),
-                            WARMUP_TIMEOUT_MS, TimeUnit.MILLISECONDS,
-                        )
+        runCatching {
+            executor.execute {
+                runCatching {
+                    val probe = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+                    try {
+                        val chinese = recognizerFor(KIND_CHINESE)
+                        runCatching {
+                            Tasks.await(
+                                chinese.process(InputImage.fromBitmap(probe, 0)),
+                                WARMUP_TIMEOUT_MS, TimeUnit.MILLISECONDS,
+                            )
+                        }
+                        val latin = recognizerFor(KIND_LATIN)
+                        runCatching {
+                            Tasks.await(
+                                latin.process(InputImage.fromBitmap(probe, 0)),
+                                WARMUP_TIMEOUT_MS, TimeUnit.MILLISECONDS,
+                            )
+                        }
+                    } finally {
+                        probe.recycle()
                     }
-                    val latin = recognizerFor(KIND_LATIN)
-                    runCatching {
-                        Tasks.await(
-                            latin.process(InputImage.fromBitmap(probe, 0)),
-                            WARMUP_TIMEOUT_MS, TimeUnit.MILLISECONDS,
-                        )
-                    }
-                } finally {
-                    probe.recycle()
                 }
             }
         }

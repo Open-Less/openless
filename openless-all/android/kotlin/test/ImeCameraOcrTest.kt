@@ -308,9 +308,50 @@ class ImeCameraOcrTest {
         layout(p.overlay)
         p.overlay.findViewWithTag<View>("ime-ocr-polish").performClick()
         layout(p.overlay)
-        assertEquals("原  文", polishedSource)
+        assertTrue(polishedSource.contains("【OCR 文本】"))
+        assertTrue(polishedSource.contains("原  文"))
+        assertTrue(polishedSource.contains("【版面坐标】"))
+        assertTrue(polishedSource.contains("[0.000,0.000,1.000,1.000] 原  文"))
         assertEquals(listOf("润色后的文字"), p.inserted)
         assertEquals(1, p.closed)
+    }
+
+    @Test fun polishedPromptCarriesNormalizedBoxesAndStripsEcho() {
+        val blocks = listOf(
+            ImeOcrBlock("第一行", 20f, 10f, 120f, 30f),
+            ImeOcrBlock("第二行", 20f, 40f, 120f, 60f),
+        )
+        val layout = ImeOcrLayout.from(blocks, 200, 100)
+        val prompt = ImeOcrPolish.buildPrompt("第一行\n第二行", layout)
+        assertTrue(prompt.contains("【OCR 文本】"))
+        assertTrue(prompt.contains("第一行\n第二行"))
+        assertTrue(prompt.contains("【版面坐标】"))
+        assertTrue(prompt.contains("[0.100,0.100,0.500,0.200] 第一行"))
+        assertTrue(prompt.contains("[0.100,0.400,0.500,0.200] 第二行"))
+        // A model that echoes our scaffolding only leaves the polished body.
+        val echoed = "请润色\n【OCR 文本】\n润色后的正文\n【版面坐标】\n[0.100,0.100,0.500,0.200] 第一行"
+        assertEquals("润色后的正文", ImeOcrPolish.cleanPolished(echoed))
+        assertEquals("润色后的正文", ImeOcrPolish.cleanPolished("润色后的正文"))
+        assertEquals(null, ImeOcrPolish.cleanPolished("  "))
+    }
+
+    @Test fun payloadParsingKeepsTiltedQuadCornerPoints() {
+        val json = """
+            {"blocks":[
+              {"text":"dl","quad":[[10,0],[20,5],[15,15],[5,10]]}
+            ]}
+        """
+        val blocks = ImeOcrBlock.parse(json)
+        assertEquals(1, blocks.size)
+        val block = blocks.single()
+        assertEquals("dl", block.text)
+        val quad = block.quad
+        assertTrue(quad != null)
+        assertTrue(quad!!.isValid())
+        assertEquals(5f, block.left, .01f)
+        assertEquals(0f, block.top, .01f)
+        assertEquals(20f, block.right, .01f)
+        assertEquals(15f, block.bottom, .01f)
     }
 
     @Test fun polishFailureKeepsSelectionAndInsertsNothing() {
