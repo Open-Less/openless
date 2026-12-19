@@ -11,13 +11,18 @@ import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyb
 import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
 import { ImeFunctionPanels, ImeKeyboardResizeOverlay, ImeVoice, AssistantPanel, RemoteComputerPanel } from '../components/ime/ImeFunctionPanels'
 import { panelLayout, BOTTOM_SAFE_INSET_VP, raisedExtensionHeight } from '../inputmethod/PanelLayout'
+import { HEADER_HEIGHT, CANDIDATE_HEIGHT } from '../inputmethod/KeyboardMetrics'
 import { imeStorage } from '../inputmethod/InputSession'
 
 @Entry({ useSharedStorage: true })
 @Component
 struct InputMethodPanel {
   @State @Watch('syncRaisedCard') panel: string = ''
-  @State keyboard: string = '全键'
+  @State @Watch('onKeyboardChange') keyboard: string = '全键'
+  // HM-U3: shared handwriting choice row (published by ImeInk), rendered in
+  // the top toolbar slot so candidates replace the toolbar exactly like the
+  // pinyin candidate strip does.
+  @LocalStorageProp('inkCandidates') inkWords: string[] = []
   // HM-Q6: native panel height INCLUDING the raised extension, published by
   // PanelLayout. The ArkUI slot height must mirror THIS (the window), not
   // the requested card height — otherwise slot and window disagree for a
@@ -32,7 +37,7 @@ struct InputMethodPanel {
   @LocalStorageProp('keyboardLayout') mode: string = 'standard'
   @LocalStorageProp('numberRowEnabled') @Watch('resize') digits: boolean = true
   @LocalStorageProp('showNumberRow') fits: boolean = true
-  @LocalStorageProp('chinese') zh: boolean = true
+  @LocalStorageProp('chinese') @Watch('onKeyboardChange') zh: boolean = true
   @LocalStorageProp('connected') @Watch('reset') connected: boolean = false
   @LocalStorageProp('voicePhase') @Watch('review') phase: string = 'idle'
   // Raised-card animation state (HM-Fix-2): the native window grows by the
@@ -69,7 +74,15 @@ struct InputMethodPanel {
   @LocalStorageProp('actorLeftHand') leftHand: boolean = false
   private surfaceApplied: boolean = false
   aboutToAppear(): void {
+    imeStorage.setOrCreate('inkCandidates', [] as string[])
     this.initToolbarDraft(); this.syncKeyboard(); this.raisedPanel = this.panel; this.raisedHeight = raisedExtensionHeight(this.panel); this.raisedOpacity = this.raisedHeight > 0 ? 1 : 0; this.syncRaisedCard() }
+  /** HM-U3: leaving the Chinese handwriting surface must not leave its old
+   * choice row visible behind another keyboard's toolbar. */
+  private onKeyboardChange(): void {
+    if (!(this.keyboard === '手写' && this.zh)) {
+      imeStorage.setOrCreate('inkCandidates', [] as string[])
+    }
+  }
   /**
    * Translation / polish / computer-input protrude UP as a raised card
    * above the candidate strip (Android RaisedKeyboardHost parity): the
@@ -341,6 +354,28 @@ struct InputMethodPanel {
   }
   // HM-Q4: the blank band PanelLayout padded on the non-keyboard edge.
   // 靠右单手（leftInset>0）留白在左，靠左单手留白在右；非单手为 0。
+  /** HM-U3: top handwriting candidate strip. Same 54vp header slot as the
+   * toolbar; taps replace the auto-committed glyph with the chosen word. */
+  @Builder inkHeader() {
+    Row() {
+      Scroll() {
+        Row({ space: 2 }) {
+          ForEach(this.inkWords, (word: string, index: number) => {
+            Text(word).fontSize('18vp').fontColor(index === 0 ? ImeTheme.accent : ImeTheme.label)
+              .textAlign(TextAlign.Center).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .height(34).constraintSize({ minWidth: 42 })
+              .padding({ left: 12, right: 12 })
+              .backgroundColor($r('app.color.ime_candidate_chip')).borderRadius(10)
+              .accessibilityText('手写候选 ' + word)
+              .onClick(() => session.replaceInk(word))
+          }, (word: string, index: number) => `ink:${index}:${word}`)
+        }.height('100%').alignItems(VerticalAlign.Center)
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+        .align(Alignment.Start).width('100%').height(CANDIDATE_HEIGHT)
+    }.height(HEADER_HEIGHT).width('100%').padding({ left: 12, right: 12 })
+      .alignItems(VerticalAlign.Center)
+  }
   private oneHandBlank(): number {
     return this.mode === 'onehand' ? Math.max(this.leftInset, this.rightInset) : 0
   }
@@ -436,6 +471,11 @@ struct InputMethodPanel {
           this.toolbarPreviewBar()
         } else if (this.panel === '符号') {
           ImeSymbolBar({ panel: $panel })
+        } else if (this.keyboard === '手写' && this.zh && !this.panel && this.inkWords.length > 0) {
+          // HM-U3: handwriting candidates replace the toolbar at the top,
+          // matching the pinyin candidate strip instead of appearing inside
+          // the handwriting body beneath it.
+          this.inkHeader()
         } else {
           ImeHeaderBar({ panel: $panel, onStep: (direction: number) => this.stepMode(direction) })
         }

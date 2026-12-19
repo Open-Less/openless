@@ -1,5 +1,5 @@
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
-import type { LivePoint } from '../../imeactor/ImeLiveController'
+import type { LivePoint, LiveRow } from '../../imeactor/ImeLiveController'
 import { ImeBottomRow } from './ImeKey'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
@@ -20,7 +20,9 @@ export struct ImeInk {
   draft: string = ''
   distance: number = 0
   delay: number = 350
-  @State choices: string[] = []
+  // HM-U3: shared with InputMethodPanel's top candidate header so handwriting
+  // choices replace the toolbar instead of rendering under the drawing pad.
+  @LocalStorageLink('inkCandidates') choices: string[] = []
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true))
   private strokes: LivePoint[][] = []
   private timer: number = -1
@@ -45,6 +47,31 @@ export struct ImeInk {
     if (!this.overLetters && !session.actorProConfig().handwriting) {
       session.toggleActorProFlag('handwriting')
     }
+    // HM-U3: entering the standalone Chinese handwriting surface must start
+    // clean. Shared imeStorage still carries the previous pinyin preedit /
+    // candidates / cursor (and, after tests, a leftover draft such as "ga"),
+    // which ImeHeaderBar rendered on top of the pad as a phantom candidate.
+    // Clear the old composition first (also drops a live actor draft without
+    // touching host text), then reset every pinyin/candidate slot and the
+    // shared handwriting choice row.
+    if (!this.overLetters) this.clearEntryDraft()
+  }
+  /** HM-U3: drop stale pinyin composition, draft and candidate slots when the
+   * handwriting pad mounts, so the initial panel shows no leftover "ga". */
+  private clearEntryDraft(): void {
+    const stale = imeStorage.get<string>('preedit') || ''
+    if (stale) session.clearPreedit(stale)
+    imeStorage.setOrCreate('preedit', '')
+    imeStorage.setOrCreate('candidates', [] as string[])
+    imeStorage.setOrCreate('draftCursor', -1)
+    imeStorage.setOrCreate('expandedFilterPrefix', '')
+    imeStorage.setOrCreate('expandedFilterCandidates', [] as string[])
+    imeStorage.setOrCreate('englishCandidates', [] as string[])
+    imeStorage.setOrCreate('pendingCommit', false)
+    imeStorage.setOrCreate('commitNeedsConfirmation', false)
+    imeStorage.setOrCreate('actorRows', [] as LiveRow[])
+    imeStorage.setOrCreate('inkCandidates', [] as string[])
+    this.choices = []
   }
   /** Clear only the drawing surface/strokes, leaving the candidate bar and
    * in-flight recognition untouched (lets the user keep writing next char). */
@@ -117,7 +144,9 @@ export struct ImeInk {
     clearTimeout(this.timer)
     clearTimeout(this.fadeTimer)
     this.fadeTimer = -1
-    this.choices = []
+    // HM-U3: keep the previous recognised choices on screen while the next
+    // character is being written; clearing them here made the top header
+    // flip back to the toolbar and then jump to candidates after every stroke.
     this.strokes.push([{ x: Math.max(0, Math.min(1, x / this.ctx.width)),
       y: Math.max(0, Math.min(1, y / this.ctx.height)) }])
     this.ctx.beginPath()
@@ -179,7 +208,6 @@ export struct ImeInk {
       // Keep earlier strokes: handwriting recognises the whole accumulated set.
       clearTimeout(this.timer)
       this.revision++
-      this.choices = []
       this.releaseStroke()
       this.pointer = p.id
       this.originX = p.x
@@ -259,25 +287,10 @@ export struct ImeInk {
       this.pad()
     }
   }
-  @Builder candidateBar() {
-    Scroll() {
-      Row({ space: 6 }) {
-        ForEach(this.choices, (word: string, index: number) => {
-          Text(word).fontSize('17vp').maxLines(1)
-            .fontColor(index === 0 ? ImeTheme.accent : ImeTheme.label)
-            .padding({ left: 10, right: 10 }).height(30).borderRadius(6)
-            .backgroundColor($r('app.color.ime_key_background'))
-            .onClick(() => session.replaceInk(word))
-        }, (word: string, index: number) => `${index}:${word}`)
-      }.height('100%').alignItems(VerticalAlign.Center)
-    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').height(32)
-  }
   @Builder pad() {
     Column({ space: 6 }) {
-      // HM-T2: candidate bar above the handwriting area. It keeps every
-      // recognised word (first = auto-committed, tap an alternate to replace)
-      // instead of the old 56vp side rail that dropped choices[0].
-      this.candidateBar()
+      // HM-U3: candidates now replace the top toolbar (InputMethodPanel.inkHeader),
+      // not a strip inside the handwriting body.
       Row() {
         Canvas(this.ctx).layoutWeight(1).height('100%').onTouch((e: TouchEvent) => this.draw(e))
         Column({ space: 2 }) {
