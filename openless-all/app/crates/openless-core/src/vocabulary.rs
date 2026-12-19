@@ -868,6 +868,55 @@ mod tests {
     }
 
     #[test]
+    fn bundled_presets_include_upstream_thuocl_and_rime_ice_libraries() {
+        let presets = builtin_vocab_presets();
+        let mut ids = HashSet::new();
+        for preset in &presets {
+            assert!(
+                ids.insert(preset.id.clone()),
+                "duplicate preset id: {}",
+                preset.id
+            );
+            assert!(!preset.phrases.is_empty(), "empty preset: {}", preset.id);
+        }
+        for id in [
+            "thuocl-it",
+            "thuocl-medical",
+            "thuocl-law",
+            "thuocl-finance",
+            "thuocl-car",
+            "thuocl-food",
+            "thuocl-animal",
+            "thuocl-place",
+            "thuocl-historical",
+            "thuocl-idiom",
+            "thuocl-poem",
+            "rime-ice-common",
+        ] {
+            let preset = presets
+                .iter()
+                .find(|preset| preset.id == id)
+                .unwrap_or_else(|| panic!("missing built-in preset: {id}"));
+            assert!(
+                preset.phrases.len() >= 100,
+                "{} only has {} phrases",
+                id,
+                preset.phrases.len()
+            );
+            let unique: HashSet<_> = preset
+                .phrases
+                .iter()
+                .map(|phrase| phrase.trim().to_lowercase())
+                .collect();
+            assert_eq!(
+                unique.len(),
+                preset.phrases.len(),
+                "duplicate phrases in {id}"
+            );
+        }
+    }
+
+    #[test]
     fn asr_priority_preserves_fresh_manual_entries_and_dedupes_case_variants() {
         let entry = |phrase: &str, hits: u64, note: Option<&str>| DictionaryEntry {
             id: phrase.to_string(),

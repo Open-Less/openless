@@ -1,7 +1,6 @@
 mod collect;
 mod import;
 mod rules;
-mod summary;
 use crate::{
     actions::{Field, MenuEntry},
     shell::Workspace,
@@ -39,7 +38,7 @@ struct Store {
     rules: Vec<CorrectionRule>,
     official: Vec<VocabPreset>,
     /// Raw preset store (custom groups + builtin overrides/disabled) so the
-    /// 输入法汇总 page can import/remove whole libraries.
+    /// 「输入法收集」 tab can import/remove whole libraries.
     preset_store: VocabPresetStore,
 }
 impl Store {
@@ -101,7 +100,6 @@ pub struct Vocabulary {
     scroll: UniformListScrollHandle,
     selected_templates: HashSet<usize>,
     batch: import::Import,
-    summary_open: bool,
 }
 
 impl Workspace {
@@ -606,9 +604,6 @@ impl Workspace {
         true
     }
     pub fn vocabulary_page(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        if self.vocabulary.summary_open {
-            return self.summary_page(w, cx);
-        }
         let p = self.p;
         let search = self.input_search("search", self.t("vocab.searchPlaceholder"), w, cx);
         let query = self.input_value("search", cx).trim().to_lowercase();
@@ -916,14 +911,6 @@ impl Workspace {
                             .gap(dp(8.))
                             .flex_shrink_0()
                             .child(p.badge(count_text))
-                            .child(
-                                p.button("summary-open", self.t("vocab.summary.title"))
-                                    .child(icon("book", 14., p.ink))
-                                    .on_press(self.click(cx, |s, _, cx| {
-                                        s.vocabulary.summary_open = true;
-                                        cx.notify();
-                                    })),
-                            )
                             .child(add)
                             .child(tools),
                     ),
