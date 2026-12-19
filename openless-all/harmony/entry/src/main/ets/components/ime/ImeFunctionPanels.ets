@@ -1,6 +1,6 @@
 import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
 import { panelLayout, MAX_BOTTOM_OFFSET_VP } from '../../inputmethod/PanelLayout'
-import { DEFAULT_HEIGHT } from '../../inputmethod/KeyboardMetrics'
+import { DEFAULT_HEIGHT, KEYBOARD_CHROME, PILL_RAISE_VP, ROW_GAP, KEY_GAP, RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT } from '../../inputmethod/KeyboardMetrics'
 import type { LiveStudio } from '../../imeactor/ImeLiveController'
 import { ImeClipboard } from './ImeClipboard'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
@@ -90,6 +90,9 @@ export struct ImeVoice {
   private swipeDownX: number = 0
   private swipeDownY: number = 0
   private swipePointer: number = -1
+  // HM-V2: 滑动结束后系统仍可能补发一次 onClick；用独立标记吞掉这次补发，
+  // 避免取消/润色/翻译刚执行完又被 micTap 二次触发（取消后立刻重新开录）。
+  private suppressTap: boolean = false
   private resetSwipe(): void {
     this.swipeMoved = false; this.swipePointer = -1
     this.upSwipe = false; this.swipeChoice = ''
@@ -113,33 +116,36 @@ export struct ImeVoice {
     const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.swipePointer)
     if (!point) return
     if (e.type === TouchType.Down) {
-      this.swipeMoved = false; this.swipePointer = point.id
+      this.swipeMoved = false; this.suppressTap = false; this.swipePointer = point.id
       this.upSwipe = false; this.swipeChoice = ''
       this.swipeDownX = point.x; this.swipeDownY = point.y; return
     }
     const dx = point.x - this.swipeDownX
     const dy = point.y - this.swipeDownY
     if (e.type === TouchType.Move) {
-      if (Math.abs(dx) > 28 || Math.abs(dy) > 28) this.swipeMoved = true
+      if (Math.abs(dx) > 28 || Math.abs(dy) > 28) { this.swipeMoved = true; this.suppressTap = true }
       // 上滑超过阈值即进入三选；已进入后持续按横向偏移映射到三项。
       if (this.recording() && (this.upSwipe || (dy <= -24 && Math.abs(dy) >= Math.abs(dx)))) {
         this.upSwipe = true
+        this.suppressTap = true
         this.swipeChoice = dx < -30 ? 'cancel' : dx > 30 ? 'translate' : 'polish'
       }
       return
     }
     if (e.type === TouchType.Up) {
       const wasUp: boolean = this.upSwipe
-      const choice: string = this.swipeChoice
-      const moved: boolean = this.swipeMoved
+      const horizontal: number = Math.abs(dx)
+      const vertical: number = Math.abs(dy)
+      // HM-V2: 以松手点重算位移，保证无 Move 的快速上滑也能进入三选；
+      // 落项以松手点横向位置为准，高亮与最终执行始终一致。
+      const finalMoved: boolean = this.swipeMoved || horizontal > 28 || vertical > 28
+      const upGesture: boolean = this.recording() &&
+        (wasUp || (dy <= -24 && vertical >= horizontal))
+      const finalChoice: string = dx < -30 ? 'cancel' : dx > 30 ? 'translate' : 'polish'
+      if (finalMoved) this.suppressTap = true
       this.resetSwipe()
-      if (wasUp && choice) { this.applyChoice(choice); return }
-      if (!moved) return
-      const horizontal = Math.abs(dx); const vertical = Math.abs(dy)
-      // 快速上滑直接松手（无中间 Move 事件）：同样按三选落项，而不吞成原文直出。
-      if (this.recording() && vertical >= horizontal && dy < 0) {
-        this.applyChoice(dx < -30 ? 'cancel' : dx > 30 ? 'translate' : 'polish'); return
-      }
+      if (upGesture) { this.applyChoice(finalChoice); return }
+      if (!finalMoved) return
       if (vertical >= horizontal && dy < 0) this.rawFinish()
       else if (vertical >= horizontal && dy > 0) { if (this.recording()) session.cancelVoice() }
       else if (dx < 0) this.polishFinish()
@@ -219,49 +225,57 @@ export struct ImeVoice {
       }
     }.width(44).height(44).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
   }
-  /** HM-S4: 录音态绿色录音条 + 清晰的上滑三选（取消 / 润色 / 翻译）。
-   *  未上滑时三项为提示态；上滑后当前项高亮（取消红、润色/翻译绿），
-   *  绿色条同步显示「松手确认：X」。 */
-  @Builder recordingBar() {
-    Column({ space: 4 }) {
-      Row({ space: 6 }) {
-        Text('●').fontSize('10vp').fontColor(Color.White)
-        Text(this.upSwipe ? ('松手确认：' + this.choiceLabel())
-          : (this.phase === 'starting' ? '正在准备麦克风…' : '正在录音 · 上滑选择'))
-          .fontSize('12vp').fontColor(Color.White).fontWeight(FontWeight.Medium).maxLines(1)
-      }.height(24).padding({ left: 12, right: 12 }).borderRadius(12)
-        .backgroundColor(VOICE_RECORD_GREEN)
-        .accessibilityText('正在录音，上滑选择取消、润色或翻译')
-      Row({ space: 6 }) {
-        Text('取消').fontSize('11vp')
-          .fontColor(this.upSwipe && this.swipeChoice === 'cancel' ? Color.White : ImeTheme.secondary)
-          .fontWeight(this.upSwipe && this.swipeChoice === 'cancel' ? FontWeight.Medium : FontWeight.Normal)
-          .height(24).padding({ left: 10, right: 10 }).borderRadius(12)
-          .backgroundColor(this.upSwipe && this.swipeChoice === 'cancel' ? ImeTheme.error : ImeTheme.key)
-          .opacity(this.upSwipe && this.swipeChoice !== 'cancel' ? 0.4 : 1)
-          .accessibilityText('上滑选择取消')
-        Text('润色').fontSize('11vp')
-          .fontColor(this.upSwipe && this.swipeChoice === 'polish' ? Color.White : ImeTheme.secondary)
-          .fontWeight(this.upSwipe && this.swipeChoice === 'polish' ? FontWeight.Medium : FontWeight.Normal)
-          .height(24).padding({ left: 10, right: 10 }).borderRadius(12)
-          .backgroundColor(this.upSwipe && this.swipeChoice === 'polish' ? VOICE_RECORD_GREEN : ImeTheme.key)
-          .opacity(this.upSwipe && this.swipeChoice !== 'polish' ? 0.4 : 1)
-          .accessibilityText('上滑选择润色')
-        Text('翻译').fontSize('11vp')
-          .fontColor(this.upSwipe && this.swipeChoice === 'translate' ? Color.White : ImeTheme.secondary)
-          .fontWeight(this.upSwipe && this.swipeChoice === 'translate' ? FontWeight.Medium : FontWeight.Normal)
-          .height(24).padding({ left: 10, right: 10 }).borderRadius(12)
-          .backgroundColor(this.upSwipe && this.swipeChoice === 'translate' ? VOICE_RECORD_GREEN : ImeTheme.key)
-          .opacity(this.upSwipe && this.swipeChoice !== 'translate' ? 0.4 : 1)
-          .accessibilityText('上滑选择翻译')
-      }
-    }
+  /** HM-V2: 上滑三选（左=取消 · 中=润色 · 右=翻译）——独立放在麦克风
+   *  按钮的上方居中区域，手指自麦克风自然上滑即可到达三框；当前高亮
+   *  项醒目（取消红 / 润色绿 / 翻译绿），其余非选中项降透明度。
+   *  该行纯展示不参与命中，触摸始终由麦克风按钮的 onTouch 连续接管。 */
+  @Builder voiceChoiceRow() {
+    Row({ space: 8 }) {
+      Text('取消').fontSize('12vp')
+        .fontColor(this.upSwipe && this.swipeChoice === 'cancel' ? Color.White : ImeTheme.secondary)
+        .fontWeight(this.upSwipe && this.swipeChoice === 'cancel' ? FontWeight.Medium : FontWeight.Normal)
+        .height(28).padding({ left: 12, right: 12 }).borderRadius(14)
+        .backgroundColor(this.upSwipe && this.swipeChoice === 'cancel' ? ImeTheme.error : ImeTheme.key)
+        .opacity(this.upSwipe && this.swipeChoice !== 'cancel' ? 0.4 : 1)
+        .accessibilityText('上滑选择取消')
+      Text('润色').fontSize('12vp')
+        .fontColor(this.upSwipe && this.swipeChoice === 'polish' ? Color.White : ImeTheme.secondary)
+        .fontWeight(this.upSwipe && this.swipeChoice === 'polish' ? FontWeight.Medium : FontWeight.Normal)
+        .height(28).padding({ left: 12, right: 12 }).borderRadius(14)
+        .backgroundColor(this.upSwipe && this.swipeChoice === 'polish' ? VOICE_RECORD_GREEN : ImeTheme.key)
+        .opacity(this.upSwipe && this.swipeChoice !== 'polish' ? 0.4 : 1)
+        .accessibilityText('上滑选择润色')
+      Text('翻译').fontSize('12vp')
+        .fontColor(this.upSwipe && this.swipeChoice === 'translate' ? Color.White : ImeTheme.secondary)
+        .fontWeight(this.upSwipe && this.swipeChoice === 'translate' ? FontWeight.Medium : FontWeight.Normal)
+        .height(28).padding({ left: 12, right: 12 }).borderRadius(14)
+        .backgroundColor(this.upSwipe && this.swipeChoice === 'translate' ? VOICE_RECORD_GREEN : ImeTheme.key)
+        .opacity(this.upSwipe && this.swipeChoice !== 'translate' ? 0.4 : 1)
+        .accessibilityText('上滑选择翻译')
+    }.width('100%').height(28).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.None)
+  }
+  /** HM-V2: 录音状态条（下置，不占用上方三选的可达区域）。 */
+  @Builder voiceStatusPill() {
+    Row({ space: 6 }) {
+      Text('●').fontSize('10vp').fontColor(Color.White)
+      Text(this.upSwipe ? ('松手确认：' + this.choiceLabel())
+        : (this.phase === 'starting' ? '正在准备麦克风…' : '正在录音 · 上滑选择'))
+        .fontSize('12vp').fontColor(Color.White).fontWeight(FontWeight.Medium).maxLines(1)
+    }.height(24).padding({ left: 12, right: 12 }).borderRadius(12)
+      .backgroundColor(VOICE_RECORD_GREEN)
+      .accessibilityText('正在录音，上滑选择取消、润色或翻译')
+      .hitTestBehavior(HitTestMode.None)
   }
   build() {
     // Transparent surface (Android Mochi V2): one centred row: level/processing
-    // slot · ≤72vp mic disc · ✕ slot. While recording a green recording bar
-    // and the up-swipe three-way chooser (取消 / 润色 / 翻译) sit below it.
-    Column() {
+    // slot · ≤72vp mic disc · ✕ slot. HM-V2: the up-swipe three-way chooser
+    // (取消 / 润色 / 翻译) sits ABOVE the mic row (the natural upward-swipe
+    // reach zone), status pill below it; review/preview text stays below.
+    Column({ space: 6 }) {
+      if (this.recording()) {
+        this.voiceChoiceRow()
+      }
       Row({ space: 12 }) {
         this.leftSlot()
         Stack({ alignContent: Alignment.Center }) {
@@ -285,13 +299,16 @@ export struct ImeVoice {
           .enabled(this.canCopy() || ['idle', 'recording', 'review'].includes(this.phase))
           .accessibilityText(this.canCopy() ? '复制全文' : this.phase === 'review' ? '确认上屏' :
             this.recording() ? '结束听写' : '开始听写')
-          .onClick(() => { if (!this.swipeMoved) this.micTap(); })
+          .onClick(() => {
+            if (this.suppressTap) { this.suppressTap = false; return }
+            if (!this.swipeMoved) this.micTap()
+          })
           .onTouch((e: TouchEvent) => this.micSwipe(e))
         }.width(this.micSize()).height(this.micSize())
         this.rightSlot()
       }.alignItems(VerticalAlign.Center).justifyContent(FlexAlign.Center)
       if (this.recording()) {
-        this.recordingBar()
+        this.voiceStatusPill()
       }
       if (this.canCopy()) {
         Scroll() { Text(this.transcript).fontSize('14vp').fontColor(ImeTheme.label) }
@@ -431,33 +448,34 @@ export struct AssistantPanel {
     session.actorTranslationCommit()
   }
   build() {
+    // HM-V2: 卡片固定高度（与 raised 占位同源）+ 两行固定槽高，任何预览/
+    // 状态文案刷新都不会改变卡片自身高度或引起内部重排跳动。
     Column({ space: 6 }) {
       Row({ space: 6 }) {
         this.topSelector()
         Blank()
         this.closeButton()
-      }.width('100%').alignItems(VerticalAlign.Center)
-      if (!this.engineReady()) {
-        Row({ space: 8 }) {
+      }.width('100%').height(36).alignItems(VerticalAlign.Center)
+      // 固定 44vp 内容槽：引擎未就绪/已就绪两态切换也不改变槽高。
+      Row({ space: 8 }) {
+        if (!this.engineReady()) {
           Text(!this.access ? '未开启完全访问' : '功能未开启').fontSize('12vp').fontColor(ImeTheme.secondary)
             .layoutWeight(1).maxLines(1)
           Button(this.live ? '启用' : '启用增强模式').height(34).fontSize('12vp')
             .onClick(() => this.enableFeature())
           Button('设置').height(34).fontSize('12vp').backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
             .onClick(() => session.settings())
-        }.width('100%').alignItems(VerticalAlign.Center)
-      } else {
-        Row({ space: 8 }) {
+        } else {
           Scroll() {
             Text(this.displayText()).fontSize('13vp').maxLines(3).width('100%')
           }.layoutWeight(1).height(44).scrollBar(BarState.Off)
             .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .accessibilityText(this.polish ? '润色预览' : '译文预览')
           this.sendArrowButton()
-        }.width('100%').alignItems(VerticalAlign.Center)
-      }
+        }
+      }.width('100%').height(44).alignItems(VerticalAlign.Center)
     }
-    .width('100%').height('100%').padding({ left: 10, right: 10, top: 6, bottom: 6 })
+    .width('100%').height(RAISED_ASSISTANT_HEIGHT).padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .justifyContent(FlexAlign.Center)
     // HM-P1-G: 底色与候选栏/键盘默认底色统一（ImeTheme.keyboard），不再突兀异色。
     .backgroundColor(ImeTheme.keyboard)
@@ -527,12 +545,14 @@ export struct RemoteComputerPanel {
     }
   }
   build() {
+    // HM-V2: 固定卡片高度（与 raised 占位同源）+ 两行固定槽高，连接态/
+    // 设备名刷新不改变卡片自身高度，不产生跳动。
     Column({ space: 6 }) {
       Row({ space: 6 }) {
         this.topSelector()
         Blank()
         this.closeButton()
-      }.width('100%').alignItems(VerticalAlign.Center)
+      }.width('100%').height(36).alignItems(VerticalAlign.Center)
       Row({ space: 8 }) {
         // HM-P1-G: 无已配对设备时简洁显示「无电脑」（选择器文案同步，
         // 不再展未配对/未连接长文案）。
@@ -548,8 +568,8 @@ export struct RemoteComputerPanel {
           .opacity(0.35)
           .accessibilityText('发送到电脑（未配对）')
           .onClick(() => session.setKeyboardNotice('请先在电脑端开启远程输入并完成配对'))
-      }.width('100%').alignItems(VerticalAlign.Center)
-    }.width('100%').height('100%').padding({ left: 10, right: 10, top: 6, bottom: 6 })
+      }.width('100%').height(44).alignItems(VerticalAlign.Center)
+    }.width('100%').height(RAISED_COMPUTER_HEIGHT).padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .justifyContent(FlexAlign.Center)
     // HM-P1-G: 底色与候选栏/键盘默认底色统一（ImeTheme.keyboard），不再突兀异色。
     .backgroundColor(ImeTheme.keyboard)
@@ -713,8 +733,13 @@ export struct ImeKeyboardResizeOverlay {
   @State private offX: number = 0.5
   @State private activeEdge: string = ''
   @State private dragging: boolean = false
+  // HM-V2: 预览几何增量为四边统一口径——dragDx/dragDy = 预览框左上角相对
+  // 原位的位移，dragW/dragH = 预览框宽/高变化量；四条手柄条直接挂在预览框
+  // 四边上，任何一边拖动时预览框与手柄条严格同步跟手。
   @State private dragDx: number = 0
   @State private dragDy: number = 0
+  @State private dragW: number = 0
+  @State private dragH: number = 0
   @State private areaW: number = 0
   @State private areaH: number = 0
   // HM-P1-G: 固定形态左右内缩（vp/侧）。此前左右手柄在固定形态只作视觉
@@ -744,14 +769,46 @@ export struct ImeKeyboardResizeOverlay {
   aboutToAppear(): void { this.initFromLayout() }
   private floating(): boolean { return this.layout === 'floating' }
   private voice(): boolean { return this.layout === 'voice' }
+  /** HM-V2: 悬浮窗口宽度上限，与 PanelLayout.apply 的屏幕钳制同源。 */
+  private floatingMaxWidth(): number {
+    const screen: number[] = panelLayout.screenSizeVp()
+    return Math.max(240, Math.min(720, screen[0] - 16))
+  }
+  /** HM-V2: 悬浮键盘在给定宽度下实际可达到的最大高度。PanelLayout 按方键
+   *  keyHeight=min(keyWidth, available) 计算行高，因此宽度不足时把
+   *  float_height 调大也不会变高；预览与落盘必须按同一上限钳制。 */
+  private floatingMaxHeightFor(widthVp: number): number {
+    const screen: number[] = panelLayout.screenSizeVp()
+    const keyWidth: number = (widthVp - 12 - 9 * KEY_GAP) / 10
+    const fittedMax: number = 4 * Math.max(12, keyWidth) + 3 * ROW_GAP + PILL_RAISE_VP + KEYBOARD_CHROME + 30
+    const minPanel: number = KEYBOARD_CHROME + 3 * ROW_GAP + 4 * 12 + 30
+    const panelCap: number = Math.max(minPanel, Math.floor(screen[1] * 0.65))
+    const screenCap: number = Math.max(220, screen[1] - 12)
+    return Math.max(220, Math.min(720, Math.min(screenCap, Math.min(panelCap, fittedMax))))
+  }
+  /** HM-V2: 悬浮形态下以 PanelLayout 实际发布的窗口几何为 N 基线（旧实现
+   *  直接用 400×304，参照手机 360vp 宽时实际只有约 344/248，宽度起点大于
+   *  屏幕导致左/右拖拽有大量死区且锚点错位）。 */
+  private syncFloatingActual(): void {
+    if (!this.floating()) return
+    const screen: number[] = panelLayout.screenSizeVp()
+    const maxW: number = this.floatingMaxWidth()
+    const kw: number = Number(imeStorage.get<number>('keyboardWidth') || 0)
+    const storedW: number = kw > 0 ? kw + 12 : 0
+    const fallbackW: number = Math.min(screen[0] * 0.9, panelLayout.floatingWidthVp())
+    this.boxW = this.clamp(storedW > 0 ? storedW : fallbackW, 240, maxW)
+    const ah: number = Number(imeStorage.get<number>('keyboardPanelActualHeight') || 0)
+    const fallbackH: number = panelLayout.floatingHeightVp()
+    this.boxH = this.clamp(ah > 0 ? ah : fallbackH, 220, this.floatingMaxHeightFor(this.boxW))
+    this.boxBottom = panelLayout.panelBottomOffsetVp()
+    const offset: number[] = panelLayout.floatingOffset()
+    this.offX = offset[0]
+  }
   private initFromLayout(): void {
     this.sideInset = this.clamp(Number(imeStorage.get<number>('keyboardSideInset') || 0), 0, this.maxSideInset())
     this.boxBottom = panelLayout.panelBottomOffsetVp()
     if (this.floating()) {
-      this.boxW = panelLayout.floatingWidthVp()
-      this.boxH = panelLayout.floatingHeightVp()
-      const offset: number[] = panelLayout.floatingOffset()
-      this.offX = offset[0]
+      this.syncFloatingActual()
       return
     }
     const screen: number[] = panelLayout.screenSizeVp()
@@ -776,10 +833,20 @@ export struct ImeKeyboardResizeOverlay {
   /** 一次性应用到原生窗口并落盘：仅在松手（Up/Cancel）与重置时调用。 */
   private persist(): void {
     // HM-P1-G: 左右内缩与宽高/距底同一落盘时机（松手一次性写入）。
-    this.persistSideInset()
     if (this.floating()) {
-      panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom)
-    } else if (!this.voice()) {
+      // HM-V2: 按可达到上限再钳一次并回写本地状态，落盘值与预览框严格一致，
+      // 避免松手后原生窗口回弹/读数与真实键盘不符。
+      const w: number = this.clamp(this.boxW, 240, this.floatingMaxWidth())
+      const h: number = this.clamp(this.boxH, 220, this.floatingMaxHeightFor(w))
+      const screen: number[] = panelLayout.screenSizeVp()
+      const maxB: number = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - h - 12))
+      const b: number = this.clamp(this.boxBottom, 0, maxB)
+      this.boxW = w; this.boxH = h; this.boxBottom = b
+      panelLayout.setFloatingBounds(w, h, this.offX, b)
+      return
+    }
+    this.persistSideInset()
+    if (!this.voice()) {
       panelLayout.setPanelHeight(Math.round(this.boxH))
       panelLayout.setPanelBottomOffset(this.boxBottom)
     }
@@ -788,8 +855,9 @@ export struct ImeKeyboardResizeOverlay {
     if (this.floating()) {
       panelLayout.resetFloatingScale()
       const screen: number[] = panelLayout.screenSizeVp()
-      this.boxW = Math.min(screen[0] * 0.9, 400)
-      this.boxH = 304
+      const w: number = this.clamp(Math.min(screen[0] * 0.9, 400), 240, this.floatingMaxWidth())
+      this.boxW = w
+      this.boxH = Math.min(304, this.floatingMaxHeightFor(w))
       this.boxBottom = panelLayout.panelBottomOffsetVp()
       this.offX = panelLayout.floatingOffset()[0]
       return
@@ -815,16 +883,33 @@ export struct ImeKeyboardResizeOverlay {
     // 抢占消费：左右边手柄已向内偏移避开系统侧滑热区，这里再在源头
     // 阻断冒泡，拖动边框绝不把手势漏给系统返回或根 Column 的移位逻辑。
     e.stopPropagation()
-    const touch: TouchObject[] = e.touches
+    // HM-V2 根因修复：ArkUI 在 TouchType.Up 时 e.touches 为空数组，旧代码
+    // 先 `if (!touch || touch.length === 0) return` 导致松手事件永远被吞：
+    // dragEdge/dragging 卡死、persist() 从不调用，于是所有形态（尤其悬浮）
+    // 拖完都不落盘、窗口大小纹丝不动。这里先处理 Up/Cancel，再取坐标。
+    if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+      if (this.dragEdge === edge) {
+        this.dragEdge = ''
+        this.activeEdge = ''
+        this.dragging = false
+        this.dragDx = 0; this.dragDy = 0; this.dragW = 0; this.dragH = 0
+        // 松手才一次性 resize 原生窗口 + 落盘（HM-Q3/HM-V2）。
+        this.persist()
+      }
+      return
+    }
+    const touch: TouchObject[] = (e.changedTouches && e.changedTouches.length > 0)
+      ? e.changedTouches : e.touches
     if (!touch || touch.length === 0) return
     const tx: number = touch[0].displayX
     const ty: number = touch[0].displayY
     if (e.type === TouchType.Down) {
+      // 每次按下先把悬浮窗口几何同步到 PanelLayout 实际值，保证基准/锚点准确。
+      if (this.floating()) this.syncFloatingActual()
       this.dragEdge = edge
       this.activeEdge = edge
       this.dragging = true
-      this.dragDx = 0
-      this.dragDy = 0
+      this.dragDx = 0; this.dragDy = 0; this.dragW = 0; this.dragH = 0
       this.startTx = tx
       this.startTy = ty
       this.startW = this.boxW
@@ -834,18 +919,6 @@ export struct ImeKeyboardResizeOverlay {
       this.startInset = this.sideInset
       return
     }
-    if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-      if (this.dragEdge === edge) {
-        this.dragEdge = ''
-        this.activeEdge = ''
-        this.dragging = false
-        this.dragDx = 0
-        this.dragDy = 0
-        // 松手才一次性 resize 原生窗口 + 落盘（HM-Q3/HM-R3）。
-        this.persist()
-      }
-      return
-    }
     if (e.type !== TouchType.Move || this.dragEdge !== edge) return
     const dx: number = tx - this.startTx
     const dy: number = ty - this.startTy
@@ -853,110 +926,109 @@ export struct ImeKeyboardResizeOverlay {
       // Fixed/split/one-hand: 全宽窗口。上边调高（顶边钳制）、下边调距底；
       // HM-P1-G: 左右条往内拖真实减小可用宽度——左条右拖 / 右条左拖增大
       // 每侧内缩（钳制 0..maxSideInset），预览框同步内缩，松手落盘。
+      this.dragW = 0
       if (edge === 'top') {
         this.boxH = this.clamp(this.startH - dy, 220, this.maxFixedHeight())
         // 上边实际位移 = 高度增量的负值（长高 → bar 上移为负）。
-        this.dragDy = this.startH - this.boxH
+        this.dragH = this.boxH - this.startH
+        this.dragDy = -this.dragH
+        this.dragDx = 0
       } else if (edge === 'bottom') {
         this.boxBottom = this.clamp(this.startBottom - dy, 0, this.maxBottomOffset(this.boxH))
-        // 下边实际位移：距底减小 = 键盘下移为正。
+        // 下边调距：整条键盘上下平移，高度不变（旧实现误把预览框拉高/压矮）。
         this.dragDy = this.startBottom - this.boxBottom
+        this.dragH = 0
+        this.dragDx = 0
       } else if (edge === 'left') {
         this.sideInset = this.clamp(this.startInset + dx, 0, this.maxSideInset())
-        this.dragDx = this.sideInset - this.startInset
-        this.dragDy = 0
+        this.dragDx = 0; this.dragDy = 0; this.dragH = 0
       } else if (edge === 'right') {
         this.sideInset = this.clamp(this.startInset - dx, 0, this.maxSideInset())
-        this.dragDx = this.startInset - this.sideInset
-        this.dragDy = 0
+        this.dragDx = 0; this.dragDy = 0; this.dragH = 0
       } else {
-        this.dragDx = 0
-        this.dragDy = 0
+        this.dragDx = 0; this.dragDy = 0; this.dragW = 0; this.dragH = 0
       }
       return
     }
-    // Floating: 四边均可调整宽高/距底；offX 仍由左锚位置换算，boxBottom
-    // 直接是底边距屏幕底边的距离（上边拖动保持距底、下边拖动保持高度）。
+    // Floating: 四边均可调整宽高/距底；左/右改宽（对边锚定），上边改高
+    // （保持底距并把窗口顶边滚进屏幕），下边调距底（保持高度、整窗平移）。
     const screen: number[] = panelLayout.screenSizeVp()
+    const maxW: number = this.floatingMaxWidth()
     const left0: number = this.startOffX * Math.max(0, screen[0] - this.startW)
     if (edge === 'left') {
-      this.boxW = this.clamp(this.startW - dx, 240, 720)
+      const rightEdge: number = left0 + this.startW
+      this.boxW = this.clamp(this.startW - dx, 240, maxW)
+      const newLeft: number = this.clamp(rightEdge - this.boxW, 0, Math.max(0, screen[0] - this.boxW))
       const room: number = Math.max(0, screen[0] - this.boxW)
-      const targetLeft: number = this.clamp(left0 + dx, 0, room)
-      this.offX = room > 0 ? targetLeft / room : 0
-      this.dragDx = targetLeft - left0
-      this.dragDy = 0
+      this.offX = room > 0 ? this.clamp(newLeft / room, 0, 1) : 0
+      this.dragDx = newLeft - left0
+      this.dragW = this.boxW - this.startW
+      // 宽度变窄后若原请求高度已超出新宽度能支撑的上限，随宽度同步压低高度。
+      const fitH: number = this.floatingMaxHeightFor(this.boxW)
+      this.boxH = Math.min(this.boxH, fitH)
+      this.dragH = this.boxH - this.startH
+      this.dragDy = this.dragH < 0 ? -this.dragH : 0
     } else if (edge === 'right') {
-      this.boxW = this.clamp(this.startW + dx, 240, Math.max(240, Math.min(720, screen[0] - left0)))
+      const maxByLeft: number = Math.max(240, Math.min(maxW, screen[0] - left0))
+      this.boxW = this.clamp(this.startW + dx, 240, maxByLeft)
       const room: number = Math.max(0, screen[0] - this.boxW)
       this.offX = room > 0 ? this.clamp(left0 / room, 0, 1) : 0
-      this.dragDx = this.boxW - this.startW
-      this.dragDy = 0
-    } else if (edge === 'top') {
-      // 顶边可见钳制：上边线距屏幕顶至少留 12vp，绝不拖出画面顶部。
-      const maxH: number = Math.max(220, Math.min(720, screen[1] - this.startBottom - 12))
-      this.boxH = this.clamp(this.startH - dy, 220, maxH)
-      this.dragDy = this.startH - this.boxH
       this.dragDx = 0
+      this.dragW = this.boxW - this.startW
+      const fitH: number = this.floatingMaxHeightFor(this.boxW)
+      this.boxH = Math.min(this.boxH, fitH)
+      this.dragH = this.boxH - this.startH
+      this.dragDy = this.dragH < 0 ? -this.dragH : 0
+    } else if (edge === 'top') {
+      // 顶边高度上限 = 当前宽度下方键布局可支撑的最大高度；同时上边线距屏顶 min 12vp。
+      const maxH: number = Math.max(220, Math.min(
+        this.floatingMaxHeightFor(this.boxW), screen[1] - this.startBottom - 12))
+      this.boxH = this.clamp(this.startH - dy, 220, maxH)
+      const maxB: number = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - this.boxH - 12))
+      this.boxBottom = Math.min(this.startBottom, maxB)
+      const dB: number = this.boxBottom - this.startBottom
+      const dH: number = this.boxH - this.startH
+      // 顶边位移 = -(底边位移 + 高度增量)。
+      this.dragDy = -(dB + dH)
+      this.dragH = dH
+      this.dragDx = 0; this.dragW = 0
     } else if (edge === 'bottom') {
       const maxB: number = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - this.startH - 12))
       this.boxBottom = this.clamp(this.startBottom - dy, 0, maxB)
-      this.dragDy = this.startBottom - this.boxBottom
-      this.dragDx = 0
+      const dB: number = this.boxBottom - this.startBottom
+      // 下边只改距底（整窗平移），高度保持不变。
+      this.dragDy = -dB
+      this.dragH = 0
+      this.dragDx = 0; this.dragW = 0
     } else {
       return
     }
     // 拖动中只更新覆盖层预览（跟手条 + 预览框 + 读数），松手才 persist()。
   }
-  /** 预览框几何：由被拖边的实际位移（dragDx/dragDy，均已钳制）直接推出，
-   *  锚在对边不动，与跟手手柄条严丝合缝。 */
+  /** preview frame geometry in overlay-local vp. During a drag the frame spans
+   *  the target keyboard rect; when idle it matches the current geometry. */
   private previewRectX(): number {
-    // HM-P1-G: 固定形态左右内缩时预览框左右同步内缩（按当前内缩总量定位）。
-    if (!this.floating() && (this.dragEdge === 'left' || this.dragEdge === 'right')) {
-      return this.sideInset
-    }
-    return this.dragEdge === 'left' ? this.dragDx : 0
+    if (!this.floating()) return this.sideInset
+    return this.dragging ? this.dragDx : 0
   }
   private previewRectY(): number {
-    return this.dragEdge === 'top' ? this.dragDy : 0
+    return this.dragging ? this.dragDy : 0
   }
   private previewRectW(): number {
-    // HM-P1-G: 固定形态任一侧手柄拖动 → 预览框两侧同步内缩 2×当前内缩总量。
-    if (!this.floating() && (this.dragEdge === 'left' || this.dragEdge === 'right')) {
-      return Math.max(1, this.areaW - 2 * this.sideInset)
-    }
-    if (this.dragEdge === 'left') return Math.max(1, this.areaW - this.dragDx)
-    if (this.dragEdge === 'right') return Math.max(1, this.areaW + this.dragDx)
-    return this.areaW
+    if (!this.floating()) return Math.max(1, this.areaW - 2 * this.sideInset)
+    return Math.max(1, this.areaW + (this.dragging ? this.dragW : 0))
   }
   private previewRectH(): number {
-    if (this.dragEdge === 'top') return Math.max(1, this.areaH - this.dragDy)
-    if (this.dragEdge === 'bottom') return Math.max(1, this.areaH + this.dragDy)
-    return this.areaH
+    return Math.max(1, this.areaH + (this.dragging ? this.dragH : 0))
   }
-  /** 手柄条位置：静止时贴边（左右条内偏避开系统侧滑热区）；拖动时当前
-   *  边条按实际位移跟手移动，其余边条保持原位。 */
-  private topBarY(): number {
-    return this.dragging && this.dragEdge === 'top' ? this.dragDy - 9 : -9
-  }
-  private bottomBarY(): number {
-    const delta: number = this.dragging && this.dragEdge === 'bottom' ? this.dragDy : 0
-    return this.areaH - 9 + delta
-  }
-  private leftBarX(): number {
-    // HM-P1-G: 固定形态静止时左条贴当前内缩边（已存内缩即真实生效位置），
-    // 拖动中 delta=增量与之叠加跟手；悬浮形态保持原贴边口径。
-    const base: number = this.floating() ? 0 : this.startInset
-    const delta: number = this.dragging && this.dragEdge === 'left' ? this.dragDx : 0
-    // 内偏 14vp：条体落在 x≈5..23，避开屏幕边缘侧滑返回热区（约前 8vp）。
-    return base + delta - 9 + 14
-  }
-  private rightBarX(): number {
-    // HM-P1-G: 固定形态右条对称——静止贴内缩边，拖动按增量跟手（向内为负）。
-    const base: number = this.floating() ? 0 : this.startInset
-    const delta: number = this.dragging && this.dragEdge === 'right' ? this.dragDx : 0
-    return this.areaW - 9 - 14 - base + delta
-  }
+  /** HM-V2: four handle bars are pinned to the preview rect edges, so the
+   *  active bar follows the finger and the other bars stay in sync with the
+   *  preview outline. Left/right are inset 14vp to avoid the system back
+   *  gesture hot zone near the screen edges. */
+  private topBarY(): number { return this.previewRectY() - 9 }
+  private bottomBarY(): number { return this.previewRectY() + this.previewRectH() - 9 }
+  private leftBarX(): number { return this.previewRectX() - 9 + 14 }
+  private rightBarX(): number { return this.previewRectX() + this.previewRectW() - 9 - 14 }
   @Builder edgeBar(edge: string) {
     Row()
       .width(edge === 'top' || edge === 'bottom' ? '55%' : 18)
