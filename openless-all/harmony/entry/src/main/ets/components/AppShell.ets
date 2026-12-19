@@ -296,8 +296,8 @@ export struct AppShell {
               [Palette.bg(), 0.74]] })
           .scale({ x: Math.max(1, 3 * this.canvasWidth / this.canvasHeight), y: 1 })
           // Paint layer expands its own drawing into the status-bar/nav-bar
-          // safe areas; AppShell sits below Index's top inset, so the sky only
-          // reaches the status bar when every layer in this chain expands.
+          // safe areas; the sky only reaches the status bar when every layer
+          // in this chain expands (Index applies no root inset any more).
           .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
       }
         .onSizeChange((_old: SizeOptions, size: SizeOptions) => {

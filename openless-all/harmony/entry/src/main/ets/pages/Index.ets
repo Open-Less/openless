@@ -33,7 +33,6 @@ struct Index {
   @StorageLink('route') route: string = Nav.OVERVIEW;
   @StorageLink('detailId') detailId: string = '';
   @StorageLink('bp') bp: string = 'md';
-  @StorageLink('systemTopVp') systemTopVp: number = 0;
   @StorageLink('systemBottomVp') systemBottomVp: number = 0;
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('immersiveLayout') immersiveLayout: boolean = false;
