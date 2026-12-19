@@ -551,7 +551,7 @@ fn lexical_cost_and_tail_budget() {
     assert_eq!(top(&d, "shanhe", FULL), "山河");
     let (_, stamp) = reserve(&mut session("sh"), &d, FULL);
     let tail = phonetic::edges(&request("sh", stamp), &d, 0);
-    assert_eq!(tail.len(), 12);
+    assert_eq!(tail.len(), 16);
     assert!(tail.iter().all(|e| e.completion && e.end == 2));
     assert!(phonetic::edges(&request("shan", stamp), &d, 0)
         .iter()
@@ -580,10 +580,10 @@ fn tail_frequency_is_global_across_blocks_and_packs() {
         let d = Dictionary::new(packs);
         let (_, stamp) = reserve(&mut session("z"), &d, FULL);
         let tail = phonetic::edges(&request("z", stamp), &d, 0);
-        assert_eq!(tail.len(), 12);
+        assert_eq!(tail.len(), 16);
         assert_eq!(
             tail.iter().map(|e| e.frequency).collect::<Vec<_>>(),
-            [1000, 900, 139, 138, 137, 136, 135, 134, 133, 132, 131, 130]
+            [1000, 900, 139, 138, 137, 136, 135, 134, 133, 132, 131, 130, 129, 128, 127, 126]
         );
     }
 }

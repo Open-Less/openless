@@ -765,9 +765,17 @@ impl Controller {
         // 6/page, by id) and commit indices never jump; consumption ends
         // travel with each candidate unchanged.
         {
+            // Pure-Han rows only are re-ordered among their own slots: a
+            // word+emoji appendage (我很开心😄) contains Han but is not a
+            // pure-Han candidate, so it stays anchored (it must never be
+            // promoted above its own word). Mixed Han+Latin rows likewise
+            // keep their reranker slot; only all-Han rows move.
+            let is_pure_han = |s: &str| {
+                !s.is_empty() && s.chars().all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+            };
             let han: Vec<String> = output
                 .iter()
-                .filter(|s| s.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)))
+                .filter(|s| is_pure_han(s))
                 .cloned()
                 .collect();
             if han.len() > 1 {
@@ -775,7 +783,7 @@ impl Controller {
                 han.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
                 let mut han = han.into_iter();
                 for slot in output.iter_mut() {
-                    if slot.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
+                    if is_pure_han(slot) {
                         *slot = han.next().unwrap_or_else(|| slot.clone());
                     }
                 }
