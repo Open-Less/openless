@@ -1,6 +1,12 @@
 package com.openless.app
 
 internal object ImeKeyGeometry {
+    /** Font task: mirror of Harmony ImeMetrics.keyFontScale (20/22/24/26 ->
+     *  0.82/1.0/1.09/1.18, clamped [0.8,1.2]); unknown -> 1.0. */
+    fun keyFontScale(size: Int): Float = when (size) {
+        20 -> 0.82f; 22 -> 1.0f; 24 -> 1.09f; 26 -> 1.18f; else -> 1.0f
+    }.coerceIn(0.8f, 1.2f)
+
     const val TILE_GAP_DP = 12
     const val PREEDIT_SP = 15f
     const val EXPANDED_SP = 19f

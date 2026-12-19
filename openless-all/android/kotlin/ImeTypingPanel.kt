@@ -28,9 +28,33 @@ import kotlin.math.abs
  * [rowSpan]. Used by the T9 and stroke key surfaces so the bottom row, side
  * rails and the merged Enter stay pixel-aligned.
  */
-internal class ImeFiveColumnBoard(context: Context) : ViewGroup(context) {
+internal class ImeFiveColumnBoard(
+    context: Context,
+    // Optional per-column weights (relative widths); null/short/non-positive
+    // entries fall back to equal columns so existing boards are unchanged.
+    private val columnWeights: FloatArray? = null
+) : ViewGroup(context) {
     private data class Slot(val view: View, val col: Int, val row: Int, val rowSpan: Int = 1)
     private val slots = mutableListOf<Slot>()
+
+    private fun columnWeight(col: Int): Float {
+        val w = columnWeights?.getOrNull(col) ?: return 1f
+        return if (w > 0f && w.isFinite()) w else 1f
+    }
+
+    private fun columnLeft(col: Int, totalWidth: Float): Float {
+        val total = (0 until 5).sumOf { columnWeight(it).toDouble() }.toFloat()
+        if (total <= 0f) return col * totalWidth / 5f
+        var left = 0f
+        for (i in 0 until col) left += totalWidth * columnWeight(i) / total
+        return left
+    }
+
+    private fun columnWidth(col: Int, totalWidth: Float): Float {
+        val total = (0 until 5).sumOf { columnWeight(it).toDouble() }.toFloat()
+        if (total <= 0f) return totalWidth / 5f
+        return totalWidth * columnWeight(col) / total
+    }
 
     init { tag = "ime-five-column-board" }
 
@@ -48,10 +72,9 @@ internal class ImeFiveColumnBoard(context: Context) : ViewGroup(context) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = MeasureSpec.getSize(heightMeasureSpec)
         val gap = maxOf(3f * resources.displayMetrics.density, w / 150f)
-        val unitW = w / 5f
         val unitH = h / 4f
         slots.forEach { slot ->
-            val cw = (unitW - gap).toInt().coerceAtLeast(1)
+            val cw = (columnWidth(slot.col, w.toFloat()) - gap).toInt().coerceAtLeast(1)
             val ch = (unitH * slot.rowSpan - gap).toInt().coerceAtLeast(1)
             slot.view.measure(
                 MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
@@ -63,11 +86,12 @@ internal class ImeFiveColumnBoard(context: Context) : ViewGroup(context) {
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val gap = gapPx()
-        val unitW = width / 5f
         val unitH = height / 4f
         slots.forEach { slot ->
-            val left = (slot.col * unitW + gap / 2f).toInt()
-            val right = ((slot.col + 1) * unitW - gap / 2f).toInt().coerceAtLeast(left + 1)
+            val colLeft = columnLeft(slot.col, width.toFloat())
+            val colRight = colLeft + columnWidth(slot.col, width.toFloat())
+            val left = (colLeft + gap / 2f).toInt()
+            val right = (colRight - gap / 2f).toInt().coerceAtLeast(left + 1)
             val top = (slot.row * unitH + gap / 2f).toInt()
             val bottom = ((slot.row + slot.rowSpan) * unitH - gap / 2f).toInt().coerceAtLeast(top + 1)
             slot.view.layout(left, top, right, bottom)
@@ -1190,8 +1214,12 @@ internal class ImeTypingPanel(
                 LayoutParams(LayoutParams.MATCH_PARENT, dp(34)),
             )
         }
-        // Five equal columns, four rows: rail spans rows 1-3, Enter spans rows 3-4.
-        val board = ImeFiveColumnBoard(context)
+        // Nine-key widths: side tool rails 24% each, middle three-key pad 52%
+        // (was five equal 20% columns) — rails widen, each middle key shrinks
+        // moderately (~13%). Row heights unchanged: 4 row units, left rail
+        // rows 1-3 + 符号 row 4, right Enter spans rows 3-4.
+        // Weights over 5 columns (total 5.0): [1.2, 0.8667, 0.8667, 0.8667, 1.2].
+        val board = ImeFiveColumnBoard(context, floatArrayOf(1.2f, 0.8667f, 0.8667f, 0.8667f, 1.2f))
         board.addSlot(left, col = 0, row = 0, rowSpan = 3)
         board.addSlot(keyFor("符号"), col = 0, row = 3)
 
@@ -1393,6 +1421,7 @@ internal class ImeTypingPanel(
             if(ImeLetterGestureMode.read(uxPrefs)==ImeLetterGestureMode.OverlayHandwriting) studioOwner?.allowHandwriting()
         }
         if(key in setOf("ime_letter_cursor", "ime_swipe_symbols", "ime_long_press_symbols", "ime_dynamic_hit_mode")) grid.cancelTouch()
+        if(key=="ime_key_font_size") { grid.refreshKeyVisuals(); for (i in 0 until grid.childCount) (grid.getChildAt(i) as? KeyCapView)?.let { grid.animateFontChange(it) } }
     }
     override fun onAttachedToWindow(){super.onAttachedToWindow();uxPrefs.registerOnSharedPreferenceChangeListener(modeListener);compactHeader?.refreshToolbar()}
     override fun onDetachedFromWindow(){candidateMailbox.cancel();if(rendererDetached)cancelInteractions(ImeUiTrace.CancelReason.DETACHED)else closeTransientUi();uxPrefs.unregisterOnSharedPreferenceChangeListener(modeListener);letterInk.reset();super.onDetachedFromWindow()}
@@ -2388,11 +2417,16 @@ internal class ImeTypingPanel(
             primaryPaint.typeface = displayTypeface()
             secondaryPaint.typeface = displayTypeface()
             val isSingleChar = displayText.length == 1 && !spec.auxiliary && spec.action !is ImeKeyAction.Space
+            // Font task: user key-font-size (ime_key_font_size 20/22/24/26,
+            // default 22 = 1.0) scales the primary glyph only; the secondary
+            // badge above keeps its designScale sizing (角标定位不动). Small-
+            // cap guard: cap at 52% of cap height; the width fit below remains.
+            val fontScale = ImeKeyGeometry.keyFontScale(uxPrefs.getInt("ime_key_font_size", 22))
             val baseSize = when {
                 numeric -> minOf(dpf(if (isSingleChar) 17f else 13f), h * .40f)
                 isSingleChar -> 56f * designScale
                 else -> 44f * designScale
-            }.coerceAtLeast(dpf(10.5f))
+            }.let { (if (numeric) it else it * fontScale).coerceAtMost(h * .52f) }.coerceAtLeast(dpf(10.5f))
             primaryPaint.textSize = baseSize
 
             val maxTextWidth = (w - 2 * insetX - dpf(8f)).coerceAtLeast(dpf(10f))
@@ -2799,6 +2833,18 @@ internal class ImeTypingPanel(
             }
         }
 
+        // Font task: short scale pulse on a font-size change so caps ease
+        // between stops instead of snapping; skipped when the animator
+        // duration scale is 0 (reduce-motion equivalent). KeyCapView is a
+        // TextView, so view scaling pulses the whole cap uniformly.
+        fun animateFontChange(key: KeyCapView) {
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                key.animate().scaleX(1.06f).scaleY(1.06f).setDuration(120).withEndAction {
+                    key.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                }.start()
+            }
+        }
+
         fun setKeys(layout: List<List<ImeKeySpec>>, inset: Boolean) {
             val nextGeometry = GeometryStamp(width, height, resources.displayMetrics.density,
                 layout.map { row -> row.map { it.id to it.weight } }, inset)
@@ -2839,8 +2885,14 @@ internal class ImeTypingPanel(
         }
 
         // The optional number row precedes Q-P; only A-L gets the half-key inset.
+        // Thumb/split keeps the same outer half-key inset on A-L, but the
+        // centre seam stays flush (only the outer edges move in).
+        private fun letterSecondRowIndex() =
+            if (rows.firstOrNull()?.firstOrNull()?.id?.startsWith("top_number_") == true) 2 else 1
         private fun isInsetRow(index: Int) = insetSecondRow && keyboardForm != ImeKeyboardForm.Split &&
-            index == if (rows.firstOrNull()?.firstOrNull()?.id?.startsWith("top_number_") == true) 2 else 1
+            index == letterSecondRowIndex()
+        private fun isSplitInsetRow(index: Int) = insetSecondRow && keyboardForm == ImeKeyboardForm.Split &&
+            index == letterSecondRowIndex()
         // Numeric page left rail: the four operators share one unified rounded frame
         // (single fill/border, no dividers between cells).
         private fun drawMergedNumericRail(canvas: Canvas) {
@@ -2911,8 +2963,9 @@ internal class ImeTypingPanel(
                 if (split) {
                     val splitIndex = row.size / 2
                     val half = usableWidth / 2f
-                    val leftSum = row.take(splitIndex).sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(.001f)
-                    val rightSum = row.drop(splitIndex).sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(.001f)
+                    val insetExtra = if (isSplitInsetRow(rowIndex)) .5f else 0f
+                    val leftSum = row.take(splitIndex).sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(.001f) + insetExtra
+                    val rightSum = row.drop(splitIndex).sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(.001f) + insetExtra
                     row.forEachIndexed { column, spec ->
                         val key = getChildAt(index++)
                         val unit = if (column < splitIndex) half / leftSum else half / rightSum
@@ -2976,9 +3029,15 @@ internal class ImeTypingPanel(
                 if (split) {
                     val splitIndex = row.size / 2
                     val half = usableWidth / 2f
-                    val leftSum = row.take(splitIndex).sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(.001f)
-                    val rightSum = row.drop(splitIndex).sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(.001f)
-                    var xLeft = edgeInset.toFloat()
+                    val insetExtra = if (isSplitInsetRow(rowIndex)) .5f else 0f
+                    val leftSumRaw = row.take(splitIndex).sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(.001f)
+                    val rightSumRaw = row.drop(splitIndex).sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(.001f)
+                    val leftSum = leftSumRaw + insetExtra
+                    val rightSum = rightSumRaw + insetExtra
+                    // Outer half-key inset only: left half starts half a key
+                    // in, right half ends half a key short; the centre seam
+                    // (xRight start) is unchanged in both halves.
+                    var xLeft = edgeInset + (if (isSplitInsetRow(rowIndex)) (half / leftSum) * .5f else 0f)
                     var xRight = edgeInset + half + splitGap
                     row.forEachIndexed { column, spec ->
                         val key = getChildAt(index++)

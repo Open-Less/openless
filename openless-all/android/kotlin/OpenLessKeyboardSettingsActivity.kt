@@ -313,6 +313,17 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             }
         })
         content.addView(TextView(this).apply { text="热区不改变键帽；读屏、精确/隐私输入回退静态。无匹配引擎 revision 的先验时使用几何基线，不读取个人模型。" })
+        // Font task: key font size cycle (小20/标准22/大24/特大26, default 22)
+        // + live preview row. Persisted to openless_ime_ui (ime_key_font_size);
+        // the IME panel listens and refreshes caps immediately.
+        val keyFontPreview = TextView(this).apply { text="Q W E R"; textSize=16f; gravity=Gravity.CENTER }
+        content.addView(keyFontPreview)
+        content.addView(Button(this).apply {
+            fun keyFontTitle()="按键字号："+listOf("小 · 20","标准 · 22","大 · 24","特大 · 26")[listOf(20,22,24,26).indexOf(prefs.getInt("ime_key_font_size",22)).coerceAtLeast(0)]
+            fun applyKeyFontPreview() { val s=prefs.getInt("ime_key_font_size",22); keyFontPreview.textSize=(13.2f*ImeKeyGeometry.keyFontScale(s)).coerceIn(9f,26f) }
+            text=keyFontTitle(); applyKeyFontPreview()
+            setOnClickListener { val vals=listOf(20,22,24,26); val idx=vals.indexOf(prefs.getInt("ime_key_font_size",22)).coerceAtLeast(1); prefs.edit().putInt("ime_key_font_size",vals[(idx+1)%vals.size]).apply(); text=keyFontTitle(); applyKeyFontPreview() }
+        })
         content.addView(Button(this).apply {
             fun title()="候选字大小："+listOf("小","中","大")[prefs.getInt("ime_candidate_size",1).coerceIn(0,2)]
             text=title();setOnClickListener { prefs.edit().putInt("ime_candidate_size",(prefs.getInt("ime_candidate_size",1)+1)%3).apply();text=title() }
