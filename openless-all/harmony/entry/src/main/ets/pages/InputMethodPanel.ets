@@ -1,5 +1,6 @@
 import { ImeHeaderBar, ImeExpandedCandidates } from '../components/ime/ImeHeaderBar'
 import { FrameCallback } from '@kit.ArkUI'
+import { inputMethodEngine } from '@kit.IMEKit'
 import { ImeQwertyKeyboard } from '../components/ime/ImeQwertyKeyboard'
 import { ImeStrokeKeyboard } from '../components/ime/ImeStrokeKeyboard'
 import { inputSession as session } from '../inputmethod/InputSession'
@@ -75,17 +76,55 @@ struct InputMethodPanel {
   // `actorLeftHand`; the rail's switch button flips it via the session.
   @LocalStorageProp('actorLeftHand') leftHand: boolean = false
   private surfaceApplied: boolean = false
+  // 宿主返回键关闭文本框后，系统可能只结束输入而未收起独立面板窗口，键盘
+  // 会残留在屏幕上。面板页自行监听输入法能力的输入结束/收起事件：清掉面板
+  // 内驻留页并请求收起键盘窗口（inputMethodAbility 的 keyboardHide/inputStop），
+  // 下一次 keyboardShow 重新武装，避免自触发循环。
+  private imeAbility?: inputMethodEngine.InputMethodAbility
+  private imeHiding: boolean = false
+  private readonly onHostKeyboardHide = (): void => {
+    if (this.imeHiding) return
+    this.imeHiding = true
+    this.panel = ''
+    this.raisedPanel = ''
+    this.clearPreview()
+    try { session.hide() } catch (_) {}
+  }
+  private readonly onHostKeyboardShow = (): void => {
+    this.imeHiding = false
+  }
+  private bindHostKeyboard(): void {
+    try {
+      const ability = inputMethodEngine.getInputMethodAbility()
+      ability.on('inputStop', this.onHostKeyboardHide)
+      ability.on('keyboardHide', this.onHostKeyboardHide)
+      ability.on('keyboardShow', this.onHostKeyboardShow)
+      this.imeAbility = ability
+    } catch (_) {
+      this.imeAbility = undefined
+    }
+  }
+  private unbindHostKeyboard(): void {
+    const ability = this.imeAbility
+    this.imeAbility = undefined
+    if (!ability) return
+    try { ability.off('inputStop', this.onHostKeyboardHide) } catch (_) {}
+    try { ability.off('keyboardHide', this.onHostKeyboardHide) } catch (_) {}
+    try { ability.off('keyboardShow', this.onHostKeyboardShow) } catch (_) {}
+  }
   aboutToAppear(): void {
     imeStorage.setOrCreate('inkCandidates', [] as string[])
     const context = this.getUIContext()
     inputSession.bindPresentationFrame((apply: () => void): void => {
       context.postFrameCallback(new ImePresentationFrame(apply))
     })
+    this.bindHostKeyboard()
     this.initToolbarDraft()
     this.syncKeyboard()
     this.syncRaisedCard()
   }
   aboutToDisappear(): void {
+    this.unbindHostKeyboard()
     inputSession.unbindPresentationFrame()
   }
   /** HM-U3: leaving the Chinese handwriting surface must not leave its old
