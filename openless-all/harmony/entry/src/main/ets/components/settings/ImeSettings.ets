@@ -480,7 +480,7 @@ export struct ImeSettings {
         }
         SettingsSection({ title: '实验输入与安全', footer: '此总开关只控制实验语音草稿的词级替代等增强能力；五笔、双拼、九键、手写、笔画等键盘模式在普通文本框中可直接使用，无需开启本项。' }) {
           ImeSettingSwitch({ label: '实验灰度总开关', hint: '默认关闭；不绕过 FULL / 密码框 / 写入所有权屏障', checked: this.actorEnabled, onToggle: (value: boolean) => this.save('actorEnabled', value) })
-          ImeSettingSwitch({ label: '实验语音草稿', hint: '词级替代仅修改本次识别草稿', checked: this.flag('speechDraftEnabled'), onToggle: (value: boolean) => this.save('speechDraftEnabled', value) })
+          ImeSettingSwitch({ label: '实验语音草稿', hint: '开启后长按空格录音时面板显示实时未确认预览，松手确认才上屏一次；关闭回退原松手识别方式', checked: this.flag('speechDraftEnabled'), onToggle: (value: boolean) => this.save('speechDraftEnabled', value) })
           RowItem({ title: '主输入模式', value: this.values.get('mainInputMode') === 'voice' ? '语音' : '文字', showChevron: true, onTap: () => this.open('mainInputMode', '主输入模式', ['文字', '语音']) })
         }
       }

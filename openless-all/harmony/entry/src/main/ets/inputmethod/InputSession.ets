@@ -4252,10 +4252,10 @@ class InputSession {
         // the same path the live port and ink anchor already use; the async
         // ack is only corroboration, never a second dispatch.
         this.voiceWriteConsumed = true;
-        grant.client.insertTextSync(text);
+        grant.client.insertTextSync(text); // jvoiceh: 同步成功即上屏一次，不再补发 insertText（防双写）
         ok = true;
-        grant.client.insertText(text).catch(() => {});
       } catch (_) {
+        // 仅同步分发抛错时才走异步 insertText 一次；仍受 voiceWriteConsumed 门控。
         try { ok = await grant.client.insertText(text); } catch (__) { ok = false; }
       }
       if (id !== this.voiceGeneration || grant.generation !== this.generation) return;

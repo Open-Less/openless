@@ -39,9 +39,23 @@ export struct ImeVoice {
   @Link panel: string
   @Prop compact: boolean = false
   @LocalStorageProp('keyboardPanelActualHeight') windowHeight: number = 148
-  @LocalStorageProp('voicePhase') phase: string = 'idle'
+  @LocalStorageProp('voicePhase') @Watch('onPhaseChange') phase: string = 'idle'
   @LocalStorageProp('voiceText') transcript: string = ''
-  @LocalStorageProp('voiceLevel') level: number = 0
+  @LocalStorageProp('voiceLevel') @Watch('onLevelChange') level: number = 0
+  // jvoiceh: 横向电平条的近窗采样（最新在前），由 voiceLevel 回调推进；
+  // 不用定时器、不进存储，录音结束随 cancel 自动清零。
+  @State private levelBars: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  private onPhaseChange(): void {
+    // 新一轮录音/结束时清电平条历史，避免上一段采样尾巴闪现。
+    if (this.phase === 'starting' || this.phase === 'idle') {
+      this.levelBars = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    }
+  }
+  private onLevelChange(): void {
+    const v: number = this.level01();
+    const next: number[] = [v].concat(this.levelBars.slice(0, 15));
+    this.levelBars = next;
+  }
   @LocalStorageProp('status') status: string = ''
   // Intent chosen by a mode chip while idle; applied when that take stops.
   // (InputSession.stopVoice carries polish/translate intents; RAW is ''.)
@@ -82,12 +96,7 @@ export struct ImeVoice {
     const slots = this.windowHeight < 108 ? 34 : 64;
     return Math.max(44, Math.min(72, this.windowHeight - slots));
   }
-  private ringSize(): number {
-    return this.micSize() + 14 + 22 * this.level01();
-  }
-  private ring2Size(): number {
-    return this.micSize() + 30 + 38 * this.level01();
-  }
+  // jvoiceh: 三圆环已由横向电平条取代（见 voiceLevelBar），不再保留 ringSize/ring2Size。
   // Right-slot ✕ is cancellable while recording/processing (Android packs
   // cancel into the single compact button: enabled = cancellable).
   private cancellable(): boolean {
@@ -106,8 +115,8 @@ export struct ImeVoice {
     this.upSwipe = false; this.swipeChoice = ''
   }
   private choiceLabel(): string {
-    return this.swipeChoice === 'polish' ? '润色' : this.swipeChoice === 'translate' ? '翻译' :
-      this.swipeChoice === 'hold' ? '保持' : '取消'
+    const c: string = this.liveChoice() || this.swipeChoice;
+    return c === 'polish' ? '润色' : c === 'translate' ? '翻译' : c === 'hold' ? '保持' : '取消'
   }
   // Android ImeVoiceTargetRow 同序四目标及其标注色（选中填充色）。
   private targetIds(): string[] { return ['polish', 'cancel', 'translate', 'hold'] }
@@ -243,12 +252,7 @@ export struct ImeVoice {
       if (this.processing()) {
         LoadingProgress().width(24).height(24).color(ImeTheme.label)
           .accessibilityText('正在识别')
-      } else if (this.recording()) {
-        Progress({ value: this.level01() * 100, total: 100, type: ProgressType.Ring })
-          .width(36).height(36).color(VOICE_RECORD_GREEN)
-          .style({ strokeWidth: 3 })
-          .accessibilityText('麦克风音量')
-      }
+      } // jvoiceh: 左槽不再画电平圆环，横向电平条统一在 voiceLevelBar 显示。
     }.width(44).height(44).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
   }
   /** Right slot: the one compact ✕ — Android's cancellable cancel button.
@@ -288,7 +292,7 @@ export struct ImeVoice {
           .layoutWeight(1).height(34).borderRadius(17)
           .backgroundColor(this.targetColor(id, this.liveSelected(id)))
           .border({ width: this.liveSelected(id) ? 2 : 1, color: this.liveSelected(id) ? Color.White : ImeTheme.separator })
-          .accessibilityText('上滑选择' + this.targetLabels()[index])
+          .accessibilityText(this.targetLabels()[index])
           .onAreaChange((_old: Area, area: Area) => this.measureTargetCell(index, area))
       }, (id: string) => 'voice-target-' + id)
     }.width('100%').height(34).padding({ left: 6, right: 6 }).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
@@ -304,17 +308,33 @@ export struct ImeVoice {
     this.voiceRects = next;
     this.publishTargetRects(next);
   }
+  /** jvoiceh: 横向电平条取代三圆环（Android LevelView 同口径：16 采样
+   * 中心对称竖条，最新值居中向两侧衰减）。数据来自 VoiceClient 的
+   * RMS level 回调（voiceLevel），无电平（系统听写/不支持）时全零、
+   * 条仍占位，不回退圆环。放在四格行之下、麦克风行之上，不拦截触摸。 */
+  @Builder voiceLevelBar() {
+    Row({ space: 3 }) {
+      ForEach(this.levelBars, (v: number, index: number) => {
+        Column().width(4).height(4 + 18 * Math.max(0, Math.min(1, v)))
+          .borderRadius(2)
+          .backgroundColor(index % 2 === 0 ? VOICE_RECORD_GREEN : '#4ADE80')
+          .opacity(0.35 + 0.65 * Math.max(0, Math.min(1, v)))
+      }, (v: number, index: number) => 'voice-level-' + index + '-' + v)
+    }.width('100%').height(24).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+      .accessibilityText('麦克风音量 ' + Math.round(this.level01() * 100))
+      .hitTestBehavior(HitTestMode.None)
+  }
   /** HM-V2: 录音状态条（下置，不占用上方三选的可达区域）。 */
   @Builder voiceStatusPill() {
     Row({ space: 6 }) {
       Text('●').fontSize('10vp').fontColor(Color.White)
       Text(this.locked ? '保持录音中 · 点麦克风结束'
         : (this.upSwipe || this.liveChoice() ? ('松手确认：' + this.choiceLabel())
-        : (this.phase === 'starting' ? '正在准备麦克风…' : '正在录音 · 上滑选择')))
+        : (this.phase === 'starting' ? '正在准备麦克风…' : '正在录音')))
         .fontSize('12vp').fontColor(Color.White).fontWeight(FontWeight.Medium).maxLines(1)
     }.height(24).padding({ left: 12, right: 12 }).borderRadius(12)
       .backgroundColor(VOICE_RECORD_GREEN)
-      .accessibilityText('正在录音，上滑选择取消、润色或翻译')
+      .accessibilityText(this.locked ? '保持录音中' : (this.liveChoice() ? ('松手确认：' + this.choiceLabel()) : '正在录音'))
       .hitTestBehavior(HitTestMode.None)
   }
   build() {
@@ -325,16 +345,22 @@ export struct ImeVoice {
     Column({ space: 6 }) {
       if (this.recording()) {
         this.voiceChoiceRow()
+        this.voiceLevelBar()
+        if (this.transcript) {
+          // jvoiceh: 实时 partial 未确认预览（面板内，非宿主预编辑）。
+          // API 23 无预览所有权回读（HarmonySpeechPreedit 原注释），故只
+          // 在面板显示、不调用 setPreviewTextSync；松手确认才由
+          // confirmVoice 一次上屏，取消/收键盘经 cancelVoice 清 voiceText 不留字。
+          Text(this.transcript).fontSize('12vp').fontColor(ImeTheme.secondary)
+            .textAlign(TextAlign.Center).maxLines(1).width('100%')
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .accessibilityText('未确认预览：' + this.transcript)
+        }
       }
       Row({ space: 12 }) {
         this.leftSlot()
         Stack({ alignContent: Alignment.Center }) {
-        if (this.recording()) {
-          Column().width(this.ring2Size()).height(this.ring2Size()).borderRadius(this.ring2Size() / 2)
-            .backgroundColor(VOICE_RECORD_GREEN).opacity(0.18)
-          Column().width(this.ringSize()).height(this.ringSize()).borderRadius(this.ringSize() / 2)
-            .backgroundColor(VOICE_RECORD_GREEN).opacity(0.3)
-        }
+        // jvoiceh: 录音圈环已删除，改上方横向电平条；麦克风圆点本身是控制按钮，保留。
         Button({ type: ButtonType.Circle }) {
           Column({ space: 2 }) {
             ImeToolIcon({ glyph: this.recording() ? 'square' : 'voice',
@@ -357,7 +383,9 @@ export struct ImeVoice {
         }.width(this.micSize()).height(this.micSize())
         this.rightSlot()
       }.alignItems(VerticalAlign.Center).justifyContent(FlexAlign.Center)
-      if (this.recording() && (!this.compact || this.windowHeight >= 108)) {
+      if (this.recording() && (this.phase === 'starting' || this.locked || this.upSwipe || this.liveChoice()) &&
+        (!this.compact || this.windowHeight >= 108)) {
+        // jvoiceh: 去掉常驻"正在录音·上滑选择"提示；仅准备/保持/悬停选择时显示状态条。
         this.voiceStatusPill()
       }
       if (this.canCopy()) {
