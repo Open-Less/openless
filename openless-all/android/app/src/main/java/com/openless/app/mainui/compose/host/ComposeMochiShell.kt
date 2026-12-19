@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
@@ -67,6 +68,7 @@ import com.openless.app.mainui.compose.routes.vocab.VocabularyRoute
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryEntry
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryScreen
+import com.openless.app.mainui.screens.MainUiCopy
 
 internal object ComposeHostGlobalNavigationContract {
     val labels = DockLabels(
@@ -160,25 +162,13 @@ private fun ComposeHostFallbackNotice(
     modifier: Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val tokens = OpenLessTheme.tokens
     val history = state.historySecondary
     val covered = state.history.detail != HistoryDetailPhase.Closed ||
         history?.detailOpen == true || history?.menuOpen == true ||
         history?.liftedRecordId != null || history?.selection?.isSelecting == true
     Column(modifier) {
         Box(Modifier.weight(1f).fillMaxWidth(), content = content)
-        if (!covered && (state.migrationNotice != null || state.connectionNotice != null)) {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(tokens.spacing.page),
-                verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
-            ) {
-                HostRecovery(state, onIntent)
-                OpenLessSemanticButton(
-                    label = "Return to Views",
-                    onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
-                )
-            }
-        }
+        if (!covered) ComposeHostChrome(state, onIntent, secondary = true)
     }
 }
 
@@ -219,7 +209,7 @@ private fun ComposeMochiShellContent(
         if (primary || settings || (route.id == PrimaryRouteId.HOME && (section != null || fromFab))) {
             Box(sourceModifier) {
                 if (primary) PrimaryBack(state, onIntent)
-                PrimaryContent(state, onIntent, { words = it }, { preferences = it }, wordList)
+                PrimaryContent(state, onIntent, primary, detail, { words = it }, { preferences = it }, wordList)
             }
         }
     }) {
@@ -274,6 +264,7 @@ private fun ComposeMochiShellContent(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
+                        }
                     }
                     return@Box
                 }
@@ -297,6 +288,8 @@ private fun ComposeMochiShellContent(
 private fun PrimaryContent(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
+    primary: Boolean,
+    detail: Boolean,
     openWords: (WordEntry) -> Unit,
     openSettings: (SettingsEntry) -> Unit,
     wordList: SaveableStateHolder,
@@ -310,6 +303,8 @@ private fun PrimaryContent(
     }
     Box(primaryLayer(state.primaryNavigation.fabMenuOpen)) {
         val registeredRoute = state.primaryNavigation.route.id
+        // A retained source is not the foreground, even if its notice is still current.
+        val showRecovery = primary && !state.primaryNavigation.fabMenuOpen
         if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES) {
             Column(modifier = Modifier.fillMaxSize()) {
                 StyleRoute(
@@ -318,7 +313,7 @@ private fun PrimaryContent(
                     onIntent = { value -> onIntent(ComposeHostIntent.Style(value)) },
                     modifier = Modifier.weight(1f),
                 )
-                ComposeHostChrome(state = state, onIntent = onIntent)
+                if (showRecovery) ComposeHostChrome(state = state, onIntent = onIntent)
             }
         } else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -329,7 +324,7 @@ private fun PrimaryContent(
                     modifier = Modifier.weight(1f),
                 )
                 SettingsLinks(openSettings) { onIntent(ComposeHostIntent.Overview(OverviewIntent.OpenHistory)) }
-                ComposeHostChrome(state = state, onIntent = onIntent)
+                if (showRecovery) ComposeHostChrome(state = state, onIntent = onIntent)
             }
         } else {
             Column(
@@ -438,7 +433,8 @@ private fun PrimaryContent(
                         Spacer(modifier = Modifier.weight(1f))
                     }
                 }
-                ComposeHostChrome(state = state, onIntent = onIntent)
+                // Only this branch mounts the primary HistoryScreen and its scrim.
+                if (showRecovery && !detail) ComposeHostChrome(state = state, onIntent = onIntent)
             }
         }
     }
@@ -503,20 +499,24 @@ private val InitialWordScroll = Saver<ScrollPositionPx, Int>(save = { 0 }, resto
 private fun ComposeHostChrome(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
+    secondary: Boolean = false,
 ) {
+    // CLOSED is itself a notice, even when a restored sheet or FAB is still in state.
+    if (state.connectionNotice == null && state.migrationNotice == null) return
     val tokens = OpenLessTheme.tokens
     Column(
         modifier = Modifier
+            .testTag("host.recovery")
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = tokens.spacing.page),
+            .padding(horizontal = tokens.spacing.page, vertical = if (secondary) tokens.spacing.page else 0.dp),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
         HostRecovery(state, onIntent)
         OpenLessSemanticButton(
-            label = "Return to Views",
+            label = MainUiCopy().text("返回原界面", "Return to original interface"),
             state = OpenLessComponentState(),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = if (secondary) Modifier else Modifier.fillMaxWidth(),
             onClick = { onIntent(ComposeHostIntent.ReturnToViews) },
         )
     }

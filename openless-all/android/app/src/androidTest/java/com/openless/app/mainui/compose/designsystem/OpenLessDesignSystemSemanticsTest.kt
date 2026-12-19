@@ -31,7 +31,9 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
+import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.bridge.LifecycleState
 import com.openless.app.mainui.compose.history.HistoryDetailPhase
 import com.openless.app.mainui.compose.history.HistoryIntent
 import com.openless.app.mainui.compose.history.HistorySemantics
@@ -42,6 +44,7 @@ import com.openless.app.mainui.compose.host.ComposeMochiShell
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryUiState
+import com.openless.app.mainui.screens.MainUiCopy
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -197,6 +200,94 @@ class OpenLessDesignSystemSemanticsTest {
         composeTestRule.onNodeWithText("Back").assertDoesNotExist()
     }
 
+    private val copy = MainUiCopy()
+    private val fallback = copy.text("返回原界面", "Return to original interface")
+    private val retry = copy.text("重试连接", "Retry connection")
+    private val dismiss = copy.text("知道了", "OK")
+
+    private fun assertRecoveryAbsent() {
+        composeTestRule.onNodeWithTag("host.recovery", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText(fallback, useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Return to Views", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test fun readyRootsHaveNoRecoveryButStaleHistoryDoesNotHideAnActualFailure() {
+        val host = mutableStateOf(ComposeHostState())
+        composeTestRule.setContent { ComposeMochiShell(host.value, {}) }
+        for ((route, destination) in listOf(
+            "overview" to PrimaryNavigationRoute.Home,
+            "vocabulary" to PrimaryNavigationRoute.Vocabulary,
+            "style" to PrimaryNavigationRoute.Styles(),
+            "settings" to PrimaryNavigationRoute.Settings,
+            "history" to PrimaryNavigationRoute.History(),
+        )) {
+            val ready = ComposeHostState(
+                Issue14UiState(route = route, connection = ConnectionState.READY),
+                PrimaryNavigationState(destination),
+            )
+            composeTestRule.runOnIdle { host.value = ready }
+            assertRecoveryAbsent()
+            val failed = ready.copy(hostError = "start", history = if (route == "history") ready.history
+                else HistoryUiState(detail = HistoryDetailPhase.Loading("old")))
+            composeTestRule.runOnIdle { host.value = failed }
+            composeTestRule.onNodeWithText(retry).assertHasClickAction()
+            composeTestRule.onNodeWithText(fallback).assertHasClickAction().assertIsEnabled()
+        }
+    }
+
+    @Test fun connectingAndMigrationOnlyKeepTheirOwnActionsAndYieldToTheFab() {
+        val connecting = ComposeHostState(Issue14UiState(connection = ConnectionState.CONNECTING))
+        val host = mutableStateOf(connecting)
+        val intents = mutableListOf<ComposeHostIntent>()
+        composeTestRule.setContent { ComposeMochiShell(host.value, { intents.add(it) }) }
+        composeTestRule.onNodeWithText(copy.text("正在连接数据服务…", "Connecting to data service…"))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate))
+        composeTestRule.onNodeWithText(fallback).assertIsEnabled()
+        composeTestRule.onNodeWithText(retry).assertDoesNotExist()
+        val notice = ComposeHostState(migrationNotice = "Migration notice")
+        composeTestRule.runOnIdle { host.value = notice.copy(primaryNavigation = notice.primaryNavigation.copy(fabMenuOpen = true)) }
+        assertRecoveryAbsent()
+        composeTestRule.onNodeWithText("Migration notice", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.runOnIdle { host.value = notice }
+        composeTestRule.onNodeWithText("Migration notice").assertExists()
+        composeTestRule.onNodeWithText(fallback).assertIsEnabled()
+        composeTestRule.onNodeWithText(dismiss).performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.runOnIdle {
+            assertEquals(1, intents.count { it == ComposeHostIntent.DismissMigrationNotice })
+            host.value = notice.copy(migrationNotice = null)
+        }
+        assertRecoveryAbsent()
+    }
+
+    @Test fun terminalHostIgnoresRestoredForegroundAndOnlyOffersRollback() {
+        val host = ComposeHostState(
+            bridge = Issue14UiState(route = "history", connection = ConnectionState.FAILED),
+            primaryNavigation = PrimaryNavigationState(PrimaryNavigationRoute.History(), fabMenuOpen = true),
+            historySecondary = HistorySecondaryUiState(detailOpen = true),
+            history = HistoryUiState(detail = HistoryDetailPhase.Loading("row")),
+            hostError = "cleanup", migrationNotice = "Migration notice", recoveryClosed = true,
+        )
+        val intents = mutableListOf<ComposeHostIntent>()
+        composeTestRule.setContent { ComposeMochiShell(host, { intents.add(it) }) }
+        composeTestRule.onNodeWithTag(HistorySemantics.DETAIL_SHEET, useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText(copy.text("无法继续，请返回原界面。", "Can't continue here. Return to the original interface.")).assertExists()
+        composeTestRule.onNodeWithText(retry).assertDoesNotExist()
+        composeTestRule.onNodeWithText(dismiss).assertDoesNotExist()
+        composeTestRule.onNodeWithText(fallback).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.runOnIdle { assertEquals(listOf(ComposeHostIntent.ReturnToViews), intents) }
+    }
+
+    @Test fun explicitDeveloperRollbackStillDispatchesWithoutARecoveryNotice() {
+        val host = ComposeHostState(Issue14UiState(route = "settings"), PrimaryNavigationState(PrimaryNavigationRoute.Settings))
+        val intents = mutableListOf<ComposeHostIntent>()
+        composeTestRule.setContent { ComposeMochiShell(host, { intents.add(it) }) }
+        assertRecoveryAbsent()
+        composeTestRule.onNodeWithText("Developer").performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.onNodeWithText("Debug renderer").performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.onNodeWithText("Return to Views").performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.runOnIdle { assertEquals(1, intents.count { it == ComposeHostIntent.ReturnToViews }) }
+    }
+
     @Test fun canceledEdgeAndCanceledKeyKeepNestedRendererThenBackPopsOnlyOneLevel() {
         lateinit var view: View
         val host = ComposeHostState(Issue14UiState(route = "settings"), PrimaryNavigationState(PrimaryNavigationRoute.Settings))
@@ -234,15 +325,44 @@ class OpenLessDesignSystemSemanticsTest {
         composeTestRule.runOnIdle { assertEquals(false, ComposeHostIntent.ReturnToViews in intents) }
     }
 
+    @Test fun secondaryHistoryModesRemoveRecoveryUntilDismissed() {
+        val secondary = HistorySecondaryUiState()
+        val base = ComposeHostState(historySecondary = secondary, hostError = "start")
+        val host = mutableStateOf(base)
+        composeTestRule.setContent { ComposeMochiShell(host.value, {}) }
+        for (covered in listOf(
+            secondary.copy(menuOpen = true),
+            secondary.copy(liftedRecordId = "row"),
+            secondary.copy(selection = secondary.selection.copy(isSelecting = true)),
+            secondary.copy(detailOpen = true),
+        )) {
+            composeTestRule.onNodeWithText(fallback).assertIsEnabled()
+            composeTestRule.runOnIdle { host.value = base.copy(historySecondary = covered) }
+            assertRecoveryAbsent()
+            composeTestRule.onNodeWithText(retry, useUnmergedTree = true).assertDoesNotExist()
+            composeTestRule.runOnIdle { host.value = base }
+        }
+        composeTestRule.onNodeWithText(retry).assertIsEnabled()
+    }
+
     @Test fun bothHistoryHostsKeepOneDismissibleSheet() {
-        val base = ComposeHostState(Issue14UiState(route = "history"), PrimaryNavigationState(PrimaryNavigationRoute.History()))
+        val base = ComposeHostState(
+            Issue14UiState(route = "history", connection = ConnectionState.FAILED, lifecycle = LifecycleState.STARTED),
+            PrimaryNavigationState(PrimaryNavigationRoute.History()), migrationNotice = "Migration notice",
+        )
         val host = mutableStateOf(base)
         val intents = mutableListOf<ComposeHostIntent>()
         composeTestRule.setContent { ComposeMochiShell(host.value, { intents.add(it) }) }
         for (secondary in listOf(null, HistorySecondaryUiState())) {
+            composeTestRule.runOnIdle { host.value = base.copy(historySecondary = secondary) }
+            composeTestRule.onNodeWithText(fallback).requestFocus()
             composeTestRule.runOnIdle {
                 host.value = base.copy(historySecondary = secondary?.copy(detailOpen = true),
                     history = HistoryUiState(detail = HistoryDetailPhase.Loading("row")))
+            }
+            assertRecoveryAbsent()
+            for (text in listOf(retry, dismiss, "Migration notice", copy.text("数据服务暂时不可用。", "Data service unavailable."))) {
+                composeTestRule.onNodeWithText(text, useUnmergedTree = true).assertDoesNotExist()
             }
             composeTestRule.onNodeWithTag(HistorySemantics.DETAIL_SCRIM).performTouchInput { click(Offset(width / 2f, height / 12f)) }
             composeTestRule.runOnIdle {
@@ -251,6 +371,15 @@ class OpenLessDesignSystemSemanticsTest {
                 host.value = base.copy(historySecondary = secondary)
             }
             composeTestRule.onNodeWithTag(HistorySemantics.DETAIL_SHEET).assertDoesNotExist()
+            composeTestRule.onNodeWithText("Migration notice").assertExists()
+            composeTestRule.onNodeWithText(retry).performSemanticsAction(SemanticsActions.OnClick)
+            composeTestRule.onNodeWithText(dismiss).performSemanticsAction(SemanticsActions.OnClick)
+            composeTestRule.onNodeWithText(fallback).performSemanticsAction(SemanticsActions.OnClick)
+            composeTestRule.runOnIdle {
+                assertEquals(listOf(ComposeHostIntent.Retry, ComposeHostIntent.DismissMigrationNotice, ComposeHostIntent.ReturnToViews),
+                    intents.filter { it == ComposeHostIntent.Retry || it == ComposeHostIntent.DismissMigrationNotice || it == ComposeHostIntent.ReturnToViews })
+                intents.clear()
+            }
         }
     }
 }
