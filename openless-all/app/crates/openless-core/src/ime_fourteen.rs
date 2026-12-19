@@ -397,6 +397,7 @@ pub fn t9_with_vocabulary(
     // Full-input word and whole-sentence matches are exact regardless of their tier length,
     // and must compete with prefix predictions on the same frequency scale.
     let lock_prefix = (!lock.is_empty()).then(|| format!("{lock}'"));
+    let mut exact: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     if let Some(pieces) = vocabulary.pieces.get(raw) {
         for (frequency, query) in pieces {
             if let Some(prefix) = &lock_prefix {
@@ -404,6 +405,7 @@ pub fn t9_with_vocabulary(
                     continue;
                 }
             }
+            exact.insert(query.clone());
             if let Some((old, _)) = reachable
                 .iter_mut()
                 .find(|(_, q)| q.as_str() == query.as_str())
@@ -419,8 +421,13 @@ pub fn t9_with_vocabulary(
             .into_iter()
             .map(|(frequency, query)| (piece_score(&query, frequency, vocabulary), query)),
     );
+    // A complete approved word/sentence for the whole digit string leads the query list:
+    // per-piece bonuses on multi-word segmentations must not bury the exact whole match.
     scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
+        exact
+            .contains(&b.1)
+            .cmp(&exact.contains(&a.1))
+            .then(b.0.cmp(&a.0))
             .then(a.1.matches('\'').count().cmp(&b.1.matches('\'').count()))
             .then(a.1.cmp(&b.1))
     });
@@ -648,6 +655,18 @@ mod tests {
             .queries
             .iter()
             .all(|q| q == "qiu" || q.starts_with("qiu'")));
+    }
+    #[test]
+    fn t9_exact_whole_sentence_precedes_split_words() {
+        // 9426924 matches both the approved whole word xianzai (xian'zai) and the
+        // much more frequent split xi'an'zai; the whole-match query must lead.
+        let vocab = T9Vocabulary::new_with_long(
+            [("xi", 1_000_000), ("an", 1_000_000), ("zai", 1_000_000)],
+            [("xianzai", 10)],
+        );
+        let plan = t9_with_vocabulary("9426924", "", &vocab).unwrap();
+        assert_eq!(plan.queries[0], "xian'zai");
+        assert!(plan.queries.contains(&"xi'an'zai".into()));
     }
     #[test]
     fn scripts() {

@@ -174,6 +174,17 @@ fn nine_key_mixed_and_prefix() {
     assert!(query(&d, "hel", FULL).choices[0].completion);
 }
 #[test]
+fn nine_key_prefix_keeps_word_completions_after_exact_posting() {
+    let d = data();
+    // "64" already has the exact single-character posting 你; it must still
+    // offer the frequent two-syllable completion 你好 for the same digit prefix.
+    let r = query(&d, "64", Mode::Nine);
+    assert!(r
+        .choices
+        .iter()
+        .any(|c| c.text == "你好" && c.completion && c.bytes == (0..2)));
+}
+#[test]
 fn literal_edges_keep_byte_offsets_until_transaction_publication() {
     let d = data();
     let raw = "AI2🙂ni";

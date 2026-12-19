@@ -347,7 +347,11 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             let key = raw.get(at).map(u8::to_ascii_lowercase);
             let confirm = wubi && raw[at..] == *b" ";
             if at > start && (!wubi || key.is_none() || confirm) {
-                if key.is_none() && !correction && (wubi || node.postings().next().is_none()) {
+                // T9 digits have no exact syllable spelling: an exact posting on this node
+                // must not hide longer common-word completions for the same digit prefix.
+                let completion_gate =
+                    wubi || mode == Mode::Nine || node.postings().next().is_none();
+                if key.is_none() && !correction && completion_gate {
                     node.tails(floor, |word, frequency| {
                         if source == Kind::English && !english_allowed(req, start, at, word) {
                             return floor;
