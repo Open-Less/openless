@@ -259,6 +259,10 @@ export struct ImeKey {
   // Stroke panel keys are flat, wider-radius caps (ImeActionButton), not keycaps.
   @Prop flat: boolean = false
   @Prop radius: number = ImeMetrics.RADIUS
+  // HM-X3: Xiaoyi-style letter caps — painted slightly shorter vertically
+  // (92% of the row, centred by the untouched full-height hit box), so the
+  // letter rows need not align strictly with the bigger command keys.
+  @Prop compactCap: boolean = false
   // The numeric layer's return-to-main-keyboard key carries the green accent
   // cap (HM-Fix-3); the enter key beside it stays a plain cap.
   @Prop numericEnter: boolean = false
@@ -354,13 +358,18 @@ export struct ImeKey {
   // a floor, so the enlarged glyphs never shrink away on a short keyboard.
   // glyphScale 0 (legacy call sites with no height) keeps the design size.
   private glyphScaleOf(): number {
-    return this.glyphScale > 0 ? ImeMetrics.glyphScaleFor(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 1
+    const base: number = this.glyphScale > 0 ? ImeMetrics.glyphScaleFor(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 1
+    // HM-X3: Xiaoyi-style larger delete/enter icons (+18%) so the two command
+    // keys read clearly bigger than the letter caps.
+    return base * 1.18
   }
   private glyphSize(): number {
     const base: number = this.glyphScale > 0 ? ImeMetrics.scaled(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : this.labelSize
-    // HM-W2: tighten the primary glyph ~6% on every cap (letters, digits,
-    // words, punctuation) so the keys read refined instead of oversized.
-    return Math.round(base * 0.94 * 10) / 10
+    // HM-W2: tighten the primary glyph on every cap (letters, digits, words,
+    // punctuation) so the keys read refined instead of oversized.
+    // HM-X3: Xiaoyi-style slightly smaller glyphs — 10% down from the design
+    // size (was 6%).
+    return Math.round(base * 0.9 * 10) / 10
   }
   private hintSize(): number {
     return this.glyphScale > 0 ? ImeMetrics.hintFor(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.HINT
@@ -932,7 +941,7 @@ export struct ImeKey {
       // rather than as a separate bar glued under the glyph.
       Stack() {
         this.face()
-      }.width('100%').height('100%').borderRadius(this.capRadius()).backgroundColor(this.cap())
+      }.width('100%').height(this.compactCap ? '92%' : '100%').borderRadius(this.capRadius()).backgroundColor(this.cap())
       .border({ width: this.flat ? 0 : 0.5, color: this.capStroke() })
       .shadow(this.capShadowOptions())
       .translate({ y: this.pressed && !this.flat ? 1 : 0 })
@@ -1050,7 +1059,8 @@ export struct ImeBottomRow {
       // (ImeTheme.accent via '#1CC58E'), carrying the drawn arrow glyph,
       // never a word (never "返回"). The host enterLabel only drives
       // accessibility text.
-      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.6, glyphScale: this.keyScale(), enterGlyph: true,
+      // HM-X3: Xiaoyi-style bigger enter cap (weight 1.6 -> 1.9).
+      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.9, glyphScale: this.keyScale(), enterGlyph: true,
         color: '#1CC58E',
         tap: () => session.enter() })
     }.width('100%').height(this.h)

@@ -178,7 +178,7 @@ export struct ImeQwertyKeyboard {
         legend: this.legend(key), preview: true, slideChoices: true,
         onChoice: (value: string) => this.inputChoice(value),
         edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: ImeMetrics.LETTER,
-        glyphScale: this.keyScale(),
+        glyphScale: this.keyScale(), compactCap: true,
         arbiter: this.arbiter, code: key, keyId: slot ? `${slot}:${key}` : key,
         tap: () => this.typeLetter(key) })
     })
@@ -236,7 +236,8 @@ export struct ImeQwertyKeyboard {
         weight: 0.8, glyphScale: this.keyScale(), tap: () => session.insertSymbol(this.zh ? '。' : '.') })
       ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(),
         tap: () => { this.panel = '数字' } })
-      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.2, enterGlyph: true, color: '#1CC58E',
+      // HM-X3: split-mode enter cap enlarged like the full-width one.
+      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.55, enterGlyph: true, color: '#1CC58E',
         glyphScale: this.keyScale(), tap: () => session.enter() })
     }.width('100%').layoutWeight(1)
   }
@@ -262,7 +263,8 @@ export struct ImeQwertyKeyboard {
         }.width('100%').layoutWeight(1)
         Row({ space: ImeMetrics.GAP }) {
           this.letters('vbnm', '_:;?', 'R')
-          ImeKey({ label: '⌫', weight: 1, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => session.backspace() })
+          // HM-X3: bigger split-mode delete cap (weight 1 -> 1.35).
+          ImeKey({ label: '⌫', weight: 1.35, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => session.backspace() })
         }.width('100%').layoutWeight(1)
       }
     }.width('45%').height('100%')
@@ -329,7 +331,8 @@ export struct ImeQwertyKeyboard {
         ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.5,
           shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => this.changeCase() })
         this.letters('zxcvbnm', "'/-_:;?", '')
-        ImeKey({ label: '⌫', weight: 1.5, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => session.backspace() })
+        // HM-X3: bigger delete cap (weight 1.5 -> 1.85); rows need not align strictly.
+        ImeKey({ label: '⌫', weight: 1.85, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => session.backspace() })
       }.height(this.rowHeight()).width('100%')
     }.width('100%')
     .onAreaChange((_old: Area, area: Area) => { this.gridWidth = Number(area.width) })
