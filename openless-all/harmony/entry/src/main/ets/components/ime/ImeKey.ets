@@ -16,7 +16,10 @@ const IME_FONT: string = 'HarmonyOS Sans'
 // the command coordinates).
 const SPACE_PATH_BOX_W: number = 76
 const SPACE_PATH_BOX_H: number = 26
-const SPACE_PATH_COMMANDS: string = 'M6 6 V14 A6 6 0 0 0 12 20 H64 A6 6 0 0 0 70 14 V6'
+const SPACE_PATH_COMMANDS: string = 'M6 10 V14 A5 5 0 0 0 11 19 H65 A5 5 0 0 0 70 14 V10'
+// hm-icons: 键盘切换(modeTap)键面经纬网地球,24 网格与工具 system/modes 同坐标
+// (安卓 ImeIcons.kt:69)。键面小盒内用 scalePathCommands 等比缩放(px 坐标)。
+const MODE_GLOBE_COMMANDS: string = 'M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12 Z M8 12 A4 9 0 1 0 16 12 A4 9 0 1 0 8 12 Z M3 12 H21 M5 7 H19 M5 17 H19'
 const ENTER_PATH_COMMANDS: string = 'M36 3.5 V16.5 A6.5 6.5 0 0 1 29.5 23 H4 M11.5 15.5 L4 23 L11.5 30.5'
 const DELETE_PATH_COMMANDS: string = 'M12.5 2 H37.5 V28 H12.5 L2.5 15 Z M21 9.5 L30 20.5 M30 9.5 L21 20.5'
 
@@ -414,6 +417,12 @@ export struct ImeKey {
   }
   private spaceTroughHeight(): number {
     return SPACE_PATH_BOX_H * this.spaceTroughScale()
+  }
+  // hm-icons: modeTap 地球键面尺寸——随键盘高缩放(glyphScaleOf 0.85 地板与回车/删除同源),钳在键高约 62% 内不溢出窄键。
+  private modeGlobeSize(): number {
+    const base: number = 24 * this.glyphScaleOf()
+    const capped: number = this.anchorHeight > 0 ? this.anchorHeight * 0.62 : base
+    return Math.min(base, Math.max(15, capped))
   }
 
   /** Android paints the secondary glyph in the top-right corner, not above the letter. */
@@ -829,7 +838,16 @@ export struct ImeKey {
   }
 
   @Builder face() {
-    if (this.deleteSteps >= 0) {
+    if (this.modeTap) {
+      // hm-icons: 键盘切换键面改经纬网地球(仅绘制,滑选/模式浮层/无障碍文案不变)。此前底行键一直显示文字「键盘」,与本轮“地球”要求不符。路径坐标 px(SDK path.d.ts:172 commands,SVG px),24 网格等比缩放进键面盒;线宽 1.35vp 与工具图标减细后同族(1.25vp 基准,键面略放大保证可读)。
+      Stack({ alignContent: Alignment.Center }) {
+        Path().width(this.modeGlobeSize()).height(this.modeGlobeSize())
+          .commands(scalePathCommands(MODE_GLOBE_COMMANDS, this.getUIContext().vp2px(this.modeGlobeSize() / 24)))
+          .stroke(this.ink()).strokeWidth(1.35 * this.glyphScaleOf()).strokeLineCap(LineCapStyle.Round)
+          .strokeLineJoin(LineJoinStyle.Round)
+          .fill(Color.Transparent)
+      }.width('100%').height('100%')
+    } else if (this.deleteSteps >= 0) {
       // HM-R5: explicit centre alignment so the delete-count label sits
       // strictly mid-cap both axes (not dependent on the outer Stack default).
       Stack({ alignContent: Alignment.Center }) {
@@ -878,7 +896,7 @@ export struct ImeKey {
         // 2.4vp stroke) so the icons really render at the demanded size.
         Path().width(this.spaceTroughWidth()).height(this.spaceTroughHeight())
           .commands(scalePathCommands(SPACE_PATH_COMMANDS, this.getUIContext().vp2px(this.spaceTroughScale())))
-          .stroke(this.ink()).strokeWidth(2.4 * this.spaceTroughScale()).strokeLineCap(LineCapStyle.Round)
+          .stroke(this.ink()).strokeWidth(1.7 * this.spaceTroughScale()).strokeLineCap(LineCapStyle.Round)
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
       }.width('100%').height('100%')

@@ -1093,7 +1093,27 @@ export struct ImeKeyboardResizeOverlay {
    *  preview outline. Left/right are inset 14vp to avoid the system back
    *  gesture hot zone near the screen edges. */
   private topBarY(): number { return this.previewRectY() }
-  private bottomBarY(): number { return this.previewRectY() + this.previewRectH() - 18 }
+  // r8-height 停靠底部避让：浮动形态整窗在系统导航条之上，底手柄仍贴窗底；
+  // 固定形态 adjustPanelRect 把窗底锚到物理屏底（SDK @ohos.inputMethodEngine
+  // PanelRect，固定态高≤70%屏高），系统三键/手势条绘制在最上层压住窗底——
+  // 底手柄若贴窗底会被导航条遮挡/抢触（与导航条冲突）。故停靠时把底手柄
+  // 上移 bottomOff + 导航预留（手柄高 18 + 6 间隙 = 24vp，三键条约 28-48vp
+  // 区间的下限保护；手势条更矮亦被覆盖），且不超过预览框 45% 高以保可达。
+  // 仅改手柄落位，不改 boxBottom/persist 口径，松手仍按原距底落盘。
+  private bottomBarY(): number {
+    const y = this.previewRectY() + this.previewRectH() - 18
+    if (this.floating() || this.voice()) return y
+    const lift = Math.max(0, this.bottomOffVp()) + 24
+    const floorY = this.previewRectY() + Math.max(0, this.previewRectH() * 0.45)
+    return Math.max(floorY, y - lift)
+  }
+  // r8-height: 停靠预览当前距底（拖动时用 boxBottom，空闲用已发布距底）。
+  // 以 @LocalStorageProp 同源读取失败时回退 0，不引入新存储键。
+  private bottomOffVp(): number {
+    if (this.dragging) return this.boxBottom
+    const v = Number(imeStorage.get<number>('keyboardBottomOffset') || 0)
+    return Number.isFinite(v) ? Math.max(0, v) : 0
+  }
   private leftBarX(): number { return this.previewRectX() - 9 + 14 }
   private rightBarX(): number { return this.previewRectX() + this.previewRectW() - 9 - 14 }
   @Builder edgeBar(edge: string) {

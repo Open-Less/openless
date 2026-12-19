@@ -9,8 +9,15 @@
  * Path.commands box (see scaleGlyphCommands).
  */
 export function imeToolGlyph(id: string): string {
-  if (id === 'layout' || id === 'modes' || id === 'inputMethods') {
+  if (id === 'layout' || id === 'inputMethods') {
     return 'M2 5 H22 V19 H2 Z M5.5 9 H7 M9.5 9 H11 M13.5 9 H15 M17.5 9 H19 M5.5 13 H7 M9.5 13 H11 M13.5 13 H15 M17.5 13 H19 M8 16 H16';
+  }
+  if (id === 'modes') {
+    // hm-icons: 键盘切换改经纬网地球——与 system 同款经纬球(圆+经线椭圆
+    // +赤道+双纬线),原键阵列方框在工具页/编辑器里与 layout/inputMethods
+    // 长得一样分不出是“切换”。安卓 ImeIcons "system" 同网格同坐标
+    // (ImeIcons.kt:69, RectF 8,3-16,21 / 线 3-21@12, 5-19@7,17)。
+    return 'M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12 Z M8 12 A4 9 0 1 0 16 12 A4 9 0 1 0 8 12 Z M3 12 H21 M5 7 H19 M5 17 H19';
   }
   if (id === 'kaomoji' || id === 'emoji') {
     return 'M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12 Z M9 9.5 V10.8 M15 9.5 V10.8 M7.5 13.8 Q12 18 16.5 13.8';

@@ -151,6 +151,19 @@ struct Candidates {
       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       .backgroundColor($r('app.color.ime_candidate_chip')).borderRadius(10)
   }
+  // [grid] 展开网格分隔线对齐安卓 CandidateGrid.onDraw：1dp 级发丝线
+  // (max(1px,density)) + palette.separator ⇒ 鸿蒙取本仓既有惯例
+  // 0.5vp + ImeTheme.separator (ImeKey 键帽边/.border 同量)；横线=每行底
+  // (含最后一行，安卓 "last row keeps its bottom rule")，竖线=列边界且
+  // 不穿跨格内部——鸿蒙展开格为普通 cell() 宽或整行 wide()，无 2/3 格跨度，
+  // 故每格只画 left+bottom 两边：相邻格共享同一物理竖线(right 边不画，防
+  // 1vp 双线发虚)，整行格只有底横线、正对其内部不切竖线，与安卓等价。
+  // 依据(华为官方公开文档检索)：ArkUI border() 支持 EdgeWidths 分边宽
+  // (left/right/top/bottom) + EdgeColors 分边色 (API9+，开发者联盟
+  // 「border 边框属性」条：width 各边独立)，Stroke 已含 LineCapStyle。
+  private gridBorder(): EdgeWidths {
+    return this.expanded ? { left: 0.5, bottom: 0.5 } : { left: 0, bottom: 0 }
+  }
   @Builder items() {
     ForEach(this.visibleLabels(), (item: CandidateItem) => {
       if (this.expanded) {
@@ -161,12 +174,14 @@ struct Candidates {
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
             .width('100%').constraintSize({ minHeight: 46 })
             .padding({ left: 5, right: 5, top: 6, bottom: 6 })
+            .border({ width: this.gridBorder(), color: ImeTheme.separator })
         } else {
           Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.accent : ImeTheme.label)
             .textAlign(TextAlign.Center).onClick(() => this.choose(item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
             .width(this.cell()).height(46).padding({ left: 5, right: 5 })
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .border({ width: this.gridBorder(), color: ImeTheme.separator })
         }
       } else {
         this.chip(item.text, item.index)
@@ -332,7 +347,11 @@ export struct ImeHeaderBar {
   @Link raisedPanel: string
   private headerHeight(): number { return this.panel === '候选' ? PREEDIT_HEIGHT : HEADER_HEIGHT }
   @LocalStorageProp('preedit') @Watch('compositionChanged') draft: string = ''
-  @LocalStorageProp('draftCursor') cursor: number = -1
+  // Candidate r8: watch the caret itself — caret moves that do not change
+  // the draft text (tap-to-move, actor setDraftCursor) must still repaint
+  // the Rect and scroll it into view; previously only compositionChanged
+  // ran followCaret(), so a moved caret could sit off-viewport invisible.
+  @LocalStorageProp('draftCursor') @Watch('caretChanged') cursor: number = -1
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('actorRows') rows: LiveRow[] = []
   @LocalStorageProp('candidates') words: string[] = []
@@ -426,6 +445,7 @@ export struct ImeHeaderBar {
       this.panel = this.panel === spec.panel ? '' : spec.panel
     }
   }
+  private caretChanged(): void { this.followCaret() }
   private compositionChanged(): void {
     if (!this.draft && this.panel === '候选') this.panel = ''
     // HM-T1: a new composition only resets the scroll. Measured per-character
@@ -445,6 +465,10 @@ export struct ImeHeaderBar {
     return this.words.length > 0
   }
   @State private pillScroll: number = 0
+  // Candidate r8: viewport left edge in window vp (onAreaChange
+  // globalPosition.x); 0 until first measured — pillTouch then falls back
+  // to the component-local touch x.
+  private pillViewportLeft: number = 0
   private mapCache: PinyinDisplayMap | null = null
   private mapFor: string = ''
   // Display text with ' separators (never spaces) plus the caret translation
@@ -523,10 +547,23 @@ export struct ImeHeaderBar {
     if (this.pillDownX >= 0 && (Math.abs(first.x - this.pillDownX) > 10 || Math.abs(first.y - this.pillDownY) > 10)) { this.pillDownX = -1; return }
     this.pillDownX = -1
     const p = first
-    // first.x is relative to the Scroll viewport (the component that binds
-    // onTouch); adding the current scroll offset converts it to the same
-    // content coordinate system caretX()/bounds are measured in.
-    const x = p.x + this.pillScroll
+    // Candidate r8: precise tap coordinates. SDK common.d.ts: TouchObject.x
+    // is "in the component coordinate system of the event-responsive
+    // component" (the Scroll viewport, NOT scrolled content), while
+    // windowX is in the current application window in vp. The caret is
+    // drawn at caretX()-pillScroll inside the viewport, so the tapped
+    // content position needs BOTH the live scroll offset (which
+    // pillScroll tracks via onDidScroll, but lags one frame behind a
+    // programmatic followCaret scrollTo) AND the viewport's own live
+    // position in the window: x = (touch.windowX - viewportLeft) +
+    // liveScrollX. viewportLeft comes from onAreaChange globalPosition
+    // (vp, same system as windowX — cf. ImeKey.measure / ImeTouchArbiter).
+    // Fall back to the component-local x when the anchor is unmeasured.
+    const liveScroll = this.pinyinScroller.currentOffset().xOffset
+    const localX = this.pillViewportLeft > 0
+      ? (p.windowX - this.pillViewportLeft)
+      : p.x
+    const x = localX + liveScroll
     const chars = Array.from(this.displayMap().display)
     const bounds: number[] = [0]
     let acc = 0
@@ -590,6 +627,12 @@ export struct ImeHeaderBar {
           .onDidScroll(() => { this.pillScroll = this.pinyinScroller.currentOffset().xOffset })
           .onAreaChange((_previous: Area, current: Area) => {
             const w = Number(current.width)
+            // Candidate r8: record the viewport's left edge in window
+            // coordinates (vp) so pillTouch can convert touch.windowX
+            // into viewport-local coordinates independent of the
+            // component-local x, which the Scroll reports pre-scroll.
+            const left = Number(current.globalPosition.x)
+            if (Number.isFinite(left)) this.pillViewportLeft = left
             if (Number.isFinite(w) && w > 0 && Math.abs(w - this.pillViewport) > 0.5) {
               this.pillViewport = w
               this.followCaret()
@@ -598,7 +641,12 @@ export struct ImeHeaderBar {
           .onTouch((e: TouchEvent) => this.pillTouch(e))
         Rect().width(1.6).height(PREEDIT_HEIGHT - 4)
           .fill(ImeTheme.accent)
-          .position({ x: this.caretX() - this.pillScroll - 0.8, y: 2 })
+          // Candidate r8: position the caret from the LIVE scroll offset,
+          // not the @State mirror (which only refreshes on onDidScroll and
+          // lags a programmatic followCaret scrollTo by a frame, drawing
+          // the caret one scroll-step away from the glyphs). The mirror
+          // still drives tap mapping fallback; currentOffset() is exact.
+          .position({ x: this.caretX() - this.pinyinScroller.currentOffset().xOffset - 0.8, y: 2 })
           .opacity(this.caretOnScreen() ? 1 : 0)
           .hitTestBehavior(HitTestMode.None)
           .accessibilityText('拼音光标')
@@ -650,7 +698,24 @@ export struct ImeHeaderBar {
           Row() {
             if (!this.hasCandidates()) this.brandSlot(38)
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
-            Text('⌄').fontSize(22).width(44).height(CANDIDATE_HEIGHT).textAlign(TextAlign.Center)
+            // [grid] 右展开图标对齐安卓 ExpandChevronButton：44dp 定宽槽 +
+            // 居中描边 chevron(半宽6dp/半高3.2dp/粗2dp/圆端圆角/secondaryText)。
+            // 原字体字形 '⌄'(22vp) 墨迹由字形决定、低居中——本文件 brand()
+            // 已自述 "the font's small ⌄ ink sits low in its line box" —— 故改
+            // 绘制 Path：24 单位盒内 ∨ 折线 M6 8.8 L12 15.2 L18 8.8 与安卓
+            // (cx±6, cy∓3.2)→(cx, cy±3.2) 同形，commands 按 vp2px 缩放(同
+            // brand()/hide chevron 惯例)，粗 2vp、secondary 色、圆端圆角。
+            // 槽高 CANDIDATE_HEIGHT(36) 全条高、图标严格居中即"上移"到条中线，
+            // 不再随字体行盒下沉。展开态(panel==='候选')本条被整行替换，故
+            // 反向收起图标见 ImeExpandedCandidates.rightRail() 首钮。
+            Stack({ alignContent: Alignment.Center }) {
+              Path().width(24).height(24)
+                .commands(scaleHeaderPathCommands('M6 8.8 L12 15.2 L18 8.8', this.getUIContext().vp2px(1)))
+                .stroke(ImeTheme.secondary).strokeWidth(2)
+                .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round)
+                .fill(Color.Transparent)
+            }.width(44).height(CANDIDATE_HEIGHT)
+              .accessibilityText('展开候选')
               .onClick(() => { this.panel = '候选' })
           }.height(CANDIDATE_HEIGHT).width('100%')
         } else if (!this.panel && (this.hasCandidates() || this.otp)) {

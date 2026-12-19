@@ -13,7 +13,7 @@ import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyb
 import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
 import { ImeFunctionPanels, ImeKeyboardResizeOverlay, ImeVoice, AssistantPanel, RemoteComputerPanel } from '../components/ime/ImeFunctionPanels'
 import { panelLayout, BOTTOM_SAFE_INSET_VP, raisedExtensionHeight } from '../inputmethod/PanelLayout'
-import { HEADER_HEIGHT, CANDIDATE_HEIGHT, PREEDIT_HEIGHT } from '../inputmethod/KeyboardMetrics'
+import { HEADER_HEIGHT, CANDIDATE_HEIGHT, PREEDIT_HEIGHT, PILL_RAISE_VP } from '../inputmethod/KeyboardMetrics'
 import { imeStorage, inputSession } from '../inputmethod/InputSession'
 
 /** HM-W2: candidate presentation is batched onto the native frame callback,
@@ -257,7 +257,17 @@ struct InputMethodPanel {
   }
   private fixed(): boolean { return this.mode !== 'floating' && this.mode !== 'voice' }
   private sidePad(): number { return this.fixed() ? Math.max(0, this.sideInset) : 0 }
+  // Candidate r8: the raised-pill band is real window height but paints
+  // fully transparent (see the spacer below) — it is a see-through
+  // reservation, not panel ground, so no grey placeholder shows above the
+  // candidates when there is no draft (and PanelLayout's avoid line sits
+  // below the band, so the host editor never shifts for it).
   private tail(): number { return 8 + (this.fixed() ? this.inset + PREEDIT_HEIGHT : 0) }
+  private pillBand(): number {
+    // Fixed form only: the window carries PILL_RAISE_VP of extra height
+    // for the pill (PanelLayout). Floating/voice keep their geometry.
+    return this.fixed() && this.mode !== 'voice' ? PILL_RAISE_VP : 0
+  }
   private bottomBand(): number {
     if (!this.fixed()) return 0
     return this.previewBottom >= 0 ? this.previewBottom : this.bottomOff
@@ -294,14 +304,26 @@ struct InputMethodPanel {
     this.previewRevision++
     this.previewBody = -1
     this.previewBottom = -1
+    this.previewStartBody = -1
   }
+  // r8-height: body height before the current drag (previewBody=-1 时由
+  // 发布几何推出)，供 spare 扣除已增长的预览体，避免双计把工具栏顶出窗口。
+  private previewStartBody: number = -1
   private previewResize(body: number, bottom: number, headroom: number): void {
     const revision = ++this.previewRevision
     if (body >= 0) {
+      if (this.previewBody < 0) this.previewStartBody = this.body()
       this.previewBody = body
       this.previewBottom = bottom
       // Reserve upward travel once, never resize the native window per move.
-      if (headroom > 0) void panelLayout.setExtensionHeight(headroom)
+      // r8-height: headroom 是相对原几何的总余量，但 body() 预览已包含
+      // (body - previewStartBody) 的增长量；原生窗口只需补余量减已增长
+      // 部分，否则 extension 与预览体双计，调到最高时工具栏被顶出可视区。
+      // 数字行经 numbers() 恒显（digits），此收口不触数字行。
+      const spare = this.previewStartBody >= 0
+        ? Math.max(0, Math.round(headroom - (body - this.previewStartBody)))
+        : Math.max(0, Math.round(headroom))
+      if (spare > 0) void panelLayout.setExtensionHeight(spare)
       return
     }
     // Keep the last absolute preview until the queued height/offset writes land.
@@ -580,7 +602,7 @@ struct InputMethodPanel {
     // Single-hand edge (spec G1 #1.6): PanelLayout publishes the pad that
     // keeps the narrowed keyboard at the chosen edge; the base 5vp is the
     // ordinary content margin in every other form.
-    .padding({ left: 5 + this.leftInset + this.sidePad(), right: 5 + this.rightInset + this.sidePad() })
+    .padding({ left: 5 + this.leftInset + this.sidePad(), right: 5 + this.rightInset + this.sidePad(), top: this.pillBand() })
     .onTouch((e: TouchEvent) => { this.floatMoveTouch(e); this.rootTouch(e) })
     // The pinyin pill floats up into the reserved raise band at the very top
     // of the panel (PanelLayout sized the window for it), so keys and the
@@ -589,14 +611,21 @@ struct InputMethodPanel {
     // only the centred mic row paints. Typing surfaces keep the panel tint.
     // HM-Q3 悬浮键盘四周圆角：外层容器统一 16vp 圆角 + 裁剪 + 柔和阴影
     // （固定/单手全宽窗口阴影被相邻面盖住、无视觉副作用）。
-    .backgroundColor(this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard)
+    // Candidate r8: fixed form paints the pill band transparent — top
+    // padding reserves the band's height without painting panel ground
+    // there. Panels that own their ground (candidates/keys via their own
+    // backgrounds) are unaffected; the typed surface starts below the band.
+    .backgroundColor(this.fixed() && this.mode !== 'voice' ? Color.Transparent : (this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard))
     .borderRadius(this.mode === 'floating' ? 16 : 0).clip(true)
     .shadow(this.mode === 'floating' ? { radius: 24, color: ImeTheme.shadow, offsetY: 6, offsetX: 0 } : { radius: 0, color: Color.Transparent, offsetY: 0, offsetX: 0 })
     if (this.showOneHandRail()) this.oneHandRail()
     }.width('100%').height('100%')
+    // Candidate r8: the outer Stack follows the inner Column — fixed form
+    // is transparent through the pill band (no grey placeholder above the
+    // candidates); floating/voice keep their existing ground.
     // HM-Fix 悬浮圆角裁剪：外层 Stack 也铺键盘底色，过去方角背景把内层
     // Column 的 16vp 圆角盖住（四角露出方色）；这里补同值圆角一起裁剪。
-    .backgroundColor(this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard)
+    .backgroundColor(this.fixed() && this.mode !== 'voice' ? Color.Transparent : (this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard))
     .borderRadius(this.mode === 'floating' ? 16 : 0)
     .clip(true)
   }

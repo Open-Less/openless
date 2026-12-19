@@ -5,12 +5,19 @@
 // is no draft), so the candidate strip keeps its exact height and Y slot
 // with or without a composition. PanelLayout adds PILL_RAISE_VP of real
 // window height for that band; the pill itself is absolutely positioned
-// over the band, so no content ever depends on a transparent gutter.
+// over the band. The band is a purely TRANSPARENT reservation (candidate
+// r8): no panel ground is painted there, and PanelLayout pushes the
+// system avoid line / input region below it (EnhancedPanelRect), so the
+// band never pushes the host editor up and never reads as a grey
+// placeholder strip above the candidates.
 export const HEADER_HEIGHT: number = 54;
 export const PREEDIT_HEIGHT: number = 18;
 export const CANDIDATE_HEIGHT: number = HEADER_HEIGHT - PREEDIT_HEIGHT;
 // Extra window height reserved for the raised pinyin pill (the band above).
+// Equal to PREEDIT_HEIGHT so the band sits exactly over the pill row.
 export const PILL_RAISE_VP: number = PREEDIT_HEIGHT;
+// The pill rests at the very top (y=0) of the reserved band; the band's
+// remaining height below the pill is see-through reservation only.
 export const KEYBOARD_CHROME: number = HEADER_HEIGHT + 6 + 4 + 8;
 // Widths of the Android expanded-candidate rails (ImeExpandedCandidates): a
 // 60dp syllable choice rail on the left, a 52dp action rail on the right.

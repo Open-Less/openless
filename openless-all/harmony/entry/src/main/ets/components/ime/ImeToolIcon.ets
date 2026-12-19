@@ -15,8 +15,8 @@ const GLYPH_GRID: number = 24
  */
 const GLYPH_FILL_RATIO: number = 0.86
 
-/** Stroke width in vp: ~1.5vp keeps the outline light instead of reading black. */
-const STROKE_WIDTH: number = 1.5
+/** Stroke width in vp: hm-icons 减细 1.5->1.25vp。安卓 tool 线宽 1.7/24 网格在 scaled size 下≈1.7*(32/24)=2.27px≈0.8vp@x3,鸿蒙恒定 1.5vp 在 26-36vp 图标上占比 4.2-5.8%,比安卓细线风格粗约一倍;1.25vp 仍高于安卓等效宽但在真机密度下可读,兼顾“减细美化”与可辨识。SDK common.d.ts:25294 strokeWidth Length 默认1vp。 */
+const STROKE_WIDTH: number = 1.25
 
 class GlyphBounds {
   minX: number = 0

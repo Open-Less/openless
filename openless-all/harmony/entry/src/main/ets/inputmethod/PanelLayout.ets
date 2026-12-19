@@ -298,13 +298,18 @@ class PanelLayout {
 
   /** 固定键盘高度上限 (vp)：已解除 420 硬上限，改按物理屏幕限制——与大小
    *  覆盖层 maxFixedHeight 同口径：65% 首选安全高扣除顶部拼音带，且上边
-   *  线距屏顶至少留 96vp；屏幕极矮时退化为 220 下限。 */
+   *  线距屏顶至少留 96vp；屏幕极矮时退化为 220 下限。
+   *  r8-height：固定形态窗口总高 = panelHeight + PILL_RAISE + bottomOffset
+   *  留白带（见 apply() 的 bottomBand），故上限须再扣当前 bottomOffset，
+   *  否则距底抬升后调高到上限会把窗口顶边（含工具栏）推出可视区。
+   *  仅固定形态（非 floating/voice）扣距底；悬浮/语音不走此上限。 */
   maxFixedHeightVp(): number {
     try {
       const screen = display.getDefaultDisplaySync();
       const screenH = screen.height / screen.densityPixels;
-      const fitted = Math.floor(screenH * 0.65) - PILL_RAISE_VP;
-      return Math.max(220, Math.min(screenH - 96, fitted));
+      const lift = (this.mode === 'floating' || this.mode === 'voice') ? 0 : Math.max(0, this.bottomOffset);
+      const fitted = Math.floor(screenH * 0.65) - PILL_RAISE_VP - lift;
+      return Math.max(220, Math.min(screenH - 96 - lift, fitted));
     } catch (_) { return 220; }
   }
 
@@ -555,13 +560,21 @@ class PanelLayout {
     // HM-R3: 固定形态窗口在键盘之下还要装 bottomOffset 的留白带，总高
     // 上限同步放宽（且永不越物理屏、永不低于最小可用高），使下边手柄
     // 抬升距底时键盘真实高度不被 65% 上限压缩。
-    const bottomBand = floating ? 0 : Math.max(0, bottomSnapshot);
+    const fixedCapVp = floating ? screen.height / density : Math.floor(screen.height * 0.7 / density);
+    // Toolfix: FLG_FIXED 70% 硬上限内，距底留白带须给升起卡片+键盘最小行让位。
+    // 旧口径 bottomBand 全额计入后 fitted 可超窗（矮屏+大 bottomOffset+高面板
+    // 时 fitted 535 > 窗 420），发布高被钳、渲染 body() 反推塌到 0，表现为
+    // 翻译/润色/输入到电脑三卡点开后键区消失。仅本次几何让位：bottomEff 不
+    // 回写 bottomOffset 存盘值，抬升量在矮屏时被压缩但键区与卡片完整可见。
+    // minimumPanelVp 已含 extensionSnapshot；PILL_RAISE 不在 minimum 内，另扣。
+    const bottomBandRaw = floating ? 0 : Math.max(0, bottomSnapshot);
+    const bottomBand = floating ? 0 : Math.min(bottomBandRaw,
+      Math.max(0, fixedCapVp - minimumPanelVp - (floating ? 0 : PILL_RAISE_VP)));
     // HM-N1-GUARD: FLG_FIXED 窗口高为 SDK 硬上限 70% 屏高（@ohos.inputMethodEngine.d.ts
     // adjustPanelRect 注释）。65% 首选上限按设计放卡片外凸，但总高超过 70% 时末段钳制会把
     // 顶部卡片区截出窗外——翻译/润色/输入到电脑表现为「完全打不开」。故固定态先把总高
     // 封顶在 70% 内，键行由 availableKeyHeight 自然压缩（12vp 地板兜底），卡片永远完整可见；
     // 浮动态上限为全屏高不受此限。minimumPanelVp 地板同样不得越 70%（极矮屏优先保卡）。
-    const fixedCapVp = floating ? screen.height / density : Math.floor(screen.height * 0.7 / density);
     const maxPanelVp = Math.min(fixedCapVp, screen.height / density, requestedHeight + bottomBand,
       Math.max(Math.min(minimumPanelVp + bottomBand, fixedCapVp), Math.floor(screen.height * 0.65 / density) + extensionSnapshot + bottomBand));
     const showNumberRow = digits && maxPanelVp - inset - PILL_RAISE_VP - (floating ? 30 : 0) >= 240;
@@ -602,18 +615,60 @@ class PanelLayout {
     // 系统导航，只消除键底与屏幕底边之间的空白带。底距抬升（bottomOffset
     // 透明带）仍计入矩形总高，从屏幕底边向上计。失败时回退 resize()，
     // 行为与旧版一致（回到系统默认停靠位）。
+    // Candidate r8: do not let the transparent pill band (and any raised
+    // extension above the candidate strip) drive extra system avoidance.
+    // The window stays full-height so the pill/extended card can paint
+    // over it, but the avoid line / input region start BELOW those bands:
+    // the host editor only avoids the real typing surface (toolbar +
+    // candidates + keys), exactly like Android onComputeInsets
+    // (OpenLessImeService: contentTopInsets = body.top, touchableRegion
+    // excludes the transparent headroom except the visible pill). SDK
+    // basis (local d.ts @ohos.inputMethodEngine, since 15):
+    // EnhancedPanelRect.portraitAvoidY/landscapeAvoidY — "Distance between
+    // the avoid line and the top of the panel ... Other system components
+    // in the application avoid the input method panel area below the
+    // avoid line"; portraitInputRegion — "Region where the panel receives
+    // input events ... relative to the left vertex of the panel window".
+    // The band itself stays input-transparent in ArkUI via
+    // HitTestMode.Transparent (InputMethodPanel / ImeHeaderBar).
+    // NOTE: portraitInputRegion is a hard gate — touches outside it never
+    // reach the ArkUI tree. Pulling it below the band would make the pill
+    // (which floats in the band) unreachable, so the input region keeps
+    // the FULL window (band included); the band is made touch-transparent
+    // in ArkUI instead, and only the avoid line moves. The pill's own
+    // strip is the single touchable row inside the band.
+    const bandPx = floating ? 0 : Math.round((PILL_RAISE_VP + extensionSnapshot) * density);
     if (!floating) {
       // 固定态 SDK 硬上限 70% 屏高：超限时钳制（此前 resize() 同样受限）。
       height = Math.min(height, Math.floor(screen.height * 0.7));
       const topPx = Math.max(0, screen.height - height);
-      const rect: inputMethodEngine.PanelRect = {
+      // Avoid line below the transparent bands: the host editor stops
+      // avoiding the band (no extra shift when the pill appears/disappears).
+      // The input region deliberately still covers the FULL window — it is
+      // a hard gate for touches, and the pill floats inside the band; the
+      // band is touch-transparent in ArkUI (HitTestMode.Transparent), so
+      // touches there fall through without the region hiding the pill.
+      const avoidY = Math.min(Math.max(0, bandPx), Math.max(0, height - 1));
+      const enhanced: inputMethodEngine.EnhancedPanelRect = {
         landscapeRect: { left: 0, top: topPx, width, height },
-        portraitRect: { left: 0, top: topPx, width, height }
+        portraitRect: { left: 0, top: topPx, width, height },
+        landscapeAvoidY: avoidY,
+        portraitAvoidY: avoidY,
+        landscapeInputRegion: [{ left: 0, top: 0, width, height }],
+        portraitInputRegion: [{ left: 0, top: 0, width, height }]
       };
       try {
-        panel.adjustPanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, rect);
+        panel.adjustPanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, enhanced);
       } catch (_) {
-        await panel.resize(width, height);
+        try {
+          const rect: inputMethodEngine.PanelRect = {
+            landscapeRect: { left: 0, top: topPx, width, height },
+            portraitRect: { left: 0, top: topPx, width, height }
+          };
+          panel.adjustPanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, rect);
+        } catch (_) {
+          await panel.resize(width, height);
+        }
       }
     } else {
       await panel.resize(width, height);
@@ -639,7 +694,9 @@ class PanelLayout {
     // Rotating back to portrait therefore restores the full keyboard.
     imeStorage.setOrCreate('keyboardLayout', layout);
     imeStorage.setOrCreate('keyboardBottomSafeInset', floating ? 0 : BOTTOM_SAFE_INSET_VP);
-    imeStorage.setOrCreate('keyboardBottomOffset', bottomSnapshot);
+    // Toolfix: 发布本次几何实际用的距底带（70% 让位后可能 < 存盘 bottomOffset），
+    // 渲染 body()/bottomBand() 须与 fitted 同口径，否则矮屏下留白带被双计塌键区。
+    imeStorage.setOrCreate('keyboardBottomOffset', bottomBand);
     imeStorage.setOrCreate('keyHeight', keyHeight);
     imeStorage.setOrCreate('keyWidth', keyWidth);
     imeStorage.setOrCreate('keyboardWidth', keyboardWidth);
