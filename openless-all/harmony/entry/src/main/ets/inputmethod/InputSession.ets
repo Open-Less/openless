@@ -181,8 +181,18 @@ class InputSession {
     imeStorage.setOrCreate('actorActive',false);imeStorage.setOrCreate('actorRows',[] as LiveRow[]);imeStorage.setOrCreate('actorStudio',{raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]} as LiveStudio);if(wasLive){imeStorage.setOrCreate('preedit','');imeStorage.setOrCreate('candidates',[] as string[]);}
     imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
   }
-  suspendActor():void{this.cancelFrontend();this.actorSuspended=true;if(this.live)this.stopLive();}
-  resumeActor():void{this.actorSuspended=false;if(!this.live)this.presentCandidates(this.localCandidates.concat(this.cloudChoices));this.maybeStartLive();}
+  suspendActor():void{
+    this.cancelFrontend();this.actorSuspended=true;if(this.live)this.stopLive();
+    // Keyboard hidden / app backgrounded: stop clipboard polling and drop the
+    // security-component temporary grant (the system revokes it on background).
+    this.stopClipboardPoll();
+    this.clipboardTempGrant=false;
+  }
+  resumeActor():void{
+    this.actorSuspended=false;
+    if(this.clipboardPanelVisible){this.watchClipboard();this.startClipboardPoll();}
+    if(!this.live)this.presentCandidates(this.localCandidates.concat(this.cloudChoices));this.maybeStartLive();
+  }
   privacyRestricted():boolean{try{return inputMethodEngine.getInputMethodAbility().getSecurityMode()!==inputMethodEngine.SecurityMode.FULL;}catch(_){return true;}}
   privacyChanged():void{imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());if(this.privacyRestricted()){this.stopLive();this.cancelVoice();}else this.maybeStartLive();}
   private voiceAllowed():boolean{return !this.privacyRestricted()&&imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.liveQuarantined;}
@@ -599,9 +609,13 @@ class InputSession {
   actorLiteral(text: string): void {
     if (this.liveQuarantined) return;
     if (!this.live) {
-      if (imeStorage.get<boolean>('chinese') && /^[A-Za-z]$/.test(text)) {
+      if (imeStorage.get<boolean>('chinese') && /^[A-Za-z]$/.test(text) && this.rimeSession) {
         this.playKeySound();
         this.rimeOperation('literal', text);
+      } else if (imeStorage.get<boolean>('chinese') && !this.rimeSession) {
+        // Rime 尚未就绪时常用语也要能直接上屏，不能静默失败。
+        this.playKeySound();
+        if (text.length) this.perform('literal insert', (client: inputMethodEngine.InputClient) => this.writeText(client, text));
       } else this.insert(text);
       return;
     }
@@ -1361,16 +1375,24 @@ class InputSession {
   private clipboardLoading?: Promise<void>;
   private clipboardPanelVisible: boolean = false;
   private clipboardPollTimer: number = -1;
+  // getData() 单飞状态：并发调用会撞 27787277（another copy/paste in progress），
+  // 后发请求失败时还会把先到的有效结果按读取序号丢掉，列表因此永远为空。
+  private clipboardReadInFlight: boolean = false;
+  private clipboardReadQueued: boolean = false;
+  // 记录上次读到的系统剪贴板文本：轮询去重，且删除/清空后同一份系统内容不会
+  // 在 1.5s 轮询里立刻复活被删条目。
+  private clipboardObservedText: string = '';
+  private clipboardPendingText: string = '';
+  private clipboardSuppressNextText: boolean = false;
+  private clipboardHistoryLoadEpoch: number = 0;
   setClipboardPanelVisible(visible: boolean): void {
     this.clipboardPanelVisible = visible;
     if (visible) {
       this.prepareClipboardHistory();
-      // (Re)arm the listener + safety-net poll whenever the panel opens:
-      // previously the panel only refreshed once and never re-registered
-      // an `update` listener that attach had failed to install.
+      // Register the `update` listener + publish the grant state; a granted
+      // session also gets an immediate read here.
       this.watchClipboard();
       this.startClipboardPoll();
-      this.refreshClipboard();
     } else {
       this.stopClipboardPoll();
     }
@@ -1378,6 +1400,11 @@ class InputSession {
   private prepareClipboardHistory(): void { this.loadClipboardHistory().catch(() => {}); }
   private resetClipboardHistory(): void {
     this.clipboardRead++;
+    this.clipboardHistoryLoadEpoch++;
+    this.clipboardReadInFlight = false;
+    this.clipboardReadQueued = false;
+    this.clipboardPendingText = '';
+    this.clipboardSuppressNextText = false;
     this.clipboardHistoryRevision++;
     this.clipboardEpoch = -1;
     this.clipboard = new ClipboardHistory();
@@ -1398,34 +1425,39 @@ class InputSession {
     const settings = this.cloudSettings;
     const grant = this.restrictedGrant();
     if (!grant) return Promise.resolve();
-    const read = this.clipboardRead;
+    // 历史装载有自己的生命周期代次；旧代码复用 clipboardRead，任何一次读剪贴板
+    // 都会让排队中的装载校验失败，于是历史永远是空的。
+    const loadEpoch = this.clipboardHistoryLoadEpoch;
+    const valid = (): boolean => this.grantValid(grant) && settings === this.cloudSettings &&
+      loadEpoch === this.clipboardHistoryLoadEpoch && !imeStorage.get<boolean>('password') &&
+      imeStorage.get<boolean>('editorVerified');
     const loading: Promise<void> = this.settingsWrites.then(async (): Promise<ClipboardLoadResult> => {
-      if (!this.grantValid(grant) || settings !== this.cloudSettings || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
-        !imeStorage.get<boolean>('editorVerified')) return { wire: '[]', epoch: this.clipboardEpoch };
+      if (!valid()) return { wire: '[]', epoch: this.clipboardEpoch };
       // G6 epoch probe (same-process guarded by the checks above): a mismatch
       // vs a cache loaded before a main-app clear is detected on the next
       // loadClipboardHistory()/saveClipboard() call. The cross-process stale
       // instance is defused at its own settings boundary by re-opening.
       const epochRaw = await settings.get(IME_CLIPBOARD_EPOCH_KEY, 0);
       const epoch = typeof epochRaw === 'number' && Number.isFinite(epochRaw) && epochRaw >= 0 ? Math.floor(epochRaw) : 0;
-      if (!this.grantValid(grant) || settings !== this.cloudSettings || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
-        !imeStorage.get<boolean>('editorVerified')) return { wire: '[]', epoch };
+      if (!valid()) return { wire: '[]', epoch };
       const wire = await settings.get(IME_CLIPBOARD_HISTORY_KEY, '[]');
       return { wire: typeof wire === 'string' ? wire : '[]', epoch };
     }).then((loaded: ClipboardLoadResult) => {
-      const wire: string = loaded.wire;
-      if (!this.grantValid(grant) || settings !== this.cloudSettings || read !== this.clipboardRead || imeStorage.get<boolean>('password') ||
-        !imeStorage.get<boolean>('editorVerified')) return;
+      if (!valid()) return;
       if (!this.clipboard) this.clipboard = new ClipboardHistory();
       this.clipboardEpoch = loaded.epoch;
-      this.clipboard.load(wire);
+      this.clipboard.load(loaded.wire);
       this.clipboardLoaded = true;
       imeStorage.setOrCreate('clipboardHistoryReady', true);
+      // 历史装载期间读到的系统剪贴板文本不能丢。
+      const pending = this.clipboardPendingText;
+      this.clipboardPendingText = '';
+      if (pending) this.clipboard.add(pending);
       imeStorage.setOrCreate('clipboardItems', this.clipboard.list());
       // Drop legacy persisted OTP/short-code rows, not just their UI preview.
-      if (wire !== this.clipboard.serialize()) this.saveClipboard();
+      if (loaded.wire !== this.clipboard.serialize()) this.saveClipboard();
     }).catch(() => {
-      if (this.grantValid(grant) && read === this.clipboardRead) {
+      if (valid()) {
         imeStorage.setOrCreate('clipboardStatus', '本地记录读取失败，请重新打开剪贴板重试');
       }
     }).finally(() => { if (this.clipboardLoading === loading) this.clipboardLoading = undefined; });
@@ -1566,12 +1598,15 @@ class InputSession {
     this.cloudSettings = undefined;
     imeStorage.setOrCreate('settingsStatus', '');
     this.resetClipboardHistory();
+    this.clipboardTempGrant = false;
     imeStorage.setOrCreate('clipboardGranted', false);
     imeStorage.setOrCreate('otpSuggestion', '');
-    let clipboardAutoRead = false;
-    try { clipboardAutoRead = context.resourceManager.getBooleanByName('ime_clipboard_auto_read'); } catch (_) {}
+    // Resource kill-switch must fail open: a missing/unreadable resource in the
+    // extension process used to silently disable clipboard auto-read forever.
+    let clipboardAutoRead = true;
+    try { clipboardAutoRead = context.resourceManager.getBooleanByName('ime_clipboard_auto_read') !== false; } catch (_) { clipboardAutoRead = true; }
     imeStorage.setOrCreate('clipboardAutoRead', clipboardAutoRead);
-    imeStorage.setOrCreate('clipboardStatus', clipboardAutoRead ? '' : '自动读取待权限开放；当前可主动粘贴并保存本地记录');
+    imeStorage.setOrCreate('clipboardStatus', clipboardAutoRead ? '' : '自动读取已关闭；可点击「粘贴」读取本次剪贴板内容');
     imeStorage.setOrCreate('cloudEnabled', false);
     this.fuzzyGroupsLoaded = false;
     this.activeFuzzyGroups = [];
@@ -1811,6 +1846,11 @@ class InputSession {
     this.releaseKeySound();
     this.stopLive();
     this.stopClipboardWatch();
+    this.clipboardTempGrant = false;
+    this.clipboardReadInFlight = false;
+    this.clipboardReadQueued = false;
+    this.clipboardPendingText = '';
+    this.clipboardSuppressNextText = false;
     this.cloudSettings = undefined;
     this.actorSettingsPending = false;
     this.settingKeysInFlight.clear();
@@ -2049,6 +2089,7 @@ class InputSession {
    */
   private insertRestrictedClipboard(text: string, grant: RestrictedEditGrant): void {
     if (!text || !this.grantValid(grant)) return;
+    if (this.liveQuarantined) { imeStorage.setOrCreate('status', '请先完成事务输入'); return; }
     if (this.live) {
       if (this.liveQuarantined || this.live.hasDraft()) { imeStorage.setOrCreate('status', '请先确认或取消当前草稿，再粘贴'); return; }
       // The active actor remains the sole writer; explicit literal insertion
@@ -2058,7 +2099,7 @@ class InputSession {
       return;
     }
     this.playKeySound();
-    if (imeStorage.get<boolean>('chinese')) {
+    if (imeStorage.get<boolean>('chinese') && this.rimeSession) {
       // Preserve the normal Chinese order: confirm the current typed
       // composition, write that commit, then insert the clipboard payload as a
       // literal. Single ASCII letters also stay literal (never a pinyin key).
@@ -2067,6 +2108,8 @@ class InputSession {
       this.rimeOperation('literal', text, false, grant);
       return;
     }
+    // Chinese engine not ready (or English mode): literal clipboard payloads
+    // must still paste directly instead of dying with 「中文引擎未就绪」.
     this.perform('clipboard insert',
       (client: inputMethodEngine.InputClient) => this.writeText(client, text, grant), grant);
   }
@@ -2854,8 +2897,8 @@ class InputSession {
     });
   }
 
-  private clipboardGranted(): boolean {
-    if (this.clipboardTempGrant) return true;
+  /** 长期 READ_PASTEBOARD 用户授权（不含 PasteButton 的临时授权）。 */
+  private clipboardLongTermGranted(): boolean {
     if (!this.context) return false;
     try {
       const token: number = this.context.applicationInfo.accessTokenId;
@@ -2865,10 +2908,27 @@ class InputSession {
     } catch (_) { return false; }
   }
 
+  private clipboardGranted(): boolean {
+    return this.clipboardTempGrant || this.clipboardLongTermGranted();
+  }
+
+  private clipboardAutoReadEnabled(): boolean {
+    return imeStorage.get<boolean>('clipboardAutoRead') !== false;
+  }
+
+  private ensureClipboardListener(): void {
+    if (!this.fullAccess()) { this.stopClipboardWatch(); return; }
+    if (this.clipboardBoard) return;
+    try {
+      this.clipboardBoard = pasteboard.getSystemPasteboard();
+      this.clipboardBoard.on('update', this.clipboardChanged);
+    } catch (_) { this.clipboardBoard = undefined; }
+  }
+
   /**
-   * PasteButton 回调入口（ImeClipboard 的「读取」安全控件）。SUCCESS 才置
-   * 临时授权并立即做一次 refreshClipboard；失败只给中性提示，不弹任何
-   * 「先授权」打扰文案——用户点一次按钮就是授权动作本身。
+   * PasteButton 回调入口。SUCCESS = 系统已给本次前台会话临时读取权限：立刻
+   * 发起 getData（不依赖历史是否加载完，也不被自动读取开关拦截），失败只给
+   * 中性提示，不弹「请先授权」打扰文案。
    */
   grantClipboardFromPasteButton(success: boolean): void {
     if (!success) {
@@ -2876,78 +2936,135 @@ class InputSession {
       return;
     }
     this.clipboardTempGrant = true;
-    this.watchClipboard();
+    this.ensureClipboardListener();
+    // 临时授权绝不冒充长期授权写进 UI 标记。
+    imeStorage.setOrCreate('clipboardGranted', this.clipboardLongTermGranted());
+    this.refreshClipboard();
   }
 
   private watchClipboard(): void {
     if (!this.fullAccess()) { this.stopClipboardWatch(); return; }
-    // HM-Fix-2 (audit P0-3): register the `update` listener whenever the IME
-    // is attached under FULL access, even before the long-term
-    // READ_PASTEBOARD grant is known. Previously an ungranted start left
-    // the listener unregistered forever, so copies made in other apps
-    // never arrived. Registering only *listens*; every actual read in
-    // refreshClipboard() is still fully gated (long-term or PasteButton
-    // temp grant), so this opens no permission hole.
-    if (!this.clipboardBoard) {
-      try {
-        this.clipboardBoard = pasteboard.getSystemPasteboard();
-        this.clipboardBoard.on('update', this.clipboardChanged);
-      } catch (_) { this.clipboardBoard = undefined; }
-    }
-    if (!this.clipboardGranted()) {
-      // 无打扰：无长期授权时只发布未授权标记（保留 PasteButton 兜底），
-      // 绝不清本地历史；监听已装上，授权一旦到位立刻开始同步。
-      imeStorage.setOrCreate('clipboardGranted', false);
+    // Register the `update` listener even before a grant is known: listening
+    // opens no permission, and every actual read is gated in refreshClipboard().
+    this.ensureClipboardListener();
+    imeStorage.setOrCreate('clipboardGranted', this.clipboardLongTermGranted());
+    if (this.clipboardGranted()) this.refreshClipboard();
+  }
+
+  private clipboardReadStale(generation: number, modeEpoch: number, read: number): boolean {
+    return !this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
+      read !== this.clipboardRead;
+  }
+
+  private applyClipboardText(data: pasteboard.PasteData): void {
+    if (!data) return;
+    let tag = '';
+    try { tag = typeof data.getTag === 'function' ? (data.getTag() || '') : ''; } catch (_) { tag = ''; }
+    if (/sensitive|private|secret|password|credential/i.test(tag)) {
+      imeStorage.setOrCreate('clipboardStatus', '敏感剪贴板内容不读取、不保存');
       return;
     }
-    imeStorage.setOrCreate('clipboardGranted', true);
-    this.refreshClipboard();
+    let text = '';
+    try {
+      const raw = data.getPrimaryText();
+      text = typeof raw === 'string' ? raw : '';
+    } catch (_) { text = ''; }
+    if (!text) {
+      this.clipboardObservedText = '';
+      this.clipboardSuppressNextText = false;
+      imeStorage.setOrCreate('clipboardStatus', '系统剪贴板中没有文字');
+      return;
+    }
+    imeStorage.setOrCreate('clipboardStatus', '已读取系统剪贴板，复制新文字后自动更新');
+    // 同一份系统剪贴板内容只入库一次：轮询去重，且不会把刚删除/清空的
+    // 条目在 1.5s 后立刻复活，也不会每 1.5s 写盘/重置验证码计时。
+    if (text === this.clipboardObservedText) {
+      this.clipboardSuppressNextText = false;
+      return;
+    }
+    this.clipboardObservedText = text;
+    if (this.clipboardSuppressNextText) {
+      this.clipboardSuppressNextText = false;
+      return;
+    }
+    // 验证码只进候选栏首位一键条（内存、最长120秒），绝不落历史。
+    this.offerOtpChip(text);
+    if (this.canMutateClipboard()) {
+      this.clipboard?.add(text);
+      this.saveClipboard();
+    } else {
+      // 历史仍在异步装载：先缓存在内存，装载完成后补入库。
+      this.clipboardPendingText = text;
+      this.prepareClipboardHistory();
+    }
+  }
+
+  private handleClipboardReadFailure(error: BusinessError, generation: number, modeEpoch: number,
+    read: number): void {
+    if (this.clipboardReadStale(generation, modeEpoch, read)) return;
+    const code = error && typeof error.code === 'number' ? error.code : 0;
+    if (code === 201) {
+      // 201 = 系统拒绝本次读取：临时授权已随退后台/灭屏失效，或长期授权未给。
+      // 只清临时标记并保留 update 监听，下次 PasteButton / 授权立刻同步。
+      this.clipboardTempGrant = false;
+      const longTerm = this.clipboardLongTermGranted();
+      imeStorage.setOrCreate('clipboardGranted', longTerm);
+      imeStorage.setOrCreate('clipboardStatus', longTerm ? '暂时无法读取系统剪贴板，请稍后重试' : '点击上方「粘贴」读取本次剪贴板内容');
+    } else if (code === 27787277) {
+      // Another copy/paste operation is in progress; retry shortly.
+      setTimeout(() => { if (this.fullAccess() && this.clipboardGranted()) this.refreshClipboard(); }, 250);
+    } else {
+      imeStorage.setOrCreate('clipboardStatus', '暂时无法读取系统剪贴板，请刷新重试');
+    }
+  }
+
+  private async refreshClipboardTask(generation: number, modeEpoch: number, read: number): Promise<void> {
+    const board = pasteboard.getSystemPasteboard();
+    if (!this.clipboardTempGrant) {
+      let has = true;
+      try { has = await board.hasData(); } catch (_) { has = true; }
+      if (this.clipboardReadStale(generation, modeEpoch, read)) return;
+      if (!has) {
+        this.clipboardObservedText = '';
+        this.clipboardSuppressNextText = false;
+        imeStorage.setOrCreate('clipboardStatus', '系统剪贴板中没有文字');
+        return;
+      }
+    }
+    let data: pasteboard.PasteData | undefined = undefined;
+    try {
+      // For a fresh PasteButton temp grant this call is issued synchronously
+      // inside the click turn (no await before it).
+      data = await board.getData();
+    } catch (error) {
+      this.handleClipboardReadFailure(error as BusinessError, generation, modeEpoch, read);
+      return;
+    }
+    if (!data || this.clipboardReadStale(generation, modeEpoch, read)) return;
+    this.applyClipboardText(data);
   }
 
   refreshClipboard(): void {
     if (!this.fullAccess() || !this.clipboardGranted()) return;
-    if (!imeStorage.get<boolean>('clipboardAutoRead') || !this.client || !this.clipboard || !imeStorage.get<boolean>('editorVerified') ||
-      imeStorage.get<boolean>('password')) return;
-    if (!this.clipboardLoaded) {
-      this.loadClipboardHistory().then(() => { if (this.clipboardLoaded) this.refreshClipboard(); }).catch(() => {});
-      return;
-    }
+    if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    // 手动点 PasteButton 的读取不受自动读取开关拦截。
+    if (!this.clipboardTempGrant && !this.clipboardAutoReadEnabled()) return;
+    if (!this.clipboardLoaded) this.prepareClipboardHistory();
+    if (this.clipboardReadInFlight) { this.clipboardReadQueued = true; return; }
+    this.clipboardReadInFlight = true;
     const generation = this.generation;
     const modeEpoch = this.modeEpoch;
     const read = ++this.clipboardRead;
-    pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
-      if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
-        read !== this.clipboardRead) return;
-      if (typeof data.getTag === 'function' && /sensitive|private|secret|password|credential/i.test(data.getTag())) {
-        imeStorage.setOrCreate('clipboardStatus', '敏感剪贴板内容不读取、不保存'); return;
-      }
-      const text = data.getPrimaryText();
-      if (text && this.canMutateClipboard()) { this.clipboard?.add(text); this.saveClipboard(); }
-      // 验证码只进候选栏首位一键条（内存、最长120秒），绝不落历史。
-      this.offerOtpChip(text || '');
-      imeStorage.setOrCreate('clipboardStatus', text ? '已读取系统剪贴板，复制新文字后自动更新' : '系统剪贴板中没有文字');
-    }).catch((error: BusinessError) => {
-      if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
-        read !== this.clipboardRead) return;
-      if (error.code === 201) {
-        // 201 = 系统拒绝本次读取（长期授权没给、且不是 PasteButton 刚给的
-        // 临时授权）。HM-Fix-2: clear only the temp flag and publish the
-        // ungranted marker — NEVER stopClipboardWatch() (which used to
-        // reset history) and never unregister the `update` listener, so
-        // the next copy / a later grant syncs immediately. No nag text.
-        this.clipboardTempGrant = false;
-        imeStorage.setOrCreate('clipboardGranted', false);
-        imeStorage.setOrCreate('clipboardStatus', '暂无系统剪贴板内容，可用下方「读取」');
-      } else {
-        imeStorage.setOrCreate('clipboardStatus', '暂时无法读取系统剪贴板，请刷新重试');
-      }
+    this.refreshClipboardTask(generation, modeEpoch, read).catch(() => {}).finally(() => {
+      this.clipboardReadInFlight = false;
+      if (this.clipboardReadQueued) { this.clipboardReadQueued = false; this.refreshClipboard(); }
     });
   }
 
   authorizeClipboard(): void {
     if (!this.requireFullAccess('剪贴板授权')) return;
-    if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
-    if (this.clipboardGranted()) { this.watchClipboard(); return; }
+    if (!this.clipboardAutoReadEnabled()) return;
+    if (this.clipboardLongTermGranted()) { this.watchClipboard(); return; }
     // 旧路径：拉起主应用申请长期 READ_PASTEBOARD。保留但不再是唯一入口——
     // 面板内 PasteButton 的一次点击即可完成本次读取，无需先跳主应用。
     // 注意 status 同步置中性文案，避免旧「请先授权」残留盖过真实结果。
@@ -2960,20 +3077,25 @@ class InputSession {
 
   private saveClipboard(): void {
     const history = this.clipboard;
-    // G6: epoch -1 means this cache never probed the shared store epoch
-    // (e.g. loaded before a main-app clear). Never write it back: reset and
-    // re-read so cleared history cannot resurrect from stale memory.
-    if (this.clipboardEpoch < 0) { this.resetClipboardHistory(); this.prepareClipboardHistory(); return; }
     if (!history || !this.canMutateClipboard()) return;
+    const rows = history.list();
+    // 内存投影先立即发布：点击/置顶/删除必须即时可见，不能等 Preferences
+    // 异步 flush；flush 失败也不能把整个列表清空。
+    imeStorage.setOrCreate('clipboardItems', rows);
+    if (this.clipboardEpoch < 0) {
+      // G6: epoch -1 means this cache never probed the shared store epoch
+      // (e.g. loaded before a main-app clear). Never write it back, but keep
+      // the in-memory rows and let the load probe the real epoch.
+      this.prepareClipboardHistory();
+      return;
+    }
     const savedEpoch = this.clipboardEpoch;
     const saved = history.serialize();
-    const rows = history.list();
     const eligible = (): boolean => this.clipboard === history && this.clipboardEpoch === savedEpoch && this.canMutateClipboard();
-    this.writeSetting(IME_CLIPBOARD_HISTORY_KEY, saved, () => imeStorage.setOrCreate('clipboardItems', rows), (success: boolean) => {
+    this.writeSetting(IME_CLIPBOARD_HISTORY_KEY, saved, () => imeStorage.setOrCreate('clipboardItems', history.list()), (success: boolean) => {
+      // 保留内存与 UI；下一次变更会重试落盘。
       if (!success && this.clipboard === history) {
-        this.resetClipboardHistory();
-        imeStorage.setOrCreate('clipboardStatus', '剪贴板记录保存失败，正在重新读取');
-        this.prepareClipboardHistory();
+        imeStorage.setOrCreate('clipboardStatus', '剪贴板记录暂未写入本地，列表已保留');
       }
     }, eligible);
   }
@@ -3032,15 +3154,38 @@ class InputSession {
   }
   deleteClipboardItem(id: string): void {
     if (!this.canMutateClipboard()) return;
+    const text = this.clipboard?.get(id) || '';
+    // 删掉的若是当前系统剪贴板内容，记住它，1.5s 轮询不能把它又加回来。
+    if (text && (this.clipboardObservedText === '' || this.clipboardObservedText === text)) this.clipboardObservedText = text;
+    this.clipboardPendingText = '';
     this.clipboardRead++;
     this.clipboard?.remove(id);
     this.saveClipboard();
   }
   clearClipboardHistory(expectedIds?: string[]): void {
     if (!this.canMutateClipboard()) return;
+    this.clipboardPendingText = '';
+    if (expectedIds) {
+      for (const id of expectedIds) {
+        const text = this.clipboard?.get(id) || '';
+        if (text && (this.clipboardObservedText === '' || this.clipboardObservedText === text)) this.clipboardObservedText = text;
+        this.clipboard?.remove(id);
+      }
+    } else {
+      this.clipboard?.clear();
+      const canRefresh = this.fullAccess() && this.clipboardGranted() && this.client !== undefined &&
+        imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password');
+      // 清空后若还能读取，立刻静默读一次记住/丢弃当前系统剪贴板内容，
+      // 避免 1.5s 轮询把刚清空的当前内容又填回来。
+      this.clipboardSuppressNextText = canRefresh;
+      if (canRefresh) {
+        this.clipboardRead++;
+        this.saveClipboard();
+        this.refreshClipboard();
+        return;
+      }
+    }
     this.clipboardRead++;
-    if (expectedIds) { for (const id of expectedIds) this.clipboard?.remove(id); }
-    else this.clipboard?.clear();
     this.saveClipboard();
   }
 

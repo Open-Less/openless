@@ -7,12 +7,13 @@ import { ImeTheme } from '../../inputmethod/ImeTheme'
 export struct ImeClipboard {
   @State phrases: boolean = false
   @LocalStorageProp('clipboardGranted') granted: boolean = false
+  @LocalStorageProp('clipboardAutoRead') autoRead: boolean = true
   @LocalStorageProp('clipboardItems') entries: ClipboardEntry[] = []
   @LocalStorageProp('clipboardStatus') status: string = ''
   @LocalStorageProp('clipboardPreviewText') preview: string = ''
   @LocalStorageProp('clipboardPreviewLease') lease: number = 0
   @LocalStorageProp('actorPro') config: string = '{}'
-  aboutToAppear(): void { session.setClipboardPanelVisible(true); session.refreshClipboard() }
+  aboutToAppear(): void { session.setClipboardPanelVisible(true) }
   aboutToDisappear(): void { session.setClipboardPanelVisible(false); session.cancelClipboardPreview(this.lease) }
   private snippets(): LiveSnippet[] {
     if (!this.config) return []
@@ -30,17 +31,16 @@ export struct ImeClipboard {
       // Android centres the 34 dp tab capsule between the header controls and
       // reserves the trailing edge for the phrase add button.
       Row() {
-        // 已获批 READ_PASTEBOARD 时靠 watchClipboard 静默监听，此处只显示状态、
-        // 不再放按钮；真正未授权才保留系统安全控件兜底：点按才拿「本次内容」的
-        // 临时读权限（PasteButtonOnClickResult SUCCESS=0），回调里立刻
-        // session.refreshClipboard() 经 grantClipboardFromPasteButton 落地。
-        // 绝不先弹「需要先授权」——点按钮本身即授权。安全控件样式不可改。
-        if (this.granted) {
+        // 已获批长期 READ_PASTEBOARD 且自动读取开启时靠 watchClipboard 静默监听；
+        // 否则保留系统安全控件：点按即拿本次前台会话临时读权限
+        // （PasteButtonOnClickResult SUCCESS=0），回调里立刻 getData。
+        // 安全控件样式受系统校验，禁止覆盖 height/font/padding 等样式。
+        if (this.granted && this.autoRead) {
           Text('剪贴板自动同步中').fontSize(13).fontColor(ImeTheme.label)
             .accessibilityText('剪贴板自动同步中，复制新文字后自动更新')
         } else {
           PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
-            .height(34).onClick((e: ClickEvent, result: PasteButtonOnClickResult) => {
+            .onClick((e: ClickEvent, result: PasteButtonOnClickResult) => {
               session.grantClipboardFromPasteButton(result === PasteButtonOnClickResult.SUCCESS)
             })
         }
@@ -66,7 +66,7 @@ export struct ImeClipboard {
           .textAlign(TextAlign.Center)
           .accessibilityText(this.phrases ? '新增常用语' : '')
           .onClick(() => { if (this.phrases) session.settings() })
-      }.width('100%').height(38).alignItems(VerticalAlign.Center)
+      }.width('100%').height(42).alignItems(VerticalAlign.Center)
       if (this.preview) {
         Text(this.preview).maxLines(3)
         Row({ space: 24 }) {
@@ -81,7 +81,7 @@ export struct ImeClipboard {
                 Text(s.template).width('100%').fontSize(16).padding({ left: 12, right: 12, top: 6, bottom: 6 })
                   .constraintSize({ minHeight: 48 }).onClick(() => session.actorLiteral(s.template))
               }.backgroundColor(ImeTheme.key).borderRadius(9)
-            })
+            }, (s: LiveSnippet) => s.trigger + ':' + s.template)
             if (!this.snippets().length) { ListItem() { Text('暂无常用语') } }
           } else {
             ForEach(this.entries, (item: ClipboardEntry) => {
@@ -91,10 +91,10 @@ export struct ImeClipboard {
                   .constraintSize({ minHeight: 48 })
                   .onClick(() => session.pasteClipboardItem(item.id))
               }.backgroundColor(ImeTheme.key).borderRadius(9).swipeAction({ end: this.actions(item) })
-            })
+            }, (item: ClipboardEntry) => item.id + ':' + (item.pinned ? '1' : '0'))
             if (!this.entries.length) {
               ListItem() {
-                Text(this.status && this.status.indexOf('授权') < 0 ? this.status : '暂无剪贴板记录，复制文字后可点上方「读取」')
+                Text(this.status ? this.status : '暂无剪贴板记录，复制文字后点上方「粘贴」读取')
               }
             }
           }
