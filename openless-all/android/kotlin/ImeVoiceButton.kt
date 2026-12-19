@@ -204,28 +204,38 @@ internal class ImeVoiceButton(
         else -> palette.separator
     }
 
+    /** Rounded microphone glyph: pill capsule, U cradle and stem, all Path-based. */
     private fun drawMicrophone(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
-        val bodyWidth = radius * 0.34f
-        val bodyHeight = radius * 0.56f
+        // Glyph extent spans -0.45s..+0.45s vertically, so it stays optically centered.
+        val s = radius * 0.92f
         glyphPaint.color = palette.text
-        val body = RectF(
-            cx - bodyWidth / 2f,
-            cy - radius * 0.30f,
-            cx + bodyWidth / 2f,
-            cy - radius * 0.30f + bodyHeight,
-        )
-        canvas.drawRoundRect(body, bodyWidth / 2f, bodyWidth / 2f, glyphPaint)
-
         glyphStroke.color = palette.text
-        glyphStroke.strokeWidth = dp(2).toFloat()
-        val cradle = RectF(
-            cx - bodyWidth * 0.85f,
-            cy - radius * 0.18f,
-            cx + bodyWidth * 0.85f,
-            cy + radius * 0.22f,
-        )
-        canvas.drawArc(cradle, 0f, 180f, false, glyphStroke)
-        canvas.drawLine(cx, cy + radius * 0.22f, cx, cy + radius * 0.34f, glyphStroke)
+        glyphStroke.strokeWidth = s * 0.095f
+        glyphStroke.strokeCap = Paint.Cap.ROUND
+        glyphStroke.strokeJoin = Paint.Join.ROUND
+
+        // Capsule: a perfect pill built from a rounded-rect Path (radius == half width).
+        val halfWidth = s * 0.155f
+        val capsule = Path().apply {
+            addRoundRect(
+                RectF(cx - halfWidth, cy - s * 0.45f, cx + halfWidth, cy + s * 0.09f),
+                halfWidth, halfWidth, Path.Direction.CW,
+            )
+        }
+        canvas.drawPath(capsule, glyphPaint)
+
+        // U-shaped cradle sweeping under the capsule, one arc on a circular Path.
+        val cradle = Path().apply {
+            arcTo(RectF(cx - s * 0.27f, cy - s * 0.17f, cx + s * 0.27f, cy + s * 0.37f), 0f, 180f, false)
+        }
+        canvas.drawPath(cradle, glyphStroke)
+
+        // Stem: rounded line from the cradle bottom to the baseline.
+        val stem = Path().apply {
+            moveTo(cx, cy + s * 0.37f)
+            lineTo(cx, cy + s * 0.45f)
+        }
+        canvas.drawPath(stem, glyphStroke)
     }
 
     private fun drawWaveform(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
