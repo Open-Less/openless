@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -37,11 +38,170 @@ impl LinuxCpalRecorder {
 const AUDIO_PROCESSING_QUEUE_CAPACITY: usize = 64;
 
 #[cfg(target_os = "linux")]
-struct RawAudioFrame {
-    captured_at: std::time::Instant,
-    samples: Vec<f32>,
-    channels: usize,
-    input_sample_rate: u32,
+pub(crate) struct RawAudioFrame {
+    pub(crate) captured_at: std::time::Instant,
+    pub(crate) samples: Vec<f32>,
+    pub(crate) channels: usize,
+    pub(crate) input_sample_rate: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl RawAudioFrame {
+    pub(crate) fn to_i16_le_mono_16k(&self) -> Vec<u8> {
+        let mono: Vec<f32> = if self.channels > 1 {
+            self.samples
+                .chunks_exact(self.channels)
+                .map(|chunk| chunk.iter().sum::<f32>() / chunk.len() as f32)
+                .collect()
+        } else {
+            self.samples.clone()
+        };
+        let resampled: Vec<f32> = if self.input_sample_rate == 16_000 || self.input_sample_rate == 0 {
+            mono
+        } else {
+            let ratio = self.input_sample_rate as f64 / 16_000.0;
+            let out_len = (mono.len() as f64 / ratio).round() as usize;
+            (0..out_len)
+                .map(|i| {
+                    let pos = i as f64 * ratio;
+                    let idx = pos as usize;
+                    let frac = (pos - idx as f64) as f32;
+                    let a = mono.get(idx).copied().unwrap_or(0.0);
+                    let b = mono.get(idx + 1).copied().unwrap_or(a);
+                    a + (b - a) * frac
+                })
+                .collect()
+        };
+        openless_core::pcm_f32_to_i16_le(&resampled)
+    }
+}
+
+/// Bounded standby tap: duplicates armed-capture frames so the voice-
+/// activation worker can recognize wake/finish phrases without disturbing
+/// the dictation path. Latest ~2s of PCM16 mono 16k is retained as pre-roll.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Default)]
+pub struct StandbyTap {
+    inner: Arc<std::sync::Mutex<StandbyTapState>>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct StandbyTapState {
+    live: VecDeque<Vec<u8>>,
+    finish_live: VecDeque<Vec<u8>>,
+    preroll: VecDeque<Vec<u8>>,
+    preroll_bytes: usize,
+    paused: bool,
+    finish_mode: bool,
+    promoted: bool,
+}
+
+#[cfg(target_os = "linux")]
+const STANDBY_PREROLL_MAX_BYTES: usize = 64_000; // ~2s of 16kHz mono s16
+
+#[cfg(target_os = "linux")]
+impl StandbyTap {
+    pub(crate) fn push_frame(&self, frame: &RawAudioFrame) {
+        let pcm = frame.to_i16_le_mono_16k();
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        if state.paused || pcm.is_empty() {
+            return;
+        }
+        if !state.promoted {
+            state.preroll_bytes += pcm.len();
+            state.preroll.push_back(pcm.clone());
+            while state.preroll_bytes > STANDBY_PREROLL_MAX_BYTES {
+                if let Some(old) = state.preroll.pop_front() {
+                    state.preroll_bytes -= old.len();
+                } else {
+                    break;
+                }
+            }
+        }
+        if state.finish_mode {
+            if state.finish_live.len() >= AUDIO_PROCESSING_QUEUE_CAPACITY {
+                state.finish_live.pop_front();
+            }
+            state.finish_live.push_back(pcm.clone());
+        }
+        // Hotkey-only standby has no wake consumer; never accumulate the
+        // entire microphone history while waiting for a handoff.
+        if state.live.len() >= AUDIO_PROCESSING_QUEUE_CAPACITY {
+            state.live.pop_front();
+        }
+        state.live.push_back(pcm);
+    }
+}
+
+#[cfg(all(target_os = "linux", any(feature = "local-asr", test)))]
+impl StandbyTap {
+    pub(crate) fn set_finish_mode(&self, finish: bool) {
+        self.inner.lock().expect("standby tap lock poisoned").finish_mode = finish;
+    }
+    pub(crate) fn is_finish_mode(&self) -> bool {
+        self.inner.lock().expect("standby tap lock poisoned").finish_mode
+    }
+    pub(crate) fn take_finish_live(&self) -> Vec<Vec<u8>> {
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        state.finish_live.drain(..).collect()
+    }
+    pub(crate) fn set_paused(&self, paused: bool) {
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        state.paused = paused;
+        if paused {
+            state.live.clear();
+            state.finish_live.clear();
+            state.preroll.clear();
+            state.preroll_bytes = 0;
+        }
+    }
+    pub(crate) fn take_wake(&self) -> Vec<Vec<u8>> {
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        if state.promoted || state.finish_mode {
+            return Vec::new();
+        }
+        state.live.drain(..).collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl StandbyTap {
+    pub(crate) fn take_live(&self) -> Vec<Vec<u8>> {
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        state.live.drain(..).collect()
+    }
+    fn promote(&self) -> Vec<Vec<u8>> {
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        // Atomically switch live ownership to dictation. Outstanding wake
+        // frames are already represented in the pre-roll, not new audio.
+        state.promoted = true;
+        state.live.clear();
+        state.preroll_bytes = 0;
+        state.preroll.drain(..).collect()
+    }
+}
+
+/// Handle to an armed standby capture (voice activation). Dropping-free:
+/// call `stop` to tear the microphone stream down.
+#[cfg(target_os = "linux")]
+pub struct StandbyCaptureHandle {
+    inner: Option<LinuxPendingCapture>,
+    pub tap: StandbyTap,
+}
+
+#[cfg(target_os = "linux")]
+impl StandbyCaptureHandle {
+    pub async fn stop(mut self) {
+        if let Some(pending) = self.inner.take() {
+            let boxed: Box<dyn openless_core::PendingAudioCapture> = Box::new(pending);
+            let _ = boxed.discard().await;
+        }
+    }
+    #[cfg(feature = "local-asr")]
+    pub(crate) fn into_pending(mut self) -> Box<dyn openless_core::PendingAudioCapture> {
+        Box::new(self.inner.take().expect("standby capture already consumed"))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -193,6 +353,25 @@ impl AudioProcessingWorker {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl LinuxCpalRecorder {
+    /// Arm a standby (voice-activation) capture whose frames are also
+    /// duplicated into `tap` for wake/finish phrase recognition.
+    pub fn arm_standby(
+        &self,
+        request: openless_core::CaptureStartRequest,
+        tap: StandbyTap,
+    ) -> Result<StandbyCaptureHandle, BackendError> {
+        let mut pending = LinuxPendingCapture::arm(self.clone(), request, false)?;
+        pending.tap_frames = Some(tap.clone());
+        pending.start_tap_forwarder();
+        Ok(StandbyCaptureHandle {
+            inner: Some(pending),
+            tap,
+        })
+    }
+}
+
 impl AudioRecorder for LinuxCpalRecorder {
     #[cfg(target_os = "linux")]
     fn arm_capture(
@@ -207,6 +386,7 @@ impl AudioRecorder for LinuxCpalRecorder {
         }
         Ok(Box::new(LinuxPendingCapture::arm(self.clone(), request, false)?))
     }
+
 
     fn start(
         &self,
@@ -274,7 +454,7 @@ impl AudioRecorder for LinuxCpalRecorder {
 }
 
 #[cfg(target_os = "linux")]
-struct LinuxPendingCapture {
+pub(crate) struct LinuxPendingCapture {
     recorder: LinuxCpalRecorder,
     device: Option<String>,
     system_echo: bool,
@@ -284,6 +464,11 @@ struct LinuxPendingCapture {
     thread: Option<JoinHandle<()>>,
     frames: Option<std::sync::mpsc::Receiver<RawAudioFrame>>,
     startup: Option<std::sync::mpsc::Receiver<Result<(), BackendError>>>,
+    /// Set for standby (voice-activation) captures: a forwarder thread
+    /// drains raw frames into the tap until promotion takes `frames`.
+    tap_frames: Option<StandbyTap>,
+    tap_thread: Option<JoinHandle<()>>,
+    relisten_thread: Option<JoinHandle<()>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -351,6 +536,9 @@ impl LinuxPendingCapture {
             thread: Some(thread),
             frames: Some(frames),
             startup: Some(startup),
+            tap_frames: None,
+            tap_thread: None,
+            relisten_thread: None,
         })
     }
 
@@ -360,10 +548,61 @@ impl LinuxPendingCapture {
             thread.thread().unpark();
         }
     }
+
+    /// Start draining raw frames into the standby tap (voice activation).
+    /// Takes ownership of the frame receiver; promotion later replays the
+    /// tap pre-roll instead of the live channel.
+    fn start_tap_forwarder(&mut self) {
+        let Some(tap) = self.tap_frames.clone() else {
+            return;
+        };
+        let Some(frames) = self.frames.take() else {
+            return;
+        };
+        let stop = self.stop.clone();
+        self.tap_thread = std::thread::Builder::new()
+            .name("openless-linux-standby-tap".into())
+            .spawn(move || {
+                while let Ok(frame) = frames.recv() {
+                    if stop.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    tap.push_frame(&frame);
+                }
+            })
+            .ok();
+    }
 }
 
 #[cfg(test)]
 mod meter_lease_tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn standby_is_bounded_and_wake_cannot_steal_dictation_frames() {
+        let tap = super::StandbyTap::default();
+        let frame = super::RawAudioFrame {
+            captured_at: std::time::Instant::now(),
+            samples: vec![0.25; 320],
+            channels: 1,
+            input_sample_rate: 16_000,
+        };
+        for _ in 0..200 {
+            tap.push_frame(&frame);
+        }
+        assert_eq!(tap.take_wake().len(), super::AUDIO_PROCESSING_QUEUE_CAPACITY);
+        tap.set_paused(true);
+        tap.set_paused(false);
+        tap.push_frame(&frame);
+        tap.set_finish_mode(true);
+        assert_eq!(tap.promote().len(), 1);
+        assert!(tap.take_live().is_empty());
+        tap.push_frame(&frame);
+        assert_eq!(tap.take_finish_live().len(), 1);
+        tap.set_finish_mode(false);
+        assert!(tap.take_wake().is_empty());
+        assert_eq!(tap.take_live().len(), 1);
+    }
+
     #[test]
     fn idle_or_expired_meters_cannot_hold_or_reopen_capture() {
         let now=std::time::Instant::now();let deadline=now+super::METER_LEASE;
@@ -534,7 +773,16 @@ impl openless_core::PendingAudioCapture for LinuxPendingCapture {
                 let references = crate::dictation_references::Lease::start(session_id,
                     context.dictation_references_enabled && context.insertion.enabled
                         && context.output_target == openless_core::DictationOutputTarget::ForegroundApp);
-                let recording = start_linux_recording(session_id, options, consumer, progress, Some(*self))?;
+                let pending = *self;
+                // Standby (voice-activation) captures replay their tap
+                // pre-roll into the dictation consumer before live frames.
+                if let Some(tap) = pending.tap_frames.clone() {
+                    let preroll: Vec<u8> = tap.promote().concat();
+                    if !preroll.is_empty() {
+                        consumer.consume_pcm_chunk(&preroll);
+                    }
+                }
+                let recording = start_linux_recording(session_id, options, consumer, progress, Some(pending))?;
                 Ok(Box::new(ReferenceRecording { recording: Some(recording), references }) as Box<dyn ActiveRecording>)
             })
             .await
@@ -550,7 +798,11 @@ impl openless_core::PendingAudioCapture for LinuxPendingCapture {
     fn discard(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
         self.signal_stop();
         let thread = self.thread.take();
+        let tap_thread = self.tap_thread.take();
         Box::pin(async move {
+            if let Some(tap_thread) = tap_thread {
+                let _ = tap_thread.join();
+            }
             tokio::task::spawn_blocking(move || thread.map(JoinHandle::join))
                 .await
                 .map_err(|error| {
@@ -754,6 +1006,47 @@ fn start_linux_recording(
         None => (None, None, None),
     };
     let (thread, stop, runtime_error, processor, startup_rx) = if let Some(mut pending) = pending {
+        // Standby captures drain live frames into the tap; recreate the
+        // frame channel so the mic thread keeps feeding the processor.
+        let frames_rx = match pending.frames.take() {
+            Some(rx) => rx,
+            None => {
+                let tap = pending.tap_frames.clone().unwrap_or_default();
+                let (tx, rx) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
+                let forward_stop = Arc::clone(&pending.stop);
+                if let Some(thread) = pending.relisten_thread.take() {
+                    let _ = thread.join();
+                }
+                pending.relisten_thread = std::thread::Builder::new()
+                    .name("openless-linux-standby-relisten".into())
+                    .spawn(move || {
+                        while !forward_stop.load(std::sync::atomic::Ordering::Acquire) {
+                            for pcm in tap.take_live() {
+                                let samples: Vec<f32> = pcm
+                                    .as_chunks::<2>()
+                                    .0
+                                    .iter()
+                                    .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
+                                    .collect();
+                                if tx
+                                    .send(RawAudioFrame {
+                                        captured_at: std::time::Instant::now(),
+                                        samples,
+                                        channels: 1,
+                                        input_sample_rate: 16_000,
+                                    })
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    })
+                    .ok();
+                rx
+            }
+        };
         let processor = AudioProcessingWorker::start(
             audio_processing,
             consumer,
@@ -763,7 +1056,7 @@ fn start_linux_recording(
             raw_writer,
             far_end,
             Arc::clone(&pending.reference_slot),
-            pending.frames.take().expect("pending frames"),
+            frames_rx,
         )?;
         (
             pending.thread.take().expect("pending microphone thread"),

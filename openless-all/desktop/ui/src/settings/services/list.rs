@@ -260,10 +260,17 @@ impl Workspace {
         };
         let mut count = 0;
         let mut items = vec![];
-        for (i, row) in rows.iter().enumerate() {
+        // Number backup rows sequentially within this list (1, 2, 3, … in
+        // directory order) — the absolute directory index left gaps /
+        // misleading "extra" numbers when the active or unsupported
+        // channels were skipped.
+        let mut seq = 0usize;
+        for row in rows.iter() {
             if !supported(row) || first.value.id == row.value.id {
                 continue;
             }
+            seq += 1;
+            let i = seq - 1;
             let value = &row.value;
             let id = value.id.clone();
             let ty = value.provider_type.clone();

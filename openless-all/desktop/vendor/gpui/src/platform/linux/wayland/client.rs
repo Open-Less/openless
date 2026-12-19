@@ -8,6 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::super::{
+    gesture::Contact,
+    touch::{self, Touch},
+};
 use ashpd::WindowIdentifier;
 use calloop::{
     EventLoop, LoopHandle,
@@ -26,10 +30,10 @@ use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_ini
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
-use wayland_client::protocol::wl_pointer::AxisSource;
 use wayland_client::protocol::{
     wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_output, wl_region,
 };
+use wayland_client::protocol::{wl_pointer::AxisSource, wl_touch};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     protocol::{
@@ -202,6 +206,8 @@ pub(crate) struct WaylandClientState {
     globals: Globals,
     gpu_context: BladeContext,
     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
+    wl_touch: Option<wl_touch::WlTouch>,
+    contact: Option<Contact<ObjectId, i32>>,
     wl_pointer: Option<wl_pointer::WlPointer>,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
     cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
@@ -380,6 +386,13 @@ impl WaylandClientStatePtr {
     pub fn drop_window(&self, surface_id: &ObjectId) {
         let mut client = self.get_client();
         let mut state = client.borrow_mut();
+        if state
+            .contact
+            .as_ref()
+            .is_some_and(|c| &c.window == surface_id)
+        {
+            state.contact = None;
+        }
         let closed_window = state.windows.remove(surface_id).unwrap();
         if let Some(window) = state.mouse_focused_window.take()
             && !window.ptr_eq(&closed_window)
@@ -391,9 +404,11 @@ impl WaylandClientStatePtr {
         {
             state.keyboard_focused_window = Some(window);
         }
-        if state.windows.is_empty() {
-            state.common.signal.stop();
-        }
+        // OpenLess: a tray-resident app must survive having zero windows
+        // (main window closed to the tray). Upstream stopped the event loop
+        // here, so closing the last window exited the process. Quitting is
+        // now driven only by explicit cx.quit() (tray Quit / Cmd+Q).
+        let _ = &state.common.signal;
     }
 }
 
@@ -405,6 +420,9 @@ impl Drop for WaylandClient {
         let mut state = self.0.borrow_mut();
         state.windows.clear();
 
+        if let Some(touch) = state.wl_touch.take() {
+            touch.release();
+        }
         if let Some(wl_pointer) = &state.wl_pointer {
             wl_pointer.release();
         }
@@ -452,6 +470,21 @@ fn wl_output_version(version: u32) -> u32 {
 }
 
 impl WaylandClient {
+    // Retained as the registry probe for `zwlr_layer_shell_v1`; the
+    // platform guesser no longer routes around it to XWayland (see
+    // `crate::current_platform`), and the Wayland window backend reads
+    // the already-bound `globals.layer_shell` instead.
+    #[cfg(feature = "x11")]
+    #[allow(dead_code)]
+    pub(crate) fn supports_layer_shell() -> Option<bool> {
+        let conn = Connection::connect_to_env().ok()?;
+        let (globals, _) = registry_queue_init::<WaylandClientStatePtr>(&conn).ok()?;
+        Some(globals.contents().with_list(|list| {
+            list.iter()
+                .any(|global| global.interface == "zwlr_layer_shell_v1")
+        }))
+    }
+
     pub(crate) fn new() -> Self {
         let conn = Connection::connect_to_env().unwrap();
 
@@ -562,6 +595,8 @@ impl WaylandClient {
             globals,
             gpu_context,
             wl_seat: seat,
+            wl_touch: None,
+            contact: None,
             wl_pointer: None,
             wl_keyboard: None,
             cursor_shape_device: None,
@@ -923,6 +958,10 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                 version,
             } => match &interface[..] {
                 "wl_seat" => {
+                    if let Some(touch) = state.wl_touch.take() {
+                        touch.release();
+                        state.contact = None;
+                    }
                     if let Some(wl_pointer) = state.wl_pointer.take() {
                         wl_pointer.release();
                     }
@@ -1238,7 +1277,62 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
 
                 state.wl_pointer = Some(pointer);
             }
+            if capabilities.contains(wl_seat::Capability::Touch) {
+                state.wl_touch.get_or_insert_with(|| seat.get_touch(qh, ()));
+            } else if let Some(touch) = state.wl_touch.take() {
+                touch.release();
+                drop(state);
+                dispatch_touch(&client, Touch::Cancel);
+            }
         }
+    }
+}
+
+fn dispatch_touch(client: &Rc<RefCell<WaylandClientState>>, event: Touch<ObjectId, i32>) {
+    let mut state = client.borrow_mut();
+    let modifiers = state.modifiers;
+    let Some((id, inputs)) = touch::translate(&mut state.contact, event, modifiers) else {
+        return;
+    };
+    drop(state);
+    for input in inputs {
+        let window = client.borrow().windows.get(&id).cloned();
+        if let Some(window) = window {
+            window.handle_input(input);
+        }
+    }
+}
+
+impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
+    fn event(
+        this: &mut Self,
+        proxy: &wl_touch::WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let client = this.get_client();
+        if client.borrow().wl_touch.as_ref() != Some(proxy) {
+            return;
+        }
+        let event = match event {
+            wl_touch::Event::Down {
+                surface,
+                id,
+                time,
+                x,
+                y,
+                ..
+            } => Touch::Begin(surface.id(), id, time, (x as f32, y as f32)),
+            wl_touch::Event::Motion { id, time, x, y } => {
+                Touch::Update(id, time, (x as f32, y as f32))
+            }
+            wl_touch::Event::Up { id, .. } => Touch::End(id),
+            wl_touch::Event::Cancel => Touch::Cancel,
+            _ => return,
+        };
+        dispatch_touch(&client, event);
     }
 }
 

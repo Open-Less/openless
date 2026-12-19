@@ -719,6 +719,16 @@ impl Platform for MacPlatform {
                     panel.setCanChooseDirectories_(options.directories.to_objc());
                     panel.setCanChooseFiles_(options.files.to_objc());
                     panel.setAllowsMultipleSelection_(options.multiple.to_objc());
+                    // OpenLess: restrict to requested extensions when given.
+                    if !options.file_extensions.is_empty() {
+                        let types: Vec<_> = options
+                            .file_extensions
+                            .iter()
+                            .map(|ext| ns_string(ext.trim_start_matches('.')))
+                            .collect();
+                        let array = NSArray::arrayWithObjects(nil, &types);
+                        let _: () = msg_send![panel, setAllowedFileTypes: array];
+                    }
 
                     panel.setCanCreateDirectories(true.to_objc());
                     panel.setResolvesAliases_(false.to_objc());

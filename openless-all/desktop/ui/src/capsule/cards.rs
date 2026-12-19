@@ -295,7 +295,7 @@ impl Workspace {
         let epoch = cards.epoch;
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(start, area))),
-            app_id: Some("OpenLess".into()),
+            app_id: Some(crate::WINDOW_APP_ID.into()),
             display_id: Some(display.id()),
             titlebar: None,
             kind: WindowKind::PopUp,

@@ -162,7 +162,7 @@ pub struct CardPlacement {
 }
 
 pub fn prepare(
-    w: &Window,
+    w: &mut Window,
     _display: gpui::DisplayId,
     _area: gpui::Size<gpui::Pixels>,
     _card: Option<CardPlacement>,
@@ -171,7 +171,22 @@ pub fn prepare(
     #[cfg(windows)]
     native::prepare(w, _display, _area, _card, _cx);
     #[cfg(target_os = "linux")]
-    regions(w, &[]);
+    {
+        // Native Linux floating backend (decision lives in
+        // openless-linux-host `floating_window`): Wayland+layer-shell, the GNOME/Mutter
+        // xdg-toplevel fallback, or a native X11 popup -- never XWayland.
+        // On Wayland the xdg fallback window can still receive keyboard
+        // focus from Mutter, so pin focus off; layer-shell and X11
+        // override-redirect windows are already focusless by
+        // construction and `disable_focus` is a no-op for them.
+        if _cx.compositor_name() == "Wayland" {
+            w.disable_focus();
+            log::debug!(
+                "[capsule] native Wayland floating window (layer-shell if advertised, else xdg-toplevel)"
+            );
+        }
+        regions(w, &[]);
+    }
     #[cfg(target_os = "macos")]
     prepare_mac(w);
 }

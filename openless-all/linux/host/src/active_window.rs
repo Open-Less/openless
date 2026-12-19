@@ -1,10 +1,59 @@
 use openless_core::app_style_routing::InputApp;
+use openless_core::desktop_apps::DesktopAppIndex;
+use openless_core::{
+    default_linux_active_app_backend_priority, normalize_linux_active_app_backend_priority,
+    LinuxActiveAppBackend,
+};
 use serde_json::Value;
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{Duration, Instant};
+
+/// Live, user-reorderable active-application source priority. Updated by the
+/// Linux runtime whenever preferences change; every active-app read follows
+/// the stored order (default: fcitx5 -> AT-SPI2 -> foreign-toplevel -> compositor).
+#[derive(Clone)]
+pub struct ActiveAppBackendPriorityHandle {
+    inner: Arc<RwLock<Vec<LinuxActiveAppBackend>>>,
+}
+impl Default for ActiveAppBackendPriorityHandle {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(default_linux_active_app_backend_priority())),
+        }
+    }
+}
+impl ActiveAppBackendPriorityHandle {
+    pub fn new(initial: Vec<LinuxActiveAppBackend>) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(normalize_linux_active_app_backend_priority(
+                &initial,
+            ))),
+        }
+    }
+    pub fn set(&self, priority: &[LinuxActiveAppBackend]) {
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = normalize_linux_active_app_backend_priority(priority);
+        }
+    }
+    pub fn get(&self) -> Vec<LinuxActiveAppBackend> {
+        self.inner
+            .read()
+            .map(|guard| normalize_linux_active_app_backend_priority(&guard))
+            .unwrap_or_else(|_| default_linux_active_app_backend_priority())
+    }
+}
+static ACTIVE_APP_BACKEND_PRIORITY: LazyLock<ActiveAppBackendPriorityHandle> =
+    LazyLock::new(ActiveAppBackendPriorityHandle::default);
+
+/// Process-wide live active-app priority handle updated by the runtime when
+/// preferences change.
+pub fn active_app_backend_priority() -> ActiveAppBackendPriorityHandle {
+    ACTIVE_APP_BACKEND_PRIORITY.clone()
+}
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const PROBE_MAX_BYTES: usize = 1024 * 1024;
@@ -108,18 +157,44 @@ impl ActiveApp {
         name: Option<&str>,
         title: Option<&str>,
     ) -> Option<Self> {
+        Self::from_metadata_with_index(DesktopAppIndex::load_default(), id, program, name, title)
+    }
+    /// Resolve any source spelling through the generic `.desktop` index:
+    /// all aliases of one application (stems, `StartupWMClass`, `Exec`
+    /// basename, English / localized `Name`) share the same canonical
+    /// program identity and display name. No per-app special cases.
+    pub(crate) fn from_metadata_with_index(
+        index: &DesktopAppIndex,
+        id: Option<&str>,
+        program: Option<&str>,
+        name: Option<&str>,
+        title: Option<&str>,
+    ) -> Option<Self> {
         if [id, program].into_iter().flatten().any(is_openless) {
             return None;
         }
-        let id = id
+        let raw_id = id
             .and_then(clean_id)
             .or_else(|| program.and_then(clean_id))?;
-        let name = name
-            .and_then(clean_label)
-            .or_else(|| desktop_entry_name(id));
+        let label = name.and_then(clean_label);
+        let resolved = index
+            .resolve(raw_id)
+            .or_else(|| {
+                program
+                    .and_then(clean_id)
+                    .and_then(|program| index.resolve(program))
+            })
+            .or_else(|| label.as_deref().and_then(|label| index.resolve(label)));
+        let (canonical_id, app_name) = match resolved {
+            Some(app) => (app.program_id.clone(), app.display_name.clone()),
+            None => (
+                raw_id.to_ascii_lowercase(),
+                label.unwrap_or_else(|| raw_id.to_string()),
+            ),
+        };
         Some(Self {
-            app_id: format!("linux:{}", id.to_ascii_lowercase()),
-            app_name: name.unwrap_or_else(|| id.to_owned()),
+            app_id: format!("linux:{canonical_id}"),
+            app_name,
             window_title: title.and_then(clean_label),
         })
     }
@@ -173,55 +248,6 @@ fn clean_label(text: &str) -> Option<String> {
     }
     Some(text.chars().take(512).collect())
 }
-fn desktop_entry_name(id: &str) -> Option<String> {
-    let home = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share"))
-        });
-    let dirs = std::env::var_os("XDG_DATA_DIRS")
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    for dir in home
-        .into_iter()
-        .chain(std::env::split_paths(&dirs))
-        .filter(|dir| dir.is_absolute())
-    {
-        let path = dir.join("applications").join(format!("{id}.desktop"));
-        if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 65536) {
-            continue;
-        }
-        let Ok(file) = std::fs::File::open(path) else {
-            continue;
-        };
-        let mut bytes = Vec::new();
-        if file.take(65537).read_to_end(&mut bytes).is_err() || bytes.len() > 65536 {
-            continue;
-        }
-        if let Ok(text) = std::str::from_utf8(&bytes) {
-            if let Some(name) = desktop_name(text) {
-                return Some(name);
-            }
-        }
-    }
-    None
-}
-fn desktop_name(text: &str) -> Option<String> {
-    let mut in_entry = false;
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
-        }
-        if in_entry {
-            if let Some(name) = line.strip_prefix("Name=").and_then(clean_label) {
-                return Some(name);
-            }
-        }
-    }
-    None
-}
-
 pub fn window_inventory() -> Option<Vec<crate::foreign_toplevel::WindowIdentity>> { crate::foreign_toplevel::inventory() }
 pub fn detect_active_program() -> Option<String> {
     detect_active_input_app().and_then(|app| app.id.strip_prefix("linux:").map(str::to_owned))
@@ -233,19 +259,79 @@ pub(crate) fn input_app_from_program(program: &str) -> Option<InputApp> {
     ActiveApp::from_metadata(None, Some(program), None, None).map(|app| app.input_app())
 }
 pub fn active_app_metadata(access: &crate::TextAccess) -> Option<ActiveApp> {
-    detect_compositor(true)
-        .or_else(|| access.focused_app(true))
-        .or_else(detect_fcitx)
+    active_app_metadata_with_priority(access, &active_app_backend_priority().get())
+}
+pub fn active_app_metadata_with_priority(
+    access: &crate::TextAccess,
+    priority: &[LinuxActiveAppBackend],
+) -> Option<ActiveApp> {
+    detect_active_app_ordered(priority, Some(access), true)
 }
 pub(crate) fn active_input_app(access: &crate::TextAccess) -> Option<InputApp> {
-    detect_compositor(false)
-        .or_else(|| access.focused_app(false))
-        .or_else(detect_fcitx)
-        .map(|app| app.input_app())
+    active_input_app_with_priority(access, &active_app_backend_priority().get())
+}
+pub(crate) fn active_input_app_with_priority(
+    access: &crate::TextAccess,
+    priority: &[LinuxActiveAppBackend],
+) -> Option<InputApp> {
+    detect_active_app_ordered(priority, Some(access), false).map(|app| app.input_app())
 }
 fn detect_active_app(include_title: bool) -> Option<ActiveApp> {
-    detect_compositor(include_title).or_else(detect_fcitx)
+    let shared = crate::text_access::shared();
+    detect_active_app_ordered(
+        &active_app_backend_priority().get(),
+        shared.as_deref(),
+        include_title,
+    )
 }
+fn detect_active_app_ordered(
+    priority: &[LinuxActiveAppBackend],
+    atspi: Option<&crate::TextAccess>,
+    include_title: bool,
+) -> Option<ActiveApp> {
+    for backend in normalize_linux_active_app_backend_priority(priority) {
+        let found = match backend {
+            LinuxActiveAppBackend::Fcitx5 => detect_fcitx(),
+            LinuxActiveAppBackend::AtSpi2 => {
+                atspi.and_then(|access| access.focused_app(include_title))
+            }
+            LinuxActiveAppBackend::ForeignToplevel => {
+                detect_foreign_toplevel_fallback(include_title)
+            }
+            LinuxActiveAppBackend::Compositor => detect_compositor(include_title),
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+/// Step 4: ext-foreign-toplevel-list inventory + xdg-activation presence.
+/// The inventory carries no focus flag, so it can only identify a plausible
+/// focused app when exactly one non-OpenLess toplevel exists; otherwise it
+/// must not guess. Compositor probes (Hyprland/sway/GNOME/X11) remain the
+/// authoritative fallback after this step.
+fn detect_foreign_toplevel_fallback(include_title: bool) -> Option<ActiveApp> {
+    let (has_list, has_activation) = crate::foreign_toplevel::protocols()?;
+    if !has_list && !has_activation { return None; }
+    let windows = crate::foreign_toplevel::inventory()?;
+    let mut candidates = windows.iter().filter(|w| !is_openless(&w.app_id));
+    let only = candidates.next()?;
+    if candidates.next().is_some() { return None; }
+    let _ = include_title;
+    ActiveApp::from_metadata(Some(&only.app_id), None, None, None)
+}
+
+#[cfg(test)]
+mod priority_tests {
+    #[test]
+    fn default_insertion_order_matches_the_runtime_preference() {
+        let order = openless_core::normalize_linux_insertion_backend_priority(&[]);
+        let ids: Vec<_> = order.into_iter().map(|backend| backend.id()).collect();
+        assert_eq!(ids, ["fcitx5", "remoteDesktop", "atSpi", "ibus", "syntheticCtrlV"]);
+    }
+}
+
 fn detect_fcitx() -> Option<ActiveApp> {
     let program = crate::fcitx5::focused_input_program()?;
     ActiveApp::from_metadata(None, Some(&program), None, None)
@@ -626,6 +712,77 @@ mod tests {
         assert_eq!(app.window_title.as_deref(), Some("Focused File"));
         assert!(gnome_focused_window([&focused, &focused]).is_none());
     }
+    fn write_desktop(dir: &std::path::Path, file: &str, body: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(file), body).unwrap();
+    }
+
+    #[test]
+    fn desktop_apps_index_generically_merges_identity_variants() {
+        let base = std::env::temp_dir().join(format!(
+            "openless-active-window-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let apps = base.join("usr/share/applications");
+        let chrome = "[Desktop Entry]\nName=Google Chrome\nName[zh_CN]=谷歌浏览器\nIcon=google-chrome\nExec=/usr/bin/google-chrome-stable %U\nStartupWMClass=google-chrome\n";
+        write_desktop(&apps, "google-chrome.desktop", chrome);
+        write_desktop(
+            &apps,
+            "com.google.Chrome.desktop",
+            "[Desktop Entry]\nName=Google Chrome\nName[zh_CN]=谷歌浏览器\nIcon=google-chrome\nExec=/usr/bin/google-chrome-stable %U\nStartupWMClass=google-chrome\nNoDisplay=true\n",
+        );
+        write_desktop(
+            &apps,
+            "chromium.desktop",
+            "[Desktop Entry]\nName=Chromium\nIcon=chromium\nExec=/usr/bin/chromium %U\nStartupWMClass=chromium\n",
+        );
+        write_desktop(
+            &apps,
+            "com.microsoft.VSCode.desktop",
+            "[Desktop Entry]\nName=Visual Studio Code\nIcon=vscode\nExec=/usr/share/code/code %F\nStartupWMClass=com.microsoft.VSCode\n",
+        );
+        let index = DesktopAppIndex::from_dirs(&[base.join("usr/share")]);
+        for (id, program, name, expected_id, expected_name) in [
+            (Some("google-chrome"), None, None, "linux:google-chrome", "谷歌浏览器"),
+            (Some("Google-chrome"), None, None, "linux:google-chrome", "谷歌浏览器"),
+            (Some("com.google.Chrome"), None, None, "linux:google-chrome", "谷歌浏览器"),
+            (Some("google-chrome-stable"), None, None, "linux:google-chrome", "谷歌浏览器"),
+            (Some("Google Chrome"), Some("google-chrome"), None, "linux:google-chrome", "谷歌浏览器"),
+            (Some("google-chrome"), None, Some("谷歌浏览器"), "linux:google-chrome", "谷歌浏览器"),
+            (Some("com.google.Chrome"), None, Some("Google Chrome"), "linux:google-chrome", "谷歌浏览器"),
+            (Some("chromium"), None, None, "linux:chromium", "Chromium"),
+            (Some("code"), None, None, "linux:code", "Visual Studio Code"),
+            (Some("com.microsoft.VSCode"), None, None, "linux:code", "Visual Studio Code"),
+        ] {
+            let app = ActiveApp::from_metadata_with_index(&index, id, program, name, None)
+                .unwrap_or_else(|| panic!("{id:?} must resolve"));
+            assert_eq!(app.app_id, expected_id, "{id:?}/{program:?}/{name:?}");
+            assert_eq!(app.app_name, expected_name, "{id:?}/{program:?}/{name:?}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn active_app_priority_handle_normalizes_and_updates_live() {
+        let handle = ActiveAppBackendPriorityHandle::new(vec![
+            LinuxActiveAppBackend::Compositor,
+            LinuxActiveAppBackend::Compositor,
+        ]);
+        assert_eq!(
+            handle.get(),
+            vec![
+                LinuxActiveAppBackend::Compositor,
+                LinuxActiveAppBackend::Fcitx5,
+                LinuxActiveAppBackend::AtSpi2,
+                LinuxActiveAppBackend::ForeignToplevel,
+            ]
+        );
+        assert_eq!(
+            ActiveAppBackendPriorityHandle::default().get(),
+            default_linux_active_app_backend_priority()
+        );
+    }
+
     #[test]
     fn normalize_metadata_without_guessing_from_titles_or_executables() {
         for name in [
@@ -638,10 +795,13 @@ mod tests {
         ] {
             assert!(input_app_from_program(name).is_none());
         }
+        let empty = DesktopAppIndex::default();
         assert!(
-            ActiveApp::from_metadata(Some("org.editor"), Some("openless-qt"), None, None).is_none()
+            ActiveApp::from_metadata_with_index(&empty, Some("org.editor"), Some("openless-qt"), None, None)
+                .is_none()
         );
-        let app = ActiveApp::from_metadata(
+        let app = ActiveApp::from_metadata_with_index(
+            &empty,
             Some(" Code.desktop "),
             Some("node"),
             Some(" Visual Studio Code "),
@@ -651,9 +811,10 @@ mod tests {
         assert_eq!(app.app_id, "linux:code");
         assert_eq!(app.app_name, "Visual Studio Code");
         assert!(app.window_title.is_none());
-        assert_eq!(
-            desktop_name("[Desktop Action Run]\nName=Wrong\n[Desktop Entry]\nName=Firefox"),
-            Some("Firefox".into())
+        let entry = openless_core::desktop_apps::parse_desktop_entry(
+            "firefox",
+            "[Desktop Action Run]\nName=Wrong\n[Desktop Entry]\nName=Firefox",
         );
+        assert_eq!(entry.name.as_deref(), Some("Firefox"));
     }
 }

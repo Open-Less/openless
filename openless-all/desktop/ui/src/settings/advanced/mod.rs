@@ -12,6 +12,7 @@ use serde_json::json;
 #[derive(Default)]
 pub(super) struct Advanced {
     debug: diagnostics::Diagnostics,
+    dragging_eq: Option<usize>,
     directions: Option<Vec<StableExpressionDirection>>,
     directions_loading: bool,
     directions_error: Option<SharedString>,
@@ -21,7 +22,6 @@ pub(super) struct Advanced {
 }
 impl Workspace {
     pub(super) fn open_advanced(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.settings.advanced.detailed_dsp = false;
         match id {
             "cursorContext" => self.read_expression(cx),
             "webSearch" => self.fetch_search_settings(cx),

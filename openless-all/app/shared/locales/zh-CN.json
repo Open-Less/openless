@@ -1215,7 +1215,27 @@
     "deleteLearned": "删除全部已收集的词条（{{count}} 条）？",
     "deleteScope": "从本机词库中删除这些词条？如果已开启加密同步，删除可能同步到其他设备。此操作无法撤销。",
     "deleteIncomplete": "请重试以删除剩余的 {{count}} 条词条。",
-    "deleted": "已删除词条"
+    "deleted": "已删除词条",
+    "summary": {
+      "title": "输入法汇总",
+      "desc": "浏览专业词库、整库导入，并查看自动收集的输入习惯词条。",
+      "library": "专业词库",
+      "libraryHint": "来自 openless-core 的预设目录。可将整个词库导入当前词典，也可移除已导入的词库。",
+      "importLibrary": "整库导入",
+      "removeLibrary": "移除词库",
+      "builtin": "内置",
+      "custom": "自定义",
+      "words": "{{count}} 个词条",
+      "habits": "输入习惯（自动收集）",
+      "habitsHint": "根据你的修改自动收集的高频词条。停用后仍会保留展示，但不再生效。",
+      "disable": "停用",
+      "enable": "启用",
+      "delete": "删除",
+      "searchPlaceholder": "搜索词库与已收集词条…",
+      "emptyHabits": "暂无已收集词条，确认过的词汇会出现在这里。",
+      "emptySearch": "没有匹配结果。",
+      "habitsCount": "已收集 {{count}} 个词条"
+    }
   },
   "style": {
     "kicker": "风格",
@@ -1388,7 +1408,8 @@
       "discardSwitchConfirm": "要放弃当前未保存修改，并切换到\"{{name}}\"吗？",
       "derivativeBadge": "衍生自 @{{login}}",
       "resetBuiltinScope": "恢复「{{name}}」的默认设置并永久清除已保存的自定义设置？如果已开启加密同步，重置可能同步到其他设备。",
-      "deleteLocalScope": "从本机永久删除「{{name}}」？如果已开启加密同步，删除可能同步到其他设备。市场上已发布的版本会保留。"
+      "deleteLocalScope": "从本机永久删除「{{name}}」？如果已开启加密同步，删除可能同步到其他设备。市场上已发布的版本会保留。",
+      "notZip": "请选择 ZIP 压缩包文件。"
     }
   },
   "translation": {
@@ -1888,7 +1909,8 @@
       "marketplaceDevLoginDesc": "标识上传者身份，为空时无法上传或点赞。",
       "startupAtBoot": "开机自启",
       "startupAtBootDesc": "登录系统时自动启动 OpenLess。",
-      "startupAtBootError": "开机自启切换失败：{{message}}"
+      "startupAtBootError": "开机自启切换失败：{{message}}",
+      "voiceActivationLinuxDesc": "Linux 本地语音命令唤醒听写：说“开始语音录入”开始，说“完成语音录入”结束。待机音频只在内存中处理，不会上传或保存；需要已安装本地 Zipformer 模型。会增加功耗并保持麦克风指示灯亮起。"
     },
     "channels": {
       "backToList": "返回渠道列表",
@@ -2031,6 +2053,7 @@
         "opencode": "OpenCode Zen",
         "tencentTokenHub": "腾讯云 TokenHub",
         "lmstudio": "LM Studio",
+        "ollama": "Ollama",
         "customChatCompletions": "自定义 · Chat Completions",
         "customResponses": "自定义 · Responses",
         "customMessages": "自定义 · Messages",
@@ -2539,7 +2562,26 @@
       "certSetupLink": "复制 iPhone 证书链接",
       "waitingStart": "服务尚未启动。请关闭开关再打开一次，不要重启软件。",
       "starting": "正在启动远程输入服务…",
-      "urlsStale": "这些地址来自上次运行，可能已经过期。"
+      "urlsStale": "这些地址来自上次运行，可能已经过期。",
+      "qrTitle": "配对二维码",
+      "qrHint": "请用支持 openless-remote 的客户端扫码；浏览器请使用下方网址。二维码包含配对码，请勿分享。",
+      "listenStateLabel": "监听状态",
+      "listenRunning": "正在监听 {{port}} 端口（{{count}} 台设备已连接）",
+      "mdnsLabel": "mDNS 发现",
+      "mdnsOn": "已广播 {{service}}，同一局域网的手机可自动发现本机",
+      "mdnsOff": "未广播（5353 端口不可用），请使用下方 IP 地址或二维码连接",
+      "lanIpsLabel": "局域网地址（多网卡）",
+      "noLanIp": "未检测到局域网 IP，请检查网络连接",
+      "devicesTitle": "已配对设备（一对一）",
+      "deviceConnected": "已连接",
+      "deviceOffline": "离线",
+      "clipboardSyncLabel": "剪贴板同步",
+      "clipboardSyncDesc": "开启后，此设备与电脑之间同步剪贴板文本（默认关闭）",
+      "revokeDevice": "撤销权限",
+      "revokeDeviceConfirm": "将断开「{{name}}」所在 IP 的所有连接。本次运行期间，该 IP 在刷新配对码前无法重连。确定撤销吗？",
+      "deviceRevoked": "已撤销「{{name}}」的权限",
+      "noDevices": "暂无已配对设备。用手机扫描上方二维码完成首次配对。",
+      "refreshQr": "刷新配对码"
     },
     "about": {
       "tagline": "自然说话，完美书写",

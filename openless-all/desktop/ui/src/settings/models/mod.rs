@@ -209,7 +209,9 @@ impl Workspace {
                     let api = &core.services().local_asr;
                     storage = api.storage_settings().await.ok();
                     for runtime in [Runtime::SherpaOnnx, Runtime::Foundry, Runtime::Generic] {
-                        if runtime == Runtime::Foundry && !cfg!(windows) {
+                        if (runtime == Runtime::Foundry && !cfg!(windows))
+                            || (cfg!(target_os = "linux") && runtime != Runtime::SherpaOnnx)
+                        {
                             continue;
                         }
                         let (settings, models, status) = tokio::join!(

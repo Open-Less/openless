@@ -427,7 +427,7 @@ impl Surface {
         let id = hash.finish();
         let now = Instant::now();
         let mut state = self.0.borrow_mut();
-        if state.front.as_ref().is_none_or(|f| f.id != id) {
+        if switching(state.front.as_ref().map(|f| f.id), id) {
             let returning = if state.back.as_ref().is_some_and(|layer| layer.id == id) {
                 state.back.take()
             } else {
@@ -566,6 +566,15 @@ impl Frame {
         let next = w.with_paint_transform(transform, |w| w.replay_paint(&prior));
         self.recording.set(next.map(|recording| (recording, b)));
     }
+}
+
+/// A [`Surface`] owns exactly one front layer. Rendering two different ids
+/// through the same surface alternates the front layer on every frame, so each
+/// retarget restarts the entry animation from `HIDDEN` and the content never
+/// reaches opacity 1 (its controls stay invisible and unclickable). Callers
+/// must use one stable id per surface, or one surface per control group.
+fn switching(front: Option<u64>, id: u64) -> bool {
+    front != Some(id)
 }
 
 struct SurfaceElement {
@@ -1133,5 +1142,37 @@ impl RenderOnce for RotatingIcon {
                 (icon, angle)
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::switching;
+
+    /// Regression: the marketplace detail used to call one `preview_buttons`
+    /// surface with two ids (`market-close` and `market-actions`) in the same
+    /// render. Every frame retargeted the front layer and restarted the entry
+    /// animation from `HIDDEN`, so the close/like/download/install controls
+    /// never became visible on any backend.
+    #[test]
+    fn alternating_ids_on_one_surface_never_settle() {
+        let mut front = None;
+        for _ in 0..8 {
+            for id in [11u64, 22u64] {
+                assert!(switching(front, id), "an alternating id must retarget");
+                front = Some(id);
+            }
+        }
+    }
+
+    #[test]
+    fn one_stable_id_per_surface_settles() {
+        let mut front = None;
+        assert!(switching(front, 7));
+        front = Some(7);
+        for _ in 0..8 {
+            assert!(!switching(front, 7));
+            front = Some(7);
+        }
     }
 }

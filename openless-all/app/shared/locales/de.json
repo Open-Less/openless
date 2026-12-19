@@ -1215,7 +1215,27 @@
     "deleteLearned": "Delete all collected words ({{count}})?",
     "deleteScope": "Remove the specified entries from this device’s dictionary? If encrypted sync is enabled, the deletion can sync to other devices. This cannot be undone.",
     "deleteIncomplete": "Retry to delete the remaining dictionary entries ({{count}}).",
-    "deleted": "Words deleted"
+    "deleted": "Words deleted",
+    "summary": {
+      "title": "Eingabemethoden-Übersicht",
+      "desc": "Durchsuchen Sie professionelle Wortschätze, importieren Sie eine ganze Bibliothek und prüfen Sie aus Ihren Eingabegewohnheiten gesammelte Wörter.",
+      "library": "Professionelle Bibliotheken",
+      "libraryHint": "Voreingestellte Kataloge aus openless-core. Importieren Sie eine ganze Bibliothek in das aktive Wörterbuch oder entfernen Sie eine importierte.",
+      "importLibrary": "Ganze Bibliothek importieren",
+      "removeLibrary": "Bibliothek entfernen",
+      "builtin": "Integriert",
+      "custom": "Benutzerdefiniert",
+      "words": "{{count}} Wörter",
+      "habits": "Aus Ihren Eingaben gelernt",
+      "habitsHint": "Aus Ihren Änderungen automatisch gesammelte häufige Wörter. Deaktivierte bleiben sichtbar, werden aber nicht genutzt.",
+      "disable": "Deaktivieren",
+      "enable": "Aktivieren",
+      "delete": "Löschen",
+      "searchPlaceholder": "Bibliotheken und gelernte Wörter suchen…",
+      "emptyHabits": "Noch keine gelernten Wörter. Bestätigte Wörter erscheinen hier.",
+      "emptySearch": "Keine Treffer.",
+      "habitsCount": "{{count}} gelernte Wörter"
+    }
   },
   "style": {
     "kicker": "STIL",
@@ -1388,6 +1408,7 @@
       "discardSwitchConfirm": "Ungespeicherte Änderungen verwerfen und zu „{{name}}“ wechseln?",
       "derivativeBadge": "Abgeleitet von @{{login}}",
       "resetBuiltinScope": "Permanently replace the saved customizations for “{{name}}” with its defaults? If encrypted sync is enabled, the reset can sync to other devices.",
+      "notZip": "Bitte wählen Sie ein ZIP-Archiv aus.",
       "deleteLocalScope": "Permanently delete “{{name}}” from this device? If encrypted sync is enabled, the deletion can sync to other devices. Any marketplace listing is kept."
     }
   },
@@ -1888,7 +1909,8 @@
       "marketplaceDevLoginDesc": "Identifiziert die hochladende Person. Leer lassen, um Hochladen und „Gefällt mir“ zu deaktivieren.",
       "startupAtBoot": "Bei Anmeldung starten",
       "startupAtBootDesc": "Startet OpenLess automatisch, wenn du dich anmeldest.",
-      "startupAtBootError": "Start bei Anmeldung konnte nicht geändert werden: {{message}}"
+      "startupAtBootError": "Start bei Anmeldung konnte nicht geändert werden: {{message}}",
+      "voiceActivationLinuxDesc": "Sprachbefehle zum Diktieren auf Linux: Die Startphrase beginnt die Aufnahme, die Endphrase beendet sie. Standby-Audio wird nur im Arbeitsspeicher verarbeitet und nie hochgeladen oder gespeichert; das lokale Zipformer-Modell wird benötigt. Erhöht den Stromverbrauch und hält die Mikrofonanzeige aktiv."
     },
     "channels": {
       "backToList": "Zurück zu den Kanälen",
@@ -2011,6 +2033,7 @@
       "pipelineIsolationNotice": "Die drei Pipelines speichern ihre Konfiguration getrennt. Die Auswahl bleibt beim Schließen der Einstellungen oder des Fensters und nach einem Neustart erhalten. Beim Zurückwechseln wird die bisherige Konfiguration verwendet.",
       "presets": {
         "lmstudio": "LM Studio",
+        "ollama": "Ollama",
         "opencode": "OpenCode Zen",
         "tencentTokenHub": "Tencent Cloud TokenHub",
         "customChatCompletions": "Benutzerdefiniert · Chat Completions",
@@ -2539,7 +2562,26 @@
       "certSetupLink": "iPhone-Zertifikatslink kopieren",
       "waitingStart": "Der Dienst läuft noch nicht. Schalte die Funktion aus und wieder ein. Ein App-Neustart ist nicht erforderlich.",
       "starting": "Ferneingabedienst wird gestartet…",
-      "urlsStale": "Diese Adressen stammen vom vorherigen Start und sind möglicherweise veraltet."
+      "urlsStale": "Diese Adressen stammen vom vorherigen Start und sind möglicherweise veraltet.",
+      "qrTitle": "Pair QR code",
+      "qrHint": "Mit einer openless-remote-App scannen. Im Browser die URL unten verwenden. Der QR-Code enthält den Kopplungscode. Nicht teilen.",
+      "listenStateLabel": "Listening",
+      "listenRunning": "Listening on port {{port}} ({{count}} device(s) connected)",
+      "mdnsLabel": "mDNS discovery",
+      "mdnsOn": "Broadcasting {{service}} — phones on the same LAN can discover this computer",
+      "mdnsOff": "Not broadcasting (port 5353 unavailable) — connect via the IP addresses or QR code below",
+      "lanIpsLabel": "LAN addresses (all NICs)",
+      "noLanIp": "No LAN address detected — check your network connection",
+      "devicesTitle": "Paired devices (one-to-one)",
+      "deviceConnected": "Connected",
+      "deviceOffline": "Offline",
+      "clipboardSyncLabel": "Clipboard sync",
+      "clipboardSyncDesc": "When on, clipboard text syncs between this device and this computer (off by default)",
+      "revokeDevice": "Revoke",
+      "revokeDeviceConfirm": "Alle Verbindungen von der IP von „{{name}}“ trennen? Die IP bleibt bis zur Erneuerung des Codes oder zum Neustart der App gesperrt.",
+      "deviceRevoked": "Revoked access for “{{name}}”",
+      "noDevices": "No paired devices yet. Scan the QR code above with your phone to pair for the first time.",
+      "refreshQr": "Refresh pairing code"
     },
     "about": {
       "tagline": "Natürlich sprechen, klar schreiben",

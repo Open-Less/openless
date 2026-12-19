@@ -39,6 +39,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 uuid = { version = "1", features = ["v4"] }
 raw-window-handle = "0.6"
 url = "2"
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 unicode-segmentation = "1"
 semver = "1"
 mp4 = "0.14.0"

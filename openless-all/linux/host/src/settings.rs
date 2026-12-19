@@ -718,6 +718,22 @@ mod tests {
     }
 
     #[test]
+    fn less_computer_optional_methods_are_tolerated() {
+        for method in [
+            "SetLessComputerHotkeyRaw",
+            "SetLessComputerPanelHotkeyRaw",
+            "SetLessComputerQuickHotkeyRaw",
+        ] {
+            let message = format!("Unknown method {method}");
+            assert!(tolerate_optional_fcitx_method(Err(BackendError::new(
+                BackendErrorCode::Platform,
+                message,
+            )))
+            .is_ok());
+        }
+    }
+
+    #[test]
     fn legacy_addon_may_omit_optional_extended_hotkey_methods() {
         assert!(tolerate_optional_fcitx_method(Ok(())).is_ok());
         for message in [
