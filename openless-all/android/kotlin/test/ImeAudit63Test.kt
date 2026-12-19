@@ -84,7 +84,10 @@ class ImeAudit63Test {
             val first = shown
             val page = controller.nextPageLoader(update)!!
             page(); page(); drain(); page(); drain()
-            assertEquals(96, shown.size); assertEquals(first,shown.take(64))
+            assertEquals(96, shown.size)
+            // jgrid跨页重排: whole menu re-sorted long-to-short; page<=64 rows are all len1 (同 han=1, digits han=0), 同 from later pages (stub repeats it) is a second copy, first-page items all present
+            assertEquals("同", shown.first()); assertEquals(2, shown.count { it == "同" }) // page2 stub 同 at offset64 only once in displayed 96 (page at 96 not yet loaded at this assert)
+            assertTrue(first.all { it in shown })
             controller.nextPageLoader(update)!!(); drain()
             assertEquals(listOf("64@7","96@7"),ranges); assertNull(controller.nextPageLoader(update))
             controller.candidateDeletion(controller.candidateIdentity("同",1),update) {}.invoke(); drain()

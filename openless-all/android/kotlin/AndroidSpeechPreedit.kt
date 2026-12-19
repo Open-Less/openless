@@ -36,6 +36,22 @@ class AndroidSpeechPreedit(
     var staleFrame: Boolean = false; private set
     private val monitorToken = ((speechSession xor editorGeneration).toInt() and 0x3fffffff) or 0x40000000
     fun revoke() { active = false } // Never finish a preview after focus/cursor revocation.
+    /** [cfix] Cancel path: clear our own composing span without committing.
+     *  revoke() alone only flips the flag — a partial already written via
+     *  setComposingText stays visible in the editor after cancel. Only
+     *  clears when the live snapshot still matches our owned expected
+     *  state; any drift/external edit revokes without touching text. */
+    fun clearComposing(): Boolean {
+        if (!touched || expected == null) { revoke(); return false }
+        val cur = read() ?: run { revoke(); return false }
+        val exp = expected!!
+        if (cur != exp || cur.composing == null || cur.composing != owned) { revoke(); return false }
+        return try {
+            val ok = connection.setComposingText("", 1) && connection.finishComposingText()
+            if (ok) { touched = false; expected = null; owned = null }
+            revoke(); ok
+        } catch (_: RuntimeException) { revoke(); false }
+    }
     private fun read(): Snapshot? = try { readNative() } catch (_:RuntimeException) { revoke();null }
     private fun readNative(): Snapshot? {
         if (!active || Looper.myLooper()!=Looper.getMainLooper() || !alive() || !normalField()) return null

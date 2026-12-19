@@ -138,8 +138,11 @@ internal class ImeLocalChineseSession(
         val digits = code.replace("'", "")
         if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return T9Fallback(emptyList(), null)
         val book = index?.takeIf { it.first == "pinyin9" }?.second ?: return T9Fallback(emptyList(), null)
+        // Pure-Han only: any() admitted mixed rows ("中文abc") which then key
+        // 0 in byLengthDesc and pollute the tail/Enter pick; isChineseCandidate
+        // (all code points Han, Extension-B aware) matches the final order key.
         fun hanWords(result: ImeChineseIndex.Result) =
-            result.words.filter { it.isNotEmpty() && it.any(::isPinyinHan) }
+            result.words.filter { ImeChineseCandidateOrder.isChineseCandidate(it) }
         val exact = book.decode(digits)
         hanWords(exact).takeIf { it.isNotEmpty() }?.let { words ->
             return T9Fallback(ImeChineseCandidateOrder.byLengthDesc(words), exact.spelling)

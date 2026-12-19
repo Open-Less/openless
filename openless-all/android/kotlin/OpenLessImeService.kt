@@ -390,7 +390,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var speechFinished = false
     private var speechNativeAllowed = true
     private fun closeSpeechDraft() {
-        speechPreedit?.revoke();speechPreedit=null
+        // [cfix] Clear our composing span before dropping the owner so a
+        // cancelled partial does not remain in the editor (revoke alone
+        // only flips a flag). Drift cases revoke without deleting text.
+        speechPreedit?.clearComposing();speechPreedit=null
         speechDraft?.close();speechDraft=null;speechFrame=null
         speechPreview?.visibility=View.GONE;speechConfirm?.visibility=View.GONE;speechWords?.removeAllViews()
     }

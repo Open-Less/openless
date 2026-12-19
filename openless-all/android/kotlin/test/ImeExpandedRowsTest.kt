@@ -70,9 +70,10 @@ class ImeExpandedRowsTest {
         // text is lost behind an ellipsis.
         assertEquals(4, grid.lines[1])
         assertEquals(46 * 4, grid.rowHeight[1])
-        assertEquals(46, grid.rowTop[1])
-        assertEquals(46 + 46 * 4, grid.rowTop[2])
-        assertEquals(46 + 46 * 4 + 46, grid.height)
+        // short neighbours carry their measured 2 lines (jgrid measured-lines), so row 0 is 92px
+        assertEquals(46 * 2, grid.rowTop[1])
+        assertEquals(46 * 2 + 46 * 4, grid.rowTop[2])
+        assertEquals(46 * 2 + 46 * 4 + 46 * 2, grid.height)
     }
 
     @Test fun paddedNaturalWidthDecidesSpanAgainstOuterCellWidth() {
@@ -137,11 +138,11 @@ class ImeExpandedRowsTest {
         val grid = ImeExpandedRows.build(3, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
             width = { if (it == 0) 150 else 40 }, wrappedLines = { _, s -> if (s == 2) 2 else 1 },
             graphemes = { if (it == 0) 9 else 2 })
-        assertEquals(2, grid.span[0]); assertEquals(1, grid.lines[0])
-        assertEquals(46, grid.rowHeight[0])
+        assertEquals(2, grid.span[0]); assertEquals(2, grid.lines[0])
+        assertEquals(46 * 2, grid.rowHeight[0])
         // Items 1-2 share the half row beside item 0 in the same single-line row.
         assertEquals(0, grid.row[2]); assertEquals(3, grid.column[2])
-        assertEquals(46, grid.height)
+        assertEquals(46 * 2, grid.height)
     }
 
     @Test fun aHalfRowSpanThatCannotFitStartsANewRow() {

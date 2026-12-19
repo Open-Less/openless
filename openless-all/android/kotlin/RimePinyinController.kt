@@ -419,7 +419,11 @@ internal class RimePinyinController(
                             recovery = failed; statusHint = null
                             encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
                             candidateSession = recoveredSession; candidateEngineGeneration = recoveredGeneration
-                            candidateRevision = state.optLong("revision"); resetPages(state, result); effectiveUpdate(result)
+                            // [cfix] Recovery path must apply the same final
+                            // long-to-short order as the main path; presenting
+                            // raw native order here put short words first.
+                            val displayed = if (input.isNotEmpty()) ImeChineseCandidateOrder.byLengthDesc(result) else result
+                            candidateRevision = state.optLong("revision"); resetPages(state, displayed); effectiveUpdate(displayed)
                         }
                     }
                 }
@@ -538,12 +542,14 @@ internal class RimePinyinController(
     fun candidateIdentity(text: String, occurrence: Int = 0): ImeCandidateIdentity {
         if (encoding.isEmpty() && text in predictionRows) return ImeCandidateIdentity(text, "rime-prediction", text, generation to publishedRequestId)
         val external = text in cloudChoices || text in corrections
-        // Only the first displayed copy of an externally injected row is
-        // external; later copies resolve into the native menu (the tail
-        // of displayedRows after the injected set), so a duplicate picked
-        // through display order never becomes a dead (index -1) tap.
-        val injected = occurrence == 0 && external && text !in nativeIndices
-        val index = if (injected) -1 else nativeIndices[text]?.getOrNull(occurrence - if (external && text in nativeIndices) 1 else 0) ?: -1
+        // Display occurrence 0 of an externally injected text is the injected
+        // row itself (external, index -1) even when the same text also exists
+        // natively; occurrences >=1 map to native occurrence-1. The old
+        // `text !in nativeIndices` guard made occ0 compute getOrNull(-1) ->
+        // index -1 with external=false (a dead tap) and shifted occ1 onto
+        // native #0. Pure-local duplicates map occ k -> native index k.
+        val injected = occurrence == 0 && external
+        val index = if (injected) -1 else nativeIndices[text]?.getOrNull(if (external) occurrence - 1 else occurrence) ?: -1
         val handle = CommitHandle(generation,candidateSession,candidateEngineGeneration,candidateRevision,index,injected)
         val source = when { !injected -> "rime-local"; text in corrections -> "rime-correction"; else -> "rime-cloud" }
         return ImeCandidateIdentity(text,source,"$index:$text",handle)
@@ -555,6 +561,7 @@ internal class RimePinyinController(
         Menu(generation, candidateSession, candidateEngineGeneration, candidateRevision, it) to boundary
     }
     fun candidateSelection(text: String, update: (List<String>) -> Unit): () -> Unit = candidateSelection(text,update,candidateIdentity(text))
+    fun candidateSelectionAt(text: String, update: (List<String>) -> Unit, occurrence: Int): () -> Unit = candidateSelection(text,update,candidateIdentity(text, occurrence))
     fun candidateSelection(text: String, update: (List<String>) -> Unit, identity: ImeCandidateIdentity): () -> Unit {
         if (identity.source == "rime-prediction") {
             val expected = generation to publishedRequestId
@@ -579,12 +586,18 @@ internal class RimePinyinController(
             }
         }
     }
-    fun selectCandidate(text: String, update: (List<String>) -> Unit) = candidateSelection(text, update).invoke()
+    fun selectCandidate(text: String, update: (List<String>) -> Unit) = candidateSelectionAt(text, update, 0).invoke()
+    fun selectCandidateAt(text: String, update: (List<String>) -> Unit, occurrence: Int) = candidateSelectionAt(text, update, occurrence).invoke()
     fun deleteCandidate(text: String, update: (List<String>) -> Unit, onResult: (Boolean) -> Unit = {}) =
-        candidateDeletion(text, update, onResult).invoke()
+        candidateDeletionAt(text, update, onResult, 0).invoke()
+    fun deleteCandidateAt(text: String, update: (List<String>) -> Unit, onResult: (Boolean) -> Unit, occurrence: Int) =
+        candidateDeletionAt(text, update, onResult, occurrence).invoke()
 
     fun candidateDeletion(text: String, update: (List<String>) -> Unit, onResult: (Boolean) -> Unit = {}): () -> Unit {
         return candidateDeletion(candidateIdentity(text), update, onResult)
+    }
+    fun candidateDeletionAt(text: String, update: (List<String>) -> Unit, onResult: (Boolean) -> Unit = {}, occurrence: Int = 0): () -> Unit {
+        return candidateDeletion(candidateIdentity(text, occurrence), update, onResult)
     }
     fun candidateDeletion(identity: ImeCandidateIdentity, update: (List<String>) -> Unit, onResult: (Boolean) -> Unit): () -> Unit {
         val handle = identity.commitHandle as CommitHandle
@@ -625,7 +638,11 @@ internal class RimePinyinController(
                         val rows = refreshed.optJSONArray("candidates")
                         val result = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
                         encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
-                        candidateRevision = refreshed.optLong("revision"); resetPages(refreshed, result); update(result)
+                        // [cfix] Post-delete refresh must keep the final
+                        // long-to-short display order (nativeIndices in
+                        // resetPages keep native order for selection).
+                        val displayed = if (input.isNotEmpty()) ImeChineseCandidateOrder.byLengthDesc(result) else result
+                        candidateRevision = refreshed.optLong("revision"); resetPages(refreshed, displayed); update(displayed)
                     }
                     onResult(deleted)
                 }

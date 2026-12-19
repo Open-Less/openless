@@ -110,6 +110,38 @@ class ImeCandidateRaceTest {
         } finally { model.shutdown(); drain() }
     }
 
+    @Test fun duplicateTextOccurrenceMapsToItsOwnNativeIndexNotFirst() {
+        // Two identical native rows "同" at offsets 0 and 64. Display order is
+        // re-sorted long-to-short, but a tap must resolve by occurrence:
+        // occ0 -> native 0, occ1 -> native 64 (never indexOf first match).
+        val selections = mutableListOf<String>()
+        val controller = RimePinyinController(context, request = { op, _, arg ->
+            if (op == "select_absolute") selections += arg
+            val offset = if (op == "candidates" && arg.contains('@')) arg.substringBefore('@').toInt() else 0
+            val rows = if (offset == 0) listOf("同", "你好") else listOf("同")
+            JSONObject().put("session", "s").put("revision", 7).put("input", "tong")
+                .put("candidates", JSONArray(rows)).put("candidateOffset", offset)
+                .put("candidateHasNext", offset == 0).put("commit", "")
+        }, initialize = {}, ready = { true }, engineGeneration = { 3L })
+        try {
+            var shown = emptyList<String>()
+            controller.refresh { shown = it }; drain()
+            controller.nextPageLoader { shown = it }!!(); drain()
+            assertEquals(2, shown.count { it == "同" })
+            val id0 = controller.candidateIdentity("同", 0)
+            val id1 = controller.candidateIdentity("同", 1)
+            assertNotEquals(id0.presentationId, id1.presentationId)
+            // Capture both handles before either tap: a tap republishes page 1
+            // and would clear the page-2 native index the second tap needs.
+            val select0 = controller.candidateSelectionAt("同", {}, 0)
+            val select1 = controller.candidateSelectionAt("同", {}, 1)
+            select0(); drain()
+            select1(); drain()
+            assertTrue("selections=$selections", selections.any { it.startsWith("0@") })
+            assertTrue("selections=$selections", selections.any { it.startsWith("2@") })
+        } finally { controller.shutdown(); drain() }
+    }
+
     @Test fun confirmedWordPredictsAndFirstBackspaceDeletesExactlyOnce() {
         val engine = Engine()
         val controller = RimePinyinController(context, request = { op, session, argument ->

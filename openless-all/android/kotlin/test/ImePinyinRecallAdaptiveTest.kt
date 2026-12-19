@@ -24,9 +24,10 @@ class ImePinyinRecallAdaptiveTest {
         val rows = listOf("短词", "原词")
         val words = mapOf("nihaoshijiehuanyingnin" to "你好世界欢迎您")
         val input = "nihaoshijiehuanyingninn"
-        val full = ImePinyinRecall.improve(input, rows, { true }, rows.toSet(), decodeFrom(words)).get()
-        assertEquals("短词", full.first())
-        assertEquals(1, full.indexOf("你好世界欢迎您"))
+        val full = ImePinyinRecall.improve(input, rows, { true }, rows.toSet(), decode = decodeFrom(words)).get()
+        // jgrid终排: merged menu strictly long-to-short, so the 7-char correction leads; the 2-char exact row is kept (not displaced out), just below it.
+        assertEquals("你好世界欢迎您", full.first())
+        assertEquals(1, full.indexOf("短词"))
     }
 
     @Test fun shortInputBehavesAsBefore() {
@@ -53,9 +54,22 @@ class ImePinyinRecallAdaptiveTest {
         val rows = listOf("三字词", "短词", "原词甲", "原词")
         val input = "sanziciyaa"
         val words = mapOf("sanziciya" to "纠错四字")
-        val full = ImePinyinRecall.improve(input, rows, { true }, rows.toSet(), decodeFrom(words)).get()
-        assertEquals(listOf("三字词", "短词"), full.take(2))
-        assertTrue("correction inserted below short words: $full", full.indexOf("纠错四字") >= 2)
+        val full = ImePinyinRecall.improve(input, rows, { true }, rows.toSet(), decode = decodeFrom(words)).get()
+        // jgrid终排长优先: 4-char correction leads, kept exact short words follow (kept, not dropped).
+        assertEquals("纠错四字", full.first())
+        assertTrue("exact short words kept below correction: $full", full.indexOf("三字词") in 1..2 && full.indexOf("短词") in 1..3)
+    }
+
+    @Test fun mixedProbeHitIsNotAPhraseAndEnglishNeverLeads() {
+        // A mixed Han+Latin probe row ("你好x") must not be accepted as the
+        // 2-syllable phrase hit: lengthOf keys it 0, so improve() finds no
+        // correction and returns the original rows (final byLengthDesc in the
+        // controller still sinks any mixed/English row below pure Han).
+        val rows = listOf("原词")
+        val out = ImePinyinRecall.improve("nihaoo", rows, { true }) { spelling ->
+            CompletableFuture.completedFuture(if (spelling == "nihao") listOf("你好x") else emptyList())
+        }.get()
+        assertEquals(rows, out)
     }
 
     @Test fun correctionBudgetGrowsWithSyllableCountOrderingUnchanged() {

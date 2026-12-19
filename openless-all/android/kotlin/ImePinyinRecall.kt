@@ -94,9 +94,13 @@ internal object ImePinyinRecall {
     const val PROBE_BUDGET_MS = 120L
 
     fun improve(input: String, rows: List<String>, current: () -> Boolean, whole: Set<String> = rows.toSet(),
-                decode: (String) -> CompletableFuture<List<String>>,
-                deadlineNanos: Long = System.nanoTime() + PROBE_BUDGET_MS * 1_000_000L): CompletableFuture<List<String>> {
-        fun phrase(text: String, count: Int) = count > 0 && text.length == count && text.all(::isPinyinHan)
+                deadlineNanos: Long = System.nanoTime() + PROBE_BUDGET_MS * 1_000_000L,
+                decode: (String) -> CompletableFuture<List<String>>): CompletableFuture<List<String>> {
+        // Pure-Han phrase check by code point via the shared order key: a mixed
+        // row ("你好abc") keys 0 and an Extension-B glyph keys 1, so neither
+        // a mixed row nor a surrogate-pair miscount can be kept/probed as a
+        // whole-sentence phrase (UTF-16 length + Char isPinyinHan did both).
+        fun phrase(text: String, count: Int) = count > 0 && ImeChineseCandidateOrder.lengthOf(text) == count
         if (input.length !in 3..24 || input.any { it !in 'a'..'z' } || !current()) return CompletableFuture.completedFuture(rows)
         val count = units(input)
         val keepExact = when {
@@ -129,7 +133,7 @@ internal object ImePinyinRecall {
                 // there is no whole row to keep; the short-word run alone applies.
                 var keep = 0
                 while (keep < rows.size && keep < keepExact && phrase(rows[keep], count)) keep++
-                while (keep < rows.size && keep < keepExact && rows[keep].let { it.length in 2..3 && it.all(::isPinyinHan) }) keep++
+                while (keep < rows.size && keep < keepExact && ImeChineseCandidateOrder.lengthOf(rows[keep]) in 2..3) keep++
                 // Corrections join the final long-to-short menu order:
                 // sort the merged head (kept exact rows + corrections +
                 // the following rows) instead of splicing short

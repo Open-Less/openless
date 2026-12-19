@@ -1,6 +1,7 @@
 package com.openless.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,6 +16,17 @@ class ImeChineseCandidateOrderTest {
     @Test fun equalLengthKeepsProviderOrder() {
         val rows = listOf("你好", "中国", "世界")
         assertEquals(rows, ImeChineseCandidateOrder.byLengthDesc(rows))
+    }
+
+    @Test fun postDeleteAndRecoveryRefreshResortsWholeMenu() {
+        // [cfix] candidateDeletion refresh + failure recovery previously
+        // presented raw native order (short words first again). The fix
+        // routes both through byLengthDesc; pin the contract here.
+        val nativeAfterDelete = listOf("你", "大家好", "你好")
+        val ordered = ImeChineseCandidateOrder.byLengthDesc(nativeAfterDelete)
+        assertEquals(listOf("大家好", "你好", "你"), ordered)
+        assertTrue(ImeChineseCandidateOrder.isStrictByLength(ordered))
+        assertEquals(emptyList<String>(), ImeChineseCandidateOrder.byLengthDesc(emptyList()))
     }
 
     @Test fun crossPageAppendResortsWholeMenu() {
@@ -39,6 +51,18 @@ class ImeChineseCandidateOrderTest {
         val ordered = ImeChineseCandidateOrder.byLengthDesc(rows)
         assertEquals(listOf("状态提示文字很长", "中国人", "你好", "hello", "hi"), ordered)
         assertTrue(ImeChineseCandidateOrder.isStrictByLength(ordered))
+    }
+
+    @Test fun mixedHanLatinAndEnglishSinkBelowAnyPureHan() {
+        // "中国a" is mixed (Han+Latin): hanCount keys 0, so even a 1-char pure
+        // Han outranks it; a long English word likewise never outranks a
+        // 2-char pure phrase. Equal-length pure rows keep provider order.
+        val rows = listOf("中国a", "helloworld", "你", "中国", "世界")
+        assertEquals(listOf("中国", "世界", "你", "中国a", "helloworld"),
+            ImeChineseCandidateOrder.byLengthDesc(rows))
+        assertEquals(0, ImeChineseCandidateOrder.lengthOf("中国a"))
+        assertFalse(ImeChineseCandidateOrder.isChineseCandidate("中国a"))
+        assertTrue(ImeChineseCandidateOrder.isChineseCandidate("中国"))
     }
 
     @Test fun extensionBHanCountsByCodePointNotUtf16Length() {
@@ -70,14 +94,14 @@ class ImeChineseCandidateOrderTest {
         // first row that carries one.
         fun stream(name: String) = when (name) {
             "rime/ice_8105.dict.yaml" -> (1..60).joinToString("\n") { i ->
-                // single Han char U+4E00+i, code '2222', syllable 'an'
+                // single Han char U+4E00+i, t9 code '26', syllable 'an'
                 "${Character.toChars(0x4E00 + i).joinToString("")}\tan\t${1000 - i}"
             }.byteInputStream()
             "rime/zh.tsv" -> "anan\t\u4e2d\u6587\t5000".byteInputStream()
             else -> "".byteInputStream()
         }
         val book = ImeChineseIndex("pinyin9") { stream(it) }
-        val result = book.decode("22")
+        val result = book.decode("26") // t9("an") = 2(A) + 6(M)
         assertTrue("exact rows present: ${result.words.size}", result.words.isNotEmpty())
         assertTrue("prefix phrase merged in: ${result.words}", result.words.contains("\u4e2d\u6587"))
         assertEquals(result.words.size, result.words.distinct().size)

@@ -56,7 +56,9 @@ class ImeTransparentPinyinVoicePolishTest {
             for (i in 0..2) {
                 val word = compressed.getChildAt(i) as TextView
                 assertTrue(word.right <= lines.width)
-                assertTrue(paint.measureText(word.text.toString()) * word.textScaleX <= word.width - word.paddingLeft - word.paddingRight)
+                // jgrid: no textScaleX squeeze (scaleX==1); font may floor at dp9 and still overflow the cell, but the full label stays (END ellipsize only clips overflow, text intact)
+                assertEquals(1f, word.textScaleX, 0.001f)
+                assertTrue(word.text.toString().startsWith(longWord))
                 assertEquals(longWord + "¹²³"[i], word.text.toString())
             }
         }

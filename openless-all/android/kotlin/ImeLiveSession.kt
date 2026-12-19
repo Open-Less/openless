@@ -200,8 +200,10 @@ class ImeLiveSession(
     private fun localT9Han(source: String): List<String> {
         val digits = source.replace("'", "")
         if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return emptyList()
+        // Pure-Han only (see ImeLocalChineseSession): any() let mixed rows
+        // through as T9 fallback candidates ahead of / instead of pure Han.
         fun han(code: String) = runCatching { decoder.localT9Words(code) }.getOrDefault(emptyList())
-            .filter { it.isNotEmpty() && it.any(::isPinyinHan) }
+            .filter { ImeChineseCandidateOrder.isChineseCandidate(it) }
         val exact = han(digits)
         if (exact.isNotEmpty()) return exact
         for (end in digits.length - 1 downTo 2) {
