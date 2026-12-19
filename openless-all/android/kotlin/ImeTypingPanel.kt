@@ -405,7 +405,7 @@ internal class ImeTypingPanel(
             if (pointer >= 0 && view.isAttachedToWindow && view.isShown && !listening && !processing) {
                 opened = true
                 view.isPressed = false
-                showKeyboardModePopup()
+                showKeyboardModePopup(view)
             }
         }
         fun reset() {
@@ -439,7 +439,7 @@ internal class ImeTypingPanel(
                             opened = true
                             handler.removeCallbacks(holdRunnable)
                             view.isPressed = false
-                            showKeyboardModePopup()
+                            showKeyboardModePopup(view)
                         }
                     }
                 }
@@ -452,7 +452,7 @@ internal class ImeTypingPanel(
                         val inside = e.x >= 0 && e.y >= 0 && e.x < view.width && e.y < view.height
                         reset()
                         if (wasOpened || swipe) {
-                            if (!wasOpened && swipe) showKeyboardModePopup()
+                            if (!wasOpened && swipe) showKeyboardModePopup(view)
                         } else if (inside && !listening && !processing) view.performClick()
                     } else reset()
                 }
@@ -666,8 +666,8 @@ internal class ImeTypingPanel(
         uxPrefs.edit().putString("ime_keyboard_form",form.name).apply(); setKeyboardForm(form)
     }
     private var modePopup: ImeKeyboardModePopup? = null
-    /** Compact bottom-anchored popup: keyboard modes above, keyboard forms below. */
-    internal fun showKeyboardModePopup() {
+    /** Compact popup anchored directly above the current 中/英 key (edge-clamped). */
+    internal fun showKeyboardModePopup(anchor: View? = null) {
         if (listening || processing) return
         if (modePopup != null) { dismissKeyboardModePopup(); return }
         closePanels()
@@ -684,21 +684,30 @@ internal class ImeTypingPanel(
         // tap on blank space outside the card dismisses it. The card, mode
         // list and form row all measure WRAP_CONTENT height, so both rows
         // stay fully visible and never clip.
-        val lift = if (grid.height > 0) grid.height / 4 else dp(56)
+        val fallbackLift = if (grid.height > 0) grid.height / 4 else dp(56)
+        val anchorKey = anchor ?: currentLanguageKeyView()
         val params = FrameLayout.LayoutParams(dp(156), LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-        params.bottomMargin = lift
-        popup.attachTo(body, params)
-        popup.post {
-            val maxLift = (body.height - popup.height - dp(4)).coerceAtLeast(0)
-            val clamped = minOf(params.bottomMargin, maxLift)
-            if (clamped != params.bottomMargin) {
-                params.bottomMargin = clamped
-                popup.layoutParams = params
-                popup.requestLayout()
+        params.bottomMargin = fallbackLift
+        popup.attachTo(body, params, anchorKey, fallbackLift)
+    }
+
+    /** The visible 中/英 key currently driving the keyboard (grid, T9 or handwriting). */
+    private fun currentLanguageKeyView(): View? {
+        val tags = listOf("ime-key-language", "ime-t9-language", "ime-handwriting-language")
+        var fallback: View? = null
+        for (tag in tags) {
+            val view = body.findViewWithTag<View>(tag) ?: continue
+            if (view.width <= 0 || view.height <= 0) continue
+            if (fallback == null) fallback = view
+            var visible = true
+            var current: View? = view
+            while (current != null && current !== this) {
+                if (current.visibility != VISIBLE) { visible = false; break }
+                current = current.parent as? View
             }
-            val card = popup.parent as? View ?: return@post
-            card.translationY = 0f
+            if (visible) return view
         }
+        return fallback
     }
     internal fun dismissKeyboardModePopup() {
         val popup = modePopup ?: return
@@ -2674,15 +2683,15 @@ internal class ImeTypingPanel(
                 }
                 ImeTouchArbiter.Action.SECONDARY -> if (spec.action == ImeKeyAction.Language) {
                     capture.popupOpened = true
-                    showKeyboardModePopup()
+                    showKeyboardModePopup(key)
                 } else completeKey(spec, true, null, emptyList())
                 ImeTouchArbiter.Action.POPUP -> {
                     visualOwner = capture; pressed = key
                     if (spec.action == ImeKeyAction.Language) {
                         capture.popupOpened = true
                         // Merged language key: long press pops the compact
-                        // keyboard-mode/form popup anchored to the bottom row.
-                        showKeyboardModePopup()
+                        // keyboard-mode/form popup anchored above this key.
+                        showKeyboardModePopup(key)
                         onSemanticFeedback(ImeFeedbackIntent.LOCK)
                         arbiter.session(effect.pointer)?.choice = -1
                     } else {
@@ -2696,7 +2705,7 @@ internal class ImeTypingPanel(
                         // Release after a long press (or a hold that missed
                         // its tick): open the popup; it stays up for tap-out
                         // or back dismissal, and never toggles the language.
-                        if (!capture.popupOpened) { capture.popupOpened = true; showKeyboardModePopup() }
+                        if (!capture.popupOpened) { capture.popupOpened = true; showKeyboardModePopup(key) }
                     }
                     effect.value >= 1000 -> choices.getOrNull(effect.value-1000)?.let(onDirectKey)
                     arbiter.session(effect.pointer)?.state == ImeTouchArbiter.State.VOICE -> Unit

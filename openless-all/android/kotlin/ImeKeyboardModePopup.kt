@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -11,15 +12,17 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewParent
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Compact keyboard-mode/form popup (Xiaoyi IME style): a centred, narrower
- * vertical list of keyboard modes with icon-only keyboard form buttons below.
- * Contains only this IME's own modes/forms — never a switch to another system
- * input method.
+ * Compact keyboard-mode/form popup (Xiaoyi IME style): a narrow vertical list
+ * of keyboard modes with icon-only keyboard form buttons below. The card is
+ * anchored above the active language key (clamped to the host edges) so it
+ * opens directly over the key that triggered it. Contains only this IME's own
+ * modes/forms — never a switch to another system input method.
  */
 internal class ImeKeyboardModePopup(
     context: Context,
@@ -106,7 +109,6 @@ internal class ImeKeyboardModePopup(
                     strokeJoin = Paint.Join.ROUND
                     strokeWidth = dpf(1.7f)
                 }
-                private val box = RectF()
 
                 override fun onDraw(canvas: Canvas) {
                     val w = width.toFloat()
@@ -114,39 +116,8 @@ internal class ImeKeyboardModePopup(
                     if (w <= 0f || h <= 0f) return
                     val cx = w / 2f
                     val cy = h / 2f
-                    val color = if (active) palette.accent else palette.text
-                    paint.color = color
-                    paint.style = Paint.Style.STROKE
-                    paint.strokeWidth = dpf(1.7f)
-                    when (form.id) {
-                        "normal" -> {
-                            val bw = w * .62f
-                            val bh = h * .46f
-                            box.set(cx - bw / 2f, cy - bh / 2f, cx + bw / 2f, cy + bh / 2f)
-                            canvas.drawRoundRect(box, dpf(3f), dpf(3f), paint)
-                            val r = dpf(.9f)
-                            for (row in 0..1) for (col in 0..3) {
-                                val x = box.left + box.width() * (col + .5f) / 4f
-                                val y = box.top + box.height() * (row + .5f) / 2f
-                                paint.style = Paint.Style.FILL
-                                canvas.drawCircle(x, y, r, paint)
-                            }
-                        }
-                        "thumb" -> {
-                            val gap = w * .12f
-                            val bw = (w * .66f - gap) / 2f
-                            val bh = h * .46f
-                            for (side in 0..1) {
-                                val left = cx - (bw * 2f + gap) / 2f + side * (bw + gap)
-                                box.set(left, cy - bh / 2f, left + bw, cy + bh / 2f)
-                                paint.style = Paint.Style.STROKE
-                                canvas.drawRoundRect(box, dpf(3f), dpf(3f), paint)
-                                paint.style = Paint.Style.FILL
-                                canvas.drawCircle(box.centerX(), box.centerY(), dpf(1.1f), paint)
-                            }
-                        }
-                        else -> ImeIcons.tool(canvas, paint, form.id, cx, cy, minOf(w, h) * .62f)
-                    }
+                    paint.color = if (active) palette.accent else palette.text
+                    drawFormIcon(canvas, paint, form.id, cx, cy, minOf(w, h))
                 }
             }.apply {
                 tag = "ime-keyboard-form-${form.id}"
@@ -183,8 +154,42 @@ internal class ImeKeyboardModePopup(
         super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
     }
 
-    /** Full-bleed transparent scrim wrapping the card; a tap anywhere outside dismisses. */
-    internal fun attachTo(host: android.widget.FrameLayout, cardParams: FrameLayout.LayoutParams) {
+    /**
+     * Full-bleed transparent scrim wrapping the card; a tap anywhere outside
+     * dismisses. When [anchor] is supplied (the current 中/英 key), the card is
+     * horizontally centred above that key with edge clamping and sits directly
+     * above the bottom row. Without a laid-out anchor it falls back to the
+     * centred [fallbackBottomInset].
+     */
+    internal fun attachTo(
+        host: FrameLayout,
+        cardParams: FrameLayout.LayoutParams,
+        anchor: View? = null,
+        fallbackBottomInset: Int = cardParams.bottomMargin,
+    ) {
+        val density = resources.displayMetrics.density
+        val safeMargin = (8 * density).toInt()
+        val gap = (6 * density).toInt()
+        val maxCardWidth = (MAX_CARD_WIDTH_DP * density).toInt()
+        val contentWidth = (host.width - host.paddingLeft - host.paddingRight).takeIf { it > 0 }
+            ?: (resources.displayMetrics.widthPixels - host.paddingLeft - host.paddingRight).coerceAtLeast(1)
+        val contentHeight = (host.height - host.paddingTop - host.paddingBottom).takeIf { it > 0 } ?: 0
+        val requestedWidth = cardParams.width.takeIf { it > 0 } ?: maxCardWidth
+        val cardWidth = minOf(requestedWidth, maxCardWidth, (contentWidth - 2 * safeMargin).coerceAtLeast(1)).coerceAtLeast(1)
+        cardParams.width = cardWidth
+        cardParams.bottomMargin = fallbackBottomInset
+        val anchorRect = anchorRectInHost(host, anchor)
+        if (anchorRect != null) {
+            val maxLeft = (contentWidth - cardWidth - safeMargin).coerceAtLeast(safeMargin)
+            val left = (anchorRect.centerX() - cardWidth / 2).coerceIn(safeMargin, maxLeft)
+            cardParams.gravity = Gravity.BOTTOM or Gravity.LEFT
+            cardParams.leftMargin = left
+            cardParams.rightMargin = 0
+            if (contentHeight > 0) {
+                val cardBottom = anchorRect.top - gap
+                cardParams.bottomMargin = (contentHeight - cardBottom).coerceAtLeast(0)
+            }
+        }
         val wrap = FrameLayout(host.context).apply {
             tag = "ime-keyboard-mode-popup-wrap"
             isClickable = true
@@ -192,6 +197,137 @@ internal class ImeKeyboardModePopup(
             addView(this@ImeKeyboardModePopup, cardParams)
         }
         host.addView(wrap, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        post {
+            val hostContentHeight = (host.height - host.paddingTop - host.paddingBottom).coerceAtLeast(height)
+            val maxLift = (hostContentHeight - height - (4 * density).toInt()).coerceAtLeast(0)
+            if (cardParams.bottomMargin > maxLift) {
+                cardParams.bottomMargin = maxLift
+                layoutParams = cardParams
+                requestLayout()
+            }
+            val hostContentWidth = (host.width - host.paddingLeft - host.paddingRight).coerceAtLeast(width)
+            val maxLeft = (hostContentWidth - width - safeMargin).coerceAtLeast(safeMargin)
+            if ((cardParams.gravity and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.LEFT &&
+                cardParams.leftMargin !in safeMargin..maxLeft) {
+                cardParams.leftMargin = cardParams.leftMargin.coerceIn(safeMargin, maxLeft)
+                layoutParams = cardParams
+                requestLayout()
+            }
+            val card = parent as? View ?: return@post
+            card.translationY = 0f
+        }
+    }
+
+    /** Anchor bounds relative to the popup host's content area. */
+    private fun anchorRectInHost(host: FrameLayout, anchor: View?): Rect? {
+        if (anchor == null || anchor.width <= 0 || anchor.height <= 0) return null
+        val rect = Rect(0, 0, anchor.width, anchor.height)
+        var parent: ViewParent? = anchor.parent
+        var descendant = false
+        while (parent != null) {
+            if (parent === host) { descendant = true; break }
+            parent = parent.parent
+        }
+        if (descendant) {
+            host.offsetDescendantRectToMyCoords(anchor, rect)
+        } else {
+            if (!host.isAttachedToWindow || !anchor.isAttachedToWindow) return null
+            val hostLoc = IntArray(2)
+            val anchorLoc = IntArray(2)
+            host.getLocationInWindow(hostLoc)
+            anchor.getLocationInWindow(anchorLoc)
+            rect.offset(anchorLoc[0] - hostLoc[0], anchorLoc[1] - hostLoc[1])
+        }
+        rect.offset(-host.paddingLeft, -host.paddingTop)
+        return rect
+    }
+
+    /** Four 24-unit outline glyphs: full keyboard, split thumb halves, one-hand + arrows, floating window. */
+    private fun drawFormIcon(canvas: Canvas, paint: Paint, id: String, cx: Float, cy: Float, extent: Float) {
+        val side = extent * .72f
+        if (side <= 0f) return
+        val scale = side / 24f
+        val stroke = dpf(1.55f).coerceAtLeast(1f)
+        canvas.save()
+        canvas.translate(cx - side / 2f, cy - side / 2f)
+        canvas.scale(scale, scale)
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.strokeWidth = stroke / scale
+        val box = RectF()
+        fun frame(l: Float, t: Float, r: Float, b: Float, radius: Float) {
+            box.set(l, t, r, b)
+            canvas.drawRoundRect(box, radius, radius, paint)
+        }
+        fun key(l: Float, t: Float, r: Float, b: Float, radius: Float = .45f) {
+            paint.style = Paint.Style.FILL
+            box.set(l, t, r, b)
+            canvas.drawRoundRect(box, radius, radius, paint)
+            paint.style = Paint.Style.STROKE
+        }
+        fun dot(x: Float, y: Float, radius: Float = .75f) {
+            paint.style = Paint.Style.FILL
+            canvas.drawCircle(x, y, radius, paint)
+            paint.style = Paint.Style.STROKE
+        }
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) =
+            canvas.drawLine(x1, y1, x2, y2, paint)
+        when (id) {
+            "normal" -> {
+                // Standard complete rectangular key grid with a spacebar.
+                frame(2.5f, 5.4f, 21.5f, 19.0f, 2.3f)
+                for (row in 0..1) {
+                    val top = if (row == 0) 8.2f else 11.3f
+                    for (col in 0..3) {
+                        val left = 4.9f + col * 3.7f
+                        key(left, top, left + 2.7f, top + 1.7f)
+                    }
+                }
+                key(7.0f, 14.3f, 17.0f, 16.1f, .8f)
+            }
+            "thumb" -> {
+                // Two independent keyboard halves with a clear central vertical seam.
+                frame(2.4f, 5.4f, 10.8f, 19.0f, 2.2f)
+                frame(13.2f, 5.4f, 21.6f, 19.0f, 2.2f)
+                for (row in 0..1) {
+                    val top = if (row == 0) 8.2f else 11.3f
+                    key(4.1f, top, 6.0f, top + 1.7f)
+                    key(7.2f, top, 9.1f, top + 1.7f)
+                    key(14.9f, top, 16.8f, top + 1.7f)
+                    key(18.0f, top, 19.9f, top + 1.7f)
+                }
+                key(4.1f, 14.3f, 9.1f, 16.1f, .8f)
+                key(14.9f, 14.3f, 19.9f, 16.1f, .8f)
+            }
+            "onehand" -> {
+                // Compact keyboard shifted to one side with left/right inward arrows.
+                frame(9.0f, 7.0f, 18.6f, 17.0f, 1.9f)
+                dot(11.4f, 9.8f, .7f); dot(13.8f, 9.8f, .7f); dot(16.2f, 9.8f, .7f)
+                dot(11.4f, 12.4f, .7f); dot(13.8f, 12.4f, .7f); dot(16.2f, 12.4f, .7f)
+                key(11.0f, 14.4f, 16.6f, 15.8f, .7f)
+                line(1.6f, 12.0f, 6.4f, 12.0f)
+                line(4.2f, 9.8f, 6.4f, 12.0f)
+                line(4.2f, 14.2f, 6.4f, 12.0f)
+                line(22.4f, 12.0f, 20.0f, 12.0f)
+                line(22.0f, 9.8f, 20.0f, 12.0f)
+                line(22.0f, 14.2f, 20.0f, 12.0f)
+            }
+            "floating" -> {
+                // Large frame containing a smaller floating window with a drag handle.
+                frame(2.5f, 4.8f, 21.5f, 19.4f, 2.4f)
+                frame(6.6f, 7.0f, 18.4f, 16.9f, 2.0f)
+                key(9.4f, 8.8f, 15.6f, 10.0f, .6f)
+                dot(10.0f, 12.3f, .7f); dot(12.5f, 12.3f, .7f); dot(15.0f, 12.3f, .7f)
+                key(9.8f, 14.2f, 15.2f, 15.5f, .65f)
+            }
+            else -> {
+                frame(2.5f, 5.4f, 21.5f, 19.0f, 2.3f)
+                key(7.0f, 14.3f, 17.0f, 16.1f, .8f)
+            }
+        }
+        paint.style = Paint.Style.FILL
+        canvas.restore()
     }
 
     /** True while this popup is attached (inside its scrim wrap). */

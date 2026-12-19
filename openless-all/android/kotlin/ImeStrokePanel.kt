@@ -197,18 +197,8 @@ internal class ImeStrokePanel(
             LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
         ).apply { bottomMargin = bottomRow }
-        popup.attachTo(bodyHost, params)
-        popup.post {
-            val maxLift = (bodyHost.height - popup.height - dp(4)).coerceAtLeast(0)
-            val lift = minOf(params.bottomMargin, maxLift)
-            if (lift != params.bottomMargin) {
-                params.bottomMargin = lift
-                popup.layoutParams = params
-                popup.requestLayout()
-            }
-            val card = popup.parent as? View ?: return@post
-            card.translationY = 0f
-        }
+        val anchor = body.findViewWithTag<View>("ime-stroke-language")
+        popup.attachTo(bodyHost, params, anchor, bottomRow)
     }
 
     internal fun dismissKeyboardModePopup() {
