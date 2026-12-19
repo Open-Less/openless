@@ -77,7 +77,14 @@ internal class ImeStrokePanel(
         orientation = VERTICAL
         setBackgroundColor(palette.surface)
         setPadding(dp(4), dp(4), dp(4), dp(4))
-        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
+        // Stroke is its own keyboard page: keep the shared toolbar in its
+        // closed (logo) state with live shortcuts, and on the same 54dp strip
+        // as the typing/clipboard keyboards so the header never resizes.
+        (header as? ImeKeyboardHeader)?.apply {
+            setCandidatesActive(false)
+            setPanelExpanded(false)
+        }
+        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(54)))
 
         val candidateRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         candidateRow.addView(strokePreview, LayoutParams(0, LayoutParams.MATCH_PARENT, .52f))

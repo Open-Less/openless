@@ -46,7 +46,8 @@ internal class ImeKeyboardModePopup(
             setStroke(dp(1), palette.separator)
         }
         elevation = dpf(6f)
-        setPadding(dp(6), dp(4), dp(6), dp(4))
+        // Tighter card margins so the form row below the mode list stays on screen.
+        setPadding(dp(4), dp(3), dp(4), dp(3))
 
         // Top: vertical list of keyboard modes (normal rows, no grid).
         val modeColumn = LinearLayout(context).apply {
@@ -64,8 +65,8 @@ internal class ImeKeyboardModePopup(
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 includeFontPadding = false
-                setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1, TypedValue.COMPLEX_UNIT_SP)
-                setPadding(dp(10), dp(3), dp(10), dp(3))
+                setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
+                setPadding(dp(8), dp(2), dp(8), dp(2))
                 setTextColor(if (active) palette.accent else palette.text)
                 setTypeface(typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
                 isSelected = active
@@ -73,19 +74,19 @@ internal class ImeKeyboardModePopup(
                 isFocusable = true
                 contentDescription = "${choice.label}，${if (active) "已选中" else "点击切换"}"
                 background = GradientDrawable().apply {
-                    cornerRadius = dpf(8f)
+                    cornerRadius = dpf(6f)
                     setColor(if (active) (palette.accent and 0x00ffffff) or 0x18000000 else palette.key)
                 }
                 setOnClickListener { onMode(choice.id) }
             }
-            modeColumn.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(30)))
+            modeColumn.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(24)))
         }
         addView(modeColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         // Divider between the mode list and the form row.
         addView(View(context).apply {
             setBackgroundColor(palette.separator)
-        }, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+        }, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
 
         // Bottom: horizontal grey row of keyboard forms.
         val formRow = LinearLayout(context).apply {
@@ -101,8 +102,8 @@ internal class ImeKeyboardModePopup(
                 isSingleLine = true
                 maxLines = 1
                 includeFontPadding = false
-                setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1, TypedValue.COMPLEX_UNIT_SP)
-                setPadding(dp(2), dp(4), dp(2), dp(4))
+                setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, TypedValue.COMPLEX_UNIT_SP)
+                setPadding(dp(1), dp(3), dp(1), dp(3))
                 setTextColor(if (active) palette.accent else palette.secondaryText)
                 setTypeface(typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
                 isSelected = active
@@ -110,16 +111,30 @@ internal class ImeKeyboardModePopup(
                 isFocusable = true
                 contentDescription = "${form.label}模式，${if (active) "已选中" else "点击切换"}"
                 background = GradientDrawable().apply {
-                    cornerRadius = dpf(8f)
+                    cornerRadius = dpf(6f)
                     setColor(if (active) (palette.accent and 0x00ffffff) or 0x18000000 else palette.auxiliary)
                 }
                 setOnClickListener { onForm(form.form) }
             }
-            formRow.addView(cell, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(dp(2), 0, dp(2), 0)
+            formRow.addView(cell, LayoutParams(0, dp(30), 1f).apply {
+                setMargins(dp(1), 0, dp(1), 0)
             })
         }
         addView(formRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    /**
+     * The host supplies a 224dp card width; narrow the card itself so it never
+     * crowds out the form row while keeping every mode/form label legible.
+     */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
+        }
+        val maxWidth = (MAX_CARD_WIDTH_DP * resources.displayMetrics.density).toInt()
+        val width = minOf(MeasureSpec.getSize(widthMeasureSpec), maxWidth)
+        super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
     }
 
     /** Full-bleed transparent scrim wrapping the card; a tap anywhere outside dismisses. */
@@ -135,6 +150,10 @@ internal class ImeKeyboardModePopup(
 
     /** True while this popup is attached (inside its scrim wrap). */
     internal val attached: Boolean get() = parent != null
+
+    private companion object {
+        const val MAX_CARD_WIDTH_DP = 208
+    }
 
 
     /** The four forms offered by the popup; 单手 maps to the current hand side. */
