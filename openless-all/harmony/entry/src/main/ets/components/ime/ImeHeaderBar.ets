@@ -392,6 +392,11 @@ export struct ImeHeaderBar {
   @LocalStorageProp('englishCandidates') english: string[] = []
   @LocalStorageProp('chinese') chinese: boolean = true
   @LocalStorageProp('otpSuggestion') otp: string = ''
+  // HM-T9PN: host-verified nine-key estimated pinyin (live path keeps the
+  // digit draft in `preedit`). Keyed by its digit draft; displayMap only
+  // trusts the pair when t9(hint) provably matches, else shows raw digits.
+  @LocalStorageProp('t9Hint') t9Hint: string = ''
+  @LocalStorageProp('t9HintFor') t9HintFor: string = ''
   // Android ImeKeyboardHeader.onModeStep: left/right swipe steps the input mode,
   // a downward drag dismisses the keyboard.
   onStep: (direction: number) => void = (direction: number) => {}
@@ -487,7 +492,7 @@ export struct ImeHeaderBar {
     // unchanged prefix, so clearing charWidths left every reused glyph on the
     // guessed 8/4.5vp fallback and the caret + tap boundaries drifted off the
     // real glyph edges.
-    if (this.mapFor !== this.draft && this.pillScroll !== 0) {
+    if (!this.mapFor.startsWith(this.draft + '\n') && this.pillScroll !== 0) {
       this.pillScroll = 0
       this.pinyinScroller.scrollTo({ xOffset: 0, yOffset: 0 })
     }
@@ -508,9 +513,11 @@ export struct ImeHeaderBar {
   // Display text with ' separators (never spaces) plus the caret translation
   // between the raw preedit and the display string. Cached per draft.
   private displayMap(): PinyinDisplayMap {
-    if (this.mapFor !== this.draft) {
-      this.mapFor = this.draft
-      this.mapCache = pinyinDisplayMap(this.draft)
+    const hintKey = this.t9HintFor === this.draft.replace(/['’]/g, '') ? this.t9HintFor + '|' + this.t9Hint : ''
+    const cacheKey = this.draft + '\n' + hintKey
+    if (this.mapFor !== cacheKey) {
+      this.mapFor = cacheKey
+      this.mapCache = pinyinDisplayMap(this.draft, hintKey ? this.t9Hint : '')
     }
     return this.mapCache as PinyinDisplayMap
   }

@@ -34,7 +34,60 @@ export interface PinyinDisplayMap {
   displayToRaw: number[];
 }
 
-export function pinyinDisplayMap(raw: string): PinyinDisplayMap {
+// HM-T9PN: nine-key estimated pinyin for the top bar. The live host keeps
+// the raw draft as pure digits in `preedit` (that string is the clear/caret
+// contract), so the real spelling must travel beside it as a hint. The hint
+// is shown only when it is provably the same key sequence: t9(hint letters)
+// starts with the digit draft (Android ImePinyinDisplay.from rule). Any
+// mismatch falls back to the original digit string, never to a guess.
+function t9CodeOf(letters: string): string {
+  let code = '';
+  for (const ch of Array.from(letters.toLowerCase())) {
+    if (ch >= 'a' && ch <= 'z') {
+      code += 'abc'.indexOf(ch) >= 0 ? '2' : 'def'.indexOf(ch) >= 0 ? '3' :
+        'ghi'.indexOf(ch) >= 0 ? '4' : 'jkl'.indexOf(ch) >= 0 ? '5' :
+        'mno'.indexOf(ch) >= 0 ? '6' : 'pqrs'.indexOf(ch) >= 0 ? '7' :
+        'tuv'.indexOf(ch) >= 0 ? '8' : '9';
+    }
+  }
+  return code;
+}
+
+function t9HintDisplayMap(raw: string, hint: string): PinyinDisplayMap | null {
+  const digits = raw.replace(/['’]/g, '');
+  if (!digits || digits.length > 32 || !/^[2-9]+$/.test(digits)) return null;
+  if (!hint || hint.length > 128) return null;
+  const letters = hint.toLowerCase().replace(/[^a-z]/g, '');
+  if (!letters || t9CodeOf(letters).indexOf(digits) !== 0) return null;
+  const display = hint.toLowerCase().replace(/[\s’]+/g, "'").replace(/'+/g, "'").replace(/^'+|'+$/g, '');
+  if (!display) return null;
+  // displayToRaw offsets, ported from Android ImePinyinDisplay: walk the
+  // display letters, skipping raw apostrophes, never running past the raw
+  // end (a partial syllable may spell longer than the digits typed so far).
+  const rawPoints = Array.from(raw);
+  const displayPoints = Array.from(display);
+  const displayToRaw: number[] = [0];
+  let pos = 0;
+  for (let i = 0; i < displayPoints.length; i++) {
+    if (rawPoints[pos] === "'" || rawPoints[pos] === '’') pos++;
+    if (displayPoints[i] !== "'" && pos < rawPoints.length) pos++;
+    displayToRaw.push(pos === rawPoints.length && i < displayPoints.length - 1 ? pos - 1 : pos);
+  }
+  displayToRaw[displayPoints.length] = rawPoints.length;
+  const rawToDisplay: number[] = [];
+  for (let r = 0; r <= rawPoints.length; r++) {
+    let d = displayToRaw.length - 1;
+    for (let i = 0; i < displayToRaw.length; i++) {
+      if (displayToRaw[i] >= r) { d = i; break; }
+    }
+    rawToDisplay[r] = d > 0 && displayToRaw[d] > r ? d - 1 : d;
+  }
+  return { display: display, rawToDisplay: rawToDisplay, displayToRaw: displayToRaw };
+}
+
+export function pinyinDisplayMap(raw: string, t9Hint: string = ''): PinyinDisplayMap {
+  const hintMap = t9Hint ? t9HintDisplayMap(raw, t9Hint) : null;
+  if (hintMap) return hintMap;
   const display = displayPinyin(raw);
   const rawPoints = Array.from(raw);
   const displayPoints = Array.from(display);

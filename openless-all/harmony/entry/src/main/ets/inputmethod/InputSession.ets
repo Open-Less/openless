@@ -294,7 +294,7 @@ class InputSession {
       try{if(!port.readNow()){imeStorage.setOrCreate('status','编辑器未提供富文本/组合区证明，事务替换不可用');return;}}catch(_){return;}
       this.cloudEpoch++;clearTimeout(this.cloudTimer);this.cloudChoices=[];this.queueEpoch++;
       const decoder=new HarmonyImeLiveDecoder(context,imeStorage.get<boolean>('chinese')===true,this.actorProConfig().scheme||'full');
-      const controller=new ImeLiveController((op:string,h:string,p:string)=>nativeHost.imeActorLiveCall(op,h,p),port,(raw:string)=>decoder.decode(raw),(digits:string):Promise<string[]>=>this.t9QueriesFor(digits),
+      const controller=new ImeLiveController((op:string,h:string,p:string)=>nativeHost.imeActorLiveCall(op,h,p),port,(raw:string)=>decoder.decode(raw),(digits:string):Promise<string[]>=>this.t9QueriesFor(digits),(digits:string,query:string)=>{if(this.live!==controller||generation!==this.generation)return;imeStorage.setOrCreate('t9HintFor',digits);imeStorage.setOrCreate('t9Hint',query);},
         (raw:string,rows:LiveRow[],hint:string)=>{
           if(this.live!==controller||generation!==this.generation)return;
           if(!contactsLease.valid()){this.liveQuarantined=true;this.stopLive();imeStorage.setOrCreate('status','联系人来源或授权已变更，请重新聚焦');return;}
@@ -335,6 +335,10 @@ class InputSession {
             const visible = imeStorage.get<LiveRow[]>('actorRows') || [];
             if (visible.length !== exposed.length || visible.some((row: LiveRow, index: number) => row !== exposed[index])) imeStorage.setOrCreate('actorRows',exposed);
             if (imeStorage.get<string>('preedit') !== raw) imeStorage.setOrCreate('preedit',raw);
+            // HM-T9PN: drop a stale nine-key hint the moment the digit draft
+            // it was computed for no longer matches (backspace/commit/other
+            // draft); the bar then falls back to the raw draft verbatim.
+            if ((imeStorage.get<string>('t9HintFor') || '') !== raw.replace(/['’]/g, '')) { imeStorage.setOrCreate('t9HintFor',''); imeStorage.setOrCreate('t9Hint',''); }
             if ((imeStorage.get<string[]>('candidates') || []).length > 0) imeStorage.setOrCreate('candidates',[] as string[]);
             if (imeStorage.get<string>('status') !== hint) imeStorage.setOrCreate('status',hint);
           });

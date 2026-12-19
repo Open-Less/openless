@@ -1542,3 +1542,1161 @@ events:
       
       
 ...
+
+---
+events:
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineSystem.cmake:228 (message)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      The target system is: OHOS - 1 - aarch64
+      The host system is: Linux - 7.3.9+deb14-amd64 - x86_64
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:17 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:64 (__determine_compiler_id_test)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCCompiler.cmake:123 (CMAKE_DETERMINE_COMPILER_ID)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Compiling the C compiler identification source file "CMakeCCompilerId.c" succeeded.
+      Compiler: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang 
+      Build flags: -fdata-sections;-ffunction-sections;-funwind-tables;-fstack-protector-strong;-no-canonical-prefixes;-fno-addrsig;-Wa,--noexecstack;-Wformat;-Werror=format-security;-D__MUSL__
+      Id flags: -c;--target=aarch64-linux-ohos 
+      
+      The output was:
+      0
+      
+      
+      Compilation of the C compiler identification source "CMakeCCompilerId.c" produced "CMakeCCompilerId.o"
+      
+      The C compiler identification is Clang, found in:
+        /opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/3.28.2/CompilerIdC/CMakeCCompilerId.o
+      
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:17 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:64 (__determine_compiler_id_test)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCXXCompiler.cmake:126 (CMAKE_DETERMINE_COMPILER_ID)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Compiling the CXX compiler identification source file "CMakeCXXCompilerId.cpp" succeeded.
+      Compiler: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ 
+      Build flags: -fdata-sections;-ffunction-sections;-funwind-tables;-fstack-protector-strong;-no-canonical-prefixes;-fno-addrsig;-Wa,--noexecstack;-Wformat;-Werror=format-security;-D__MUSL__
+      Id flags: -c;--target=aarch64-linux-ohos 
+      
+      The output was:
+      0
+      
+      
+      Compilation of the CXX compiler identification source "CMakeCXXCompilerId.cpp" produced "CMakeCXXCompilerId.o"
+      
+      The CXX compiler identification is Clang, found in:
+        /opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/3.28.2/CompilerIdCXX/CMakeCXXCompilerId.o
+      
+  -
+    kind: "try_compile-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:57 (try_compile)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    checks:
+      - "Detecting C compiler ABI info"
+    directories:
+      source: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-IL1yyE"
+      binary: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-IL1yyE"
+    cmakeVariables:
+      CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS: "/usr/bin/clang-scan-deps"
+      CMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_CXX_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_C_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_C_FLAGS: "-fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__"
+      CMAKE_EXE_LINKER_FLAGS: "--rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections"
+      CMAKE_POSITION_INDEPENDENT_CODE: "TRUE"
+      CMAKE_SYSROOT: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot"
+      HMOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/hms/native"
+      OHOS_ARCH: "arm64-v8a"
+      OHOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native"
+    buildResult:
+      variable: "CMAKE_C_ABI_COMPILED"
+      cached: true
+      stdout: |
+        Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-IL1yyE'
+        
+        Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_c35f2
+        [1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o -MF CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o.d -o CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+        clang: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]
+         (in-process)
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCCompilerABI.c -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-IL1yyE -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o.d -MT CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-IL1yyE -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o -x c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c
+        clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu
+        ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"
+        #include "..." search starts here:
+        #include <...> search starts here:
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include
+        End of search list.
+        [2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o -o cmTC_c35f2   && :
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_c35f2 /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o
+        
+      exitCode: 0
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:127 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed C implicit include dir info: rv=done
+        found start of include info
+        found start of implicit include info
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        end of search list found
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        implicit include dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+      
+      
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:159 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed C implicit link information:
+        link line regex: [^( *|.*[/\\])(ld\\.lld|CMAKE_LINK_STARTFILE-NOTFOUND|([^/\\]+-)?ld|collect2)[^/\\]*( |$)]
+        ignore line: [Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-IL1yyE']
+        ignore line: []
+        ignore line: [Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_c35f2]
+        ignore line: [[1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa --noexecstack -Wformat  -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o -MF CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o.d -o CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        ignore line: [clang: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]]
+        ignore line: [ (in-process)]
+        ignore line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCCompilerABI.c -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-IL1yyE -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o.d -MT CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-IL1yyE -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o -x c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c]
+        ignore line: [clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu]
+        ignore line: [ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"]
+        ignore line: [#include "..." search starts here:]
+        ignore line: [#include <...> search starts here:]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        ignore line: [End of search list.]
+        ignore line: [[2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o -o cmTC_c35f2   && :]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        link line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_c35f2 /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld] ==> ignore
+          arg [--sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot] ==> ignore
+          arg [-pie] ==> ignore
+          arg [-EL] ==> ignore
+          arg [--fix-cortex-a53-843419] ==> ignore
+          arg [-znow] ==> ignore
+          arg [-zrelro] ==> ignore
+          arg [-zmax-page-size=4096] ==> ignore
+          arg [--hash-style=gnu] ==> ignore
+          arg [--hash-style=both] ==> ignore
+          arg [--enable-new-dtags] ==> ignore
+          arg [--eh-frame-hdr] ==> ignore
+          arg [-m] ==> ignore
+          arg [aarch64linux] ==> ignore
+          arg [-dynamic-linker] ==> ignore
+          arg [/lib/ld-musl-aarch64.so.1] ==> ignore
+          arg [-o] ==> ignore
+          arg [cmTC_c35f2] ==> ignore
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/]
+          arg [--build-id=sha1] ==> ignore
+          arg [--warn-shared-textrel] ==> ignore
+          arg [--fatal-warnings] ==> ignore
+          arg [-lunwind] ==> lib [unwind]
+          arg [--no-undefined] ==> ignore
+          arg [-znoexecstack] ==> ignore
+          arg [--gc-sections] ==> ignore
+          arg [CMakeFiles/cmTC_c35f2.dir/CMakeCCompilerABI.c.o] ==> ignore
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [-lc] ==> lib [c]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit libs: [unwind;-l:libunwind.a;c;-l:libunwind.a]
+        implicit objs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        implicit dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit fwks: []
+      
+      
+  -
+    kind: "try_compile-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:57 (try_compile)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    checks:
+      - "Detecting CXX compiler ABI info"
+    directories:
+      source: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-t1LQiG"
+      binary: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-t1LQiG"
+    cmakeVariables:
+      CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS: "/usr/bin/clang-scan-deps"
+      CMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_CXX_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_CXX_FLAGS: "-fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__"
+      CMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_C_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_EXE_LINKER_FLAGS: "--rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections"
+      CMAKE_POSITION_INDEPENDENT_CODE: "TRUE"
+      CMAKE_SYSROOT: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot"
+      HMOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/hms/native"
+      OHOS_ARCH: "arm64-v8a"
+      OHOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native"
+    buildResult:
+      variable: "CMAKE_CXX_ABI_COMPILED"
+      cached: true
+      stdout: |
+        Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-t1LQiG'
+        
+        Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_dda25
+        [1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -MF CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o.d -o CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+        clang++: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]
+         (in-process)
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCXXCompilerABI.cpp -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-t1LQiG -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o.d -MT CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1 -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdeprecated-macro -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-t1LQiG -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -fcxx-exceptions -fexceptions -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -x c++ /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp
+        clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu
+        ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"
+        #include "..." search starts here:
+        #include <...> search starts here:
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include
+        End of search list.
+        [2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -o cmTC_dda25   && :
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_dda25 /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -lc++ -lc++abi -lunwind -lm /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o
+        
+      exitCode: 0
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:127 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed CXX implicit include dir info: rv=done
+        found start of include info
+        found start of implicit include info
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        end of search list found
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/include/libcxx-ohos/include/c++/v1]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        implicit include dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/include/libcxx-ohos/include/c++/v1;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+      
+      
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:159 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed CXX implicit link information:
+        link line regex: [^( *|.*[/\\])(ld\\.lld|CMAKE_LINK_STARTFILE-NOTFOUND|([^/\\]+-)?ld|collect2)[^/\\]*( |$)]
+        ignore line: [Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-t1LQiG']
+        ignore line: []
+        ignore line: [Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_dda25]
+        ignore line: [[1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa --noexecstack -Wformat   -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -MF CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o.d -o CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        ignore line: [clang++: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]]
+        ignore line: [ (in-process)]
+        ignore line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCXXCompilerABI.cpp -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-t1LQiG -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o.d -MT CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1 -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdeprecated-macro -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-t1LQiG -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -fcxx-exceptions -fexceptions -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -x c++ /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp]
+        ignore line: [clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu]
+        ignore line: [ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"]
+        ignore line: [#include "..." search starts here:]
+        ignore line: [#include <...> search starts here:]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        ignore line: [End of search list.]
+        ignore line: [[2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -o cmTC_dda25   && :]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        link line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_dda25 /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o -lc++ -lc++abi -lunwind -lm /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld] ==> ignore
+          arg [--sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot] ==> ignore
+          arg [-pie] ==> ignore
+          arg [-EL] ==> ignore
+          arg [--fix-cortex-a53-843419] ==> ignore
+          arg [-znow] ==> ignore
+          arg [-zrelro] ==> ignore
+          arg [-zmax-page-size=4096] ==> ignore
+          arg [--hash-style=gnu] ==> ignore
+          arg [--hash-style=both] ==> ignore
+          arg [--enable-new-dtags] ==> ignore
+          arg [--eh-frame-hdr] ==> ignore
+          arg [-m] ==> ignore
+          arg [aarch64linux] ==> ignore
+          arg [-dynamic-linker] ==> ignore
+          arg [/lib/ld-musl-aarch64.so.1] ==> ignore
+          arg [-o] ==> ignore
+          arg [cmTC_dda25] ==> ignore
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/]
+          arg [--build-id=sha1] ==> ignore
+          arg [--warn-shared-textrel] ==> ignore
+          arg [--fatal-warnings] ==> ignore
+          arg [-lunwind] ==> lib [unwind]
+          arg [--no-undefined] ==> ignore
+          arg [-znoexecstack] ==> ignore
+          arg [--gc-sections] ==> ignore
+          arg [CMakeFiles/cmTC_dda25.dir/CMakeCXXCompilerABI.cpp.o] ==> ignore
+          arg [-lc++] ==> lib [c++]
+          arg [-lc++abi] ==> lib [c++abi]
+          arg [-lunwind] ==> lib [unwind]
+          arg [-lm] ==> lib [m]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [-lc] ==> lib [c]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit libs: [unwind;c++;c++abi;unwind;m;-l:libunwind.a;c;-l:libunwind.a]
+        implicit objs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        implicit dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit fwks: []
+      
+      
+...
+
+---
+events:
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineSystem.cmake:228 (message)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      The target system is: OHOS - 1 - aarch64
+      The host system is: Linux - 7.3.9+deb14-amd64 - x86_64
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:17 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:64 (__determine_compiler_id_test)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCCompiler.cmake:123 (CMAKE_DETERMINE_COMPILER_ID)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Compiling the C compiler identification source file "CMakeCCompilerId.c" succeeded.
+      Compiler: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang 
+      Build flags: -fdata-sections;-ffunction-sections;-funwind-tables;-fstack-protector-strong;-no-canonical-prefixes;-fno-addrsig;-Wa,--noexecstack;-Wformat;-Werror=format-security;-D__MUSL__
+      Id flags: -c;--target=aarch64-linux-ohos 
+      
+      The output was:
+      0
+      
+      
+      Compilation of the C compiler identification source "CMakeCCompilerId.c" produced "CMakeCCompilerId.o"
+      
+      The C compiler identification is Clang, found in:
+        /opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/3.28.2/CompilerIdC/CMakeCCompilerId.o
+      
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:17 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:64 (__determine_compiler_id_test)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCXXCompiler.cmake:126 (CMAKE_DETERMINE_COMPILER_ID)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Compiling the CXX compiler identification source file "CMakeCXXCompilerId.cpp" succeeded.
+      Compiler: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ 
+      Build flags: -fdata-sections;-ffunction-sections;-funwind-tables;-fstack-protector-strong;-no-canonical-prefixes;-fno-addrsig;-Wa,--noexecstack;-Wformat;-Werror=format-security;-D__MUSL__
+      Id flags: -c;--target=aarch64-linux-ohos 
+      
+      The output was:
+      0
+      
+      
+      Compilation of the CXX compiler identification source "CMakeCXXCompilerId.cpp" produced "CMakeCXXCompilerId.o"
+      
+      The CXX compiler identification is Clang, found in:
+        /opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/3.28.2/CompilerIdCXX/CMakeCXXCompilerId.o
+      
+  -
+    kind: "try_compile-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:57 (try_compile)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    checks:
+      - "Detecting C compiler ABI info"
+    directories:
+      source: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-vApoPA"
+      binary: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-vApoPA"
+    cmakeVariables:
+      CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS: "/usr/bin/clang-scan-deps"
+      CMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_CXX_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_C_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_C_FLAGS: "-fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__"
+      CMAKE_EXE_LINKER_FLAGS: "--rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections"
+      CMAKE_POSITION_INDEPENDENT_CODE: "TRUE"
+      CMAKE_SYSROOT: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot"
+      HMOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/hms/native"
+      OHOS_ARCH: "arm64-v8a"
+      OHOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native"
+    buildResult:
+      variable: "CMAKE_C_ABI_COMPILED"
+      cached: true
+      stdout: |
+        Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-vApoPA'
+        
+        Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_b6777
+        [1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o -MF CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o.d -o CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+        clang: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]
+         (in-process)
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCCompilerABI.c -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-vApoPA -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o.d -MT CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-vApoPA -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o -x c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c
+        clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu
+        ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"
+        #include "..." search starts here:
+        #include <...> search starts here:
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include
+        End of search list.
+        [2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o -o cmTC_b6777   && :
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_b6777 /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o
+        
+      exitCode: 0
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:127 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed C implicit include dir info: rv=done
+        found start of include info
+        found start of implicit include info
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        end of search list found
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        implicit include dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+      
+      
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:159 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed C implicit link information:
+        link line regex: [^( *|.*[/\\])(ld\\.lld|CMAKE_LINK_STARTFILE-NOTFOUND|([^/\\]+-)?ld|collect2)[^/\\]*( |$)]
+        ignore line: [Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-vApoPA']
+        ignore line: []
+        ignore line: [Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_b6777]
+        ignore line: [[1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa --noexecstack -Wformat  -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o -MF CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o.d -o CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        ignore line: [clang: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]]
+        ignore line: [ (in-process)]
+        ignore line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCCompilerABI.c -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-vApoPA -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o.d -MT CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-vApoPA -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o -x c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c]
+        ignore line: [clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu]
+        ignore line: [ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"]
+        ignore line: [#include "..." search starts here:]
+        ignore line: [#include <...> search starts here:]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        ignore line: [End of search list.]
+        ignore line: [[2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o -o cmTC_b6777   && :]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        link line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_b6777 /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld] ==> ignore
+          arg [--sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot] ==> ignore
+          arg [-pie] ==> ignore
+          arg [-EL] ==> ignore
+          arg [--fix-cortex-a53-843419] ==> ignore
+          arg [-znow] ==> ignore
+          arg [-zrelro] ==> ignore
+          arg [-zmax-page-size=4096] ==> ignore
+          arg [--hash-style=gnu] ==> ignore
+          arg [--hash-style=both] ==> ignore
+          arg [--enable-new-dtags] ==> ignore
+          arg [--eh-frame-hdr] ==> ignore
+          arg [-m] ==> ignore
+          arg [aarch64linux] ==> ignore
+          arg [-dynamic-linker] ==> ignore
+          arg [/lib/ld-musl-aarch64.so.1] ==> ignore
+          arg [-o] ==> ignore
+          arg [cmTC_b6777] ==> ignore
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/]
+          arg [--build-id=sha1] ==> ignore
+          arg [--warn-shared-textrel] ==> ignore
+          arg [--fatal-warnings] ==> ignore
+          arg [-lunwind] ==> lib [unwind]
+          arg [--no-undefined] ==> ignore
+          arg [-znoexecstack] ==> ignore
+          arg [--gc-sections] ==> ignore
+          arg [CMakeFiles/cmTC_b6777.dir/CMakeCCompilerABI.c.o] ==> ignore
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [-lc] ==> lib [c]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit libs: [unwind;-l:libunwind.a;c;-l:libunwind.a]
+        implicit objs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        implicit dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit fwks: []
+      
+      
+  -
+    kind: "try_compile-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:57 (try_compile)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    checks:
+      - "Detecting CXX compiler ABI info"
+    directories:
+      source: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-KEoDiM"
+      binary: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-KEoDiM"
+    cmakeVariables:
+      CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS: "/usr/bin/clang-scan-deps"
+      CMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_CXX_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_CXX_FLAGS: "-fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__"
+      CMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_C_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_EXE_LINKER_FLAGS: "--rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections"
+      CMAKE_POSITION_INDEPENDENT_CODE: "TRUE"
+      CMAKE_SYSROOT: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot"
+      HMOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/hms/native"
+      OHOS_ARCH: "arm64-v8a"
+      OHOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native"
+    buildResult:
+      variable: "CMAKE_CXX_ABI_COMPILED"
+      cached: true
+      stdout: |
+        Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-KEoDiM'
+        
+        Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_7761e
+        [1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -MF CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o.d -o CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+        clang++: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]
+         (in-process)
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCXXCompilerABI.cpp -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-KEoDiM -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o.d -MT CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1 -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdeprecated-macro -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-KEoDiM -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -fcxx-exceptions -fexceptions -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -x c++ /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp
+        clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu
+        ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"
+        #include "..." search starts here:
+        #include <...> search starts here:
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include
+        End of search list.
+        [2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -o cmTC_7761e   && :
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_7761e /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -lc++ -lc++abi -lunwind -lm /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o
+        
+      exitCode: 0
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:127 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed CXX implicit include dir info: rv=done
+        found start of include info
+        found start of implicit include info
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        end of search list found
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/include/libcxx-ohos/include/c++/v1]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        implicit include dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/include/libcxx-ohos/include/c++/v1;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+      
+      
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:159 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed CXX implicit link information:
+        link line regex: [^( *|.*[/\\])(ld\\.lld|CMAKE_LINK_STARTFILE-NOTFOUND|([^/\\]+-)?ld|collect2)[^/\\]*( |$)]
+        ignore line: [Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-KEoDiM']
+        ignore line: []
+        ignore line: [Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_7761e]
+        ignore line: [[1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa --noexecstack -Wformat   -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -MF CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o.d -o CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        ignore line: [clang++: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]]
+        ignore line: [ (in-process)]
+        ignore line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCXXCompilerABI.cpp -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-KEoDiM -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o.d -MT CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1 -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdeprecated-macro -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-KEoDiM -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -fcxx-exceptions -fexceptions -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -x c++ /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp]
+        ignore line: [clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu]
+        ignore line: [ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"]
+        ignore line: [#include "..." search starts here:]
+        ignore line: [#include <...> search starts here:]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        ignore line: [End of search list.]
+        ignore line: [[2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -o cmTC_7761e   && :]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        link line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_7761e /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o -lc++ -lc++abi -lunwind -lm /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld] ==> ignore
+          arg [--sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot] ==> ignore
+          arg [-pie] ==> ignore
+          arg [-EL] ==> ignore
+          arg [--fix-cortex-a53-843419] ==> ignore
+          arg [-znow] ==> ignore
+          arg [-zrelro] ==> ignore
+          arg [-zmax-page-size=4096] ==> ignore
+          arg [--hash-style=gnu] ==> ignore
+          arg [--hash-style=both] ==> ignore
+          arg [--enable-new-dtags] ==> ignore
+          arg [--eh-frame-hdr] ==> ignore
+          arg [-m] ==> ignore
+          arg [aarch64linux] ==> ignore
+          arg [-dynamic-linker] ==> ignore
+          arg [/lib/ld-musl-aarch64.so.1] ==> ignore
+          arg [-o] ==> ignore
+          arg [cmTC_7761e] ==> ignore
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/]
+          arg [--build-id=sha1] ==> ignore
+          arg [--warn-shared-textrel] ==> ignore
+          arg [--fatal-warnings] ==> ignore
+          arg [-lunwind] ==> lib [unwind]
+          arg [--no-undefined] ==> ignore
+          arg [-znoexecstack] ==> ignore
+          arg [--gc-sections] ==> ignore
+          arg [CMakeFiles/cmTC_7761e.dir/CMakeCXXCompilerABI.cpp.o] ==> ignore
+          arg [-lc++] ==> lib [c++]
+          arg [-lc++abi] ==> lib [c++abi]
+          arg [-lunwind] ==> lib [unwind]
+          arg [-lm] ==> lib [m]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [-lc] ==> lib [c]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit libs: [unwind;c++;c++abi;unwind;m;-l:libunwind.a;c;-l:libunwind.a]
+        implicit objs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        implicit dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit fwks: []
+      
+      
+...
+
+---
+events:
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineSystem.cmake:228 (message)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      The target system is: OHOS - 1 - aarch64
+      The host system is: Linux - 7.3.9+deb14-amd64 - x86_64
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:17 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:64 (__determine_compiler_id_test)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCCompiler.cmake:123 (CMAKE_DETERMINE_COMPILER_ID)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Compiling the C compiler identification source file "CMakeCCompilerId.c" succeeded.
+      Compiler: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang 
+      Build flags: -fdata-sections;-ffunction-sections;-funwind-tables;-fstack-protector-strong;-no-canonical-prefixes;-fno-addrsig;-Wa,--noexecstack;-Wformat;-Werror=format-security;-D__MUSL__
+      Id flags: -c;--target=aarch64-linux-ohos 
+      
+      The output was:
+      0
+      
+      
+      Compilation of the C compiler identification source "CMakeCCompilerId.c" produced "CMakeCCompilerId.o"
+      
+      The C compiler identification is Clang, found in:
+        /opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/3.28.2/CompilerIdC/CMakeCCompilerId.o
+      
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:17 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake:64 (__determine_compiler_id_test)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCXXCompiler.cmake:126 (CMAKE_DETERMINE_COMPILER_ID)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Compiling the CXX compiler identification source file "CMakeCXXCompilerId.cpp" succeeded.
+      Compiler: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ 
+      Build flags: -fdata-sections;-ffunction-sections;-funwind-tables;-fstack-protector-strong;-no-canonical-prefixes;-fno-addrsig;-Wa,--noexecstack;-Wformat;-Werror=format-security;-D__MUSL__
+      Id flags: -c;--target=aarch64-linux-ohos 
+      
+      The output was:
+      0
+      
+      
+      Compilation of the CXX compiler identification source "CMakeCXXCompilerId.cpp" produced "CMakeCXXCompilerId.o"
+      
+      The CXX compiler identification is Clang, found in:
+        /opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/3.28.2/CompilerIdCXX/CMakeCXXCompilerId.o
+      
+  -
+    kind: "try_compile-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:57 (try_compile)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    checks:
+      - "Detecting C compiler ABI info"
+    directories:
+      source: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-xWwB8B"
+      binary: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-xWwB8B"
+    cmakeVariables:
+      CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS: "/usr/bin/clang-scan-deps"
+      CMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_CXX_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_C_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_C_FLAGS: "-fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__"
+      CMAKE_EXE_LINKER_FLAGS: "--rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections"
+      CMAKE_POSITION_INDEPENDENT_CODE: "TRUE"
+      CMAKE_SYSROOT: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot"
+      HMOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/hms/native"
+      OHOS_ARCH: "arm64-v8a"
+      OHOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native"
+    buildResult:
+      variable: "CMAKE_C_ABI_COMPILED"
+      cached: true
+      stdout: |
+        Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-xWwB8B'
+        
+        Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_76c31
+        [1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o -MF CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o.d -o CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+        clang: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]
+         (in-process)
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCCompilerABI.c -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-xWwB8B -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o.d -MT CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-xWwB8B -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o -x c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c
+        clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu
+        ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"
+        #include "..." search starts here:
+        #include <...> search starts here:
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include
+        End of search list.
+        [2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o -o cmTC_76c31   && :
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_76c31 /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o
+        
+      exitCode: 0
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:127 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed C implicit include dir info: rv=done
+        found start of include info
+        found start of implicit include info
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        end of search list found
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        implicit include dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+      
+      
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:159 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed C implicit link information:
+        link line regex: [^( *|.*[/\\])(ld\\.lld|CMAKE_LINK_STARTFILE-NOTFOUND|([^/\\]+-)?ld|collect2)[^/\\]*( |$)]
+        ignore line: [Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-xWwB8B']
+        ignore line: []
+        ignore line: [Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_76c31]
+        ignore line: [[1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa --noexecstack -Wformat  -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o -MF CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o.d -o CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        ignore line: [clang: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]]
+        ignore line: [ (in-process)]
+        ignore line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCCompilerABI.c -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-xWwB8B -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o.d -MT CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-xWwB8B -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o -x c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCCompilerABI.c]
+        ignore line: [clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu]
+        ignore line: [ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"]
+        ignore line: [#include "..." search starts here:]
+        ignore line: [#include <...> search starts here:]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        ignore line: [End of search list.]
+        ignore line: [[2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat  -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o -o cmTC_76c31   && :]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        link line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_76c31 /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld] ==> ignore
+          arg [--sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot] ==> ignore
+          arg [-pie] ==> ignore
+          arg [-EL] ==> ignore
+          arg [--fix-cortex-a53-843419] ==> ignore
+          arg [-znow] ==> ignore
+          arg [-zrelro] ==> ignore
+          arg [-zmax-page-size=4096] ==> ignore
+          arg [--hash-style=gnu] ==> ignore
+          arg [--hash-style=both] ==> ignore
+          arg [--enable-new-dtags] ==> ignore
+          arg [--eh-frame-hdr] ==> ignore
+          arg [-m] ==> ignore
+          arg [aarch64linux] ==> ignore
+          arg [-dynamic-linker] ==> ignore
+          arg [/lib/ld-musl-aarch64.so.1] ==> ignore
+          arg [-o] ==> ignore
+          arg [cmTC_76c31] ==> ignore
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/]
+          arg [--build-id=sha1] ==> ignore
+          arg [--warn-shared-textrel] ==> ignore
+          arg [--fatal-warnings] ==> ignore
+          arg [-lunwind] ==> lib [unwind]
+          arg [--no-undefined] ==> ignore
+          arg [-znoexecstack] ==> ignore
+          arg [--gc-sections] ==> ignore
+          arg [CMakeFiles/cmTC_76c31.dir/CMakeCCompilerABI.c.o] ==> ignore
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [-lc] ==> lib [c]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit libs: [unwind;-l:libunwind.a;c;-l:libunwind.a]
+        implicit objs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        implicit dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit fwks: []
+      
+      
+  -
+    kind: "try_compile-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:57 (try_compile)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    checks:
+      - "Detecting CXX compiler ABI info"
+    directories:
+      source: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-o4s8m2"
+      binary: "/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-o4s8m2"
+    cmakeVariables:
+      CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS: "/usr/bin/clang-scan-deps"
+      CMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_CXX_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_CXX_FLAGS: "-fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__"
+      CMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm"
+      CMAKE_C_COMPILER_TARGET: "aarch64-linux-ohos"
+      CMAKE_EXE_LINKER_FLAGS: "--rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections"
+      CMAKE_POSITION_INDEPENDENT_CODE: "TRUE"
+      CMAKE_SYSROOT: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot"
+      HMOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/hms/native"
+      OHOS_ARCH: "arm64-v8a"
+      OHOS_SDK_NATIVE: "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native"
+    buildResult:
+      variable: "CMAKE_CXX_ABI_COMPILED"
+      cached: true
+      stdout: |
+        Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-o4s8m2'
+        
+        Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_a8833
+        [1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -MF CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o.d -o CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+        clang++: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]
+         (in-process)
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCXXCompilerABI.cpp -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-o4s8m2 -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o.d -MT CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1 -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdeprecated-macro -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-o4s8m2 -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -fcxx-exceptions -fexceptions -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -x c++ /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp
+        clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu
+        ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"
+        #include "..." search starts here:
+        #include <...> search starts here:
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos
+         /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include
+        End of search list.
+        [2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -o cmTC_a8833   && :
+        OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)
+        Target: aarch64-unknown-linux-ohos
+        Thread model: posix
+        InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin
+         "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_a8833 /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -lc++ -lc++abi -lunwind -lm /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o
+        
+      exitCode: 0
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:127 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed CXX implicit include dir info: rv=done
+        found start of include info
+        found start of implicit include info
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+          add: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        end of search list found
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/include/libcxx-ohos/include/c++/v1]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        collapse include dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        implicit include dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/include/libcxx-ohos/include/c++/v1;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+      
+      
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake:159 (message)"
+      - "/home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake:26 (CMAKE_DETERMINE_COMPILER_ABI)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Parsed CXX implicit link information:
+        link line regex: [^( *|.*[/\\])(ld\\.lld|CMAKE_LINK_STARTFILE-NOTFOUND|([^/\\]+-)?ld|collect2)[^/\\]*( |$)]
+        ignore line: [Change Dir: '/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-o4s8m2']
+        ignore line: []
+        ignore line: [Run Build Command(s): /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja -v cmTC_a8833]
+        ignore line: [[1/2] /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot   -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa --noexecstack -Wformat   -D__MUSL__  -fPIE   -v -MD -MT CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -MF CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o.d -o CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -c /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        ignore line: [clang++: warning: argument unused during compilation: '--gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm' [-Wunused-command-line-argument]]
+        ignore line: [ (in-process)]
+        ignore line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++" -cc1 -triple aarch64-unknown-linux-ohos -emit-obj -mrelax-all --mrelax-relocations -mnoexecstack -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names -main-file-name CMakeCXXCompilerABI.cpp -mrelocation-model pic -pic-level 2 -pic-is-pie -mframe-pointer=non-leaf -ffp-contract=on -fno-rounding-math -mconstructor-aliases -funwind-tables=1 -target-cpu generic -target-feature +neon -target-feature +v8a -target-feature +fix-cortex-a53-835769 -target-abi aapcs -fallow-half-arguments-and-returns -mllvm -treat-scalable-fixed-error-as-warning -debugger-tuning=gdb -v -ffunction-sections -fdata-sections -fcoverage-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-o4s8m2 -resource-dir /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4 -dependency-file CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o.d -MT CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -sys-header-deps -D __MUSL__ -isysroot /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1 -internal-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include -internal-externc-isystem /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include -Wformat -fdeprecated-macro -fdebug-compilation-dir=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/CMakeScratch/TryCompile-o4s8m2 -ferror-limit 19 -stack-protector 2 -fno-signed-char -fgnuc-version=4.2.1 -fcxx-exceptions -fexceptions -D__GCC_HAVE_DWARF2_CFI_ASM=1 -o CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -x c++ /home/aeoform/.local/share/harmony/versions/26.0.1.450/command-line-tools/sdk/default/openharmony/native/build-tools/cmake/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp]
+        ignore line: [clang -cc1 version 15.0.4 based upon LLVM 15.0.4 default target x86_64-unknown-linux-gnu]
+        ignore line: [ignoring nonexistent directory "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/include"]
+        ignore line: [#include "..." search starts here:]
+        ignore line: [#include <...> search starts here:]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../include/libcxx-ohos/include/c++/v1]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos]
+        ignore line: [ /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/include]
+        ignore line: [End of search list.]
+        ignore line: [[2/2] : && /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat   -D__MUSL__ --rtlib=compiler-rt -fuse-ld=lld -Wl,--build-id=sha1 -Wl,--warn-shared-textrel -Wl,--fatal-warnings -lunwind -Wl,--no-undefined -Qunused-arguments -Wl,-z,noexecstack -Wl,--gc-sections -v CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -o cmTC_a8833   && :]
+        ignore line: [OHOS (dev) clang version 15.0.4 (llvm-project a359c65afa45153835502e07f65d5e89d8b6ea1b)]
+        ignore line: [Target: aarch64-unknown-linux-ohos]
+        ignore line: [Thread model: posix]
+        ignore line: [InstalledDir: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin]
+        link line: [ "/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld" --sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot -pie -EL --fix-cortex-a53-843419 -z now -z relro -z max-page-size=4096 --hash-style=gnu --hash-style=both --enable-new-dtags --eh-frame-hdr -m aarch64linux -dynamic-linker /lib/ld-musl-aarch64.so.1 -o cmTC_a8833 /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/ -L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/ --build-id=sha1 --warn-shared-textrel --fatal-warnings -lunwind --no-undefined -z noexecstack --gc-sections CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o -lc++ -lc++abi -lunwind -lm /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a -lc /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a -l:libunwind.a /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/ld.lld] ==> ignore
+          arg [--sysroot=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot] ==> ignore
+          arg [-pie] ==> ignore
+          arg [-EL] ==> ignore
+          arg [--fix-cortex-a53-843419] ==> ignore
+          arg [-znow] ==> ignore
+          arg [-zrelro] ==> ignore
+          arg [-zmax-page-size=4096] ==> ignore
+          arg [--hash-style=gnu] ==> ignore
+          arg [--hash-style=both] ==> ignore
+          arg [--enable-new-dtags] ==> ignore
+          arg [--eh-frame-hdr] ==> ignore
+          arg [-m] ==> ignore
+          arg [aarch64linux] ==> ignore
+          arg [-dynamic-linker] ==> ignore
+          arg [/lib/ld-musl-aarch64.so.1] ==> ignore
+          arg [-o] ==> ignore
+          arg [cmTC_a8833] ==> ignore
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/]
+          arg [-L/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/]
+          arg [--build-id=sha1] ==> ignore
+          arg [--warn-shared-textrel] ==> ignore
+          arg [--fatal-warnings] ==> ignore
+          arg [-lunwind] ==> lib [unwind]
+          arg [--no-undefined] ==> ignore
+          arg [-znoexecstack] ==> ignore
+          arg [--gc-sections] ==> ignore
+          arg [CMakeFiles/cmTC_a8833.dir/CMakeCXXCompilerABI.cpp.o] ==> ignore
+          arg [-lc++] ==> lib [c++]
+          arg [-lc++abi] ==> lib [c++abi]
+          arg [-lunwind] ==> lib [unwind]
+          arg [-lm] ==> lib [m]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [-lc] ==> lib [c]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a] ==> lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+          arg [-l:libunwind.a] ==> lib [-l:libunwind.a]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o]
+          arg [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o] ==> obj [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        remove lib [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/../lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos]
+        collapse library dir [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/] ==> [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit libs: [unwind;c++;c++abi;unwind;m;-l:libunwind.a;c;-l:libunwind.a]
+        implicit objs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/Scrt1.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crti.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtbegin.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/clang_rt.crtend.o;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos/crtn.o]
+        implicit dirs: [/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos;/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos]
+        implicit fwks: []
+      
+      
+...

@@ -128,6 +128,10 @@ export class ImeLiveController {
     // fallback) injected by the host session; keeps this controller free of
     // .ets imports so the platform-independent layer stays importable.
     private t9Expand: (digits: string) => Promise<string[]> = async (): Promise<string[]> => [],
+    // HM-T9PN: reports the host-verified estimated pinyin for a digit draft
+    // (native plan queries, else the local expansion behind fallbackT9) so
+    // the top pinyin bar can show real pinyin. Display-only; raw stays digits.
+    private t9Reading: (digits: string, query: string) => void = (): void => {},
     private render: (raw: string, rows: LiveRow[], hint: string) => void,
     private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}, private studio:(state:LiveStudio)=>void = ()=>{}, private cloudTranslate?: (handle:string,frame:string)=>Promise<string>, private predictor: (before:string)=>Promise<string[]> = async()=>[], private cloudAi?: (handle:string,frame:string)=>Promise<string>, private clipboardHistory:()=>LiveHistory[]=()=>[], private isolateOwner:()=>void=()=>{}, private inkReader:(strokes:LivePoint[][])=>Promise<string[]>=async()=>[]) {}
   start(config: string): void { this.enqueue(async () => {
@@ -460,6 +464,7 @@ export class ImeLiveController {
   // is always kept so deliberate digit input still works.
   private async fallbackT9(sequence:number,source:string):Promise<void>{
     const queries:string[]=await this.hostT9Queries(source);
+    if(queries.length>0&&/^[2-9]{1,32}$/.test(source.replace(/['’]/g,'')))this.t9Reading(source.replace(/['’]/g,''),queries[0]);
     if(this.closed||sequence!==this.sequence||source!==this.raw)return;
     const rows:LiveRow[]=[{id:'0',text:source,revision:this.revision}];
     for(const query of queries){
@@ -489,6 +494,7 @@ export class ImeLiveController {
 catch(e){if(this.isT9Draft()){await this.fallbackT9(sequence,source);return;}throw e;}
     const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket){if(this.isT9Draft())await this.fallbackT9(sequence,source);return;}
     const ticket=plan.ticket;this.t9Source=source;const syllables=plan.syllables||[];
+    if(/^[2-9]{1,32}$/.test(source.replace(/['’]/g,''))&&(plan.queries||[]).length>0)this.t9Reading(source.replace(/['’]/g,''),plan.queries[0]);
     const decode=async():Promise<void>=>{
       const queries:string[]=plan.queries||[];
       const results:string[][]=[];
