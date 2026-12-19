@@ -4,19 +4,79 @@ import { inputSession as session } from '../../inputmethod/InputSession'
 import { ImeMetrics } from './ImeMetrics'
 import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
 import { ImeModeSwitcher } from './ImeModeSwitcher'
-import { display } from '@kit.ArkUI'
+import { display, ComponentContent } from '@kit.ArkUI'
+
+/**
+ * HM-V3: params for the mode float rendered on the window-level overlay
+ * (UIContext.getOverlayManager). Hosting the float inside the bottom-row key
+ * put it below the row/column ancestors' hit boxes, so taps anywhere else on
+ * the keyboard never reached the full-window backdrop. An overlay node sits
+ * above the whole page, is sized 100%x100% of the IME window and catches
+ * every outside tap.
+ */
+class ModeFloatOverlayArgs {
+  currentKeyboard: string = '全键'
+  cardWidth: number = 244
+  cardHeight: number = 240
+  cardX: number = 8
+  cardY: number = 8
+  onChoose: (id: string) => void = (id: string) => {}
+  onClose: () => void = () => {}
+  onResize: () => void = () => {}
+}
+
+@Builder
+function modeFloatOverlay(args: ModeFloatOverlayArgs) {
+  Stack({ alignContent: Alignment.TopStart }) {
+    // Transparent full-window scrim: hides the float on the Down of any tap
+    // outside the card (before any key behind can react).
+    Column()
+      .width('100%').height('100%')
+      .backgroundColor(Color.Transparent)
+      .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+      .hitTestBehavior(HitTestMode.Block)
+      .onTouch((e: TouchEvent) => {
+        if (e.type === TouchType.Down || e.type === TouchType.Up) args.onClose()
+      })
+      .onClick(() => args.onClose())
+    ImeModeSwitcher({
+      currentKeyboard: args.currentKeyboard,
+      onChooseMode: (id: string) => args.onChoose(id),
+      onClose: () => args.onClose(),
+      onResize: () => args.onResize()
+    })
+      .width(args.cardWidth).height(args.cardHeight)
+      .backgroundColor(ImeTheme.elevated)
+      .borderRadius(14)
+      .border({ width: 0.5, color: ImeTheme.separator })
+      .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+      .hitTestBehavior(HitTestMode.Default)
+      .position({ x: args.cardX, y: args.cardY })
+  }
+  .width('100%').height('100%')
+  .hitTestBehavior(HitTestMode.Default)
+}
 
 @Component
 export struct ImeKey {
   @Prop label: string = ''
   @Prop legend: string = ''
   @Prop hint: string = ''
+  // HM-V3: hide only the painted hint (e.g. top-row digits duplicated by the
+  // independent number row, Android ImeKeyLabels.secondary) while keeping the
+  // hint string as the live swipe-up/long-press gesture target.
+  @Prop hideHint: boolean = false
+  // HM-V3: enable Android-style long-press choice strip ([UPPER, secondary, lower]).
+  @Prop slideChoices: boolean = false
   @Prop preview: boolean = false
   @Prop edge: number = 0
   @Prop shiftState: number = -1
   @Prop language: boolean = false
   @Prop punctuation: boolean = false
   @State alternate: string = ''
+  @State choiceOpen: boolean = false
+  @State choiceItems: string[] = []
+  @State choiceSelect: number = -1
   @Prop labelSize: number = ImeMetrics.LETTER
   // HM-Fix-4: keyboard-height-driven glyph scale. 0 = legacy static sizes,
   // so T9/stroke call sites that pass no height are unchanged.
@@ -33,8 +93,13 @@ export struct ImeKey {
   @Prop modeTap: boolean = false
   @Prop currentKeyboard: string = '全键'
   chooseMode: (id: string) => void = () => {}
+  onChoice: (value: string) => void = (value: string) => {}
   onResizeKeyboard: () => void = () => {}
   @State modeOpen: boolean = false
+  // HM-V3: window-level mode float (OverlayManager). overlayFailed falls back
+  // to the in-key layer only if the overlay manager is unavailable.
+  @State overlayFailed: boolean = false
+  private overlayContent: ComponentContent<ModeFloatOverlayArgs> | undefined = undefined
   // Outside-tap close guard: the backdrop closes the float on Down, but the
   // same gesture still bubbles to this key's root onTouch and its Up would
   // reopen it via tapKey(). While Date.now() < modeGuardUntil, tapKey()
@@ -55,15 +120,56 @@ export struct ImeKey {
   @State anchorTop: number = 0
   @State anchorLeft: number = 0
   @State anchorWidth: number = 0
+  private anchorHeight: number = 44
   private openMode(): void {
     this.consumed = true
     this.modeOpen = true
+    this.showModeOverlay()
   }
   private closeFloat(): void {
     this.modeOpen = false
+    this.hideModeOverlay()
     // Swallow the remainder of the dismissing gesture if its Down/Up still
     // bubbles to this key's root onTouch.
     this.modeGuardUntil = Date.now() + 400
+  }
+  private modeOverlayArgs(): ModeFloatOverlayArgs {
+    const args = new ModeFloatOverlayArgs()
+    args.currentKeyboard = this.currentKeyboard
+    args.cardWidth = this.modeFloatWidth()
+    args.cardHeight = this.modeFloatHeight()
+    args.cardX = this.modeFloatX()
+    args.cardY = Math.max(0, this.anchorTop - args.cardHeight - 8)
+    args.onChoose = (id: string) => { this.closeFloat(); this.chooseMode(id) }
+    args.onClose = () => { this.closeFloat() }
+    args.onResize = () => { this.closeFloat(); this.onResizeKeyboard() }
+    return args
+  }
+  // HM-V3: attach the float to the window overlay root, above the whole page
+  // (including the toolbar/header), so the transparent scrim really receives
+  // every outside tap and dismisses immediately.
+  private showModeOverlay(): void {
+    try {
+      if (!this.overlayContent) {
+        const content = new ComponentContent<ModeFloatOverlayArgs>(this.getUIContext(),
+          wrapBuilder(modeFloatOverlay), this.modeOverlayArgs())
+        this.overlayContent = content
+        this.getUIContext().getOverlayManager().addComponentContent(content)
+      } else {
+        const content = this.overlayContent
+        content.update(this.modeOverlayArgs())
+      }
+      this.overlayFailed = false
+    } catch (_) {
+      this.overlayContent = undefined
+      this.overlayFailed = true
+    }
+  }
+  private hideModeOverlay(): void {
+    const content = this.overlayContent
+    this.overlayContent = undefined
+    if (!content) return
+    try { this.getUIContext().getOverlayManager().removeComponentContent(content) } catch (_) {}
   }
   private tapKey(): void {
     if (this.modeTap) {
@@ -74,7 +180,7 @@ export struct ImeKey {
         // A press that started on the cap face toggles the float shut;
         // a press bubbling up from inside the card is the card's own
         // click (choose/close) and must not toggle anything here.
-        if (this.capPressed) this.modeOpen = false
+        if (this.capPressed) { this.modeOpen = false; this.hideModeOverlay() }
         return
       }
       this.openMode(); return
@@ -114,23 +220,31 @@ export struct ImeKey {
   code: string = ''
   private pointer: number = -1
   private timer: number = -1
+  private choicePointer: number = -1
+  private choiceTimer: number = -1
+  private choiceStartX: number = 0
+  private choiceStartY: number = 0
 
   private measure(area: Area): void {
     this.keyWidth = Number(area.width)
-    // HM-Q1: remember where this cap sits in the window so the mode float
-    // can anchor itself above the cap (never sideways). GlobalPosition is
-    // in px; convert to vp.
-    let density: number = 1
-    try { const gp = display.getDefaultDisplaySync(); density = gp.densityPixels > 0 ? gp.densityPixels : 1 } catch (_) {}
-    const top: number = Number(area.globalPosition.y) / density
-    const left: number = Number(area.globalPosition.x) / density
+    // HM-V3: Area widths and globalPosition are already vp (same coordinate
+    // system ImeTouchArbiter uses for hit testing). Dividing by density made
+    // the anchor 3x too small on real devices, shifting the float/backdrop
+    // off the window and breaking its hit region.
+    const top: number = Number(area.globalPosition.y)
+    const left: number = Number(area.globalPosition.x)
     if (Number.isFinite(top)) this.anchorTop = top
     if (Number.isFinite(left)) this.anchorLeft = left
-    this.anchorWidth = Number(area.width) / density
+    this.anchorWidth = Number(area.width)
+    const h: number = Number(area.height)
+    if (Number.isFinite(h) && h > 0) this.anchorHeight = h
     this.arbiter?.register(this.code, area, (active: boolean, secondary: boolean) => {
       this.pressed = active
       this.alternate = secondary ? this.hint : ''
-    }, () => this.tap(), () => {
+    }, () => {
+      if (!this.consumeChoice()) this.tap()
+    }, () => {
+      if (this.consumeChoice()) return
       if (this.hold && this.swipe) session.actorLiteral(this.hold)
       else if (this.hint && this.swipe) session.insertSymbol(this.hint)
       else this.tap()
@@ -189,13 +303,17 @@ export struct ImeKey {
   }
 
   /** Android paints the secondary glyph in the top-right corner, not above the letter. */
+  private secondaryText(): string {
+    return this.hold || this.legend || (this.hideHint ? '' : this.hint)
+  }
+
   private showSecondary(): boolean {
-    if (!this.hint || !this.showHint) return false
+    if (!this.secondaryText() || !this.showHint) return false
     return this.swipe || !!this.hold
   }
 
   private hintText(): string {
-    return this.hold || this.legend || this.hint
+    return this.secondaryText()
   }
 
   /** Android key popup: one large glyph, smaller for digits, smallest for words. */
@@ -254,7 +372,152 @@ export struct ImeKey {
    */
   private modeFloatHeight(): number {
     const room: number = this.anchorTop > 12 ? Math.floor(this.anchorTop - 16) : 480
-    return Math.max(240, Math.min(560, room))
+    return Math.max(180, Math.min(560, room))
+  }
+
+  // HM-V3: Android long-press choices for a letter key:
+  // [UPPERCASE, secondary symbol/digit, lowercase] (duplicates removed).
+  private choiceAlternatives(): string[] {
+    const base: string = this.code.length === 1 ? this.code : this.label
+    const items: string[] = []
+    const upper: string = base.toUpperCase()
+    const lower: string = base.toLowerCase()
+    if (upper) items.push(upper)
+    if (this.hint && !items.includes(this.hint)) items.push(this.hint)
+    if (lower && !items.includes(lower)) items.push(lower)
+    return items
+  }
+
+  private choiceCellWidth(): number { return 48 }
+
+  private choiceLeftWindow(): number {
+    const total: number = Math.max(1, this.choiceItems.length) * this.choiceCellWidth()
+    const screenW: number = this.windowSize()[0]
+    // HM-V3: Android anchors the choice bubble on the finger's DOWN x
+    // (capture.x), so sliding left/right is symmetric from where the user
+    // pressed instead of drifting from the key's geometric centre.
+    const centre: number = this.choiceStartX > 0 ? this.choiceStartX : this.anchorLeft + this.anchorWidth / 2
+    const maxLeft: number = Math.max(8, screenW - total - 8)
+    return Math.max(8, Math.min(centre - total / 2, maxLeft))
+  }
+
+  private choiceShiftX(): number {
+    // Positioned relative to the key's centre (position x:'50%'), but the
+    // card itself is centred on the down point.
+    const keyCentre: number = this.anchorLeft + this.anchorWidth / 2
+    return this.choiceLeftWindow() - keyCentre
+  }
+
+  // Mirrors Android movePointer's choice selection: spring back to the middle
+  // item near the original key, otherwise pick the cell under the finger;
+  // leaving the bubble/corridor cancels the commit (-1).
+  private choiceSelection(x: number, y: number): number {
+    const count: number = this.choiceItems.length
+    if (count <= 0) return -1
+    if (Math.abs(x - this.choiceStartX) <= 8 && Math.abs(y - this.choiceStartY) <= 8) {
+      return Math.floor(count / 2)
+    }
+    const cell: number = this.choiceCellWidth()
+    const left: number = this.choiceLeftWindow()
+    const top: number = this.anchorTop - 52
+    const keyBottom: number = this.anchorTop + (this.anchorHeight > 0 ? this.anchorHeight : 44)
+    const bottom: number = Math.max(keyBottom + 24, top + cell + 64)
+    if (x < left || x >= left + count * cell || y < top - 32 || y > bottom) return -1
+    return Math.max(0, Math.min(count - 1, Math.floor((x - left) / cell)))
+  }
+
+  private clearChoiceTimer(): void {
+    if (this.choiceTimer >= 0) { clearTimeout(this.choiceTimer); this.choiceTimer = -1 }
+  }
+
+  private openChoice(): void {
+    const items: string[] = this.choiceAlternatives()
+    if (items.length <= 1) return
+    this.choiceItems = items
+    this.choiceSelect = Math.floor(items.length / 2)
+    this.choiceOpen = true
+  }
+
+  private cancelChoice(): void {
+    this.choiceOpen = false
+    this.choiceItems = []
+    this.choiceSelect = -1
+    this.choicePointer = -1
+  }
+
+  private consumeChoice(): boolean {
+    if (!this.choiceOpen) return false
+    const items: string[] = this.choiceItems
+    const pick: number = this.choiceSelect
+    this.choiceOpen = false
+    this.choiceItems = []
+    this.choiceSelect = -1
+    this.choicePointer = -1
+    if (pick >= 0 && pick < items.length) this.onChoice(items[pick])
+    return true
+  }
+
+  /**
+   * HM-V3: observe the gesture on arbiter-backed keys without taking the
+   * arbiter's ownership. Opens the Android choice strip after the hold delay
+   * (only while the finger stayed inside the 8vp slop the arbiter tolerates)
+   * and tracks horizontal sliding across its cells until release.
+   */
+  private trackArbiterGesture(e: TouchEvent): void {
+    if (!this.slideChoices) return
+    if (e.type === TouchType.Down) {
+      this.clearChoiceTimer()
+      this.cancelChoice()
+      if (e.touches.length > 1) return
+      const p = e.changedTouches[0]
+      if (!p) return
+      if (this.choiceAlternatives().length <= 1) return
+      const id: number = p.id
+      this.choicePointer = id
+      this.choiceStartX = p.windowX
+      this.choiceStartY = p.windowY
+      this.choiceSelect = -1
+      this.choiceTimer = setTimeout(() => {
+        this.choiceTimer = -1
+        if (this.choicePointer !== id || !this.pressed) return
+        this.openChoice()
+      }, Math.max(200, Math.min(1000, this.delay)))
+      return
+    }
+    if (this.choicePointer < 0) return
+    const point = e.changedTouches.find((p: TouchObject) => p.id === this.choicePointer)
+    if (e.type === TouchType.Move) {
+      if (!point) return
+      if (this.choiceOpen) {
+        if (e.touches.length > 1) { this.choiceSelect = -1; return }
+        const next: number = this.choiceSelection(point.windowX, point.windowY)
+        if (next !== this.choiceSelect) this.choiceSelect = next
+        return
+      }
+      const dx: number = Math.abs(point.windowX - this.choiceStartX)
+      const dy: number = Math.abs(point.windowY - this.choiceStartY)
+      if (dx > 8 || dy > 8) this.clearChoiceTimer()
+      return
+    }
+    if (e.type === TouchType.Up) {
+      this.clearChoiceTimer()
+      if (this.choiceOpen && point) {
+        const next: number = this.choiceSelection(point.windowX, point.windowY)
+        if (next !== this.choiceSelect) this.choiceSelect = next
+      }
+      // The arbiter commits (tap/secondary) synchronously while this Up
+      // bubbles to the letter grid. If it never does, close the strip next
+      // tick without committing so it can never get stuck open.
+      if (this.choiceOpen) {
+        setTimeout(() => { if (this.choiceOpen) this.cancelChoice() }, 0)
+      }
+      this.choicePointer = -1
+      return
+    }
+    if (e.type === TouchType.Cancel) {
+      this.clearChoiceTimer()
+      this.cancelChoice()
+    }
   }
 
   // HM-R2: roomier float, wider and taller than the old 212x320 card so
@@ -385,6 +648,9 @@ export struct ImeKey {
   }
 
   aboutToDisappear(): void {
+    this.clearChoiceTimer()
+    this.cancelChoice()
+    this.hideModeOverlay()
     // A hold-to-talk space bar unmounts when the panel swaps to the voice page
     // and the finger is still down: detach the hold and stop only the local
     // timers. releaseVoiceHold() from the panel root touch finishes it; never
@@ -405,7 +671,10 @@ export struct ImeKey {
   }
 
   private touch(e: TouchEvent): void {
-    if (this.arbiter) return
+    if (this.arbiter) {
+      if (this.slideChoices) this.trackArbiterGesture(e)
+      return
+    }
     // HM-S1: when this gesture belongs to the open mode float (card row or
     // outside-tap backdrop), swallow it completely instead of running the
     // cap press/tap state machine. Without this the bubbled Down/Up could
@@ -597,6 +866,31 @@ export struct ImeKey {
     }
   }
 
+  @Builder choiceBubble() {
+    // HM-V3: Android long-press choice strip: [UPPERCASE, secondary, lowercase]
+    // centred above the key, with the active cell on the accent pill.
+    Row() {
+      ForEach(this.choiceItems, (item: string, i: number) => {
+        Text(item).fontSize('20vp')
+          .fontWeight(i === this.choiceSelect ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(i === this.choiceSelect ? $r('app.color.ime_popup_accent_foreground') : this.ink())
+          .textAlign(TextAlign.Center).maxLines(1)
+          .minFontSize('12vp').maxFontSize('20vp')
+          .width(this.choiceCellWidth()).height(48)
+          .backgroundColor(i === this.choiceSelect ? ImeTheme.accent : Color.Transparent)
+          .borderRadius(10)
+      }, (item: string, i: number) => `${i}-${item}`)
+    }
+    .width(this.choiceItems.length * this.choiceCellWidth()).height(48)
+    .backgroundColor($r('app.color.ime_key_popup_background'))
+    .borderRadius(14)
+    .border({ width: 0.5, color: ImeTheme.separator })
+    .shadow({ radius: 8, color: '#33000000', offsetY: 3 })
+    .position({ x: '50%', y: 0 })
+    .translate({ x: this.choiceShiftX(), y: -52 })
+    .hitTestBehavior(HitTestMode.None)
+  }
+
   build() {
     Stack() {
       // Soft micro-3D cap: one rounded cap with a blurred bottom shadow only.
@@ -610,7 +904,7 @@ export struct ImeKey {
       .translate({ y: this.pressed && !this.flat ? 1 : 0 })
       .onTouch((e: TouchEvent) => { if (e.type === TouchType.Down) this.capPressed = true })
       .padding(this.numeric ? { left: 2, right: 2, top: 1.5, bottom: 1.5 } : { left: 0, right: 0, top: 0, bottom: 0 })
-      if (this.preview && this.popup && this.pressed) {
+      if (this.preview && this.popup && this.pressed && !this.choiceOpen) {
         Text(this.alternate || this.label).fontSize(this.popupSize())
           .fontColor(this.alternate ? $r('app.color.ime_popup_accent_foreground') : this.ink())
           .fontWeight(this.alternate ? FontWeight.Medium : FontWeight.Normal)
@@ -624,19 +918,24 @@ export struct ImeKey {
           .translate({ x: -this.popupWidth() / 2 + this.edge * 14, y: -45 })
           .hitTestBehavior(HitTestMode.None)
       }
+      if (this.choiceOpen && this.choiceItems.length > 1) {
+        this.choiceBubble()
+      }
       // HM-Q1: self-drawn upward mode float (replaces bindPopup, which the
       // system flipped Right on device). Absolutely positioned above this
-      // bottom-row cap, scrollable, always upward.
-      if (this.modeOpen) {
+      // bottom-row cap, scrollable, always upward. HM-V3: only the fallback
+      // path renders it inside the key; the normal path is the window-level
+      // OverlayManager node (see showModeOverlay/modeFloatOverlay).
+      if (this.modeOpen && this.overlayFailed) {
         this.modeFloat()
       }
     }
     .height('100%').layoutWeight(this.weight).borderRadius(this.radius).clip(false)
-    // HM-S1: while the float is open, this key's own touch region is widened
+    // HM-S1: while the fallback float is open, this key's own touch region is widened
     // to the whole IME window so the absolutely-positioned float layer
     // (card + backdrop, which sit above/around this cap) is reliably inside
     // the hit-tested region even if a parent clips overflow hit tests.
-    .responseRegion(this.modeOpen
+    .responseRegion(this.modeOpen && this.overlayFailed
       ? [{ x: -this.anchorLeft, y: -this.anchorTop, width: this.windowSize()[0], height: this.windowSize()[1] }]
       : [{ x: 0, y: 0, width: '100%', height: '100%' }])
     // HM-Q1: NO bindPopup any more. The system popup flipped a
@@ -648,7 +947,7 @@ export struct ImeKey {
     // ancestors do not clip (see InputMethodPanel: the keyboard Column
     // is clip(false) whenever the panel is '') so it paints over the
     // rows above instead of being cut by the bottom row.
-    .zIndex(this.modeOpen ? 100 : 0)
+    .zIndex(this.modeOpen && this.overlayFailed ? 100 : 0)
     .accessibilityText(this.enterGlyph ? '回车' : this.modeTap ? '键盘模式，点击切换键盘模式' : this.language ?
       `${this.label}，切换语言` : this.label)
     .onAreaChange((previous: Area, current: Area) => this.measure(current))

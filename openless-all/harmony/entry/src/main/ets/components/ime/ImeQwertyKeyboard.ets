@@ -84,10 +84,12 @@ export struct ImeQwertyKeyboard {
         }
       }
     }
-    // Number-row exclusivity: while the independent digit row is shown the
-    // letters must not also accept swipe-up-to-type-a-digit. Passing a zero
-    // distance forbids the arbiter's secondary (hint symbol) gesture.
-    const swipeDistance = this.digits ? 0 : (this.swipe && !glide ? this.distance : 0)
+    // HM-V3: swipe-up must work on every 26-key letter, with or without the
+    // independent number row. Android parity (ImeKeyLabels.secondary): the
+    // number row hides only the duplicate painted digit legend; the gesture
+    // still types its secondary digit/symbol. Passing 0 here disabled the
+    // arbiter's entire secondary gesture whenever the digit row was visible.
+    const swipeDistance = this.swipe && !glide ? this.distance : 0
     this.arbiter.touch(e, this.zh && !this.shift ? this.draft : '', swipeDistance, this.delay)
   }
   @State shift: number = 0
@@ -99,15 +101,14 @@ export struct ImeQwertyKeyboard {
 
   @LocalStorageProp('actorActive') @Watch('cancelGesture') live: boolean = false
   @LocalStorageProp('actorPro') pro: string = '{}'
-  private legend(key: string, tip: string): string {
-    // Digit-row exclusivity: with the number row visible, the letter hints
-    // that duplicate those digits (1234567890) are suppressed entirely.
-    if (this.digits && '1234567890'.includes(tip)) return ''
+  private legend(key: string): string {
+    // Android ImeKeyLabels: code hints (wubi/flypy) take precedence; the
+    // plain digit/symbol tip is rendered via `hint` and hidden with `hideHint`.
     const scheme = this.zh && this.live && this.pro ? session.actorProConfig().scheme : ''
     const index = key.charCodeAt(0) - 97
     if (scheme === 'wubi86') return ROOTS[index]
     if (scheme === 'flypy') return FLYPY[index]
-    return tip
+    return ''
   }
   private resetCase(): void {
     this.cancelGesture()
@@ -142,13 +143,27 @@ export struct ImeQwertyKeyboard {
     // shift key — unchanged from before (2 never auto-released here).
     if (this.shift === 1) this.shift = 0
   }
+  // HM-V3: long-press choice commit (Android ImeLetterTouchPolicy
+  // alternatives): uppercase letters go the literal-capital path, lowercase
+  // letters type normally, and digits/symbols take the symbol path.
+  private inputChoice(value: string): void {
+    if (value.length === 1 && /^[A-Z]$/.test(value)) session.actorLiteral(value)
+    else if (value.length === 1 && /^[a-z]$/.test(value)) session.insert(value)
+    else session.insertSymbol(value)
+    if (this.shift === 1) this.shift = 0
+  }
   @Builder letters(keys: string, tips: string) {
     ForEach(keys.split(''), (key: string, i: number) => {
-      // hint is the swipe-up target; with the digit row shown it must be empty
-      // (legend alone cannot suppress it: hintText falls back to hint).
+      // HM-V3: `hint` is ALWAYS the live gesture target (swipe-up digit/symbol
+      // and long-press choice). Keeping it empty for the top row when the
+      // digit row was shown also killed the hold-secondary path (ImeKey's
+      // holdSecondary is derived from hint). `hideHint` only hides the
+      // duplicate painted legend, exactly like Android ImeKeyLabels.secondary.
       ImeKey({ label: this.zh || this.shift ? key.toUpperCase() : key,
-        hint: this.digits && '1234567890'.includes(tips[i]) ? '' : tips[i],
-        legend: this.legend(key, tips[i]), preview: true,
+        hint: tips[i],
+        hideHint: this.digits && '1234567890'.includes(tips[i]),
+        legend: this.legend(key), preview: true, slideChoices: true,
+        onChoice: (value: string) => this.inputChoice(value),
         edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: ImeMetrics.LETTER,
         glyphScale: ImeMetrics.scaleFor(this.h),
         arbiter: this.arbiter, code: key, tap: () => this.typeLetter(key) })
