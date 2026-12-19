@@ -84,6 +84,10 @@ struct InputMethodPanel {
   private imeHiding: boolean = false
   private readonly onHostKeyboardHide = (): void => {
     if (this.imeHiding) return
+    // 拍照交接期（系统相机在前）触发的收起不是宿主关闭输入框：此时清掉
+    // 拍照面板会导致拍完返回后面板“立即退出”、识别结果不上屏。保留面板，
+    // 返回后由 keyboardShow 补一次结果摄取。
+    if (imeStorage.get<string>('photoPhase') === 'capturing') return
     this.imeHiding = true
     this.panel = ''
     this.raisedPanel = ''
@@ -92,6 +96,13 @@ struct InputMethodPanel {
   }
   private readonly onHostKeyboardShow = (): void => {
     this.imeHiding = false
+    // 从系统相机返回：拍照仍 pending/识别中时主动补一次 refreshPhotoResult
+    // （幂等，仅刷新面板状态，绝不上屏），保证识别行出现在拍照面板。
+    const phase = imeStorage.get<string>('photoPhase')
+    if (phase === 'capturing' || phase === 'recognizing') {
+      if (this.panel !== '拍照输入') this.panel = '拍照输入'
+      void session.refreshPhotoResult()
+    }
   }
   private bindHostKeyboard(): void {
     try {
