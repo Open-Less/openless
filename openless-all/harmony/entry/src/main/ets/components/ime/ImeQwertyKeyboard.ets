@@ -232,13 +232,6 @@ export struct ImeQwertyKeyboard {
 
   @Builder splitHalf(left: boolean) {
     Column({ space: ImeMetrics.ROW_GAP }) {
-      if (this.digits) {
-        if (left) {
-          this.splitDigits('12345')
-        } else {
-          this.splitDigits('67890')
-        }
-      }
       if (left) {
         Row({ space: ImeMetrics.GAP }) { this.letters('qwert', '12345') }.width('100%').layoutWeight(1)
         Row({ space: ImeMetrics.GAP }) { this.letters('asdfg', '~@#!%') }.width('100%').layoutWeight(1)
@@ -259,21 +252,24 @@ export struct ImeQwertyKeyboard {
           ImeKey({ label: '⌫', weight: 1, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.backspace() })
         }.width('100%').layoutWeight(1)
       }
-      if (left) {
-        this.splitBottomLeft()
-      } else {
-        this.splitBottomRight()
-      }
-    }.width('45%').height(this.splitHeight())
+    }.width('45%').height('100%')
   }
 
   build() {
     if (this.isSplit()) {
-      Stack() {
+      Column({ space: ImeMetrics.ROW_GAP }) {
+        if (this.digits) {
+          Row() {
+            Column() { this.splitDigits('12345') }.width('45%').height('100%')
+            Column() { this.splitDigits('67890') }.width('45%').height('100%')
+          }.width('100%').height(this.h).justifyContent(FlexAlign.SpaceBetween)
+        }
+        // Only the three letter rows participate in glide and ink gestures.
+        Stack() {
         Row() {
           this.splitHalf(true)
           this.splitHalf(false)
-        }.width('100%').height(this.splitHeight()).justifyContent(FlexAlign.SpaceBetween)
+        }.width('100%').height('100%').justifyContent(FlexAlign.SpaceBetween)
           .onAreaChange((_old: Area, area: Area) => { this.gridWidth = Number(area.width) })
           .onTouch((e: TouchEvent) => this.touch(e))
         if (this.live && this.mode === 'OverlayHandwriting' && this.pro && session.actorProConfig().handwriting) {
@@ -282,6 +278,11 @@ export struct ImeQwertyKeyboard {
             distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
             delay: imeStorage.get<number>('holdDelay') || 350 })
         }
+        }.width('100%').height(this.h * 3 + 2 * ImeMetrics.ROW_GAP)
+        Row() {
+          Column() { this.splitBottomLeft() }.width('45%').height('100%')
+          Column() { this.splitBottomRight() }.width('45%').height('100%')
+        }.width('100%').height(this.h).justifyContent(FlexAlign.SpaceBetween)
       }.width('100%').height(this.splitHeight())
     } else {
       Column({ space: ImeMetrics.ROW_GAP }) {

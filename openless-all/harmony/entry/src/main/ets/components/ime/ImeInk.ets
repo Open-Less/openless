@@ -51,13 +51,14 @@ export struct ImeInk {
       // The live transaction actor refuses `recognize_handwriting` unless the
       // pro handwriting flag is set. Enable it AFTER the draft is dropped so
       // the write is not refused for an in-flight/handoff-blocking draft.
-      if (!session.actorProConfig().handwriting) session.enableHandwriting()
+      if (this.entryReady && !session.actorProConfig().handwriting) session.enableHandwriting()
     }
   }
   /** HM-W3: drop stale composition, draft and candidate slots when the
    * handwriting pad mounts, so the initial panel shows no leftover "ga"/"ja". */
+  private entryReady: boolean = false
   private clearEntryDraft(): void {
-    session.enterHandwriting()
+    this.entryReady = session.enterHandwriting()
     this.choices = []
   }
   /** Clear only the drawing surface/strokes, leaving the candidate bar and
@@ -161,6 +162,11 @@ export struct ImeInk {
       this.clearInk()
       if (!ink.length || !this.alive || owner !== session.bindingVersion()) return
       if (this.overLetters) { session.actorHandwriting(ink); return }
+      if (!this.entryReady) {
+        this.clearEntryDraft()
+        if (!this.entryReady) return
+        if (!session.actorProConfig().handwriting) session.enableHandwriting()
+      }
       // Do NOT tie this to `revision`: beginStroke() bumps revision as soon as
       // the user starts writing the next character, which used to make the
       // in-flight recognition fail active() and drop both commit and bar.

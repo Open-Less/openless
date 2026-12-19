@@ -587,18 +587,18 @@ class InputSession {
    * after the canvas mounted. The live actor draft is cleared unconditionally
    * (not gated on liveRaw matching preedit), and the legacy Rime encoding is
    * reset even when the normal revision-bound clearPreedit gate would refuse. */
-  enterHandwriting(): void {
+  enterHandwriting(): boolean {
     const preedit = imeStorage.get<string>('preedit') || '';
     const pendingCommit = imeStorage.get<boolean>('pendingCommit') === true ||
       imeStorage.get<boolean>('writeInFlight') === true;
+    // Never discard a host write or its retry/confirmation state on mount.
+    if (pendingCommit || imeStorage.get<boolean>('commitNeedsConfirmation') || this.liveQuarantined || this.actorSettingsPending) return false;
     const actor = this.live;
     const hadLiveDraft = actor !== undefined && (this.liveRaw !== '' || preedit !== '' ||
       (imeStorage.get<LiveRow[]>('actorRows') || []).length > 0);
     const hadRimeDraft = this.encoding !== '' || preedit !== '' || this.compositionDigits !== '';
     this.cancelFrontend();
-    // Invalidate already-queued key/prefetch publishes unless a host commit is
-    // still settling (that one must keep its original queue epoch).
-    if (!pendingCommit) this.queueEpoch++;
+    this.queueEpoch++;
     this.encoding = '';
     this.rimeCursorFor = -1;
     this.compositionDigits = '';
@@ -619,8 +619,6 @@ class InputSession {
     imeStorage.setOrCreate('expandedSingleOnly', false);
     imeStorage.setOrCreate('englishCandidates', [] as string[]);
     imeStorage.setOrCreate('candidateHandles', [] as CandidateHandle[]);
-    imeStorage.setOrCreate('pendingCommit', false);
-    imeStorage.setOrCreate('commitNeedsConfirmation', false);
     imeStorage.setOrCreate('candidatesLoading', false);
     imeStorage.setOrCreate('actorRows', [] as LiveRow[]);
     imeStorage.setOrCreate('inkCandidates', [] as string[]);
@@ -628,9 +626,10 @@ class InputSession {
     if (actor && hadLiveDraft) {
       // expectedDraft undefined: clear whatever raw draft the actor owns.
       actor.clearField(false, undefined, false);
-    } else if (!actor && hadRimeDraft && !pendingCommit && this.rimeSession && this.client && !this.liveQuarantined) {
+    } else if (!actor && hadRimeDraft && this.rimeSession && this.client) {
       this.rimeOperation('clear', '', false, undefined, undefined, undefined, (): boolean => true, (): void => {});
     }
+    return true;
   }
 
   /** HM-W3: make sure the live actor's pro config enables handwriting. The
@@ -724,7 +723,7 @@ class InputSession {
     // pinyin. Drop any stale/live pinyin composition ("ga"/"ja") first: the
     // core refuses `recognize_handwriting` with Busy while an unrelated
     // composition exists, which left the draft visible instead of the glyph.
-    this.enterHandwriting();
+    if(!this.enterHandwriting())return;
     if(this.live){this.live.recognizeInk(ink);return;}
     // Without a live actor the old no-op lost the whole gesture; run the same
     // native/template commit chain so Han output still reaches the editor and
