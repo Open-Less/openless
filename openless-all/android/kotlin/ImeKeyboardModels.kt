@@ -130,17 +130,7 @@ internal object ImeKeyboardLayouts {
         listOf(ImeKeySpec("mode_symbols", "符号", ImeKeyAction.ToggleSymbols, auxiliary = true),
             ImeKeySpec("space", "空格", ImeKeyAction.Space), numericDigit("0"),
             ImeKeySpec("mode_numbers", "返回", ImeKeyAction.ToggleNumbers, auxiliary = true),
-            // r8-numeric: bottom-right was the ↵/回车 Enter cap; it is
-            // now a second decimal point (row-3 right-rail '.' above
-            // stays). Distinct id: ImeNumericGeometry.boxes() and
-            // KeyGrid.keyById are keyed by spec.id, so reusing
-            // "numeric_symbol_." would collide with the rail dot.
-            // literalDecimal=true + auxiliary=true gives the same
-            // direct-literal path and the same deep-grey function
-            // surface (palette.auxiliary) as the rail '.'; the numeric
-            // Enter grey (0xff54565a/c4c8cf in ImeTypingPanel) no
-            // longer applies because the action is Text, not Enter.
-            ImeKeySpec("numeric_enter_dot", ".", ImeKeyAction.Text(".", literalDecimal = true), auxiliary = true)),
+            ImeKeySpec("enter", "回车", ImeKeyAction.Enter)),
     )
 
     // Number-layer digits are active literal digits: every consumer must keep

@@ -9,6 +9,7 @@ class ImeNumericGeometryTest {
         assertEquals(listOf("符号", "空格", "0", "返回", "回车"), rows.last().map { it.label })
         // 数字层底行 "0" 是字面数字，必须明确 literalDecimal=true。
         assertEquals(listOf(ImeKeyAction.ToggleSymbols, ImeKeyAction.Space, ImeKeyAction.Text("0", literalDecimal = true), ImeKeyAction.ToggleNumbers, ImeKeyAction.Enter), rows.last().map { it.action })
+        assertEquals(1, rows.flatten().count { it.label == "." && (it.action as? ImeKeyAction.Text)?.literalDecimal == true })
         assertEquals(listOf("+", "-", "*", "/"), rows.take(4).map { it.first().label })
         assertEquals(listOf("删除", "@", "."), rows.take(3).map { it.last().label })
         assertEquals(ImeKeyAction.Backspace, rows[0].last().action)

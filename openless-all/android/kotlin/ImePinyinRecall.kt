@@ -64,9 +64,11 @@ internal object ImePinyinRecall {
         val scored = variants.map { it to units(it) }.filter { (word, size) ->
             size >= 2 || (word.length < input.length && size == 1)
         }.sortedBy { it.second }
-        // Budget scales with the original syllable count (8 at <=2 syllables, +3 per
+        // Budget scales with the original syllable count (8 at <=3 syllables --
+        // including a doubled-letter tail such as nihaoo = ni|hao|o, which must
+        // stay within the pinned 8-probe short-input contract -- then +3 per
         // extra syllable, cap 20); ordering stays fewest-syllables-first as before.
-        val budget = (8 + 3 * maxOf(0, units(input) - 2)).coerceAtMost(20)
+        val budget = (8 + 3 * maxOf(0, units(input) - 3)).coerceAtMost(20)
         return scored.take(budget)
     }
 
