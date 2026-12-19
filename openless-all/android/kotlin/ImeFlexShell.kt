@@ -93,6 +93,10 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     private var safeFrame = ImeWindowGeometry.Frame(0,0,0,0)
     private var safeInsets = ImeWindowGeometry.Insets()
     private var lastForm: ImeKeyboardForm? = null
+    // Footprint captured while 大小与位置 is open. Keeping the docked total
+    // height fixed across height/raise drags means committing the preview on
+    // release never resizes the IME window, so the keyboard cannot bounce.
+    private var editorBaselineHeight = 0
     private fun choosingText(view: View): Boolean = when (view) {
         is ImeTypingPanel -> view.choosingText
         is ViewGroup -> (0 until view.childCount).any { choosingText(view.getChildAt(it)) }
@@ -105,8 +109,13 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     }
     private fun extensionHeight() = content.findTypingPanel()?.toolExtensionHeightPx ?: 0
     override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
-        safeInsets = ImeGestureInsets.fourSides(insets)
-        requestLayout()
+        val next = ImeGestureInsets.fourSides(insets)
+        // Avoid a redundant second layout pass when insets did not change;
+        // the size editor re-applies insets on every committed drag.
+        if (next != safeInsets) {
+            safeInsets = next
+            requestLayout()
+        }
         return super.onApplyWindowInsets(insets)
     }
     private fun cancelContentTouches(view: View = content) {
@@ -238,20 +247,25 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         // Keep the dock window and key rows bottom-anchored. Opening an editor
         // consumes transparent headroom without changing the window bounds.
         // The service reuses this shell across typing and stroke renderers.
-        val reserveEditor = context is OpenLessImeService || typingPanel != null
-        val editorRoom = if (!hardware && !floating && reserveEditor)
-            (dp(ImeToolEditor.HEIGHT_DP) - extension).coerceIn(0, (maxHeight - visualHeight).coerceAtLeast(0)) else 0
         // 大小与位置 previews the whole height range by scaling the docked body
         // upward, so its headroom has to be part of the footprint *before* the
-        // sheet exists. Reserving it up front keeps entering/leaving the sheet
-        // on one window height; deriving it from the editor's presence instead
-        // resized the IME window on both edges, which read as the keyboard
-        // jumping up out of the bottom and flashing back down on close.
-        // The tool extension grows the body by the same amount it would
-        // otherwise need above it, so subtract it: the total stays constant.
+        // sheet exists. Reserve exactly the adjustment range above the body
+        // (not the unrelated ImeToolEditor height): the tool extension grows
+        // the body by the same amount it would otherwise need above it, so
+        // subtracting it keeps the total window height constant as well.
         val previewRoom = if (!hardware && !floating)
             dp(OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP - OpenLessImeService.MIN_KEYBOARD_HEIGHT_DP) else 0
-        val headroom = maxOf(overhang + editorRoom, previewRoom - extension)
+        val normalHeadroom = if (!hardware && !floating)
+            (maxOf(overhang, previewRoom) - extension).coerceAtLeast(0) else 0
+        val editorOpen = !hardware && !floating &&
+            content.findViewWithTag<View>("ime-position-editor") != null
+        val headroom = if (editorOpen) {
+            if (editorBaselineHeight <= 0) editorBaselineHeight = visualHeight + normalHeadroom
+            (editorBaselineHeight - visualHeight).coerceAtLeast(0)
+        } else {
+            editorBaselineHeight = 0
+            normalHeadroom
+        }
         val h = resolveSize(if (floating || hardware) available else content.measuredHeight + headroom + safeFrame.top + (available-safeFrame.bottom), heightMeasureSpec)
         corners.forEach {
             it.visibility = if (floating && !voiceMode) VISIBLE else GONE
